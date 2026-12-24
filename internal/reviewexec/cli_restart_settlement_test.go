@@ -36,6 +36,7 @@ func TestRestartSettlesInterruptedCLIWithoutCredit(t *testing.T) {
 				if a, err = f.e.Admit(t.Context(), attemptProject, a.ID, a.Revision, input.ExpectedAnchor, ""); err != nil {
 					t.Fatal(err)
 				}
+				markLaunched(t, f.e, a)
 			} else {
 				f, a, _ = cliPublicationFixture(t, 0, outcome)
 			}

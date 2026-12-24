@@ -117,7 +117,7 @@ func TestSchedulingAdmitRefusalLeavesPreparationUntouched(t *testing.T) {
 	if !reflect.DeepEqual(before, roundTables(t, f)) {
 		t.Fatal("refused admission changed preparing state before supervisor settlement")
 	}
-	if err := f.e.finishPreparation(a, "held", "pull_scheduling_paused"); err != nil {
+	if err := f.e.finishPreparation(t.Context(), a, "held", "pull_scheduling_paused"); err != nil {
 		t.Fatal(err)
 	}
 	if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {

@@ -55,6 +55,8 @@ func TestReviewWatchNativeLifecycle(t *testing.T) {
 				}
 				revision++
 				check("active", revision)
+			} else {
+				markLaunched(t, f.e, a)
 			}
 			if err = f.e.RecoverInterrupted(t.Context()); err != nil {
 				t.Fatal(err)
@@ -88,6 +90,9 @@ func TestReviewWatchLifecycleEventFailureRollsBack(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			if phase == "recovered" {
+				markLaunched(t, f.e, a)
 			}
 			before := ""
 			if phase != "preparing" {

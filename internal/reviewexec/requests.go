@@ -455,6 +455,7 @@ func readOperationIdentity(ctx context.Context, tx EvidenceQuery, project, id st
 	if errors.Is(err, sql.ErrNoRows) {
 		return o, core.Fail("not_found", "The review operation is unavailable in this project.", 404)
 	}
+	o.Reason = VisibleOperationReason(o.Reason)
 	return o, err
 }
 

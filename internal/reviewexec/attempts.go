@@ -443,7 +443,7 @@ func (e *Engine) Admit(ctx context.Context, project, id string, expectedRevision
 		if _, err = tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state=?,revision=?,anchor_json=?,intent=?,started_ahead_json=? WHERE id=?`, a.State, a.Revision, encoded(anchor), intent, startedAheadJSON(skipped), a.ID); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,reason='',revision=revision+1,updated_at=? WHERE id=?`, state, at, o.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,reason=?,revision=revision+1,updated_at=? WHERE id=?`, state, launchPendingReason, at, o.ID); err != nil {
 			return err
 		}
 		if err = e.transitionRow(ctx, tx, a, "admitted", at); err != nil {
@@ -721,7 +721,7 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 			return err
 		}
 		now := e.sampleAttemptTime()
-		if len(ids) == 0 {
+		if len(ids) == 0 && selected == nil {
 			return e.endRestartedCLIExecutions(ctx, tx, now)
 		}
 		for _, x := range ids {
@@ -732,22 +732,18 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 			if err != nil {
 				return err
 			}
-			if selected != nil && a.State != "preparing" {
-				continue
-			}
 			o, err := readOperation(ctx, tx, x.project, a.OperationID)
 			if err != nil {
 				return err
 			}
+			unlaunched, err := launchPending(ctx, tx, o, a)
+			if err != nil {
+				return err
+			}
+			if selected != nil && a.State != "preparing" && !unlaunched {
+				continue
+			}
 			if a.State == "preparing" && o.Channel == "hosted" {
-				requeued, err := e.recoverUnqueriedHostedRetry(ctx, tx, o, a)
-				if err != nil {
-					return err
-				}
-				if requeued {
-					changed = append(changed, o.ID)
-					continue
-				}
 				record, readErr := readHostedAllowanceRecord(ctx, tx, o, a)
 				if readErr != nil && !interruptedAllowanceUnavailable(readErr) {
 					return readErr
@@ -777,11 +773,21 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 					continue
 				}
 			}
+			if a.State == "preparing" || unlaunched {
+				settled, err := e.settleInterruptedPreparation(ctx, tx, o, a, now)
+				if err != nil {
+					return err
+				}
+				if settled {
+					changed = append(changed, a.OperationID)
+					continue
+				}
+			}
 			at, err := attemptRecordingStamp(ctx, tx, o, &a, now)
 			if err != nil {
 				return err
 			}
-			interruptedPreparation := a.State == "preparing" && a.Anchor == nil && a.Intent == "" && a.ExternalID == ""
+			interruptedPreparation := a.State == "preparing" && a.Anchor == nil && a.Intent == "" && a.ExternalID == "" || unlaunched
 			state, reason := "uncertain", "supervisor_interrupted"
 			if a.State == "active" && o.Channel == "hosted" {
 				confirmed, err := confirmedHostedRestart(ctx, tx, a, o)
@@ -797,7 +803,7 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 					state, reason = "active", "supervisor_resumed"
 				}
 			}
-			if a.State == "preparing" {
+			if a.State == "preparing" || unlaunched {
 				state = "cancelled"
 			}
 			a.State = state
@@ -825,6 +831,9 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 				return err
 			}
 			changed = append(changed, a.OperationID)
+		}
+		if selected != nil {
+			return nil // One local settlement proves nothing about other processes.
 		}
 		return e.endRestartedCLIExecutions(ctx, tx, now)
 	})
