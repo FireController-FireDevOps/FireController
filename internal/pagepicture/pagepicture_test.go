@@ -372,26 +372,6 @@ func TestConfigNamesOneSite(t *testing.T) {
 	}
 }
 
-func TestConfigRequiresBrowserSerializedSitePort(t *testing.T) {
-	for _, tc := range []struct {
-		origin string
-		ok     bool
-	}{
-		{"https://fc.example.net", true}, {"https://fc.example.net:8443", true}, {"https://fc.example.net:80", true},
-		{"https://fc.example.net:65535", true}, {"http://localhost", true}, {"http://127.0.0.1:8081", true}, {"http://[::1]:443", true},
-		{"https://fc.example.net:443", false}, {"https://fc.example.net:0443", false},
-		{"http://localhost:80", false}, {"http://127.0.0.1:80", false}, {"http://[::1]:080", false},
-		{"https://fc.example.net:08443", false}, {"https://fc.example.net:65536", false}, {"https://fc.example.net:", false}, {"http://[::1]:", false},
-	} {
-		t.Run(tc.origin, func(t *testing.T) {
-			cfg := Config{Service: "http://pictures:8090", Origin: tc.origin}
-			if err := cfg.Validate(); (err == nil) != tc.ok {
-				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
-			}
-		})
-	}
-}
-
 func TestConfigRequiresBrowserSerializedSiteHost(t *testing.T) {
 	for _, tc := range []struct {
 		origin string
@@ -432,7 +412,27 @@ func TestConfigRequiresBrowserSerializedSiteHost(t *testing.T) {
 		{"http://fc.example.net", false},
 	} {
 		t.Run(tc.origin, func(t *testing.T) {
-			cfg := Config{Enabled: true, Service: "http://pictures:8090", Origin: tc.origin}
+			cfg := Config{Service: "http://pictures:8090", Origin: tc.origin}
+			if err := cfg.Validate(); (err == nil) != tc.ok {
+				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestConfigRequiresBrowserSerializedSitePort(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		ok     bool
+	}{
+		{"https://fc.example.net", true}, {"https://fc.example.net:8443", true}, {"https://fc.example.net:80", true},
+		{"https://fc.example.net:65535", true}, {"http://localhost", true}, {"http://127.0.0.1:8081", true}, {"http://[::1]:443", true},
+		{"https://fc.example.net:443", false}, {"https://fc.example.net:0443", false},
+		{"http://localhost:80", false}, {"http://127.0.0.1:80", false}, {"http://[::1]:080", false},
+		{"https://fc.example.net:08443", false}, {"https://fc.example.net:65536", false}, {"https://fc.example.net:", false}, {"http://[::1]:", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			cfg := Config{Service: "http://pictures:8090", Origin: tc.origin}
 			if err := cfg.Validate(); (err == nil) != tc.ok {
 				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
 			}
