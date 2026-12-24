@@ -1496,13 +1496,11 @@ export function ProjectIdentityHero({
   repository,
   category,
   introduction,
-  overviewHref,
 }: {
   name: string;
   repository: string;
   category?: string;
   introduction?: string;
-  overviewHref?: string;
 }) {
   const href = githubRepositoryURL(repository);
   return (
@@ -1520,11 +1518,6 @@ export function ProjectIdentityHero({
           )}
         </p>
         {introduction && <p className="project-introduction-text">{introduction}</p>}
-        {overviewHref && (
-          <Link className="project-introduction-link" to={overviewHref}>
-            Project overview ↗
-          </Link>
-        )}
       </div>
     </section>
   );
@@ -1717,7 +1710,6 @@ export function Workspace({
         repository={session.project.repository}
         category={presentation?.headings.hero_eyebrow}
         introduction={presentation?.headings.hero_description}
-        overviewHref={`${home}/project`}
       />
     </DeliveryHero>
   );
