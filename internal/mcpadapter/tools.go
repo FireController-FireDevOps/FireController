@@ -25,6 +25,7 @@ func actionsReadTool(name string) bool {
 const maxToolWaitSeconds = 50
 
 type arguments struct {
+	changesDays                int
 	actionsDiagnostic          client.ActionsDiagnosticOptions
 	actionsRunDiagnostic       client.ActionsRunDiagnosticOptions
 	reviewDeferred             client.ReviewDeferredOptions
@@ -105,6 +106,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, queueEditDefinition())
 	definitions = append(definitions, queueChangeDefinitions()...)
 	definitions = append(definitions, jobProgressDefinitions()...)
+	definitions = append(definitions, jobChangesDefinition())
 	definitions = append(definitions, primaryJobDefinitions()...)
 	definitions = append(definitions, workerPauseDefinitions()...)
 	definitions = append(definitions, wakeLocationDefinitions()...)
@@ -461,6 +463,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				} else {
 					value, err = service.JobHistory(ctx, args.id, options)
 				}
+			case "job_changes_list":
+				value, err = service.JobChanges(ctx, args.changesDays)
 			case "job_update":
 				value, err = service.UpdateJob(ctx, args.key, args.id, args.patch)
 			case "job_progress_history":

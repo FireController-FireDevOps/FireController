@@ -21,6 +21,7 @@ import (
 	"github.com/benhook1013/FireController/internal/apiroutes"
 	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/jobblocker"
+	"github.com/benhook1013/FireController/internal/strictjson"
 )
 
 const (
@@ -72,6 +73,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary", replaceSummary(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history", summaryHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history/{revision}", getSummaryRevision(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/changes", listChanges(store))
 	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}", editJob(store, config.publicProjection))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history", jobHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history/{revision}", getJobRevision(store))
@@ -122,16 +124,37 @@ type createRequest struct {
 	Status   string `json:"status"`
 }
 
+type whatChangedPatch struct {
+	Title            *string `json:"title"`
+	Body             *string `json:"body"`
+	ExpectedRevision *int64  `json:"expected_revision,omitempty"`
+}
+
+// Omission preserves the historic request fingerprint for exact receipt
+// recovery. Explicit null is not a revision or a legacy omitted field.
+func (p *whatChangedPatch) UnmarshalJSON(data []byte) error {
+	type plain whatChangedPatch
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(fields["expected_revision"])) == "null" {
+		return errors.New("null expected summary revision")
+	}
+	return strictjson.Decode(data, (*plain)(p))
+}
+
 type editRequest struct {
-	ExpectedRevision int64           `json:"expected_revision"`
-	Progress         *progressPatch  `json:"progress,omitempty"`
-	Title            *string         `json:"title"`
-	Brief            *string         `json:"brief"`
-	WorkerID         *string         `json:"worker_id"`
-	Status           *string         `json:"status"`
-	BlockedBy        *[]string       `json:"blocked_by,omitempty"`
-	AddBlocker       *typedWaitInput `json:"add_blocker,omitempty"`
-	ClearBlocker     *typedWaitClear `json:"clear_blocker,omitempty"`
+	WhatChanged      *whatChangedPatch `json:"what_changed,omitempty"`
+	ExpectedRevision int64             `json:"expected_revision"`
+	Progress         *progressPatch    `json:"progress,omitempty"`
+	Title            *string           `json:"title"`
+	Brief            *string           `json:"brief"`
+	WorkerID         *string           `json:"worker_id"`
+	Status           *string           `json:"status"`
+	BlockedBy        *[]string         `json:"blocked_by,omitempty"`
+	AddBlocker       *typedWaitInput   `json:"add_blocker,omitempty"`
+	ClearBlocker     *typedWaitClear   `json:"clear_blocker,omitempty"`
 }
 
 type receipt struct {
@@ -505,6 +528,21 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 			if current.Revision != req.ExpectedRevision {
 				return nil, revisionConflict(current.Revision)
 			}
+			var previousSummary Summary
+			noteChanged := false
+			if change := req.WhatChanged; change != nil {
+				// The independent summary guard is opt-in for compatibility:
+				// omission retains legacy last-write-wins summary replacement,
+				// while the job revision guard always applies.
+				previousSummary, err = ReadSummary(ctx, tx, scope.ProjectID, jobID)
+				if err != nil {
+					return nil, err
+				}
+				if change.ExpectedRevision != nil && previousSummary.Revision != *change.ExpectedRevision {
+					return nil, &core.Error{Code: "summary_revision_conflict", Message: "Reload the current summary before replacing it.", Status: 409, Details: map[string]any{"current_revision": previousSummary.Revision}}
+				}
+				noteChanged = previousSummary.Title != *change.Title || previousSummary.Body != *change.Body
+			}
 			previousProgress, _, err := readProgress(ctx, tx, scope.ProjectID, jobID, current.Revision)
 			if err != nil {
 				return nil, err
@@ -575,7 +613,7 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 					return nil, err
 				}
 			}
-			if next == current && !blockersChanged && reflect.DeepEqual(previousProgress, nextProgress) {
+			if next == current && !blockersChanged && !noteChanged && reflect.DeepEqual(previousProgress, nextProgress) {
 				return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
 			}
 			if current.Revision == math.MaxInt64 {
@@ -605,6 +643,11 @@ func editJob(store *core.Store, projection func(context.Context, *sql.Tx, string
 			}
 			if !reflect.DeepEqual(previousProgress, nextProgress) {
 				if err := storeProgress(ctx, tx, next, nextProgress, core.NewID("job_progress"), scope.PrincipalID, scope.WorkerID, next.UpdatedAt); err != nil {
+					return nil, err
+				}
+			}
+			if noteChanged {
+				if _, err := writeAuthoredSummary(ctx, tx, scope, previousSummary, next.Revision, *req.WhatChanged.Title, *req.WhatChanged.Body, next.UpdatedAt); err != nil {
 					return nil, err
 				}
 			}
@@ -824,8 +867,11 @@ func validateEdit(req editRequest) error {
 	if req.ExpectedRevision < 1 {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
-	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.BlockedBy == nil && req.AddBlocker == nil && req.ClearBlocker == nil {
+	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.BlockedBy == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.WhatChanged == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
+	}
+	if change := req.WhatChanged; change != nil && (change.Title == nil || change.Body == nil || !validSummary(*change.Title, *change.Body) || change.ExpectedRevision != nil && (*change.ExpectedRevision < 0 || *change.ExpectedRevision == math.MaxInt64)) {
+		return core.Fail("validation_failed", "Supply both an explicit title up to 240 bytes and body up to 2000 bytes, or both empty to clear.", 400)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
 		return core.Fail("invalid_title", "title must contain 1 to 240 bytes", http.StatusBadRequest)

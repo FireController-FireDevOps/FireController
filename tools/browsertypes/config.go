@@ -36,6 +36,9 @@ const (
 )
 
 var roots = []root{
+	{TS: "JobChange", Pkg: "internal/jobs", Go: "Change"},
+	{TS: "JobChanges", Pkg: "internal/jobs", Go: "Changes"},
+
 	{TS: "BrowserSession", Pkg: "internal/core", Go: "BrowserSession"},
 	{TS: "BrowserSessionProject", Pkg: "internal/core", Go: "BrowserSessionProject"},
 	// Projects, workers and coordination.

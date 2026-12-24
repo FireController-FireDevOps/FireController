@@ -3,6 +3,21 @@
 
 import type { JobStatus, NoteKind, NoteStatus, ProjectMapKind, ReviewAttemptState, ReviewChannel, ReviewOutcome } from '../api-enums';
 
+export interface JobChange {
+  job_id: string;
+  title: string;
+  body: string;
+  at: string;
+  at_is_latest_possible_start?: boolean;
+}
+
+export interface JobChanges {
+  project_id: string;
+  days: number;
+  items: JobChange[];
+  truncated?: boolean;
+}
+
 export interface BrowserSession {
   session_id: string;
   instance_id: string;
@@ -1131,6 +1146,8 @@ export const apiShapes = {
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
   Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blocked_by: '[]s' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s' },
+  JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b' },
+  JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
   JobProgress: { summary: 's', next: 's', blocker: 's', evidence: '[]s' },
@@ -1245,6 +1262,8 @@ export interface ApiShapeTypes {
   InboxSnapshot: InboxSnapshot;
   Job: Job;
   JobBlocker: JobBlocker;
+  JobChange: JobChange;
+  JobChanges: JobChanges;
   JobChecklist: JobChecklist;
   JobChecklistSummary: JobChecklistSummary;
   JobProgress: JobProgress;

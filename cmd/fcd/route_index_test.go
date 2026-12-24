@@ -47,3 +47,35 @@ func TestDaemonPrivateSelectedImportRoutes(t *testing.T) {
 		}
 	}
 }
+
+// Prove the What changed route metadata and access refusal without a provider.
+func TestDaemonChangesRouteIndex(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	execution, err := reviewexec.New(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newDaemonRoutes(t.Context(), store, execution, nil)
+	for _, suffix := range []string{"changes"} {
+		path := "/api/v1/projects/{project_id}/" + suffix
+		count := 0
+		for _, route := range mux.Index().Routes {
+			if route.Method == http.MethodGet && route.Path == path {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("route %s count %d", path, count)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/projects/private-project/"+suffix, nil))
+		if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+			t.Fatalf("route %s not authenticated: %d", path, w.Code)
+		}
+	}
+}

@@ -138,13 +138,19 @@ func insertImportInitialCapture(ctx context.Context, q interface {
 	return nil
 }
 
+const importInitialCaptureColumns = `CASE WHEN typeof(entry_id)='text' AND octet_length(entry_id)<=128 THEN entry_id END,` + importApprovalRevisionsProjection
+
 func readImportInitialCapture(ctx context.Context, q importIdentityReader, project, source, item string) (ImportMapping, bool, error) {
+	return decodeImportInitialCapture(item, q.QueryRowContext(ctx, `SELECT `+importInitialCaptureColumns+`
+ FROM project_map_import_initial_captures WHERE project_id=? AND source_key=? AND item_key=?`,
+		project, source, item))
+}
+
+func decodeImportInitialCapture(item string, row rowScanner) (ImportMapping, bool, error) {
 	m := ImportMapping{SourceKey: item}
 	var entry sql.NullString
 	var entryRev, sourceRev sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT CASE WHEN typeof(entry_id)='text' AND octet_length(entry_id)<=128 THEN entry_id END,`+importApprovalRevisionsProjection+`
- FROM project_map_import_initial_captures WHERE project_id=? AND source_key=? AND item_key=?`,
-		project, source, item).Scan(&entry, &entryRev, &sourceRev)
+	err := row.Scan(&entry, &entryRev, &sourceRev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ImportMapping{}, false, nil
 	}

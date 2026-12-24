@@ -75,6 +75,127 @@ async function connect(client: Api): Promise<void> {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+describe('retained Changes job IDs', () => {
+  it('accepts the service retained primary-ID contract without widening unsafe IDs', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const read = (ids: string[]) => {
+      const response = {project_id: 'project_one', days: 14, items: ids.map(job_id => ({job_id, title: 'First', body: 'What changed.', at: '2026-12-23T09:30:00Z'}))};
+      vi.stubGlobal('fetch', vi.fn(async () => json(response)));
+      return {response, promise: client.changes()};
+    };
+    const good = read(['job_one', 'job.retained', '工作', 'é'.repeat(64), '😀'.repeat(32), '\uFEFF']);
+    await expect(good.promise).resolves.toEqual(good.response);
+    for (const id of ['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb', '\ud800', 'é'.repeat(65), 'a'.repeat(129)]) {
+      await expect(read(['job_one', id]).promise).rejects.toMatchObject({code: 'invalid_response'});
+    }
+  });
+});
+
+describe('retained Changes timestamps', () => {
+  it('orders retained Changes through nanosecond precision and allows equal offset-normalized instants', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = {job_id: 'job_one', title: 'First', body: 'What changed.'};
+    const read = (times: string[]) => {
+      const response = {project_id: 'project_one', days: 14, items: times.map(at => ({...change, at}))};
+      vi.stubGlobal('fetch', vi.fn(async () => json(response)));
+      return {response, promise: client.changes()};
+    };
+    const good = read(['2026-12-23T9:30:00,000000002Z', '2026-12-24T09:30:00.000000002+24:00', '2026-12-23T10:30:00.000000001+01:00', '2026-12-23T09:30:00.0000000019Z', '2026-12-23T09:30:00Z']);
+    await expect(good.promise).resolves.toEqual(good.response);
+    for (const times of [
+      ['2026-12-23T09:30:00.000000001Z', '2026-12-23T09:30:00.000000002Z'],
+      ['2026-12-23T10:30:00.000000001+01:00', '2026-12-23T9:30:00,000000002Z'],
+      ['2026-12-23T09:30:00Z', '2026-12-24T09:30:00.000000001+24:00'],
+    ]) await expect(read(times).promise).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it('accepts original Go RFC3339Nano spellings and checks chronological order', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const change = {job_id: 'job_one', title: 'First', body: 'What changed.'};
+    const items = [
+      {...change, at: '2026-12-23T9:30:00,123Z'},
+      {...change, at: '2026-12-23T10:30:00+02:00'},
+      {...change, at: '2026-12-24T08:30:00+24:00'},
+    ];
+    const response = {project_id: 'project_one', days: 14, items};
+    vi.stubGlobal('fetch', vi.fn(async () => json(response)));
+    await expect(client.changes()).resolves.toEqual(response);
+    vi.stubGlobal('fetch', vi.fn(async () => json({...response, items: [items[2], items[0]]})));
+    await expect(client.changes()).rejects.toMatchObject({code: 'invalid_response'});
+    for (const at of ['2026-02-30T9:30:00,1Z', '2026-12-23T24:30:00Z', '2026-12-23T9:60:00Z',
+      '2026-12-23T9:30:60Z', '2026-12-23T9:30:00,1+25:00', '2026-12-23T9:30:00,1+01:61',
+      '2026-12-23T9:30:00,1', '2026-12-23T9:30:00.' + '1'.repeat(64) + 'Z']) {
+      vi.stubGlobal('fetch', vi.fn(async () => json({...response, items: [{...change, at}]})));
+      await expect(client.changes()).rejects.toMatchObject({code: 'invalid_response'});
+    }
+  });
+});
+
+describe('opaque retained job reads', () => {
+  it.each(['legacy.job', '工作', 'retained:job', '😀'.repeat(32)])('reads all job detail panels for %s through the exact encoded path', async jobId => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const note = { id: 'note_one', job_id: jobId, project_id: job.project_id, revision: 1, worker_id: '', phase: '',
+      kind: 'source', status: 'pending', created_at: job.created_at, updated_at: job.updated_at,
+      body_preview: 'Retained note', body_truncated: false };
+    const notes = { items: [note], has_more: false };
+    const detail = { ...job, id: jobId, progress: { summary: '', next: '', blocker: '', evidence: [] },
+      checklist: { revision: 0, remaining: [], completed: 0, total: 0 }, notes, blocked_by: [] };
+    const empty = { items: [], has_more: false };
+    const revision = { revision: job.revision, actor_id: 'actor_one', state: { ...job, id: jobId }, created_at: job.created_at };
+    const waits = { ...detail, blockers: [{ id: 'wait_one', kind: 'job', job_id: 'other.retained' }] };
+    const suffixes = ['', '/summary', '?include_blockers=true', '/history', '/history/1', '/checkpoints/latest',
+      '/checkpoints', '/updates', '/checklist', '/checklist/history', '/workstream', '/workstream/history'];
+    const responses = [detail, { job_id: jobId, job_revision: job.revision, revision: 0, title: '', body: '' }, waits,
+      { items: [revision], has_more: false }, revision, { job_id: jobId, job_revision: job.revision, checkpoint: null },
+      empty, empty, { job_id: jobId, job_revision: job.revision, revision: 0, items: [] }, empty,
+      { job_id: jobId, workstream_id: '', workstream_title: '', revision: 0 }, empty];
+    const reads = (id: string) => [
+      () => client.job(id), () => client.jobAuthoredSummary(id), () => client.jobWithBlockers(id),
+      () => client.jobHistory(id), () => client.jobRevision(id, 1), () => client.checkpointLatest(id),
+      () => client.checkpoints(id), () => client.jobUpdates(id), () => client.jobChecklist(id),
+      () => client.jobChecklistHistory(id), () => client.jobWorkstream(id), () => client.jobWorkstreamHistory(id),
+    ];
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    const base = '/api/v1/projects/project_one/jobs/' + encodeURIComponent(jobId);
+    for (const [i, read] of reads(jobId).entries()) {
+      fetcher.mockImplementationOnce(async (input: RequestInfo | URL) => {
+        const request = new URL(String(input));
+        const suffix = suffixes[i];
+        expect(request.pathname).toBe(base + (suffix.startsWith('?') ? '' : suffix));
+        if (suffix.startsWith('?')) expect(request.search).toBe(suffix);
+        return json(responses[i]);
+      });
+      await expect(read()).resolves.toEqual(responses[i]);
+    }
+    fetcher.mockImplementationOnce(async (input: RequestInfo | URL) => {
+      const request = new URL(String(input));
+      expect(request.pathname).toBe('/api/v1/projects/project_one/notes');
+      expect(request.searchParams.get('job_id')).toBe(jobId);
+      return json(notes);
+    });
+    await expect(client.notes({job_id: jobId})).resolves.toEqual(notes);
+    fetcher.mockImplementationOnce(async () => json({items: [{...jobSummary, id: jobId}], has_more: false}));
+    await expect(client.jobs()).resolves.toEqual({items: [{...jobSummary, id: jobId}], has_more: false});
+    const unsafe = ['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb', '\ud800', 'é'.repeat(65), 'a'.repeat(129)];
+    for (const id of unsafe) {
+      for (const read of reads(id)) await expect(read()).rejects.toMatchObject({code: 'invalid_request'});
+      await expect(client.notes({job_id: id})).rejects.toMatchObject({code: 'invalid_request'});
+    }
+    expect(fetcher).toHaveBeenCalledTimes(reads(jobId).length + 2);
+    fetcher.mockImplementationOnce(async () => json({...detail, id: 'wrong.job'}));
+    await expect(client.job(jobId)).rejects.toMatchObject({code: 'invalid_response'});
+  });
+});
+
 describe('current Jobs list and detail responses', () => {
   it('keeps retained note offsets and the server cursor order in job detail', async () => {
     setupLocation();
@@ -101,7 +222,7 @@ describe('current Jobs list and detail responses', () => {
     await expect(client.job(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
   });
 
-  it('reads retained blocker IDs without accepting them as navigation selectors', async () => {
+  it('reads retained blocker IDs while refusing unsafe navigation selectors', async () => {
     setupLocation();
     const client = api();
     await connect(client);
@@ -114,7 +235,7 @@ describe('current Jobs list and detail responses', () => {
     vi.stubGlobal('fetch', fetched);
 
     await expect(client.job(job.id)).resolves.toEqual(detail);
-    await expect(client.job('legacy.job')).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(client.job('legacy/job')).rejects.toMatchObject({ code: 'invalid_request' });
     expect(fetched).toHaveBeenCalledTimes(1);
     await expect(client.job(job.id)).rejects.toMatchObject({ code: 'invalid_response' });
     await expect(client.job(job.id)).rejects.toMatchObject({ code: 'invalid_response' });

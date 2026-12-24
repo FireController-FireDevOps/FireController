@@ -50,7 +50,7 @@ func request(t *testing.T, handler http.Handler, method, path string) *httptest.
 
 func TestKnownBrowserRoutesServeOnlyEmbeddedIndex(t *testing.T) {
 	handler := browserFixture()
-	for _, path := range []string{"/", "/?ignored=query", "/projects/project_1", "/projects/release.2026", "/projects/release.%CE%B2/settings", "/projects/p.json", "/projects/%E9%9B%AA", "/projects/" + strings.Repeat("a", 128), "/projects/p/jobs/job-1", "/projects/p/inbox", "/projects/p/inbox/conv_1", "/projects/p/workers", "/projects/p/settings", "/projects/p/health", "/projects/p/health/health_issue_0123456789abcdef0123456789abcdef", "/projects/p/reviews", "/projects/p/reviews/pulls/1", "/projects/p/reviews/pulls/2147483647?snapshot=review_snapshot_1", "/projects/p/reviews/runs/review_run_1", "/projects/p/workers/w", "/projects/p/notes", "/projects/p/notes?worker_id=w&status=pending", "/projects/p/notes/note_1", "/projects/p/notes/note_1/history/1", "/projects/p/notes/note_1/history/9223372036854775807", "/projects/p/map", "/projects/p/map/entries/map_entry_1", "/projects/p/map/entries/map_entry_1/history/1", "/projects/p/map/entries/map_entry_1/history/9223372036854775807"} {
+	for _, path := range []string{"/", "/?ignored=query", "/projects/project_1", "/projects/release.2026", "/projects/release.%CE%B2/settings", "/projects/p.json", "/projects/%E9%9B%AA", "/projects/" + strings.Repeat("a", 128), "/projects/p/jobs/job-1", "/projects/p/inbox", "/projects/p/inbox/conv_1", "/projects/p/workers", "/projects/p/settings", "/projects/p/changes", "/projects/p/health", "/projects/p/health/health_issue_0123456789abcdef0123456789abcdef", "/projects/p/reviews", "/projects/p/reviews/pulls/1", "/projects/p/reviews/pulls/2147483647?snapshot=review_snapshot_1", "/projects/p/reviews/runs/review_run_1", "/projects/p/workers/w", "/projects/p/notes", "/projects/p/notes?worker_id=w&status=pending", "/projects/p/notes/note_1", "/projects/p/notes/note_1/history/1", "/projects/p/notes/note_1/history/9223372036854775807", "/projects/p/map", "/projects/p/map/entries/map_entry_1", "/projects/p/map/entries/map_entry_1/history/1", "/projects/p/map/entries/map_entry_1/history/9223372036854775807"} {
 		t.Run(path, func(t *testing.T) {
 			w := request(t, handler, http.MethodGet, path)
 			if w.Code != 200 || w.Header().Get("Content-Type") != "text/html; charset=utf-8" || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "Embedded browser fixture") {
@@ -59,6 +59,40 @@ func TestKnownBrowserRoutesServeOnlyEmbeddedIndex(t *testing.T) {
 			if w.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
 				t.Fatal("HTML content length differs")
 			}
+		})
+	}
+}
+
+func TestRetainedJobRoutesUseOnlyTheExactBrowserSegment(t *testing.T) {
+	handler := browserFixture()
+	for _, segment := range []string{
+		"legacy.job", ".retained", "%E5%B7%A5%E4%BD%9C", "retained%3Ajob",
+		"!~*'()", "%40%2B%24%2C%3B%3D%26", strings.Repeat("%F0%9F%98%80", 32),
+	} {
+		t.Run(segment, func(t *testing.T) {
+			path := "/projects/p/jobs/" + segment
+			w := request(t, handler, http.MethodGet, path)
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Embedded browser fixture") || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("retained job route unavailable: %d %s", w.Code, w.Body.String())
+			}
+			head := request(t, handler, http.MethodHead, path)
+			if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("Content-Length") != w.Header().Get("Content-Length") {
+				t.Fatal("HEAD must preserve the embedded index metadata")
+			}
+		})
+	}
+	for _, path := range []string{
+		"/projects/p/jobs/.", "/projects/p/jobs/..", "/projects/p/jobs/%2Eretained",
+		"/projects/p/jobs/%6Cegacy.job", "/projects/%70/jobs/legacy.job", "/projects/p/%6Aobs/legacy.job",
+		"/projects/p/jobs/legacy%2Fjob", "/projects/p/jobs/legacy%5Cjob", "/projects/p/jobs/legacy%25job",
+		"/projects/p/jobs/legacy%3Fjob", "/projects/p/jobs/legacy%23job",
+		"/projects/p/jobs/legacy%20job", "/projects/p/jobs/legacy%C2%85job", "/projects/p/jobs/legacy%00job",
+		"/projects/p/jobs/%FF", "/projects/p/jobs/" + strings.Repeat("%F0%9F%98%80", 33),
+		"/projects/p/jobs/legacy.job/extra", "/projects/p/jobs%2Flegacy.job",
+		"/projects/p/workers/legacy.job", "/projects/p/notes/%E5%B7%A5%E4%BD%9C", "/assets/legacy%3Ajob",
+	} {
+		t.Run(path, func(t *testing.T) {
+			assertJSONError(t, request(t, handler, http.MethodGet, path), http.StatusNotFound, "not_found")
 		})
 	}
 }

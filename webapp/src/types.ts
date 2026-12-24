@@ -77,3 +77,4 @@ export interface WorkerPauseHistoryEntry extends WorkerPause {actor_id: string; 
 export type NoteKind = 'reminder'|'source';
 export type NoteStatus = 'pending'|'consumed'|'dismissed';
 export interface NoteOptions extends PageOptions {worker_id?: string; job_id?: string; phase?: string; kind?: NoteKind; status?: NoteStatus|'all'; include_assigned_jobs?: boolean}
+export type { JobChange, JobChanges } from './generated/api-types';

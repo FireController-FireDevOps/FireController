@@ -22,6 +22,8 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 		return emit(stdout, stderr, help)
 	}
 	switch operation {
+	case "jobs changes":
+		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs changes [--days N]", Optional: []string{"--days N (1-30, default 14)"}, Semantics: []string{"Read explicitly authored What changed notes, newest first. at_is_latest_possible_start=true means written by at, not necessarily on that date."}, Example: "<bound launcher> jobs changes --days 7", Documentation: "docs/job-summaries.md"})
 	case "jobs read":
 		return emit(stdout, stderr, operationHelpResponse{Usage: "<bound launcher> jobs read JOB_ID [--include-blockers]", Required: []string{"Exact current job ID"}, Semantics: []string{"Read current progress. Typed waits are an explicit expansion; no additional endpoint or provider call."}, Example: "<bound launcher> jobs read JOB_ID --include-blockers", Documentation: "docs/job-context.md"})
 	case "jobs history":

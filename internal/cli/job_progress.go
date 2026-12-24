@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -16,7 +17,7 @@ func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--blocker", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason":
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--blocker", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--what-changed", "--what-changed-detail", "--expect-summary-revision":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
 		return operation == "checklist-set"
@@ -74,6 +75,22 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 			return nil, false
 		}
 		call.patch = client.UpdateJobRequest{ExpectedRevision: revision}
+		title, titleSet := values["--what-changed"]
+		body, bodySet := values["--what-changed-detail"]
+		summaryRevision, revisionSet := values["--expect-summary-revision"]
+		if titleSet != bodySet || revisionSet && !titleSet {
+			return nil, false
+		}
+		if titleSet {
+			call.patch.WhatChanged = &client.WhatChanged{Title: &title, Body: &body}
+			if revisionSet {
+				v, err := strconv.ParseInt(summaryRevision, 10, 64)
+				if err != nil || v < 0 || v == math.MaxInt64 {
+					return nil, false
+				}
+				call.patch.WhatChanged.ExpectedRevision = &v
+			}
+		}
 		if raw, ok := values["--add-blocker"]; ok {
 			encoded, err := json.Marshal(map[string]any{"expected_revision": 1, "add_blocker": json.RawMessage(raw)})
 			if err != nil {

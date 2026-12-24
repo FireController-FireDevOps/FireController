@@ -15,6 +15,7 @@ func TestSelectedCommandCatalogueMatchesParentParser(t *testing.T) {
 		operation string
 		args      []string
 	}{
+		{"jobs changes", []string{"jobs", "changes", "--days", "7"}},
 		{"import state", []string{"import", "state"}},
 		{"import preview", []string{"import", "preview", "--file", file}},
 		{"import apply", []string{"import", "apply", "--file", file, "--preview", hash, "--key", "selected-key"}},

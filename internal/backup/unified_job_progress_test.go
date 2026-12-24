@@ -101,6 +101,7 @@ func TestRetainedJobSchemaCanceledReadIsUnavailable(t *testing.T) {
 				"jobs":                          jobs.SchemaVersion,
 				jobs.ProgressRetentionDomain:    1,
 				jobs.AssignmentProvenanceDomain: 1,
+				jobs.JobChangesDomain:           1,
 				jobs.TypedWaitAuditDomain:       jobs.TypedWaitAuditSchemaVersion,
 			})
 		}},

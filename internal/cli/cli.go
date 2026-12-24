@@ -47,6 +47,7 @@ type options struct {
 }
 
 type invocation struct {
+	changesDays            int
 	reviewDeferred         client.ReviewDeferredOptions
 	reviewActivity         client.ReviewActivityOptions
 	laneAudit              laneAuditArguments
@@ -348,6 +349,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			Verified bool `json:"verified"`
 			buildinfo.Connection
 		}{identity, true, buildinfo.ConnectionInfo(Version)}
+	case call.command == "jobs" && call.subcommand == "changes":
+		value, err = service.JobChanges(requestCtx, call.changesDays)
 	case call.command == "reviews":
 		value, err = executeReview(requestCtx, service, call)
 	case call.command == "workers" && call.subcommand == "pause-state":
@@ -607,6 +610,16 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
 		var ok bool
 		call.mapImport, ok = parseMapImport(call.subcommand, operationArgs)
+		return call, ok
+	}
+	switch call.command + " " + call.subcommand {
+	case "jobs changes":
+		if len(operationArgs) == 1 && operationArgs[0] == "--help" {
+			call.operationHelp = "jobs changes"
+			return call, true
+		}
+		var ok bool
+		call.changesDays, ok = parseJobChanges(operationArgs)
 		return call, ok
 	}
 	if call.command == "history" {
