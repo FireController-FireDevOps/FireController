@@ -717,6 +717,15 @@ function serverError(value: unknown, status: number): ApiError {
   return new ApiError('service_error', 'The service request failed.', status);
 }
 async function readFailure(response: Response, signal: AbortSignal): Promise<ApiError> {
+  // While the service restarts, the gateway in front of it answers with its own
+  // page. That says nothing about the data.
+  if (
+    [502, 503, 504].includes(response.status) &&
+    response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json'
+  ) {
+    void response.body?.cancel().catch(() => {});
+    return new ApiError('service_restarting', 'The service is not answering.', response.status);
+  }
   try {
     return serverError(await readJson(response, signal), response.status);
   } catch (error) {
