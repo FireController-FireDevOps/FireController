@@ -197,3 +197,43 @@ it('reads the current role brief after a refused save and keeps the draft', asyn
     client.clear();
   }
 });
+
+it('reads the current roles after a refused role change', async () => {
+  const conflict = new ApiError('role_revision_conflict', 'Private', 409);
+  const latest = [{ role: 'builder', worker_id: 'worker_two', state: 'held', revision: 4 }];
+  const read = vi.fn(async () => latest);
+  const client = new QueryClient();
+  const key = ['session', 'project_one'];
+  client.setQueryData([...key, 'project-roles'], []);
+  const value = {
+    session: {
+      api: { projectRoles: read },
+      worker: null,
+      actions: new BrowserActionMemory(),
+      controller: new AbortController(),
+      projectController: new AbortController(),
+    },
+    key,
+  } as unknown as WorkspaceValue;
+  draft.effects = [];
+  draft.next = [
+    ['', ''],
+    ['', ''],
+    [undefined, conflict],
+  ];
+  try {
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <WorkspaceContext.Provider value={value}>
+          <ProjectRolesPanel workerId={worker.id} editable />
+        </WorkspaceContext.Provider>
+      </QueryClientProvider>,
+    );
+    draft.effects.find((effect) => effect.deps?.includes(conflict))?.run();
+    await vi.waitFor(() => expect(client.getQueryData([...key, 'project-roles'])).toEqual(latest));
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    draft.next = [];
+    client.clear();
+  }
+});

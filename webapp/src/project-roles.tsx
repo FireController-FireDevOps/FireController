@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -61,6 +61,11 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
     },
   );
   const conflict = action.error instanceof ApiError && action.error.code === 'role_revision_conflict';
+  const refetch = roles.refetch;
+  // The change was refused because the role changed, so read it again: the event feed may have missed it.
+  useEffect(() => {
+    if (conflict) void refetch();
+  }, [conflict, action.error, refetch]);
   const actor = session.worker?.id ?? '';
   const move = (role: ProjectRole | undefined, roleName: string, target: string) => {
     if (!editable) return;
