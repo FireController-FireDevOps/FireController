@@ -366,6 +366,18 @@ func TestSharedProjectBackupRejectsLaterRetainedTitleCorrectionAcrossGap(t *test
 			t.Fatal(err)
 		}
 	})
+	t.Run("missing active title before gap", func(t *testing.T) {
+		damaged := copyBundle(t)
+		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_summary_history WHERE revision=7; DELETE FROM job_change_entries WHERE title='Earlier title'`)
+		assertSharedProjectBundleRefused(t, damaged.Path)
+	})
+	t.Run("valid correction with last source pruned", func(t *testing.T) {
+		retained := copyBundle(t)
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision IN (6,7)`)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("stale corrected entry before gap", func(t *testing.T) {
 		damaged := copyBundle(t)
 		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_summary_history WHERE revision=7; UPDATE job_change_entries SET last_revision=5,body='Old text' WHERE title='Earlier title'`)

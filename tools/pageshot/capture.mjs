@@ -74,14 +74,16 @@ export function captureLoadingState({ full, maxFullHeight }) {
   return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
-async function settle(page, deadline, refused, full, authenticated) {
+async function settle(page, deadline, captureDeadline, evaluationBudget, refused, full, authenticated) {
   let previous = '';
   let still = 0;
   let formSince = 0;
   let signedIn = false;
   while (Date.now() < deadline) {
-    const now = await evaluateBefore(page, deadline, captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT }, undefined, true);
-    if (!now) break;
+    // The settling window decides whether to start another observation, not
+    // whether a valid in-flight observation is allowed to finish. A healthy
+    // renderer can respond across that soft boundary (especially at 1s).
+    const now = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + evaluationBudget), captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
     signedIn = now.signedIn;
     formSince = now.signInForm ? formSince || Date.now() : 0;
     if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
@@ -189,12 +191,9 @@ export function observeCaptureOrigin(page, origin) {
 
 // Playwright evaluate has no per-call timeout. Race the driver-side call
 // against the same deadline, and let capture's finally close the context.
-async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.', allowExpired = false) {
+async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.') {
   const remaining = deadline - Date.now();
-  if (remaining <= 0) {
-    if (allowExpired) return undefined; // Settling may finish between its loop check and this call.
-    stop(message);
-  }
+  if (remaining <= 0) stop(message);
   let timer;
   try {
     return await Promise.race([
@@ -241,7 +240,7 @@ export async function capture(browser, { origin, target, size, full = false, coo
     if (response?.status() === 404) throw new NoPage('There is no page at that address.');
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
     const deadline = Math.min(captureDeadline, Date.now() + settleBudget);
-    let state = await settle(page, deadline, failures.refused, full, Boolean(cookie));
+    let state = await settle(page, deadline, captureDeadline, settleBudget, failures.refused, full, Boolean(cookie));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
     await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
@@ -251,7 +250,7 @@ export async function capture(browser, { origin, target, size, full = false, coo
       // Parts further down can load once they are on screen and move the rest.
       if (sectionFound && state === 'ready') {
         const remaining = deadline - Date.now();
-        state = remaining > 0 ? await settle(page, deadline, failures.refused, full, Boolean(cookie)) : 'still-loading';
+        state = remaining > 0 ? await settle(page, deadline, captureDeadline, settleBudget, failures.refused, full, Boolean(cookie)) : 'still-loading';
         if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
         requireOrigin();
         await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));

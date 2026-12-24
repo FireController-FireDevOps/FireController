@@ -272,7 +272,8 @@ describe('note URL filter admission', () => {
       'worker_id=',
       'worker_id=a+b',
       'worker_id=_worker',
-      'job_id=-job',
+      'job_id=..',
+      'job_id=a%2Fb',
       'status=',
       'status=bogus',
       'kind=',
@@ -291,6 +292,8 @@ describe('note URL filter admission', () => {
   });
   it('preserves valid exact API filters and accepts the 200-byte unicode boundary', () => {
     expect(parseNoteFilters(new URLSearchParams())).toEqual({});
+    for (const job_id of ['-job', 'legacy.job', '工作'])
+      expect(parseNoteFilters(new URLSearchParams({ job_id }))).toEqual({ job_id });
     const values = {
       worker_id: 'worker_one',
       job_id: 'job_two',

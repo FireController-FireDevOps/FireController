@@ -195,6 +195,116 @@ describe('retained finding titles', () => {
   });
 });
 
+describe('opaque retained job reads', () => {
+  it.each(['legacy.job', '工作', 'retained:job', '😀'.repeat(32)])(
+    'reads all job detail panels for %s through the exact encoded path',
+    async (jobId) => {
+      setupLocation();
+      const client = api();
+      await connect(client);
+      const note = {
+        id: 'note_one',
+        job_id: jobId,
+        project_id: job.project_id,
+        revision: 1,
+        worker_id: '',
+        phase: '',
+        kind: 'source',
+        status: 'pending',
+        created_at: job.created_at,
+        updated_at: job.updated_at,
+        body_preview: 'Retained note',
+        body_truncated: false,
+      };
+      const notes = { items: [note], has_more: false };
+      const detail = { ...job, id: jobId, notes };
+      const empty = { items: [], has_more: false };
+      const suffixes = [
+        '',
+        '/summary',
+        '/log',
+        '/checkpoints/latest',
+        '/checkpoints',
+        '/updates',
+        '/checklist',
+        '/checklist/history',
+        '/workstream',
+        '/workstream/history',
+      ];
+      const responses = [
+        detail,
+        { job_id: jobId, job_revision: job.revision, revision: 0, title: '', body: '' },
+        empty,
+        { job_id: jobId, job_revision: job.revision, checkpoint: null },
+        empty,
+        empty,
+        { job_id: jobId, job_revision: job.revision, revision: 0, items: [] },
+        empty,
+        { job_id: jobId, workstream_id: '', workstream_title: '', revision: 0 },
+        empty,
+      ];
+      const reads = (id: string) => [
+        () => client.job(id),
+        () => client.jobSummary(id),
+        () => client.jobLog(id),
+        () => client.checkpointLatest(id),
+        () => client.checkpoints(id),
+        () => client.jobUpdates(id),
+        () => client.jobChecklist(id),
+        () => client.jobChecklistHistory(id),
+        () => client.jobWorkstream(id),
+        () => client.jobWorkstreamHistory(id),
+      ];
+      const fetcher = vi.fn();
+      vi.stubGlobal('fetch', fetcher);
+      const base = '/api/v1/projects/project_one/jobs/' + encodeURIComponent(jobId);
+      for (const [i, read] of reads(jobId).entries()) {
+        fetcher.mockImplementationOnce(async (input: RequestInfo | URL) => {
+          const request = new URL(String(input));
+          const suffix = suffixes[i];
+          expect(request.pathname).toBe(base + (suffix.startsWith('?') ? '' : suffix));
+          if (suffix.startsWith('?')) expect(request.search).toBe(suffix);
+          return json(responses[i]);
+        });
+        await expect(read()).resolves.toEqual(responses[i]);
+      }
+      fetcher.mockImplementationOnce(async (input: RequestInfo | URL) => {
+        const request = new URL(String(input));
+        expect(request.pathname).toBe('/api/v1/projects/project_one/notes');
+        expect(request.searchParams.get('job_id')).toBe(jobId);
+        return json(notes);
+      });
+      await expect(client.notes({ job_id: jobId })).resolves.toEqual(notes);
+      fetcher.mockImplementationOnce(async () => json({ items: [{ ...jobSummary, id: jobId }], has_more: false }));
+      await expect(client.jobs()).resolves.toEqual({ items: [{ ...jobSummary, id: jobId }], has_more: false });
+      const unsafe = [
+        '',
+        '.',
+        '..',
+        'a/b',
+        'a\\b',
+        'a%b',
+        'a?b',
+        'a#b',
+        'a b',
+        'a\u0085b',
+        'a\u0000b',
+        'a\u007fb',
+        '\ud800',
+        'é'.repeat(65),
+        'a'.repeat(129),
+      ];
+      for (const id of unsafe) {
+        for (const read of reads(id)) await expect(read()).rejects.toMatchObject({ code: 'invalid_request' });
+        await expect(client.notes({ job_id: id })).rejects.toMatchObject({ code: 'invalid_request' });
+      }
+      expect(fetcher).toHaveBeenCalledTimes(reads(jobId).length + 2);
+      fetcher.mockImplementationOnce(async () => json({ ...detail, id: 'wrong.job' }));
+      await expect(client.job(jobId)).rejects.toMatchObject({ code: 'invalid_response' });
+    },
+  );
+});
+
 describe('retained Changes job IDs', () => {
   it('accepts the service retained primary-ID contract without widening unsafe IDs', async () => {
     setupLocation();
