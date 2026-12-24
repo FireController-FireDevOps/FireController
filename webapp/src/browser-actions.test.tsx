@@ -470,3 +470,23 @@ it('shows an exact opaque reply recipient but refuses reserved prefixes rather t
    expect(refused).toContain('disabled="">Send reply');
  }
 });
+
+it('a reconciled known-conflict brief gets a fresh action key, while uncertain recovery never rebases',async()=>{
+  let next=0;
+  const actions=new BrowserActionMemory(()=> 'brief-key-'+ ++next);
+  const slot=JSON.stringify(['worker-role-brief','worker_two']);
+  const original={actor:'worker_one',expectedRevision:1,body:'My preserved draft'};
+  const signal=new AbortController().signal;
+  const conflict=new ApiError('role_brief_revision_conflict','changed',409);
+  const refused=vi.fn(async (_input:typeof original,_key:string)=>{throw conflict;});
+  await expect(actions.run(slot,original,refused,signal)).rejects.toBe(conflict);
+  expect(refused.mock.calls[0].slice(0,2)).toEqual([original,'brief-key-1']);
+  expect(actions.get(slot)).toBeUndefined();
+  const reconciled={...original,expectedRevision:2};
+  const uncertain=vi.fn(async (_input:typeof original,_key:string)=>{throw new ApiError('connection_failed','lost',0,true);});
+  await expect(actions.run(slot,reconciled,uncertain,signal)).rejects.toMatchObject({outcomeUnknown:true});
+  expect(uncertain.mock.calls[0].slice(0,2)).toEqual([reconciled,'brief-key-2']);
+  await expect(actions.run(slot,{...reconciled,expectedRevision:3,body:'New draft'},refused,signal)).rejects.toBe(conflict);
+  expect(refused.mock.calls[1].slice(0,2)).toEqual([reconciled,'brief-key-2']);
+  expect(actions.get(slot)).toMatchObject({input:reconciled,key:'brief-key-2',uncertain:true});
+});

@@ -373,3 +373,33 @@ func TestRoleExplicitHolderNativeAssignmentAndReplay(t *testing.T) {
 		t.Fatal(historyRows, err)
 	}
 }
+
+func TestWorkerRoleReadNativeOptionLookingWorker(t *testing.T) {
+	f := setupServiceFixture(t)
+	project := f.project(t, "literal-role-read")
+	sender := f.worker(t, project, "Sender")
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"sender": {project, sender}})
+	for _, worker := range []string{"--profile", "--profiles-file"} {
+		t.Run(worker, func(t *testing.T) {
+			if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", project, worker, worker); err != nil {
+				t.Fatal(err)
+			}
+			body := "Exact role for " + worker
+			result := mutationSuccess(t, path, "sender", "workers", "role-set", "--worker", worker, "--body", body, "--expect-revision", "0", "--key", "set-"+worker)
+			if result["id"] != worker || result["revision"] != float64(1) {
+				t.Fatal(result)
+			}
+			code, out, stderr := mutationInvoke(t, path, "sender", "workers", "role", "--worker", worker, "--profile", "sender")
+			var value struct {
+				WorkerID string `json:"worker_id"`
+				Body     string
+				Revision int64
+			}
+			if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(out), &value) != nil || value.WorkerID != worker || value.Body != body || value.Revision != 1 {
+				t.Fatalf("incorrect role read: %d %s %s", code, out, stderr)
+			}
+		})
+	}
+}

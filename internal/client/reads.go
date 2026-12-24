@@ -211,7 +211,7 @@ func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFil
 }
 
 func (c *Client) validInboxItem(item InboxItem, filter InboxFilter) bool {
-	validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
+	validOrigin := item.OriginKind == "" && validStoredMessageWorkerID(item.SenderWorkerID)
 	if filter.Attention && item.OriginKind == "controller" && item.SenderWorkerID == "" && !item.HistoricalImport {
 		validOrigin = true
 	}
@@ -231,9 +231,9 @@ func validInboxAttention(item InboxItem, filter InboxFilter) bool {
 		(a.OperationID == "" || cleanText(a.OperationID, 128)) && (a.EvidenceID == "" || ValidateReviewEvidenceID(a.EvidenceID) == nil)
 }
 
-// A resolved recipient is retained response data, not a URL or header selector.
-// Match Inbox's validStoredRecipientID contract.
-func validStoredMessageRecipientID(value string) bool { return cleanText(value, 256) }
+// Stored message worker identities are response data, not URL or header selectors.
+// Match Inbox's validStoredRecipientID and worker validMessageOrigin contracts.
+func validStoredMessageWorkerID(value string) bool { return cleanText(value, 256) }
 
 func (c *Client) Conversation(ctx context.Context, id string, options PageOptions) (ConversationPage, error) {
 	q, err := pageQuery(options)
@@ -248,12 +248,12 @@ func (c *Client) Conversation(ctx context.Context, id string, options PageOption
 		return ConversationPage{}, invalidResponse()
 	}
 	for _, item := range value.Items {
-		validOrigin := item.OriginKind == "" && validID(item.SenderWorkerID)
+		validOrigin := item.OriginKind == "" && validStoredMessageWorkerID(item.SenderWorkerID)
 		if item.OriginKind == "controller" {
 			validOrigin = item.SenderWorkerID == "" && !item.HistoricalImport && len(value.Items) == 1 && !value.HasMore &&
 				item.ID == value.RootMessageID && item.ReplyToMessageID == ""
 		}
-		if !validOrigin || !validID(item.ID) || item.ConversationID != id || !validStoredMessageRecipientID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
+		if !validOrigin || !validID(item.ID) || item.ConversationID != id || !validStoredMessageWorkerID(item.RecipientWorkerID) || item.ReplyToMessageID != "" && !validID(item.ReplyToMessageID) || strings.TrimSpace(item.Body) == "" || len(item.Body) > 16<<10 || !cleanText(item.CreatedAt, 64) {
 			return ConversationPage{}, invalidResponse()
 		}
 	}

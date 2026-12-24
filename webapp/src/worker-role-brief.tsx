@@ -4,8 +4,10 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { ReadState, signalFor, useWorkspace } from './workspace';
+import type { WorkerRoleBrief } from './generated/api-types';
 
 type EditInput = { actor: string; expectedRevision: number; body: string };
+type BriefDraft = Omit<EditInput, 'actor'>;
 
 // One free-text "who I am and how I work" per worker; see docs/worker-role.md.
 export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string; editable: boolean }) {
@@ -17,9 +19,10 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
     queryFn: ({ signal }) => session.api.workerRoleBrief(workerId, signalFor(session, signal)),
     staleTime: Infinity,
   });
-  const [draft, setDraft] = useState<{ expectedRevision: number; body: string }>();
+  const [draft, setDraft] = useState<BriefDraft>();
+  const slot = JSON.stringify(['worker-role-brief', workerId]);
   const action = useBrowserAction<EditInput, { id: string; revision: number; outcome: string }>(
-    JSON.stringify(['worker-role-brief', workerId]),
+    slot,
     (input, actionKey, signal) =>
       session.api.replaceWorkerRoleBrief(workerId, input.actor, input.expectedRevision, input.body, actionKey, signal),
     async () => {
@@ -28,7 +31,14 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
     },
   );
   const input = action.retained?.input ?? draft;
-  const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
+  const conflict = action.error instanceof ApiError && action.error.status === 409 &&
+    !action.error.outcomeUnknown && action.error.code === 'role_brief_revision_conflict';
+  // An independent metadata read may also have advanced while editing. Keep
+  // the conflict visible when the draft text changes, not merely the notice.
+  const needsReconcile = conflict || !action.locked && Boolean(draft && brief.data && draft.expectedRevision !== brief.data.revision);
+  const current = brief.isSuccess && !brief.isFetching && !brief.isStale && !brief.isPlaceholderData &&
+    brief.data?.worker_id === workerId && brief.data.revision !== input?.expectedRevision ? brief.data : undefined;
+  const canReconcile = editable && !action.locked && !action.busy && needsReconcile && draft && current;
   const refetchBrief = brief.refetch;
   // A known stale revision is useful even when the event feed was offline.
   // Refresh the read independently; never replace a draft or retained action.
@@ -37,8 +47,17 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   }, [conflict, action.error, refetchBrief]);
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input) return;
-    if(editable) void action.run(action.retained?.input ?? { expectedRevision:input.expectedRevision, body:input.body, actor: session.worker?.id ?? '' });
+    if (!input || !editable || action.busy || !action.locked && needsReconcile) return;
+    void action.run(action.retained?.input ?? { expectedRevision:input.expectedRevision, body:input.body, actor: session.worker?.id ?? '' });
+  }
+  function reconcile() {
+    if (!canReconcile || !draft || !current || session.controller.signal.aborted || session.actions.get(slot)) return;
+    // Adopt only the read that the user actually compared. A newer cache
+    // update or an invalidation between render and click requires another look.
+    const state = client.getQueryState<WorkerRoleBrief>(queryKey);
+    if (state?.status !== 'success' || state.fetchStatus !== 'idle' || state.isInvalidated || state.data !== current) return;
+    setDraft({ expectedRevision: current.revision, body: draft.body });
+    action.clearNotice();
   }
   return (
     <section className="panel worker-role-brief">
@@ -81,24 +100,27 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
               value={input.body}
               disabled={action.locked}
               onChange={(event) => {
-                action.clearNotice();
+                if (!needsReconcile) action.clearNotice();
                 setDraft({ expectedRevision: input.expectedRevision, body: event.target.value });
               }}
             />
           </label>
-          {conflict && (
+          {needsReconcile && (
             <p className="notice" role="alert">
               {action.locked
                 ? 'The latest retry was refused because the role brief changed.'
                 : 'The role brief changed since you opened it. Reload the current text before editing again.'}
             </p>
           )}
-          {conflict && (
+          {needsReconcile && (
             <div>
               {brief.isFetching ? <p role="status">Reading the current role brief…</p> :
-                !brief.isError && brief.data && brief.data.revision !== input.expectedRevision &&
-                <div><p className="field-note">Current role brief (revision {brief.data.revision})</p><p className="worker-role-brief-body">{brief.data.body}</p></div>}
+                current &&
+                <div><p className="field-note">Current role brief (revision {current.revision})</p><p className="worker-role-brief-body">{current.body}</p></div>}
               <button type="button" disabled={brief.isFetching} onClick={() => void refetchBrief()}>Reload current text</button>
+              {canReconcile && (
+                <button type="button" onClick={reconcile}>Use revision {current.revision} and keep my draft</button>
+              )}
             </div>
           )}
           {action.retained?.uncertain && (
@@ -110,7 +132,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <button
               className="primary"
               type="submit"
-              disabled={!editable || action.busy || (!action.locked && input.body === brief.data?.body)}
+              disabled={!editable || action.busy || (!action.locked && (needsReconcile || input.body === brief.data?.body))}
             >
               {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save role brief'}
             </button>

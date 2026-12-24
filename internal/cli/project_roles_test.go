@@ -143,3 +143,36 @@ func TestRoleExplicitHolderPreservesOptionLookingIdentity(t *testing.T) {
 		t.Fatal("explicit holder missing from local help", code, out.String(), stderr.String())
 	}
 }
+
+func TestWorkerRoleReadPreservesOptionLookingWorkerValue(t *testing.T) {
+	for _, worker := range []string{"--profile", "--profiles-file", "--profile=retained", "--profiles-file=retained"} {
+		for _, args := range [][]string{
+			{"--profile", "local", "workers", "role", "--worker", worker, "--profiles-file", "/private/profiles.json"},
+			{"--profiles-file", "/private/profiles.json", "workers", "role", "--worker", worker, "--profile", "local"},
+		} {
+			call, ok := parseInvocation(args)
+			if !ok || call.roleRead == nil || *call.roleRead != worker || call.profile != "local" || call.profilesFile != "/private/profiles.json" {
+				t.Fatalf("role target or global binding changed: %q", args)
+			}
+		}
+		call, ok := parseInvocation([]string{"workers", "role-set", "--worker", worker, "--body", "Brief", "--expect-revision", "0", "--key", "same", "--profile", "local"})
+		if !ok || call.mutation.targetWorker != worker || call.profile != "local" {
+			t.Fatalf("existing role-set target changed: %q", worker)
+		}
+	}
+	for _, args := range [][]string{
+		{"workers", "role", "--worker"},
+		{"workers", "role", "--worker", "../worker"},
+		{"workers", "role", "--worker", "retained%worker"},
+		{"workers", "role", "--worker", "worker-a", "--worker", "worker-b"},
+		{"--profile", "local", "workers", "role", "--worker", "--profile", "--profile", "another"},
+	} {
+		if _, ok := parseInvocation(args); ok {
+			t.Fatalf("invalid role read accepted: %q", args)
+		}
+	}
+	call, ok := parseInvocation([]string{"workers", "role", "--profile", "local", "--profiles-file", "/private/profiles.json"})
+	if !ok || call.roleRead == nil || *call.roleRead != "" || call.profile != "local" || call.profilesFile != "/private/profiles.json" {
+		t.Fatal("default read or genuine globals changed")
+	}
+}

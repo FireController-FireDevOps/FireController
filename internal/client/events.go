@@ -123,7 +123,7 @@ func (c *Client) validMessageEvent(value MessageEvent) bool {
 	}
 	switch value.Type {
 	case "message.sent":
-		return value.Payload.SenderWorkerID != nil && validID(*value.Payload.SenderWorkerID)
+		return value.Payload.SenderWorkerID != nil && validStoredMessageWorkerID(*value.Payload.SenderWorkerID)
 	case "message.seen", "message.acknowledged":
 		return value.Payload.SenderWorkerID == nil
 	default:
