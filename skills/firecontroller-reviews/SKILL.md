@@ -51,9 +51,13 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 - **When told to finish and close a PR's reviews,** close its lanes before pushing the last fix, or that push can start another round.
 - **Say "N more reviews",** or "N more after this" while one is pending. "More" never includes the pending one.
 
+## PR size
+
+A file limit changes how work is split, never where code belongs or what the change needs.
+
 ## Fixing related findings
 
-When findings look related, or one comes from an earlier fix on the same PR, consider the smallest shared fix plus one test covering the class, without refactoring inside the PR or moving code to fit a file limit. Record a known gap you won't fix now: route its finding, or if it has none, add a route entry with `reviews route-add` / `review_route_create`, naming the PR that should fix it if that's known.
+When findings look related, or one comes from an earlier fix on the same PR, consider the smallest shared fix plus one test covering the class, without refactoring inside the PR. Record a known gap you won't fix now: route its finding, or if it has none, add a route entry with `reviews route-add` / `review_route_create`, naming the PR that should fix it if that's known.
 
 ## Stack updates
 
