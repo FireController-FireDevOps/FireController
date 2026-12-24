@@ -1,13 +1,3 @@
-.review-history-groups {
-  display: grid;
-  gap: 24px;
-}
-.review-history-channel {
-  min-width: 0;
-}
-.review-history-channel .review-lane-heading {
-  margin-bottom: 10px;
-}
 .review-history-run-list {
   list-style: none;
   margin: 0;
@@ -166,9 +156,6 @@
   flex-wrap: wrap;
   gap: 4px 12px;
 }
-.review-history-accepted {
-  white-space: normal;
-}
 .review-timeline .review-history-age {
   font-weight: 650;
 }
@@ -231,9 +218,6 @@
 }
 .review-finding-compact-decision > strong {
   font-size: 0.73rem;
-}
-.review-finding-compact .editorial-content p {
-  margin: 6px 0;
 }
 .review-finding-compact-decision .editorial-markdown,
 .review-finding-disclosure .editorial-markdown {

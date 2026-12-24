@@ -76,13 +76,6 @@
   margin: 7px 0 0;
   color: var(--fc-text_muted, #635c58);
 }
-.review-routed-disclosure {
-  margin-top: 9px;
-  font-size: 0.8rem;
-}
-.review-routed-disclosure[open] > summary {
-  margin-bottom: 10px;
-}
 .review-routed-detail,
 .review-routed-detail > * {
   min-width: 0;
@@ -155,9 +148,6 @@
   }
   .review-routed-direction {
     gap: 4px 7px;
-  }
-  .review-routed-disclosure {
-    max-width: 100%;
   }
   .review-routed-detail pre {
     white-space: pre-wrap;
