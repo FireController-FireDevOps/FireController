@@ -133,16 +133,19 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
   const results = read.data?.project_id === session.project.id && read.data.query === query && read.data.kind === kind ? read.data : undefined;
   if (read.error && !(read.error instanceof ApiError && terminalBrowserSession(read.error)))
     return (
-      <div className="notice" role="alert">
-        <p>
-          {read.error instanceof ApiError && read.error.code === 'search_unavailable'
-            ? 'Search is starting up. Try again in a minute.'
-            : errorText(read.error)}
-        </p>
-        <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
-          Retry
-        </button>
-      </div>
+      <>
+        <div className="notice" role="alert">
+          <p>
+            {read.error instanceof ApiError && read.error.code === 'search_unavailable'
+              ? 'Search is starting up. Try again in a minute.'
+              : errorText(read.error)}
+          </p>
+          <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
+            Retry
+          </button>
+        </div>
+        {kind && paging.number > 1 && <Pager paging={paging} label="matches" busy={read.isFetching} />}
+      </>
     );
   const found = results ? results.counts.job + results.counts.note + results.counts.finding : 0;
   return (
