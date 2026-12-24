@@ -262,6 +262,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			if requestedWait > 0 {
 				defer func() { response = noteWaitCap(response, requestedWait) }()
 			}
+			raw = restoreIDPrefixes(tool.schema, raw)
 			if tool.name == connectorProjectsTool {
 				// Reuse the existing strict zero-argument contract.
 				args, err = parseArguments("context", raw)

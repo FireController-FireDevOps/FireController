@@ -56,7 +56,7 @@ func reviewBatchDefinitions() []definition {
 	decision := object(map[string]any{"finding": finding, "disposition": decisionDisposition, "reason": text, "expected_route_revision": revision}, "finding", "disposition", "reason")
 	fix := object(map[string]any{"finding": finding, "expected_sha": map[string]any{"type": "string", "pattern": "^(|[a-f0-9]{40})$", "maxLength": 40, "description": expectedFixSHADescription}, "fix_sha": map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$", "minLength": 40, "maxLength": 40, "description": "Full 40-character lowercase hexadecimal fix commit SHA; abbreviations are rejected."}, "proof_note": text}, "finding", "expected_sha", "fix_sha", "proof_note")
 	fields := func(item map[string]any) map[string]any {
-		return object(map[string]any{"evidence_id": id, "idempotency_key": id, "expected_revision": revision, "items": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "evidence_id", "idempotency_key", "expected_revision", "items")
+		return object(map[string]any{"evidence_id": prefixedID("review_evidence_"), "idempotency_key": id, "expected_revision": revision, "items": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "evidence_id", "idempotency_key", "expected_revision", "items")
 	}
 	return []definition{
 		{"review_findings_decide", "Atomically decide 1–100 explicitly selected unique native findings with one revision and idempotency key. Every disposition/reason is explicit; routed source corrections retain route guards. One compact receipt, no implicit finalization, provider work or retry. " + reviewguidance.Guidance, fields(decision)},

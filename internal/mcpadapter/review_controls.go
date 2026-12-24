@@ -389,9 +389,9 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 }
 
 func reviewControlDefinitions() []definition {
-	routeID := map[string]any{"type": "string", "minLength": 45, "maxLength": 45, "pattern": "^review_route_[a-f0-9]{32}$"}
+	routeID := prefixedID("review_route_")
 	pull := map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}
-	id := map[string]any{"type": "string", "minLength": 48, "maxLength": 48, "pattern": "^review_evidence_[a-f0-9]{32}$"}
+	id := prefixedID("review_evidence_")
 	key := map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Explicit printable ASCII idempotency key; retain the same key and exact request after an unknown outcome. Never generated or automatically retried."}
 	revision := map[string]any{"type": "integer", "minimum": 0, "maximum": int64(math.MaxInt64 - 1), "description": "Explicit current adjudication revision; zero selects the initial undecided state."}
 	finding := map[string]any{"type": "integer", "minimum": 0, "maximum": 99, "description": "Explicit zero-based finding index from the immutable evidence, from 0 through 99."}
@@ -419,6 +419,8 @@ func reviewControlDefinitions() []definition {
 }
 
 func reviewExecutionDefinitions() []definition {
+	refreshID := prefixedID("review_refresh_")
+	refreshID["description"] = "Full retained source-refresh ID, including review_refresh_ prefix; copy it unchanged from its receipt or assessment."
 	schema := func(properties map[string]any, required ...string) map[string]any {
 		result := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 		if len(required) > 0 {
@@ -436,7 +438,7 @@ func reviewExecutionDefinitions() []definition {
 			"include_ci":                      map[string]any{"type": "boolean", "default": false, "description": "Collect required checks for the selected base branch. not_required means no required checks; optional workflows may still run or fail and are not assessed. Ordinary reads remain provider-free."},
 			"wait_seconds":                    map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds, "default": 2, "description": "Wait for terminal facts up to this many seconds; zero requests an immediate receipt. Extends this source-refresh call budget only."},
 		}, "idempotency_key", "expected_configuration_revision", "pull_number", "head_sha")},
-		{"review_source_refresh_read", "Read one explicit retained source-refresh operation. Local provider-free read; no automatic polling or source refresh.", schema(map[string]any{"refresh_id": map[string]any{"type": "string", "minLength": 47, "maxLength": 47, "pattern": "^review_refresh_[a-f0-9]{32}$", "description": "Full retained source-refresh ID, including review_refresh_ prefix; copy it unchanged from its receipt or assessment."}}, "refresh_id")},
+		{"review_source_refresh_read", "Read one explicit retained source-refresh operation. Local provider-free read; no automatic polling or source refresh.", schema(map[string]any{"refresh_id": refreshID}, "refresh_id")},
 		{"review_source_policy_assess", "Read current project review policy as of a retained source observation for one PR. Local provider-free read; no current remote-source verification, CI or merge-readiness verdict.", schema(map[string]any{"pull_number": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}}, "pull_number")},
 		{"review_source_readiness", "Read one retained as-of readiness assessment using current local policy. Required CI covers the selected base branch, not optional workflow health; GitHub merge-state gates remain separate. Provider-free, compact selected-PR read; no refresh, polling or merge authorization.", schema(map[string]any{"pull_number": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}}, "pull_number")},
 		{"review_source_ci_assess", "Read retained required-CI assessment for the selected base branch of one PR; requires a completed source refresh with include_ci or readiness. For current CI checking, use wait_for_ci: it returns required-check details using the final merge branch gate without a separate source refresh. Optional diagnostics names required contexts and distinguishes selected CheckRuns from same-name Commit Statuses. not_required means no required checks; optional workflows are not assessed. Local provider-free read; reports observation age and applicability, never merge readiness.", schema(map[string]any{"pull_number": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647}, "diagnostics": map[string]any{"type": "boolean", "default": false, "description": "Include at most 128 retained required-context outcomes and selected check/status identities, without fetching GitHub."}}, "pull_number")},
