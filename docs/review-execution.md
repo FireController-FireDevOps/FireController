@@ -583,9 +583,15 @@ One rule decides what happens to a review that a restart, a stop or a refused lo
 | --- | --- |
 | Nothing paid was sent: the attempt was still preparing, or was admitted and never recorded its launch | The same request returns to its queue, with its identity, place, requester, options and any cooldown. The next attempt repeats every check, so a closed PR, a moved head or a finished round still stops it. |
 | Only the free allowance question is out: its comment is confirmed, no answer is retained, and that question's [reply wait](behaviour-register.md#b01-hosted-reply-wait-backs-off-then-re-asks-once) can still run for more than a minute | The request holds as `hosted_allowance_reply_pending` and keeps watching that same question, with the deadline counted from the question. Otherwise the first row applies. |
-| A review may have been sent: the launch was recorded | It is only watched and recovered. It keeps its reservation and is never sent again. |
+| A review may have been sent: the launch was recorded | It is only watched and recovered, and keeps its reservation. It is sent again only when its comment [proves lost](#lost-hosted-requests). |
 
 A graceful stop before the launch decides nothing; it leaves the attempt as a killed process would, and startup applies the rule. When the database refuses a local write under load, a known result is recorded again after a short pause, and an attempt without one, or whose launch could not be recorded, is settled by the same rule. The daemon and its other reviews keep running. If an unrecorded launch still cannot be settled after about 45 seconds of retries, that request ends as `failed` / `admission_changed`, unsent, rather than stopping the daemon. Only the worker that owned the attempt does this, after its driver returned. An attempt that may have been sent, a provider answer that could not be retained, and any other storage fault still stop the daemon for startup recovery.
+
+#### Lost Hosted requests
+
+A Hosted request whose connection failed while its comment was being posted, or that a restart caught at that moment, is `uncertain` until the PR is read. If the exact comment is there, the review carries on under it. If two complete readings of the PR do not contain it, the first at least a minute after the stop and the second at least a minute later, nothing was asked: the attempt ends `failed` / `hosted_request_lost` and its reservation is released, so other PRs carry on. An incomplete reading, a conflicting comment or any retained trace of the request decides nothing.
+
+Automatic scheduling then asks again for the same PR as after any other [fault stop](review-scheduling.md), with growing gaps. Only when those retries run out does the PR's Hosted lane wait, and the PR's review owner (the coordinator when it has none) and the operators are told what to check. In the rare case that GitHub shows the first comment even later, CodeRabbit may review the PR twice.
 
 A request returns to its queue at most three times, counted across replaced bases. After that, or when its allowance facts are damaged, it is cancelled as `supervisor_interrupted`.
 

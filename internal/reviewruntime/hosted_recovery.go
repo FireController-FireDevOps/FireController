@@ -331,8 +331,17 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	trigger, err := reviewprovider.RecoverHostedTrigger(retained.Snapshot.IssueComments, true, intent, retained.PostingActor, retained.EarliestPosting, retained.Snapshot.ObservedAt)
 	if err != nil || trigger.State != "adopted" {
 		result.Reason = trigger.Reason
+		if err == nil && settle && attempt.State == "uncertain" && attempt.ExternalID == "" && trigger.Reason == "trigger_not_proven" {
+			// The PR was read in full and our comment is not there.
+			lost, err := engine.ReleaseLostHosted(ctx, project, attempt.ID, attempt.Revision, snapshot.ObservedAt)
+			if lost {
+				result.State, result.Reason = "failed", reviewexec.HostedRequestLostReason
+			}
+			return result, err
+		}
 		return result, err
 	}
+	engine.ForgetLostHosted(attempt.ID)
 	result.TriggerCommentID = trigger.CommentID
 	externalID := strconv.FormatInt(trigger.CommentID, 10)
 	if attempt.ExternalID != "" && attempt.ExternalID != externalID {

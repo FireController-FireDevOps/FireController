@@ -844,6 +844,9 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	for _, s := range stops {
 		detail := fmt.Sprintf("%s PR #%d: the %s review stopped %s (%s %s) and nothing newer has run. This is not a normal wait; check the operation, fix the cause and request the review again.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.state, s.reason)
+		if s.reason == reviewexec.HostedRequestLostReason {
+			detail = fmt.Sprintf("%s PR #%d: FireController keeps losing the connection while asking CodeRabbit for a Hosted review, last %s. Its request comment is not on the PR, so nothing was asked and no review was used. Only this PR waits. Check that GitHub accepts a comment on the PR, then request the review again (review_request).", s.project, s.pull, ago(now, s.updated))
+		}
 		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id, severity: "warning", detail: detail})
 		// Automatic retries have run out (or never applied), so the PR's
 		// owner hears too: operators alone left lanes on "Tried this commit"
