@@ -64,7 +64,7 @@ Main tab headings use one shared size, line height and spacing below navigation,
 
 The Workers page has one line per worker: the name, which opens the worker's page, and Inbox. Retiring is on the worker's own page, which counts only what is in the way, each count linking to its list. The Health list shows when each issue was first and last seen and how often; the issue's own page adds notices, pushes and reminders.
 
-The identity side of the joined hero uses the selected project-introduction layout: category when configured, project name and repository, and short introduction when configured. It has no link of its own to the overview: the Project tab opens it. The [presentation contract](project-presentation.md#project-introduction) owns its per-project text and defaults. The review-head side keeps the shared PR renderer.
+The identity side of the joined hero uses the selected project-introduction layout: category when configured, project name and repository, and short introduction when configured. When the project is published, its name links to the public page and shows a small ↗; otherwise the name is plain text. The Project tab opens the private overview. The [presentation contract](project-presentation.md#project-introduction) owns its per-project text and defaults. The review-head side keeps the shared PR renderer.
 
 ## Editorial Project page
 

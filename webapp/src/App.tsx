@@ -1496,18 +1496,31 @@ export function ProjectIdentityHero({
   repository,
   category,
   introduction,
+  publicHref,
 }: {
   name: string;
   repository: string;
   category?: string;
   introduction?: string;
+  /** Where the public page opens, when the project is published. */
+  publicHref?: string;
 }) {
   const href = githubRepositoryURL(repository);
   return (
     <section className="hero project-identity project-introduction">
       <div className="hero-project">
         {category && <p className="project-introduction-category">{category}</p>}
-        <h1>{name}</h1>
+        {/* The heading stays just the name; the link inside says where it goes. */}
+        <h1 aria-label={publicHref ? name : undefined}>
+          {publicHref ? (
+            <Link className="project-identity-link" to={publicHref} aria-label={`${name}, public page`}>
+              {name}
+              <span className="project-identity-arrow">{'\u00a0'}↗</span>
+            </Link>
+          ) : (
+            name
+          )}
+        </h1>
         <p className="repository">
           {href ? (
             <a href={href} target="_blank" rel="noreferrer noopener">
@@ -1710,6 +1723,7 @@ export function Workspace({
         repository={session.project.repository}
         category={presentation?.headings.hero_eyebrow}
         introduction={presentation?.headings.hero_description}
+        publicHref={session.project.published ? `${home}/project?view=public` : undefined}
       />
     </DeliveryHero>
   );

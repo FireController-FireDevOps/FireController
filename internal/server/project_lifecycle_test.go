@@ -255,3 +255,37 @@ func TestProjectFollowsRepositoryTransfer(t *testing.T) {
 		t.Fatal("other project changed", got["repository"])
 	}
 }
+
+// The website links a project's name to its public page only while there is one.
+func TestProjectSaysWhenItIsPublished(t *testing.T) {
+	f := setup(t)
+	project := f.project(t, "owner/one")
+	other := f.project(t, "owner/two")
+	published := func(id string) bool {
+		t.Helper()
+		one := require(t, request(f.handler, "GET", "/api/v1/projects/"+id, f.admin, "", "", ""), 200)["published"] == true
+		for _, item := range require(t, request(f.handler, "GET", "/api/v1/projects", f.admin, "", "", ""), 200)["items"].([]any) {
+			if row := item.(map[string]any); row["id"] == id && (row["published"] == true) != one {
+				t.Fatalf("the list and the project disagree: %v", row)
+			}
+		}
+		return one
+	}
+	if published(project) {
+		t.Fatal("a project that was never published says it is")
+	}
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(statement, project); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error) VALUES(?,1,'one',1,'{}','','',1,'','')`)
+	if !published(project) || published(other) {
+		t.Fatal("want only the published project to say so")
+	}
+	exec(`UPDATE project_publications SET enabled=0 WHERE project_id=?`)
+	if published(project) {
+		t.Fatal("an unpublished project still says it is published")
+	}
+}

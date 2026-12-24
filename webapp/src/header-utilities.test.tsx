@@ -73,8 +73,23 @@ describe('project header utilities', () => {
     expect(html).toContain('Category &lt;literal&gt;');
     expect(html).toContain('Project description &lt;literal&gt;');
     expect(html).not.toContain('Project overview');
+    expect(html).toContain('<h1>Project</h1>');
     const empty = renderToStaticMarkup(<ProjectIdentityHero name="Project" repository="owner/repo" />);
     expect(empty).not.toContain('project-introduction-category');
     expect(empty).not.toContain('project-introduction-text');
+  });
+  it('links the name to the public page only when there is one', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <ProjectIdentityHero
+          name="Project"
+          repository="owner/repo"
+          publicHref="/projects/example/project?view=public"
+        />
+      </MemoryRouter>,
+    );
+    expect(html).toMatch(
+      /<h1 aria-label="Project"><a [^>]*aria-label="Project, public page"[^>]*href="\/projects\/example\/project\?view=public"[^>]*>Project<span/u,
+    );
   });
 });

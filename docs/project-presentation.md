@@ -35,7 +35,7 @@ The canonical JSON configuration is at most 16 KiB, within the existing API requ
 
 ## Project introduction
 
-The private joined hero shows the project name and repository, an optional category (`headings.hero_eyebrow`) and an optional short introduction (`headings.hero_description`). These reuse the existing per-project presentation text used by the published hero; there is no second introduction record or extra service read. Only explicit category/introduction values appear in the private hero: missing values omit the text instead of inserting generic interface copy. Values remain bounded literal text and use the project’s hero colours. Appearance edits affect current private views; public appearance still changes only through its existing deliberate publication boundary.
+The private joined hero shows the project name and repository, an optional category (`headings.hero_eyebrow`) and an optional short introduction (`headings.hero_description`). A published project's name links to its public page. These reuse the existing per-project presentation text used by the published hero; there is no second introduction record or extra service read. Only explicit category/introduction values appear in the private hero: missing values omit the text instead of inserting generic interface copy. Values remain bounded literal text and use the project’s hero colours. Appearance edits affect current private views; public appearance still changes only through its existing deliberate publication boundary.
 
 ## Suggested maximum PR size
 

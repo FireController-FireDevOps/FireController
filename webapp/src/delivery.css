@@ -697,6 +697,23 @@
   color: var(--fc-hero_muted, #f5c8c2);
   margin: 0 0 12px;
 }
+.project-identity .project-identity-link {
+  color: inherit;
+  text-decoration: none;
+}
+.project-identity .project-identity-link:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+}
+.project-identity-arrow {
+  font-size: 0.6em;
+}
+/* Leaves room for the arrow beside an ordinary one-word name. */
+@media (max-width: 360px) {
+  .hero.project-identity h1:has(.project-identity-link) {
+    font-size: 8.5vw;
+  }
+}
 .project-introduction-text {
   max-width: 37ch;
   font-size: 1.05rem;
