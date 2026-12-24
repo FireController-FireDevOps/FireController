@@ -90,12 +90,13 @@ describe('read-only coordination rendering', () => {
 
 describe('note URL filter admission', () => {
   it('rejects invalid scopes, enums, dependency flags and phase byte/control bounds locally', () => {
-    const invalid = ['worker_id=', 'worker_id=a+b', 'worker_id=_worker', 'job_id=..', 'job_id=a%2Fb', 'status=', 'status=bogus', 'kind=', 'kind=bogus', 'include_assigned_jobs=true', 'include_assigned_jobs=1', 'phase=', 'phase=+++', 'worker_id=one&worker_id=two', 'status=all&status=pending', 'include_assigned_jobs=false&include_assigned_jobs=true'];
+    const invalid = ['worker_id=', 'worker_id=a+b', 'worker_id=..', 'worker_id=a%2Fb', 'job_id=..', 'job_id=a%2Fb', 'status=', 'status=bogus', 'kind=', 'kind=bogus', 'include_assigned_jobs=true', 'include_assigned_jobs=1', 'phase=', 'phase=+++', 'worker_id=one&worker_id=two', 'status=all&status=pending', 'include_assigned_jobs=false&include_assigned_jobs=true'];
     for (const query of invalid) expect(parseNoteFilters(new URLSearchParams(query)), query).toBeUndefined();
     for (const phase of ['a'.repeat(201), '長'.repeat(67), '😀'.repeat(51), 'a\nb', 'a\u0085b']) expect(parseNoteFilters(new URLSearchParams({phase}))).toBeUndefined();
   });
   it('preserves valid exact API filters and accepts the 200-byte unicode boundary', () => {
     expect(parseNoteFilters(new URLSearchParams())).toEqual({});
+    for (const worker_id of ['_worker', 'legacy.worker', 'legacy:worker', '工作']) expect(parseNoteFilters(new URLSearchParams({worker_id}))).toEqual({worker_id});
     for (const job_id of ['-job', 'legacy.job', '工作']) expect(parseNoteFilters(new URLSearchParams({job_id}))).toEqual({job_id});
     const values = {worker_id:'worker_one',job_id:'job_two',phase:' phase & examine ',kind:'source',status:'all',include_assigned_jobs:'true'};
     expect(parseNoteFilters(new URLSearchParams(values))).toEqual({...values,include_assigned_jobs:true});

@@ -55,10 +55,12 @@ async function installFont(context) {
 // only counts once the server refused the cookie or the form stayed.
 // Standalone function passed into the page; full capture begins at document
 // y=0, whereas viewport capture uses the current viewport coordinates.
-export function captureLoadingState({ full, maxFullHeight }) {
+export function captureLoadingState({ full, maxFullHeight, frame = false }) {
   const root = document.documentElement;
   const visible = (node) => {
     const box = node.getBoundingClientRect();
+    const visibility = getComputedStyle(node).visibility;
+    if (visibility === 'hidden' || visibility === 'collapse') return false;
     const offset = full ? scrollY : 0;
     const boundary = full ? Math.min(root.scrollHeight, maxFullHeight) : innerHeight;
     return box.width > 0 && box.height > 0 && box.top + offset < boundary && box.bottom + offset > 0;
@@ -70,7 +72,9 @@ export function captureLoadingState({ full, maxFullHeight }) {
   ].some(visible);
   const signedIn = Boolean(document.querySelector('nav.navigation'));
   const signInForm = Boolean(document.querySelector('#project-credential'));
-  return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
+  return frame
+    ? { waiting, signedIn, signInForm, height: root.scrollHeight, scrolled: Math.round(scrollY) }
+    : { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
 async function settle(page, deadline, captureDeadline, evaluationBudget, refused, full, authenticated) {
@@ -223,30 +227,60 @@ export async function capture(browser, { origin, target, size, full = false, coo
       .catch(() => null);
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
     requireOrigin(response.url());
-    const state = await settle(page, Math.min(settleCutoff, Date.now() + settleBudget), observationCutoff, settleBudget, failures.refused, full, Boolean(cookie || binding));
+    let state = await settle(page, Math.min(settleCutoff, Date.now() + settleBudget), observationCutoff, settleBudget, failures.refused, full, Boolean(cookie || binding));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
-    await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
-    const height = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.documentElement.scrollHeight);
-    const { viewport } = SIZES[size];
-    requireOrigin();
-    const remaining = captureDeadline - Date.now();
-    if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
-    const image = await page.screenshot({
-      timeout: remaining,
-      ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
+    // A picture and its text must describe one settled main-frame identity.
+    // Never retry into another route, even if it has the same height, or
+    // accept a transient navigation that returned to the original URL.
+    const settledURL = page.url();
+    let navigated = false;
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame()) navigated = true;
     });
-    const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
-    requireOrigin();
-    return {
-      image,
-      text,
-      page: new URL(page.url()).pathname,
-      state,
-      page_height: height,
-      cut_off: height > (full ? MAX_FULL_HEIGHT : viewport.height),
-      failed_requests: failures.requests(),
+    const requireFrameIdentity = () => {
+      requireOrigin();
+      if (navigated || page.url() !== settledURL)
+        stop('The page changed during capture. No picture was taken.');
     };
+    await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
+    const { viewport } = SIZES[size];
+    const readFrame = async () => {
+      requireFrameIdentity();
+      const frame = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT, frame: true });
+      requireFrameIdentity();
+      if (frame.signInForm || (Boolean(cookie || binding) && !frame.signedIn))
+        stop('The page asked for a sign-in. The view-only key may not cover this project.');
+      return frame;
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const before = await readFrame();
+      const { height } = before;
+      const remaining = captureDeadline - Date.now();
+      if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
+      const image = await page.screenshot({
+        timeout: remaining,
+        ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
+      });
+      requireFrameIdentity();
+      const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
+      const after = await readFrame();
+      if (before.waiting || after.waiting) state = 'still-loading';
+      if (height !== after.height) {
+        if (attempt === 1) stop('The page layout changed during capture. No picture was taken.');
+        state = 'still-loading';
+        continue;
+      }
+      return {
+        image,
+        text,
+        page: new URL(page.url()).pathname,
+        state,
+        page_height: height,
+        cut_off: height > (full ? MAX_FULL_HEIGHT : viewport.height),
+        failed_requests: failures.requests(),
+      };
+    }
   } finally {
     await context.close();
   }

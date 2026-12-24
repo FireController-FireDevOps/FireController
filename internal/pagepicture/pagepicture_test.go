@@ -82,7 +82,7 @@ func setup(t *testing.T) *fixture {
 	lifetime, stop := context.WithCancel(t.Context())
 	f.stop = stop
 	t.Cleanup(stop)
-	f.handler = &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: Config{Enabled: true, Service: browser.URL, Origin: site}, turn: make(chan struct{}, 1), waiting: make(chan struct{}, waitingLimit+1), wait: 5 * time.Second, client: browser.Client()}
+	f.handler = &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: Config{Enabled: true, Service: browser.URL, Origin: site}, wait: 5 * time.Second, client: browser.Client()}
 	f.handler.register(f.mux)
 	return f
 }
@@ -159,6 +159,21 @@ func TestOffUnavailableAndFailedAnswers(t *testing.T) {
 	}
 }
 
+func (f *fixture) queued() int {
+	f.handler.mu.Lock()
+	defer f.handler.mu.Unlock()
+	return len(f.handler.queue)
+}
+
+func (f *fixture) awaitQueued(t *testing.T, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); f.queued() != n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("queue never reached %d (got %d)", n, f.queued())
+		}
+	}
+}
+
 func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 	f := setup(t)
 	type answer struct {
@@ -167,17 +182,12 @@ func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 	}
 	done := make(chan answer, 32)
 	ask := func(agent int, page string) {
-		held := len(f.handler.waiting)
+		held := f.queued()
 		go func() {
 			done <- answer{page, f.getAs(t.Context(), fmt.Sprint(agentToken, "agent-", agent), "project-a", "worker", "page="+page+"&size=desktop")}
 		}()
-		for deadline := time.Now().Add(5 * time.Second); len(f.handler.waiting) == held; {
-			if time.Now().After(deadline) {
-				t.Fatal("request never joined the line")
-			}
-			time.Sleep(time.Millisecond)
-		}
-		time.Sleep(20 * time.Millisecond) // Let it block on its turn before the next.
+		// The queue insertion is the actual FIFO admission point.
+		f.awaitQueued(t, held+1)
 	}
 	pages := []string{"delivery", "settings", "jobs", "changes", "health", "workers", "notes", "inbox", "reviews"}
 	for i, page := range pages {
@@ -191,7 +201,11 @@ func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 		if len(f.asked) > 1 {
 			t.Fatal("two pictures at once")
 		}
-		<-f.asked
+		request := <-f.asked
+		expectedPath, ok := (pagepicturemodel.Request{Page: page, Size: "desktop"}).Path("project-a")
+		if !ok || request["path"] != expectedPath {
+			t.Fatalf("capture %d received %v, want %s", i, request["path"], page)
+		}
 		status := 200
 		if i == 1 {
 			status = 502 // A failed picture does not stop the line.
@@ -204,11 +218,86 @@ func TestRequestsTakeTurnsAndTheLineIsBounded(t *testing.T) {
 
 	// A wait that would outlast the tool's time gets a busy answer.
 	f.handler.wait = 30 * time.Millisecond
-	f.handler.turn <- struct{}{}
+	holder := f.handler.join("test-holder")
+	defer f.handler.leave(holder)
 	code(t, f.get(t.Context(), "project-a", "worker", jobsPage), 429, pagepicturemodel.CodeBusy)
 	if len(f.asked) != 0 {
 		t.Fatal("a request that gave up reached the browser")
 	}
+}
+
+func TestPictureAdmissionGrantsOnlyTheFirstQueuedTurn(t *testing.T) {
+	h := &handler{callers: make(map[string]int)}
+	first := h.join("first")
+	middle := h.join("middle")
+	last := h.join("last")
+	if first == nil || middle == nil || last == nil {
+		t.Fatal("admission unexpectedly refused")
+	}
+	// The first admitted request has not yet attempted to read its ready
+	// channel; a later request cannot steal its turn.
+	select {
+	case <-last.ready:
+		t.Fatal("later admission obtained the first turn")
+	default:
+	}
+	h.leave(middle)
+	select {
+	case <-last.ready:
+		t.Fatal("canceling a queued request released the held turn")
+	default:
+	}
+	select {
+	case <-first.ready:
+	default:
+		t.Fatal("first admission was not granted its turn")
+	}
+	h.leave(first)
+	select {
+	case <-last.ready:
+	default:
+		t.Fatal("next live admission did not receive its turn")
+	}
+	h.leave(last)
+	if len(h.queue) != 0 || len(h.callers) != 0 {
+		t.Fatal("queue or caller slots leaked")
+	}
+}
+
+func TestCanceledQueuedPictureDoesNotBlockTheNextAdmission(t *testing.T) {
+	f := setup(t)
+	done := make(chan *httptest.ResponseRecorder, 3)
+	ask := func(ctx context.Context, page string) {
+		go func() { done <- f.get(ctx, "project-a", "worker", "page="+page+"&size=desktop") }()
+	}
+	ask(t.Context(), "jobs")
+	<-f.asked
+	canceled, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ask(canceled, "notes")
+	f.awaitQueued(t, 2)
+	ask(t.Context(), "reviews")
+	f.awaitQueued(t, 3)
+	cancel()
+	code(t, <-done, 429, pagepicturemodel.CodeBusy)
+	f.awaitQueued(t, 2)
+	// Its per-caller slot was released; a new request can join behind reviews.
+	ask(t.Context(), "inbox")
+	f.awaitQueued(t, 3)
+	f.reply <- 200
+	if got := <-done; got.Code != 200 {
+		t.Fatalf("holder failed: %d %s", got.Code, got.Body)
+	}
+	for _, page := range []string{"reviews", "inbox"} {
+		if got := <-f.asked; got["path"] != "/projects/project-a/"+page {
+			t.Fatalf("capture %v, want %s", got["path"], page)
+		}
+		f.reply <- 200
+		if got := <-done; got.Code != 200 {
+			t.Fatalf("capture failed: %d %s", got.Code, got.Body)
+		}
+	}
+	f.awaitQueued(t, 0)
 }
 
 // Turning the setting off, or stopping the daemon, also ends requests that are
@@ -217,18 +306,11 @@ func TestWaitingRequestsEndWithTheDaemon(t *testing.T) {
 	f := setup(t)
 	done := make(chan *httptest.ResponseRecorder, 2)
 	ask := func() { done <- f.get(t.Context(), "project-a", "worker", jobsPage) }
-	joined := func(n int) {
-		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); len(f.handler.waiting) != n; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatal("the line never reached", n)
-			}
-		}
-	}
+
 	go ask()
 	<-f.asked
 	go ask()
-	joined(2)
+	f.awaitQueued(t, 2)
 	f.stop()
 	for range 2 {
 		select {
