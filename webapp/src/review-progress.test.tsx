@@ -474,6 +474,22 @@ describe('current round progress', () => {
 });
 
 describe('pending review stages', () => {
+  it('says a review is queued until it starts', () => {
+    const box = (changes: object, started = false) =>
+      renderToStaticMarkup(
+        <ReviewProgressView
+          value={{ ...current, pending: 1, pending_execution: 1, pending_adjudication: 0, ...changes }}
+          started={started}
+        />,
+      );
+    const queued_since = '2026-12-24T01:40:00Z';
+    expect(box({ queued_since })).toContain('<span>1 queued</span>');
+    expect(box({ queued_since })).not.toContain('awaiting review result');
+    expect(box({ queued_since, pending: 2, pending_execution: 2 })).toContain('2 queued');
+    // Once one has started, the wording stays as it was.
+    expect(box({ queued_since, pending: 2, pending_execution: 2 }, true)).toContain('2 awaiting review result');
+    expect(box({}, true)).toContain('1 awaiting review result');
+  });
   it('distinguishes result collection from completed results awaiting adjudication', () => {
     const awaiting = renderToStaticMarkup(
       <ReviewProgressView value={{ ...current, pending: 1, pending_execution: 0, pending_adjudication: 1 }} />,

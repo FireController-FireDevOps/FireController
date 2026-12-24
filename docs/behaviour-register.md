@@ -272,9 +272,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Pending review results lead the lane status box
 
-- **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details.
-- **Origin.** The user, 13 Dec 2026.
-- **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
+- **Rule.** When a [review lane](browser-experience.md) has a pending execution count and no current status, adjudication or fixes label, the first line shows the awaiting-result count and the second line shows the round allowance and its details. A review that has not started yet reads "1 queued" instead of "1 awaiting review result".
+- **Origin.** The user, 13 Dec 2026; "queued" until it starts, the user, 24 Dec 2026.
+- **Pinned by.** `webapp/src/review-progress.test.tsx` checks the queued wording. `webapp/src/review-three-line-pill.test.tsx` checks a verified Hosted request after it starts running.
 
 ### B33 Derived-data backfills run online after startup
 
