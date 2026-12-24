@@ -537,6 +537,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `work_style_read` | read | |
 | `work_style_set` | manager | |
 | `worker_create` | write | |
+| `worker_inboxes_list` | read | |
 | `worker_pause_history` | read | |
 | `worker_pause_read` | read | |
 | `worker_pause_replace` | write | |
