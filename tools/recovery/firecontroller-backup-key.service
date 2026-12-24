@@ -2,7 +2,6 @@
 Description=Keep the backup key, a restore note and the set-up files beside the offsite backups
 Wants=network-online.target
 After=network-online.target
-OnFailure=firecontroller-backup-key-alert.service
 
 [Service]
 Type=oneshot
@@ -16,6 +15,7 @@ TimeoutStartSec=45m
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
+ReadWritePaths=/var/lib/firecontroller/operator-health
 ProtectHome=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

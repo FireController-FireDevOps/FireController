@@ -243,7 +243,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_checkpoint_publish"], expected["review_checkpoint_read"], expected["review_checkpoint_recover"] = true, true, true
 			expected["review_subagent_record"], expected["review_subagent_read"], expected["review_subagent_update"] = true, true, true
 			expected["health_issues_list"], expected["health_issue_read"], expected["health_issue_resolve"] = true, true, true
-			expected["health_settings_read"], expected["health_test_push"], expected["health_issue_report"] = true, true, true
+			expected["health_settings_read"], expected["health_test_push"], expected["health_issue_report"], expected["health_phone_alerts_list"] = true, true, true, true
 			expected["worker_startup_receipt"] = true
 			expected["review_next_read"], expected["review_progress_read"], expected["health_stuck_work_list"] = true, true, true
 			expected["backup_health_read"], expected["health_computers_list"], expected["job_changes_list"] = true, true, true

@@ -30,20 +30,28 @@ type Pusher struct {
 
 // LoadPusher reads one https URL from a private regular file.
 func LoadPusher(path string) (*Pusher, error) {
+	target, err := loadPrivateURL(path)
+	if err != nil {
+		return nil, err
+	}
+	return NewPusher(target, nil), nil
+}
+
+func loadPrivateURL(path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 || info.Size() > maxPushURLBytes {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
 	target := strings.TrimSpace(string(raw))
 	parsed, err := url.Parse(target)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(target, " \t\r\n") {
-		return nil, errPushConfig
+		return "", errPushConfig
 	}
-	return NewPusher(target, nil), nil
+	return target, nil
 }
 
 // NewPusher is also the test seam for a loopback receiver.

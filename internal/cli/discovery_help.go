@@ -21,7 +21,7 @@ var discoveryGroups = map[string]string{
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list people set history",
-	"health":                    "list read stuck backups computers resolve settings test-push report",
+	"health":                    "list read stuck backups computers phone-alerts resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
@@ -262,12 +262,14 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "history":
 			args = "NAME [--limit N] [--cursor CURSOR]"
 		}
-	case "health list", "health read", "health resolve", "health settings", "health test-push", "health report":
+	case "health list", "health read", "health resolve", "health settings", "health phone-alerts", "health test-push", "health report":
 		out.Documentation = "docs/instance-health.md"
 		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Change the home and operators with fc settings set settings.health.operations_home (instance administrator) and settings.health.operators (also the home project's managers). Writes generate a key when omitted."
 		switch strings.TrimPrefix(operation, "health ") {
 		case "list":
 			args = "[--all] [--limit N]"
+		case "phone-alerts":
+			args = "[--limit N]"
 		case "read":
 			args = "ISSUE_ID"
 		case "resolve":

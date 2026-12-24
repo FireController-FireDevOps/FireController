@@ -1338,6 +1338,7 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
         },
       );
     case 'health': {
+      if (path === 'health/phone-alerts') return ok(at.reads[path] ?? { items: [] });
       if (path === 'health/computers') return ok(at.reads[path] ?? { project_id: at.project.id, items: [] });
       const list = quietHealth(at);
       const issues = list.issues as Listed[];

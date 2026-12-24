@@ -20,7 +20,7 @@ type healthToolCall struct {
 
 func healthTool(name string) bool {
 	switch name {
-	case "health_issues_list", "health_issue_read", "health_issue_resolve", "health_settings_read", "health_test_push", "health_issue_report":
+	case "health_issues_list", "health_issue_read", "health_issue_resolve", "health_settings_read", "health_phone_alerts_list", "health_test_push", "health_issue_report":
 		return true
 	}
 	return false
@@ -70,6 +70,11 @@ func healthArguments(name string, data json.RawMessage) (arguments, error) {
 		valid = in.IssueID != nil && in.All == nil && in.Limit == nil && in.Note == nil && in.Key == nil
 	case "health_issue_resolve":
 		valid = in.IssueID != nil && in.Note != nil && in.Key != nil && in.All == nil && in.Limit == nil
+	case "health_phone_alerts_list":
+		valid = in.IssueID == nil && in.All == nil && in.Note == nil && in.Key == nil && (in.Limit == nil || *in.Limit >= 1 && *in.Limit <= 200)
+		if in.Limit != nil {
+			call.limit = *in.Limit
+		}
 	case "health_settings_read":
 		valid = in.IssueID == nil && in.All == nil && in.Limit == nil && in.Note == nil && in.Key == nil
 	case "health_test_push":
@@ -109,6 +114,8 @@ func executeHealthTool(ctx context.Context, service *client.Client, call *health
 		return service.HealthIssue(ctx, call.id)
 	case "health_issue_resolve":
 		return service.ResolveHealthIssue(ctx, call.key, call.id, call.note)
+	case "health_phone_alerts_list":
+		return service.HealthPhoneAlerts(ctx, call.limit)
 	case "health_settings_read":
 		return service.HealthSettings(ctx)
 	case "health_issue_report":
@@ -132,6 +139,7 @@ func healthDefinitions() []definition {
 		{"health_issues_list", "List instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof, wake problems, reported controller faults): open ones by default, or recent ones of every state with all. Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Read-only.", object(map[string]any{"all": map[string]any{"type": "boolean"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "page": map[string]any{"type": "boolean", "description": "Read the first page, with page.next_cursor for the next one."}, "cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "page.next_cursor from the previous page; keep all and limit the same."}})},
 		{"health_issue_read", "Read one instance health issue with its detail, notice and push times. A controller_fault also carries its triage bundle: GitHub's and CodeRabbit's last answers for the PR, deploys in the last 24h, the same fault earlier this week, matching log lines and a rule-based likely cause. Read-only.", object(map[string]any{"issue_id": issue}, "issue_id")},
 		{"health_issue_resolve", "Close one open instance health issue by hand with a short note, for kinds that do not clear themselves. Supersedes its pending operator notices.", object(map[string]any{"issue_id": issue, "note": map[string]any{"type": "string", "minLength": 1, "maxLength": 300}, "idempotency_key": key}, "issue_id", "note", "idempotency_key")},
+		{"health_phone_alerts_list", "List the health alerts FireController sent to the operators' phone, newest first: when, title, text and the health issue behind each. Keeps the newest 200 for 90 days. The outside monitor's own site-down alert is not in it. Read-only.", object(map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "description": "50 unless given."}})},
 		{"health_settings_read", "Read the operations home project, its operator workers and whether a phone push topic is configured. Read-only. Change them with setting_set settings.health.operations_home and settings.health.operators (instance scope).", object(map[string]any{})},
 		{"health_issue_report", "Tell whoever runs this FireController about a problem, from any project. Use kind controller_fault when FireController itself misbehaves: a wrong or missing import, a recovery or command refused when the facts say it should work, an internal error, or access the agent lacks (a connector grant or credential). Put the operation, attempt or other FireController ID in reference and the error code plus key facts in detail. Do not message a worker for this. wake_failed and wake_stuck are for the wake helper. A repeated open of the same kind and reference only bumps the one open issue; resolved closes it. Warning, critical after 24 hours open.", object(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"controller_fault", "wake_failed", "wake_stuck"}}, "state": map[string]any{"type": "string", "enum": []string{"open", "resolved"}}, "detail": map[string]any{"type": "string", "maxLength": 300}, "reference": map[string]any{"type": "string", "pattern": "^[a-z]+(_[a-z]+)*_[0-9a-f]{32}$"}, "idempotency_key": key}, "kind", "state", "idempotency_key")},
 		{"health_test_push", "Send one 'FireController test alert' phone push to the configured topic, at most once a minute.", object(map[string]any{"idempotency_key": key}, "idempotency_key")},
