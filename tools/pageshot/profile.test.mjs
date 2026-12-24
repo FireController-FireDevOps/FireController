@@ -186,3 +186,30 @@ test('portable entry check handles Node without import.meta.main and preserves i
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('foreign protocol-relative page refuses with the existing CLI diagnostic', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-foreign-'));
+  try {
+    const profiles = path.join(directory, 'profiles.json');
+    const credential = path.join(directory, 'viewer.token');
+    const output = path.join(directory, 'pictures');
+    const script = fileURLToPath(new URL('./pageshot.mjs', import.meta.url));
+    await writeFile(credential, 'synthetic-private-key', { mode: 0o600 });
+    await writeFile(profiles, JSON.stringify({ profiles: {
+      'page-shot': {
+        server_url: 'https://controller.invalid', instance_id: 'synthetic-instance',
+        project_id: 'synthetic-project', credential_file: 'viewer.token',
+      },
+    } }), { mode: 0o600 });
+    const result = spawnSync(process.execPath, [script, '//example.invalid/',
+      '--profiles-file', profiles, '--out', output], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /^Unknown page "\/\/example\.invalid\/"/u);
+    assert.ok(!result.stderr.includes('synthetic-private-key'));
+    await assert.rejects(lstat(output), { code: 'ENOENT' });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
