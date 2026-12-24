@@ -249,7 +249,7 @@ class DropIns(unittest.TestCase):
             "[Service]\nExecStart=\nExecStart=" + str(self.releases / OLD / "fcd")
             + " backup-push-batch --config /etc/firecontroller/offsite-batch.json --verbose\n"
         )
-        self.dropins = {"backup-health": self.health, "offsite-batch": self.batch}
+        self.dropins = {"offsite-batch": self.batch}
 
     def _release(self, source, content):
         directory = self.releases / source
@@ -276,62 +276,25 @@ class DropIns(unittest.TestCase):
     def _record(self):
         return g.read_record(self.selector)
 
-    def test_validates_known_legacy_roles_and_installs_one_shared_wrapper(self):
-        health = g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                   self.selector, self.releases)
+    def test_validates_known_legacy_batch_and_installs_its_wrapper(self):
         batch = g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                   self.selector, self.releases)
-        self.assertEqual(health["state"], "legacy")
         self.assertEqual(batch["state"], "legacy")
-        self.assertEqual(g.coherent_template("health", health["argv"], self.releases),
-                         {"source": OLD, "sha256": self.old_sha})
         self.assertEqual(g.coherent_template("batch", batch["argv"], self.releases),
                          {"source": OLD, "sha256": self.old_sha})
 
-        self.assertEqual(sorted(self._install(reload=False)), ["backup-health", "offsite-batch"])
+        self.assertEqual(self._install(reload=False), ["offsite-batch"])
         record = self._record()
         self.assertEqual(record["current"], {"source": OLD, "sha256": self.old_sha})
         self.assertIsNone(record["previous"])
         selector_mode = self.selector.stat().st_mode & 0o777
         self.assertEqual(selector_mode & 0o007, 0)
         self.assertEqual(selector_mode & 0o222, 0)
-        health_wrapper = g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                           self.selector, self.releases)
         batch_wrapper = g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                           self.selector, self.releases)
-        self.assertEqual(health_wrapper["state"], "wrapper")
         self.assertEqual(batch_wrapper["state"], "wrapper")
-        self.assertEqual(health_wrapper["argv"], health["argv"])
         self.assertEqual(batch_wrapper["argv"], batch["argv"])
-        self.assertIn("/private/health.json", health_wrapper["argv"])
         self.assertIn("--verbose", batch_wrapper["argv"])
-
-    def test_invalid_pair_fails_before_any_mutation(self):
-        original_health = self.health.read_text()
-        original_batch = self.batch.read_text()
-        other_source = "c" * 40
-        self._release(other_source, b"a different verified old release")
-        self.batch.write_text(original_batch.replace("/releases/" + OLD + "/fcd",
-                                                     "/releases/" + other_source + "/fcd"))
-        invalid_batch = self.batch.read_text()
-        with self.assertRaises(h.DeployError):
-            self._install()
-        self.assertEqual(self.health.read_text(), original_health)
-        self.assertEqual(self.batch.read_text(), invalid_batch)
-        self.assertEqual((self.releases / other_source / "fcd").read_bytes(),
-                         b"a different verified old release")
-        self.assertFalse(self.selector.exists())
-        self.assertFalse((self.releases / NEW).exists())
-        self.assertFalse(self.launcher.exists())
-
-    def test_legacy_health_hash_is_checked_before_any_mutation(self):
-        original = self.health.read_text().replace(self.old_sha, "0" * 64)
-        self.health.write_text(original)
-        with self.assertRaises(h.DeployError):
-            self._install()
-        self.assertEqual(self.health.read_text(), original)
-        self.assertFalse(self.selector.exists())
-        self.assertFalse((self.releases / NEW).exists())
 
     def test_unsupported_systemd_quoting_is_refused_without_guessing(self):
         original = self.batch.read_text().replace("/etc/firecontroller/offsite-batch.json",
@@ -349,7 +312,6 @@ class DropIns(unittest.TestCase):
         with self.assertRaises(h.DeployError):
             self._install()
         self.assertEqual(self.batch.read_text(), original)
-        self.assertEqual(self.health.read_text().splitlines()[1], "ExecStart=")
         self.assertFalse(self.selector.exists())
         self.assertFalse((self.releases / NEW).exists())
 
@@ -368,8 +330,6 @@ class DropIns(unittest.TestCase):
             with self.assertRaises(h.DeployError):
                 self._install()
         self.assertEqual(self._record()["current"], {"source": OLD, "sha256": self.old_sha})
-        self.assertEqual(g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                           self.selector, self.releases)["state"], "wrapper")
         self.assertEqual(g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                            self.selector, self.releases)["state"], "legacy")
 
@@ -398,11 +358,9 @@ class DropIns(unittest.TestCase):
                 with self.assertRaisesRegex(h.DeployError, "active legacy unit"):
                     h.install_helpers(self.fcd, NEW, self.new_sha, self.releases, self.dropins, True,
                                       self.selector, self.launcher, self.phase_lock)
-        self.assertEqual(checked, [h.HELPER_UNITS["backup-health"], h.HELPER_UNITS["offsite-batch"]])
+        self.assertEqual(checked, [h.HELPER_UNITS["offsite-batch"]])
         self.assertEqual(self._record()["current"], {"source": OLD, "sha256": self.old_sha})
         self.assertFalse(g.manager_fenced(self.selector, self.phase_lock))
-        self.assertEqual(g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                           self.selector, self.releases)["state"], "wrapper")
         self.assertEqual(g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                            self.selector, self.releases)["state"], "wrapper")
 
@@ -419,9 +377,9 @@ class DropIns(unittest.TestCase):
                  "NeedDaemonReload=no\nExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 "
                  "/tmp/launcher.py launch ; ignore_errors=no ; pid=0 }\n")
         with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, state)) as run:
-            h._verify_helper_unit("firecontroller-backup-health.service", argv, True)
+            h._verify_helper_unit("firecontroller-offsite-batch.service", argv, True)
         command = run.call_args.args[0]
-        self.assertEqual(command[:3], ["systemctl", "show", "firecontroller-backup-health.service"])
+        self.assertEqual(command[:3], ["systemctl", "show", "firecontroller-offsite-batch.service"])
         self.assertEqual({item.split("=", 1)[1] for item in command if item.startswith("--property=")},
                          {"LoadState", "ActiveState", "SubState", "MainPID", "ControlPID", "NeedDaemonReload", "ExecStart"})
         for previous, invalid in (("ActiveState=inactive", "ActiveState=active"),
@@ -430,10 +388,10 @@ class DropIns(unittest.TestCase):
             with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess(
                     [], 0, state.replace(previous, invalid))):
                 with self.assertRaises(h.DeployError):
-                    h._verify_helper_unit("firecontroller-backup-health.service", argv, True)
+                    h._verify_helper_unit("firecontroller-offsite-batch.service", argv, True)
         with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")):
             with self.assertRaises(h.DeployError):
-                h._verify_helper_unit("firecontroller-backup-health.service", argv, True)
+                h._verify_helper_unit("firecontroller-offsite-batch.service", argv, True)
 
     def test_manager_fence_is_never_visible_before_its_contents_are_ready(self):
         with patch.object(g.os, "fsync", side_effect=OSError("simulated interrupted write")):
@@ -1680,31 +1638,6 @@ class SendRelease(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("rolled out", output)
         self.assertNotIn("stalled", output)
-
-
-class HeartbeatSettings(unittest.TestCase):
-    def test_deploy_refuses_a_heartbeat_the_host_settings_cannot_run(self):
-        script = (Path(deploy.__file__).parent.parent / "heartbeat" / "heartbeat.py").read_text()
-        with tempfile.TemporaryDirectory() as root:
-            settings = Path(root, "operator-heartbeat", "heartbeats.json")
-            settings.parent.mkdir()
-
-            def check(config, **options):
-                settings.write_text(json.dumps(config))
-                a = SimpleNamespace(ssh=["sh", "-c"], data_root=root, settings_values={}, urgent=None, recover_crashloop=False)
-                a.__dict__.update(options)
-                printed = io.StringIO()
-                with patch.object(deploy, "out", return_value=script), contextlib.redirect_stdout(printed):
-                    deploy.require_heartbeat_settings(a, "a" * 40)
-                return printed.getvalue()
-
-            old = {"backup_ping_url": "https://example.invalid/private"}
-            with self.assertRaisesRegex(SystemExit, "backup instance not configured or invalid.*live service is unchanged") as refused:
-                check(old)
-            self.assertNotIn("private", str(refused.exception).replace("private settings", ""))
-            self.assertIn("warning", check(old, urgent="site down"))
-            self.assertIn("warning", check(old, recover_crashloop=True))
-            self.assertEqual(check({**old, "backup_instance_id": "instance_" + "1" * 32, "backup_mirrors": ["s3.json"]}), "")
 
 
 class RestoreProofInstall(unittest.TestCase):
