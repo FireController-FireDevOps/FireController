@@ -115,14 +115,18 @@ test('canonical same-origin 404 remains NoPage, but foreign 404 refuses capture'
   }
 });
 
-function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '' } = {}) {
+function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false } = {}) {
   const page = fakePage();
   const calls = { closed: 0, screenshots: 0, fonts: 0 };
   page.goto = async () => ({ ok: () => true, status: () => 200, url: () => page.url() });
-  page.waitForTimeout = async () => {};
+  let loadingReads = 0;
+  page.waitForTimeout = async () => { if (nearDeadline) await new Promise(resolve => setTimeout(resolve, 35)); };
   page.evaluate = async (fn) => {
     if (fn === captureLoadingState ? stuck === 'loading' : (String(fn).includes('scrollHeight') && stuck === 'height') || (String(fn).includes('body.innerText') && stuck === 'text')) return new Promise(() => {});
-    if (fn === captureLoadingState) return { waiting: false, signedIn, signInForm, shape: '900:12' };
+    if (fn === captureLoadingState) {
+      if (nearDeadline && ++loadingReads === 2) await new Promise(resolve => setTimeout(resolve, 35));
+      return { waiting: false, signedIn, signInForm, shape: '900:12' };
+    }
     if (String(fn).includes('document.fonts.ready')) {
       calls.fonts++;
       if (stuckFonts) return new Promise(() => {});
@@ -166,4 +170,11 @@ test('hanging loading, height and text evaluation end safely and close the conte
     assert.equal(f.calls.closed, 1);
     assert.equal(f.calls.screenshots, stuck === 'text' ? 1 : 0);
   }
+});
+
+test('a healthy final observation may finish just after the soft settle window', async () => {
+  const f = fakeCapture({ signedIn: true, nearDeadline: true });
+  const result = await capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 60, cookie: {name:'fixture',value:'fixture'} });
+  assert.equal(result.state, 'still-loading');
+  assert.deepEqual(f.calls, { closed: 1, screenshots: 1, fonts: 1 });
 });

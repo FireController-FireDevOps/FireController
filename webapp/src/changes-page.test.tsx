@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router';
+import { MemoryRouter, Route, Routes, useParams } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Api } from './api';
 import { changeDays, ChangesPage } from './changes-page';
@@ -95,3 +95,24 @@ it('accepts exact newest-first changes but refuses invalid dates, order, scope o
   ])
     await expect(readChanges(invalid)).rejects.toMatchObject({ code: 'invalid_response' });
 });
+
+it.each(['legacy.job', '工作', 'retained:job'])(
+  'links the retained job identity to the single Job detail route: %s',
+  (jobId) => {
+    const html = page([change(jobId, new Date())]);
+    const href = '/projects/one/jobs/' + encodeURIComponent(jobId);
+    expect(html).toContain('href="' + href + '"');
+    function Detail() {
+      return <div>{useParams().jobId}</div>;
+    }
+    expect(
+      renderToStaticMarkup(
+        <MemoryRouter initialEntries={[href]}>
+          <Routes>
+            <Route path="/projects/:projectId/jobs/:jobId" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>,
+      ),
+    ).toContain('<div>' + jobId + '</div>');
+  },
+);

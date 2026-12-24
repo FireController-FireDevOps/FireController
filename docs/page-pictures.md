@@ -62,3 +62,5 @@ Going back to a FireController version from before page pictures needs `--page-p
 The service holds no key and stores nothing. Give it its own container with a memory limit of 1 GB, a read-only root filesystem with a small writable `/tmp`, no added privileges, no cluster token, no secrets and no data volume. Allow connections in only from FireController, and out only to FireController. The browser also blocks direct foreign requests and refuses captured foreign content; this is not a substitute for network-level isolation of HTTP redirects.
 
 For the length of one picture it receives a sign-in that can read one project, so treat it as part of FireController: don't share it with anything else, and keep the link between them on a private network.
+
+HTTP is not encrypted, so use it only when both run on the same machine. For a service on another machine, put a TLS proxy in front of it and give its `https` address to `--page-picture-service`, and set the page picture origin to FireController's own `https` address without `FC_PAGE_PICTURE_CONNECT_TO`.
