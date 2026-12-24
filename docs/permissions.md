@@ -125,6 +125,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/queue-priority` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/queue-sorting` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/queue/active` | client | read | |
+| `GET /api/v1/projects/{project_id}/reviews/record-holds` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/rounds/progress` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/rounds/{pull_number}/{channel}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/routed-findings` | client | read | |
@@ -238,8 +239,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/retained-recovery` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/settlement` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/attempts/{attempt_id}/unread-release` | client | write | |
-| `GET /api/v1/projects/{project_id}/reviews/record-holds` | client | read | |
-| `POST /api/v1/projects/{project_id}/reviews/record-holds/fix` | client | write | Only the worker that holds the project's coordinator role, or someone who manages the project. |
 | `POST /api/v1/projects/{project_id}/reviews/ci-passes` | client | write | Only the worker that holds the project's coordinator role. |
 | `POST /api/v1/projects/{project_id}/reviews/ci/named-watch` | client | write | Requires the current unpaused static worker connector; no OAuth or browser credentials. |
 | `POST /api/v1/projects/{project_id}/reviews/ci/watch` | client | read | |
@@ -268,6 +267,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue-priority` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue/edits` | client | write | |
+| `POST /api/v1/projects/{project_id}/reviews/record-holds/fix` | client | write | Only the worker that holds the project's coordinator role, or someone who manages the project. |
 | `POST /api/v1/projects/{project_id}/reviews/requests` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/rounds/adoption/apply` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/rounds/adoption/preview` | client | write | |
@@ -452,8 +452,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_checkpoint_publish` | write | |
 | `review_checkpoint_read` | read | |
 | `review_checkpoint_recover` | write | |
-| `review_record_holds` | read | |
-| `review_record_fix` | write | Only the worker that holds the project's coordinator role, or someone who manages the project. |
 | `review_ci_pass` | write | Only the worker that holds the project's coordinator role. |
 | `review_deferred_list` | read | |
 | `review_evidence_read` | read | |
@@ -500,6 +498,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_queue_remove` | write | |
 | `review_queue_reorder` | write | |
 | `review_queue_restore` | write | |
+| `review_record_fix` | write | Only the worker that holds the project's coordinator role, or someone who manages the project. |
+| `review_record_holds` | read | |
 | `review_request` | write | |
 | `review_round_adoption_apply` | write | |
 | `review_round_adoption_preview` | write | |

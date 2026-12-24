@@ -76,6 +76,9 @@ func TestCLIDraftProbeDamagedWaitDoesNotStarveOtherProject(t *testing.T) {
 				return reviewprovider.Repository{}, errors.New("source unavailable")
 			}}
 			driver := &draftWaitDriver{reader: reader}
+			driver.prepare = func(context.Context, Operation, Configuration, Attempt) (Preparation, error) {
+				return Preparation{}, sourceHold("synthetic_isolation_hold")
+			}
 			drivers := map[string]Driver{"test-capability": driver}
 			tables := []string{"review_execution_config", "receipts"}
 			before := make(map[string]string)
