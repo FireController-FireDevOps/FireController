@@ -37,14 +37,14 @@ test('foreign HTTP response refuses capture even if the top-level URL remains un
   assert.throws(check, /No picture was taken/);
 });
 
-test('full loading check includes only the actual captured document height', () => {
+test('loading check intersects the actual captured width and height', () => {
   const definitions = {};
   const save = (key, value) => {
     definitions[key] = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   };
-  let top = 1000;
-  const node = { getBoundingClientRect: () => ({ width: 10, height: 20, top, bottom: top + 20 }) };
+  let top = 1000, left = 10;
+  const node = { getBoundingClientRect: () => ({ width: 10, height: 20, top, bottom: top + 20, left, right: left + 10 }) };
   save('document', {
     documentElement: { scrollHeight: 20000 },
     body: { innerText: 'text' },
@@ -52,15 +52,17 @@ test('full loading check includes only the actual captured document height', () 
     querySelector: () => null,
   });
   save('innerHeight', 900);
+  save('innerWidth', 500);
+  save('scrollX', 0);
   save('scrollY', 0);
   let visibility = 'visible';
   save('getComputedStyle', () => ({ visibility }));
   try {
-    const waiting = (full) => captureLoadingState({full, maxFullHeight: MAX_FULL_HEIGHT}).waiting;
+    const waiting = (full) => captureLoadingState({full, maxFullHeight: MAX_FULL_HEIGHT, maxFullWidth:390}).waiting;
     assert.equal(waiting(false), false);
     assert.equal(waiting(true), true);
-    assert.equal(captureLoadingState({full:false, maxFullHeight: MAX_FULL_HEIGHT, frame:true}).waiting, false);
-    assert.equal(captureLoadingState({full:true, maxFullHeight: MAX_FULL_HEIGHT, frame:true}).waiting, true);
+    assert.equal(captureLoadingState({full:false, maxFullHeight: MAX_FULL_HEIGHT, maxFullWidth:390, frame:true}).waiting, false);
+    assert.equal(captureLoadingState({full:true, maxFullHeight: MAX_FULL_HEIGHT, maxFullWidth:390, frame:true}).waiting, true);
     top = MAX_FULL_HEIGHT;
     assert.equal(waiting(true), false);
     top = MAX_FULL_HEIGHT - 1;
@@ -70,6 +72,30 @@ test('full loading check includes only the actual captured document height', () 
     top = 50;
     assert.equal(waiting(false), true);
     assert.equal(waiting(true), true);
+    globalThis.scrollY = 0;
+    left = 500;
+    assert.equal(waiting(false), false);
+    assert.equal(waiting(true), false);
+    left = 499;
+    assert.equal(waiting(false), true);
+    assert.equal(waiting(true), false);
+    left = 390;
+    assert.equal(waiting(true), false);
+    left = 389;
+    assert.equal(waiting(true), true);
+    left = -10;
+    assert.equal(waiting(false), false);
+    assert.equal(waiting(true), false);
+    left = -9;
+    assert.equal(waiting(false), true);
+    assert.equal(waiting(true), true);
+    left = -50;
+    globalThis.scrollX = 100;
+    assert.equal(waiting(false), false);
+    assert.equal(waiting(true), true);
+    globalThis.scrollY = 899.6;
+    const frame = captureLoadingState({full:false,maxFullHeight:MAX_FULL_HEIGHT,maxFullWidth:390,frame:true});
+    assert.equal(frame.scrolled, 899.6);
     for (const hidden of ['hidden', 'collapse']) {
       visibility = hidden;
       assert.equal(waiting(true), false);
@@ -223,7 +249,7 @@ test('slow navigation and a continually loading page preserve the final capture 
   assert.equal(closed, true);
 });
 
-function changingFrame({ persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '' } = {}) {
+function changingFrame({ persistent = false, loseAuth = false, scrollDrift = false, loading = '', navigate = '', scrollOffset, horizontalDrift = false, heightOverride } = {}) {
   const page = fakePage();
   const calls = { screenshots: [], closed: false, scrolls: [] };
   page.goto = async () => ({ ok: () => true, status: () => 200, url: () => page.url() });
@@ -234,9 +260,9 @@ function changingFrame({ persistent = false, loseAuth = false, scrollDrift = fal
     if (source.includes('window.scrollTo')) { calls.scrolls.push(arg); return true; }
     if (source.includes('document.fonts.ready')) return;
     if (source.includes('scrollHeight')) {
-      const height = scrollDrift ? 1800 : loading || navigate ? 7900 : 7900 + 200 * (persistent ? calls.screenshots.length : Math.min(1,calls.screenshots.length));
+      const height = heightOverride ?? (scrollOffset !== undefined || horizontalDrift || scrollDrift ? 1800 : loading || navigate ? 7900 : 7900 + 200 * (persistent ? calls.screenshots.length : Math.min(1,calls.screenshots.length)));
       const waiting = loading === 'before' ? calls.screenshots.length === 0 : loading === 'after' && calls.screenshots.length > 0;
-      const frame = { height, waiting, scrolled: scrollDrift ? 800 + 100 * Math.min(1,calls.screenshots.length) : 0, signedIn: !loseAuth || calls.screenshots.length === 0, signInForm: loseAuth && calls.screenshots.length > 0 };
+      const frame = { height, waiting, scrolled: scrollDrift ? 800 + 100*Math.min(1,calls.screenshots.length) : scrollOffset ?? 0, scrolledX: horizontalDrift ? Math.min(1,calls.screenshots.length)*10 : 0, signedIn: !loseAuth || calls.screenshots.length === 0, signInForm: loseAuth && calls.screenshots.length > 0 };
       if (source.includes('querySelector')) return frame;
       return frame;
     }
@@ -306,5 +332,30 @@ test('same-origin route changes or transient main navigation cannot pair a pictu
     await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', cookie: {name:'fixture',value:'fixture'} }), /No picture was taken/);
     assert.equal(f.calls.screenshots.length, 1);
     assert.equal(f.calls.closed, true);
+  }
+});
+
+test('viewport cutoff reports only content below its actual stable scroll position', async () => {
+  for (const [scrollOffset, cutOff] of [[900, false], [899.6, true], [0, true]]) {
+    const f = changingFrame({scrollOffset});
+    const result = await capture(f.browser, {origin,target:'/projects/p',size:'desktop',cookie:{name:'fixture',value:'fixture'}});
+    assert.equal(result.cut_off, cutOff);
+    assert.equal(f.calls.screenshots.length, 1);
+  }
+  for (const [heightOverride, cutOff] of [[7900,false],[8100,true]]) {
+    const f = changingFrame({scrollOffset:7000,heightOverride});
+    const result = await capture(f.browser, {origin,target:'/projects/p',size:'desktop',full:true,cookie:{name:'fixture',value:'fixture'}});
+    assert.equal(result.cut_off, cutOff);
+    assert.equal(f.calls.screenshots[0].clip.y, 0);
+  }
+});
+
+test('viewport scroll drift discards the first picture and remeasures once', async () => {
+  for (const options of [{scrollDrift:true},{horizontalDrift:true}]) {
+    const f = changingFrame(options);
+    const result = await capture(f.browser,{origin,target:'/projects/p',size:'desktop',cookie:{name:'fixture',value:'fixture'}});
+    assert.equal(result.image.toString(),'2');
+    assert.equal(result.state,'still-loading');
+    assert.equal(f.calls.screenshots.length,2);
   }
 });
