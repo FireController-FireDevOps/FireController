@@ -121,7 +121,7 @@ func (e *Engine) supervise(ctx context.Context, owned map[string]Driver, skipped
 					return
 				}
 				started := e.dispatchStarts.Load()
-				if err := e.processNext(workCtx, owned); err != nil {
+				if err := e.unlessUnreadable(workCtx, e.processNext(workCtx, owned), ""); err != nil {
 					select {
 					case failures <- err:
 					default:
@@ -644,6 +644,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			continue
 		}
 		e.dispatchStarts.Add(1)
+		defer e.driveReview(o.ID)() // This pass ends with the one it started.
 		// The operation retained its exact configuration revision; StartAttempt
 		// has checked that any intervening queue changes are strictly after this target.
 		c, err := e.configurationRevision(ctx, o.ProjectID, o.ConfigurationRevision)
@@ -689,7 +690,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			}
 			var recoverable *PreparationRecoveryError
 			if errors.As(err, &recoverable) {
-				return err
+				return e.unlessUnreadable(ctx, err, o.ID)
 			}
 			var issuedGate *IssuedHostedAllowanceGateError
 			if errors.As(err, &issuedGate) {

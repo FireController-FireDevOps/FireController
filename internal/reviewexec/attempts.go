@@ -742,109 +742,29 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 			if skipped[x.id] || selected != nil && !selected[x.id] {
 				continue
 			}
-			a, err := readAttempt(ctx, tx, x.project, x.id)
-			if err != nil {
+			settle := func() error {
+				operation, err := e.recoverInterruptedAttempt(ctx, tx, x.project, x.id, selected != nil, now)
+				if err == nil && operation != "" {
+					changed = append(changed, operation)
+				}
 				return err
 			}
-			o, err := readOperation(ctx, tx, x.project, a.OperationID)
-			if err != nil {
-				return err
-			}
-			unlaunched, err := launchPending(ctx, tx, o, a)
-			if err != nil {
-				return err
-			}
-			if selected != nil && a.State != "preparing" && !unlaunched {
+			if selected != nil {
+				if err := settle(); err != nil {
+					return err
+				}
 				continue
 			}
-			if a.State == "preparing" && o.Channel == "hosted" {
-				record, readErr := readHostedAllowanceRecord(ctx, tx, o, a)
-				if readErr != nil && !interruptedAllowanceUnavailable(readErr) {
-					return readErr
-				}
-				if readErr == nil && record.Input.Observation.State == "cooldown_observed" && record.Input.Observation.RetryNotBefore.After(e.sampleExecutionTime()) {
-					_, scheduleErr := e.scheduleHostedCooldown(ctx, tx, x.project, x.id, a.Revision)
-					if scheduleErr == nil {
-						changed = append(changed, a.OperationID)
-						continue
-					}
-					var refusal *core.Error
-					if !errors.As(scheduleErr, &refusal) || refusal.Code != "review_cooldown_elapsed" {
-						return scheduleErr
-					}
-				}
-			}
-			if a.State == "preparing" && o.Channel == "cli" {
-				record, readErr := readCLIAllowanceRecord(ctx, tx, o, a)
-				if readErr != nil && !interruptedAllowanceUnavailable(readErr) {
-					return readErr
-				}
-				if readErr == nil && record.Observation.Remaining == 0 {
-					if _, err := e.scheduleCLICooldown(ctx, tx, x.project, x.id, a.Revision); err != nil {
-						return err
-					}
-					changed = append(changed, a.OperationID)
-					continue
-				}
-			}
-			if a.State == "preparing" || unlaunched {
-				settled, err := e.settleInterruptedPreparation(ctx, tx, o, a, now)
-				if err != nil {
-					return err
-				}
-				if settled {
-					changed = append(changed, a.OperationID)
-					continue
-				}
-			}
-			at, err := attemptRecordingStamp(ctx, tx, o, &a, now)
+			// One damaged review must not keep the service from starting.
+			refused, err := unlessRefused(ctx, tx, settle)
 			if err != nil {
 				return err
 			}
-			interruptedPreparation := a.State == "preparing" && a.Anchor == nil && a.Intent == "" && a.ExternalID == "" || unlaunched
-			state, reason := "uncertain", "supervisor_interrupted"
-			if a.State == "active" && o.Channel == "hosted" {
-				confirmed, err := confirmedHostedRestart(ctx, tx, a, o)
-				if err != nil {
-					return err
-				}
-				if confirmed {
-					// This is local observer ownership, not another provider action.
-					// A retained handoff already selects the same observer on restart.
-					if o.Reason == "supervisor_resumed" || o.Reason == "trigger_recovered" {
-						continue
-					}
-					state, reason = "active", "supervisor_resumed"
-				}
-			}
-			if a.State == "preparing" || unlaunched {
-				state = "cancelled"
-			}
-			a.State = state
-			a.Revision++
-			if _, err = tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state=?,revision=? WHERE id=?`, state, a.Revision, a.ID); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,reason=?,revision=revision+1,updated_at=? WHERE id=?`, state, reason, at, a.OperationID); err != nil {
-				return err
-			}
-			if state == "cancelled" {
-				if _, err = tx.ExecContext(ctx, `DELETE FROM review_execution_reservations WHERE attempt_id=?`, a.ID); err != nil {
+			if refused != nil {
+				if err := e.leaveUnreadableAttempt(ctx, tx, x.project, x.id, now, refused); err != nil {
 					return err
 				}
 			}
-			if err = e.transitionRow(ctx, tx, a, reason, at); err != nil {
-				return err
-			}
-			if e.publishQueue != nil && interruptedPreparation {
-				if err = publishStoppedOperationNotice(ctx, tx, o, state, reason, true); err != nil {
-					return err
-				}
-			}
-			if err = core.AppendEvent(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.operation_updated", o.ID, o.Revision+1, struct{}{}); err != nil {
-				return err
-			}
-			changed = append(changed, a.OperationID)
 		}
 		if selected != nil {
 			return nil // One local settlement proves nothing about other processes.
@@ -857,6 +777,111 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 		}
 	}
 	return err
+}
+
+// recoverInterruptedAttempt settles one attempt that a stop interrupted. It
+// returns the request it changed, or "".
+func (e *Engine) recoverInterruptedAttempt(ctx context.Context, tx *sql.Tx, project, id string, selectedOnly bool, now time.Time) (string, error) {
+	a, err := readAttempt(ctx, tx, project, id)
+	if err != nil {
+		return "", err
+	}
+	o, err := readOperation(ctx, tx, project, a.OperationID)
+	if err != nil {
+		return "", err
+	}
+	unlaunched, err := launchPending(ctx, tx, o, a)
+	if err != nil {
+		return "", err
+	}
+	if selectedOnly && a.State != "preparing" && !unlaunched {
+		return "", nil
+	}
+	if a.State == "preparing" && o.Channel == "hosted" {
+		record, readErr := readHostedAllowanceRecord(ctx, tx, o, a)
+		if readErr != nil && !interruptedAllowanceUnavailable(readErr) {
+			return "", readErr
+		}
+		if readErr == nil && record.Input.Observation.State == "cooldown_observed" && record.Input.Observation.RetryNotBefore.After(e.sampleExecutionTime()) {
+			_, scheduleErr := e.scheduleHostedCooldown(ctx, tx, project, id, a.Revision)
+			if scheduleErr == nil {
+				return a.OperationID, nil
+			}
+			var refusal *core.Error
+			if !errors.As(scheduleErr, &refusal) || refusal.Code != "review_cooldown_elapsed" {
+				return "", scheduleErr
+			}
+		}
+	}
+	if a.State == "preparing" && o.Channel == "cli" {
+		record, readErr := readCLIAllowanceRecord(ctx, tx, o, a)
+		if readErr != nil && !interruptedAllowanceUnavailable(readErr) {
+			return "", readErr
+		}
+		if readErr == nil && record.Observation.Remaining == 0 {
+			if _, err := e.scheduleCLICooldown(ctx, tx, project, id, a.Revision); err != nil {
+				return "", err
+			}
+			return a.OperationID, nil
+		}
+	}
+	if a.State == "preparing" || unlaunched {
+		settled, err := e.settleInterruptedPreparation(ctx, tx, o, a, now)
+		if err != nil {
+			return "", err
+		}
+		if settled {
+			return a.OperationID, nil
+		}
+	}
+	at, err := attemptRecordingStamp(ctx, tx, o, &a, now)
+	if err != nil {
+		return "", err
+	}
+	interruptedPreparation := a.State == "preparing" && a.Anchor == nil && a.Intent == "" && a.ExternalID == "" || unlaunched
+	state, reason := "uncertain", "supervisor_interrupted"
+	if a.State == "active" && o.Channel == "hosted" {
+		confirmed, err := confirmedHostedRestart(ctx, tx, a, o)
+		if err != nil {
+			return "", err
+		}
+		if confirmed {
+			// This is local observer ownership, not another provider action.
+			// A retained handoff already selects the same observer on restart.
+			if o.Reason == "supervisor_resumed" || o.Reason == "trigger_recovered" {
+				return "", nil
+			}
+			state, reason = "active", "supervisor_resumed"
+		}
+	}
+	if a.State == "preparing" || unlaunched {
+		state = "cancelled"
+	}
+	a.State = state
+	a.Revision++
+	if _, err = tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state=?,revision=? WHERE id=?`, state, a.Revision, a.ID); err != nil {
+		return "", err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE review_operations SET state=?,reason=?,revision=revision+1,updated_at=? WHERE id=?`, state, reason, at, a.OperationID); err != nil {
+		return "", err
+	}
+	if state == "cancelled" {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM review_execution_reservations WHERE attempt_id=?`, a.ID); err != nil {
+			return "", err
+		}
+	}
+	if err = e.transitionRow(ctx, tx, a, reason, at); err != nil {
+		return "", err
+	}
+	if e.publishQueue != nil && interruptedPreparation {
+		if err = publishStoppedOperationNotice(ctx, tx, o, state, reason, true); err != nil {
+			return "", err
+		}
+	}
+	if err = core.AppendEvent(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.operation_updated", o.ID, o.Revision+1, struct{}{}); err != nil {
+		return "", err
+	}
+	return a.OperationID, nil
 }
 
 // endRestartedCLIExecutions records the restart as proof that every uncertain

@@ -29,7 +29,7 @@ func EnsureSchema(ctx context.Context, store *core.Store) error {
 		case "review_execution":
 			steps = [][]string{core.AttemptStartedAheadStep}
 		case "review_scheduling":
-			steps = [][]string{core.MergeCIPassStep}
+			steps = [][]string{core.MergeCIPassStep, core.RecordFixesStep}
 		}
 		if err := store.EnsureSchema(ctx, domain, steps...); err != nil {
 			return err

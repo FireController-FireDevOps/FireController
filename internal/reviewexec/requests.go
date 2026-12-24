@@ -89,8 +89,14 @@ func (e *Engine) configure(ctx context.Context, scope core.Scope, key string, c 
 		if revision > 0 {
 			var err error
 			previous, _, err = readConfiguration(ctx, tx, scope.ProjectID)
-			if err != nil {
-				return nil, err
+			if damaged, failure := damagedRecord(ctx, err); failure != nil {
+				return nil, failure
+			} else if damaged {
+				// Set up again from the last settings that can be read, if any.
+				if previous, _, _, err = e.lastReadableConfiguration(ctx, tx, scope.ProjectID); err != nil {
+					return nil, err
+				}
+				settingsFixed = settingsFixed && previous.CapabilityID != ""
 			}
 		}
 		if c.QueueSortMode != "" && !e.queueSortingWrites {

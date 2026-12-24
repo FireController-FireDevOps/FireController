@@ -395,24 +395,17 @@ func (e *Engine) ConfigurePullScheduling(ctx context.Context, scope core.Scope, 
 	}
 	out, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.pull_scheduling", Target: strconv.FormatInt(pull, 10), Key: key, Request: input}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		old, err := readPullScheduling(ctx, tx, scope.ProjectID, pull)
-		if err != nil {
-			return nil, err
+		if damaged, failure := damagedRecord(ctx, err); failure != nil {
+			return nil, failure
+		} else if damaged {
+			if old.Revision, err = keepLostPause(ctx, tx, scope, pull, *input.Paused); err != nil {
+				return nil, err
+			}
 		}
 		if old.Revision != *input.ExpectedRevision {
 			return nil, conflict()
 		}
-		reason := input.Reason
-		if !*input.Paused {
-			reason = ""
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO review_pull_scheduling(project_id,pull_number,revision,paused,reason,actor_id,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id,pull_number) DO UPDATE SET revision=excluded.revision,paused=excluded.paused,reason=excluded.reason,actor_id=excluded.actor_id,updated_at=excluded.updated_at`, scope.ProjectID, pull, old.Revision+1, *input.Paused, reason, scope.PrincipalID, stamp())
-		if err != nil {
-			return nil, err
-		}
-		if err = core.AppendEvent(ctx, tx, scope, "review.pull_scheduling_updated", strconv.FormatInt(pull, 10), old.Revision+1, map[string]any{"pull_number": pull, "paused": *input.Paused}); err != nil {
-			return nil, err
-		}
-		return Receipt{ID: strconv.FormatInt(pull, 10), State: "pull_scheduling_updated", Revision: old.Revision + 1}, nil
+		return writePullScheduling(ctx, tx, scope, pull, old.Revision+1, *input.Paused, input.Reason)
 	})
 	if err == nil {
 		e.wakeScheduling()

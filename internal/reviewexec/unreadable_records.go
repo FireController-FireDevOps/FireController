@@ -86,6 +86,8 @@ type unreadableRecord struct {
 	shared bool
 	// result rows hold nothing but the merge.
 	result bool
+	// settled says what FireController did by itself, once nothing is held.
+	settled string
 }
 
 // noteUnreadable remembers a skipped row. It never writes, so any transaction
@@ -130,6 +132,19 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 	e.unreadablePending[key] = record
 }
 
+// noteSettled reports damage that FireController has just put right by itself.
+func (e *Engine) noteSettled(hold RecordHold, done string) {
+	e.unreadableMu.Lock()
+	defer e.unreadableMu.Unlock()
+	if e.unreadablePending == nil {
+		e.unreadablePending = map[string]unreadableRecord{}
+	}
+	if e.unreadableNext == nil {
+		e.unreadableNext = map[string]time.Time{}
+	}
+	e.unreadablePending["settled/"+hold.key()] = unreadableRecord{project: hold.ProjectID, pull: hold.PullNumber, operation: hold.OperationID, settled: done}
+}
+
 // noteUnreadableOperation names the PR of a row known only by its request.
 func (e *Engine) noteUnreadableOperation(ctx context.Context, q EvidenceQuery, project, operation string, err error) {
 	var pull int64
@@ -165,6 +180,9 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 			if record.shared {
 				detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. PRs behind it on the same project may wait too. ", record.pull)
 			}
+		}
+		if record.settled != "" {
+			detail = record.settled
 		}
 		if refiled != "" {
 			detail = refiled

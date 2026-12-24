@@ -159,6 +159,9 @@ func validateRoundBinding(ctx context.Context, q EvidenceQuery, b roundBinding, 
 	if !identifier.MatchString(b.id) || !roundScope(b.project, b.pull, b.channel) {
 		return roundUnavailable()
 	}
+	if fixed, err := fixedRoundRevision(ctx, q, b.project, b.pull, b.channel); err != nil || b.grant < fixed {
+		return err // Kept as it was found when the lane's rule started again.
+	}
 	original, err := readRoundGrant(ctx, q, b.project, b.pull, b.channel, b.grant, b.epoch)
 	if err != nil {
 		return err
