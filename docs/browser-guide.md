@@ -10,7 +10,7 @@ Anonymous `/public/{slug}` routes load only approved content, without a private 
 
 ## Home Screen icons
 
-The shared flame is supplied as an Apple touch PNG and 192/512-pixel manifest icons for mobile Home Screen shortcuts. Both project URLs use the same artwork. The manifest deliberately omits `start_url`, `id`, `scope` and `display`: it supplies icons without replacing the saved project URL or changing launch/navigation mode. There is no service worker or offline cache. A user can turn on [notifications for job questions](job-questions.md#on-a-phone) from the Home Screen app. Existing saved shortcuts may need to be re-added to pick up new artwork.
+The shared flame is supplied as an Apple touch PNG and 192/512-pixel manifest icons for mobile Home Screen shortcuts. Both project URLs use the same artwork. The manifest deliberately omits `start_url`, `id`, `scope` and `display`: it supplies icons without replacing the saved project URL or changing launch/navigation mode. There is no offline cache. The one [background script](job-questions.md#on-a-phone) is empty and serves no pages. A user can turn on [notifications for job questions](job-questions.md#on-a-phone) from the Home Screen app. Existing saved shortcuts may need to be re-added to pick up new artwork.
 
 Source PNGs are generated from `webapp/src/flame-ember.svg` with `node webapp/generate-home-icons.mjs` using the existing Playwright Chromium tooling, then included by the ordinary browser build.
 
@@ -118,7 +118,7 @@ The same binary passed the six cases over installed trusted HTTPS with no domain
 
 ## Explicit changes and uncertain results
 
-Sign in with the project credential. A read-only credential gives a view-only connection; a write credential automatically shows send/reply and recipient **Mark seen** and **Acknowledge** controls. Reading alone changes neither state. Everyone who can read the project can open **Settings** and see its values; what a sign-in can change depends on its access, and only a manager sees Appearance, Add a worker, Access, and Archive or delete. Settings edits use the observed revision and preserve another editor's changes through visible conflicts; they never publish private appearance to the approved public website.
+Sign in with the project credential. A read-only credential gives a view-only connection; a write credential automatically shows send and reply controls. A worker's inbox is for reading: only the worker marks its messages as seen or acknowledged, through its own tools. Everyone who can read the project can open **Settings** and see its values; what a sign-in can change depends on its access, and only a manager sees Appearance, Add a worker, Access, and Archive or delete. Settings edits use the observed revision and preserve another editor's changes through visible conflicts; they never publish private appearance to the approved public website.
 
 Inbox and conversation headers show known worker names, with exact identities available in tooltips and accessible text. Names reuse the selected worker and the existing project-scoped worker page without additional lookups; an unknown or unloaded worker keeps its ID.
 

@@ -408,7 +408,7 @@ func TestSchedulingProjectionRefreshDoesNotRegenerateAndValidatorPreservesRevoca
 		if err != nil {
 			return err
 		}
-		before, _, err := automaticPlanningBasis(ctx, tx, attemptProject, c, "")
+		before, _, err := f.e.automaticPlanningBasis(ctx, tx, attemptProject, c, "")
 		if err != nil {
 			return err
 		}
@@ -430,7 +430,7 @@ func TestSchedulingProjectionRefreshDoesNotRegenerateAndValidatorPreservesRevoca
 		if _, err = tx.ExecContext(ctx, `UPDATE review_front_frames SET checked_at=?,source_observed_at=?,prefix_json=? WHERE project_id=?`, at, at, string(body), attemptProject); err != nil {
 			return err
 		}
-		after, _, err := automaticPlanningBasis(ctx, tx, attemptProject, c, "")
+		after, _, err := f.e.automaticPlanningBasis(ctx, tx, attemptProject, c, "")
 		if err != nil {
 			return err
 		}
@@ -578,7 +578,7 @@ func TestSchedulingRetainedAcceptedBasisDoesNotReinsertWithUnattemptedTail(t *te
 			return err
 		}
 		var remaining bool
-		basis, remaining, err = automaticPlanningBasis(ctx, tx, attemptProject, configuration, "")
+		basis, remaining, err = f.e.automaticPlanningBasis(ctx, tx, attemptProject, configuration, "")
 		if err == nil && !remaining {
 			t.Error("fixture needs an unattempted candidate")
 		}

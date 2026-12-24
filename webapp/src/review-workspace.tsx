@@ -76,6 +76,7 @@ import { RelativeTime, UpcomingTime, formatDurationMinutes, relativeAge, useMinu
 import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay, reviewRoundCountText } from './review-display';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
+import { healthVisible, useHealthBannerIssues } from './health-banner';
 import { githubThreadContext } from './review-source-readiness';
 import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
 import { matchesRetainedRunRow, retainedReviewDuration } from './review-history-identity';
@@ -125,6 +126,7 @@ import type {
   ReviewSnapshot,
   ReviewAutoMerge,
 } from './types';
+import { notifyReadingNavigation } from './reading-position';
 import { acceptedSeverityForDisplay, ReviewScoreGraphs } from './review-score-graphs';
 import { refreshEvery, retryOverloaded } from './read-retry';
 
@@ -174,8 +176,9 @@ function reviewAttemptReason(attempt: ReviewAttemptSummary): string | undefined 
 function ReviewNotice({ history = false }: { history?: boolean }) {
   const { home } = useWorkspace();
   return (
-    <aside className="review-guide" aria-label="Reading the review queue">
-      <h3>Review states</h3>
+    <details className="review-guide review-guide-folded">
+      {/* Opens in place: the page must not follow the queue below it. */}
+      <summary onClick={notifyReadingNavigation}>Review states</summary>
       <dl>
         <div>
           <dt>Checking limits</dt>
@@ -236,7 +239,7 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
           </>
         )}
       </p>
-    </aside>
+    </details>
   );
 }
 function ReviewProvenance({ value }: { value: ReviewSnapshot }) {
@@ -666,7 +669,7 @@ export function reviewCIDisplay(pull: ReviewPullSummary) {
 const autoMergeMethods = { merge: 'merge commit', squash: 'squash', rebase: 'rebase' };
 export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): string {
   const when = autoMerge.enabled_at ? ` ${relativeAge(autoMerge.enabled_at, now)}` : '';
-  return `Auto-merge on: ${autoMergeMethods[autoMerge.method]}, enabled by ${autoMerge.enabled_by}${when}`;
+  return `Auto-Merge on: ${autoMergeMethods[autoMerge.method]}, enabled by ${autoMerge.enabled_by}${when}`;
 }
 /**
  * `reviewClosed` is the same fact the queue merge control is gated on. When it
@@ -710,7 +713,8 @@ export function ReviewMergeStatus({
   const tones = { ready: 'ok', blocked: 'bad', pending: 'waiting', unknown: 'none' };
   // Auto-merge renames the pill only; its width share stays the same.
   const autoMerge = status.auto_merge;
-  const prefix = autoMerge ? 'Auto-merge' : 'Merge';
+  const prefix = autoMerge ? 'Auto-Merge' : 'Merge';
+  const afterReviews = `${prefix}: ${autoMerge ? 'After Reviews' : 'After reviews'}`;
   const onlyReviewsHold =
     status.reason === 'github_blocked' && pull.observation?.ci_review_check === 'holding' && !pull.parent_base_moved;
   if (reviewClosed === false && (mergeableNow || onlyReviewsHold))
@@ -718,9 +722,9 @@ export function ReviewMergeStatus({
       <span
         title={
           mergeableNow
-            ? `${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`
+            ? `${afterReviews}. GitHub allows the merge. ${reviewsOpenMergeHold}`
             : [
-                `${prefix}: After reviews`,
+                afterReviews,
                 'Required CI passed. FireController’s review check holds the merge until reviews finish',
                 autoMerge && `${autoMergeSummary(autoMerge)}. GitHub merges this PR when its requirements pass`,
               ]
@@ -730,7 +734,7 @@ export function ReviewMergeStatus({
         data-tone="waiting"
         className="badge review-fact-pill review-mergeability review-fact-pending"
       >
-        {prefix}: After reviews
+        {afterReviews}
       </span>
     );
   if (reviewClosed === undefined && reviewsMissing && mergeableNow)
@@ -1223,6 +1227,7 @@ export function ReviewQueueRow({
         }
       >
         {inCard && schedule}
+        {progress?.unreadable && <UnreadableReviewNotice number={pull.number} />}
         <ReviewRunsView
           summaryPreview={deferPreview ? 'nearby' : 'eager'}
           readingPrefix={anchor ? `review-pr-${pull.number}` : undefined}
@@ -1245,6 +1250,27 @@ export function ReviewQueueRow({
         />
       </ReviewRowDisplay>
     </>
+  );
+}
+function UnreadableReviewNotice({ number }: { number: number }) {
+  const { session, home } = useWorkspace();
+  const list = useHealthBannerIssues(session).data;
+  // Only people who can open Health get the link, and only to this PR's issue.
+  const issue = healthVisible(list)
+    ? list?.issues.find(
+        (item) => item.state === 'open' && item.subject === `review_record_unreadable/${session.project.id}/${number}`,
+      )
+    : undefined;
+  return (
+    <p className="notice" role="status">
+      A saved review of this PR can’t be read, so its reviews are on hold.
+      {issue && (
+        <>
+          {' See '}
+          <Link to={`${home}/health/${encodeURIComponent(issue.id)}`}>Health</Link>.
+        </>
+      )}
+    </p>
   );
 }
 export function reviewQueueQuery(
@@ -2008,7 +2034,7 @@ export function ReviewPullView() {
                   </div>
                   {value.pull.state === 'open' && value.pull.merge_status?.auto_merge && (
                     <div>
-                      <dt>Auto-merge</dt>
+                      <dt>Auto-Merge</dt>
                       <dd>
                         <ReviewAutoMergeDetail value={value.pull.merge_status.auto_merge} />
                       </dd>
@@ -2537,8 +2563,11 @@ function ReviewLane({
   announcePreviewLoading,
   sixSlots = false,
   incomingRoutes,
+  onHold = false,
   controls,
 }: {
+  /** A saved review of this PR can’t be read, so nothing starts in this lane. */
+  onHold?: boolean;
   controls?: ReactNode;
   sixSlots?: boolean;
   incomingRoutes?: number;
@@ -2740,27 +2769,34 @@ function ReviewLane({
       ? currentResult.current_pending_fixes
       : undefined;
   const resultStatus = candidateBadge?.text === 'Needs adjudication' || candidateBadge?.text === 'Fixes pending';
+  const heldBadge: ReviewChannelPosition | undefined =
+    onHold && !historical && !paused && !attemptPill && !checking
+      ? { text: 'On hold', description: 'A saved review of this PR can’t be read.' }
+      : undefined;
   const badge = pauseOnly
     ? undefined
-    : stackBadge
-      ? stackBadge
-      : waitingForParent
-        ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
-        : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
-          ? // The lane's own fixes come before another PR's turn, which moves
-            // to the second line (Ben, 20 Dec 2026).
-            candidateBadge
-          : resultStatus
-            ? // Result statuses stay on their cards, but a lane still owing
-              // reviews behind a ready earlier PR names it.
-              historical || !positionHint?.waitingOn
-              ? undefined
-              : positionHint
-            : candidateBadge;
+    : heldBadge
+      ? heldBadge
+      : stackBadge
+        ? stackBadge
+        : waitingForParent
+          ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
+          : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
+            ? // The lane's own fixes come before another PR's turn, which moves
+              // to the second line (Ben, 20 Dec 2026).
+              candidateBadge
+            : resultStatus
+              ? // Result statuses stay on their cards, but a lane still owing
+                // reviews behind a ready earlier PR names it.
+                historical || !positionHint?.waitingOn
+                ? undefined
+                : positionHint
+              : candidateBadge;
   const waitingOnHosted =
     !paused &&
     hostedHold &&
     !holder &&
+    !heldBadge &&
     !liveAttempt &&
     !waiting &&
     !resultStatus &&
@@ -3285,6 +3321,7 @@ export function ReviewRunsView({
       progress={progress?.channels.find((item) => item.channel === channel)}
       progressFailed={progressFailed}
       incomingRoutes={progress?.incoming_routes_pending}
+      onHold={progress?.unreadable}
       hostedLaneHold={progress?.hostedLaneHold}
       hostedCooldownUntil={progress?.hostedCooldownUntil}
       hostedCooldownChatLimit={progress?.hostedCooldownChatLimit}

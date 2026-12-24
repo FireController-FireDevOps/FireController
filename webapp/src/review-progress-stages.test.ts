@@ -76,8 +76,13 @@ it('requests the staged view once and accepts mixed staged and legacy channel fi
   try {
     expect(await api.reviewProgress([31])).toEqual(result);
     expect(fetch).toHaveBeenCalledTimes(1);
+    const unreadable = { pull_number: 32, channels: [], unreadable: true };
+    fetch.mockImplementationOnce(async () => json({ ...result, items: [...result.items, unreadable] }));
+    expect((await api.reviewProgress([31, 32])).items[1]).toEqual(unreadable);
+    fetch.mockImplementationOnce(async () => json({ ...result, items: [{ ...result.items[0], unreadable: true }] }));
+    await expect(api.reviewProgress([31])).rejects.toThrow('invalid current round limits');
     expect(String(fetch.mock.calls[0][0])).toBe(
-      'https://service.example/api/v1/projects/project_one/reviews/rounds/progress?pull_numbers=31&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true',
+      'https://service.example/api/v1/projects/project_one/reviews/rounds/progress?pull_numbers=31&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true&include_unreadable=true',
     );
   } finally {
     api.close();

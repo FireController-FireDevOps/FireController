@@ -334,7 +334,7 @@ func TestAutomaticSupervisorIsolatesSchedulingRefusals(t *testing.T) {
 			t.Run(channel+"/"+fault, func(t *testing.T) {
 				f := schedulingFixtureWithQueue(t, []int64{2, 4})
 				f.configure(t, otherAttemptProject, "other-account", 0, false)
-				var bad string
+				var bad, later string
 				if fault == "automatic" {
 					if channel == "hosted" {
 						schedulingEnable(t, f, 0, true)
@@ -349,28 +349,35 @@ func TestAutomaticSupervisorIsolatesSchedulingRefusals(t *testing.T) {
 				} else {
 					bad = f.enqueue(t, attemptProject, "bad", channel, 2, 1).ID
 					if fault == "pending-prefix" {
-						f.enqueue(t, attemptProject, "bad-later", channel, 4, 1)
+						later = f.enqueue(t, attemptProject, "bad-later", channel, 4, 1).ID
 					}
 					admissionSQL(t, f, `INSERT INTO review_pull_scheduling VALUES(?,2,1,0,'invalid unpaused reason','actor',?)`, attemptProject, stamp())
 				}
 				healthy := f.enqueue(t, otherAttemptProject, "healthy", channel, 2, 1)
 				driver := &controlledDriver{prepare: func(_ context.Context, o Operation, _ Configuration, _ Attempt) (Preparation, error) {
-					if o.ID != healthy.ID {
+					if o.ID != healthy.ID && o.ID != later {
 						t.Error("wrong candidate reached provider", o.ID)
 					}
 					return Preparation{}, sourceHold("synthetic_stop")
 				}}
-				if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver, "other-account": driver}); err != nil {
-					t.Fatal("local scheduling refusal stopped supervisor", err)
+				// The PR behind the damaged one is independent and goes on too.
+				want := int64(1)
+				if later != "" {
+					want = 2
 				}
-				if driver.prepares.Load() != 1 || driver.calls.Load() != 0 {
-					t.Fatal("healthy candidate not reached", driver.prepares.Load())
+				for range 3 {
+					if err := f.e.processNext(t.Context(), map[string]Driver{"test-capability": driver, "other-account": driver}); err != nil {
+						t.Fatal("local scheduling refusal stopped supervisor", err)
+					}
+				}
+				if int64(driver.prepares.Load()) != want || driver.calls.Load() != 0 {
+					t.Fatal("healthy candidates not reached", driver.prepares.Load())
 				}
 				if got := cliWaitRead(t, f, bad); got.State != "queued" || got.AttemptID != "" {
 					t.Fatal("corrupt candidate changed", got)
 				}
-				if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts WHERE project_id=?`, attemptProject) != 0 {
-					t.Fatal("corrupt project reserved attempt")
+				if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts WHERE operation_id=?`, bad) != 0 {
+					t.Fatal("corrupt request reserved attempt")
 				}
 			})
 		}
@@ -431,6 +438,14 @@ func TestAutomaticSelectionSettlementRefusalIsAtomicAndLocal(t *testing.T) {
 				if got.State != "selecting" || got.Revision != 2 {
 					t.Fatal("failed transaction changed selection", got)
 				}
+			} else if fault == "basis-cap" {
+				// Only the PR with unreadable records waits, so the selection keeps
+				// its own result.
+				if got.State != "held" || got.Reason != "source_fetch_timeout" || got.Revision != 3 || got.OperationID != "" {
+					t.Fatal("result lost to one unreadable PR", got)
+				}
+				schedulingGenerate(t, f, false)
+				return
 			} else if got.State != "held" || got.Reason != "automatic_scheduling_unavailable" || got.Revision != 3 || got.OperationID != "" {
 				t.Fatal("local hold not retained", got)
 			}
@@ -440,11 +455,7 @@ func TestAutomaticSelectionSettlementRefusalIsAtomicAndLocal(t *testing.T) {
 			if fatal {
 				return
 			}
-			if fault == "basis-cap" {
-				admissionSQL(t, f, `DELETE FROM review_finding_routes`)
-			} else {
-				admissionSQL(t, f, `DROP TRIGGER corrupt_basis`)
-			}
+			admissionSQL(t, f, `DROP TRIGGER corrupt_basis`)
 			restarted, err := New(f.store, attemptCapabilities)
 			if err != nil {
 				t.Fatal(err)

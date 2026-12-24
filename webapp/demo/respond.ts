@@ -695,7 +695,8 @@ function progressAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
     return (
       found && {
         pull_number: found.pull.number,
-        channels: [found.hosted, found.cli],
+        channels: found.unreadable ? [] : [found.hosted, found.cli],
+        ...(found.unreadable ? { unreadable: true } : {}),
         ...(found.incoming === undefined ? {} : { incoming_routes_pending: found.incoming }),
       }
     );
@@ -1065,7 +1066,7 @@ function reviewAnswer(at: DemoProject, path: string[], query: URLSearchParams): 
       return ok({ project_id, revision: 1, mode: 'auto', writable: true });
     case 'routed-findings': {
       const number = Number(query.get('pull_number') ?? 0);
-      const listed = at.reads['reviews/routed-findings'] as object | undefined;
+      const listed = at.reads['reviews/routed-findings'] as { counts?: { open_major?: number } } | undefined;
       const items = routeItems(at).filter(
         (item) => !number || item.source_pull_numbers.includes(number) || item.target_pull_number === number,
       );
@@ -1077,6 +1078,7 @@ function reviewAnswer(at: DemoProject, path: string[], query: URLSearchParams): 
         pull_number: number,
         counts: {
           open: count('open'),
+          open_major: number ? 0 : (listed?.counts?.open_major ?? 0),
           fixed: count('fixed'),
           rejected: count('rejected'),
           deferred: count('deferred'),
@@ -1327,7 +1329,8 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
           (row) =>
             row.recipient_worker_id === rest[0] &&
             (query.get('unread') !== 'true' || !row.seen) &&
-            (query.get('unacknowledged') !== 'true' || !row.acknowledged),
+            (query.get('unacknowledged') !== 'true' ||
+              (row.kind === 'question' ? row.question_state === 'open' : !row.acknowledged)),
         );
       const inbox = paged(rows, query);
       return ok(rest[1] === 'snapshot' ? { inbox, event_cursor: 'demo' } : inbox);

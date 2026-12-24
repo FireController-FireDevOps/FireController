@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router';
+import { ApiError } from './api';
+import { ActionNotice } from './browser-actions';
 import { RelativeTime } from './relative-time';
 import './job-questions.css';
 
@@ -35,5 +37,21 @@ export function Message({ name, at, own, children }: { name: string; at: string;
       </p>
       {children}
     </div>
+  );
+}
+
+/** Why something in the inbox didn't go through, and what to do about it. */
+export function QuestionNotice({ error, texts }: { error: unknown; texts?: Record<string, string> }) {
+  const refusal = !(error instanceof ApiError)
+    ? undefined
+    : error.outcomeUnknown
+      ? 'The connection dropped, so this may not have gone through. Try again. It can’t go through twice.'
+      : texts?.[error.code];
+  return refusal ? (
+    <p className="notice" role="alert">
+      {refusal}
+    </p>
+  ) : (
+    <ActionNotice error={error} />
   );
 }

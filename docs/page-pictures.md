@@ -72,7 +72,15 @@ The image holds the rules for which addresses it opens, so rebuild it whenever `
 
 The first version connected over plain HTTP inside the cluster. An ordinary deploy moves that connection to `socket` by itself. Apply the new file right after it, since pictures don't work in between, and delete the Service `firecontroller-page-pictures`, which nothing uses any more.
 
-Going back to a FireController version that doesn't know `socket` needs `--page-picture-mode disable` in the same deploy, because the older version refuses the option and does not start.
+### Rolling back page pictures
+
+Before selecting an older release, turn off `settings.pages.pictures` and disconnect the service with a deploy using `--page-picture-mode disable` while the selected release and its source-pinned helpers still support that option. Verify the serving deployment has no picture connection options, picture calls cannot mint a sign-in, and every earlier process that could mint one has stopped. Do not rely on the renderer being removed or the deployment command succeeding alone.
+
+Keep picture-aware daemons serving until all earlier picture cookies have expired, including those issued by the former HTTP connection. Changing to sockets does not invalidate those cookies. A daemon from before picture-session restrictions can interpret such a cookie for an ordinary credential as a normal browser sign-in, losing the delegated worker and browser-wide restrictions.
+
+From the verified last possible issuance time, wait at least the two-minute signed lifetime plus the verified maximum clock difference between the issuing and rollback daemons. For a difference bounded by five seconds, wait at least two minutes and five seconds. Use reliable elapsed time and verify the rollback daemon's clock. If the stopping time, clock continuity or difference cannot be established, do not downgrade to a daemon that lacks the picture-session restrictions. Do not re-enable pictures during this drain.
+
+Only then select the older release and perform its normal rollback checks and deploy, without `--page-picture-mode`. The selected revision's deployment helper re-runs with the original arguments; a release predating the option rejects it, and releases that understand it may apply different connection settings. Keep pictures disabled throughout the rollback.
 
 ## Running the service safely
 

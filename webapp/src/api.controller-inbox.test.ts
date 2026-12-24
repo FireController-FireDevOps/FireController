@@ -33,8 +33,8 @@ const conversation = {
   has_more: false,
 };
 const clients: Api[] = [];
-function json(value: unknown): Response {
-  return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
+function json(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 }
 async function connected(writes = false): Promise<Api> {
   vi.stubGlobal('location', { origin: 'https://service.example' });
@@ -136,19 +136,21 @@ describe('Controller inbox origin', () => {
       await expect(api.thread(item.conversation_id)).rejects.toMatchObject({ code: 'invalid_response' });
     }
   });
-  it('keeps normal recipient seen/ack requests and cookie authority for Controller messages', async () => {
+  it('sends a message with cookie authority and no origin header', async () => {
     const api = await connected(true);
     const requests: RequestInit[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push(init!);
-      return json({
-        id: item.id,
-        conversation_id: item.conversation_id,
-        outcome: String(input).endsWith('/ack') ? 'acknowledged' : 'seen',
-      });
+      return json(
+        {
+          id: item.id,
+          conversation_id: item.conversation_id,
+          outcome: 'sent',
+        },
+        201,
+      );
     });
-    expect((await api.markMessageSeen('worker_one', item.id, 'seen_key')).outcome).toBe('seen');
-    expect((await api.acknowledgeMessage('worker_one', item.id, 'ack_key')).outcome).toBe('acknowledged');
+    expect((await api.sendMessage('worker_one', 'worker_two', 'Body', '', 'send_key')).outcome).toBe('sent');
     for (const init of requests) {
       const headers = new Headers(init.headers);
       expect(init.method).toBe('POST');

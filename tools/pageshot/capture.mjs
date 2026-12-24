@@ -320,6 +320,8 @@ export async function capture(browser, { origin, target, size, full = false, coo
       if (before.waiting || after.waiting) state = 'still-loading';
       const layoutChanged = height !== after.height || (!full && (scrolled !== after.scrolled || scrolledX !== after.scrolledX));
       // Same-sized live updates can change the meaning of the picture without changing its geometry.
+      // Equality is a bounded sampling check, not an atomic renderer snapshot;
+      // transient changes that return to the original text or layout can be missed.
       if (layoutChanged || beforeText !== text) {
         if (attempt === 1) stop(layoutChanged
           ? 'The page layout changed during capture. No picture was taken.'

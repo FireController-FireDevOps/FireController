@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "max_age_seconds": 10800,
+  "reports": [
+    {"config": "/etc/firecontroller/offsite-s3.json", "label": "S3", "file": "/var/lib/firecontroller-health/s3.json"},
+    {"config": "/etc/firecontroller/offsite-google.json", "label": "Google Drive", "file": "/var/lib/firecontroller-health/google.json"},
+    {"config": "/etc/firecontroller/offsite-onedrive.json", "label": "OneDrive", "file": "/var/lib/firecontroller-health/onedrive.json"}
+  ]
+}

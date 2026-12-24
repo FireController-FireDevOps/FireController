@@ -31,7 +31,7 @@ function Alerts({ alerts, issues }: { alerts: PhoneAlert[]; issues: string }) {
 }
 
 export function PhoneAlertRows({ list, issues }: { list: PhoneAlertList; issues: string }) {
-  if (!list.items.length) return <p className="empty">Nothing was sent to the phone in the last 90 days.</p>;
+  if (!list.items.length) return <p className="empty">No phone alerts recorded yet. Each one is kept for 90 days.</p>;
   const earlier = list.items.slice(shown);
   return (
     <>

@@ -6,13 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
-
-// maxUserNameBytes is the most a person's name holds.
-const maxUserNameBytes = 80
 
 // WritableByLoginSQL is true when a login's credential can change a project now.
 // Both arguments are SQL expressions.
@@ -28,33 +25,25 @@ func WritableByUserSQL(user, project string) string {
 	return `EXISTS(SELECT 1 FROM user_logins pl WHERE pl.user_id=` + user + ` AND ` + WritableByLoginSQL("pl.principal_id", project) + `)`
 }
 
-// ensureLoginUser makes the person behind a website login the first time it is
-// used. Only the sign-in code calls it: a CLI, MCP or connector credential on its
-// own is never a person.
-func (s *Store) ensureLoginUser(ctx context.Context, principal string) error {
-	var known bool
-	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_logins WHERE principal_id=?)`, principal).Scan(&known); err != nil {
-		return storageError(err)
+// EnsureLoginUser returns the person behind a website login. It makes them the
+// first time they do something in their own name: give it, answer, message an
+// agent or turn on notifications. Reading the website makes nobody, because
+// agents open it too, to look at pages. A CLI, MCP or connector credential on its
+// own is never a person, so call it only for a browser session.
+func EnsureLoginUser(ctx context.Context, tx *sql.Tx, principal string) (id, name string, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT u.id,u.name FROM user_logins l JOIN users u ON u.id=l.user_id WHERE l.principal_id=?`, principal).Scan(&id, &name)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return id, name, err
 	}
-	if known {
-		return nil
+	if name, err = newUserName(ctx, tx); err != nil {
+		return "", "", err
 	}
-	// Two devices can sign in at once, so look again inside the write.
-	return s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_logins WHERE principal_id=?)`, principal).Scan(&known); err != nil || known {
-			return err
-		}
-		name, err := newUserName(ctx, tx, principal)
-		if err != nil {
-			return err
-		}
-		id, at := NewID("user"), time.Now().UTC().Format(time.RFC3339Nano)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO users(id,name,created_at,actor_id) VALUES(?,?,?,?)`, id, name, at, principal); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO user_logins(principal_id,user_id,linked_at) VALUES(?,?,?)`, principal, id, at)
-		return err
-	})
+	id, at := NewID("user"), time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO users(id,name,created_at,actor_id) VALUES(?,?,?,?)`, id, name, at, principal); err != nil {
+		return "", "", err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO user_logins(principal_id,user_id,linked_at) VALUES(?,?,?)`, principal, id, at)
+	return id, name, err
 }
 
 // Everyone addresses all the people on a project, so nobody can be called that.
@@ -84,31 +73,32 @@ func UserNameTaken(ctx context.Context, tx *sql.Tx, name, self string) (bool, er
 	return false, rows.Err()
 }
 
-// newUserName is the login's label, or "User N", with a number when that name is
-// taken.
-func newUserName(ctx context.Context, tx *sql.Tx, principal string) (string, error) {
-	var label string
-	err := tx.QueryRowContext(ctx, `SELECT l.label FROM credential_labels l JOIN credentials c ON c.id=l.credential_id WHERE c.principal_id=?`, principal).Scan(&label)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	label = strings.Join(strings.Fields(label), " ")
-	for len(label) > maxUserNameBytes-8 {
-		_, size := utf8.DecodeLastRuneInString(label)
-		label = label[:len(label)-size]
-	}
+// newUserName is "User N", with the first free number. The login's label is never
+// a name: it says what the login is for, not who is using it.
+func newUserName(ctx context.Context, tx *sql.Tx) (string, error) {
 	for n := 1; ; n++ {
-		name := label
-		switch {
-		case label == "":
-			name = fmt.Sprintf("User %d", n)
-		case n > 1:
-			name = fmt.Sprintf("%s %d", label, n)
-		}
+		name := fmt.Sprintf("User %d", n)
 		if taken, err := UserNameTaken(ctx, tx, name, ""); err != nil || !taken {
 			return name, err
 		}
 	}
+}
+
+// UserNeedsName is true while a person has never said what to call them: they
+// have the plain name they started with, or their login's label, which people
+// got before.
+func UserNeedsName(ctx context.Context, tx *sql.Tx, principal, name string) (bool, error) {
+	if number, plain := strings.CutPrefix(name, "User "); plain {
+		if _, err := strconv.ParseUint(number, 10, 32); err == nil {
+			return true, nil
+		}
+	}
+	var label string
+	err := tx.QueryRowContext(ctx, `SELECT l.label FROM credential_labels l JOIN credentials c ON c.id=l.credential_id WHERE c.principal_id=?`, principal).Scan(&label)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && name == strings.Join(strings.Fields(label), " "), err
 }
 
 // ReadBrowserWritableProjects reads from every project the signed-in person can

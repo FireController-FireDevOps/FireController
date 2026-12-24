@@ -248,3 +248,50 @@
 .review-routed-expanded:not([hidden]) {
   padding-top: 10px;
 }
+
+.review-routed-folded {
+  margin-block: 0 16px;
+  border: 1px solid var(--fc-surface_border, #c8c7c4);
+}
+.review-routed-folded > button {
+  display: flex;
+  position: relative;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 36px 8px 14px;
+  border: 0;
+  border-radius: 0;
+  background: var(--fc-surface_background, #f7f6f3);
+  color: inherit;
+  text-align: left;
+  white-space: nowrap;
+}
+.review-routed-folded > button > strong {
+  font-size: 0.9rem;
+}
+.review-routed-folded > button::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 6px);
+  right: 17px;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+.review-routed-folded-major {
+  border-color: #a21f29;
+  box-shadow: inset 4px 0 0 #a21f29;
+}
+.review-routed-folded-major > button {
+  background: transparent;
+}
+.review-routed-count-major {
+  border-color: #a21f29;
+  background: #a21f29;
+  color: #fff;
+}

@@ -425,7 +425,7 @@ func TestRunSelectionRetainedMergedStillChecksSourceObligations(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			basis, _, err = automaticPlanningBasisChannel(ctx, tx, attemptProject, c, "", "cli")
+			basis, _, err = f.e.automaticPlanningBasisChannel(ctx, tx, attemptProject, c, "", "cli")
 			return err
 		})
 		if err != nil {

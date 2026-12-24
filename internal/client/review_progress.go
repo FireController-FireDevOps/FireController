@@ -99,6 +99,8 @@ type ReviewProgressItem struct {
 	PullNumber            int64                   `json:"pull_number"`
 	Channels              []ReviewProgressChannel `json:"channels"`
 	IncomingRoutesPending *int64                  `json:"incoming_routes_pending,omitempty"`
+	// Unreadable says a saved review record of this PR cannot be read; it has no channels.
+	Unreadable bool `json:"unreadable,omitempty"`
 }
 
 type ReviewProgressChannel struct {
@@ -207,7 +209,7 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 		selected[i] = strconv.FormatInt(number, 10)
 	}
 	query := url.Values{"pull_numbers": {strings.Join(selected, ",")}, "view": {"stages"}}
-	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit"} {
+	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable"} {
 		query.Set(name, "true")
 	}
 	var out ReviewProgress
@@ -219,7 +221,7 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 		return ReviewProgress{}, invalidResponse()
 	}
 	for i, item := range out.Items {
-		if item.PullNumber != numbers[i] || len(item.Channels) != 2 {
+		if item.PullNumber != numbers[i] || item.Unreadable && len(item.Channels) != 0 || !item.Unreadable && len(item.Channels) != 2 {
 			return ReviewProgress{}, invalidResponse()
 		}
 		for j, lane := range item.Channels {

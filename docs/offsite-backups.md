@@ -61,16 +61,15 @@ Before enabling scheduling, run one push, inspect compact status, fetch the late
 
 It never stores a login. Each set-up file is checked for this server's own secret values and for anything shaped like a secret, including tokens inside addresses. A file that looks secret is left out and counts as a failure. If the set-up files can't be read, the last good copy stays.
 
-Install it on the backup host as `operator-offsite-v1/backup_key.py`, with [its service](../tools/recovery/firecontroller-backup-key.service) and [timer](../tools/recovery/firecontroller-backup-key.timer). Every six hours it reads the files back and rewrites one that is missing or different. After changing a key, run the service at once and check its output:
+It is the last step of the hourly offsite batch, after the copies are made and the batch has let go of the storage. A deploy installs it as `operator-offsite-v1/backup_key.py`, with [the setting](../tools/recovery/95-backup-key.conf) that adds it to the batch. It reads the files back and rewrites one that is missing or different. After changing a key, run it at once on the host:
 
 ```sh
-systemctl start firecontroller-backup-key.service
-journalctl -u firecontroller-backup-key.service -n 10
+python3 -I /var/lib/firecontroller/operator-offsite-v1/backup_key.py
 ```
 
 The earlier key stays beside the new one as `backup-key-until-DATE.conf`, for the backups made with it. Retention can't remove any of these files: every name it uses goes through the encrypted remote, which cannot name a plain file.
 
-A run tries three times, five minutes apart. It writes how it went to `operator-health/backup-key.json`, which [instance health](instance-health.md) reads. A failed run opens a warning that names what failed. So does no run for 13 hours. The warning becomes critical, and reaches the phone, after a day.
+A run tries three times, five minutes apart. It writes how it went to `operator-health/backup-key.json`, which [instance health](instance-health.md) reads. A failed run never counts against the batch. It opens a warning that names what failed. So does no run for 13 hours. The warning becomes critical, and reaches the phone, after a day.
 
 ## Required proof
 
@@ -88,13 +87,17 @@ fcd backup-offsite-status --config /private/offsite.json --health-file /private/
 
 `--health-file` is accepted only by the status command; when supplied, it must name an absolute report path. Omit it for status output without writing a report; an explicitly empty value is rejected. The optional label defaults to `Offsite backup`; the maximum snapshot age defaults to three hours and can be selected from one minute through thirty days. These reporting options never start an upload, download or remote verification. Existing status output and transfer ownership remain unchanged.
 
-Publish into a dedicated existing private directory and make the resulting owner-private regular file readable by the daemon's operating-system user. Mount only that redacted directory into a container, read-only. Never mount the rclone configuration or transfer state into the serving daemon. Select each report explicitly with repeated daemon `--backup-offsite-health-file /private/reports/onedrive.json` flags, up to eight reports. Use a separate deployment timer to republish once a minute, for example with `OnActiveSec=1s` and `OnUnitActiveSec=1min`. The initial activation trigger is required because `OnUnitActiveSec` alone schedules only after its unit has already run. Reports older than five minutes are unavailable as `report_stale`, independently of the snapshot age selected by `--health-max-age`. The hourly example `backup-push` timer does not publish or refresh reports. A publisher failure leaves the prior report to age out. The mirror binds the source instance, so a restore cannot silently claim a predecessor's offsite protection.
+Publish into a dedicated existing private directory and make the resulting owner-private regular file readable by the daemon's operating-system user. Mount only that redacted directory into a container, read-only. Never mount the rclone configuration or transfer state into the serving daemon. Select each report explicitly with repeated daemon `--backup-offsite-health-file /private/reports/onedrive.json` flags, up to eight reports. A report's own age is not judged: when reports stop, the newest copy passes its maximum age and shows as `overdue`. The mirror binds the source instance, so a restore cannot silently claim a predecessor's offsite protection.
 
-A running transfer remains current through its configured transfer timeout plus the five-minute reporting grace. The publisher includes that timeout in the redacted mirror; its own five-minute freshness check still applies independently. When updating a separately installed publisher, qualify its binary hash and install the matching daemon reader before it starts writing the new mirror field.
+A running transfer remains current through its configured transfer timeout plus five minutes. The mirror includes that timeout. When updating a separately installed publisher, qualify its binary hash and install the matching daemon reader before it starts writing the new mirror field.
 
 The site separately considers snapshot age, recent failed attempts and retention failures. An unchanged transfer does not reverify remote bytes, and publishing a new report does not update the successful snapshot's time. The status is evidence of recorded successful backups, rather than continuous cloud integrity verification.
 
 If a valid retained snapshot or attempt timestamp is ahead of the current reporting clock, status publication returns `offsite_health_clock_ahead` and preserves the previous report. This distinguishes a possible clock rollback from an invalid ledger without rewriting retained timestamps or publishing a fresh healthy report. Malformed timestamps and ledger corruption still return `offsite_state_invalid`.
+
+### From the batch
+
+The [batch](#coordinated-destinations) can write these reports itself, when each destination's attempt starts and when it ends. Put `offsite-health.json` beside the batch configuration, private like it: [example](../examples/offsite/offsite-health.json). Each report names a destination configuration, a display label and the report file. A batch run as root gives a report to the owner of its directory. Reporting never decides whether copies are made: missing settings mean no reports, and wrong settings or a report that can't be written are logged. The file is separate from the batch configuration because an earlier release refuses settings it doesn't know, which would stop the backups after a rollback.
 
 ## Coordinated destinations
 

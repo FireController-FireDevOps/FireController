@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { createBrowserRouter, RouterProvider } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
+import { watchHeaderEdge } from './header-edge';
 import { recoverOverloaded, retryDelay, retryOverloaded } from './read-retry';
 import './styles.css';
 import './review-states.css';
@@ -20,7 +21,9 @@ const queryClient = new QueryClient({
   },
 });
 const router = createBrowserRouter([{ path: '*', element: <App /> }]);
-ReactDOM.createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')!;
+watchHeaderEdge(document.documentElement, root);
+ReactDOM.createRoot(root).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />

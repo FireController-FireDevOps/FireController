@@ -5,7 +5,6 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayou
 import type { FormEvent, ReactNode } from 'react';
 import {
   Link,
-  NavLink,
   Navigate,
   Route,
   Routes,
@@ -37,7 +36,6 @@ import {
   BrowserActionMemory,
   DetachedActionNotice,
   MessageComposer,
-  RecipientActions,
   detachBrowserActions,
   recoverBrowserActions,
   type DetachedBrowserActionRecovery,
@@ -50,7 +48,7 @@ import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
 import { dropReasons, JobFinish } from './job-finish';
-import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
+import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
 import './job-list.css';
 import { AskAboutThis } from './page-questions';
@@ -60,6 +58,7 @@ import { Delivery, DeliveryHero } from './delivery';
 import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigation';
 import { refreshEventQueries } from './queries';
 import { CoalescedRefresh } from './live-refresh';
+import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
 import { HeaderUtilitiesSkeleton, PageSkeleton, WorkspaceSkeleton } from './loading';
 import {
@@ -92,7 +91,8 @@ import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
-import { HealthBanner, healthVisible, useHeaderPopover, useHealthBannerIssues } from './health-banner';
+import { ProjectTabs } from './project-tabs';
+import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
 import { DispatchHoldNotice } from './review-operator-settings';
@@ -891,6 +891,7 @@ function PrivateApp() {
     const live = current.current;
     if (!live || switching.current || live.controller.signal.aborted || refreshingSession === live) return;
     setRefreshingSession(live);
+    const noticed = new Promise((resolve) => window.setTimeout(resolve, refreshShownFor));
     const key = ['fc', live.nonce, live.instanceId, live.project.id, live.worker?.id ?? ''];
     const acceptAppearance = appearanceAcceptor.current;
     const active = () =>
@@ -915,6 +916,8 @@ function PrivateApp() {
       const failure = failures.find(terminal);
       if (active() && failure) clear(errorText(failure), 'tab', false, true);
     } finally {
+      // A quick refresh still shows its button turning once.
+      await noticed;
       setRefreshingSession((previous) => (previous === live ? null : previous));
     }
   }
@@ -983,6 +986,9 @@ function PrivateApp() {
       validPublicGeneration(historyGeneration));
   return (
     <PresentationContext.Provider value={visibleAppearance}>
+      {connected && (
+        <PullRefresh refreshing={refreshingSession === session} refresh={() => void refreshVisibleData()} />
+      )}
       <header className="mast workspace-mast">
         <div className="mast-inner">
           <div className="mast-identity">
@@ -1422,6 +1428,18 @@ export function ProjectSwitcher({
   );
 }
 
+/** One turn of the refresh icon. */
+const refreshShownFor = 800;
+
+// Drawn rather than typed, so it turns about its own middle in every font.
+function RefreshIcon() {
+  return (
+    <svg className="refresh-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L20 9.4M20 4v5.4h-5.4" />
+    </svg>
+  );
+}
+
 export function ProjectHeaderUtilities({
   status,
   refreshing,
@@ -1449,7 +1467,7 @@ export function ProjectHeaderUtilities({
         disabled={refreshing || busy}
         onClick={refresh}
       >
-        <span aria-hidden="true">↻</span>
+        <RefreshIcon />
         <span className="visually-hidden">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
       </button>
       {notices}
@@ -1477,13 +1495,11 @@ export function ProjectIdentityHero({
   repository,
   category,
   introduction,
-  overviewHref,
 }: {
   name: string;
   repository: string;
   category?: string;
   introduction?: string;
-  overviewHref?: string;
 }) {
   const href = githubRepositoryURL(repository);
   return (
@@ -1501,11 +1517,6 @@ export function ProjectIdentityHero({
           )}
         </p>
         {introduction && <p className="project-introduction-text">{introduction}</p>}
-        {overviewHref && (
-          <Link className="project-introduction-link" to={overviewHref}>
-            Project overview ↗
-          </Link>
-        )}
       </div>
     </section>
   );
@@ -1561,11 +1572,7 @@ export function Workspace({
   fail(error: unknown): void;
 }) {
   const presentation = usePresentation();
-  const jobsHeading = useProjectHeading('jobs'),
-    workersHeading = useProjectHeading('workers'),
-    inboxHeading = useProjectHeading('inbox'),
-    reviewsHeading = useProjectHeading('reviews'),
-    projectHeading = useProjectHeading('map');
+  const reviewsHeading = useProjectHeading('reviews');
   const queryClient = useQueryClient();
   const key = useMemo(
     () => ['fc', session.nonce, session.instanceId, session.project.id, session.worker?.id ?? ''] as const,
@@ -1645,7 +1652,7 @@ export function Workspace({
     void session.api
       .watchMessages(
         session.worker.id,
-        { limit: pageSize },
+        waitingMessages,
         {
           snapshot: (value) => {
             if (!active || signal.aborted) return;
@@ -1698,7 +1705,6 @@ export function Workspace({
         repository={session.project.repository}
         category={presentation?.headings.hero_eyebrow}
         introduction={presentation?.headings.hero_description}
-        overviewHref={`${home}/project`}
       />
     </DeliveryHero>
   );
@@ -1714,33 +1720,7 @@ export function Workspace({
             ) : (
               hero
             ))}
-          <nav className="navigation" aria-label="Project navigation">
-            <NavLink to={`${home}/project`}>{projectHeading}</NavLink>
-            <Link
-              to={home}
-              className={pathname === home && !reviewsSelected ? 'active' : undefined}
-              aria-current={pathname === home && !reviewsSelected ? 'page' : undefined}
-            >
-              Delivery
-            </Link>
-            <Link
-              to={reviewsPath}
-              className={reviewsSelected ? 'active' : undefined}
-              aria-current={reviewsSelected ? 'location' : undefined}
-            >
-              {reviewsHeading}
-            </Link>
-            <NavLink to={`${home}/jobs`}>{jobsHeading}</NavLink>
-            <NavLink to={`${home}/workers`}>{workersHeading}</NavLink>
-            <NavLink to={`${home}/inbox`}>
-              {inboxHeading}
-              <QuestionCount />
-            </NavLink>
-            <NavLink to={`${home}/changes`}>What changed</NavLink>
-            <NavLink to={`${home}/search`}>Search</NavLink>
-            {healthVisible(health.data) && <NavLink to={`${home}/health`}>Health</NavLink>}
-            <NavLink to={`${home}/settings`}>Settings</NavLink>
-          </nav>
+          <ProjectTabs home={home} pathname={pathname} reviewsSelected={reviewsSelected} health={health.data} />
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
@@ -2735,32 +2715,69 @@ function MessageWorkerLabel({ id, labels }: { id: string; labels: ReadonlyMap<st
     </span>
   );
 }
+// What still waits for the worker. The live feed fills its first page.
+const waitingMessages = { limit: pageSize, unacknowledged: true, newest: true } as const;
 function InboxPage() {
   const { session, key, home, ready } = useWorkspace();
   const labels = useMessageWorkerLabels();
   const paging = usePaging();
-  const query = useQuery({
+  const waiting = useQuery({
     queryKey: [...key, 'inbox', paging.cursor],
     queryFn: ({ signal }) =>
       session.api.inbox(
         session.worker!.id,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        { ...waitingMessages, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
         signalFor(session, signal),
       ),
     enabled: ready,
     staleTime: Infinity,
   });
+  const allPaging = usePaging();
+  const all = useQuery({
+    queryKey: [...key, 'inbox', allPaging.cursor, 'all'],
+    queryFn: ({ signal }) =>
+      session.api.inbox(
+        session.worker!.id,
+        { limit: pageSize, newest: true, ...(allPaging.cursor ? { cursor: allPaging.cursor } : {}) },
+        signalFor(session, signal),
+      ),
+    enabled: ready,
+    staleTime: Infinity,
+  });
+  const listed = new Set(waiting.data?.items.map((item) => item.id));
+  const others = all.data?.items.filter((item) => !listed.has(item.id)) ?? [];
+  const list = (items: InboxItem[]) => (
+    <ul className="inbox-list">
+      {items.map((item) => (
+        <InboxRow key={item.id} item={item} home={home} labels={labels} />
+      ))}
+    </ul>
+  );
   return (
-    <section className="panel">
-      <ReadState error={query.error} loading={!ready || query.isPending} empty={!query.data?.items.length}>
-        <ul className="inbox-list">
-          {query.data?.items.map((item) => (
-            <InboxRow key={item.id} item={item} home={home} labels={labels} />
-          ))}
-        </ul>
-      </ReadState>
-      <Pager paging={paging} page={query.data} label="inbox" busy={query.isFetching || !ready} />
-    </section>
+    <>
+      <section className="question-section" aria-label="Waiting messages">
+        <h3>Waiting</h3>
+        <div className="panel">
+          <ReadState error={waiting.error} loading={!ready || waiting.isPending} empty={false}>
+            {waiting.data?.items.length ? list(waiting.data.items) : <p className="empty">Nothing is waiting</p>}
+          </ReadState>
+          {(paging.number > 1 || waiting.data?.has_more) && (
+            <Pager paging={paging} page={waiting.data} label="waiting messages" busy={waiting.isFetching || !ready} />
+          )}
+        </div>
+      </section>
+      <section className="question-section" aria-label="Other messages">
+        <h3>Other messages, newest first</h3>
+        <div className="panel">
+          <ReadState error={all.error} loading={!ready || all.isPending} empty={false}>
+            {others.length ? list(others) : <p className="empty">No other messages on this page</p>}
+          </ReadState>
+          {(allPaging.number > 1 || all.data?.has_more) && (
+            <Pager paging={allPaging} page={all.data} label="other messages" busy={all.isFetching || !ready} />
+          )}
+        </div>
+      </section>
+    </>
   );
 }
 function ForwardedMessageNotice({
@@ -2841,7 +2858,6 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
         {item.kind !== 'question' && item.acknowledged && <span>Acknowledged</span>}
       </div>
       <ForwardedMessageNotice message={item} labels={labels} />
-      <RecipientActions item={item} />
     </li>
   );
 }

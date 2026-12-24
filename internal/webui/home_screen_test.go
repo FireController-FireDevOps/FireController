@@ -38,6 +38,10 @@ func TestHomeScreenAssets(t *testing.T) {
 	if w.Code != 200 || w.Header().Get("Content-Type") != "application/manifest+json" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("manifest response: %d %v", w.Code, w.Header())
 	}
+	script := request(t, h, http.MethodGet, "/notifications.js")
+	if script.Code != 200 || script.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || script.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("notification script response: %d %v", script.Code, script.Header())
+	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
 		t.Fatal(err)

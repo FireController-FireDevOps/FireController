@@ -180,8 +180,8 @@ describe('current routed findings', () => {
     }
   });
   it('shows deferred findings as a Deferred filter of the one list, even when nothing is routed', () => {
-    const f = fixture(page(undefined, []));
-    f.client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 'all', 'total'], {
+    const f = fixture(page(27, []), 27);
+    f.client.setQueryData([...key, 'reviews', 'current', 'deferred-findings', 27, 'total'], {
       project_id: 'project_one',
       total: 699,
       items: [],
@@ -257,7 +257,7 @@ describe('current routed findings', () => {
         title: 'Awaiting assignment',
       }),
     ];
-    const f = fixture({ ...page(undefined, items), counts: { open: 4, fixed: 0, rejected: 0, resolved: 0 } });
+    const f = fixture({ ...page(27, items), counts: { open: 4, fixed: 0, rejected: 0, resolved: 0 } }, 27);
     const html = f.render();
     expect(html).toContain('Receiving PR is closed; this route remains open.');
     expect(html).toContain('Receiving PR is merged; this route remains open.');
@@ -268,6 +268,20 @@ describe('current routed findings', () => {
     expect(html).toContain('merging still requires manual approval.');
     expect(html).not.toContain('/pull/0');
     expect(html).not.toMatch(/No routes|Resolved after cutover|automatic|ready to merge/i);
+  });
+
+  it('folds the list above the queue to one line, with major findings called out', () => {
+    const value = (counts: Partial<ReviewRoutedFindingsPage['counts']>) => ({
+      ...page(undefined, [item({ title: 'Folded away' })]),
+      counts: { open: 41, open_major: 0, fixed: 0, rejected: 0, resolved: 0, ...counts },
+    });
+    const html = fixture(value({ open_major: 3 })).render();
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('Open: <strong>41</strong>');
+    expect(html).toContain('Major: <strong>3</strong>');
+    expect(html).toContain('review-routed-folded-major');
+    expect(html).not.toContain('Folded away');
+    expect(fixture(value({})).render()).not.toMatch(/major/i);
   });
 
   it('hides a checked-empty list and does not flash loading space or claim an empty PR before its read', () => {
