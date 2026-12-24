@@ -125,7 +125,7 @@ func TestStdioProgressFullBlockingUnixSocketDropsWithoutChangingFlags(t *testing
 	}
 }
 
-func TestStdioProgressPartialUnixSocketPoisonsBeforeResult(t *testing.T) {
+func TestStdioProgressOversizedUnixSocketDropsBeforeResult(t *testing.T) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -142,10 +142,15 @@ func TestStdioProgressPartialUnixSocketPoisonsBeforeResult(t *testing.T) {
 		t.Fatal("socket fallback unavailable")
 	}
 	frame := []byte(`{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"` + strings.Repeat("x", 1<<20) + `","progress":1}}` + "\n")
-	if n, err := writer.Write(frame); n <= 0 || n >= len(frame) || err == nil {
-		t.Fatalf("expected partial send, got %d %v", n, err)
+	if n, err := writer.Write(frame); n != len(frame) || err != nil {
+		t.Fatalf("oversized optional progress did not drop: %d %v", n, err)
 	}
-	if n, err := writer.Write(resultFrame); n != 0 || err == nil {
-		t.Fatalf("poisoned result sent %d %v", n, err)
+	if n, err := writer.Write(resultFrame); n != len(resultFrame) || err != nil {
+		t.Fatalf("unrelated result unavailable %d %v", n, err)
+	}
+	received := make([]byte, len(resultFrame)+1)
+	n, _, err := unix.Recvfrom(fds[0], received, unix.MSG_DONTWAIT)
+	if err != nil || !bytes.Equal(received[:n], resultFrame) {
+		t.Fatalf("result corrupted: %d %v", n, err)
 	}
 }
