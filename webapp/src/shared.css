@@ -1,0 +1,50 @@
+/* Pieces that look the same wherever they are used. A page's own stylesheet
+   places them; it doesn't restyle them. See docs/design-rules/gui.md. */
+
+/* What a colour says. Everything that shows one of these uses these values. */
+.tone-plain {
+  --tone-fill: #edf0f4;
+  --tone-line: #c7cdd5;
+  --tone-ink: #43505d;
+}
+.tone-good {
+  --tone-fill: #e4f4e8;
+  --tone-line: #88c89a;
+  --tone-ink: #236239;
+}
+.tone-due {
+  --tone-fill: #fff1d6;
+  --tone-line: #d7aa61;
+  --tone-ink: #755018;
+}
+.tone-later {
+  --tone-fill: var(--fc-parked_background, #e5e0d4);
+  --tone-line: #c9bb98;
+  --tone-ink: var(--fc-parked_text, #685637);
+}
+.tone-bad {
+  --tone-fill: #b3202f;
+  --tone-line: #b3202f;
+  --tone-ink: #fff;
+}
+
+/* A short state or count: "Open: 2", "Fixes pending". */
+.chip {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 1px solid var(--tone-line);
+  border-radius: 5px;
+  background: var(--tone-fill);
+  color: var(--tone-ink);
+  font-size: 0.73rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.chip-large {
+  padding: 4px 9px;
+  font-size: 0.84rem;
+}

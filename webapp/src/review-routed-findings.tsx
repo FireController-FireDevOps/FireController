@@ -11,6 +11,7 @@ import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspac
 import type { ReviewFinding } from './types';
 import { notifyReadingNavigation } from './reading-position';
 import { retryOverloaded } from './read-retry';
+import { Chip, chipClass } from './chip';
 import './review-routed-findings.css';
 
 export type ReviewRoutedFindingsOptions = { pullNumber?: number; cursor?: string; limit?: number };
@@ -354,6 +355,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
           ? 'Outgoing'
           : 'Carried route';
   const states = { open: 'Open', fixed: 'Fixed', rejected: 'Rejected', deferred: 'Deferred', resolved: 'Resolved' };
+  const stateTones = { open: 'due', fixed: 'good', rejected: 'plain', deferred: 'later', resolved: 'good' } as const;
   const issue =
     item.target_state === 'closed'
       ? 'Receiving PR is closed; this route remains open.'
@@ -386,7 +388,7 @@ function RoutedFindingRow({ item, number }: { item: ReviewRoutedFindingItem; num
               {item.title || (item.kind === 'carried' ? 'Carried routed finding' : 'Routed finding')}
             </button>
           </h4>
-          <span className="review-routed-state">{states[item.state]}</span>
+          <Chip tone={stateTones[item.state]}>{states[item.state]}</Chip>
         </div>
         <div className="review-routed-direction">
           {direction && <strong>{direction}</strong>}
@@ -521,18 +523,18 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
         <button ref={unfold} type="button" aria-expanded={false} onClick={() => fold(true)}>
           <strong>Routed Findings</strong>
           {page.counts.open === 0 && deferredTotal ? (
-            <span className="review-routed-count review-routed-count-deferred">
+            <Chip tone="later">
               Deferred: <strong>{deferredTotal}</strong>
-            </span>
+            </Chip>
           ) : (
-            <span className="review-routed-count review-routed-count-open">
+            <Chip tone="due" className="review-routed-count-open">
               Open: <strong>{page.counts.open}</strong>
-            </span>
+            </Chip>
           )}
           {major > 0 && (
-            <span className="review-routed-count review-routed-count-major">
+            <Chip tone="bad">
               Major: <strong>{major}</strong>
-            </span>
+            </Chip>
           )}
         </button>
       </section>
@@ -548,19 +550,19 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
         </h3>
         {!query.error && page && (
           <div className="review-routed-counts" aria-label="All matching routed finding counts">
-            <span className="review-routed-count review-routed-count-open">
+            <Chip tone="due" className="review-routed-count-open">
               Open: <strong>{page.counts.open}</strong>
-            </span>
-            <span className="review-routed-count review-routed-count-fixed">
+            </Chip>
+            <Chip tone="good">
               Fixed: <strong>{page.counts.fixed}</strong>
-            </span>
-            <span className="review-routed-count review-routed-count-rejected">
+            </Chip>
+            <Chip tone="plain">
               Rejected: <strong>{page.counts.rejected}</strong>
-            </span>
+            </Chip>
             {(deferredTotal ?? 0) > 0 && (
               <button
                 type="button"
-                className="review-routed-count review-routed-count-deferred review-routed-filter"
+                className={chipClass('later', 'review-routed-filter')}
                 aria-pressed={showDeferred}
                 onClick={() => setShowDeferred((shown) => !shown)}
               >
@@ -568,9 +570,9 @@ function RoutedFindingsList({ number, ready }: { number?: number; ready: boolean
               </button>
             )}
             {page.counts.resolved > 0 && (
-              <span className="review-routed-count review-routed-count-resolved">
+              <Chip tone="good">
                 Resolved: <strong>{page.counts.resolved}</strong>
-              </span>
+              </Chip>
             )}
           </div>
         )}

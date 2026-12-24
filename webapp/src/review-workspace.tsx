@@ -80,6 +80,7 @@ import { githubRepositoryURL } from './github-links';
 import { githubThreadContext } from './review-source-readiness';
 import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
 import { matchesRetainedRunRow, retainedReviewDuration } from './review-history-identity';
+import { Chip, type Tone } from './chip';
 import './review-queue.css';
 import './review-history.css';
 import {
@@ -3334,9 +3335,9 @@ export const reviewDuration = retainedReviewDuration;
 export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
   if (visibleReviewCounts(run).accepted === '?')
     return (
-      <span className="review-count review-count-accepted">
+      <Chip tone="good" className="review-count-accepted">
         Accepted: <strong>?</strong>
-      </span>
+      </Chip>
     );
   const changed = acceptedChangedText(run);
   if (changed) {
@@ -3345,35 +3346,36 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
     const was = <small className="review-count-was"> (was {run.accepted})</small>;
     if (!current?.complete)
       return (
-        <span className="review-count review-count-accepted" title={changed}>
+        <Chip tone="good" className="review-count-accepted" title={changed}>
           Accepted: <strong>{run.current_accepted}</strong>
           {was}
-        </span>
+        </Chip>
       );
     return (
-      <span className="review-count review-count-accepted" title={`${changed} · Major / Minor / Trivial`}>
+      <Chip tone="good" className="review-count-accepted" title={`${changed} · Major / Minor / Trivial`}>
         Accepted: <AcceptedSplit counts={current} />
         {was}
-      </span>
+      </Chip>
     );
   }
   const captured = run.current_accepted === undefined ? <small className="review-count-was"> (captured)</small> : null;
   const counts = acceptedSeverityForDisplay(run);
   if (!counts?.complete)
     return (
-      <span
-        className="review-count review-count-accepted"
+      <Chip
+        tone="good"
+        className="review-count-accepted"
         title="Accepted severity breakdown unavailable for this retained record"
       >
         Accepted: <strong>{run.accepted}</strong>
         {captured}
-      </span>
+      </Chip>
     );
   return (
-    <span className="review-count review-count-accepted" title={`${run.accepted} accepted · Major / Minor / Trivial`}>
+    <Chip tone="good" className="review-count-accepted" title={`${run.accepted} accepted · Major / Minor / Trivial`}>
       Accepted: <AcceptedSplit counts={counts} />
       {captured}
-    </span>
+    </Chip>
   );
 }
 function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
@@ -3477,13 +3479,13 @@ export function ReviewHistoryRow({
             <ReviewRunFacts run={run} />
           </span>
           <span className="review-history-counts" id={`${findingsID}-counts`}>
-            <span className="review-count review-count-found">
+            <Chip className="review-count-found">
               Found: <strong>{run.found}</strong>
-            </span>
+            </Chip>
             <ReviewAcceptedCounts run={run} />
-            <span className="review-count review-count-routed">
+            <Chip tone="due" className="review-count-routed">
               Routed: <strong>{visibleReviewCounts(run).routed}</strong>
-            </span>
+            </Chip>
           </span>
         </button>
         <Link
@@ -3917,9 +3919,9 @@ function ReviewRunWarnings({ run, headUnknown }: { run: ReviewRunSummary; headUn
     </div>
   );
 }
-const runTone = (status: string) =>
+const runTone = (status: string): Tone =>
   ['Finished', 'Reviewed'].includes(status)
-    ? 'done'
+    ? 'good'
     : ['Incomplete', 'Status unknown'].includes(status)
       ? 'bad'
       : 'due';
@@ -3953,9 +3955,9 @@ function ReviewRunHeading({
       <ReviewRunWarnings run={run} headUnknown={headUnknown} />
       <div className="review-run-title">
         <h2>{reviewRoundName(run, value.round)}</h2>
-        <span className={`review-run-status review-run-${runTone(status)}`} title={currentFixInventoryText(run)}>
+        <Chip tone={runTone(status)} large className="review-run-status" title={currentFixInventoryText(run)}>
           {status}
-        </span>
+        </Chip>
       </div>
       <p className="review-run-pull">
         <Link to={reviewLink(home, 'pulls', value.pull_number, value.snapshot_id)}>
@@ -3967,13 +3969,13 @@ function ReviewRunHeading({
       </p>
       {run.found > 0 && (
         <div className="review-run-counts">
-          <span className="review-run-count">
+          <Chip large>
             Found: <strong>{run.found}</strong>
-          </span>
+          </Chip>
           {[...severities].map(([name, count]) => (
-            <span key={name} className={`review-run-count review-run-count-${name.split(' ')[0].toLowerCase()}`}>
+            <Chip key={name} large tone={name.startsWith('Major') ? 'bad' : name.startsWith('Minor') ? 'due' : 'plain'}>
               {name}: <strong>{count}</strong>
-            </span>
+            </Chip>
           ))}
           <p className="review-run-decided">
             <span title={changed}>

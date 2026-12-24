@@ -7,6 +7,7 @@ import { EditorialMarkdown } from './editorial-markdown';
 import { RelativeTime } from './relative-time';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 import { retryOverloaded } from './read-retry';
+import { Chip } from './chip';
 import './review-deferred-findings.css';
 
 export type ReviewDeferredOptions = { pullNumber?: number; cursor?: string; limit?: number };
@@ -43,7 +44,7 @@ function DeferredRow({ item }: { item: ReviewDeferredFinding }) {
         <summary className="review-routed-row">
           <span className="review-routed-item-heading">
             <span className="review-deferred-title">{item.title || 'Deferred finding'}</span>
-            <span className="review-routed-state">Deferred</span>
+            <Chip tone="later">Deferred</Chip>
           </span>
         </summary>
         <div className="review-routed-expanded">

@@ -319,36 +319,6 @@
 .review-timeline .review-history-disclosure {
   margin-left: 0;
 }
-.review-history-counts .review-count {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  padding: 3px 7px;
-  border: 1px solid;
-  border-radius: 5px;
-  white-space: nowrap;
-  font-size: 0.73rem;
-  line-height: 1.35;
-  font-weight: 600;
-}
-.review-history-counts .review-count-found {
-  background: #edf0f4;
-  border-color: #c7cdd5;
-  color: #43505d;
-}
-.review-history-counts .review-count-accepted {
-  background: #e4f4e8;
-  border-color: #88c89a;
-  color: #236239;
-}
-.review-history-counts .review-count-routed {
-  background: #fff1d6;
-  border-color: #d7aa61;
-  color: #755018;
-}
-.review-history-counts .review-count strong {
-  color: inherit;
-}
 .review-finding-badges {
   display: flex;
   gap: 5px;
@@ -378,8 +348,7 @@
     justify-content: flex-end;
     width: 100%;
   }
-  .review-history-counts .review-count {
-    font-size: 0.7rem;
+  .review-history-counts .chip {
     padding: 3px 5px;
   }
   .review-finding-compact-header {
@@ -850,34 +819,6 @@
   font-size: 1.35rem;
   line-height: 1.25;
 }
-.review-run-status,
-.review-run-count {
-  flex: none;
-  padding: 4px 9px;
-  border: 1px solid;
-  border-radius: 5px;
-  font-size: 0.84rem;
-  font-weight: 600;
-  line-height: 1.35;
-  white-space: nowrap;
-}
-.review-run-done {
-  background: #e4f4e8;
-  border-color: #88c89a;
-  color: #236239;
-}
-.review-run-due,
-.review-run-count-minor {
-  background: #fff1d6;
-  border-color: #d7aa61;
-  color: #755018;
-}
-.review-run-bad,
-.review-run-count-major {
-  background: #b3202f;
-  border-color: #b3202f;
-  color: #fff;
-}
 .review-run-pull {
   font-size: 0.95rem;
   font-weight: 600;
@@ -893,11 +834,6 @@
   align-items: center;
   gap: 6px;
   margin-top: 4px;
-}
-.review-run-count:not(.review-run-count-major, .review-run-count-minor) {
-  background: #edf0f4;
-  border-color: #c7cdd5;
-  color: #43505d;
 }
 .review-run-decided {
   margin-left: 8px;

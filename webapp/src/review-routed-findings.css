@@ -23,43 +23,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
-  font-size: 0.73rem;
-}
-.review-routed-count {
-  display: inline-flex;
-  gap: 4px;
-  align-items: baseline;
-  border: 1px solid;
-  border-radius: 5px;
-  padding: 3px 7px;
-  white-space: nowrap;
-  font-weight: 600;
-}
-.review-routed-count-open,
-.review-routed-open .review-routed-state {
-  background: #fff1d6;
-  border-color: #d7aa61;
-  color: #755018;
-}
-.review-routed-count-fixed,
-.review-routed-count-resolved,
-.review-routed-fixed .review-routed-state,
-.review-routed-resolved .review-routed-state {
-  background: #e4f4e8;
-  border-color: #88c89a;
-  color: #236239;
-}
-.review-routed-count-deferred,
-.review-routed-deferred .review-routed-state {
-  background: var(--fc-parked_background, #e5e0d4);
-  border-color: #c9bb98;
-  color: var(--fc-parked_text, #685637);
-}
-.review-routed-count-rejected,
-.review-routed-rejected .review-routed-state {
-  background: #edf0f4;
-  border-color: #c7cdd5;
-  color: #43505d;
 }
 .review-routed-list,
 .review-routed-finding-content {
@@ -91,16 +54,6 @@
   line-height: 1.4;
   margin: 0;
   min-width: 0;
-}
-.review-routed-state {
-  font-size: 0.7rem;
-  font-weight: 600;
-  line-height: 1.3;
-  border: 1px solid currentColor;
-  border-radius: 5px;
-  padding: 3px 6px;
-  flex-shrink: 0;
-  color: var(--fc-text_muted, #635c58);
 }
 .review-routed-direction {
   display: flex;
@@ -210,9 +163,6 @@
   .review-routed-direction {
     gap: 4px 7px;
   }
-  .review-routed-state {
-    font-size: 0.68rem;
-  }
   .review-routed-disclosure {
     max-width: 100%;
   }
@@ -284,14 +234,9 @@
   rotate: 45deg;
 }
 .review-routed-folded-major {
-  border-color: #a21f29;
-  box-shadow: inset 4px 0 0 #a21f29;
+  border-color: #b3202f;
+  box-shadow: inset 4px 0 0 #b3202f;
 }
 .review-routed-folded-major > button {
   background: transparent;
-}
-.review-routed-count-major {
-  border-color: #a21f29;
-  background: #a21f29;
-  color: #fff;
 }
