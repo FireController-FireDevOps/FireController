@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -29,6 +29,12 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   );
   const input = action.retained?.input ?? draft;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
+  const refetchBrief = brief.refetch;
+  // A known stale revision is useful even when the event feed was offline.
+  // Refresh the read independently; never replace a draft or retained action.
+  useEffect(() => {
+    if (conflict) void refetchBrief();
+  }, [conflict, action.error, refetchBrief]);
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!input) return;
@@ -44,10 +50,10 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <p className="worker-role-brief-body">{brief.data.body}</p>
           ) : (
             <p className="muted">
-              No role brief yet. It holds who this worker is and how it works, and the worker loads it at chat start.
+              No role brief yet. It holds who this worker is and how it works, and the worker reads it explicitly after starting a chat.
             </p>
           ))}
-        {brief.data && editable && !input && (
+        {brief.data && editable && !input && !brief.isFetching && !brief.isError && (
           <button
             type="button"
             onClick={() => {
@@ -84,8 +90,16 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <p className="notice" role="alert">
               {action.locked
                 ? 'The latest retry was refused because the role brief changed.'
-                : 'The role brief changed since you opened it. Cancel and edit the current text.'}
+                : 'The role brief changed since you opened it. Reload the current text before editing again.'}
             </p>
+          )}
+          {conflict && (
+            <div>
+              {brief.isFetching ? <p role="status">Reading the current role brief…</p> :
+                !brief.isError && brief.data && brief.data.revision !== input.expectedRevision &&
+                <div><p className="field-note">Current role brief (revision {brief.data.revision})</p><p className="worker-role-brief-body">{brief.data.body}</p></div>}
+              <button type="button" disabled={brief.isFetching} onClick={() => void refetchBrief()}>Reload current text</button>
+            </div>
           )}
           {action.retained?.uncertain && (
             <p className="notice" role="alert">

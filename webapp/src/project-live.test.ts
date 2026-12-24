@@ -418,17 +418,20 @@ describe('live private project views', () => {
     }
   });
 
-  it('accepts exact retained worker IDs on retirement with other event validators unchanged', () => {
+  it('accepts exact retained worker IDs for existing-worker changes with other event validators unchanged', () => {
     const projectId = 'project_one';
-    const retirement = (resource_id: string) => ({ event_type: 'workers.retired', resource_id } as const);
+    const types = ['workers.retired', 'workers.renamed', 'worker.pause_changed', 'worker.primary_job_changed', 'worker.role_brief_changed'] as const;
     const retained = ['team?1', 'team/worker', 'ops\\west', 'w'.repeat(129), 'ops\twest', 'β'.repeat(2048)];
-    expect(validMetadataPage(page(retained.map(retirement)), retained.length, projectId)).toBe(true);
-    expect(validMetadataPage(page([retirement('β'.repeat(2049))]), 1, projectId)).toBe(false);
-    for (const resource_id of ['', 'ops\nwest', 'ops\u007fwest', '\uD800']) {
-      expect(validMetadataPage(page([retirement(resource_id)]), 1, projectId)).toBe(false);
+    for (const event_type of types) {
+      const event = (resource_id: string) => ({ event_type, resource_id });
+      expect(validMetadataPage(page(retained.map(event)), retained.length, projectId)).toBe(true);
+      expect(validMetadataPage(page([event('β'.repeat(2049))]), 1, projectId)).toBe(false);
+      for (const resource_id of ['', 'ops\nwest', 'ops\u007fwest', '\uD800']) {
+        expect(validMetadataPage(page([event(resource_id)]), 1, projectId)).toBe(false);
+      }
     }
     expect(validMetadataPage(page([{ event_type: 'workers.created', resource_id: 'team/worker' }]), 1, projectId)).toBe(false);
-    expect(validMetadataPage(page([{ event_type: 'workers.renamed', resource_id: 'team?1' }]), 1, projectId)).toBe(false);
+    expect(validMetadataPage(page([{ event_type: 'job.updated', resource_id: 'team?1' }]), 1, projectId)).toBe(false);
   });
 
   it('accepts only the bounded explicit change vocabulary without messages or payloads', () => {

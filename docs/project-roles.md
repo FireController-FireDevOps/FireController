@@ -1,9 +1,14 @@
 # Project roles
 
 A role names a responsibility in one project and points at an active worker. Role
-names are lowercase slugs, at most 63 characters; a project has at most 64.
+names are lowercase slugs, at most 63 characters; a project has at most 64
+retained role names, including vacant roles. After 64 names have been created,
+creating another returns `role_limit`; vacating a role does not free its name.
+Reuse an existing role name.
 This checkout retains the existing v1 role storage and the built-in `contact`
-role used by notice routing. Roles never grant access or review authority.
+role used by notice routing. Assigning `review-queue-owner` selects its active
+holder ahead of PR followers under the [review notice routing contract](review-notifications.md#one-owner-per-notice).
+Roles never grant access or review authority.
 
 ## API and clients
 

@@ -80,7 +80,7 @@ func (c *Client) UpdateJob(ctx context.Context, key, id string, request UpdateJo
 }
 
 func (c *Client) SendMessage(ctx context.Context, key string, request SendMessageRequest) (MessageReceipt, error) {
-	if !validMutationKey(key) || !validID(request.RecipientWorkerID) || request.ReplyToMessageID != "" && !validID(request.ReplyToMessageID) || !utf8.ValidString(request.Body) || strings.TrimSpace(request.Body) == "" || len(request.Body) > 16<<10 {
+	if !validMutationKey(key) || !ValidMessageRecipient(request.RecipientWorkerID) || request.ReplyToMessageID != "" && !validID(request.ReplyToMessageID) || !utf8.ValidString(request.Body) || strings.TrimSpace(request.Body) == "" || len(request.Body) > 16<<10 {
 		return MessageReceipt{}, mutationValidation()
 	}
 	var result MessageReceipt
@@ -89,7 +89,7 @@ func (c *Client) SendMessage(ctx context.Context, key string, request SendMessag
 	}
 	if !validID(result.ID) || !validID(result.ConversationID) || result.Outcome != "sent" ||
 		((strings.HasPrefix(request.RecipientWorkerID, "role:") || strings.HasPrefix(request.RecipientWorkerID, "job:")) != (result.RecipientWorkerID != "")) ||
-		(result.RecipientWorkerID != "" && !validID(result.RecipientWorkerID)) {
+		(result.RecipientWorkerID != "" && !validJobOwner(result.RecipientWorkerID)) {
 		return MessageReceipt{}, unknownMutation("invalid_response", "The service returned an invalid message receipt; its outcome is unknown.", http.StatusCreated)
 	}
 	return result, nil

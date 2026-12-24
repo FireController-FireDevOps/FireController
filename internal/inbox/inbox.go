@@ -140,6 +140,41 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	// Before indirect addresses were introduced, a worker could have an exact
+	// ID with a reserved prefix. Such an original direct-send receipt lacks
+	// recipient_worker_id. Recover it only from the actual original delivery,
+	// not by resolving today's role/job holder or accepting an incomplete
+	// indirect receipt. The stored receipt and fingerprint remain unchanged.
+	if strings.HasPrefix(request.RecipientWorkerID, "role:") || strings.HasPrefix(request.RecipientWorkerID, "job:") {
+		var original receipt
+		if err := json.Unmarshal(result, &original); err != nil {
+			core.WriteError(w, workerCreationInvalid())
+			return
+		}
+		if original.RecipientWorkerID == "" {
+			err := h.store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+				var exists bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbox_messages
+ WHERE project_id=? AND id=? AND conversation_id=? AND sender_worker_id=? AND recipient_worker_id=?
+ AND body=? AND coalesce(reply_to_message_id,'')=? AND origin_kind='worker')`,
+					scope.ProjectID, original.ID, original.ConversationID, scope.WorkerID,
+					request.RecipientWorkerID, request.Body, request.ReplyToMessageID).Scan(&exists); err != nil {
+					return err
+				}
+				if !exists || original.Outcome != "sent" || !cleanID(original.ID) || !cleanID(original.ConversationID) {
+					return workerCreationInvalid()
+				}
+				return nil
+			})
+			if err != nil {
+				core.WriteError(w, err)
+				return
+			}
+			original.RecipientWorkerID = request.RecipientWorkerID
+			core.WriteJSON(w, http.StatusCreated, original)
+			return
+		}
+	}
 	core.WriteJSON(w, http.StatusCreated, json.RawMessage(result))
 }
 

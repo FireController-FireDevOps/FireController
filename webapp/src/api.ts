@@ -180,7 +180,7 @@ function contentText(value: unknown, max: number, empty = false): value is strin
 const projectRoleName = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value);
 const validRoleBriefText = (value: unknown): value is string => contentText(value,8192,true) && !/[^\P{Cc}\t\n]/u.test(value);
 const indirectRecipient = (value: string): boolean => value.startsWith('role:') || value.startsWith('job:');
-const validRecipient = (value: string): boolean => value.startsWith('role:') && projectRoleName(value.slice(5)) || value.startsWith('job:') && id(value.slice(4)) || workerIdentity(value);
+const validRecipient = (value: string): boolean => value.startsWith('role:') && projectRoleName(value.slice(5)) || value.startsWith('job:') && retainedJobID(value.slice(4)) || workerIdentity(value);
 function validProjectRole(value:unknown): value is ProjectRole {
  if(!record(value)||!conforms(value,'ProjectRole')||!projectRoleName(value.role)||!nonnegative(value.revision))return false;
  return (value.revision===0?value.updated_at===undefined:coordinationTime(value.updated_at)) &&

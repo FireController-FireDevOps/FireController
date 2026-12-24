@@ -21,3 +21,14 @@ func TestProjectRoleCLIUsesRealParserAndLocalHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleMutationsPreserveGlobalLookingValues(t *testing.T) {
+	call, ok := parseInvocation([]string{"--profile", "local", "roles", "set", "contact", "worker_a", "--expect-revision", "0", "--key", "--profile"})
+	if !ok || call.profile != "local" || call.roles.key != "--profile" {
+		t.Fatalf("role key consumed as global option: %+v", call)
+	}
+	call, ok = parseInvocation([]string{"workers", "role-set", "--expect-revision", "1", "--body", "--profiles-file", "--key", "same", "--profile", "local"})
+	if !ok || call.profile != "local" || call.mutation.roleBrief.Body != "--profiles-file" {
+		t.Fatalf("role body consumed as global option: %+v", call)
+	}
+}

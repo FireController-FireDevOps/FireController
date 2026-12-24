@@ -126,7 +126,7 @@ export function MessageComposer({ reply }: { reply?: Message }) {
     <button type="button" aria-expanded={open || action.locked} onClick={() => setOpen(value => !value)}>{reply ? 'Reply' : 'New message'}</button>
     {(open || action.locked || !allowed && dirty) && <form className="browser-action-form" onSubmit={submit}>
       {!allowed && <p className="notice">This connection no longer permits sending. Keep your draft or exact recovery details until access returns.</p>}<p className="field-note">Send as {worker}.{reply && <> Reply stays in this conversation.</>}</p>
-      {!reply && <label>Recipient worker ID<input value={input?.recipient ?? recipient} onChange={event => setRecipient(event.target.value)} disabled={action.locked || !allowed} required maxLength={128} spellCheck={false} /></label>}
+      {!reply && <label>Recipient worker ID<input value={input?.recipient ?? recipient} onChange={event => setRecipient(event.target.value)} disabled={action.locked || !allowed} required maxLength={132} spellCheck={false} /></label>}
       {!reply && <p className="field-note">Use a worker ID, role:NAME or job:JOB_ID.</p>}{reply && <p>To {input?.recipient ?? replyRecipient}</p>}
       <label>{reply ? 'Reply message' : 'Message'}<textarea value={input?.body ?? body} onChange={event => setBody(event.target.value)} disabled={action.locked || !allowed} required maxLength={16384} rows={4} /></label>
       <button className="primary" type="submit" disabled={action.busy || !allowed}>{action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : reply ? 'Send reply' : 'Send message'}</button>

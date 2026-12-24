@@ -202,8 +202,11 @@ const projectOwnedEvents: ReadonlySet<string> = new Set([
 ]);
 function metadataResource(eventType: string, value: unknown, project: string): boolean {
   if (projectOwnedEvents.has(eventType)) return sessionProjectIdentity(value) && value === project;
-  // Retirement carries the exact opaque worker ID, using the server's retained-worker bounds.
-  if (eventType === 'workers.retired') return typeof value === 'string' && value !== '' && encoder.encode(value).length <= 4096
+  // Changes to existing workers carry exact retained identities, not route
+  // selectors. New worker creation still uses generated identities.
+  if (eventType === 'workers.retired' || eventType === 'workers.renamed' ||
+      eventType === 'worker.pause_changed' || eventType === 'worker.primary_job_changed' ||
+      eventType === 'worker.role_brief_changed') return typeof value === 'string' && value !== '' && encoder.encode(value).length <= 4096
     && !/[\x00-\x08\x0a-\x1f\x7f\uD800-\uDFFF]/u.test(value);
   return identity(value) || (eventType === 'reviews.rounds_configured' && typeof value === 'string' && /^[1-9][0-9]{0,18}\/(?:cli|hosted)$/u.test(value));
 }

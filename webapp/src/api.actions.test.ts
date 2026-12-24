@@ -150,3 +150,19 @@ describe('finite explicit cookie actions', () => {
     vi.stubGlobal('fetch', vi.fn(async () => refusal(503, 'overloaded'))); await expect(api.acknowledgeMessage('worker_one', 'msg_one', 'ack-key')).rejects.toMatchObject({ status: 503, outcomeUnknown: true });
   });
 });
+
+it('sends exact retained job addresses and bounds only their suffix', async () => {
+  const api = await connected();
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init: RequestInit) =>
+    json({ id:'message_sent', conversation_id:'conversation_one', outcome:'sent', recipient_worker_id:'worker_two' }, 201));
+  vi.stubGlobal('fetch', fetchMock);
+  for (const id of ['legacy.job', 'legacy:job', '工作', 'j'.repeat(128), '😀'.repeat(32)]) {
+    await expect(api.sendMessage('worker_one', 'job:' + id, 'Exact', '', 'original-key')).resolves.toMatchObject({recipient_worker_id:'worker_two'});
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1].body)).recipient_worker_id).toBe('job:' + id);
+  }
+  const calls = fetchMock.mock.calls.length;
+  for (const recipient of ['job:', 'job:..', 'job:a/b', 'job:'+'j'.repeat(129), 'job:'+'😀'.repeat(33), 'w'.repeat(129)]) {
+    await expect(api.sendMessage('worker_one', recipient, 'Exact', '', 'original-key')).rejects.toMatchObject({code:'invalid_request',outcomeUnknown:false});
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(calls);
+});

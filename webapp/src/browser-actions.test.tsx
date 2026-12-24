@@ -8,10 +8,10 @@ import { WorkerNameEditor, readCurrentWorkerName, reloadWorkerNameDraft } from '
 import { ProjectRolesPanel } from './project-roles';
 import { WorkerRoleBriefPanel } from './worker-role-brief';
 
-const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[unknown, unknown]> }));
+const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[unknown, unknown]>, effects: [] as Array<{run:()=>unknown; deps?:readonly unknown[]}> }));
 vi.mock('react', async original => {
   const react = await original<typeof import('react')>();
-  return { ...react, useState: <T,>(initial?: T) => {
+  return { ...react, useEffect: (run:()=>unknown, deps?:readonly unknown[]) => { context.effects.push({run,deps}); }, useState: <T,>(initial?: T) => {
     const next = context.composerDraft[0];
     const value = next && Object.is(initial, next[0]) ? context.composerDraft.shift()?.[1] as T : initial;
     return react.useState(value);
@@ -272,7 +272,7 @@ it('keeps ordinary role brief conflict guidance unlocked', () => {
   );
   try {
     const html = render(<WorkerRoleBriefPanel workerId="worker_two" editable/>);
-    expect(html).toContain('Cancel and edit the current text.');
+    expect(html).toContain('Reload the current text before editing again.');
     expect(html).toContain('>Cancel</button>');
     expect(html).not.toContain('earlier role brief save result is unknown');
   } finally {
@@ -356,4 +356,56 @@ it('keeps the rename conflict and draft when the exact worker detail reload fail
     unsubscribe();
     client.clear();
   }
+});
+
+it.each([false,true])('refetches a conflicted role brief without replacing the draft or retained action (uncertain=%s)', async uncertain => {
+  const actions = new BrowserActionMemory(() => 'brief-original');
+  const slot = JSON.stringify(['worker-role-brief', 'worker_two']);
+  const input = {actor:'worker_one',expectedRevision:1,body:'Original role brief'};
+  const signal = new AbortController().signal;
+  const conflict = new ApiError('role_brief_revision_conflict','Private',409);
+  if (uncertain) {
+    await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','Private',0,true);},signal)).rejects.toMatchObject({outcomeUnknown:true});
+    await expect(actions.run(slot,input,async()=>{throw conflict;},signal)).rejects.toBe(conflict);
+  }
+  const api = workspace(true,'worker_one',actions);
+  const fresh = {worker_id:'worker_two',revision:2,body:'Latest independent text'};
+  const read = vi.fn(async ()=>fresh);
+  Object.assign(api,{workerRoleBrief:read});
+  const client = new QueryClient();
+  const key = ['test','worker_one','worker-role-brief','worker_two'];
+  client.setQueryData(key,{worker_id:'worker_two',revision:1,body:'Cached old text'});
+  const view = () => {
+    if (!uncertain) context.composerDraft = [[undefined,{expectedRevision:1,body:input.body}],[undefined,conflict]];
+    try {
+      return renderToStaticMarkup(<QueryClientProvider client={client}><WorkerRoleBriefPanel workerId="worker_two" editable/></QueryClientProvider>);
+    } finally { context.composerDraft = []; }
+  };
+  context.effects = [];
+  expect(view()).toContain('Original role brief');
+  const effect = context.effects.find(e=>e.deps?.includes(conflict));
+  expect(effect).toBeDefined();
+  effect?.run();
+  await vi.waitFor(()=>expect(client.getQueryData(key)).toEqual(fresh));
+  expect(read).toHaveBeenCalledTimes(1);
+  const html = view();
+  expect(html).toContain('Latest independent text');
+  expect(html).toContain('Original role brief');
+  if (uncertain) {
+    expect(html).toContain('brief-original');
+    expect(actions.get(slot)).toMatchObject({input,key:'brief-original',uncertain:true});
+  } else {
+    expect(html).toContain('>Cancel</button>');
+    expect(actions.get(slot)).toBeUndefined();
+  }
+  client.clear();
+});
+it('displays explicit role brief startup read guidance and admits the full job address in the composer', () => {
+  workspace();
+  const client = new QueryClient();
+  client.setQueryData(['test','worker_one','worker-role-brief','worker_two'], {worker_id:'worker_two',revision:0,body:''});
+  expect(renderToStaticMarkup(<QueryClientProvider client={client}><WorkerRoleBriefPanel workerId="worker_two" editable/></QueryClientProvider>)).toContain('reads it explicitly after starting a chat');
+  context.composerDraft = [[false,true]];
+  try { expect(render(<MessageComposer/>)).toContain('maxLength="132"'); } finally { context.composerDraft = []; }
+  client.clear();
 });

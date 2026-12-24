@@ -1,8 +1,12 @@
 package client_test
 
 import (
+	"context"
+	"database/sql"
 	"github.com/benhook1013/FireController/internal/client"
+	"github.com/benhook1013/FireController/internal/core"
 	"github.com/benhook1013/FireController/internal/inbox"
+	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"testing"
@@ -53,5 +57,118 @@ func TestTypedProjectRolesAndBriefAgainstNativeRoutes(t *testing.T) {
 	next, err := c.ProjectRoleHistory(t.Context(), "contact", client.PageOptions{Limit: 1, Cursor: page.Cursor})
 	if err != nil || next.HasMore || len(next.Items) != 1 || next.Items[0].Revision != 1 {
 		t.Fatal(next, err)
+	}
+}
+
+func TestIndirectReceiptPreservesRetainedWorker(t *testing.T) {
+	f := newMutationFixture(t, inbox.EnsureRolesSchema)
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	c := f.newClient(t, f.admin, f.sender, server.URL)
+	worker := "retained%worker"
+	if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", f.project, worker, "Retained worker"); err != nil {
+		t.Fatal(err)
+	}
+	job := f.call(t, http.MethodPost, "/api/v1/projects/"+f.project+"/jobs", f.admin, f.sender, map[string]string{"title": "Retained recipient", "worker_id": worker})
+	address := "job:" + job["id"].(string)
+	first, err := c.SendMessage(t.Context(), "job-send", client.SendMessageRequest{RecipientWorkerID: address, Body: "Original delivery"})
+	if err != nil || first.RecipientWorkerID != worker {
+		t.Fatal(first, err)
+	}
+	f.call(t, http.MethodPatch, "/api/v1/projects/"+f.project+"/jobs/"+job["id"].(string), f.admin, f.sender, map[string]any{"expected_revision": 1, "worker_id": f.sender})
+	replay, err := c.SendMessage(t.Context(), "job-send", client.SendMessageRequest{RecipientWorkerID: address, Body: "Original delivery"})
+	if err != nil || replay != first {
+		t.Fatal(replay, err)
+	}
+	// A missing resolved identity in a real indirect receipt is not a legacy
+	// direct send. Corrupt the fixture's receipt only; replay must refuse.
+	if _, err := f.store.DB().Exec("UPDATE receipts SET response_json=json_remove(response_json,'$.recipient_worker_id') WHERE operation='messages.send' AND key='job-send'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SendMessage(t.Context(), "job-send", client.SendMessageRequest{RecipientWorkerID: address, Body: "Original delivery"}); err == nil {
+		t.Fatal("accepted malformed indirect receipt")
+	}
+}
+
+func TestRoleReadbackPreservesRetainedWorker(t *testing.T) {
+	f := newMutationFixture(t, inbox.EnsureRolesSchema)
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	c := f.newClient(t, f.admin, f.sender, server.URL)
+	worker := "retained%worker"
+	if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", f.project, worker, "Retained worker"); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, http.MethodPut, "/api/v1/projects/"+f.project+"/roles/contact", f.admin, f.sender, map[string]any{"expected_revision": 0, "worker_id": worker})
+	roles, err := c.ProjectRoles(t.Context())
+	if err != nil || len(roles.Items) != 1 || roles.Items[0].WorkerID != worker {
+		t.Fatal(roles, err)
+	}
+	history, err := c.ProjectRoleHistory(t.Context(), "contact", client.PageOptions{})
+	if err != nil || len(history.Items) != 1 || history.Items[0].WorkerID != worker {
+		t.Fatal(history, err)
+	}
+	role, err := c.SetProjectRole(t.Context(), "typed-set", "other", client.SetProjectRoleRequest{WorkerID: worker})
+	if err != nil || role.WorkerID != worker {
+		t.Fatal(role, err)
+	}
+}
+
+func TestLegacyPrefixedDirectReceiptRecoveryDoesNotRedeliver(t *testing.T) {
+	f := newMutationFixture(t, inbox.EnsureRolesSchema)
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	c := f.newClient(t, f.admin, f.sender, server.URL)
+	for _, worker := range []string{"role:contact", "job:original"} {
+		t.Run(worker, func(t *testing.T) {
+			if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", f.project, worker, worker); err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+f.project+"/messages", nil)
+			r.SetPathValue("project_id", f.project)
+			r.Header.Set("Authorization", "Bearer "+f.admin)
+			r.Header.Set("X-FC-Instance", f.store.InstanceID())
+			r.Header.Set("X-FC-Worker", f.sender)
+			scope, err := f.store.Scope(r, "write")
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := client.SendMessageRequest{RecipientWorkerID: worker, Body: "Historical direct delivery"}
+			key := "legacy-" + worker
+			id, conversation := core.NewID("msg"), core.NewID("conv")
+			// Model the pre-addressing send's exact existing request, persisted
+			// message and receipt; no new role/job recipient is consulted.
+			_, err = f.store.Mutate(t.Context(), scope, core.Mutation{Operation: "messages.send", Target: "collection", Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)", f.project, conversation, id); err != nil {
+					return nil, err
+				}
+				var sequence int64
+				if err := tx.QueryRowContext(ctx, "INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,body,created_at) VALUES(?,?,?,?,?,?,'2026-12-05T00:00:00Z') RETURNING sequence", f.project, id, conversation, f.sender, worker, request.Body).Scan(&sequence); err != nil {
+					return nil, err
+				}
+				if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)", f.project, id, worker); err != nil {
+					return nil, err
+				}
+				sent, err := core.AppendEventSequence(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversation, "sender_worker_id": f.sender, "recipient_worker_id": worker})
+				if err != nil {
+					return nil, err
+				}
+				if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_worker_creation(message_sequence,sent_sequence) VALUES(?,?)", sequence, sent); err != nil {
+					return nil, err
+				}
+				return client.MessageReceipt{ID: id, ConversationID: conversation, Outcome: "sent"}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := f.eventCount(t)
+			replay, err := c.SendMessage(t.Context(), key, request)
+			if err != nil || replay.ID != id || replay.ConversationID != conversation || replay.RecipientWorkerID != worker || f.eventCount(t) != count {
+				t.Fatal(replay, err)
+			}
+			if _, err := c.SendMessage(t.Context(), "fresh-"+worker, request); err == nil || f.eventCount(t) != count {
+				t.Fatal("fresh ambiguous address delivered again", err)
+			}
+		})
 	}
 }

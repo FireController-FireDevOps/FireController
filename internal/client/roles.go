@@ -48,6 +48,10 @@ var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 // ValidRoleName is the local role-name check.
 func ValidRoleName(name string) bool { return roleNamePattern.MatchString(name) }
 
+// A role holder is retained identity data or a JSON field, not a route selector.
+// Match Inbox's exact bounded worker ID contract for role assignments.
+func validRoleWorkerID(value string) bool { return cleanText(value, 256) }
+
 func validRole(r ProjectRole) bool {
 	if r.Revision == 0 && r.UpdatedAt != "" || r.Revision > 0 && !validJobProgressTime(r.UpdatedAt) {
 		return false
@@ -56,7 +60,7 @@ func validRole(r ProjectRole) bool {
 	case "vacant":
 		return r.WorkerID == "" && r.Revision >= 0
 	case "held", "vacant_holder_retired":
-		return validID(r.WorkerID) && r.Revision > 0
+		return validRoleWorkerID(r.WorkerID) && r.Revision > 0
 	}
 	return false
 }
@@ -80,7 +84,7 @@ func (c *Client) ProjectRoles(ctx context.Context) (ProjectRoles, error) {
 }
 
 func (c *Client) SetProjectRole(ctx context.Context, key, role string, request SetProjectRoleRequest) (ProjectRole, error) {
-	if !validMutationKey(key) || !ValidRoleName(role) || request.ExpectedRevision < 0 || request.ExpectedRevision == math.MaxInt64 || request.WorkerID != "" && !validID(request.WorkerID) {
+	if !validMutationKey(key) || !ValidRoleName(role) || request.ExpectedRevision < 0 || request.ExpectedRevision == math.MaxInt64 || request.WorkerID != "" && !validRoleWorkerID(request.WorkerID) {
 		return ProjectRole{}, mutationValidation()
 	}
 	var value ProjectRole
@@ -117,7 +121,7 @@ func (c *Client) ProjectRoleHistory(ctx context.Context, role string, options Pa
 	}
 	var previous int64
 	for _, item := range value.Items {
-		if item.Revision < 1 || previous != 0 && item.Revision >= previous || item.WorkerID != "" && !validID(item.WorkerID) || !validID(item.ActorID) || item.ActorWorker != "" && !validID(item.ActorWorker) || !validJobProgressTime(item.CreatedAt) {
+		if item.Revision < 1 || previous != 0 && item.Revision >= previous || item.WorkerID != "" && !validRoleWorkerID(item.WorkerID) || !validID(item.ActorID) || item.ActorWorker != "" && !validRetainedHealthWorkerID(item.ActorWorker) || !validJobProgressTime(item.CreatedAt) {
 			return ProjectRoleHistory{}, invalidResponse()
 		}
 		previous = item.Revision
