@@ -2999,6 +2999,7 @@ function ReviewLane({
   const currentBox: ReviewProgressViewProps = {
     value: progress,
     queued: queued || checking,
+    started: attemptPill,
     status: currentStatus || undefined,
     tone: currentObligation ? 'waiting' : laneTone,
     history: lastStopDetail,
