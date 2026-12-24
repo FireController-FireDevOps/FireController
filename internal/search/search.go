@@ -62,7 +62,12 @@ type hit struct {
 // before that join; optional lookahead may use only the remaining budget and
 // must keep a contiguous prefix of complete owner groups in each kind.
 const hitsSQL = `WITH matched AS MATERIALIZED (SELECT d.kind,d.owner,d.part,d.source_id,d.id,bm25({{words}},5.0,1.0,8.0) AS score FROM {{words}} CROSS JOIN docs d ON d.id={{words}}.rowid WHERE {{words}} MATCH ?1 AND d.project=?2),
-grouped AS MATERIALIZED (SELECT kind,owner,part,source_id,id,min(score) AS score,count(*) AS candidates FROM matched GROUP BY kind,owner,part),
+grouped AS MATERIALIZED (
+SELECT kind,owner,part,source_id,id,score,1 AS candidates FROM matched WHERE kind IN ('note','finding')
+UNION ALL SELECT kind,owner,part,source_id,id,score,candidates FROM (
+  SELECT matched.*,row_number() OVER owner_docs AS representative,count(*) OVER owner_docs AS candidates FROM matched WHERE kind NOT IN ('note','finding')
+  WINDOW owner_docs AS (PARTITION BY kind,owner,part ORDER BY score,id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+) WHERE representative=1),
 totals AS MATERIALIZED (SELECT sum(kind='job') AS jobs,sum(kind='note') AS notes,sum(kind='finding') AS findings FROM grouped),
 top AS (
 SELECT * FROM (SELECT * FROM grouped WHERE kind='job' ORDER BY score,id DESC LIMIT CASE WHEN ?3='' OR ?3='job' THEN ?5 ELSE 1 END)
