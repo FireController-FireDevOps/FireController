@@ -557,8 +557,14 @@ func TestAttemptRestartRecoveryIsIdempotentAndNeverRedispatches(t *testing.T) {
 		if tc.a.Anchor != nil && anchor != encoded(tc.a.Anchor) {
 			t.Fatal("restart changed admitted identity")
 		}
-		_, err := f.e.StartAttempt(context.Background(), tc.a.ProjectID, tc.receipt.ID)
-		attemptCode(t, err, "review_conflict")
+		if tc.a.ID == preparing.ID {
+			if o, err := readOperationSnapshot(context.Background(), reopened.DB(), tc.a.ProjectID, tc.receipt.ID); err != nil || o.State != "queued" || o.AttemptID != "" {
+				t.Fatal("unused preparation did not return to its queue", o, err)
+			}
+		} else {
+			_, err := f.e.StartAttempt(context.Background(), tc.a.ProjectID, tc.receipt.ID)
+			attemptCode(t, err, "review_conflict")
+		}
 		states[tc.a.ID] = attemptState(t, f, tc.a)
 	}
 	if err := f.e.RecoverInterrupted(context.Background()); err != nil {
@@ -573,7 +579,7 @@ func TestAttemptRestartRecoveryIsIdempotentAndNeverRedispatches(t *testing.T) {
 		t.Fatal("recovery created a replacement attempt")
 	}
 	// CLI preparing was proven undispatched, so its released account is reusable.
-	f.start(t, attemptProject, f.enqueue(t, attemptProject, "released-cli-slot", "cli", 4, 1))
+	f.start(t, attemptProject, preparingReceipt)
 	// Uncertain posting/active accounts and targets remain occupied.
 	for _, tc := range []struct {
 		project, channel string

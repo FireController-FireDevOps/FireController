@@ -441,7 +441,7 @@ func TestHostedCooldownRetentionOutageRecoversOriginalAttemptOffline(t *testing.
 					if got.State != "queued" || got.Wait == nil || got.Wait.BaselineAttemptID != attempt.ID || got.Wait.RetryNotBefore == "" {
 						t.Fatal("original cooldown not recovered", got)
 					}
-				} else if got.State != "cancelled" || cliCount(t, f.store, `SELECT count(*) FROM review_hosted_preflight`) != 0 {
+				} else if got.State != "held" || got.Reason != reviewexec.HostedReplyWaitReason || got.AttemptID != attempt.ID || cliCount(t, f.store, `SELECT count(*) FROM review_hosted_preflight`) != 0 {
 					t.Fatal("unproven recovery retained cooldown", got)
 				}
 			}

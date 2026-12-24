@@ -210,6 +210,9 @@ func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, 
 	if err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason); err != nil {
 		return Operation{}, false, err
 	}
+	if scheduling && reason == supervisorInterruptedReason {
+		return historicalInterruptedOperation(ctx, q, o, a)
+	}
 	chatGate := scheduling && o.Channel == "hosted" && reason == hostedChatGateHold
 	if chatGate && a.State == "failed" {
 		original, err := historicalChatRefusedOperation(ctx, q, o, a)

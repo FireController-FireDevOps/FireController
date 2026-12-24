@@ -718,7 +718,7 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 			return err
 		}
 		now := e.sampleAttemptTime()
-		if len(ids) == 0 {
+		if len(ids) == 0 && selected == nil {
 			return e.endRestartedCLIExecutions(ctx, tx, now)
 		}
 		for _, x := range ids {
@@ -737,14 +737,6 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 				return err
 			}
 			if a.State == "preparing" && o.Channel == "hosted" {
-				requeued, err := e.recoverUnqueriedHostedRetry(ctx, tx, o, a)
-				if err != nil {
-					return err
-				}
-				if requeued {
-					changed = append(changed, o.ID)
-					continue
-				}
 				record, readErr := readHostedAllowanceRecord(ctx, tx, o, a)
 				if readErr != nil && !interruptedAllowanceUnavailable(readErr) {
 					return readErr
@@ -770,6 +762,16 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 					if _, err := e.scheduleCLICooldown(ctx, tx, x.project, x.id, a.Revision); err != nil {
 						return err
 					}
+					changed = append(changed, a.OperationID)
+					continue
+				}
+			}
+			if a.State == "preparing" {
+				settled, err := e.settleInterruptedPreparation(ctx, tx, o, a, now)
+				if err != nil {
+					return err
+				}
+				if settled {
 					changed = append(changed, a.OperationID)
 					continue
 				}
@@ -822,6 +824,9 @@ func (e *Engine) recoverInterruptedSelected(ctx context.Context, skipped, select
 				return err
 			}
 			changed = append(changed, a.OperationID)
+		}
+		if selected != nil {
+			return nil // One local settlement proves nothing about other processes.
 		}
 		return e.endRestartedCLIExecutions(ctx, tx, now)
 	})

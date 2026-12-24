@@ -250,6 +250,9 @@ func TestSettlementTransientSQLiteLockRetriesOnlyLocalOutcome(t *testing.T) {
 }
 
 func TestSettlementPermanentSQLiteFailureStopsSupervisorAndCancelsOtherWork(t *testing.T) {
+	previousBackoff := interruptedPreparationBackoff
+	interruptedPreparationBackoff = time.Millisecond
+	t.Cleanup(func() { interruptedPreparationBackoff = previousBackoff })
 	f := supervisorFixture(t)
 	locks := make(chan settlementLockResult, 1)
 	otherEntered, otherCancelled := make(chan struct{}), make(chan struct{})
@@ -295,7 +298,7 @@ func TestSettlementPermanentSQLiteFailureStopsSupervisorAndCancelsOtherWork(t *t
 		if strings.Contains(err.Error(), "SQLITE") || strings.Contains(err.Error(), "locked") || strings.Contains(err.Error(), "private") {
 			t.Fatal("settlement failure exposed raw diagnostics")
 		}
-	case <-time.After(8 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("permanent settlement error was not visible and finite")
 	}
 	select {

@@ -79,7 +79,7 @@ func readCLIAllowanceRecord(ctx context.Context, q EvidenceQuery, o Operation, a
 		historical, busy, err := historicalCLICapacityBusyOperation(ctx, q, o, a)
 		historicalBusy = busy
 		if err == nil && !busy {
-			historical, err = historicalCLIExhaustionOperation(ctx, q, o, a)
+			historical, err = historicalCooldownOperation(ctx, q, o, a)
 		}
 		if err != nil {
 			return record, allowanceDependencyError(err)
