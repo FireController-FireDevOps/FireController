@@ -496,6 +496,8 @@ type hostedSupersedeReader struct {
 	pull  reviewprovider.Pull
 	err   error
 	check string
+	// ended is when a stopped check completed; zero means just now.
+	ended time.Time
 }
 
 func (r *hostedSupersedeReader) ObserveHostedCheck(_ context.Context, _, _ string, trigger, _ time.Time, _ int64) (reviewprovider.HostedActivity, error) {
@@ -504,6 +506,9 @@ func (r *hostedSupersedeReader) ObserveHostedCheck(_ context.Context, _, _ strin
 	case "running":
 		return reviewprovider.HostedActivity{State: "active", SourceID: 174, StartedAt: trigger, ObservedAt: now}, nil
 	case "stopped":
+		if !r.ended.IsZero() {
+			return reviewprovider.HostedActivity{State: "idle", SourceID: 174, StartedAt: trigger, CompletedAt: r.ended, ObservedAt: now, Conclusion: "cancelled"}, nil
+		}
 		return reviewprovider.HostedActivity{State: "idle", SourceID: 174, StartedAt: trigger, CompletedAt: now, ObservedAt: now, Conclusion: "cancelled"}, nil
 	default:
 		return reviewprovider.HostedActivity{State: "unproven", ObservedAt: now}, nil
@@ -616,5 +621,107 @@ func TestRecoverHostedSupersededAfterReusedCapture(t *testing.T) {
 	got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
 	if err != nil || got.State != "failed" || got.Reason != "target_superseded" || recoveryRuntimeCount(t, f, "review_execution_reservations") != 0 {
 		t.Fatalf("reused capture kept a stopped superseded run waiting: %+v %v", got, err)
+	}
+}
+
+// Well inside the 40 minutes, a stop that an earlier pass already saw settles
+// once the few minutes for a late result are over, for a push and for a base
+// change. An unmoved PR and a fresh stop keep waiting.
+func TestRecoverHostedStoppedAfterMoveSettlesEarly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		head, base string
+		stopped    time.Duration
+		want       string
+	}{
+		"push":        {head: strings.Repeat("7", 40), stopped: 5 * time.Minute, want: "failed"},
+		"base change": {base: "other", stopped: 5 * time.Minute, want: "failed"},
+		"unmoved":     {stopped: 5 * time.Minute, want: "active"},
+		"fresh stop":  {head: strings.Repeat("7", 40), stopped: time.Minute, want: "active"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, captures, attempt, base := recoveryRuntimeFixture(t, "active")
+			base.record.Snapshot.Reviews = []reviewprovider.HostedReview{}
+			base.record.Snapshot.ReviewComments = []reviewprovider.ReviewComment{}
+			triggered := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+			trigger := &base.record.Snapshot.IssueComments[0]
+			trigger.CreatedAt, trigger.UpdatedAt = triggered, triggered
+			prepared := triggered.Add(-2 * time.Second).Format(time.RFC3339Nano)
+			if _, err := f.store.DB().Exec(`UPDATE review_execution_transitions SET created_at=CASE revision WHEN 1 THEN ? WHEN 2 THEN ? ELSE ? END WHERE attempt_id=?`, prepared, triggered.Add(-time.Second).Format(time.RFC3339Nano), triggered.Format(time.RFC3339Nano), attempt.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.store.DB().Exec(`UPDATE review_operations SET created_at=?,updated_at=? WHERE id=?`, prepared, triggered.Format(time.RFC3339Nano), attempt.OperationID); err != nil {
+				t.Fatal(err)
+			}
+			pull := reviewprovider.Pull{Number: 2, State: "open", HeadSHA: attempt.Anchor.CandidateSHA, BaseRef: attempt.Anchor.BaseRef}
+			if tc.head != "" {
+				pull.HeadSHA = tc.head
+			}
+			if tc.base != "" {
+				pull.BaseRef = tc.base
+			}
+			reader := &hostedSupersedeReader{hostedRecoveryReader: base, pull: pull, check: "stopped", ended: time.Now().UTC().Add(-tc.stopped)}
+			pass := func() RecoveredHosted {
+				t.Helper()
+				got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if first := pass(); first.State != "active" {
+				t.Fatalf("settled on the pass that first saw the stop: %+v", first)
+			}
+			got := pass()
+			if got.State != tc.want || tc.want == "failed" && (got.Reason != reviewexec.HostedSupersededReason || recoveryRuntimeCount(t, f, "review_execution_reservations") != 0) {
+				t.Fatalf("got %+v, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// A finished review whose range can't be matched after a base change ends
+// instead of holding the lane.
+func TestRecoverHostedResultForAnotherBaseSettles(t *testing.T) {
+	f, captures, attempt, base := recoveryRuntimeFixture(t, "active")
+	base.record.Snapshot.Reviews[0].Body = "**Actionable comments posted: 1**\n\n" + hostedRetainPublicationMarker()
+	grace := hostedSupersededGrace
+	t.Cleanup(func() { hostedSupersededGrace = grace })
+	reader := &hostedSupersedeReader{hostedRecoveryReader: base, pull: reviewprovider.Pull{Number: 2, State: "open", HeadSHA: attempt.Anchor.CandidateSHA, BaseRef: "other"}}
+	for _, step := range []struct {
+		grace         time.Duration
+		state, reason string
+	}{{time.Hour, "active", "comparison_unproven"}, {0, "failed", reviewexec.HostedComparisonChangedReason}} {
+		hostedSupersededGrace = step.grace
+		got, err := RecoverHosted(t.Context(), reader, captures, f.engine, f.project, attempt.ID, "runtime-capability", base.record.PostingActor, base.record.ProviderActor)
+		if err != nil || got.State != step.state || got.Reason != step.reason {
+			t.Fatalf("grace %s: %+v %v", step.grace, got, err)
+		}
+	}
+	if recoveryRuntimeCount(t, f, "review_execution_reservations") != 0 || recoveryRuntimeCount(t, f, "review_execution_evidence") != 0 {
+		t.Fatal("an unmatched result kept its lane or completed the request")
+	}
+}
+
+func TestHostedMovedSettlementNeedsAFinishedCheck(t *testing.T) {
+	now := time.Now()
+	early, late := now.Add(-10*time.Minute), now.Add(-41*time.Minute)
+	for _, tc := range []struct {
+		reason    string
+		check     observedHostedCheck
+		triggered time.Time
+		want      string
+	}{
+		{"publication_not_proven", observedHostedCheck{stopped: true, finishedAt: now.Add(-3 * time.Minute)}, early, reviewexec.HostedSupersededReason},
+		{"publication_not_proven", observedHostedCheck{stopped: true, finishedAt: now.Add(-2 * time.Minute)}, early, ""},
+		{"publication_not_proven", observedHostedCheck{stopped: true}, early, ""},
+		{"publication_not_proven", observedHostedCheck{finishedAt: now.Add(-9 * time.Minute)}, late, ""},
+		{"publication_not_proven", observedHostedCheck{running: true}, late, ""},
+		{"comparison_unproven", observedHostedCheck{finishedAt: now.Add(-3 * time.Minute)}, early, reviewexec.HostedComparisonChangedReason},
+		{"comparison_unproven", observedHostedCheck{running: true}, late, ""},
+		{"standing_run_not_new", observedHostedCheck{stopped: true, finishedAt: now.Add(-9 * time.Minute)}, late, ""},
+	} {
+		if got := hostedMovedSettlement(tc.reason, tc.check, tc.triggered, now); got != tc.want {
+			t.Errorf("%s %+v: got %q want %q", tc.reason, tc.check, got, tc.want)
+		}
 	}
 }

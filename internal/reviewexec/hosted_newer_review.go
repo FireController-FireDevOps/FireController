@@ -13,8 +13,10 @@ import (
 
 const HostedEndedWithoutResultReason = "hosted_ended_without_result"
 
-func hostedLateResultEligible(reason string) bool {
-	return reason == "operator_abandoned_pending" || reason == HostedEndedWithoutResultReason
+// hostedLateResultEligible matches lateHostedResultSQL.
+func hostedLateResultEligible(state, reason string) bool {
+	return state == "cancelled" && (reason == "operator_abandoned_pending" || reason == HostedEndedWithoutResultReason) ||
+		state == "failed" && reason == HostedSupersededReason
 }
 
 // HostedReviewPublication identifies a complete, imported CodeRabbit result.

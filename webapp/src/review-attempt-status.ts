@@ -249,6 +249,8 @@ export function reviewAttemptCause(attempt: ReviewAttemptSummary): string {
     hosted_finished_inventory_unproven: 'CodeRabbit finished. FireController could not verify all findings.',
     hosted_finished_incomplete:
       'CodeRabbit finished but FireController couldn’t read the review. The review agent records it by hand.',
+    target_superseded: 'The PR changed, so this review ended without a result',
+    hosted_comparison_changed: 'The PR changed, so the result covers another comparison',
     hosted_allowance_cooldown: 'Hosted allowance stopped this attempt',
     allowance_exhausted: 'Included CLI quota was exhausted',
     allowance_unavailable: 'CLI quota could not be checked',
