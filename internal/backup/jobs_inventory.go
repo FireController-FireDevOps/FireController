@@ -312,6 +312,28 @@ SELECT 1 FROM job_change_entries e
  OR cleared.revision>=e.first_revision
  LIMIT 1`
 
+// An older contiguous retained segment can disprove a claimed first source
+// even when a later retention gap has excluded it from the terminal suffix.
+// A gap or clear starts a new segment; no first-source assertion crosses it.
+// Scan history once for all entries, not a history range for each title.
+const jobChangeEntryFirstSourceConsistency = `WITH ordered AS (
+ SELECT project_id,job_id,revision,title,lag(revision,1,0) OVER(PARTITION BY project_id,job_id ORDER BY revision) AS previous
+ FROM job_summary_history
+), segments AS (
+ SELECT project_id,job_id,revision,title,
+ max(CASE WHEN revision<>previous+1 OR title='' THEN revision ELSE 1 END)
+ OVER(PARTITION BY project_id,job_id ORDER BY revision ROWS UNBOUNDED PRECEDING) AS segment
+ FROM ordered
+), firsts AS (
+ SELECT project_id,job_id,revision,title,min(revision)
+ OVER(PARTITION BY project_id,job_id,segment,title) AS first_proven
+ FROM segments WHERE title<>''
+)
+SELECT 1 FROM firsts f JOIN job_change_entries e
+ ON e.project_id=f.project_id AND e.job_id=f.job_id AND e.title=f.title AND e.first_revision=f.revision
+ WHERE f.first_proven<e.first_revision
+ LIMIT 1`
+
 func validateJobChangeEntries(ctx context.Context, db sqlReader) error {
 	var bad int
 	err := db.QueryRowContext(ctx, `SELECT 1 FROM job_summaries c WHERE
@@ -357,6 +379,13 @@ LIMIT 1`).Scan(&bad)
 		return jobsInventoryReadError(ctx, err)
 	}
 	err = db.QueryRowContext(ctx, jobChangeEntryHistoryConsistency).Scan(&bad)
+	if err == nil {
+		return invalid()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return jobsInventoryReadError(ctx, err)
+	}
+	err = db.QueryRowContext(ctx, jobChangeEntryFirstSourceConsistency).Scan(&bad)
 	if err == nil {
 		return invalid()
 	}
