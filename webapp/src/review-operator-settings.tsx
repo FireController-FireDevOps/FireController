@@ -221,6 +221,10 @@ export function settingText({ type, unit }: SettingDescriptor, value: string) {
   return plural(count, unit.replace(/s$/u, ''));
 }
 
+/** A closed row's value. One written as JSON is only for the open row. */
+export const closedText = (descriptor: SettingDescriptor, value: string) =>
+  /^[[{]/u.test(value) ? 'Custom' : settingText(descriptor, value);
+
 /** What a closed row says: the first sentence, without how to write the value. The open row says it all. */
 export function shortDescription(text: string) {
   return text.includes(' as JSON') ? `${text.split(/,? as JSON/u)[0]}.` : (/^.*?\.(?=\s|$)/u.exec(text)?.[0] ?? text);
@@ -247,7 +251,7 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
         {detail && !conflict && (
           <div className="setting-row-value">
             <span className={detail.scope === 'default' ? 'setting-default' : undefined}>
-              {settingText(detail.descriptor, detail.value)}
+              {(open ? settingText : closedText)(detail.descriptor, detail.value)}
             </span>
             <button type="button" aria-label={`${action} ${title}`} aria-expanded={open} onClick={() => setOpen(!open)}>
               {action}

@@ -332,6 +332,14 @@ func TestInboxShowsAgentsThatDidNotAnswer(t *testing.T) {
 	want("it moved", sam)
 }
 
+// What jobs v22 had where v23 differs.
+const (
+	oldProjectUsersTableSQL = `CREATE TABLE project_users (project_id TEXT PRIMARY KEY REFERENCES projects(id),user_id TEXT NOT NULL REFERENCES users(id),set_at TEXT NOT NULL,actor_id TEXT NOT NULL)`
+	oldJobQuestionsTableSQL = `CREATE TABLE job_questions (project_id TEXT NOT NULL,id TEXT NOT NULL,job_id TEXT NOT NULL,worker_id TEXT NOT NULL,actor_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),
+	 question TEXT NOT NULL,detail TEXT NOT NULL,options_json TEXT NOT NULL,recommended TEXT NOT NULL,held_step TEXT NOT NULL,blocker_id TEXT NOT NULL,state TEXT NOT NULL,
+	 withdraw_reason TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,id))`
+)
+
 // The version before had one person per project, and several logins could say
 // they were that person without a check.
 func TestPeopleUpgradeKeepsQuestionsAndSplitsLogins(t *testing.T) {
@@ -345,10 +353,25 @@ func TestPeopleUpgradeKeepsQuestionsAndSplitsLogins(t *testing.T) {
 			t.Fatalf("%s: %v", query, err)
 		}
 	}
+	rows, err := f.store.DB().Query(`SELECT sql FROM sqlite_schema WHERE tbl_name IN ('job_question_replies','question_pushes') AND sql IS NOT NULL ORDER BY rowid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := []string{oldProjectUsersTableSQL, oldJobQuestionsTableSQL}
+	for rows.Next() {
+		var statement string
+		if err := rows.Scan(&statement); err != nil {
+			t.Fatal(err)
+		}
+		old = append(old, statement)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range []string{"question_pushes", "job_question_replies", "job_questions", "job_requesters"} {
 		exec(`DROP TABLE ` + table)
 	}
-	for _, statement := range append(append([]string{}, core.JobQuestionsStep[2:]...), core.UserDevicesStep[2:]...) {
+	for _, statement := range old {
 		exec(statement)
 	}
 	var sam, samPrincipal, kimPrincipal string

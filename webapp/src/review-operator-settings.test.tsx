@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  closedText,
   cardsOf,
   editRefusal,
   SettingRow,
@@ -137,6 +138,8 @@ describe('setting rows', () => {
     expect(settingText({ ...slots, type: 'text' }, '')).toBe('Not set');
     expect(settingText({ ...slots, type: 'text' }, 'cli,hosted')).toBe('CLI, Hosted');
     expect(settingText({ ...slots, type: 'text' }, '{"hosted":1,"cli":2}')).toBe('{"hosted":1,"cli":2}');
+    expect(closedText({ ...slots, type: 'text' }, '[{"max_files":10}]')).toBe('Custom');
+    expect(closedText({ ...slots, type: 'text' }, 'cli,hosted')).toBe('CLI, Hosted');
     expect(settingGroup('settings.inbox.reminder_first_seconds')).toBe('reminders');
     expect(settingGroup('settings.pages.pictures')).toBe('jobs');
   });

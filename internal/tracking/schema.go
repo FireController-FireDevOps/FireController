@@ -14,9 +14,5 @@ const Domain = "project_tracking"
 
 // EnsureSchema runs during exclusive startup, after the core project schema.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, Domain, []string{
-		core.TrackingMilestonesOrderSQL,
-		core.TrackingMilestonesStateOrderSQL,
-		core.TrackingItemLinksPRTargetSQL,
-	})
+	return store.EnsureSchema(ctx, Domain)
 }

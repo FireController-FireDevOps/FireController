@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ComputerList } from './computers';
+import { ComputerCard } from './computers';
 import { conforms } from './shape';
 import type { Computer } from './generated/api-types';
 
@@ -30,7 +30,7 @@ const computer: Computer = {
   ],
 };
 const html = (change: Partial<Computer> = {}) =>
-  renderToStaticMarkup(<ComputerList computers={{ project_id: 'project', items: [{ ...computer, ...change }] }} />);
+  renderToStaticMarkup(<ComputerCard computer={{ ...computer, ...change }} />);
 
 describe('computers', () => {
   it('accepts a reading with a decimal stall', () => {
@@ -42,25 +42,33 @@ describe('computers', () => {
     for (const text of [
       'Tight',
       'Report only',
-      '900 MB of 10.0 GB memory free',
-      'Stalled 12%',
-      '512 GB of 1024 GB disk free',
+      '<strong>91%</strong><span>Memory used</span><span>900 MB free</span>',
+      '<strong>12%</strong><span>Stalled, waiting for memory</span>',
+      '<strong>50%</strong><span>Disk used</span><span>512 GB free</span>',
       'chats.service uses 3.0 GB of its 4.0 GB limit',
       'Held back 3 times since the last reading',
-      'java 3.0 GB in a Claude chat',
+      'java <strong>3.0 GB</strong> in a Claude chat',
       'title="Chat chat-1"',
-      'postgres 300 MB',
+      'postgres <strong>300 MB</strong>',
       'Nothing was done.',
     ])
       expect(page).toContain(text);
-    expect(page.indexOf('Earlier')).toBeLessThan(page.indexOf('It recovered.'));
+    expect(page.indexOf('What happened')).toBeLessThan(page.indexOf('It recovered.'));
   });
 
   it('says when steps are on, a computer is quiet, or stall is not measured', () => {
     const { stall_percent: _, ...reading } = computer.reading;
-    const page = html({ state: 'quiet', steps_on: true, reading: { ...reading, groups: [] }, events: [] });
-    expect(page).toContain('Gone quiet since');
-    expect(page).toContain('Acts when tight');
-    expect(page).not.toContain('Stalled');
+    const acts = html({ steps_on: true, reading: { ...reading, groups: [] } });
+    expect(acts).toContain('Acts when tight');
+    expect(acts).not.toContain('Stalled');
+    const quiet = html({ state: 'quiet' });
+    expect(quiet).toContain('Gone quiet since');
+    expect(quiet).toContain('These are from its last reading.');
+    expect(quiet).not.toContain('Using the most');
+  });
+
+  it('says what is wrong only while something is', () => {
+    expect(html()).toContain('<strong>WSL on DESK is getting tight.</strong>');
+    expect(html({ state: 'ok' })).not.toContain('<strong>WSL on DESK is getting tight.</strong>');
   });
 });

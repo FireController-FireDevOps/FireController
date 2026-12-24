@@ -11,22 +11,11 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 )
 
-func TestTrackingListIndexUpgradeAndPlans(t *testing.T) {
+func TestTrackingListIndexPlans(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	db := f.store.DB()
-	assertCurrent := func() {
-		t.Helper()
-		if ok, err := core.MatchesBaselineSchema(ctx, db); err != nil || !ok {
-			t.Fatalf("exact canonical schema: %v, %v", ok, err)
-		}
-		var version string
-		if err := db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:project_tracking'`).Scan(&version); err != nil || version != "2" {
-			t.Fatalf("tracking schema version: %q, %v", version, err)
-		}
-	}
-	assertCurrent()
 	path := f.base() + "/items?limit=1&link=" + url.QueryEscape("pr:OWNER/ONE#42")
 	for _, key := range []string{"A", "B"} {
 		f.receipt(f.call("PUT", f.base()+"/items/"+key, f.writer, map[string]any{
@@ -36,20 +25,6 @@ func TestTrackingListIndexUpgradeAndPlans(t *testing.T) {
 			}},
 		}), 1, "created")
 	}
-	for _, sql := range []string{
-		"DROP INDEX tracking_milestones_order",
-		"DROP INDEX tracking_milestones_state_order",
-		"DROP INDEX tracking_item_links_pr_target",
-		"UPDATE metadata SET value='1' WHERE key='schema:project_tracking'",
-	} {
-		if _, err := db.ExecContext(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := tracking.EnsureSchema(ctx, f.store); err != nil {
-		t.Fatal(err)
-	}
-	assertCurrent()
 	var first, second tracking.Page[tracking.ItemSummary]
 	f.decode(f.call("GET", path, f.reader, nil), 200, &first)
 	if !first.HasMore || first.Cursor == "" || len(first.Items) != 1 || first.Items[0].Key != "A" {
