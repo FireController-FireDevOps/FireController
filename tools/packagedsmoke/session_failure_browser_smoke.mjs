@@ -29,21 +29,21 @@ try {
   const html=await page.content();need(![admin,reader,writer].some(secret=>html.includes(secret)));const durable=await page.evaluate(()=>JSON.stringify(localStorage));need(![admin,reader,writer,'Second session private brief','Second session private message','allow_writes','can_edit_presentation'].some(value=>durable.includes(value)));
  }
  const [detail,inbox,unaffected]=pages;
- await inbox.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Workers',exact:true}).click();await inbox.getByRole('button',{name:'Open Builder inbox',exact:true}).click();await expect(inbox.getByText('Second session private message',{exact:true}).first()).toBeVisible();
+ await inbox.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Workers',exact:true}).click();await inbox.locator('.worker-chooser a[href="'+home+'/workers/'+config.worker+'"]').click();await expect(inbox.getByText('Second session private message',{exact:true}).first()).toBeVisible();
  await unaffected.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Jobs',exact:true}).click();
- const bindings=await Promise.all(pages.map(binding));need(new Set(bindings.map(b=>b.sessionID)).size===3);need(bindings[1].selectedworkerID===config.worker);
+ const bindings=await Promise.all(pages.map(binding));need(new Set(bindings.map(b=>b.sessionID)).size===3);need(new URL(inbox.url()).pathname===home+'/workers/'+config.worker);
  await expect.poll(()=>streamCounts[1].project>0&&streamCounts[1].message>0).toBe(true);
  checks.push('Three real-cookie tabs isolate selectors; the revoked identity owns an active project feed and an active worker message feed');
  phase='transient renewal';
- await inbox.bringToFront();const beforeCookies=await context.cookies();failNextRenewal=true;const failed=inbox.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===prefix+'/browser-session/renew');await inbox.reload();need((await failed).status()===503);await expect(inbox.getByText('Second session private message',{exact:true}).first()).toBeVisible();need((await binding(inbox)).sessionID===bindings[1].sessionID);need((await binding(inbox)).selectedworkerID===config.worker);need(await current(inbox,bindings[1])===200);
+ await inbox.bringToFront();const beforeCookies=await context.cookies();failNextRenewal=true;const failed=inbox.waitForResponse(r=>r.request().method()==='POST'&&new URL(r.url()).pathname===prefix+'/browser-session/renew');await inbox.reload();need((await failed).status()===503);await expect(inbox.getByText('Second session private message',{exact:true}).first()).toBeVisible();need((await binding(inbox)).sessionID===bindings[1].sessionID);need(new URL(inbox.url()).pathname===home+'/workers/'+config.worker);need(await current(inbox,bindings[1])===200);
  for(const b of bindings){const before=beforeCookies.find(c=>c.name.endsWith(b.sessionID)),after=(await context.cookies()).find(c=>c.name===before.name);need(after?.value===before.value);}
  await inbox.evaluate(()=>window.dispatchEvent(new Event('pageshow')));need(failedRenewals===1&&renewals===1);
  await expect.poll(()=>streamCounts[1].message>=2&&streamCounts[1].project>=2).toBe(true);
- checks.push('A real resume followed by one failed renewal preserves cookie, private inbox, selected worker and restarted feeds without an automatic retry');
+ checks.push('A real resume followed by one failed renewal preserves cookie, the worker’s private inbox and restarted feeds without an automatic retry');
  phase='recreated mobile tab';
  await inbox.evaluate(key=>sessionStorage.removeItem(key),key);
  await inbox.reload();await expect(inbox.getByText('Second session private message',{exact:true}).first()).toBeVisible();
- need((await binding(inbox)).sessionID===bindings[1].sessionID);need((await binding(inbox)).selectedworkerID===config.worker);need(await current(inbox,bindings[1])===200);
+ need((await binding(inbox)).sessionID===bindings[1].sessionID);need(new URL(inbox.url()).pathname===home+'/workers/'+config.worker);need(await current(inbox,bindings[1])===200);
  need((await binding(detail)).sessionID===bindings[0].sessionID);need((await binding(unaffected)).sessionID===bindings[2].sessionID);
  checks.push('Loss of per-tab metadata restores the matching project from durable public metadata and the original real HttpOnly cookie; another tab keeps its own identity');
  phase='live credential revocation';

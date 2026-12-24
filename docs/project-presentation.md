@@ -49,7 +49,7 @@ Worker selectors and Delivery apply ordering before their existing bounded pagin
 
 ## API and history
 
-Paths are under `/api/v1/projects/{project_id}`. Reads require project read access. Replacement requires existing administrator authority and an explicit worker binding; receiving a message never grants that authority. Browser appearance writes require an administrator session, its login-time permission ceiling and the existing worker binding; messaging follows the session's separate write permission.
+Paths are under `/api/v1/projects/{project_id}`. Reads require project read access. Replacement requires existing administrator authority and an explicit worker binding; receiving a message never grants that authority. Browser appearance writes require an administrator session and its login-time permission ceiling, but no worker: the website saves as its user; messaging follows the session's separate write permission.
 
 | Method and path | Contract |
 | --- | --- |

@@ -56,9 +56,7 @@ function renderFinding(value: ReviewFinding, repository = 'example/project', ori
           session,
           key: ['synthetic'],
           home: '/projects/synthetic',
-          ready: true,
           fail: () => {},
-          selectWorker: () => {},
         }}
       >
         <CompactReviewFinding finding={value} originalSource={originalSource} />
@@ -298,9 +296,7 @@ describe('retained run finding receiver', () => {
     };
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <WorkspaceContext.Provider
-          value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}
-        >
+        <WorkspaceContext.Provider value={{ session, key: [], home: '/', fail: () => {} }}>
           <ReviewFindingView finding={value} />
         </WorkspaceContext.Provider>
       </MemoryRouter>,

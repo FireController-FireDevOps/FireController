@@ -34,21 +34,32 @@ Selecting **Sign out**, expired or revoked access, an instance mismatch, or leav
 
 `/` opens the connection form. Published projects and private workspaces share `/projects/{handle}`; project-ID links resolve to that canonical address. Private routes use that project address as their base:
 
-| Route suffix                                                            | View                                                                                                                                                |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base route                                                              | Delivery lanes with independently paged workers and open jobs.                                                                                      |
-| `/jobs`, `/jobs/{job_id}`                                               | Job management and full job detail.                                                                                                                 |
-| `/workers`, `/workers/{worker_id}`                                      | Worker roster and coordination details.                                                                                                             |
-| `/inbox`, `/inbox/{conversation_id}`                                    | Selected worker inbox and conversation.                                                                                                             |
-| `/reviews`, `/reviews/pulls/{number}`, `/reviews/runs/{run_id}`         | Stored queue, PR history and run findings.                                                                                                          |
-| `/map`                                                                  | Editorial Project page, with an explicitly opened catalogue/archive.                                                                                |
-| `/map/entries/{entry_id}`, `/map/entries/{entry_id}/history/{revision}` | Current entry and immutable captured revision.                                                                                                      |
-| `/notes`, `/notes/{note_id}`, `/notes/{note_id}/history/{revision}`     | Filtered notes/history, note detail and immutable revision.                                                                                         |
-| `/settings?section={name}`                                              | One section of the project's [settings](settings.md#access-and-tools) at a time, for sessions that can write. Without a section it opens the first. |
+| Route suffix | View |
+| --- | --- |
+| Base route | Delivery lanes with independently paged workers and open jobs. |
+| `/jobs`, `/jobs/{job_id}` | Job management and full job detail. |
+| `/workers` | Every worker, whoever needs a look first at the top. |
+| `/workers/{worker_id}` | A worker's page: its inbox, or `?section=jobs` or `?section=about`. `?conversation={id}` opens one conversation. |
+| `/inbox` | The signed-in person's own inbox. Older `?worker_id=` and `/inbox/{conversation_id}` links open the worker's page. |
+| `/reviews`, `/reviews/pulls/{number}`, `/reviews/runs/{run_id}` | Stored queue, PR history and run findings. |
+| `/map` | Editorial Project page, with an explicitly opened catalogue/archive. |
+| `/map/entries/{entry_id}`, `/map/entries/{entry_id}/history/{revision}` | Current entry and immutable captured revision. |
+| `/notes`, `/notes/{note_id}`, `/notes/{note_id}/history/{revision}` | Filtered notes/history, note detail and immutable revision. |
+| `/settings?section={name}` | One section of the project's [settings](settings.md#access-and-tools) at a time, for sessions that can write. Without a section it opens the first. |
 
 Anonymous routes are `/public/{slug}` and `/public/{slug}/history/{revision}?generation={generation}`. Review drill-down links retain an optional `snapshot` query for historical consistency. Entry and note revision histories open from their detail views; they are not separate history-list routes.
 
-Inbox opens on the user's own [questions from agents](job-questions.md), with a number on the tab for those that need an answer. Agents' inboxes are listed below. The worker picker and incoming-feed sidebar belong to an agent's inbox and conversation views. Selecting a roster worker opens its inbox; worker changes cancel the previous inbox requests/subscription and clear their cache without changing credentials, assignments or server state. Jobs defaults to Open and All workers, with its own worker/status filters independent of the inbox selection. Delivery and other project-wide pages do not gain that inbox sidebar. Project-scoped read access permits conversation reads within the project, as documented by the API.
+Inbox opens on the user's own [questions from agents](job-questions.md), with a number on the tab for those that need an answer. **Workers' inboxes**, beside the heading, leads to the list of workers. Jobs defaults to Open and All workers, with its own worker and status filters.
+
+### A worker's page
+
+Every worker's name on the website opens its page: its roles, its active jobs and when one last moved, and three sections.
+
+- **Inbox** has a box to [message the worker](page-questions.md), then what waits for it: questions, then other messages, each newest first. FireController's own notices are one line with a count until opened. Below is what the worker has handled, newest first.
+- **Jobs** lists its unfinished jobs.
+- **About** has its standing instructions, notes, roles, focus, pause and retirement, and writing [as the worker](#explicit-changes-and-uncertain-results).
+
+The way to the next worker is always on the page: the list stays open beside it on a computer, and the worker's name opens it on a phone. Switching keeps the section, and a message being written is kept until it is sent. The list is ordered by who needs a look first: open questions by the longest wait, then other messages by the longest wait, then by name. Notices don't move a worker up. The order stays still while the list is open. Typing matches any part of a name or role, best match first, and Enter opens the first.
 
 What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. One-line changes are folded under Smaller changes for their day. See [job summaries](job-summaries.md#what-changed).
 
@@ -56,7 +67,7 @@ Search finds words in the project's jobs, notes and findings and keeps the searc
 
 A job page has **Message the agent**, which goes to whoever has the job. A PR page has **Ask about this**, which goes to the project's coordinator. The replies show on the same page and in your inbox. See [messages from a page](page-questions.md).
 
-Jobs retains the selected status and optional worker filter in its URL. Opening a job and choosing **Back to jobs**, using browser Back/Forward, or reloading preserves those filters. Direct job links without filters return to the default open-jobs view for all workers; inbox actor selection does not filter that list.
+Jobs retains the selected status and optional worker filter in its URL. Opening a job and choosing **Back to jobs**, using browser Back/Forward, or reloading preserves those filters. Direct job links without filters return to the default open-jobs view for all workers; opening a worker's page does not filter that list.
 
 Job detail uses one atomic [current job read](job-state.md#default-reads) for the full brief, current progress, remaining checklist/counts and compact pending attached notes. It reuses that initial note page; further pages preserve exact-job scope. An optional audience-facing summary is read separately and does not replace the private brief or publish itself. There is no latest-checkpoint read or separate narrative-update workflow. Progress history loads only after opening it and remains cursor-paged; closing it stops that active view. Evidence references remain escaped plain text rather than executable or automatically opened links.
 
@@ -104,7 +115,7 @@ A direct `go build ./cmd/fcd` or `go install` without a browser build still comp
 
 ## Browser coordination views
 
-[Worker and note views](browser-coordination.md) provide explicit pause/focus reads and histories, selected note bodies and immutable revisions. Pending notes appear near the top of worker details, worker inboxes and job details. Scoped Notes history remains reachable even when there are no pending notes; it opens the secondary filtered notes view. These remain read-only and update through scoped project changes or the visible-data refresh; opening a note does not change its status. The owning contract records their separate validation and remaining limits.
+[Worker and note views](browser-coordination.md) provide explicit pause/focus reads and histories, selected note bodies and immutable revisions. Pending notes appear near the top of a worker's About section and of job details. Scoped Notes history remains reachable even when there are no pending notes; it opens the secondary filtered notes view. These remain read-only and update through scoped project changes or the visible-data refresh; opening a note does not change its status. The owning contract records their separate validation and remaining limits.
 
 ## Browser session validation
 
@@ -122,7 +133,7 @@ The same binary passed the six cases over installed trusted HTTPS with no domain
 
 Sign in with the project credential. A read-only credential gives a view-only connection; a write credential automatically shows send and reply controls. A worker's inbox is for reading: only the worker marks its messages as seen or acknowledged, through its own tools. Everyone who can read the project can open **Settings** and see its values; what a sign-in can change depends on its access, and only a manager sees Appearance, Add a worker, Access, and Archive or delete. Settings edits use the observed revision and preserve another editor's changes through visible conflicts; they never publish private appearance to the approved public website.
 
-Inbox and conversation headers show known worker names, with exact identities available in tooltips and accessible text. Names reuse the selected worker and the existing project-scoped worker page without additional lookups; an unknown or unloaded worker keeps its ID.
+Names on messages come from the one read of [every worker's inbox](local-api.md#durable-messages). A worker keeps its ID until that is read. A message a person sent from the website says so, without naming them.
 
 Action controls keep the original key, body and selected worker after an uncertain response. Use the offered exact retry rather than submitting another action. Recovery details stay in this tab's memory; message drafts and keys are not stored in browser storage. Route and worker changes inside the project retain unresolved intents. Leaving the project or disconnecting asks before discarding unresolved work, and reload/close uses the browser's unsaved-work warning. Confirming that discard or closing the process loses the local recovery context; it does not cancel or reverse a committed server action. If access ends on its own, for example when the session expires or renewal is refused, unresolved actions stay in this tab with a notice that shows their keys and inputs. Connect again to the same project and service with changes enabled to retry them from the original view; nothing is sent automatically, and a read-only or restored connection does not take them over. Discarding them from the notice asks first. Completed actions do not require this warning. Permission/recipient refusal leaves readable views available.
 

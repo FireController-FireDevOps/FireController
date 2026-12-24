@@ -101,7 +101,7 @@ function render(
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+        <WorkspaceContext.Provider value={{ session, key, home, fail: vi.fn() }}>
           <MemoryRouter initialEntries={[`${home}/health${path}`]}>
             <Routes>
               <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
@@ -129,7 +129,7 @@ function renderBrowse(list: HealthIssueList, related = new Set<string>()) {
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider value={{ session, key, home, ready: true, fail: vi.fn(), selectWorker: vi.fn() }}>
+        <WorkspaceContext.Provider value={{ session, key, home, fail: vi.fn() }}>
           <MemoryRouter>
             <HealthBrowsePanel detailSearch="?status=resolved" related={related} />
           </MemoryRouter>

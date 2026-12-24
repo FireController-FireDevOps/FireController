@@ -164,6 +164,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
 | `GET /api/v1/projects/{project_id}/work-style` | client | read | |
+| `GET /api/v1/projects/{project_id}/worker-inboxes` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/presence` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | client | read | |
@@ -538,6 +539,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `work_style_read` | read | |
 | `work_style_set` | manager | |
 | `worker_create` | write | |
+| `worker_inboxes_list` | read | |
 | `worker_pause_history` | read | |
 | `worker_pause_read` | read | |
 | `worker_pause_replace` | write | |

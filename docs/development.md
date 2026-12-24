@@ -131,6 +131,7 @@ Supply `FC_PROFILE` through the agent host's process environment or select `--pr
 | Command | Returned scope |
 | --- | --- |
 | `fc doctor` | Verified instance/project/worker binding, without credentials or a PR scan. |
+| `fc workers inboxes` | Every worker with its roles, active jobs and what waits in its inbox, as on the website's Workers page. |
 | `fc workers list` | One compact active-worker page in the bound project; `--include-retired` also includes retired workers. |
 | `fc notes read NOTE_ID` | One full current note. |
 | `fc notes list` | One compact pending page for the bound worker and its currently assigned jobs; explicit scope/filter flags narrow or broaden selection. |

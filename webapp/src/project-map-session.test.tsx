@@ -79,9 +79,7 @@ function cachedEditorialError(
     session: {} as WorkspaceValue['session'],
     home: '/workspace',
     key: ['inert-fixture'],
-    ready: true,
     fail,
-    selectWorker: () => undefined,
   };
   const html = renderToStaticMarkup(
     <MemoryRouter>

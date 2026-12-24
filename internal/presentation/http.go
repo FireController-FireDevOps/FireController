@@ -103,7 +103,8 @@ func replace(store *core.Store) http.HandlerFunc {
 		if err == nil {
 			_, err = core.QueryKeys(r, "invalid_query")
 		}
-		if err == nil && scope.WorkerID == "" {
+		// The website saves as its user, who has no worker.
+		if err == nil && scope.WorkerID == "" && !scope.BrowserSession() {
 			err = core.Fail("worker_required", "Bind an explicit worker before replacing project presentation.", 400)
 		}
 		if err != nil {

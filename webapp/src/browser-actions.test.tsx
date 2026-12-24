@@ -57,6 +57,7 @@ const item: InboxItem = {
   created_at: '2026-10-17T01:00:00Z',
 };
 
+const composing = { worker_id: 'worker_one', name: 'Builder' };
 describe('explicit browser actions', () => {
   it('deduplicates simultaneous submission and retains exact worker/body/key across unknown retry', async () => {
     let count = 0;
@@ -168,7 +169,7 @@ describe('explicit browser actions', () => {
     expect(remountedView).toHaveBeenCalledTimes(1);
     expect(actions.get(slot)).toMatchObject({ running: false, uncertain: true, key: 'original_key', input });
     workspace(true, 'worker_one', actions);
-    const html = render(<MessageComposer />);
+    const html = render(<MessageComposer worker={composing} />);
     expect(html).toContain('Retry exact send');
     expect(html).not.toContain('Sending…');
     expect(html).toContain('Original pending message');
@@ -238,12 +239,10 @@ describe('explicit browser actions', () => {
     await expect(actions.run('overflow', {}, never, signal)).rejects.toMatchObject({ code: 'action_capacity' });
     expect(never).not.toHaveBeenCalled();
   });
-  it('renders no mutation controls or calls for read-only or unselected workers', () => {
+  it('renders no mutation controls or calls for a read-only sign-in', () => {
     const api = workspace(false);
-    expect(render(<MessageComposer />)).toBe('');
+    expect(render(<MessageComposer worker={composing} />)).toBe('');
     expect(api.sendMessage).not.toHaveBeenCalled();
-    workspace(true, '');
-    expect(render(<MessageComposer />)).toBe('');
   });
   it('does not offer new message or reply from a retired historical selection', () => {
     const api = workspace(true, 'worker_one', undefined, true);
@@ -259,8 +258,8 @@ describe('explicit browser actions', () => {
     expect(
       render(
         <>
-          <MessageComposer />
-          <MessageComposer reply={reply} />
+          <MessageComposer worker={{ ...composing, retired: true }} />
+          <MessageComposer reply={reply} worker={{ ...composing, retired: true }} />
         </>,
       ),
     ).toBe('');
@@ -285,7 +284,7 @@ describe('explicit browser actions', () => {
       )
       .catch(() => {});
     workspace(true, 'worker_one', actions);
-    const html = render(<MessageComposer />);
+    const html = render(<MessageComposer worker={composing} />);
     expect(html).toContain('Retry exact send');
     expect(html).toContain('Exact &lt;script&gt;literal&lt;/script&gt;');
     expect(html).toContain('disabled=""');

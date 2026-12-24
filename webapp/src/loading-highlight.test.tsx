@@ -85,9 +85,7 @@ function jobsMarkup(inboxWorker: Worker | null) {
               session,
               key: ['fc', 'owned'],
               home: '/projects/owned',
-              selectWorker: () => {},
               fail: () => {},
-              ready: false,
             }}
           >
             <Jobs />
@@ -112,9 +110,7 @@ describe('neutral stable loading', () => {
       session: {} as Session,
       key: ['private'],
       home: '/projects/private',
-      selectWorker: () => {},
       fail: () => {},
-      ready: true,
     };
     const render = (error: ApiError) =>
       renderToStaticMarkup(
@@ -169,11 +165,9 @@ describe('neutral stable loading', () => {
     const folded = renderToStaticMarkup(<WorkspaceSkeleton folded />);
     expect(folded).toContain('folded-hero-loading');
     expect(folded).not.toContain('skeleton-hero');
-    const inbox = renderToStaticMarkup(<WorkspaceSkeleton sidebar />);
-    expect(inbox).toContain('workspace-grid');
-    expect(inbox).toContain('<aside');
+    expect(folded).not.toContain('<aside');
     expect(
-      inbox
+      folded
         .replace(/<span class="visually-hidden">[^<]*<\/span>/gu, '')
         .replace(/<[^>]*>/gu, '')
         .trim(),

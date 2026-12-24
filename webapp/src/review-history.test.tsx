@@ -113,9 +113,7 @@ function markup(
         }
       >
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project', fail: () => {} }}>
             {seed?.runView ? (
               <Routes>
                 <Route path="/runs/:runId" element={node} />

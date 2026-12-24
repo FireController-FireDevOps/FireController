@@ -72,9 +72,7 @@ function render(writes: boolean, lanes: ReviewProgressItem = progress, channels?
     return renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project', ready: true, fail: vi.fn(), selectWorker: vi.fn() }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project', fail: vi.fn() }}>
             <ReviewQueueRow pull={pull} snapshot="snapshot" order={{ index: 0 }} progress={lanes} channels={channels} />
           </WorkspaceContext.Provider>
         </QueryClientProvider>

@@ -161,9 +161,7 @@ function fixture(value?: ReviewRoutedFindingsPage, number?: number, apiOverride?
     renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project_one', ready: true, fail, selectWorker: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail }}>
             {node}
           </WorkspaceContext.Provider>
         </QueryClientProvider>
