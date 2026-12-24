@@ -28,6 +28,7 @@ type ownedBundle struct{ id, destination, instance, hash, state string }
 // These private signals distinguish interrupted read-only verification and a
 // positively untouched removal from opaque failures. They retain safe errors.
 var errManagedVerificationInterrupted = unavailable()
+var errManagedCandidateMissing = unavailable()
 var errManagedRemovalNotStarted = unavailable()
 
 // errManagedRemovalInterrupted is a cancelled removal that may have unlinked
@@ -252,6 +253,9 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 		phase = "candidate_verification"
 		manifest, before, err := m.verifyOwnedBundle(ctx, b)
 		if err != nil {
+			if errors.Is(err, errManagedCandidateMissing) {
+				return err
+			}
 			if errors.Is(err, errManagedVerificationInterrupted) {
 				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 					return errManagedRetentionDeferred
@@ -365,6 +369,12 @@ func (m *Manager) verifyOwnedBundleForRetention(ctx context.Context, b ownedBund
 	}
 	path := filepath.Join(b.destination, b.id)
 	before, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) && !keeper {
+		// Nothing has been unlinked yet, and an unmounted volume looks the
+		// same. Keep the candidate registered so a later pass can verify it
+		// from scratch when storage returns.
+		return zero, nil, errManagedCandidateMissing
+	}
 	if err != nil || !before.IsDir() || before.Mode()&os.ModeSymlink != 0 {
 		return zero, nil, invalid()
 	}

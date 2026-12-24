@@ -1,6 +1,7 @@
 // State gallery: one PR for each state a review lane, CI pill or merge pill can
 // show. Each title names the state, so a page of them reads as a catalogue.
 import type { ReviewRoundProgress } from '../../src/review-progress';
+import type { PageQuestion } from '../../src/generated/api-types';
 import type { ReviewAttemptItem } from '../../src/types';
 import {
   ago,
@@ -15,6 +16,7 @@ import {
   project,
   pull,
   run,
+  workerID,
   type DemoProject,
   type DemoPull,
 } from './build';
@@ -673,6 +675,25 @@ const deferred = {
   ],
 };
 
+export const askedOnPull: PageQuestion[] = [
+  {
+    id: id('message', 'page/pull/1'),
+    question: 'A question about this PR',
+    state: 'answered',
+    created_at: ago(3 * days),
+    replies: [
+      {
+        id: id('message', 'page/pull/1/reply'),
+        worker_id: workerID(at, 'keeper'),
+        worker_name: 'Keeper',
+        body: 'A reply from the coordinator.',
+        created_at: ago(2 * days),
+        unread: true,
+      },
+    ],
+  },
+];
+
 export const gallery: DemoProject = {
   project: own,
   tagline: 'One example of every state',
@@ -869,7 +890,14 @@ export const gallery: DemoProject = {
     'page-questions/pull/101': {
       project_id: own.id,
       truncated: false,
-      items: [],
+      items: [
+        {
+          conversation_id: id('conversation', 'page/pull'),
+          user_name: 'Robin',
+          mine: true,
+          questions: askedOnPull,
+        },
+      ],
     },
   },
 };

@@ -34,6 +34,26 @@ export function resolveFindingLink(hash: string, findings: ReviewFinding[]): { i
   return { missing: false };
 }
 
+// A late or reappearing finding is scrolled to once per reader navigation.
+// A refreshed observation is not a new reader intent.
+export function scrollFindingNavigation(
+  state: { navigation: string; scrolled: boolean },
+  navigation: string,
+  id: string | undefined,
+  lookup: (id: string) => HTMLElement | null,
+  scroll: (target: HTMLElement) => void,
+): void {
+  if (state.navigation !== navigation) {
+    state.navigation = navigation;
+    state.scrolled = false;
+  }
+  if (state.scrolled || !id) return;
+  const target = lookup(id);
+  if (!target) return;
+  state.scrolled = true;
+  scroll(target);
+}
+
 // Medium and low both show as Minor, so they share a rank.
 const severityRank = { high: 0, medium: 1, low: 1, info: 2, unknown: 3 };
 const dispositionRank = { unadjudicated: 0, routed: 1, accepted: 2, deferred: 3, rejected: 4 };

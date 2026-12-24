@@ -18,7 +18,7 @@ Build with `make build`, then run:
 
 The service creates an owner-only data directory when absent and stores its database and `bootstrap-admin.token` there. Existing Unix directories and credential files must have owner-only permissions. Startup prints one compact listening record with the address and instance ID; it never prints the credential. Ordinary restart preserves instance identity and retained state. Unknown newer database versions are refused before schema changes.
 
-The daemon supports only loopback listeners. Remote HTTPS access through deployment-owned reverse proxies has [hosted proof](records/hosting.md#executed-deployment-proof); the daemon does not terminate TLS itself. SQLite must use local storage, with one active service process; network-mounted databases and multiple active replicas are unsupported.
+The daemon listens on loopback, plus an optional [proxy listener](hosting.md#proxy-listener). Remote HTTPS access through deployment-owned reverse proxies has [hosted proof](records/hosting.md#executed-deployment-proof); the daemon does not terminate TLS itself. SQLite must use local storage, with one active service process; network-mounted databases and multiple active replicas are unsupported.
 
 Clients send `Authorization: Bearer <credential>` on API requests. Administrative project creation, project listing, and access management require the bootstrap administrator. Project clients receive explicit `read` and/or `write` grants. `X-FC-Worker` selects an existing worker in the request's project for attribution; it never grants permission. Sending messages and changing seen/ack state require that worker selection.
 
@@ -126,7 +126,7 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 
 | Endpoint | Request or result |
 | --- | --- |
-| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt, plus `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
+| `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt; a `role:NAME` or `job:JOB_ID` address also returns the resolved `recipient_worker_id`. It adds `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
 | `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. Preserve filters/order with the cursor. |
 | `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
@@ -182,9 +182,9 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Job summaries](job-summaries.md#what-changed) owns `GET /changes`: the notes agents wrote about changes people will notice, newest first, with ordinary project read access.
 
-## Page questions
+## Messages from a page
 
-[Page questions](page-questions.md) owns `GET /page-questions` (project read) and `POST /page-questions` (project write): questions asked from a PR or job page, and their replies.
+[Messages from a page](page-questions.md) owns `GET /page-questions` (project read), `POST /page-questions` (project write) and `POST /page-questions/read` (browser session): messages sent from a PR or job page, and their replies. An unanswered one that moves to a job's new agent shows `forwarded_on_retirement` like a message forwarded from a retired worker.
 
 [Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
 

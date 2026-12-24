@@ -10,10 +10,11 @@ import (
 
 // JobQuestion is a question an agent asked the user on a job.
 type JobQuestion struct {
-	ID          string   `json:"id"`
-	JobID       string   `json:"job_id"`
-	WorkerID    string   `json:"worker_id"`
-	WorkerName  string   `json:"worker_name"`
+	ID         string `json:"id"`
+	JobID      string `json:"job_id"`
+	WorkerID   string `json:"worker_id"`
+	WorkerName string `json:"worker_name"`
+	// UserName is who the question is with now. Empty is everyone on the project.
 	UserName    string   `json:"user_name"`
 	Question    string   `json:"question"`
 	Detail      string   `json:"detail"`
@@ -39,6 +40,8 @@ type JobQuestionReply struct {
 	Body      string `json:"body"`
 	CreatedAt string `json:"created_at"`
 	Delivered bool   `json:"delivered"`
+	// UserID is the person who wrote it.
+	UserID string `json:"user_id,omitempty"`
 }
 
 // AskJobQuestionRequest needs exactly one of HeldStep and WholeJob.
@@ -49,14 +52,19 @@ type AskJobQuestionRequest struct {
 	Recommended string   `json:"recommended,omitempty"`
 	HeldStep    string   `json:"held_step,omitempty"`
 	WholeJob    bool     `json:"whole_job,omitempty"`
+	// ForUser names one person, or "everyone". Empty is whoever asked for the
+	// job, else everyone on the project.
+	ForUser string `json:"for_user,omitempty"`
 }
 
-// UpdateJobQuestionRequest settles or continues a question. Action is accept,
-// follow_up or withdraw; the last two need Text.
+// UpdateJobQuestionRequest settles, continues or moves a question. Action is
+// accept, follow_up, withdraw or send_to. Following up and withdrawing need
+// Text; send_to needs ForUser.
 type UpdateJobQuestionRequest struct {
 	ExpectedRevision int64  `json:"expected_revision"`
 	Action           string `json:"action"`
 	Text             string `json:"text,omitempty"`
+	ForUser          string `json:"for_user,omitempty"`
 }
 
 type JobQuestionReceipt struct {
@@ -65,12 +73,14 @@ type JobQuestionReceipt struct {
 	Revision int64  `json:"revision"`
 	State    string `json:"state"`
 	Outcome  string `json:"outcome"`
+	// SentTo is only on a person's answer: the agent that got it.
+	SentTo string `json:"sent_to,omitempty"`
 }
 
 // The service owns the exact limits and explains a refusal.
 func ValidateAskJobQuestion(in AskJobQuestionRequest) error {
 	if !checkpointText(in.Question, 1000, true) || !checkpointText(in.Detail, 4<<10, false) || !checkpointText(in.HeldStep, 500, false) ||
-		(strings.TrimSpace(in.HeldStep) != "") == in.WholeJob || len(in.Options) == 1 || len(in.Options) > 4 || in.Recommended != "" && !slices.Contains(in.Options, in.Recommended) {
+		(strings.TrimSpace(in.HeldStep) != "") == in.WholeJob || len(in.Options) == 1 || len(in.Options) > 4 || in.Recommended != "" && !slices.Contains(in.Options, in.Recommended) || !validPersonName(in.ForUser, false) {
 		return mutationValidation()
 	}
 	for _, option := range in.Options {
@@ -82,8 +92,10 @@ func ValidateAskJobQuestion(in AskJobQuestionRequest) error {
 }
 
 func ValidateUpdateJobQuestion(in UpdateJobQuestionRequest) error {
-	if in.ExpectedRevision < 1 || in.ExpectedRevision == math.MaxInt64 || !slices.Contains([]string{"accept", "follow_up", "withdraw"}, in.Action) ||
-		!checkpointText(in.Text, 4<<10, in.Action != "accept") || in.Action == "accept" && in.Text != "" {
+	needsText := in.Action == "follow_up" || in.Action == "withdraw"
+	if in.ExpectedRevision < 1 || in.ExpectedRevision == math.MaxInt64 || !slices.Contains([]string{"accept", "follow_up", "withdraw", "send_to"}, in.Action) ||
+		!checkpointText(in.Text, 4<<10, needsText) || !needsText && in.Text != "" ||
+		!validPersonName(in.ForUser, in.Action == "send_to") || in.Action != "send_to" && in.ForUser != "" {
 		return mutationValidation()
 	}
 	return nil

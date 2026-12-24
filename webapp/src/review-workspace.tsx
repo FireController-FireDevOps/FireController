@@ -34,6 +34,7 @@ import {
   findingSourceAnchor,
   findingsInReadingOrder,
   resolveFindingLink,
+  scrollFindingNavigation,
 } from './review-finding-display';
 import { ReviewObligations } from './review-obligations';
 import { ReviewRoutedFindings } from './review-routed-findings';
@@ -3951,14 +3952,20 @@ export function ReviewRunView() {
     staleTime: Infinity,
   });
   const value = query.data;
-  const { hash } = useLocation();
-  const findingLink = value ? resolveFindingLink(hash, value.findings) : undefined;
+  const location = useLocation();
+  const findingLink = value ? resolveFindingLink(location.hash, value.findings) : undefined;
   const targetID = findingLink?.id;
+  const findingNavigation = JSON.stringify([key, location.key, runId, location.hash]);
+  const findingScroll = useRef({ navigation: '', scrolled: false });
   useEffect(() => {
-    // A stable source identity stays attached to its finding even if a retained import changes order.
-    const target = targetID && document.getElementById(targetID);
-    if (target) scrollToReadingTarget(target);
-  }, [targetID, runId, value?.snapshot_id]);
+    scrollFindingNavigation(
+      findingScroll.current,
+      findingNavigation,
+      targetID,
+      (id) => document.getElementById(id),
+      scrollToReadingTarget,
+    );
+  }, [findingNavigation, targetID, value?.snapshot_id, query.error, query.isPending]);
   const start = value && reviewStart(value.run);
   const pull = useQuery({
     queryKey: reviewSnapshotKey(key, value?.snapshot_id ?? snapshot, 'pull', value?.pull_number ?? 'unknown'),

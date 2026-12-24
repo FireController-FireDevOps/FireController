@@ -27,12 +27,13 @@ func TestJobQuestionToolsReachTheService(t *testing.T) {
 	decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": "setup", "title": "Job", "brief": "Brief", "status": "active"}), &job)
 
 	step := map[string]any{"job_id": job.ID, "idempotency_key": "step", "question": "Which colour?", "detail": "Both are ready.",
-		"options": []string{"Red", "Blue"}, "recommended": "Blue", "held_step": "Paint the door"}
+		"options": []string{"Red", "Blue"}, "recommended": "Blue", "held_step": "Paint the door", "for_user": "Sam"}
 	whole := map[string]any{"job_id": job.ID, "idempotency_key": "whole", "question": "Carry on at all?", "whole_job": true}
 	settle := map[string]any{"job_id": job.ID, "question_id": "", "idempotency_key": "settle", "expected_revision": 1, "action": "withdraw", "text": "Found out."}
+	move := map[string]any{"job_id": job.ID, "question_id": "", "idempotency_key": "move", "expected_revision": 1, "action": "send_to", "for_user": "Sam"}
 	sent := map[string][]string{
 		"job_question_ask":    slices.Sorted(maps.Keys(mergedArguments(step, whole))),
-		"job_question_update": slices.Sorted(maps.Keys(settle)),
+		"job_question_update": slices.Sorted(maps.Keys(mergedArguments(settle, move))),
 	}
 	tools, err := session.ListTools(t.Context(), nil)
 	if err != nil {
@@ -50,11 +51,11 @@ func TestJobQuestionToolsReachTheService(t *testing.T) {
 		t.Fatalf("tools not listed: %v", sent)
 	}
 
-	errorResult(t, call(t, session, "job_question_ask", step), "no_project_user")
+	errorResult(t, call(t, session, "job_question_ask", step), "person_not_on_project")
 	const at = "2026-12-23T00:00:00Z"
 	for _, statement := range []string{
 		`INSERT INTO users(id,name,created_at,actor_id) VALUES('user_sam','Sam','` + at + `','principal_test')`,
-		`INSERT INTO project_users(project_id,user_id,set_at,actor_id) VALUES('` + f.project + `','user_sam','` + at + `','principal_test')`,
+		`INSERT INTO user_logins(principal_id,user_id,linked_at) SELECT principal_id,'user_sam','` + at + `' FROM credentials LIMIT 1`,
 	} {
 		if _, err := f.store.DB().Exec(statement); err != nil {
 			t.Fatal(err)
@@ -63,9 +64,11 @@ func TestJobQuestionToolsReachTheService(t *testing.T) {
 	var first, second, settled client.JobQuestionReceipt
 	decodeResult(t, call(t, session, "job_question_ask", step), &first)
 	decodeResult(t, call(t, session, "job_question_ask", whole), &second)
-	settle["question_id"] = second.ID
+	move["question_id"] = second.ID
+	decodeResult(t, call(t, session, "job_question_update", move), &settled)
+	settle["question_id"], settle["expected_revision"] = second.ID, 2
 	decodeResult(t, call(t, session, "job_question_update", settle), &settled)
-	if first.State != "open" || second.State != "open" || settled.State != "withdrawn" || settled.Revision != 2 {
+	if first.State != "open" || second.State != "open" || settled.State != "withdrawn" || settled.Revision != 3 {
 		t.Fatalf("receipts: %+v %+v %+v", first, second, settled)
 	}
 	var out, stderr bytes.Buffer

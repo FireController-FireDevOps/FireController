@@ -219,6 +219,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["inbox_ack_batch"], expected["inbox_seen_batch"] = true, true
 			expected["batch"] = true
 			expected["worker_role_read"], expected["worker_role_replace"] = true, true
+			expected["people_list"] = true
 			expected["project_roles_list"], expected["project_role_set"], expected["project_role_history"] = true, true, true
 			expected["job_primary_read"], expected["job_primary_replace"], expected["job_primary_history"] = true, true, true
 			expected["job_summary_read"], expected["job_summary_set"] = true, true

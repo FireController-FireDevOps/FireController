@@ -702,6 +702,10 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			if ctx.Err() == nil {
 				deferred, gateErr := e.deferRetainedSourceGate(ctx, a, err)
 				if gateErr != nil {
+					var stopping *unusedSourceRetryShutdown
+					if errors.As(gateErr, &stopping) {
+						return e.finishPreparation(a, "cancelled", "supervisor_stopping")
+					}
 					return persistenceFailureAt("source_gate_deferral", gateErr, o.ID, a.ID)
 				}
 				if deferred {

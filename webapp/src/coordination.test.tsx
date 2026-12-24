@@ -184,9 +184,13 @@ describe('read-only coordination rendering', () => {
 });
 
 describe('worker pending-note placement', () => {
-  it.each(['project_one', 'project_other'])(
-    'shows direct pending notes only for the verified worker project (%s)',
-    (workerProject) => {
+  it.each([
+    ['project_one', false],
+    ['project_other', false],
+    ['project_one', true],
+  ] as const)(
+    'shows direct pending notes only for the verified worker project (%s, stale=%s)',
+    (workerProject, stale) => {
       const client = new QueryClient();
       const key = ['fc', 'connection_one', 'instance_one', 'project_one', ''] as const;
       const workerId = 'worker_one';
@@ -206,14 +210,22 @@ describe('worker pending-note placement', () => {
         [...key, 'notes', { worker_id: workerId, include_assigned_jobs: false, status: 'pending', limit: 5 }, ''],
         { items: [{ ...summary, status: 'pending' }], has_more: false },
       );
+      if (stale) void client.invalidateQueries({ queryKey: [...key, 'worker', workerId], refetchType: 'none' });
+      client.setQueryData([...key, 'worker-role-brief', workerId], {
+        worker_id: workerId,
+        revision: 1,
+        body: 'Current role brief',
+      });
+      client.setQueryData([...key, 'project-roles'], []);
       const session = {
         controller: new AbortController(),
+        projectController: new AbortController(),
         project: { id: 'project_one' },
         actions: new BrowserActionMemory(),
-        api: { browserCapabilities: { allow_writes: false, can_edit_presentation: false } },
+        api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true } },
       } as Session;
       const router = createMemoryRouter(
-        [{ path: '/projects/project_one/workers/:workerId', element: <WorkerCoordinationView /> }],
+        [{ path: '/projects/:projectId/workers/:workerId', element: <WorkerCoordinationView /> }],
         { initialEntries: [home + '/workers/' + workerId] },
       );
       try {
@@ -230,6 +242,15 @@ describe('worker pending-note placement', () => {
           expect(html).not.toContain('Pending notes');
           expect(html).not.toContain('Preview &lt;img src=x&gt;');
           return;
+        }
+        expect(html).toContain('Current role brief');
+        if (stale) {
+          expect(html).not.toContain('Rename worker</button>');
+          expect(html).not.toContain('Edit role brief</button>');
+          expect(html).toContain('Saving is unavailable');
+        } else {
+          expect(html).toContain('Rename worker</button>');
+          expect(html).toContain('Edit role brief</button>');
         }
         expect(html.indexOf('Worker display name')).toBeLessThan(html.indexOf('Pending notes'));
         expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('Explicit pause'));

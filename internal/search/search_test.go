@@ -1,10 +1,12 @@
 package search
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -873,5 +875,156 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 	response := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1", readerToken("one"), nil)
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
 		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
+	}
+}
+
+// The database must refuse an over-budget page before exposing any alternate
+// rows to the Go driver. Count-only representatives are outside that budget.
+func TestSearchSQLCandidateBudgetCountsSelectedDocumentsBeforeEnumeration(t *testing.T) {
+	f := newFixture(t)
+	tx, err := f.index.writer.Begin()
+	f.must(err)
+	defer tx.Rollback()
+	_, err = tx.Exec("INSERT INTO sources(id,project,source,key,revision,title_hash) VALUES (1,'project_one','job','1',0,''),(2,'project_one','progress','2',0,''),(3,'project_one','note','3',0,''),(4,'project_one','note','4',0,'')")
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO docs(id,source_id,project,kind,owner,part) VALUES (1,1,'project_one','job','one',0),(2,2,'project_one','job','one',0),(3,3,'project_one','note','two',0),(4,4,'project_one','note','three',0)")
+	f.must(err)
+	f.must(ensureProjectWords(t.Context(), tx, "project_one"))
+	_, err = tx.Exec("INSERT INTO "+projectWords("project_one")+"(rowid,title,body,ids) SELECT id,?,'','' FROM docs", indexText("platypus"))
+	f.must(err)
+	f.must(tx.Commit())
+
+	terms, _ := parseQuery("platypus")
+	for _, test := range []struct {
+		budget int
+		want   []string
+	}{
+		{1, []string{""}},                   // One refusal, no partially returned metadata.
+		{2, []string{"job", "job", "note"}}, // Two selected candidates + a count-only representative.
+	} {
+		rows, err := f.index.reader.QueryContext(t.Context(),
+			strings.ReplaceAll(hitsSQL, "{{words}}", projectWords("project_one")),
+			match(terms), "project_one", "job", 0, 1, test.budget)
+		f.must(err)
+		var kinds []string
+		for rows.Next() {
+			var h hit
+			var total int64
+			f.must(rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision))
+			kinds = append(kinds, h.kind)
+		}
+		f.must(rows.Err())
+		f.must(rows.Close())
+		if !slices.Equal(kinds, test.want) {
+			t.Errorf("candidate budget %d: got %q, want %q", test.budget, kinds, test.want)
+		}
+	}
+}
+
+// Compare the singleton fast path to the complete grouped ranking on the same
+// project corpus, including tie order, offset pages and exact cross-kind counts.
+func TestSingletonSearchMatchesGroupedRanking(t *testing.T) {
+	f := newFixture(t)
+	tx, err := f.index.writer.Begin()
+	f.must(err)
+	defer tx.Rollback()
+	f.must(ensureProjectWords(t.Context(), tx, "project_one"))
+	_, err = tx.Exec(`INSERT INTO sources(id,project,source,key,revision,title_hash) VALUES
+ (1,'project_one','job','job',1,''),(2,'project_one','progress','progress',1,''),
+ (3,'project_one','note','n1',1,''),(4,'project_one','note','n2',1,''),
+ (5,'project_one','note','n3',1,''),(6,'project_one','run','run',1,'')`)
+	f.must(err)
+	_, err = tx.Exec(`INSERT INTO docs(id,source_id,project,kind,owner,part) VALUES
+ (1,1,'project_one','job','job',0),(2,2,'project_one','job','job',0),
+ (3,3,'project_one','note','n1',0),(4,4,'project_one','note','n2',0),
+ (5,5,'project_one','note','n3',0),(6,6,'project_one','finding','run',0),
+ (7,6,'project_one','finding','run',1),(8,6,'project_one','finding','run',2)`)
+	f.must(err)
+	for _, invalid := range []string{
+		`INSERT INTO docs(source_id,project,kind,owner,part) VALUES(3,'project_one','note','n1',0)`,
+		`INSERT INTO docs(source_id,project,kind,owner,part) VALUES(6,'project_one','finding','run',1)`,
+		`INSERT INTO docs(source_id,project,kind,owner,part) VALUES(1,'project_one','job','job',1)`,
+	} {
+		if _, err = tx.Exec(invalid); err == nil {
+			t.Fatal("invalid singleton ownership accepted", invalid)
+		}
+	}
+	_, err = tx.Exec("INSERT INTO " + projectWords("project_one") + "(rowid,title,body,ids) VALUES (1,'common','',''),(2,'common','',''),(3,'common','',''),(4,'common','',''),(5,'','common common',''),(6,'common','',''),(7,'common','',''),(8,'','common common','')")
+	f.must(err)
+	f.must(tx.Commit())
+	type result struct {
+		counts   Counts
+		hits     []hit
+		overflow bool
+	}
+	query := func(sqlText, kind string, offset, limit, budget int) result {
+		rows, err := f.index.reader.QueryContext(t.Context(), strings.ReplaceAll(sqlText, "{{words}}", projectWords("project_one")), "common", "project_one", kind, offset, offset+limit, budget)
+		f.must(err)
+		defer rows.Close()
+		var out result
+		for rows.Next() {
+			var h hit
+			var total int64
+			f.must(rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision))
+			switch h.kind {
+			case "":
+				out.overflow = true
+			case "job":
+				out.counts.Job = total
+			case "note":
+				out.counts.Note = total
+			case "finding":
+				out.counts.Finding = total
+			}
+			if h.kind == kind && h.place > int64(offset) && h.place <= int64(offset+limit) {
+				out.hits = append(out.hits, h)
+			}
+		}
+		f.must(rows.Err())
+		return out
+	}
+	for _, kind := range []string{"note", "finding"} {
+		for _, page := range [][3]int{{0, 3, 3}, {0, 1, 1}, {1, 1, 1}, {2, 5, 1}, {4, 2, 0}, {0, 2, 1}} {
+			want := query(hitsSQL, kind, page[0], page[1], page[2])
+			got := query(singletonHitsSQL, kind, page[0], page[1], page[2])
+			if got.counts != want.counts || got.overflow != want.overflow || !slices.Equal(got.hits, want.hits) {
+				t.Fatalf("%s %v: got %+v, want %+v", kind, page, got, want)
+			}
+		}
+	}
+}
+
+// Keep the real production deadline under -race independently of the large
+// performance witness: both index slots are occupied, not a slow test corpus.
+func TestSearchDeadlineRemainsBounded(t *testing.T) {
+	f := newFixture(t)
+	if queryTimeout != 2*time.Second || f.index.limit != queryTimeout {
+		t.Fatalf("production search deadline changed: %s", queryTimeout)
+	}
+	// Exercise the same common-term ranking and exact cross-kind counts on
+	// a bounded real source corpus before testing an exhausted search lane.
+	job := f.job("one", "Common job", "Common brief")
+	f.write("PATCH", "project_one/jobs/"+job, map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "Common progress"}})
+	f.note("one", "Common note")
+	f.write("POST", "project_one/reviews/observations", review(0, "run", "Common finding"))
+	f.must(f.index.compare(t.Context()))
+	if got := f.search("one", "common", "&kind=finding"); got.Counts != (Counts{Job: 1, Note: 1, Finding: 1}) || len(got.Items) != 1 {
+		t.Fatalf("bounded common search: %+v", got)
+	}
+	for i := 0; i < cap(f.index.slots); i++ {
+		f.index.slots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < cap(f.index.slots); i++ {
+			<-f.index.slots
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var counts Counts
+	hits, err := f.index.find(ctx, "project_one", `"common"`, "finding", 0, 1, &counts)
+	var failure *core.Error
+	if ctx.Err() != nil || !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable || failure.Code != "overloaded" || len(hits) != 0 || counts != (Counts{}) {
+		t.Fatalf("search did not refuse within its own deadline: hits=%+v counts=%+v err=%v outer=%v", hits, counts, err, ctx.Err())
 	}
 }

@@ -41,6 +41,28 @@ const (
 )`
 	pageQuestionsPageIndexSQL         = `CREATE INDEX page_questions_page ON page_questions(project_id,page,page_id)`
 	pageQuestionsConversationIndexSQL = `CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id)`
+	// Whose conversation it is. One without a row is from before people had inboxes.
+	pageQuestionPeopleTableSQL = `CREATE TABLE page_question_people (
+ project_id TEXT NOT NULL,
+ conversation_id TEXT NOT NULL,
+ user_id TEXT NOT NULL REFERENCES users(id),
+ PRIMARY KEY(project_id,conversation_id),
+ FOREIGN KEY(project_id,conversation_id) REFERENCES inbox_conversations(project_id,id) ON DELETE CASCADE
+)`
+	// The message each reply answers, and whether its person has read it. late is 1
+	// when its agent no longer had the job.
+	pageRepliesTableSQL = `CREATE TABLE page_replies (
+ project_id TEXT NOT NULL,
+ message_id TEXT NOT NULL,
+ question_id TEXT NOT NULL,
+ read INTEGER NOT NULL DEFAULT 0 CHECK(read IN (0,1)),
+ late INTEGER NOT NULL DEFAULT 0 CHECK(late IN (0,1)),
+ PRIMARY KEY(project_id,message_id),
+ FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
+ FOREIGN KEY(project_id,question_id) REFERENCES page_questions(project_id,message_id) ON DELETE CASCADE
+)`
+	pageRepliesQuestionIndexSQL = `CREATE INDEX page_replies_question ON page_replies(project_id,question_id)`
+	pageRepliesUnreadIndexSQL   = `CREATE INDEX page_replies_unread ON page_replies(project_id) WHERE read=0`
 )
 
 const (
@@ -281,10 +303,9 @@ var baselineSchema = []string{
 	WorkerStartupDueSQL,
 	usersTableSQL,
 	userLoginsTableSQL,
-	projectUsersTableSQL,
 	jobQuestionsTableSQL,
 	jobQuestionsJobIndexSQL,
-	jobQuestionsUserIndexSQL,
+	jobQuestionsStateIndexSQL,
 	jobQuestionRepliesTableSQL,
 	jobQuestionRepliesIndexSQL,
 	userDevicesTableSQL,
@@ -295,6 +316,7 @@ var baselineSchema = []string{
 	jobFinishTableSQL,
 	jobLogTableSQL,
 	jobLogJobIndexSQL,
+	jobRequestersTableSQL,
 	`CREATE TABLE worker_wake_locations (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
@@ -534,6 +556,10 @@ var baselineSchema = []string{
 	pageQuestionsTableSQL,
 	pageQuestionsPageIndexSQL,
 	pageQuestionsConversationIndexSQL,
+	pageQuestionPeopleTableSQL,
+	pageRepliesTableSQL,
+	pageRepliesQuestionIndexSQL,
+	pageRepliesUnreadIndexSQL,
 	`CREATE TABLE inbox_attention (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
@@ -1340,11 +1366,11 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               2,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             13,
+	"inbox":                             14,
 	"inbox_attention":                   4,
 	"instance_health":                   11,
 	"job_progress_retention":            1,
-	"jobs":                              22,
+	"jobs":                              23,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
@@ -1527,6 +1553,10 @@ var InboxFrictionReviewStep = []string{
 	`DROP TABLE inbox_branch_notices_old`,
 	InboxBranchNoticeRedIndexSQL,
 }
+
+// InboxPageRepliesStep upgrades inbox v13 to v14: a page conversation belongs
+// to a person, who gets its replies in their inbox. Remove it after it is live.
+var InboxPageRepliesStep = []string{pageQuestionPeopleTableSQL, pageRepliesTableSQL, pageRepliesQuestionIndexSQL, pageRepliesUnreadIndexSQL}
 
 // CoordinatorRoleStep upgrades project_roles v1 to v2: the contact role becomes
 // the coordinator, with its history, its feed setting and any red-branch notice

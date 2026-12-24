@@ -47,6 +47,44 @@ function fixture() {
 }
 
 describe('live private project views', () => {
+  it.each(['retirement event', 'full replay'] as const)(
+    'refreshes current role holders in this project and history only on full replay (%s)',
+    async (trigger) => {
+      const f = fixture();
+      const roles = f.add(['project-roles']);
+      const inactiveRoles = f.add(['project-roles', 'inactive'], false);
+      const roleHistory = f.add(['project-role-history', 'builder', '']);
+      const otherProject = f.add(['project-roles'], true, ['fc', 'session', 'instance', 'other', 'worker']);
+      const signal = new AbortController().signal;
+      try {
+        await refreshProjectMetadata(
+          f.client,
+          key,
+          page([{ event_type: 'workers.renamed', resource_id: 'worker_one' }]),
+          signal,
+        );
+        expect(roles.reads()).toBe(0);
+        await refreshProjectMetadata(
+          f.client,
+          key,
+          trigger === 'retirement event'
+            ? page([{ event_type: 'workers.retired', resource_id: 'worker_one' }])
+            : undefined,
+          signal,
+        );
+        expect(roles.reads()).toBe(1);
+        expect(roles.state()?.data).toBe('committed');
+        expect(inactiveRoles.reads()).toBe(0);
+        expect(inactiveRoles.state()?.isInvalidated).toBe(true);
+        expect(roleHistory.reads()).toBe(trigger === 'full replay' ? 1 : 0);
+        expect(otherProject.reads()).toBe(0);
+        expect(otherProject.state()?.isInvalidated).toBe(false);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
   it.each([
     ['delivery', false],
     ['delivery', true],

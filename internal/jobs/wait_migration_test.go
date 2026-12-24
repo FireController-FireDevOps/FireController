@@ -21,7 +21,7 @@ func TestTypedBlockerMigrationConvertsLiveWaitsOnce(t *testing.T) {
 		`DROP TABLE job_finish`, `DROP TABLE job_log`, `DROP TABLE job_change_entries`,
 		`DROP TABLE question_pushes`, `DROP TABLE user_devices`,
 		`DROP TABLE job_question_replies`, `DROP TABLE job_questions`,
-		`DROP TABLE project_users`, `DROP TABLE user_logins`, `DROP TABLE users`,
+		`DROP TABLE job_requesters`, `DROP TABLE user_logins`, `DROP TABLE users`,
 	}
 	for _, statement := range append([]string{
 		`DROP TABLE job_typed_blockers`,
@@ -140,6 +140,8 @@ func TestJobFinishUpgradeDatesStoppedJobs(t *testing.T) {
 	exec(`DROP TABLE job_finish`)
 	exec(`DROP TABLE job_change_entries`)
 	exec(`DROP TABLE job_log`)
+	exec(`DROP TABLE job_requesters`)
+	exec(core.JobQuestionsStep[2])
 	exec(`UPDATE metadata SET value='19' WHERE key='schema:jobs'`)
 	if err := jobs.EnsureSchema(t.Context(), a.store); err != nil {
 		t.Fatal(err)

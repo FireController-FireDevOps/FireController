@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
@@ -229,7 +230,9 @@ func TestChangesRetainedRevisionGapCannotJoinClearedTitle(t *testing.T) {
 // This is test fixture setup only; runtime changes never reconstruct history.
 func upgradeChangeFixture(t *testing.T, a *testAPI, project string) {
 	t.Helper()
-	if _, err := a.store.DB().Exec(`DROP TABLE job_change_entries;
+	if _, err := a.store.DB().Exec(core.JobQuestionsStep[2]+`;
+	DROP TABLE job_requesters;
+	DROP TABLE job_change_entries;
 	DELETE FROM job_summaries WHERE project_id=?;
 	INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at)
 	SELECT project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at

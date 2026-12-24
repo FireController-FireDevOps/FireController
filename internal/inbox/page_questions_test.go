@@ -24,9 +24,9 @@ type pageQuestionsView struct {
 	Truncated bool
 }
 
-func TestPageQuestionReachesCoordinatorAndAnswerReturnsToPage(t *testing.T) {
+func TestPageQuestionReachesTheJobsAgentAndAnswerReturnsToPage(t *testing.T) {
 	f := setup(t)
-	if _, err := f.store.DB().Exec(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,'job_fixture','Fixture','','`+f.sender+`','active',1,'2026-12-22T00:00:00Z','2026-12-22T00:00:00Z')`, f.a); err != nil {
+	if _, err := f.store.DB().Exec(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,'job_fixture','Fixture','','`+f.recipient+`','active',1,'2026-12-22T00:00:00Z','2026-12-22T00:00:00Z')`, f.a); err != nil {
 		t.Fatal(err)
 	}
 	path := f.path(f.a, "page-questions")
@@ -43,8 +43,6 @@ func TestPageQuestionReachesCoordinatorAndAnswerReturnsToPage(t *testing.T) {
 		return v
 	}
 
-	errorCode(t, ask(f.clientA, "no-coordinator", body("Why?", "")), http.StatusConflict, "no_role_holder")
-	decode(t, f.request("PUT", f.path(f.a, "roles/coordinator"), f.clientA, "", "coordinator", map[string]any{"expected_revision": 0, "worker_id": f.recipient}), http.StatusOK, nil)
 	errorCode(t, ask(f.readonly, "read-only", body("Why?", "")), http.StatusForbidden, "forbidden")
 	errorCode(t, ask(f.clientA, "blank", body("  ", "")), http.StatusBadRequest, "validation_failed")
 	errorCode(t, ask(f.clientA, "no-page", map[string]string{"page": "pull", "page_id": "7", "question": "Why?"}), http.StatusNotFound, "not_found")
@@ -57,8 +55,8 @@ func TestPageQuestionReachesCoordinatorAndAnswerReturnsToPage(t *testing.T) {
 		t.Fatalf("a retried question was sent twice: %+v %+v", first, replay)
 	}
 	pending := f.inbox(f.a, f.clientA, f.recipient, "?unacknowledged=true").Items
-	if len(pending) != 1 || pending[0].Kind != "question" || !strings.HasPrefix(pending[0].Preview, "Question from the job job_fixture page: Why is this waiting?") {
-		t.Fatalf("the coordinator did not get one question: %+v", pending)
+	if len(pending) != 1 || pending[0].Kind != "question" || !strings.HasPrefix(pending[0].Preview, "Message on job job_fixture: Why is this waiting?") {
+		t.Fatalf("the job's agent did not get one question: %+v", pending)
 	}
 	mailbox := pending[0].SenderWorkerID
 	if v := view(); len(v.Items) != 1 || v.Items[0].Questions[0].Question != "Why is this waiting?" || v.Items[0].Questions[0].State != "open" {
@@ -105,13 +103,12 @@ func TestPageQuestionReachesCoordinatorAndAnswerReturnsToPage(t *testing.T) {
 	}
 }
 
-// A person asking from a page hears when the coordinator won't see it soon.
-func TestPageQuestionTellsAskerAboutUnreachableCoordinator(t *testing.T) {
+// A person asking from a page hears when the job's agent won't see it soon.
+func TestPageQuestionTellsAskerAboutUnreachableAgent(t *testing.T) {
 	f := setup(t)
-	if _, err := f.store.DB().Exec(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,'job_fixture','Fixture','','`+f.sender+`','active',1,'2026-12-22T00:00:00Z','2026-12-22T00:00:00Z')`, f.a); err != nil {
+	if _, err := f.store.DB().Exec(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,'job_fixture','Fixture','','`+f.recipient+`','active',1,'2026-12-22T00:00:00Z','2026-12-22T00:00:00Z')`, f.a); err != nil {
 		t.Fatal(err)
 	}
-	decode(t, f.request("PUT", f.path(f.a, "roles/coordinator"), f.clientA, "", "coordinator", map[string]any{"expected_revision": 0, "worker_id": f.recipient}), http.StatusOK, nil)
 	ask := func(key, want string) {
 		t.Helper()
 		var got struct {
@@ -123,7 +120,7 @@ func TestPageQuestionTellsAskerAboutUnreachableCoordinator(t *testing.T) {
 			} `json:"worker_notice"`
 		}
 		decode(t, f.request("POST", f.path(f.a, "page-questions"), f.clientA, "", key, map[string]string{"page": "job", "page_id": "job_fixture", "question": "Why?"}), http.StatusCreated, &got)
-		if got.Outcome != "sent" || got.Notice.State != want || want != "" && (got.Notice.WorkerID != f.recipient || !strings.Contains(got.Notice.Message, "coordinator")) {
+		if got.Outcome != "sent" || got.Notice.State != want || want != "" && (got.Notice.WorkerID != f.recipient || !strings.Contains(got.Notice.Message, "agent on this job")) {
 			t.Fatalf("%s: got %+v, want state %q", key, got, want)
 		}
 	}

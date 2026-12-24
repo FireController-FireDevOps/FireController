@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ApiError } from './api';
-import { readJobPanel, restoredWorker, withBrowserSessionCleanupGuard } from './App';
+import { forwardTerminalHealthFailure, readJobPanel, restoredWorker, withBrowserSessionCleanupGuard } from './App';
 import { browserUpdateSafe } from './browser-update';
 import { CapturedComparisonRefusal, CapturedComparisonResult } from './review-workspace';
 
@@ -209,4 +209,21 @@ it('keeps reload parked when canceled-switch and connection-clear cleanup overla
     await Promise.all([canceledSwitch, clearedConnection]);
     vi.unstubAllGlobals();
   }
+});
+
+describe('health poll session ownership', () => {
+  it('forwards an authoritative terminal failure only to the active owner', () => {
+    const fail = vi.fn();
+    const session = new AbortController();
+    const temporary = new ApiError('store_unavailable', 'Synthetic temporary health failure', 503);
+    const ended = new ApiError('unauthorized', 'Synthetic ended session', 401);
+    forwardTerminalHealthFailure(undefined, session.signal, fail);
+    forwardTerminalHealthFailure(temporary, session.signal, fail);
+    expect(fail).not.toHaveBeenCalled();
+    forwardTerminalHealthFailure(ended, session.signal, fail);
+    expect(fail).toHaveBeenCalledExactlyOnceWith(ended);
+    session.abort();
+    forwardTerminalHealthFailure(ended, session.signal, fail);
+    expect(fail).toHaveBeenCalledTimes(1);
+  });
 });

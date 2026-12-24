@@ -355,7 +355,7 @@ func TestBrowserProjectSwitchRevocationAndStaleScope(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				multiConnectorExec(t, s, `UPDATE credentials SET principal_id='replacement' WHERE id='credential'`)
+				multiConnectorExec(t, s, `DELETE FROM user_logins;UPDATE credentials SET principal_id='replacement' WHERE id='credential'`)
 				err = s.Read(t.Context(), browserTargetScope(scope, claims, browserProjectGrant{id: "read"}), func(context.Context, *sql.Tx) error { t.Fatal("stale principal accepted"); return nil })
 				browserCoreCode(t, err, "unauthorized")
 				return

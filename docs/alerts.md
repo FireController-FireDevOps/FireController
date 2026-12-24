@@ -99,6 +99,7 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 | `job-unblocked` | A job's last wait cleared | Job: assignee | Once | Acknowledged | The assignee can continue |
 | `command-ended` | A [command a job waited for](job-state.md#sleeping-while-a-command-runs) ended or reached its time limit, and the job still waits for something else | Job: assignee | Once per command | Acknowledged | The assignee started the command and needs its result |
 | `job-question` | The user answered a [question on a job](job-questions.md) | Job: assignee, or the next one when nobody has the job | Once per answer | Acknowledged | The assignee is waiting for it |
+| `job-question-away` | The person a [question](job-questions.md#who-a-question-goes-to) waits for can no longer change the project | Job: assignee, or the worker who asked when nobody has the job | Once per loss of access | Acknowledged | Only an agent can ask someone else who can decide |
 | `job-check` | A check found that the result doesn't match ["Done when"](job-finish.md) yet | Job: assignee | Once per check | Acknowledged | The assignee has to fix what differs |
 | `roles-vacated` | A retired worker held project roles | Coordinator; operations if there is none, such as when the coordinator itself retired | Once | Acknowledged | The coordinator assigns the roles |
 | `worker-chat-lifecycle` | A worker was retired or restored and FireController cannot archive its chat itself | Coordinator | Once | Acknowledged | The coordinator tidies up the chat |
@@ -107,4 +108,4 @@ Kinds with underscores are [instance health](instance-health.md#detectors) kinds
 
 The outside monitor lane has no kind in the code. A [host timer](instance-health.md#heartbeats) pings an external monitor, which alerts when the site stops answering, offsite backups go stale or the pings stop. That alert is for people. Project coordinators can be [told by the wake helper](worker-wake.md#when-firecontroller-is-down). The host's six-hourly copy of the [backup key and set-up files](offsite-backups.md#the-key-beside-the-backups) sends its own phone alert when it fails.
 
-These also reach an inbox or wake a worker, but they are messages rather than alerts: messages between workers, [page questions](page-questions.md) to the coordinator, and jobs becoming ready for their assignee.
+These also reach an inbox or wake a worker, but they are messages rather than alerts: messages between workers, [messages people send from a page](page-questions.md), and jobs becoming ready for their assignee.

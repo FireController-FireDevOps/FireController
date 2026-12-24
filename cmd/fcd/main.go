@@ -88,6 +88,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	flags.SetOutput(stderr)
 	dataDir := flags.String("data-dir", "", "private local data directory (required)")
 	listen := flags.String("listen", "127.0.0.1:8080", "loopback HTTP listen address")
+	proxyListen := flags.String("proxy-listen", "", "optional second HTTP listen address, IP and port, for a TLS proxy outside this host or container")
 	var remoteMCP mcpadapter.RemoteConfig
 	var pagePictures pagepicture.Config
 	flags.StringVar(&pagePictures.Service, "page-picture-service", "", "origin of the separate page picture browser service; requires --page-picture-origin")
@@ -140,6 +141,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	stderr = io.MultiWriter(stderr, logring.Default)
 	if flags.NArg() != 0 || *dataDir == "" || !loopback(*listen) {
 		diagnostic(stderr, "configuration_invalid", "Provide --data-dir and a loopback --listen address.")
+		return 2
+	}
+	if *proxyListen != "" && !validProxyListen(*proxyListen) {
+		diagnostic(stderr, "configuration_invalid", "--proxy-listen needs an IP address that is not loopback, and a port.")
 		return 2
 	}
 	if err := remoteMCP.Validate(); err != nil {
@@ -204,10 +209,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 2
 	}
 	defer listener.Close()
+	var proxyListener net.Listener
+	if *proxyListen != "" {
+		proxyListener, err = listenConfig.Listen(ctx, "tcp", *proxyListen)
+		if err != nil {
+			diagnostic(stderr, "listen_failed", "The --proxy-listen address could not be opened.")
+			return 3
+		}
+		defer proxyListener.Close()
+	}
 	gate := newHandoverGate(handoverHold)
-	srv := newHTTPServer(ctx, gate)
-	done := make(chan error, 1)
+	srv := newHTTPServer(ctx, limitProxyBodies(gate))
+	done := make(chan error, 2)
 	go func() { done <- srv.Serve(listener) }()
+	if proxyListener != nil {
+		go func() { done <- srv.Serve(proxyListener) }()
+	}
 	defer srv.Close()
 	sourceValidated, validateAfterServing := false, false
 	heldLock := func() {}
@@ -809,11 +826,12 @@ func loopback(address string) bool {
 	if err != nil {
 		return false
 	}
+	return validPort(port) && (host == "localhost" || net.ParseIP(host).IsLoopback())
+}
+
+func validPort(port string) bool {
 	n, err := strconv.Atoi(port)
-	if err != nil || n < 0 || n > 65535 {
-		return false
-	}
-	return host == "localhost" || net.ParseIP(host).IsLoopback()
+	return err == nil && n >= 0 && n <= 65535
 }
 func diagnostic(w io.Writer, code, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})

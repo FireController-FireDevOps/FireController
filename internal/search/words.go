@@ -303,16 +303,28 @@ func snippetFor(text string, terms []term) (string, int) {
 	}
 	const span = snippetRunes * 3 / 4
 	best, most := 0, 0
-	for i, first := range places {
-		held := map[int]bool{}
-		for _, p := range places[i:] {
-			if p.runeStart-first.runeStart > span {
-				break
+	// Count distinct terms in one sliding rune window. Both ends only move
+	// forward, so long texts with many matches stay linear.
+	counts := make([]int, len(terms))
+	held, right := 0, 0
+	for _, first := range places {
+		for right < len(places) && places[right].runeStart-first.runeStart <= span {
+			term := places[right].term
+			if counts[term] == 0 {
+				held++
 			}
-			held[p.term] = true
+			counts[term]++
+			right++
 		}
-		if len(held) > most {
-			best, most = first.start, len(held)
+		if held > most {
+			best, most = first.start, held
+			if most == len(terms) {
+				break // The first window holding every term wins.
+			}
+		}
+		counts[first.term]--
+		if counts[first.term] == 0 {
+			held--
 		}
 	}
 	start := best
@@ -327,12 +339,42 @@ func snippetFor(text string, terms []term) (string, int) {
 			}
 		}
 	}
-	snippet := cutText(strings.Join(strings.Fields(text[start:min(len(text), start+snippetRunes*4+utf8.UTFMax)]), " "), snippetRunes)
+	snippet := snippetExcerpt(text[start:])
 	snippet = strings.ToValidUTF8(snippet, "")
 	if start > 0 {
 		snippet = "…" + snippet
 	}
 	return snippet, most
+}
+
+// Collapse whitespace before applying the display budget. A matching phrase
+// can span an arbitrarily long run of source whitespace. The output prefix is
+// bounded by the normalized rune budget, not by the raw byte offset; only one
+// additional rune is needed to distinguish a complete snippet from truncation.
+func snippetExcerpt(text string) string {
+	var out strings.Builder
+	count := 0
+	space := false
+	for len(text) > 0 && count <= snippetRunes {
+		r, size := utf8.DecodeRuneInString(text)
+		if unicode.IsSpace(r) {
+			space = count > 0
+		} else {
+			if space {
+				out.WriteByte(' ')
+				count++
+				space = false
+			}
+			if count <= snippetRunes {
+				// Keep original bytes so the caller's existing invalid-UTF-8
+				// cleanup remains identical to strings.Fields plus cutText.
+				out.WriteString(text[:size])
+				count++
+			}
+		}
+		text = text[size:]
+	}
+	return cutText(out.String(), snippetRunes)
 }
 
 var (
