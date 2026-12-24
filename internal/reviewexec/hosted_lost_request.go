@@ -8,21 +8,27 @@ import (
 )
 
 // HostedRequestLostReason ends a review request whose comment never reached the
-// PR: the connection failed while it was being posted, and two later complete
-// readings of the PR did not find it. Nothing was asked of CodeRabbit, so it is
+// PR: the connection failed while it was being posted, and complete readings of
+// the PR over more than ten minutes did not find it. Nothing was asked of CodeRabbit, so it is
 // an ordinary fault stop: the reservation is released, and automatic scheduling
 // asks again on the fault retry schedule before anyone is alerted.
 const HostedRequestLostReason = "hosted_request_lost"
 
 // GitHub can show a new comment late, and a request can still land just after
-// its connection failed. So a reading counts only this long after the stop, and
-// a second one only this long after the first.
-const hostedLostRequestGap = time.Minute
+// its connection failed. So a reading counts only hostedLostRequestSettle after
+// the stop, and the request is lost only once a reading hostedLostRequestWait
+// after the first still misses it. Recovery keeps reading in between and adopts
+// the comment if it shows up. Asking again too soon would pay for the review
+// twice, which costs more than this rare wait.
+const (
+	hostedLostRequestSettle = time.Minute
+	hostedLostRequestWait   = 10 * time.Minute
+)
 
 // ReleaseLostHosted takes one fresh, complete reading of the PR that did not
 // contain the attempt's exact comment. It reports whether that settled the
 // attempt. The trusted observer is its only caller. The first reading is kept in
-// memory: a restart only makes FireController look twice again.
+// memory: a restart only starts the wait again.
 func (e *Engine) ReleaseLostHosted(ctx context.Context, project, attemptID string, revision int64, observed time.Time) (bool, error) {
 	if ctx == nil || e == nil || e.store == nil || observed.IsZero() {
 		return false, invalid()
@@ -45,7 +51,7 @@ func (e *Engine) ReleaseLostHosted(ctx context.Context, project, attemptID strin
 	if err != nil {
 		return false, err
 	}
-	if observed.Before(stopped.Add(hostedLostRequestGap)) {
+	if observed.Before(stopped.Add(hostedLostRequestSettle)) {
 		return false, nil
 	}
 	e.hostedObserverMu.Lock()
@@ -57,7 +63,7 @@ func (e *Engine) ReleaseLostHosted(ctx context.Context, project, attemptID strin
 		e.hostedLostReadings[attemptID] = observed
 	}
 	e.hostedObserverMu.Unlock()
-	if !seen || observed.Before(first.Add(hostedLostRequestGap)) {
+	if !seen || observed.Before(first.Add(hostedLostRequestWait)) {
 		return false, nil
 	}
 	_, err = e.advanceGuarded(ctx, project, attemptID, revision, "failed", HostedRequestLostReason, "", nil, func(ctx context.Context, tx *sql.Tx, a Attempt, o Operation) error {
