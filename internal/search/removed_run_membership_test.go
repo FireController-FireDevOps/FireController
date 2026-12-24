@@ -67,7 +67,7 @@ func TestObservedRunRefsUseBothSnapshotIndexes(t *testing.T) {
 // An older executable could already advance past the removal event. Reopening
 // its side file must rebuild instead of waiting for another review observation.
 func TestSearchRebuildsOldCursorAfterEndedMembership(t *testing.T) {
-	for _, version := range []string{"3", "4"} {
+	for _, version := range []string{"3", "4", "5"} {
 		t.Run(version, func(t *testing.T) {
 			f := newFixture(t)
 			old := review(0, "removed", "Platypus")
