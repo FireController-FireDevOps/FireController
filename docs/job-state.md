@@ -2,6 +2,8 @@
 
 **In short:** each job holds a standing brief (what the work is) and one current progress record and a list of live blockers. An agent updates progress as it works, and the next agent or session reads the job to carry on. Recent versions are kept as history, and a job can also have an optional [checklist](job-progress.md). The rest of this page is the detailed reference.
 
+**When changing how jobs work in FireController's code:** jobs exist so work isn't lost and people can see what's happening. Don't add states, fields or steps that someone has to keep tidy without good justification. This is about building the feature, not about keeping your own job up to date.
+
 ## Implementation status
 
 The service, CLI, MCP adapter and browser implement the selected model below, replacing separate everyday updates and checkpoints. Source checks cover conversion, guarded updates, current-context reads, backup/restore and actual packaged clients and browser behavior. Installed migration, matching-client rollout and active-job content normalization are qualified at the delivery owner. Automatic GitHub observation is service-owned; job writes do not maintain review metadata.
