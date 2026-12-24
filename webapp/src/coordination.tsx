@@ -25,7 +25,7 @@ import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerNameEditor } from './worker-name-editor';
 import { ApiError } from './api';
-import { terminalBrowserSession } from './browser-session';
+import { sessionIdentity, terminalBrowserSession } from './browser-session';
 import { projectMatches } from './project-address';
 
 const pageSize = 20;
@@ -440,9 +440,13 @@ function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'jo
         <div>
           <dt>Worker</dt>
           <dd>
-            <Link to={workerPath(home, value.worker_id)}>
-              <WorkerName id={value.worker_id} />
-            </Link>
+            {sessionIdentity(value.worker_id) ? (
+              <Link to={workerPath(home, value.worker_id)}>
+                <WorkerName id={value.worker_id} />
+              </Link>
+            ) : (
+              value.worker_id
+            )}
           </dd>
         </div>
       )}

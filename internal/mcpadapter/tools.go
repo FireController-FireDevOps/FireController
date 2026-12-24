@@ -329,10 +329,10 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			} else {
 				stop := context.AfterFunc(connector.lifetime, cancel)
 				defer stop()
-				if timeout > 15*time.Second || args.waitMS > 0 {
+				if slots := remote.waitPool(tool.name, timeout, args.waitMS > 0); slots != nil {
 					select {
-					case remote.waits <- struct{}{}:
-						defer func() { <-remote.waits }()
+					case slots <- struct{}{}:
+						defer func() { <-slots }()
 					default:
 						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
 					}
@@ -707,6 +707,18 @@ func resultFailure(err error) *mcp.CallToolResult {
 	return result(struct {
 		Error *Diagnostic `json:"error"`
 	}{d}, true)
+}
+
+// Pictures retain their prior eight-call remote ceiling without consuming
+// the ordinary long-wait slots. The shared request and daemon caps still apply.
+func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWait bool) chan struct{} {
+	if name == pagePictureTool {
+		return remote.pagePictureSlots
+	}
+	if timeout > 15*time.Second || explicitWait {
+		return remote.waits
+	}
+	return nil
 }
 
 // Identity bootstrap may use ten seconds before the selected quiet wait; the

@@ -67,6 +67,27 @@ function render(value: React.ReactNode) {
 }
 
 describe('read-only coordination rendering', () => {
+  it('renders retained non-routable worker selectors as text without worker detail links', () => {
+    const views = (worker_id: string) => [
+      render(<NoteContent value={{ ...note, worker_id }} home={home} />),
+      render(<NoteSummaryRows rows={[{ ...summary, worker_id }]} home={home} />),
+      render(<NoteHistoryRows rows={[{ ...summary, worker_id, actor_id: recorded.actor_id, actor_worker_id: recorded.actor_worker_id, recorded_at: recorded.recorded_at }]} home={home} noteId={note.id} />),
+      render(<NoteRevisionContent value={{ ...recorded, worker_id }} home={home} />),
+    ];
+    for (const selector of ['legacy:worker', 'legacy.worker', '工作', '_worker', '-worker']) {
+      for (const html of views(selector)) {
+        expect(html).toContain(selector);
+        expect(html).not.toContain('href="' + home + '/workers/');
+      }
+    }
+    for (const selector of ['worker_one']) {
+      for (const html of views(selector)) {
+        expect(html).toContain('href="' + home + '/workers/' + encodeURIComponent(selector) + '"');
+      }
+    }
+  });
+
+
   it('keeps compact previews distinct from complete content, even when not truncated', () => {
     const html = render(
       <NoteSummaryRows rows={[summary, { ...summary, id: 'note_two', body_truncated: false }]} home={home} />,
