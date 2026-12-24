@@ -184,13 +184,24 @@ func withdrawMergeCIPass(ctx context.Context, tx *sql.Tx, project string, number
 }
 
 // MergeGateCIFailed tells the engine that the merge gate read this head's CI as
-// failed, which ends a coordinator's pass. It writes only when there is one.
+// failed. That ends a coordinator's pass, and the record that only the review
+// gate failed, which would allow a new one. It writes only when there is either.
 func (e *Engine) MergeGateCIFailed(ctx context.Context, projectID string, number int64, head string) error {
-	passed, err := e.MergeGateCIPassed(ctx, projectID, number, head)
-	if err != nil || !passed {
+	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(projectID) {
+		return invalid()
+	}
+	var kept bool
+	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_merge_ci_passes WHERE project_id=?1 AND pull_number=?2 AND head_sha=?3)
+ OR EXISTS(SELECT 1 FROM review_ci_gate_only_failures WHERE project_id=?1 AND pull_number=?2 AND head_sha=?3)`, projectID, number, head).Scan(&kept)
+	})
+	if err != nil || !kept {
 		return err
 	}
 	return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM review_ci_gate_only_failures WHERE project_id=? AND pull_number=? AND head_sha=?`, projectID, number, head); err != nil {
+			return err
+		}
 		return withdrawMergeCIPass(ctx, tx, projectID, number, head)
 	})
 }

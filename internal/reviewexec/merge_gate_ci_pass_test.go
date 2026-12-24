@@ -128,16 +128,19 @@ func TestSourceRefreshFailureEndsTheCIPass(t *testing.T) {
 	// commit's own CI, also once the review hold is settled and CI is unreadable.
 	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?1,'pass-lead','Lead')`, attemptProject)
 	admissionSQL(t, f, `INSERT INTO project_roles(project_id,role,worker_id,revision,actor_id,updated_at) VALUES(?,'coordinator','pass-lead',1,'test','2026-12-24T00:00:00Z')`, attemptProject)
+	repass := func() error {
+		return f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, err := passMergeCITx(ctx, tx, core.Scope{ProjectID: attemptProject, PrincipalID: "test", WorkerID: "pass-lead"}, mergeCIPassRequest{PullNumber: 2, HeadSHA: pull.HeadSHA, Reason: "Checked."}, time.Now())
+			return err
+		})
+	}
 	pass := func(checks ...reviewprovider.RequiredCIAssessmentCheck) error {
 		t.Helper()
 		read("failed", checks)
 		if got := lifecycleRead(t, f).CIState; got != "failure" {
 			t.Fatal("stored CI state", got)
 		}
-		return f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			_, err := passMergeCITx(ctx, tx, core.Scope{ProjectID: attemptProject, PrincipalID: "test", WorkerID: "pass-lead"}, mergeCIPassRequest{PullNumber: 2, HeadSHA: pull.HeadSHA, Reason: "Checked."}, time.Now())
-			return err
-		})
+		return repass()
 	}
 	var refusal *core.Error
 	if err := pass(gate, other); !errors.As(err, &refusal) || refusal.Code != "ci_pass_failed_checks" {
@@ -148,5 +151,16 @@ func TestSourceRefreshFailureEndsTheCIPass(t *testing.T) {
 	}
 	if passed, err := f.e.MergeGateCIPassed(t.Context(), attemptProject, 2, pull.HeadSHA); err != nil || !passed {
 		t.Fatal(passed, err)
+	}
+	// The merge gate reads a real failure before the next stored read does: it
+	// refuses a new pass, whether or not it had one to end.
+	for range 2 {
+		if err := f.e.MergeGateCIFailed(t.Context(), attemptProject, 2, pull.HeadSHA); err != nil {
+			t.Fatal(err)
+		}
+		if err := repass(); !errors.As(err, &refusal) || refusal.Code != "ci_pass_failed_checks" {
+			t.Fatal("a commit the gate read as red was passed", err)
+		}
+		read("failed", []reviewprovider.RequiredCIAssessmentCheck{gate})
 	}
 }
