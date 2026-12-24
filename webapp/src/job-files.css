@@ -4,6 +4,12 @@
   gap: 14px;
   padding: 4px 18px 18px;
 }
+.job-files-panel {
+  margin-bottom: 22px;
+}
+.job-files-panel > .job-files {
+  padding-top: 18px;
+}
 .job-file {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

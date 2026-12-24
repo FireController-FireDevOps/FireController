@@ -79,11 +79,19 @@ func TestJobQuestionToolsReachTheService(t *testing.T) {
 		}
 	}
 	runCLI(&picture, "file-add", job.ID, "--file", dot, "--caption", "A dot", "--key", "dot")
-	shown := call(t, session, "job_file_read", map[string]any{"job_id": job.ID, "file_id": picture.ID})
+	readFile := func(id string) *mcp.CallToolResult {
+		t.Helper()
+		read, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "job_file_read", Arguments: map[string]any{"job_id": job.ID, "file_id": id}})
+		if err != nil || len(read.Content) == 0 {
+			t.Fatal(read, err)
+		}
+		return read
+	}
+	shown := readFile(picture.ID)
 	if image, ok := shown.Content[len(shown.Content)-1].(*mcp.ImageContent); shown.IsError || !ok || !bytes.Equal(image.Data, pixels) || image.MIMEType != "image/png" {
 		t.Fatalf("picture result: %+v", shown)
 	}
-	shown = call(t, session, "job_file_read", map[string]any{"job_id": job.ID, "file_id": added.ID})
+	shown = readFile(added.ID)
 	if text, ok := shown.Content[len(shown.Content)-1].(*mcp.TextContent); shown.IsError || !ok || text.Text != page {
 		t.Fatalf("page result: %+v", shown)
 	}

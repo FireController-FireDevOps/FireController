@@ -76,7 +76,7 @@ export function JobFiles({ job }: { job: Pick<Job, 'files' | 'questions'> }) {
   );
   if (!files.length) return null;
   return (
-    <section className="panel" aria-label="Pictures and pages">
+    <section className="panel job-files-panel" aria-label="Pictures and pages">
       <div className="section-heading">
         <h3>Pictures and pages</h3>
       </div>

@@ -187,6 +187,9 @@ func TestFileLimitsAndCleanUp(t *testing.T) {
 
 	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Built"}, "what_changed": map[string]any{"size": "none"}})
 	f.want(add("Late", picture), 409, "job_completed")
+	if _, err := f.store.DB().Exec(`UPDATE job_files SET size=1536<<10 WHERE caption='Largest'`); err != nil {
+		t.Fatal(err)
+	}
 	kept := f.addFile(next, picture)
 	config := retention.Config{ReviewHistory: retention.DefaultHistory, JobHistory: retention.DefaultHistory, Receipts: retention.DefaultHistory, Diagnostics: retention.DefaultDiagnostics}
 	count := func(job string) (n int) {

@@ -99,8 +99,14 @@ try {
       void face.load();
     }, font.toString('base64'));
     const tab = await context.newPage();
-    const shoot = async (name, fullPage = false) =>
-      config.proof && tab.screenshot({ path: path.join(config.proof, `job-files-${size}-${name}.png`), fullPage });
+    const shoot = async (name, whole = false) => {
+      if (!config.proof) return;
+      // A taller screen, not a stitched picture, keeps the phone's bottom bar at the bottom.
+      const height = await tab.evaluate(() => document.documentElement.scrollHeight);
+      if (whole) await tab.setViewportSize({ ...viewport, height });
+      await tab.screenshot({ path: path.join(config.proof, `job-files-${size}-${name}.png`) });
+      await tab.setViewportSize(viewport);
+    };
 
     for (const [name, route] of [
       ['inbox', '/inbox'],
@@ -120,6 +126,12 @@ try {
         await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         'wider than the screen',
       );
+      const called = tab.getByLabel('What should agents call you?');
+      if (name === 'inbox' && (await called.isVisible())) {
+        await called.fill('Sam');
+        await tab.getByRole('button', { name: 'Save' }).click();
+        await called.waitFor({ state: 'detached' });
+      }
       await tab.evaluate(() => scrollTo(0, 0));
       await shoot(name, true);
     }
@@ -130,14 +142,14 @@ try {
     await viewer.locator('img').evaluate((node) => node.decode());
     await shoot('picture');
     await viewer.getByRole('button', { name: 'Close' }).click();
-    need((await viewer.count()) === 0, 'the picture stayed open');
+    await viewer.waitFor({ state: 'detached', timeout: 5000 });
     step = `${size} open a page`;
     await tab.locator('.job-file', { hasText: 'side by side' }).click();
     const heading = viewer.frameLocator('iframe').locator('h1');
     need((await heading.textContent()) === 'How long saved articles stay', 'the page or its script');
     await shoot('page');
     await tab.keyboard.press('Escape');
-    need((await viewer.count()) === 0, 'the page stayed open');
+    await viewer.waitFor({ state: 'detached', timeout: 5000 });
     await context.close();
   }
   console.log('{"state":"PASS"}');
