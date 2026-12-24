@@ -47,6 +47,27 @@ describe('browser connection and appearance input', () => {
       api: { browserCapabilities: { allow_writes: writes, can_edit_presentation: appearance } },
     } as unknown as Session;
     client.setQueryData([...key, 'queue-sorting'], { mode: 'auto', writable: true, revision: 1 });
+    client.setQueryData(
+      [...key, 'project-credentials'],
+      [
+        {
+          id: 'credential_me',
+          kind: 'personal',
+          permissions: ['read', 'write', 'manage'],
+          yours: true,
+          label: 'Laptop',
+        },
+        {
+          id: 'credential_agent',
+          kind: 'connector',
+          permissions: ['read', 'write'],
+          yours: false,
+          worker_ids: ['worker_one', 'worker_gone'],
+          other_projects: ['harbor'],
+        },
+      ],
+    );
+    client.setQueryData([...key, 'workers', 'acts-as'], { items: [{ id: 'worker_one', name: 'Builder' }] });
     client.setQueryData([...key, 'settings', 'presentation'], {
       presentation: {
         name: 'Project',
@@ -84,11 +105,30 @@ describe('browser connection and appearance input', () => {
       expect(sorting).toContain('Project queue order');
       expect(sorting.includes('your sign-in can only read this project')).toBe(!writes);
       expect(section('appearance').includes('>Save appearance</button>')).toBe(appearance);
+      if (appearance) {
+        const access = section('access');
+        expect(access).toMatch(/Laptop<\/strong><span[^>]*>This is you<.*?>Manage<.*?>Rename</u);
+        // Workers go by name where the name is known, and only other people's access can be revoked.
+        expect(access).toContain('Acts as Builder, worker_gone');
+        expect(access).toContain('Also in harbor');
+        expect(access).toContain('>Read and write</span>');
+        expect(access.match(/>Revoke</gu)).toHaveLength(1);
+      }
       // Only a manager's menu lists the manager sections, and an unknown one opens the first.
       expect(sorting.includes('Archive or delete')).toBe(appearance);
       for (const name of ['Access', 'Add a worker', 'Appearance'])
         expect(sorting.includes(`>${name}</`)).toBe(appearance);
-      expect(section('unknown')).toMatch(/aria-current="page"[^>]*>How you work</u);
+      expect(section('unknown')).toMatch(/aria-current="page"[^>]*><svg.*?<\/svg>How you work</u);
+      // Every section has a place in the menu, under one of its two parts.
+      const names = [...sorting.matchAll(/<\/svg>([^<]+)<\/a>/gu)].map(([, name]) => name);
+      const own = ['Appearance', 'Access', 'Add a worker'];
+      expect(names).toEqual([
+        ...['How you work', 'Reviews', 'Queue sorting', 'CI', 'Jobs, workers and coordinator', 'Reminders'],
+        ...(appearance ? own : []),
+        ...['Health', 'Retention'],
+        ...(appearance ? ['Archive or delete'] : []),
+      ]);
+      expect(sorting).toMatch(/<p>Way of working<\/p>.*<p>Project<\/p>/u);
     } finally {
       client.clear();
     }
