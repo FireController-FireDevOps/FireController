@@ -83,6 +83,7 @@ import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
+import type { Publication, PublicationInput, PublicationPreview, PublicationReceipt } from './publication-model';
 import type { Computers, PhoneAlertList } from './generated/api-types';
 import type { ReviewScheduling, PullScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import type {
@@ -216,6 +217,8 @@ export interface WorkStyleSave {
   changes?: Record<string, string>;
   basis: string;
 }
+
+type Check<T> = (value: unknown) => value is T;
 
 export class ApiError extends Error {
   readonly code: string;
@@ -2041,6 +2044,69 @@ export class Api {
         value.project_id === this.projectId &&
         ((value.outcome === 'updated' && value.revision === expectedRevision + 1) ||
           (value.outcome === 'unchanged' && value.revision === expectedRevision)),
+      signal,
+      true,
+    );
+  }
+  /** The public page as it is set up; the settings page brings the checks, so other pages don't load them. */
+  async publication(valid: Check<Publication>, signal?: AbortSignal): Promise<Publication> {
+    const value = await this.finiteGet(this.projectRoute('publication'), signal, undefined, 266_240);
+    if (!valid(value)) throw new ApiError('invalid_response', 'Invalid public page settings.');
+    return value;
+  }
+  async previewPublication(
+    worker: string,
+    input: PublicationInput,
+    valid: Check<PublicationPreview>,
+    signal?: AbortSignal,
+  ): Promise<PublicationPreview> {
+    return this.browserMutation(
+      this.projectRoute('publication/preview'),
+      'POST',
+      worker,
+      newSessionID(),
+      input,
+      200,
+      valid,
+      signal,
+      true,
+    );
+  }
+  async applyPublication(
+    worker: string,
+    input: PublicationInput,
+    previewSHA: string,
+    key: string,
+    valid: Check<PublicationReceipt>,
+    signal?: AbortSignal,
+  ): Promise<PublicationReceipt> {
+    return this.browserMutation(
+      this.projectRoute('publication'),
+      'PUT',
+      worker,
+      key,
+      { ...input, preview_sha256: previewSHA },
+      200,
+      valid,
+      signal,
+      true,
+    );
+  }
+  async unpublish(
+    worker: string,
+    revision: number,
+    key: string,
+    valid: Check<PublicationReceipt>,
+    signal?: AbortSignal,
+  ): Promise<PublicationReceipt> {
+    return this.browserMutation(
+      this.projectRoute('publication/unpublish'),
+      'POST',
+      worker,
+      key,
+      { expected_revision: revision },
+      200,
+      valid,
       signal,
       true,
     );

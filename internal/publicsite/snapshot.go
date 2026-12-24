@@ -161,7 +161,7 @@ func validPublicationTime(value string) bool {
 // source observations or fabricate missing public history.
 func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	var malformed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_publications WHERE length(CAST(project_id AS BLOB))>128 OR length(CAST(slug AS BLOB))>64 OR length(CAST(round_salt AS BLOB))<>44 OR length(CAST(generation AS BLOB)) NOT IN (0,50) OR length(CAST(public_updated_at AS BLOB))>64 OR length(CAST(refresh_error AS BLOB))>64)`).Scan(&malformed); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM project_publications WHERE length(CAST(project_id AS BLOB))>128 OR length(CAST(slug AS BLOB))>64 OR length(CAST(round_salt AS BLOB))<>44 OR length(CAST(generation AS BLOB)) NOT IN (0,50) OR length(CAST(public_updated_at AS BLOB))>64 OR length(CAST(refresh_error AS BLOB))>64 OR length(CAST(text_confirmed_at AS BLOB))>64)`).Scan(&malformed); err != nil {
 		return err
 	}
 	if malformed {
@@ -197,6 +197,9 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 				return unavailable()
 			}
 		} else if r.publicRevision < 0 || !publicGenerationPattern.MatchString(r.generation) || !validPublicationTime(r.updated) {
+			return unavailable()
+		}
+		if r.confirmed != "" && !validPublicationTime(r.confirmed) {
 			return unavailable()
 		}
 		if err = validatePublicHistory(ctx, tx, r, manifest); err != nil {

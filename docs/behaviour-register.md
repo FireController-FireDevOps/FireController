@@ -618,3 +618,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When a PR's review work has waited long enough for its owner's first reminder, the project's coordinator gets one copy of it, so an owner waiting on the coordinator isn't stuck unseen. Never the opening notice, never a later reminder, nothing if the wait cleared first, and nothing extra when the owner is the coordinator. See [alerts](alerts.md).
 - **Origin.** The user, 23 Dec 2026 (#230's two notices reached only its review worker, who was waiting on the coordinator; "as long as it's not too spammy").
 - **Pinned by.** `internal/instancehealth/review_idle_coordinator_test.go`: `TestStuckReviewReminderCopiesCoordinatorOnce`.
+
+### The public page is published from Settings and checked monthly
+
+- **Rule.** A manager can write, preview, publish and take down a project's [public page](public-site.md#publishing-from-settings) on the website. When nobody has checked its text for over a month, managers see a reminder on the project's first page and in Settings. A shared link shows the project's name and one line only while its page is published.
+- **Origin.** The user, 24 Dec 2026 (approved the public side proposals after the pages had stood unchanged since October). Where the reminder shows was our choice.
+- **Pinned by.** `internal/publicsite/confirmed_test.go`: `TestPublishingTheSameTextConfirmsIt`, `TestPageTextNamesOnlyPublishedProjects`; `internal/webui/webui_test.go`: `TestSharedLinksNameOnlyPublishedProjects`; `webapp/src/publication-settings.test.tsx`.

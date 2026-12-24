@@ -486,7 +486,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if warning := pagePictures.Warning(); warning != "" {
 		diagnostic(stderr, pagepicturemodel.CodeUnprotected, warning)
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(publicsite.New(store, nil).PageText)), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
 			return instancehealth.ObserveWake(ctx, store, project, worker, detail)

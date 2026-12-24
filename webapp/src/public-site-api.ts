@@ -97,6 +97,7 @@ export const validPublicGeneration = (v: unknown): v is string =>
   typeof v === 'string' && /^public_generation_[a-f0-9]{32}$/u.test(v);
 const key = (v: unknown): v is string => typeof v === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(v);
 const cursorFor = (generation: string, revision: number) => `${generation}:${revision}`;
+export const publicTimestamp = (v: unknown): v is string => stamp(v);
 function stamp(v: unknown): v is string {
   if (
     typeof v !== 'string' ||
@@ -163,7 +164,7 @@ function presentation(v: unknown): v is PublicPresentation {
     )
   );
 }
-function content(v: unknown, slug: string): v is PublicContent {
+export function publicContent(v: unknown, slug: string): v is PublicContent {
   if (
     !object(v) ||
     !exact(v, ['slug', 'presentation', 'description', 'links', 'project_map', 'progress', 'worker_lanes', 'reviews']) ||
@@ -287,7 +288,7 @@ export function validatePublicSnapshot(
     (revision === undefined || revision === v.revision) &&
     stamp(v.published_at) &&
     v.cursor === cursorFor(v.generation, v.revision) &&
-    content(v.content, slug)
+    publicContent(v.content, slug)
   );
 }
 export function validatePublicChange(v: unknown, generation: string): v is PublicChange {

@@ -27,7 +27,7 @@ func requireBrowserBuild(t *testing.T) {
 
 func TestHomeScreenAssets(t *testing.T) {
 	requireBrowserBuild(t)
-	h := Handler()
+	h := Handler(nil)
 	for _, route := range []string{"/", "/projects/firemud/reviews", "/projects/firecontroller"} {
 		w := request(t, h, http.MethodGet, route)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `rel="apple-touch-icon"`) || !strings.Contains(w.Body.String(), `href="/assets/site.webmanifest"`) {

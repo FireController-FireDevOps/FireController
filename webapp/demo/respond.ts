@@ -32,6 +32,7 @@ import {
 import settings from './data/settings.json';
 import workStyles from './data/work-style.json';
 import { myQuestions, questionsOn } from './data/questions';
+import { gallery } from './data/gallery';
 import { publicProject, publicSnapshot } from './data/public';
 import { projects, switcherProjects } from './data/world';
 
@@ -1337,6 +1338,8 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
     }
     case 'changes':
       return ok(at.reads.changes ?? { project_id: at.project.id, days: 14, items: [] });
+    case 'publication':
+      return ok(publicationOf(at));
     case 'credentials':
       return ok(at.reads.credentials ?? { items: [] });
     case 'backup-health':
@@ -1391,11 +1394,34 @@ export function respond(request: DemoRequest): DemoAnswer {
     if (request.method === 'DELETE') return ok({ session_id: selector, logged_out: true });
     return ok(sessionView(at, sent().session_id ?? selector));
   }
+  if (request.method === 'POST' && parts[2] === 'publication' && parts[3] === 'preview') {
+    const input = JSON.parse(request.body || '{}') as { manifest: object };
+    return ok({ ...input, content: { ...input.manifest, reviews: [] }, preview_sha256: '0'.repeat(64) });
+  }
   if (request.method !== 'GET') return readOnly;
   if (parts.at(-1) === 'stream') return { status: 200, stream: true };
   const path = parts.slice(2).join('/');
   if (at.failing?.test(path)) return refuse(500, 'internal_error', 'This read fails on purpose.');
   return read(at, path, query);
+}
+// Lantern's page is fresh, the gallery's text is overdue a look, and the rest are private.
+function publicationOf(at: DemoProject) {
+  const shared = at.project.handle === publicProject;
+  if (!shared && at !== gallery)
+    return { revision: 0, enabled: false, manifest: null, refresh_error: '', confirmed_at: '' };
+  const { content } = publicSnapshot(2);
+  return {
+    revision: 2,
+    enabled: true,
+    refresh_error: '',
+    confirmed_at: ago(shared ? 3 * hours : 40 * days),
+    manifest: {
+      ...content,
+      slug: at.project.handle,
+      presentation: { ...content.presentation, name: at.project.name },
+      reviews: content.reviews.map(({ number, title, url }) => ({ number, title, url })),
+    },
+  };
 }
 function publicAnswer([area, address, section, revision]: string[]): DemoAnswer {
   if (address !== publicProject) return missing;

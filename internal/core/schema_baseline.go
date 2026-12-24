@@ -890,7 +890,7 @@ var baselineSchema = []string{
  generation TEXT NOT NULL,
  public_revision INTEGER NOT NULL CHECK(public_revision>=0),
  public_updated_at TEXT NOT NULL,
- refresh_error TEXT NOT NULL,
+ refresh_error TEXT NOT NULL, text_confirmed_at TEXT NOT NULL DEFAULT '',
  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
  )`,
 	`CREATE TABLE public_project_snapshots (
@@ -1385,7 +1385,7 @@ var baselineDomainVersions = map[string]int{
 	"project_roles":                     2,
 	"project_tracking":                  2,
 	"project_watched_branches":          1,
-	"public_site":                       1,
+	"public_site":                       2,
 	"review_active_queue_projection":    1,
 	"review_activity_index":             1,
 	"review_adjudication":               2,
@@ -1555,6 +1555,14 @@ var InstanceHealthCIReadStep = []string{
 	`DROP TABLE instance_health_issues_v12`,
 	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
 	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+}
+
+// PublicSiteTextConfirmedStep upgrades public_site v1 to v2 with the time
+// someone last published or confirmed the public text. Existing pages start
+// from their last published change. Remove it after it is live.
+var PublicSiteTextConfirmedStep = []string{
+	`ALTER TABLE project_publications ADD COLUMN text_confirmed_at TEXT NOT NULL DEFAULT ''`,
+	`UPDATE project_publications SET text_confirmed_at=public_updated_at`,
 }
 
 const managedBackupPublicationsTable = `CREATE TABLE managed_backup_publications(bundle_id TEXT PRIMARY KEY,destination TEXT NOT NULL,source_instance_id TEXT NOT NULL)`

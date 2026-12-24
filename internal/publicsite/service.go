@@ -40,6 +40,10 @@ type Configuration struct {
 	Enabled      bool      `json:"enabled"`
 	Manifest     *Manifest `json:"manifest"`
 	RefreshError string    `json:"refresh_error"`
+	// ConfirmedAt is when someone last published or confirmed the text;
+	// automatic review and job refreshes leave it alone. Empty before the
+	// first publication.
+	ConfirmedAt string `json:"confirmed_at"`
 }
 
 type Preview struct {
@@ -65,9 +69,9 @@ type Snapshot struct {
 }
 
 type record struct {
-	project, slug, manifest, salt, generation, updated, refreshError string
-	revision, publicRevision                                         int64
-	enabled                                                          bool
+	project, slug, manifest, salt, generation, updated, refreshError, confirmed string
+	revision, publicRevision                                                    int64
+	enabled                                                                     bool
 }
 
 func invalid() error {
@@ -86,7 +90,7 @@ func conflict(rev int64) error {
 
 func readRecord(ctx context.Context, tx *sql.Tx, project string) (record, bool, error) {
 	r := record{project: project}
-	err := tx.QueryRowContext(ctx, `SELECT revision,slug,enabled,CASE WHEN length(CAST(manifest_json AS BLOB))<=262144 THEN manifest_json ELSE NULL END,round_salt,generation,public_revision,public_updated_at,refresh_error FROM project_publications WHERE project_id=?`, project).Scan(&r.revision, &r.slug, &r.enabled, &r.manifest, &r.salt, &r.generation, &r.publicRevision, &r.updated, &r.refreshError)
+	err := tx.QueryRowContext(ctx, `SELECT revision,slug,enabled,CASE WHEN length(CAST(manifest_json AS BLOB))<=262144 THEN manifest_json ELSE NULL END,round_salt,generation,public_revision,public_updated_at,refresh_error,text_confirmed_at FROM project_publications WHERE project_id=?`, project).Scan(&r.revision, &r.slug, &r.enabled, &r.manifest, &r.salt, &r.generation, &r.publicRevision, &r.updated, &r.refreshError, &r.confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
 	}
@@ -249,7 +253,7 @@ func (s *Service) Configuration(ctx context.Context, scope core.Scope) (Configur
 		if err != nil {
 			return unavailable()
 		}
-		out = Configuration{r.revision, r.enabled, &m, r.refreshError}
+		out = Configuration{r.revision, r.enabled, &m, r.refreshError, r.confirmed}
 		return nil
 	})
 	return out, err
@@ -297,7 +301,16 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 			return nil, conflict(r.revision)
 		}
 		data, _ := json.Marshal(input.Manifest)
+		if input.Enabled {
+			r.confirmed = time.Now().UTC().Format(time.RFC3339Nano)
+		}
 		if found && r.manifest == string(data) && r.enabled == input.Enabled {
+			// Publishing the same text again confirms that it is still right.
+			if input.Enabled {
+				if _, err = tx.ExecContext(ctx, `UPDATE project_publications SET text_confirmed_at=? WHERE project_id=?`, r.confirmed, scope.ProjectID); err != nil {
+					return nil, unavailable()
+				}
+			}
 			return Receipt{r.revision, "unchanged"}, nil
 		}
 		var owner string
@@ -328,7 +341,7 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 		r.slug = input.Manifest.Slug
 		r.manifest = string(data)
 		r.enabled = input.Enabled
-		_, err = tx.ExecContext(ctx, `INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error) VALUES(?,?,?,?,?,?,?,?,?,'') ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,slug=excluded.slug,enabled=excluded.enabled,manifest_json=excluded.manifest_json,generation=excluded.generation,public_revision=excluded.public_revision,public_updated_at=excluded.public_updated_at,refresh_error=''`, scope.ProjectID, r.revision, r.slug, r.enabled, r.manifest, r.salt, r.generation, r.publicRevision, r.updated)
+		_, err = tx.ExecContext(ctx, `INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error,text_confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,'',?) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,slug=excluded.slug,enabled=excluded.enabled,manifest_json=excluded.manifest_json,generation=excluded.generation,public_revision=excluded.public_revision,public_updated_at=excluded.public_updated_at,refresh_error='',text_confirmed_at=excluded.text_confirmed_at`, scope.ProjectID, r.revision, r.slug, r.enabled, r.manifest, r.salt, r.generation, r.publicRevision, r.updated, r.confirmed)
 		if err != nil {
 			return nil, unavailable()
 		}

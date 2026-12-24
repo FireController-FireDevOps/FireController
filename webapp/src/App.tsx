@@ -42,6 +42,7 @@ import {
 } from './browser-actions';
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import { ProjectSettings } from './project-settings';
+import { PublicTextNotice } from './publication-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
@@ -1722,6 +1723,7 @@ export function Workspace({
             ))}
           <ProjectTabs home={home} pathname={pathname} reviewsSelected={reviewsSelected} health={health.data} />
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
+          {pathname === home && <PublicTextNotice />}
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
             <section className="notice" role="status">

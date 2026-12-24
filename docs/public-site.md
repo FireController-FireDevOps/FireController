@@ -52,6 +52,16 @@ Public revision, freshness timestamps, live delivery and cursors belong to the p
 
 Unpublishing immediately rejects subsequent anonymous data, history and event requests and terminates active public delivery. Initially use no-store responses so browser/proxy caches do not continue serving unpublished content. Content already viewed or copied cannot be recalled. Restored installations retain the inactive recovery boundary; publication is not permission to start serving restored data before activation.
 
+## Publishing from Settings
+
+A manager sets up the public page under **Settings > Public page**, signed in, without choosing a worker: name, one line, About and links. **Preview** shows the page exactly as visitors will see it, then **Publish** puts it up. **Take down** hides it again and keeps the text. A page published from Settings carries only those words, so it leaves out an older manifest's cards, worker lanes and review list; the form says so first.
+
+`confirmed_at` in the configuration is when someone last published or confirmed the text. Automatic review and job refreshes don't move it. A month later, managers see a line on the project's first page and in Settings. **It's still right** publishes the same text again, which changes only that time: `publication apply` with unchanged input does the same for agents.
+
+## Shared links
+
+The service writes the project's name and one line into the page it sends for `/projects/{address}` and `/public/{slug}`, so other apps show them for a shared link. Every other page gets FireController's own title and line. An unpublished project gets exactly the page a nonexistent one does.
+
 ## Publication API and administration
 
 Publication requires a project manager or instance administrator credential; project `read` or `write` grants alone do not authorize it; an explicit project `manage` grant does. For CLI use, select a profile binding that credential to the intended instance, project and worker. Read `GET /api/v1/projects/{project_id}/publication`. The initial configuration has revision zero, publication disabled and no manifest. A complete approved input contains `expected_revision`, `enabled` and `manifest`; omitted editorial sections normalize to empty collections. The manifest contains the public slug, validated project presentation, description, approved links, map/progress cards, worker lanes and explicitly enrolled PR numbers with approved titles and GitHub URLs.

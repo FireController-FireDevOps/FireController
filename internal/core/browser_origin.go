@@ -97,15 +97,18 @@ func browserManagerRoute(r *http.Request, project string) bool {
 	inProject := strings.HasPrefix(r.URL.Path, base)
 	switch r.Method {
 	case http.MethodGet:
-		return r.URL.Path == base+"credentials"
+		return r.URL.Path == base+"credentials" || r.URL.Path == base+"publication"
 	case http.MethodPut:
+		if r.URL.Path == base+"publication" {
+			return true
+		}
 		// credentials/{id} changes a grant's permissions; credentials/{id}/label names it.
 		return inProject && (len(parts) == 2 || len(parts) == 3 && parts[2] == "label") && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1])
 	case http.MethodDelete:
 		return r.URL.Path == root || inProject && len(parts) == 2 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1])
 	case http.MethodPost:
 		switch {
-		case r.URL.Path == base+"archive", r.URL.Path == base+"restore", r.URL.Path == base+"workers":
+		case r.URL.Path == base+"archive", r.URL.Path == base+"restore", r.URL.Path == base+"workers", r.URL.Path == base+"publication/preview", r.URL.Path == base+"publication/unpublish":
 			return true
 		case inProject && len(parts) == 2 && parts[0] == "credentials" && browserSessionIdentity.MatchString(parts[1]):
 			return true

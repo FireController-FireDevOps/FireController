@@ -18,7 +18,7 @@ func buildFixture() fstest.MapFS {
 }
 func TestBrowserBuildPublicIdentityAndMethods(t *testing.T) {
 	files := buildFixture()
-	get := request(t, handlerFS(files), http.MethodGet, "/browser-build.json")
+	get := request(t, handlerFS(files, nil), http.MethodGet, "/browser-build.json")
 	if get.Code != http.StatusOK || get.Header().Get("Cache-Control") != "no-store" || get.Header().Get("Content-Type") != "application/json" {
 		t.Fatalf("invalid manifest headers: %d %v", get.Code, get.Header())
 	}
@@ -29,11 +29,11 @@ func TestBrowserBuildPublicIdentityAndMethods(t *testing.T) {
 	if err := json.Unmarshal(get.Body.Bytes(), &value); err != nil || value.Version != 1 || len(value.Assets) != 2 || value.Assets[0] != "/assets/index-0123abcd.css" || value.Assets[1] != "/assets/index-Ab12_c-D.js" {
 		t.Fatalf("unexpected public manifest: %s", get.Body.String())
 	}
-	head := request(t, handlerFS(files), http.MethodHead, "/browser-build.json")
+	head := request(t, handlerFS(files, nil), http.MethodHead, "/browser-build.json")
 	if head.Code != 200 || head.Body.Len() != 0 || head.Header().Get("Content-Length") != get.Header().Get("Content-Length") {
 		t.Fatal("HEAD differs from GET")
 	}
-	assertJSONError(t, request(t, handlerFS(files), http.MethodPost, "/browser-build.json"), http.StatusMethodNotAllowed, "method_not_allowed")
+	assertJSONError(t, request(t, handlerFS(files, nil), http.MethodPost, "/browser-build.json"), http.StatusMethodNotAllowed, "method_not_allowed")
 	// A backend-only deployment has exactly this same frontend identity.
 	again, err := browserBuild(buildFixture())
 	if err != nil || string(again) != get.Body.String() {
@@ -56,7 +56,7 @@ func TestBrowserBuildRejectsIncompleteOrUnsafeRollouts(t *testing.T) {
 	for _, index := range cases {
 		files := buildFixture()
 		files["index.html"].Data = []byte(index)
-		assertJSONError(t, request(t, handlerFS(files), http.MethodGet, "/browser-build.json"), http.StatusServiceUnavailable, "browser_unavailable")
+		assertJSONError(t, request(t, handlerFS(files, nil), http.MethodGet, "/browser-build.json"), http.StatusServiceUnavailable, "browser_unavailable")
 	}
 	for _, missing := range []string{"index.html", "assets/index-Ab12_c-D.js", "assets/index-0123abcd.css"} {
 		files := buildFixture()
@@ -78,7 +78,7 @@ func TestBrowserBuildRejectsIncompleteOrUnsafeRollouts(t *testing.T) {
 }
 func TestEmbeddedBrowserBuildMatchesEntrypoints(t *testing.T) {
 	requireBrowserBuild(t)
-	result := request(t, Handler(), http.MethodGet, "/browser-build.json")
+	result := request(t, Handler(nil), http.MethodGet, "/browser-build.json")
 	if result.Code != 200 {
 		t.Fatalf("embedded build manifest unavailable: %s", result.Body.String())
 	}
@@ -89,7 +89,7 @@ func TestPublishedShellServesItsExactWebManifest(t *testing.T) {
 	const manifest = `{"name":"FireController","icons":[]}`
 	files["assets/site.webmanifest"] = &fstest.MapFile{Data: []byte(manifest)}
 	files["assets/other.webmanifest"] = &fstest.MapFile{Data: []byte(manifest)}
-	handler := handlerFS(files)
+	handler := handlerFS(files, nil)
 	found := request(t, handler, http.MethodGet, "/assets/site.webmanifest")
 	if found.Code != http.StatusOK || found.Header().Get("Content-Type") != "application/manifest+json" ||
 		found.Header().Get("Cache-Control") != "no-store" || found.Body.String() != manifest {

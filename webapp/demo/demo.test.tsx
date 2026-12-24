@@ -13,6 +13,7 @@ import { JobDetail, Jobs } from '../src/App';
 import { apiShapes } from '../src/generated/api-types';
 import { healthIssueLabel } from '../src/health-banner';
 import { reviewChannelPosition, reviewQueueBadge, type NextReviews } from '../src/next-reviews';
+import { validPublication } from '../src/publication-model';
 import { validatePublicSnapshot } from '../src/public-site-api';
 import { reviewAttemptStatus } from '../src/review-attempt-status';
 import type { ReviewProgress } from '../src/review-progress';
@@ -178,6 +179,7 @@ async function readEverything(at: DemoProject): Promise<void> {
     }
   await api.changes();
   await api.projectCredentials();
+  await api.publication(validPublication);
   await api.projectRecord();
   await keep(api.backupHealth(), 'BackupHealth');
   await keep(api.computers(), 'Computers');
