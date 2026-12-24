@@ -45,9 +45,9 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
 test('failure diagnostics are same-origin bounded labels, without raw browser details', () => {
   const page = new EventEmitter();
   const failures = observeFailures(page, 'https://controller.example');
-  const failed = (url) => page.emit('requestfailed', {
+  const failed = (url, errorText = 'net::ERR_FAILED PRIVATE_DETAIL') => page.emit('requestfailed', {
     url: () => url,
-    failure: () => { throw new Error('must never read raw browser diagnostics'); },
+    failure: () => ({ errorText }),
   });
   const response = (url, status) => page.emit('response', { url: () => url, status: () => status });
   failed('https://another.example/PRIVATE_PATH?token=PRIVATE_TOKEN');
@@ -55,6 +55,7 @@ test('failure diagnostics are same-origin bounded labels, without raw browser de
   failed('not-a-url');
   failed('data:image/png;base64,SECRET');
   failed('blob:https://controller.example/PRIVATE_BLOB');
+  failed('https://controller.example/api/v1/project-events/stream', 'net::ERR_ABORTED');
   response('https://another.example/api/v1/browser-session', 401);
   assert.equal(failures.refused(), false);
   failed('https://controller.example/images/logo.png?token=PRIVATE_TOKEN#PRIVATE_FRAGMENT');

@@ -118,8 +118,10 @@ const scrollPage = (page, to) =>
     return true;
   }, to);
 
-// Keep only bounded same-origin path labels. Never read a browser failure
-// message, which can contain request credentials or other private details.
+// Keep only bounded same-origin path labels. A browser failure message can
+// contain request credentials or other private details, so it is only compared
+// with Chromium's code for a request the page itself cancelled, such as the
+// event stream it reopens after the sign-in; that is no failure.
 export function observeFailures(page, origin) {
   const failed = new Set();
   let signInRefused = false;
@@ -145,6 +147,7 @@ export function observeFailures(page, origin) {
     if (!path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
   });
   page.on('requestfailed', (request) => {
+    if (request.failure()?.errorText === 'net::ERR_ABORTED') return;
     const path = pathname(request.url());
     if (path !== null) record('transport_failure', path);
   });
