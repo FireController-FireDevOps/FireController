@@ -40,6 +40,7 @@ func TestReadHostedRecoveryRetainsPostingBoundaryAndCopiesAcrossStates(t *testin
 				}
 			}
 			if state == "startup-uncertain" {
+				markLaunched(t, f.e, a)
 				if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 					t.Fatal(err)
 				}

@@ -256,6 +256,7 @@ func TestAttemptProjectionRecoveryAndHostedTrigger(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				markLaunched(t, f.e, a)
 			}
 			if channel == "hosted" {
 				_, posting := projectedAttempt(t, f, a)

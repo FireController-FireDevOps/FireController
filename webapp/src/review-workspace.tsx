@@ -967,7 +967,8 @@ export function ReviewPullFacts({
             <DetailGap />
             <span className="review-detail-soft">
               <strong className="review-additions">+{pull.diff.additions.toLocaleString('en-US')}</strong> /{' '}
-              <strong className="review-deletions">−{pull.diff.deletions.toLocaleString('en-US')}</strong> lines
+              <strong className="review-deletions">−{pull.diff.deletions.toLocaleString('en-US')}</strong>
+              <span className="review-diff-unit"> lines</span>
             </span>
           </>
         )}

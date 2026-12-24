@@ -146,6 +146,7 @@ const serverErrorCodes = new Set([
   'response_too_large',
   'review_held',
   'review_capacity',
+  'search_cursor_changed',
   'search_too_broad',
   'search_unavailable',
   'resync_required',
@@ -859,6 +860,7 @@ function validReviewScheduling(value: unknown, project: string): value is Review
 function validNoteSummary(value: unknown, project: string, history = false): value is NoteSummary | NoteHistorySummary {
   return (
     conforms(value, history ? 'NoteHistorySummary' : 'NoteSummary') &&
+    retainedPrimaryID((value as NoteSummary).id) &&
     (value as NoteSummary).project_id === project &&
     noteKinds.includes((value as NoteSummary).kind) &&
     noteStatuses.includes((value as NoteSummary).status)
@@ -1951,7 +1953,6 @@ export class Api {
       200,
       (value): value is QuestionUser => conforms(value, 'QuestionUser') && id(value.id),
       signal,
-      true,
     );
   }
   async markMessageSeen(
@@ -3164,7 +3165,7 @@ export class Api {
     return value;
   }
   async note(noteId: string, signal?: AbortSignal): Promise<Note> {
-    if (!id(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
+    if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`notes/${encodeURIComponent(noteId)}`),
       signal,
@@ -3181,7 +3182,7 @@ export class Api {
     options: PageOptions = {},
     signal?: AbortSignal,
   ): Promise<Page<NoteHistorySummary>> {
-    if (!id(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
+    if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`notes/${encodeURIComponent(noteId)}/history`), coordinationQuery(options)),
       signal,
@@ -3195,7 +3196,7 @@ export class Api {
     return value as Page<NoteHistorySummary>;
   }
   async noteRevision(noteId: string, revision: number, signal?: AbortSignal): Promise<NoteRevision> {
-    if (!id(noteId) || !Number.isSafeInteger(revision) || revision < 1)
+    if (!retainedPrimaryID(noteId) || !Number.isSafeInteger(revision) || revision < 1)
       throw new ApiError('invalid_request', 'The selected note revision is invalid.');
     const value = await this.finiteGet(
       this.projectRoute(`notes/${encodeURIComponent(noteId)}/history/${revision}`),
@@ -3604,7 +3605,11 @@ export class Api {
       !value.items.every(
         (item) =>
           (options.kind ? item.kind === options.kind : ['job', 'note', 'finding'].includes(item.kind)) &&
-          (item.kind === 'job' ? retainedJobID(item.id) : idPattern.test(item.id)) &&
+          (item.kind === 'job'
+            ? retainedJobID(item.id)
+            : item.kind === 'note'
+              ? retainedPrimaryID(item.id)
+              : idPattern.test(item.id)) &&
           (item.kind !== 'note' || item.job_id === undefined || retainedJobID(item.job_id)) &&
           (item.kind === 'finding'
             ? /^review_run_[a-f0-9]{32}$/u.test(item.id) &&

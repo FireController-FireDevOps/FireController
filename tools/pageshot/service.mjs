@@ -168,14 +168,15 @@ async function read(request, response) {
   try {
     const body = JSON.parse(Buffer.concat(parts).toString('utf8'));
     const valid =
+      body !== null && typeof body === 'object' && !Array.isArray(body) &&
       body.origin === site.origin &&
-      PATH.test(body.path) &&
-      Object.hasOwn(SIZES, body.size) &&
+      typeof body.path === 'string' && PATH.test(body.path) &&
+      typeof body.size === 'string' && Object.hasOwn(SIZES, body.size) &&
       // The container goes live just before the FireController that sends scroll_to.
       (body.scroll_to === undefined ||
         (typeof body.scroll_to === 'string' && Buffer.byteLength(body.scroll_to) <= 200)) &&
-      COOKIE.test(body.cookie_name) &&
-      /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);
+      typeof body.cookie_name === 'string' && COOKIE.test(body.cookie_name) &&
+      typeof body.cookie_value === 'string' && /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);
     return valid ? body : null;
   } catch {
     return null;

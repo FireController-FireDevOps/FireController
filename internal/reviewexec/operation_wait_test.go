@@ -107,6 +107,19 @@ func TestOperationWaitPreAttemptHoldAndRecovery(t *testing.T) {
 			operationWaitRegistered(t, f.e, 1)
 			var err error
 			if recovery {
+				// The request returns to its queue until the limit, so its collector
+				// keeps waiting and ends only with the final cancellation.
+				for range interruptedPreparationLimit {
+					if err = f.e.RecoverInterrupted(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					f.start(t, attemptProject, r)
+				}
+				select {
+				case result := <-done:
+					t.Fatal("a requeued preparation completed result collection", result)
+				default:
+				}
 				err = f.e.RecoverInterrupted(t.Context())
 			} else {
 				var attempt Attempt

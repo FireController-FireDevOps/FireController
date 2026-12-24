@@ -444,6 +444,10 @@
   display: none;
 }
 @media (max-width: 650px) {
+  /* Without its last word, the size line fits one row on a phone. */
+  .review-diff-unit {
+    display: none;
+  }
   .review-pull-facts {
     flex-wrap: wrap;
   }

@@ -146,6 +146,7 @@ func TestAttemptClockInterruptedRecoveryAfterReopen(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				markLaunched(t, f.e, a)
 			}
 			var path string
 			if err = f.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {

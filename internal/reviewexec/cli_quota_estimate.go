@@ -61,13 +61,14 @@ func retainedCLIQuotaEstimate(ctx context.Context, q EvidenceQuery, exhausted cl
 	window := time.Duration(in.RollingWindowMS) * time.Millisecond
 	cutoff := observed.Add(-window)
 	// Include unsuccessful or unfinished siblings. A preflight that never made
-	// it to admission is not usage; an admission with ambiguous fate is.
+	// it to admission, or was stopped before its launch, is not usage; an admission with ambiguous fate is.
 	rows, err := q.QueryContext(ctx, `SELECT a.project_id,a.operation_id,a.id,t.created_at
  FROM review_execution_transitions t
  JOIN review_execution_attempts a ON a.id=t.attempt_id
  JOIN review_operations o ON o.id=a.operation_id AND o.project_id=a.project_id
  JOIN review_execution_transitions last ON last.attempt_id=a.id AND last.revision=a.revision
  WHERE t.state='active' AND t.reason='admitted' AND o.channel='cli' AND a.provider=? AND a.account=?
+ AND NOT (last.state='cancelled' AND last.reason='`+supervisorInterruptedReason+`')
  AND (rtrim(t.created_at,'Z')>=rtrim(?,'Z') OR rtrim(last.created_at,'Z')>=rtrim(?,'Z') OR a.state IN ('active','uncertain'))
  LIMIT ?`, exhausted.Provider, exhausted.Account, cutoff.Format(time.RFC3339Nano), cutoff.Format(time.RFC3339Nano), limit+1)
 	if err != nil {
