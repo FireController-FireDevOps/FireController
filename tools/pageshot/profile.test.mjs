@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { signIn } from './pageshot.mjs';
+import { pagePath, signIn } from './pageshot.mjs';
 
 test('empty profile credentials refuse before creating output or opening a browser', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-profile-'));
@@ -95,4 +95,38 @@ test('sign-in reports an HTTP refusal before parsing a non-JSON body', async () 
   } finally {
     await new Promise(resolve=>server.close(resolve));
   }
+});
+
+test('named and full project paths accept the same safe project segment', () => {
+  for (const project of ['_demo', 'legacy.project', '-demo', '世界', 'é', 'legacy,one:old', 'é'.repeat(64)]) {
+    const root = '/projects/' + encodeURIComponent(project);
+    assert.equal(pagePath('delivery', project), root);
+    assert.equal(pagePath(root), root);
+    assert.equal(pagePath('reviews/pulls/12', project), root + '/reviews/pulls/12');
+    assert.equal(pagePath(root + '/reviews/pulls/12'), root + '/reviews/pulls/12');
+    assert.equal(pagePath(root + '/settings?section=reviews#panel'), root + '/settings?section=reviews#panel');
+  }
+  assert.equal(pagePath('/projects/legacy,one:old/reviews'), '/projects/legacy,one:old/reviews');
+  assert.equal(pagePath('/projects/_demo/jobs?filter=a%2Fb#panel'), '/projects/_demo/jobs?filter=a%2Fb#panel');
+});
+
+test('project paths reject unsafe decoded segments before URL normalization', () => {
+  for (const path of [
+    '/projects/', '/projects//reviews', '/projects/?query', '/projects/#hash',
+    '/projects/.', '/projects/..', '/projects/%2e%2e/reviews',
+    '/projects/demo%2Fother/reviews', '/projects/demo%5Cother/reviews',
+    '/projects/demo%25other/reviews', '/projects/demo%3Fother/reviews',
+    '/projects/demo%23other/reviews', '/projects/demo%00/reviews',
+    '/projects/demo%20/reviews', '/projects/%ED%A0%80/reviews',
+    '/projects/%E9/reviews', '/projects/%ZZ/reviews', '/projects/' + '世'.repeat(43),
+    '/projects/demo/../other/reviews', '/projects/demo/%2e%2e/other/reviews',
+    '/projects/demo/reviews%2Fother', '/projects/demo/reviews%5Cother',
+    '/projects/demo/reviews\\other', '/projects/de\nmo/reviews',
+    '//example.net/projects/demo', 'https://example.net/projects/demo', '/elsewhere/demo',
+  ]) assert.throws(() => pagePath(path, 'demo'), { name: 'Error' });
+  for (const project of ['.', '..', 'demo/other', 'demo\\other', 'demo%other', 'demo?other',
+    'demo#other', 'demo other', 'demo\u0000', 'demo\ud800', '世'.repeat(43)]) {
+    assert.throws(() => pagePath('delivery', project), { name: 'Error' });
+  }
+  assert.throws(() => pagePath('reviews/../other', 'demo'), { name: 'Error' });
 });

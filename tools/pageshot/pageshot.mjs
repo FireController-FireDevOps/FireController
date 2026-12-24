@@ -85,17 +85,42 @@ function localCopy(value) {
   return { origin: url.origin };
 }
 
-// Accepts only a page of the selected server.
-function pagePath(page, project) {
-  if (page.startsWith('/') && !page.startsWith('//')) {
-    if (!/^\/projects\/[A-Za-z0-9]/u.test(page)) stop('A page path must start with /projects/.');
-    return page;
+// Match the safe retained project segment used for browser identities. The
+// named and full-path forms are equivalent, including local demo identities.
+function validProjectSegment(project) {
+  return typeof project === 'string' && project.length > 0 && Buffer.byteLength(project, 'utf8') <= 128 &&
+    project !== '.' && project !== '..' && !/[\/\\%?#\p{White_Space}\p{Control}\p{Surrogate}]/u.test(project);
+}
+
+function checkedProjectPath(page) {
+  const invalid = () => stop('A page path must start with /projects/ and contain one safe project segment.');
+  if (!page.startsWith('/projects/')) return invalid();
+  const parts = page.split(/[?#]/u, 1)[0].slice('/projects/'.length).split('/');
+  try {
+    if (!validProjectSegment(decodeURIComponent(parts[0]))) return invalid();
+    // Check the original segments, before URL can normalize traversal or
+    // interpret a backslash as a separator. Queries/fragments retain their
+    // existing semantics; only the navigated path needs this boundary.
+    for (const part of parts.slice(1)) {
+      const decoded = decodeURIComponent(part);
+      if (decoded === '.' || decoded === '..' || /[\/\\%\p{White_Space}\p{Control}\p{Surrogate}]/u.test(decoded))
+        return invalid();
+    }
+  } catch {
+    return invalid();
   }
+  return page;
+}
+
+// Accepts only a page of the selected server.
+export function pagePath(page, project) {
+  if (page.startsWith('/')) return checkedProjectPath(page);
   if (!project) stop('Name the project with --project, or give the full /projects/... path.');
+  if (!validProjectSegment(project)) stop('The project must be one safe path segment.');
   const home = `/projects/${encodeURIComponent(project)}`;
   if (page === 'delivery' || page === 'jobs') return home;
   if (!PAGES.includes(page.split(/[/?#]/u)[0])) stop(`Unknown page "${page}".\n\n${USAGE}`);
-  return `${home}/${page}`;
+  return checkedProjectPath(`${home}/${page}`);
 }
 
 // Pictures hold private data, so they may never land inside a Git checkout.
