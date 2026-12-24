@@ -3840,6 +3840,7 @@ export class Api {
             value.recorded_at !== first.recorded_at ||
             value.pull_number !== first.pull_number ||
             String(value.started_ahead_of) !== String(first.started_ahead_of) ||
+            value.round !== first.round ||
             !sameRetainedRun(value.run, first.run) ||
             value.run.found !== first.run.found ||
             value.run.complete !== first.run.complete ||
@@ -4235,6 +4236,7 @@ export class Api {
   }
   private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
+    if (path === this.projectRoute('')) headers.set('X-FC-Project-Published', '1');
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
     if (path.startsWith(this.projectRoute('jobs/'))) {
       headers.set('X-FC-Job-Questions', '1');

@@ -63,7 +63,7 @@ Keep startup under exclusive operator custody of the data directory: stop other 
 | Endpoint | Request or result |
 | --- | --- |
 | `POST /api/v1/projects` | Administrator, or a personal credential that manages a project, sends `{name, repository, handle?, worker_name?}` using `owner/repository`; returns compact project receipt. A non-administrator creator becomes the new project's manager. See [project lifecycle](project-lifecycle.md). |
-| `GET /api/v1/projects` | Bounded project page: all projects for the administrator, otherwise those the credential holds a grant in. Archived projects need `include_archived=true`. |
+| `GET /api/v1/projects` | Bounded project page: all projects for the administrator, otherwise those the credential holds a grant in. Archived projects need `include_archived=true`. With `X-FC-Project-Published: 1`, `published: true` marks a project with a public page, here and in one project's own read. |
 | `GET /api/v1/projects/{project_id}` | Scoped project detail. |
 | `POST /api/v1/projects/{project_id}/workers` | Scoped write sends `{name}`; returns compact worker receipt. |
 | `POST /api/v1/projects/{project_id}/workers/spawn` | A project writer creates a worker, sets its role, assigns one active job and queues a host launch. See [worker spawn](worker-wake.md#spawn-a-worker). |

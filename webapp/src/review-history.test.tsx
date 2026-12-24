@@ -328,8 +328,8 @@ describe('per-PR inline retained review history', () => {
     expect(row).toContain('Accepted: <strong>0/2/0</strong>');
     expect(row).toContain('(was 3)');
     expect(row).toContain('Routed: <strong>1</strong>');
-    expect(markup(<ReviewRunView />, { value: detail(routedLater), runView: true })).toContain(
-      'Accepted: 2 (was 3)<span class="review-detail-gap">, </span>Routed: 1',
+    expect(markup(<ReviewRunView />, { value: detail(routedLater), runView: true })).toMatch(
+      />Accepted: <strong>2<\/strong> \(was 3\)<\/span>.*Routed: <strong>1<\/strong>/u,
     );
   });
   it('uses complete current accepted severities without a count-change annotation', () => {
@@ -366,16 +366,16 @@ describe('per-PR inline retained review history', () => {
     for (const html of [counts, row]) expect(html).toContain('Accepted: <strong>?</strong>');
     expect(row).toContain('Found: <strong>7</strong>');
     expect(row).toContain('Routed: <strong>?</strong>');
-    expect(page).toContain('Accepted: ?<span class="review-detail-gap">, </span>Routed: ?');
-    expect(page).toContain('>7<small>found</small>');
+    expect(page).toMatch(/Accepted: <strong>\?<\/strong>.*Routed: <strong>\?<\/strong>/u);
+    expect(page).toContain('Found: <strong>7</strong>');
     for (const html of [counts, row, page]) {
       expect(html).not.toContain('Counts not finalized');
       expect(html).not.toContain('4 accepted findings');
       expect(html).not.toContain('Major / Minor / Trivial');
       expect(html).not.toContain('severity unknown');
     }
-    expect(page).not.toContain('class="notice"');
-    expect(page).toContain('<h3>Findings</h3>');
+    expect(page).not.toContain('Review warnings');
+    expect(page).toContain('>Findings</h3>');
     expect(page).not.toContain('recorded /');
     expect(JSON.stringify(value)).toBe(before);
     const finalized = { ...value, finalized: true };
@@ -383,7 +383,7 @@ describe('per-PR inline retained review history', () => {
     const finalPage = markup(<ReviewRunView />, { value: detail(finalized), runView: true });
     expect(finalRow).toContain('Accepted: <strong>2/1/0</strong>');
     expect(finalRow).toContain('Routed: <strong>3</strong>');
-    expect(finalPage).toContain('Accepted: 4<span class="review-detail-gap">, </span>Routed: 3');
+    expect(finalPage).toMatch(/Accepted: <strong>4<\/strong>.*Routed: <strong>3<\/strong>/u);
     for (const changes of [{ complete: false }, { attributable: false }]) {
       const qualified = markup(<ReviewRunView />, { value: detail({ ...value, ...changes }), runView: true });
       expect(qualified).toContain('This run has incomplete or unattributed source evidence.');
@@ -417,6 +417,53 @@ describe('per-PR inline retained review history', () => {
     expect(html).toContain('Partial review');
     expect(html).toContain('Routed: <strong>0</strong>');
     expect(render({ ...settled, accepted_severity: undefined })).toContain('Accepted: <strong>5</strong>');
+  });
+  it("opens a review's page with which review it was, how it ended and what it found", () => {
+    const base = detail(run('page'));
+    const value = {
+      ...base,
+      round: 6,
+      run: { ...base.run, found: 3, files: 48, lines: { additions: 3320, deletions: 29 } },
+      findings: (['high', 'low', 'medium'] as const).map((severity, index) => ({
+        ...base.findings[0],
+        source_finding_id: `finding-${index}`,
+        severity,
+      })),
+    };
+    const html = markup(<ReviewRunView />, { value, runView: true });
+    expect(html).toContain('<h2>CodeRabbit CLI #6</h2>');
+    expect(html).toContain('48 files');
+    expect(html).toContain('+3.3k −29');
+    expect(html).toMatch(/Found: <strong>3<\/strong>.*Major: <strong>1<\/strong>.*Minor: <strong>2<\/strong>/u);
+    expect(html).not.toContain('Trivial:');
+    // The explanation of review states belongs to the queue page only.
+    expect(html).not.toContain('Review states');
+    expect(html).not.toContain('Review warnings');
+    // What nobody needs at a glance waits, closed, below the findings.
+    expect(html.indexOf('Run details')).toBeGreaterThan(html.indexOf('review-finding-compact'));
+    expect(html).toContain('<details class="review-guide review-guide-folded review-run-record"><summary>');
+  });
+  it('puts what to doubt about a review above everything else', () => {
+    const base = detail(run('doubtful', 'hosted'));
+    const page = (changes: Partial<ReviewRunSummary>) =>
+      markup(<ReviewRunView />, { value: { ...base, run: { ...base.run, ...changes } }, runView: true });
+    const failed = page({
+      outcome: 'failed',
+      complete: false,
+      attributable: false,
+      coverage_limits: ['Half was read.'],
+    });
+    for (const text of ['Failed', 'Incomplete record', 'Attribution unconfirmed', 'Half was read.']) {
+      expect(failed).toContain(text);
+      expect(failed.indexOf(text)).toBeLessThan(failed.indexOf('<h2>CodeRabbit Hosted</h2>'));
+    }
+    expect(page({ missing_findings: true })).toContain('Some CodeRabbit findings could not be read.');
+    const none = markup(<ReviewRunView />, {
+      value: { ...base, run: { ...base.run, found: 0, accepted: 0, routed: 0 }, findings: [] },
+      runView: true,
+    });
+    expect(none).toContain('No findings recorded for this run.');
+    expect(none).not.toContain('Found:');
   });
   it('shows review duration only when original timing is known and ordered', () => {
     expect(reviewDuration(run('timed'))).toBe('1m 0s');

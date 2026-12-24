@@ -18,7 +18,7 @@ import {
 } from './build';
 
 const at = 'lantern';
-const own = project(at, 'Lantern');
+const own = { ...project(at, 'Lantern'), published: true };
 const w = (key: string) => workerID(at, key);
 const longTitle =
   'Keep the reader’s place when an article is opened on a second device while the first one is still offline, including footnotes, image galleries and right-to-left languages';

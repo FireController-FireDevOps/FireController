@@ -34,17 +34,17 @@ Selecting **Sign out**, expired or revoked access, an instance mismatch, or leav
 
 `/` opens the connection form. Published projects and private workspaces share `/projects/{handle}`; project-ID links resolve to that canonical address. Private routes use that project address as their base:
 
-| Route suffix | View |
-| --- | --- |
-| Base route | Delivery lanes with independently paged workers and open jobs. |
-| `/jobs`, `/jobs/{job_id}` | Job management and full job detail. |
-| `/workers`, `/workers/{worker_id}` | Worker roster and coordination details. |
-| `/inbox`, `/inbox/{conversation_id}` | Selected worker inbox and conversation. |
-| `/reviews`, `/reviews/pulls/{number}`, `/reviews/runs/{run_id}` | Stored queue, PR history and run findings. |
-| `/map` | Editorial Project page, with an explicitly opened catalogue/archive. |
-| `/map/entries/{entry_id}`, `/map/entries/{entry_id}/history/{revision}` | Current entry and immutable captured revision. |
-| `/notes`, `/notes/{note_id}`, `/notes/{note_id}/history/{revision}` | Filtered notes/history, note detail and immutable revision. |
-| `/settings?section={name}` | One section of the project's [settings](settings.md#access-and-tools) at a time, for sessions that can write. Without a section it opens the first. |
+| Route suffix                                                            | View                                                                                                                                                |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base route                                                              | Delivery lanes with independently paged workers and open jobs.                                                                                      |
+| `/jobs`, `/jobs/{job_id}`                                               | Job management and full job detail.                                                                                                                 |
+| `/workers`, `/workers/{worker_id}`                                      | Worker roster and coordination details.                                                                                                             |
+| `/inbox`, `/inbox/{conversation_id}`                                    | Selected worker inbox and conversation.                                                                                                             |
+| `/reviews`, `/reviews/pulls/{number}`, `/reviews/runs/{run_id}`         | Stored queue, PR history and run findings.                                                                                                          |
+| `/map`                                                                  | Editorial Project page, with an explicitly opened catalogue/archive.                                                                                |
+| `/map/entries/{entry_id}`, `/map/entries/{entry_id}/history/{revision}` | Current entry and immutable captured revision.                                                                                                      |
+| `/notes`, `/notes/{note_id}`, `/notes/{note_id}/history/{revision}`     | Filtered notes/history, note detail and immutable revision.                                                                                         |
+| `/settings?section={name}`                                              | One section of the project's [settings](settings.md#access-and-tools) at a time, for sessions that can write. Without a section it opens the first. |
 
 Anonymous routes are `/public/{slug}` and `/public/{slug}/history/{revision}?generation={generation}`. Review drill-down links retain an optional `snapshot` query for historical consistency. Entry and note revision histories open from their detail views; they are not separate history-list routes.
 
@@ -60,7 +60,9 @@ Jobs retains the selected status and optional worker filter in its URL. Opening 
 
 Job detail uses one atomic [current job read](job-state.md#default-reads) for the full brief, current progress, remaining checklist/counts and compact pending attached notes. It reuses that initial note page; further pages preserve exact-job scope. An optional audience-facing summary is read separately and does not replace the private brief or publish itself. There is no latest-checkpoint read or separate narrative-update workflow. Progress history loads only after opening it and remains cursor-paged; closing it stops that active view. Evidence references remain escaped plain text rather than executable or automatically opened links.
 
-Native run details include an explicit **Assess captured comparison** panel for the current local review requirements. Opening it reads the [captured-comparison assessment](review-controls.md#captured-comparison-assessment); closing cancels its request, and reopening reads again. Imported history has no assessment control. The panel shows the returned captured target and observation time separately from policy evaluation; it does not verify current GitHub source, CI or merge readiness. Closed panels and ordinary queue reads perform no assessment request.
+A review's own page, behind its pill, opens with one card: which review it was and its number on the PR, how it ended, the PR, when it ran, how long it took and how much it read, then how many findings by severity and what was decided. Its findings follow in the same card. Anything that makes the result doubtful, such as an incomplete record or unconfirmed attribution, shows in red above all of that. Commits, source and snapshot wait in a closed **Run details** below the findings.
+
+A native review's **Run details** include an explicit **Assess review policy** panel for the current local review requirements. Opening it reads the [captured-comparison assessment](review-controls.md#captured-comparison-assessment); closing cancels its request, and reopening reads again. Imported history has no assessment control. The panel shows the returned captured target and observation time separately from policy evaluation; it does not verify current GitHub source, CI or merge readiness. Closed panels and ordinary queue reads perform no assessment request.
 
 Job details show the remaining read-only ordered [checklist](job-progress.md) and completion totals from the same job snapshot. Opening the full checklist loads completed items; its history is a further explicit read. Archives load one page only when opened; closing cancels that view and removes it from refresh, and reopening reads current stored data. A separately fetched checklist or summary with a different job revision prompts a refresh without hiding the standing brief. Brief, progress and checklist text use the shared safe Markdown renderer; evidence references remain escaped plain text.
 
