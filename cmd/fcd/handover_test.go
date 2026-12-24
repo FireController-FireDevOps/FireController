@@ -65,6 +65,66 @@ func TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests(t *testing.T
 	}
 }
 
+// On 24 Dec 2026 a request held through a handover canceled the ingress's
+// pooled connection ten seconds later, and every request reusing it got a 503.
+func TestHeldRequestLeavesItsConnectionUsable(t *testing.T) {
+	gate := newHandoverGate(5 * time.Second)
+	gate.budget = 50 * time.Millisecond
+	server := httptest.NewUnstartedServer(nil)
+	server.Config = newHTTPServer(t.Context(), gate)
+	server.Start()
+	defer server.Close()
+	time.AfterFunc(50*time.Millisecond, func() {
+		gate.open(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+			select {
+			case <-r.Context().Done():
+				w.WriteHeader(503)
+			case <-time.After(300 * time.Millisecond):
+			}
+			_, _ = io.WriteString(w, r.RemoteAddr)
+		}))
+	})
+	if first, second := getBody(t, server, "/held"), getBody(t, server, "/next"); first != second {
+		t.Fatal("the held request's connection was not reused", first, second)
+	}
+}
+
+func TestCanceledConnectionIsNotReused(t *testing.T) {
+	server := httptest.NewUnstartedServer(nil)
+	server.Config = newHTTPServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Err() != nil {
+			w.WriteHeader(503)
+		}
+		if r.URL.Path == "/cancel" {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+			<-r.Context().Done()
+		}
+		_, _ = io.WriteString(w, r.RemoteAddr)
+	}))
+	server.Start()
+	defer server.Close()
+	first := getBody(t, server, "/cancel")
+	time.Sleep(50 * time.Millisecond) // the client sees the close
+	if second := getBody(t, server, "/next"); second == first {
+		t.Fatal("a canceled connection served another request", second)
+	}
+}
+
+func getBody(t *testing.T, server *httptest.Server, path string) string {
+	t.Helper()
+	response, err := server.Client().Get(server.URL + path)
+	if err != nil {
+		t.Fatal(path, err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != 200 {
+		t.Fatal(path, response.StatusCode, string(body), err)
+	}
+	return string(body)
+}
+
 // A successor started on the same data directory reports ready, holds
 // requests and opens nothing until the serving daemon exits; then it serves
 // the held request (docs/hosting.md#zero-gap-handover).
