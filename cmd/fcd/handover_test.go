@@ -242,7 +242,7 @@ func TestSchemaChangeValidatesSourceAfterServing(t *testing.T) {
 	if err = ensureDaemonSchemas(t.Context(), store); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"DROP INDEX review_route_entries_target", "DROP TABLE review_route_entry_revisions", "DROP TABLE review_route_entries", "UPDATE metadata SET value='2' WHERE key='schema:review_route_policy'"} {
+	for _, q := range []string{"DROP TABLE computers", "UPDATE metadata SET value='10' WHERE key='schema:instance_health'"} {
 		if _, err = store.DB().Exec(q); err != nil {
 			t.Fatal(q, err)
 		}
