@@ -66,26 +66,30 @@ func TestObservedRunRefsUseBothSnapshotIndexes(t *testing.T) {
 
 // An older executable could already advance past the removal event. Reopening
 // its side file must rebuild instead of waiting for another review observation.
-func TestSearchRebuildsVersion4CursorAfterEndedMembership(t *testing.T) {
-	f := newFixture(t)
-	old := review(0, "removed", "Platypus")
-	f.write("POST", "project_one/reviews/observations", old)
-	f.must(f.index.follow(t.Context()))
-	next := review(1, "kept", "Current wombat")
-	f.write("POST", "project_one/reviews/observations", next)
-	var cursor int64
-	f.must(f.store.DB().QueryRow("SELECT max(sequence) FROM events").Scan(&cursor))
-	_, err := f.index.writer.Exec("UPDATE state SET value=? WHERE key='cursor'", cursor)
-	f.must(err)
-	_, err = f.index.writer.Exec("UPDATE state SET value=? WHERE key='identity'", "4:"+f.store.InstanceID())
-	f.must(err)
-	f.index.close()
-	f.must(f.index.open(t.Context()))
-	if got := f.search("one", "platypus", ""); !got.Indexing || got.Counts.Finding != 0 {
-		t.Fatalf("stale version 4 index was opened: %+v", got)
-	}
-	f.must(f.index.compare(t.Context()))
-	if got := f.search("one", "wombat", ""); got.Indexing || got.Counts.Finding != 1 || len(got.Items) != 1 {
-		t.Fatalf("current membership was not rebuilt: %+v", got)
+func TestSearchRebuildsOldCursorAfterEndedMembership(t *testing.T) {
+	for _, version := range []string{"3", "4", "5"} {
+		t.Run(version, func(t *testing.T) {
+			f := newFixture(t)
+			old := review(0, "removed", "Platypus")
+			f.write("POST", "project_one/reviews/observations", old)
+			f.must(f.index.follow(t.Context()))
+			next := review(1, "kept", "Current wombat")
+			f.write("POST", "project_one/reviews/observations", next)
+			var cursor int64
+			f.must(f.store.DB().QueryRow("SELECT max(sequence) FROM events").Scan(&cursor))
+			_, err := f.index.writer.Exec("UPDATE state SET value=? WHERE key='cursor'", cursor)
+			f.must(err)
+			_, err = f.index.writer.Exec("UPDATE state SET value=? WHERE key='identity'", version+":"+f.store.InstanceID())
+			f.must(err)
+			f.index.close()
+			f.must(f.index.open(t.Context()))
+			if got := f.search("one", "platypus", ""); !got.Indexing || got.Counts.Finding != 0 {
+				t.Fatalf("stale version %s index was opened: %+v", version, got)
+			}
+			f.must(f.index.compare(t.Context()))
+			if got := f.search("one", "wombat", ""); got.Indexing || got.Counts.Finding != 1 || len(got.Items) != 1 {
+				t.Fatalf("current membership was not rebuilt: %+v", got)
+			}
+		})
 	}
 }
