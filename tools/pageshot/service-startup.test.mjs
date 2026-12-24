@@ -81,12 +81,13 @@ export async function capture(browser, options) {
     assert.ok(log.includes(expected), log);
   };
   await waitFor('Page picture service ready');
-  const request = () => fetch(origin + ':' + port + '/capture', {
+  const request = (overrides = {}) => fetch(origin + ':' + port + '/capture', {
     method: 'POST',
     body: JSON.stringify({
       origin:wantedOrigin, path: '/projects/project_one', size: 'desktop', scroll_to: 'section', cookie_name: 'fc-local-browser-' + 'a'.repeat(32),
       cookie_value: 'valid', session_id: 'a'.repeat(32), project_id: 'project_one', instance_id: 'instance_one',
       expires_at: new Date(Date.now() + 60000).toISOString(), worker_id: 'worker_one',
+      ...overrides,
     }),
   });
   return { request, waitFor, exiting, log: () => log, release: () => child.send('release') };
@@ -109,6 +110,27 @@ test('refuses to lead the sign-in over plain HTTP to another address', async () 
   const both = await run({ FC_PAGE_PICTURE_CONNECT_TO: '127.0.0.1:80', FC_PAGE_PICTURE_SOCKETS: '/nowhere' });
   assert.equal(both.code, 1);
   assert.match(both.log, /Set only one/u);
+});
+
+test('malformed scalar capture inputs refuse before launching a browser', async t => {
+  const f = await fixture(t, false, true);
+  for (const overrides of [
+    { cookie_value: undefined },
+    { cookie_value: null },
+    { cookie_value: 123 },
+    { cookie_value: ['valid'] },
+    { size: ['desktop'] },
+    { cookie_name: ['fc-local-browser-' + 'a'.repeat(32)] },
+    { path: ['/projects/project_one'] },
+  ]) {
+    const result = await f.request(overrides);
+    assert.equal(result.status, 400, JSON.stringify(overrides));
+    assert.deepEqual(await result.json(), { error: 'invalid_request' });
+    assert.ok(!f.log().includes('launch '), f.log());
+  }
+  const valid = await f.request();
+  assert.equal(valid.status, 200);
+  await f.waitFor('launch 1');
 });
 
 test('late startup holds exclusive custody until late browser close, then accepts a new capture', async t => {
