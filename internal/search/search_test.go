@@ -873,7 +873,7 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 	// and that refusal would hide the one tested here.
 	f.index.limit = time.Minute
 	response := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1", readerToken("one"), nil)
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "search_too_broad") {
 		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
 	}
 }
@@ -1099,7 +1099,7 @@ func TestSearchLookaheadCannotRefuseARequestedOwnerThatFits(t *testing.T) {
 		t.Fatalf("requested owner did not fit: %+v", result)
 	}
 	next := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1&cursor="+url.QueryEscape(result.Cursor), readerToken("one"), nil)
-	if next.Code != http.StatusServiceUnavailable {
+	if next.Code != http.StatusBadRequest || !strings.Contains(next.Body.String(), "search_too_broad") {
 		t.Fatalf("oversized requested owner must refuse, not skip: %d %s", next.Code, next.Body)
 	}
 	// With the first owner now stale, the optional oversized rank is
@@ -1165,5 +1165,14 @@ func TestSearchCanceledReadDoesNotFlagIndexDamage(t *testing.T) {
 	// Ordinary subsequent reads still use this generation.
 	if got := f.search("one", "platypus", "&kind=job"); len(got.Items) != 0 {
 		t.Fatal(got)
+	}
+}
+
+func TestSearchStartupReturnsDistinctRetryableRefusal(t *testing.T) {
+	f := newFixture(t)
+	f.index.close()
+	response := f.call("GET", "project_one/search?q=platypus&kind=job", readerToken("one"), nil)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
+		t.Fatalf("expected startup refusal: %d %s", response.Code, response.Body)
 	}
 }

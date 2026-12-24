@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-async function fixture(t, stuck, quick = false, probeTimers = false) {
+async function fixture(t, stuck, quick = false, probeTimers = false, wantedOrigin = "http://127.0.0.1", connectTo = "") {
   const directory = await mkdtemp(join(tmpdir(), 'pageshot-service-'));
   await copyFile(new URL('./service.mjs', import.meta.url), join(directory, 'service.mjs'));
   await writeFile(join(directory, 'capture.mjs'), `
@@ -36,7 +36,8 @@ if (${probeTimers}) {
 }
 let launches = 0;
 let launchStarted;
-export async function launch() {
+export async function launch(args) {
+  console.log("resolver", args[0]);
   const n = ++launches;
   console.log('launch', n);
   launchStarted = Date.now();
@@ -62,7 +63,7 @@ export async function capture(browser, options) {
   await new Promise(resolve => probe.close(resolve));
   const origin = 'http://127.0.0.1';
   const child = spawn(process.execPath, [join(directory, 'service.mjs')], {
-    env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: origin, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: quick ? '1500' : '500', FC_PAGE_PICTURE_IDLE_MS: '60000' },
+    env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: wantedOrigin, FC_PAGE_PICTURE_CONNECT_TO:connectTo, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: quick ? '1500' : '500', FC_PAGE_PICTURE_IDLE_MS: '60000' },
     stdio: ['ignore', 'pipe', 'pipe', ...(probeTimers ? ['ipc'] : [])],
   });
   let log = '';
@@ -83,7 +84,7 @@ export async function capture(browser, options) {
   const request = () => fetch(origin + ':' + port + '/capture', {
     method: 'POST',
     body: JSON.stringify({
-      origin, path: '/projects/project_one', size: 'desktop', scroll_to: 'section', cookie_name: 'fc-local-browser-' + 'a'.repeat(32),
+      origin:wantedOrigin, path: '/projects/project_one', size: 'desktop', scroll_to: 'section', cookie_name: 'fc-local-browser-' + 'a'.repeat(32),
       cookie_value: 'valid', session_id: 'a'.repeat(32), project_id: 'project_one', instance_id: 'instance_one',
       expires_at: new Date(Date.now() + 60000).toISOString(), worker_id: 'worker_one',
     }),
@@ -135,4 +136,18 @@ test('refused capture during late startup retains only one owned idle timer', as
   await f.waitFor('capture idle pending');
   assert.match(f.log(), /capture idle pending 0/u);
   await f.waitFor('idle scheduled 3 pending 1');
+});
+
+test('resolver excludes only the configured host; IPv6 EXCLUDE is bracketless but MAP retains its port syntax', async t => {
+  for (const [origin, target, rule] of [
+    ['http://[::1]:1234','','MAP * ~NOTFOUND, EXCLUDE ::1'],
+    ['http://127.0.0.1:1234','','MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
+    ['http://localhost:1234','','MAP * ~NOTFOUND, EXCLUDE localhost'],
+    ['https://controller.example','','MAP * ~NOTFOUND, EXCLUDE controller.example'],
+    ['http://[::1]:1234','controller.internal:8080','MAP [::1]:1234 controller.internal:8080, MAP * ~NOTFOUND'],
+  ]) {
+    const f=await fixture(t,false,true,false,origin,target);
+    assert.equal((await f.request()).status,200);
+    await f.waitFor('resolver --host-resolver-rules=' + rule + '\n');
+  }
 });
