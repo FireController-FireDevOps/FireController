@@ -51,6 +51,28 @@ func (g *GitHub) conditionalCredential() string {
 	return hex.EncodeToString(digest[:])
 }
 
+func readConditionalSnapshot(file io.Reader) (conditionalSnapshot, []conditionalSnapshotEntry, error) {
+	decoder := gob.NewDecoder(bufio.NewReader(io.LimitReader(file, conditionalSnapshotMaxBytes)))
+	var snapshot conditionalSnapshot
+	if err := decoder.Decode(&snapshot); err != nil {
+		return snapshot, nil, err
+	}
+	if snapshot.Version != conditionalSnapshotVersion {
+		return snapshot, nil, errors.New("conditional cache snapshot has another version")
+	}
+	var entries []conditionalSnapshotEntry
+	for len(entries) < conditionalMaxEntries {
+		var entry conditionalSnapshotEntry
+		if err := decoder.Decode(&entry); err == io.EOF {
+			break
+		} else if err != nil {
+			return snapshot, nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return snapshot, entries, nil
+}
+
 // LoadConditional restores a snapshot written by SaveConditional and remembers
 // path for later saves. A missing or unusable file is not an error.
 func (g *GitHub) LoadConditional(path string) int {
@@ -65,21 +87,9 @@ func (g *GitHub) LoadConditional(path string) int {
 		return 0
 	}
 	defer file.Close()
-	decoder := gob.NewDecoder(bufio.NewReader(io.LimitReader(file, conditionalSnapshotMaxBytes)))
-	var snapshot conditionalSnapshot
-	if decoder.Decode(&snapshot) != nil || snapshot.Version != conditionalSnapshotVersion || snapshot.Credential != g.conditionalCredential() {
+	snapshot, entries, err := readConditionalSnapshot(file)
+	if err != nil || snapshot.Credential != g.conditionalCredential() {
 		return 0
-	}
-	var entries []conditionalSnapshotEntry
-	for len(entries) < conditionalMaxEntries {
-		var entry conditionalSnapshotEntry
-		if err = decoder.Decode(&entry); err == io.EOF {
-			break
-		}
-		if err != nil {
-			return 0
-		}
-		entries = append(entries, entry)
 	}
 	// Most recently used entries are admitted first so the same caps evict
 	// the oldest, exactly as live insertion would.

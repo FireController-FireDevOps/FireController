@@ -17,6 +17,7 @@ import (
 //	health read ISSUE_ID
 //	health resolve ISSUE_ID --note TEXT [--key KEY]
 //	health settings
+//	health phone-alerts [--limit N]
 //	health test-push [--key KEY]
 //	health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] [--key KEY]
 type healthInvocation struct {
@@ -40,6 +41,8 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 		positions = 1
 		allowed["--note"], allowed["--key"] = true, true
 	case "settings":
+	case "phone-alerts":
+		allowed["--limit"] = true
 	case "test-push":
 		allowed["--key"] = true
 	case "report":
@@ -105,7 +108,7 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 	}
 	if v, ok := values["--limit"]; ok {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 100 {
+		if err != nil || n < 1 || n > 200 || n > 100 && operation != "phone-alerts" {
 			return nil, false
 		}
 		in.limit = n
@@ -149,6 +152,8 @@ func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvo
 		value, err = c.ResolveHealthIssue(ctx, key, in.id, in.note)
 	case "settings":
 		value, err = c.HealthSettings(ctx)
+	case "phone-alerts":
+		value, err = c.HealthPhoneAlerts(ctx, in.limit)
 	case "test-push":
 		value, err = c.HealthTestPush(ctx, key)
 	case "report":

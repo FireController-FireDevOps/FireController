@@ -17,6 +17,7 @@ import {
   useHealthBannerIssues,
   useHealthIssue,
 } from './health-banner';
+import { PhoneAlertsPanel } from './phone-alerts';
 import { RelativeTime } from './relative-time';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { refreshEvery, retryOverloaded } from './read-retry';
@@ -470,6 +471,7 @@ export function HealthPage() {
                   !decoration.isError && healthVisible(decoration.data) ? decoration.data?.stuck_work : undefined,
                 )}
               />
+              <PhoneAlertsPanel />
             </>
           )
         ) : (

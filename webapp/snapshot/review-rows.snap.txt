@@ -7,8 +7,8 @@
 ## Queued lanes waiting for a FireController update
   heading: +01 | #25 Change 25
   strip: Based on develop | Required CI: Success {ok} | Merge: Ready {ok}
-  Hosted CodeRabbit [muted]: 0 runs | hosted execution: Waiting for FireController update | Waiting for FireController update | 1 to 3 more after this · Clean streak 0/2 · 1 awaiting review result
-  CLI CodeRabbit [muted]: 0 runs | cli execution: Waiting for FireController update | Waiting for FireController update | 1 to 3 more after this · Clean streak 0/2 · 1 awaiting review result
+  Hosted CodeRabbit [muted]: 0 runs | hosted execution: Waiting for FireController update | Waiting for FireController update | 1 to 3 more after this · Clean streak 0/2 · 1 queued
+  CLI CodeRabbit [muted]: 0 runs | cli execution: Waiting for FireController update | Waiting for FireController update | 1 to 3 more after this · Clean streak 0/2 · 1 queued
 
 ## CI pending, merge hooks
   heading: +01 | #2 Change 2

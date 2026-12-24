@@ -71,6 +71,7 @@ RECEIVER = (
     "lifecycle_package.py",
 )
 BOOTSTRAP = ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py", "trial_start.py")
+TRIAL_PAGES = ("walk.mjs",)
 
 
 def run(args, **kw):
@@ -591,12 +592,12 @@ def deploy(a, source, tmp):
     remote = out(ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
     if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
         raise SystemExit("host did not return the expected release staging directory")
-    for directory, names in (("tools/install/", RECEIVER), ("tools/deploy/", BOOTSTRAP)):
+    for directory, names in (("tools/install/", RECEIVER), ("tools/deploy/", BOOTSTRAP), ("tools/pageshot/", TRIAL_PAGES)):
         for filename in names:
             with (tmp / filename).open("wb") as stream:
                 run(git + ["show", source + ":" + directory + filename], stdout=stream)
     (tmp / "settings.json").write_text(json.dumps(a.host_settings))
-    run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in (*RECEIVER, *BOOTSTRAP, "settings.json")]
+    run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in (*RECEIVER, *BOOTSTRAP, *TRIAL_PAGES, "settings.json")]
         + [a.host + ":" + remote + "/"])
     host_cmd = ["python3", "-I", remote + "/deploy_host.py", "--source", source, "--image", image,
                 "--fcd-sha256", fcd_sha, "--package-sha256", package_sha,

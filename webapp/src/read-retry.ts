@@ -1,10 +1,12 @@
 import { ApiError } from './api';
 
-// The service refuses a read that cannot finish in time (503 overloaded). That
-// says nothing about the data, so a view asks again by itself instead of
-// leaving a gap until the next refresh. Any other failure is final at once.
+// The service refuses a read that cannot finish in time (503 overloaded), and
+// the gateway answers for it while it restarts. Neither says anything about the
+// data, so a view asks again by itself instead of leaving a gap until the next
+// refresh. Any other failure is final at once.
 export const isOverloaded = (error: unknown) =>
-  error instanceof ApiError && error.status === 503 && error.code === 'overloaded';
+  error instanceof ApiError &&
+  ((error.status === 503 && error.code === 'overloaded') || error.code === 'service_restarting');
 
 export const retryOverloaded = (failures: number, error: Error) => failures < 4 && isOverloaded(error);
 
