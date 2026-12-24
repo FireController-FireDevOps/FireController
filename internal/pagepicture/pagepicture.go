@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -294,7 +295,11 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 		return pagepicturemodel.Picture{}, core.Fail(pagepicturemodel.CodeNoPage, "There is no page at that address.", 404)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, pagepicturemodel.MaxResponseBytes+1))
-	var picture pagepicturemodel.Picture
+	var picture struct {
+		pagepicturemodel.Picture
+		// Address is where the browser was when it took the picture.
+		Address string `json:"address"`
+	}
 	if err != nil || response.StatusCode != http.StatusOK || len(data) > pagepicturemodel.MaxResponseBytes || json.Unmarshal(data, &picture) != nil ||
 		len(picture.Text) > pagepicturemodel.MaxTextBytes {
 		return pagepicturemodel.Picture{}, failed
@@ -302,9 +307,37 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 	if image, err := base64.StdEncoding.DecodeString(picture.Image); err != nil || len(image) > pagepicturemodel.MaxImageBytes || !bytes.HasPrefix(image, []byte("\x89PNG\r\n\x1a\n")) {
 		return pagepicturemodel.Picture{}, failed
 	}
+	// The website puts the project's handle in its address, so read that here.
+	handle, err := h.store.ProjectHandle(ctx, scope.ProjectID)
+	if err != nil {
+		return pagepicturemodel.Picture{}, err
+	}
+	if !samePage(path, picture.Address, scope.ProjectID, handle) {
+		return pagepicturemodel.Picture{}, core.Fail(pagepicturemodel.CodeMoved, "The website opened a different page than the one asked for.", 409)
+	}
 	picture.Path, picture.Size = path, request.Size
 	if picture.FailedRequests == nil {
 		picture.FailedRequests = []string{}
 	}
-	return picture, nil
+	return picture.Picture, nil
+}
+
+// samePage reports whether the browser is still on the page it was sent to. The
+// website may write the project's handle for its ID, and it forwards two former
+// addresses: the project map, and the review queue on the project's first page.
+func samePage(asked, reached, project, handle string) bool {
+	page := strings.TrimPrefix(asked, "/projects/"+project)
+	pages := []string{page}
+	if below, ok := strings.CutPrefix(page, "/map"); ok && (below == "" || strings.ContainsRune("/?#", rune(below[0]))) {
+		pages = append(pages, "/project"+below)
+	}
+	if !strings.HasPrefix(page, "/") && strings.Contains(page, "#review-") {
+		pages = append(pages, "/reviews"+page)
+	}
+	for _, home := range []string{"/projects/" + project, "/projects/" + handle} {
+		if below, ok := strings.CutPrefix(reached, home); ok && slices.Contains(pages, below) {
+			return true
+		}
+	}
+	return false
 }
