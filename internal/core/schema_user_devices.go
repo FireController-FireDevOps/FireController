@@ -43,9 +43,6 @@ const (
 	questionPushesDeviceIndexSQL = `CREATE INDEX question_pushes_device ON question_pushes(device_id)`
 )
 
-// UserDevicesStep upgrades jobs v18 to v19. Remove it after it is live.
-var UserDevicesStep = []string{userDevicesTableSQL, userDevicesUserIndexSQL, questionPushesTableSQL, questionPushesDueIndexSQL, questionPushesDeviceIndexSQL}
-
 // PushKey is the key this instance signs browser notifications with. It is
 // derived from the instance's signing key, so it is never stored by itself.
 func (s *Store) PushKey() (*ecdsa.PrivateKey, error) {

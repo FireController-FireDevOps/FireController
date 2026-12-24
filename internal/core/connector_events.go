@@ -19,9 +19,7 @@ import (
 const ConnectorEventsDomain = "connector_events"
 
 func (s *Store) EnsureConnectorEventsSchema(ctx context.Context) error {
-	return s.EnsureSchema(ctx, ConnectorEventsDomain, []string{
-		`ALTER TABLE connector_event_subscriptions ADD COLUMN last_reminder_at TEXT NOT NULL DEFAULT ''`,
-	})
+	return s.EnsureSchema(ctx, ConnectorEventsDomain)
 }
 
 // ConnectorEventSubscription is one stored subscription. ExpiresAt zero means

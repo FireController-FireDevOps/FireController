@@ -48,14 +48,3 @@ const jobLogJobIndexSQL = `CREATE INDEX job_log_job ON job_log(project_id,job_id
 // JobLogSinceKey says when this database started job_log, if it had jobs before:
 // their earlier status changes are not in their history.
 const JobLogSinceKey = "job_log:since"
-
-// JobFinishStep upgrades jobs v19 to v20. The clock only ran for active jobs, so
-// stopped ones take their last change as when they last moved. Remove it after it
-// is live.
-var JobFinishStep = []string{
-	jobFinishTableSQL, jobLogTableSQL, jobLogJobIndexSQL,
-	`INSERT INTO job_wait_clocks(project_id,job_id,quiet_since_unix)
-	SELECT project_id,id,unixepoch(updated_at) FROM jobs WHERE status IN ('blocked','parked')
-	ON CONFLICT(project_id,job_id) DO UPDATE SET quiet_since_unix=max(quiet_since_unix,excluded.quiet_since_unix)`,
-	`INSERT OR REPLACE INTO metadata(key,value) VALUES('` + JobLogSinceKey + `',strftime('%Y-%m-%dT%H:%M:%fZ','now'))`,
-}
