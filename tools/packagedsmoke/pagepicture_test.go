@@ -521,6 +521,19 @@ func waitPictureBrowserGroupAbsent(pid int) error {
 	}
 }
 
+// Check the kernel's exact process-group signal capability before stopping any
+// fixture browser. Signal zero does not stop or kill the group. There is no
+// safe numeric-PGID fallback if the original leader can exit and be reused.
+func probePictureBrowserGroupSignal(pidfd int, send func(int, unix.Signal, *unix.Siginfo, int) error) error {
+	if err := send(pidfd, 0, nil, unix.PIDFD_SIGNAL_PROCESS_GROUP); err != nil {
+		if errors.Is(err, unix.EINVAL) {
+			return fmt.Errorf("browser retirement smoke requires Linux 6.9+ PIDFD_SIGNAL_PROCESS_GROUP support (or a backport): %w", err)
+		}
+		return fmt.Errorf("cannot verify original browser process-group signal support: %w", err)
+	}
+	return nil
+}
+
 func disposeStoppedPictureBrowser(pid, pidfd int) error {
 	fds := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
 	if n, err := unix.Poll(fds, 0); err != nil {
@@ -608,11 +621,8 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	ask("/projects/p", 502, limit/2+2*time.Second)
 	ask("/projects/p", 200, limit)
 
-	failed := make(chan struct{})
-	go func() { defer close(failed); ask("/projects/p/jobs", 502, limit+2*time.Second) }()
-	if err := awaitPictureOpen(in.ctx, opened, failed); err != nil {
-		t.Fatal(err)
-	}
+	// Probe all exact current fixture children before inducing the stuck page
+	// or stopping any browser. An unsupported kernel cannot strand a stopped group.
 	childrenPath := fmt.Sprintf("/proc/%d/task/%d/children", process.pid, process.pid)
 	children, err := os.ReadFile(childrenPath)
 	if err != nil || len(strings.Fields(string(children))) == 0 {
@@ -622,7 +632,7 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 		pid, pidfd int
 		disposed   bool
 	}
-	var stopped []*stoppedBrowser
+	var browsers []*stoppedBrowser
 	for _, child := range strings.Fields(string(children)) {
 		id, err := strconv.Atoi(child)
 		if err != nil || id <= 1 {
@@ -638,11 +648,30 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 		if err != nil || !slices.Contains(strings.Fields(string(current)), child) || groupErr != nil || group != id {
 			t.Fatal("browser is no longer the service's isolated child", err, groupErr)
 		}
-		if err := unix.PidfdSendSignal(pidfd, unix.SIGSTOP, nil, 0); err != nil {
+		if err := probePictureBrowserGroupSignal(pidfd, unix.PidfdSendSignal); err != nil {
 			t.Fatal(err)
 		}
-		browser := &stoppedBrowser{pid: id, pidfd: pidfd}
-		stopped = append(stopped, browser)
+		browsers = append(browsers, &stoppedBrowser{pid: id, pidfd: pidfd})
+	}
+
+	failed := make(chan struct{})
+	go func() { defer close(failed); ask("/projects/p/jobs", 502, limit+2*time.Second) }()
+	if err := awaitPictureOpen(in.ctx, opened, failed); err != nil {
+		t.Fatal(err)
+	}
+	// A changed child census cannot inherit the previous group's capability proof.
+	current, err := os.ReadFile(childrenPath)
+	if err != nil || len(strings.Fields(string(current))) != len(browsers) {
+		t.Fatal("fixture browser children changed before stopping", err)
+	}
+	for _, browser := range browsers {
+		group, groupErr := unix.Getpgid(browser.pid)
+		if !slices.Contains(strings.Fields(string(current)), strconv.Itoa(browser.pid)) || groupErr != nil || group != browser.pid {
+			t.Fatal("browser is no longer the service's isolated child", groupErr)
+		}
+		if err := unix.PidfdSendSignal(browser.pidfd, unix.SIGSTOP, nil, 0); err != nil {
+			t.Fatal(err)
+		}
 		t.Cleanup(func() {
 			if !browser.disposed {
 				if err := disposeStoppedPictureBrowser(browser.pid, browser.pidfd); err != nil {
@@ -668,7 +697,7 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	case <-in.ctx.Done():
 		t.Fatal("retirement watchdog did not terminate the service within the test budget")
 	}
-	for _, browser := range stopped {
+	for _, browser := range browsers {
 		if err := disposeStoppedPictureBrowser(browser.pid, browser.pidfd); err != nil {
 			t.Fatal(err)
 		}
@@ -681,6 +710,32 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 }
 
 // Inert harness regressions: no installed browser or daemon is needed.
+func TestPictureBrowserGroupSignalPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		result     error
+		diagnostic string
+	}{
+		{"supported", nil, ""},
+		{"older kernel", unix.EINVAL, "Linux 6.9+ PIDFD_SIGNAL_PROCESS_GROUP"},
+		{"unavailable", unix.EPERM, "cannot verify original browser process-group signal support"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			err := probePictureBrowserGroupSignal(42, func(fd int, signal unix.Signal, info *unix.Siginfo, flags int) error {
+				calls++
+				if fd != 42 || signal != 0 || info != nil || flags != unix.PIDFD_SIGNAL_PROCESS_GROUP {
+					t.Fatal("preflight must probe only the exact original group without sending a signal")
+				}
+				return tc.result
+			})
+			if calls != 1 || !errors.Is(err, tc.result) || tc.diagnostic != "" && !strings.Contains(err.Error(), tc.diagnostic) {
+				t.Fatalf("unexpected preflight result: calls=%d, error=%v", calls, err)
+			}
+		})
+	}
+}
+
 func TestPictureHarnessBoundsMissingOpenAndHTTP(t *testing.T) {
 	opened, completed := make(chan struct{}), make(chan struct{})
 	close(completed)
