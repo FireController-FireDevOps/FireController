@@ -34,10 +34,10 @@ func ValidateOperationWaitsSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		o, err := readOperationBase(ctx, tx, project, operation)
-		if err != nil {
-			return err
+		if err == nil {
+			err = validateOperationWaitHistory(ctx, tx, o)
 		}
-		if err := validateOperationWaitHistory(ctx, tx, o); err != nil {
+		if err = PassReportedOperation(ctx, tx, err, operation); err != nil {
 			return err
 		}
 	}

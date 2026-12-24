@@ -144,11 +144,11 @@ func ValidateIntentRebindingSnapshot(ctx context.Context, q EvidenceQuery) error
 			return waitUnavailable()
 		}
 		lineage, err := readIntentLineage(ctx, q, project, id.String)
-		if err != nil {
-			return err
+		if err == nil && lineage == nil {
+			err = waitUnavailable()
 		}
-		if lineage == nil {
-			return waitUnavailable()
+		if err = PassReportedOperation(ctx, q, err, id.String); err != nil {
+			return err
 		}
 	}
 	return rows.Err()

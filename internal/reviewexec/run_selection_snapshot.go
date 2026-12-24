@@ -95,11 +95,11 @@ func ValidateSelectionSnapshot(ctx context.Context, q EvidenceQuery) error {
 			}
 			if r.State == "selected" {
 				o, err := readOperation(ctx, q, r.ProjectID, r.OperationID)
-				if err != nil {
-					return err
+				if err == nil && (o.ID != r.OperationID || !sha.MatchString(o.HeadSHA) || o.Revision < 1 || !slices.Contains([]string{"queued", "preparing", "posting", "active", "uncertain", "held", "failed", "completed", "cancelled", "rate_limited"}, o.State) || !roundTime(o.CreatedAt) || !roundTime(o.UpdatedAt) || o.ProjectID != r.ProjectID || o.ActorID != r.ActorID || o.WorkerID != r.WorkerID || o.Channel != r.Channel || o.ConfigurationRevision != r.ConfigurationRevision || o.PolicyRevision != r.PolicyRevision || o.CapabilityFingerprint != r.CapabilityFingerprint || !slices.Contains(c.Queue, o.PullNumber) || r.ExpectedPullNumber != 0 && r.ExpectedPullNumber != o.PullNumber) {
+					err = runUnavailable()
 				}
-				if o.ID != r.OperationID || !sha.MatchString(o.HeadSHA) || o.Revision < 1 || !slices.Contains([]string{"queued", "preparing", "posting", "active", "uncertain", "held", "failed", "completed", "cancelled", "rate_limited"}, o.State) || !roundTime(o.CreatedAt) || !roundTime(o.UpdatedAt) || o.ProjectID != r.ProjectID || o.ActorID != r.ActorID || o.WorkerID != r.WorkerID || o.Channel != r.Channel || o.ConfigurationRevision != r.ConfigurationRevision || o.PolicyRevision != r.PolicyRevision || o.CapabilityFingerprint != r.CapabilityFingerprint || !slices.Contains(c.Queue, o.PullNumber) || r.ExpectedPullNumber != 0 && r.ExpectedPullNumber != o.PullNumber {
-					return runUnavailable()
+				if err = PassReportedOperation(ctx, q, err, r.OperationID); err != nil {
+					return err
 				}
 			}
 			last = k.id

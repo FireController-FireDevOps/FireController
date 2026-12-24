@@ -354,65 +354,8 @@ func validateHostedContinuationSnapshotPage(ctx context.Context, tx *sql.Tx, all
 		return err
 	}
 	for _, c := range all {
-		a, err := readAttempt(ctx, tx, c.Project, c.Root)
-		if err != nil {
+		if err := PassReportedOperation(ctx, tx, validateHostedContinuationRecord(ctx, tx, c, audits), c.Operation); err != nil {
 			return err
-		}
-		o, err := readOperationBase(ctx, tx, c.Project, c.Operation)
-		if err != nil {
-			return err
-		}
-		if a.OperationID != o.ID || a.Anchor == nil || encoded(*a.Anchor) != c.AnchorJSON || o.Channel != "hosted" || a.Revision < c.Revision || o.ConfigurationRevision != c.Configuration || o.PolicyRevision != c.Policy {
-			return waitUnavailable()
-		}
-		audit := audits[c.auditKey()]
-		if !continuationQualifiedMatches(c, audit.qualified) || !continuationReleaseMatches(c, audit.released) {
-			return waitUnavailable()
-		}
-		if err := validateContinuationRequest(ctx, tx, c); err != nil {
-			return err
-		}
-		var state, reason, external string
-		var n int
-		if err = tx.QueryRowContext(ctx, `SELECT state,reason,external_id FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, c.Root, c.Revision).Scan(&state, &reason, &external); err != nil {
-			return err
-		}
-		if state != "failed" || reason != HostedFinishedIncompleteReason || external != a.ExternalID {
-			return waitUnavailable()
-		}
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_hosted_continuations WHERE child_operation=?`, c.Operation).Scan(&n); err != nil {
-			return err
-		}
-		if n != 0 {
-			return waitUnavailable()
-		}
-		if c.Selection != "" {
-			r, err := readRun(ctx, tx, c.Project, c.Selection)
-			if err != nil {
-				return err
-			}
-			if r.Channel != "hosted" || r.ExpectedPullNumber != c.Anchor.PullNumber || r.ConfigurationRevision != c.Configuration || r.PolicyRevision != c.Policy || r.OperationID != c.Child {
-				return waitUnavailable()
-			}
-			var basis string
-			var scheduling int64
-			if err = tx.QueryRowContext(ctx, `SELECT basis_sha256,scheduling_revision FROM review_automatic_selections WHERE project_id=? AND selection_id=?`, c.Project, c.Selection).Scan(&basis, &scheduling); err != nil {
-				return err
-			}
-			if basis != continuationBasis(c) || scheduling != c.Scheduling {
-				return waitUnavailable()
-			}
-		} else if c.Child != "" {
-			return waitUnavailable()
-		}
-		if c.Child != "" {
-			child, err := readOperationBase(ctx, tx, c.Project, c.Child)
-			if err != nil {
-				return err
-			}
-			if child.Channel != "hosted" || child.PullNumber != c.Anchor.PullNumber || child.HeadSHA != c.Anchor.CandidateSHA {
-				return waitUnavailable()
-			}
 		}
 	}
 	return nil
@@ -607,4 +550,68 @@ OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE attempt_id=?)
 OR EXISTS(SELECT 1 FROM events e JOIN review_operations o ON o.id=e.resource_id AND o.project_id=e.project_id WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.requested' AND o.channel='hosted' AND o.pull_number=? AND o.id<>? AND o.id<>?)
 OR EXISTS(SELECT 1 FROM events e JOIN review_selections s ON s.id=e.resource_id AND s.project_id=e.project_id WHERE e.project_id=? AND e.sequence>? AND e.event_type='review.selection_requested' AND s.channel='hosted' AND s.id<>? AND NOT EXISTS(SELECT 1 FROM review_automatic_selections auto WHERE auto.project_id=s.project_id AND auto.selection_id=s.id) AND s.expected_pull_number=?)`, c.Project, pull, c.Operation, c.Child, c.Root, c.Project, c.Event, pull, c.Operation, c.Child, c.Project, c.Event, c.Selection, pull).Scan(&occupied)
 	return occupied, err
+}
+
+func validateHostedContinuationRecord(ctx context.Context, tx *sql.Tx, c *hostedContinuation, audits map[continuationAuditKey]continuationAuditPair) error {
+	a, err := readAttempt(ctx, tx, c.Project, c.Root)
+	if err != nil {
+		return err
+	}
+	o, err := readOperationBase(ctx, tx, c.Project, c.Operation)
+	if err != nil {
+		return err
+	}
+	if a.OperationID != o.ID || a.Anchor == nil || encoded(*a.Anchor) != c.AnchorJSON || o.Channel != "hosted" || a.Revision < c.Revision || o.ConfigurationRevision != c.Configuration || o.PolicyRevision != c.Policy {
+		return waitUnavailable()
+	}
+	audit := audits[c.auditKey()]
+	if !continuationQualifiedMatches(c, audit.qualified) || !continuationReleaseMatches(c, audit.released) {
+		return waitUnavailable()
+	}
+	if err := validateContinuationRequest(ctx, tx, c); err != nil {
+		return err
+	}
+	var state, reason, external string
+	var n int
+	if err = tx.QueryRowContext(ctx, `SELECT state,reason,external_id FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, c.Root, c.Revision).Scan(&state, &reason, &external); err != nil {
+		return err
+	}
+	if state != "failed" || reason != HostedFinishedIncompleteReason || external != a.ExternalID {
+		return waitUnavailable()
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_hosted_continuations WHERE child_operation=?`, c.Operation).Scan(&n); err != nil {
+		return err
+	}
+	if n != 0 {
+		return waitUnavailable()
+	}
+	if c.Selection != "" {
+		r, err := readRun(ctx, tx, c.Project, c.Selection)
+		if err != nil {
+			return err
+		}
+		if r.Channel != "hosted" || r.ExpectedPullNumber != c.Anchor.PullNumber || r.ConfigurationRevision != c.Configuration || r.PolicyRevision != c.Policy || r.OperationID != c.Child {
+			return waitUnavailable()
+		}
+		var basis string
+		var scheduling int64
+		if err = tx.QueryRowContext(ctx, `SELECT basis_sha256,scheduling_revision FROM review_automatic_selections WHERE project_id=? AND selection_id=?`, c.Project, c.Selection).Scan(&basis, &scheduling); err != nil {
+			return err
+		}
+		if basis != continuationBasis(c) || scheduling != c.Scheduling {
+			return waitUnavailable()
+		}
+	} else if c.Child != "" {
+		return waitUnavailable()
+	}
+	if c.Child != "" {
+		child, err := readOperationBase(ctx, tx, c.Project, c.Child)
+		if err != nil {
+			return err
+		}
+		if child.Channel != "hosted" || child.PullNumber != c.Anchor.PullNumber || child.HeadSHA != c.Anchor.CandidateSHA {
+			return waitUnavailable()
+		}
+	}
+	return nil
 }

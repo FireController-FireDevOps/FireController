@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 func manifestHash(m Manifest) (string, error) {
@@ -193,6 +194,33 @@ func setAsideDiskBytes(ctx context.Context, path string) (int64, error) {
 	return total, nil
 }
 
+const managedUsableBundlesSQL = `FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained' AND NOT EXISTS(SELECT 1 FROM managed_backup_unusable u WHERE u.bundle_id=managed_backup_bundles.id AND u.destination=managed_backup_bundles.destination AND u.source_instance_id=managed_backup_bundles.source_instance_id AND u.manifest_sha256=managed_backup_bundles.manifest_sha256)`
+
+// managedExcessBundleSQL picks the newest copy past the keep count, leaving out
+// the one copy kept from before a review record was damaged.
+const managedExcessBundleSQL = `SELECT id,destination,source_instance_id,manifest_sha256,state FROM (SELECT sequence,id,destination,source_instance_id,manifest_sha256,state ` + managedUsableBundlesSQL + ` ORDER BY sequence DESC LIMIT -1 OFFSET ?) WHERE id<>? ORDER BY sequence DESC LIMIT 1`
+
+// newestUndamagedBundle is the newest copy from before the oldest review record
+// that is still reported as unreadable, or "" when there is none. That copy may
+// be the only place where the record can still be read, so retention keeps it
+// beside its normal count until the report is resolved. A copy made before the
+// report passed the full checks, so it can't hold that damage.
+func (m *Manager) newestUndamagedBundle(ctx context.Context) (string, error) {
+	since, err := reviewexec.OldestReportedUnreadable(ctx, m.store.DB())
+	if err != nil {
+		return "", unavailable()
+	}
+	if since == "" {
+		return "", nil
+	}
+	var id string
+	err = m.store.DB().QueryRowContext(ctx, `SELECT id `+managedUsableBundlesSQL+` AND created_at<? ORDER BY sequence DESC LIMIT 1`, m.config.Destination, m.store.InstanceID(), since).Scan(&id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", unavailable()
+	}
+	return id, nil
+}
+
 func (m *Manager) retainPass(ctx context.Context) (result error) {
 	started := time.Now()
 	phase := "admission"
@@ -222,8 +250,12 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
+	undamaged, err := m.newestUndamagedBundle(ctx)
+	if err != nil {
+		return err
+	}
 	var candidate int
-	if err := m.store.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained' AND NOT EXISTS(SELECT 1 FROM managed_backup_unusable u WHERE u.bundle_id=managed_backup_bundles.id AND u.destination=managed_backup_bundles.destination AND u.source_instance_id=managed_backup_bundles.source_instance_id AND u.manifest_sha256=managed_backup_bundles.manifest_sha256) ORDER BY sequence DESC LIMIT 1 OFFSET ?)`, m.config.Destination, m.store.InstanceID(), keep).Scan(&candidate); err != nil {
+	if err := m.store.DB().QueryRowContext(ctx, `SELECT EXISTS(`+managedExcessBundleSQL+`)`, m.config.Destination, m.store.InstanceID(), keep, undamaged).Scan(&candidate); err != nil {
 		return unavailable()
 	}
 	if candidate == 0 {
@@ -249,7 +281,7 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 			return unavailable()
 		}
 		var b ownedBundle
-		err := m.store.DB().QueryRowContext(ctx, `SELECT id,destination,source_instance_id,manifest_sha256,state FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained' AND NOT EXISTS(SELECT 1 FROM managed_backup_unusable u WHERE u.bundle_id=managed_backup_bundles.id AND u.destination=managed_backup_bundles.destination AND u.source_instance_id=managed_backup_bundles.source_instance_id AND u.manifest_sha256=managed_backup_bundles.manifest_sha256) ORDER BY sequence DESC LIMIT 1 OFFSET ?`, m.config.Destination, m.store.InstanceID(), keep).Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state)
+		err := m.store.DB().QueryRowContext(ctx, managedExcessBundleSQL, m.config.Destination, m.store.InstanceID(), keep, undamaged).Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state)
 		if errors.Is(err, sql.ErrNoRows) {
 			if oversized {
 				return errManagedRetentionSafetyFloor

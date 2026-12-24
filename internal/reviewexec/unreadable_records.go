@@ -41,7 +41,7 @@ func storedRecordRefused(err error) bool {
 	if automaticProjectRefused(err) || errors.As(err, &failure) {
 		return failure == nil || failure.Code == "storage_unavailable" || failure.Code == "not_found"
 	}
-	return strings.HasPrefix(err.Error(), "sql: Scan error on column")
+	return strings.HasPrefix(err.Error(), "sql: Scan error on column") || strings.Contains(err.Error(), "malformed JSON")
 }
 
 // refuseRow keeps an unreadable row with the project or request being handled.
@@ -159,7 +159,7 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 		if record.operation != "" {
 			detail += "Request " + record.operation + ". "
 		}
-		if err := e.reportRecordFault(ctx, "review_record_unreadable/"+key, detail+record.cause); err != nil {
+		if err := e.reportRecordFault(ctx, unreadableSubject+key, detail+record.cause); err != nil {
 			slog.WarnContext(ctx, "Unreadable review record not reported", "project_id", record.project, "error", err)
 			e.unreadableMu.Lock()
 			delete(e.unreadableNext, key)
