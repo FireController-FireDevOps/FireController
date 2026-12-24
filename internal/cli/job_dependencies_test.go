@@ -47,6 +47,8 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 		{"quiet", []string{"--quiet-timeout-seconds", "3600", "--evidence", "proof:one"}, `{"expected_revision":7,"quiet_timeout_seconds":3600,"progress":{"evidence":["proof:one"]}}`},
 		{"done when", []string{"--done-when", "People use it", "--needs-check", "true"}, `{"expected_revision":7,"done_when":"People use it","needs_check":true}`},
 		{"result", []string{"--status", "completed", "--result", "Built", "--how-checked", "Ran it"}, `{"expected_revision":7,"status":"completed","result":{"delivered":"Built","how_checked":"Ran it"}}`},
+		{"done", []string{"--status", "completed", "--result", "Built", "--change-size", "small", "--what-changed", "Faster"}, `{"expected_revision":7,"status":"completed","what_changed":{"title":"Faster","body":"","size":"small"},"result":{"delivered":"Built"}}`},
+		{"dropped", []string{"--drop", "replaced", "--replaced-by", "job-next", "--drop-note", "It does both"}, `{"expected_revision":7,"dropped":{"reason":"replaced","note":"It does both","replaced_by":"job-next"}}`},
 		{"approved work", []string{"--approved-work", ""}, `{"expected_revision":7,"approved_work":""}`},
 		{"check off", []string{"--needs-check", "false", "--check-off-reason", "Obsolete"}, `{"expected_revision":7,"needs_check":false,"check_off_reason":"Obsolete"}`},
 		{"check", []string{"--check-matches", "false", "--check-note", "A part is missing"}, `{"expected_revision":7,"check":{"matches":false,"note":"A part is missing"}}`},

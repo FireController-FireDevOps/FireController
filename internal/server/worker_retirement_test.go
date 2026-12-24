@@ -229,6 +229,11 @@ func TestWorkerChatLifecycleNotifiesCoordinator(t *testing.T) {
 	}
 }
 
+func finishJob(t *testing.T, f *fixture, base, token, actor, id string) {
+	t.Helper()
+	retirementJSON(t, f, "PATCH", base+"/jobs/"+id, token, actor, map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}, 200)
+}
+
 func TestWorkerRetirementBlockersCleanupHistoryAndActiveTargets(t *testing.T) {
 	f, project, actor, target := retirementFixture(t)
 	base := "/api/v1/projects/" + project
@@ -237,7 +242,8 @@ func TestWorkerRetirementBlockersCleanupHistoryAndActiveTargets(t *testing.T) {
 	f.grant(t, project, writer, true)
 	replacement := f.worker(t, project, "Replacement")
 	job := retirementJSON(t, f, "POST", base+"/jobs", writer, actor, map[string]any{"title": "Unfinished", "worker_id": target}, 201)["id"].(string)
-	completed := retirementJSON(t, f, "POST", base+"/jobs", writer, actor, map[string]any{"title": "Historical", "worker_id": target, "status": "completed"}, 201)["id"].(string)
+	completed := retirementJSON(t, f, "POST", base+"/jobs", writer, actor, map[string]any{"title": "Historical", "worker_id": target}, 201)["id"].(string)
+	finishJob(t, f, base, writer, actor, completed)
 	createNote := func(worker, job string) string {
 		return retirementJSON(t, f, "POST", base+"/notes", writer, actor, map[string]any{"worker_id": worker, "job_id": job, "phase": "", "kind": "reminder", "body": "Retained reminder"}, 201)["id"].(string)
 	}
@@ -308,10 +314,10 @@ func TestWorkerRetirementBlockersCleanupHistoryAndActiveTargets(t *testing.T) {
 	}
 	// Historical corrections stay available, while reopening/attaching new
 	// unfinished work and sending to or from the retired identity are refused.
-	retirementJSON(t, f, "PATCH", base+"/jobs/"+completed, writer, actor, map[string]any{"expected_revision": 1, "brief": "Historical correction"}, 200)
+	retirementJSON(t, f, "PATCH", base+"/jobs/"+completed, writer, actor, map[string]any{"expected_revision": 2, "brief": "Historical correction"}, 200)
 	for _, call := range []struct{ method, route, acting, body string }{
 		{"POST", base + "/jobs", actor, `{"title":"New","worker_id":"` + target + `"}`},
-		{"PATCH", base + "/jobs/" + completed, actor, `{"expected_revision":2,"status":"active"}`},
+		{"PATCH", base + "/jobs/" + completed, actor, `{"expected_revision":3,"status":"active"}`},
 		{"PATCH", base + "/notes/" + direct, actor, `{"expected_revision":2,"status":"pending"}`},
 		{"POST", base + "/notes", actor, `{"worker_id":"` + target + `","job_id":"","phase":"","kind":"reminder","body":"New"}`},
 		{"POST", base + "/notes", actor, `{"worker_id":"","job_id":"` + completed + `","phase":"","kind":"reminder","body":"New"}`},
@@ -514,7 +520,9 @@ func TestWorkerRetirementNoteBlockersDeduplicateAndKeepScope(t *testing.T) {
 	base := "/api/v1/projects/" + project
 	other := f.worker(t, project, "Other")
 	job := func(worker string) string {
-		return retirementJSON(t, f, "POST", base+"/jobs", f.admin, actor, map[string]any{"title": "Retained job", "worker_id": worker, "status": "completed"}, 201)["id"].(string)
+		id := retirementJSON(t, f, "POST", base+"/jobs", f.admin, actor, map[string]any{"title": "Retained job", "worker_id": worker}, 201)["id"].(string)
+		finishJob(t, f, base, f.admin, actor, id)
+		return id
 	}
 	note := func(worker, job string) string {
 		return retirementJSON(t, f, "POST", base+"/notes", f.admin, actor, map[string]any{"worker_id": worker, "job_id": job, "phase": "", "kind": "reminder", "body": "Retained note"}, 201)["id"].(string)

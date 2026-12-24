@@ -30,6 +30,10 @@
   border-color: transparent;
   background: var(--fc-completed_background, #dfe8dc);
 }
+.job-dropped {
+  border-color: transparent;
+  background: var(--fc-parked_background, #e9e4da);
+}
 .job-result > h3 + * {
   margin-bottom: 7px;
 }

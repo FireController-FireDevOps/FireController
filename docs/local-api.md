@@ -110,7 +110,7 @@ Routes below are relative to `/api/v1/projects/{project_id}`.
 
 The list-only `status=open` filter selects `active`, `blocked` and `parked` jobs in that priority order, with IDs ordered within each status across pages. It supports the same optional worker filter; cursors remain bound to the selected filters. Omitted or specific-status filters retain ID ordering. `open` is not a stored job status and mutations refuse it. The CLI and `jobs_list`/`jobs_assigned` MCP reads accept the same filter.
 
-Statuses are `active`, `parked`, `blocked` and `completed`; creation defaults to `active`. Title is bounded to 240 bytes and brief to 32 KiB. Assignments reference workers in the selected project. Creation starts revision 1. A guarded edit atomically changes the job, appends history/event metadata and stores its receipt; a losing revision race writes none of them. An empty worker ID clears an assignment on edit.
+Statuses are `active`, `parked`, `blocked` and `completed`; creation defaults to `active` and can't be `completed`. Title is bounded to 240 bytes and brief to 32 KiB. Assignments reference workers in the selected project. Creation starts revision 1. A guarded edit atomically changes the job, appends history/event metadata and stores its receipt; a losing revision race writes none of them. An empty worker ID clears an assignment on edit.
 
 ## Current job progress
 
@@ -188,7 +188,7 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
 
-[How a job finishes](job-finish.md) owns `done_when`, `needs_check`, `result` and `check` on job writes, and `finish` on job reads.
+[How a job finishes](job-finish.md) owns `done_when`, `needs_check`, `result`, `check` and `dropped` on job writes, and `finish` on job reads.
 
 ## Project search
 

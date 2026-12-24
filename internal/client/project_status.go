@@ -106,6 +106,8 @@ type JobChange struct {
 	Body                    string `json:"body"`
 	At                      string `json:"at"`
 	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
+	// Size is big, or small for a one-liner under Smaller changes.
+	Size string `json:"size,omitempty"`
 }
 
 type JobChanges struct {

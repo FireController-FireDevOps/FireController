@@ -33,9 +33,11 @@ func TestWorkerNameReusePreservesRetiredHistoriesAndReceipts(t *testing.T) {
 	}
 	completedJob := func(id string) string {
 		t.Helper()
-		return retirementJSON(t, f, "POST", base+"/jobs", writer, actor, map[string]any{
-			"title": "Completed work", "worker_id": id, "status": "completed",
+		job := retirementJSON(t, f, "POST", base+"/jobs", writer, actor, map[string]any{
+			"title": "Completed work", "worker_id": id,
 		}, http.StatusCreated)["id"].(string)
+		finishJob(t, f, base, writer, actor, job)
+		return job
 	}
 
 	const originalRename = `{"expected_name":"Retiring","name":"Shared"}`

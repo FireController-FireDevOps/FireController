@@ -521,9 +521,15 @@ func TestOpenJobFiltersThroughMCP(t *testing.T) {
 		if i == 4 {
 			worker = f.recipient
 		}
+		created := status
+		if status == "completed" {
+			created = "active"
+		}
 		var receipt client.JobReceipt
-		decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": fmt.Sprintf("open-fixture-%d", i), "title": "Job", "worker_id": worker, "status": status}), &receipt)
-		if status != "completed" {
+		decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": fmt.Sprintf("open-fixture-%d", i), "title": "Job", "worker_id": worker, "status": created}), &receipt)
+		if status == "completed" {
+			decodeResult(t, call(t, session, "job_update", map[string]any{"idempotency_key": "open-fixture-done", "job_id": receipt.ID, "expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), &receipt)
+		} else {
 			expected[receipt.ID] = worker
 		}
 	}

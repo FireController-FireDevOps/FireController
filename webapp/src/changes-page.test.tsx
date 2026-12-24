@@ -57,6 +57,16 @@ it('shows each change with its job', () => {
   expect(page([{ ...change('job_one', new Date()), at_is_latest_possible_start: true }])).toContain('by ');
 });
 
+it('folds the small changes of a day away', () => {
+  const small = { ...change('job_two', new Date()), size: 'small' as const };
+  const html = page([change('job_one', new Date()), small]);
+  expect(html).toMatch(/<h4>Title &lt;job_one&gt;<\/h4>.*<details.*Smaller changes \(1\).*Title &lt;job_two&gt;/su);
+  expect(html.match(/<h4>/gu)).toHaveLength(1);
+  // A day with only small ones says so without an empty list.
+  expect(page([small])).not.toContain('class="job-list"');
+  expect(page([change('job_one', new Date())])).not.toContain('Smaller changes');
+});
+
 afterEach(() => vi.unstubAllGlobals());
 
 async function readChanges(value: unknown) {

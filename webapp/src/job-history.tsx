@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { dropReasons } from './job-finish';
 import { EditorialMarkdown } from './editorial-markdown';
 import { WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
@@ -49,6 +50,12 @@ function headline(entry: JobLogEntry, who: ReactNode): ReactNode {
       return <>{who} asked for a check before it can finish</>;
     case 'check_dropped':
       return <>{who} switched the check off</>;
+    case 'dropped':
+      return (
+        <>
+          {who} dropped it: {dropReasons[entry.detail as keyof typeof dropReasons] ?? entry.detail}
+        </>
+      );
     case 'result':
       return <>{who} recorded the result</>;
     case 'check_matches':
@@ -78,7 +85,7 @@ function headline(entry: JobLogEntry, who: ReactNode): ReactNode {
 /** Kinds whose text the headline already says, or that have none. */
 const headlineOnly = new Set(['status', 'assigned']);
 /** Kinds whose detail is a marker, not words. */
-const markedDetail = new Set(['created', 'check_matches', 'check_differs']);
+const markedDetail = new Set(['created', 'dropped', 'check_matches', 'check_differs']);
 const detailLabels: Record<string, string> = {
   update: 'Next',
   result: 'How it was checked',

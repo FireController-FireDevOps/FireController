@@ -47,7 +47,7 @@ import { WorkerCoordinationView, NotesView, NoteView, NoteRevisionView } from '.
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
-import { JobFinish } from './job-finish';
+import { dropReasons, JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
 import './job-list.css';
@@ -1957,7 +1957,7 @@ export function Jobs() {
             <option value="active">Active</option>
             <option value="parked">Parked</option>
             <option value="blocked">Blocked</option>
-            <option value="completed">Completed</option>
+            <option value="completed">Closed</option>
           </select>
         </label>
         <JobWorkerFilter selected={filters.workerID} select={(workerID) => select({ ...filters, workerID })} />
@@ -2021,10 +2021,10 @@ function JobList({ filters }: { filters: JobFilters }) {
             ))}
           </JobGroup>
         )}
-        {[...new Set(jobs.map((job) => job.status))].map((group) => (
-          <JobGroup key={group} title={jobStatusLabels[group]}>
+        {jobGroups(jobs).map((group) => (
+          <JobGroup key={group} title={group}>
             {jobs
-              .filter((job) => job.status === group)
+              .filter((job) => jobStateLabel(job) === group)
               .map((job) => (
                 <JobRow
                   key={job.id}
@@ -2047,6 +2047,17 @@ const jobStatusLabels: Record<JobSummary['status'], string> = {
   parked: 'Parked',
   completed: 'Completed',
 };
+/** Jobs closed before they said how keep the plain "Completed". */
+function jobStateLabel({ status, closed_as }: Pick<JobSummary, 'status' | 'closed_as'>) {
+  if (closed_as) return closed_as === 'done' ? 'Done' : 'Dropped';
+  return jobStatusLabels[status];
+}
+/** The groups in the order the jobs came, with how closed jobs ended last. */
+function jobGroups(jobs: JobSummary[]) {
+  const closed = ['Done', 'Dropped', 'Completed'];
+  const groups = [...new Set(jobs.map(jobStateLabel))];
+  return [...groups.filter((group) => !closed.includes(group)), ...closed.filter((group) => groups.includes(group))];
+}
 function JobGroup({ title, hot = false, children }: { title: string; hot?: boolean; children: ReactNode }) {
   return (
     <section className={`job-group${hot ? ' job-group-hot' : ''}`} aria-label={title}>
@@ -2076,6 +2087,11 @@ function JobRow({
         <p className="job-flag">
           {questions === 1 ? '1 question' : `${questions} questions`} for you
           {job.status === 'active' && ', the rest carries on'}
+        </p>
+      )}
+      {job.drop_reason && (
+        <p className="job-reason status-parked">
+          <strong>Why</strong> {dropReasons[job.drop_reason]}
         </p>
       )}
       {job.blocker && (
@@ -2261,7 +2277,9 @@ function JobStanding({ job }: { job: Job }) {
   return waiting ? (
     <span className="job-state job-state-hot">Needs you</span>
   ) : (
-    <span className={`job-state status-${job.status}`}>{jobStatusLabels[job.status]}</span>
+    <span className={`job-state status-${job.finish?.closed_as === 'dropped' ? 'parked' : job.status}`}>
+      {jobStateLabel({ status: job.status, closed_as: job.finish?.closed_as })}
+    </span>
   );
 }
 export function ChecklistItems({ items }: { items: ChecklistItem[] }) {

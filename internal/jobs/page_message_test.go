@@ -252,9 +252,9 @@ func TestUnansweredMessageFollowsTheJob(t *testing.T) {
 	// finish.
 	f.edit(job, f.asker, 200, "", map[string]any{"worker_id": "", "status": "parked"})
 	left := f.write(sam, job, "Still here?", "")
-	f.edit(job, f.asker, 409, "messages_waiting", map[string]any{"status": "completed"})
+	f.edit(job, f.asker, 409, "messages_waiting", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	f.want(f.agent("PUT", "/roles/coordinator", "", map[string]any{"expected_revision": 0, "worker_id": f.asker}), 200, "")
-	f.edit(job, f.asker, 200, "", map[string]any{"status": "completed"})
+	f.edit(job, f.asker, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	if f.open(f.asker) != 1 {
 		t.Fatal("the coordinator did not get the waiting message")
 	}
@@ -269,7 +269,7 @@ func TestUnansweredMessageFollowsTheJob(t *testing.T) {
 		if coordinator != "" {
 			f.want(f.agent("PUT", "/roles/coordinator", "", map[string]any{"expected_revision": 1 + revision, "worker_id": coordinator}), 200, "")
 		}
-		f.edit(ending, f.builder, 200, "", map[string]any{"worker_id": "", "status": "completed"})
+		f.edit(ending, f.builder, 200, "", map[string]any{"worker_id": "", "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 		holder := f.builder
 		if coordinator != "" {
 			holder = coordinator
@@ -282,7 +282,8 @@ func TestUnansweredMessageFollowsTheJob(t *testing.T) {
 	f.want(f.agent("PUT", "/roles/coordinator", "", map[string]any{"expected_revision": 3, "worker_id": ""}), 200, "")
 
 	// A finished job keeps its agent. Without one, nobody would ever take it.
-	done := f.job("", "completed")
+	done := f.job("", "active")
+	f.edit(done, f.asker, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	f.want(f.browse(sam, "POST", f.pages(), map[string]any{"page": "job", "page_id": done, "question": "Why?"}), 409, "no_role_holder")
 	if to := f.page(sam, done).To; to.Kind != "nobody" {
 		t.Fatalf("a finished job without an agent goes to %+v", to)
