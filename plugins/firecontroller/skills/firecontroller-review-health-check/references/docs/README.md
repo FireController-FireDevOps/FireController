@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/633ae28a06c61175e757f107d7a95acded772521/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/a766526f29269718b382aa036dbf8e3723127091/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -45,6 +45,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Rebuilding after a lost server](rebuild-lost-server.md): what to keep away from the server, the steps from backup to running service, and how long they took in practice.
 - [Restoring an old backup](restore-old-backup.md): find and build the release that wrote it, restore, then move it forward.
 - [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
+- [Computer health](computer-health.md): memory and disk readings from the computers that run agents, and what FireController does when one gets short.
 - [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
 - [Build publication and deployment](releases.md): tested GHCR images, native client bundles and explicit rollout limits.
 - [Client updates](client-updates.md): how each machine's `fc`, `fcmcp` and `fc-wake` follow the release the service carries.

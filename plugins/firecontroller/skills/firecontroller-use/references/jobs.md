@@ -60,7 +60,7 @@ Create a separate job, added as a `job` blocker where it gates this one, when ne
 
 ## Edit only what changed
 
-`job_update` takes a partial `progress` object with optional `summary`, `next` and `evidence`. CLI `--progress` writes summary; omitted fields stay unchanged. Explicit empty values clear old next/evidence. For typed waits, use `add_blocker` or `clear_blocker` (CLI `--add-blocker` or `--clear-blocker`), not the progress object. Use current revisions and retain the exact request/key if its result is unknown.
+`job_update` takes a partial `progress` object with optional `summary`, `next` and `evidence`. CLI `--progress` writes summary; omitted fields stay unchanged. Explicit empty values clear old next/evidence. For typed waits, use `add_blocker` or `clear_blocker` (CLI `--add-blocker` or `--clear-blocker`), not the progress object. To sleep until a command ends, add `{"kind":"command","command_id":"ID","wait_seconds":7200,"text":"what is running"}` with the ID your command runner gave you. Use current revisions and retain the exact request/key if its result is unknown.
 
 For one checklist completion/reopen, use `jobs checklist-item JOB_ID ITEM_ID --done true|false --expect-checklist-revision N --key KEY` / `job_checklist_item_update`. For a checklist item ID that starts with `-`, put the flags before `--` and pass both IDs after it: `jobs checklist-item --done true|false --expect-checklist-revision N --key KEY -- JOB_ID ITEM_ID`. The checklist revision and remaining item IDs are in the job read; full replacement is for restructuring. Checklist edits do not advance the job revision.
 

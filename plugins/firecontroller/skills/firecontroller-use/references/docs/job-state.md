@@ -23,12 +23,24 @@ An actionable job with one or more live blockers shows as blocked. New writes ad
 | `job` | `job_id` | The same-project prerequisite completes. A completed prerequisite and dependency cycles are refused. |
 | `pr_merged` | `pull_number` | GitHub confirms a merge in the project's bound repository. A closed, unmerged PR leaves the wait open for an explicit decision. |
 | `ci` | `pull_number` | The PR's current comparison passes the verified required gate for the repository's final branch. A push moves the comparison. Closed and merged PRs also end this wait, with the outcome recorded when passing CI was unproven. |
+| `command` | `command_id`, `wait_seconds`, `text` | A long command on the worker's machine ends, or the time limit passes. See [Sleeping while a command runs](#sleeping-while-a-command-runs). |
 | `person` | `worker_id`, `text` | A project writer records the named worker's answer in a clear request. A named worker without project write access sends their answer to a project writer. |
 | `text` | `text` | A project writer clears it by ID. |
 
 GitHub waits use the [existing observer](github-observation.md). A blocker can cause observation of an unqueued PR without enrolling it for review. Missing capability, unknown gate authority, stale comparisons and failed checks leave CI waits open.
 
 A clear creates one job revision recording the blocker, reason or source proof, and outcome. Completing job prerequisites records clears in the same transaction. Clearing the last blocker returns the blocked job to active and adds one controller inbox message for its current assignee when the clear omits `status`. An explicit `status: "blocked"` keeps the job blocked even though its last blocker is gone. An unassigned job still becomes active, but no worker receives an unblock message. Individual clears that leave other live waits keep those waits and send no unblock message. Parked and completed work stays stopped.
+
+## Sleeping while a command runs
+
+A worker that is only waiting for a build, a test run or another long command on its own machine can end its turn and be woken when the command ends. It costs nothing meanwhile.
+
+1. The worker starts the command so that it runs apart from its chat, with a command runner that gives it an ID. It carries on with any other useful work.
+2. When nothing else is left, it adds a `command` blocker with that ID, what the command is, and the longest wait in seconds (from one minute to 24 hours). The job shows what it waits for, on which machine and until when. This is how a sleeping worker differs from one that just stopped: a job without a wait still becomes [quiet](#quiet-work).
+3. The [wake helper](worker-wake.md#commands-that-workers-wait-for) on that machine looks the command up once a minute and reports its exit status. The blocker clears and the worker gets one message with the result, even when the job still waits for something else. A crash, a runner that gave up and a machine restart all show up as what the runner says about that ID.
+4. If no report arrives by the time limit, the service ends the wait itself. The message then says that nothing is known, not that the command stopped.
+
+The blocker is refused with `command_wait_unreachable` when the job's worker has no Codex or Claude Code chat registered for wake-ups, because nothing could wake it. That includes chats that share a worker whose wake-ups go elsewhere: they keep waiting in the chat. FireController knows neither the command runner nor the command's output; it holds the ID and the worker's own words. A [paused](worker-pause.md) worker gets the message when it is resumed. FireController cannot tell whether other work was still possible when the worker went to sleep.
 
 ## Blocker notices
 
