@@ -237,7 +237,7 @@ def page_picture_args(current, mode):
     """Set or remove only the dedicated page picture endpoint and enable flag."""
     if mode is None:
         return current
-    if not isinstance(current, list) or not all(isinstance(x, str) for x in current) or mode not in ("enable","disable") or "--" in current:
+    if not isinstance(current, list) or not all(isinstance(x, str) for x in current) or mode not in ("enable","disable"):
         raise ValueError("invalid page picture arguments")
     flags={"--page-picture-service":"http://firecontroller-page-pictures:8090","--page-picture-origin":"http://127.0.0.1","--page-pictures-enabled":"true"}
     # Go's flag parser consumes the next token for these non-boolean daemon
@@ -254,6 +254,8 @@ def page_picture_args(current, mode):
     result=[]; index=0; seen=set()
     while index < len(current):
         value=current[index]; index+=1
+        if value == "--":
+            raise ValueError("cannot change page pictures after an argument terminator")
         name, eq, inline=value.partition("=")
         canonical="--"+name.lstrip("-")
         if name not in (canonical,canonical[1:]) or canonical not in flags:
@@ -274,7 +276,6 @@ def page_picture_args(current, mode):
             if index == len(current) or current[index].startswith("-"): raise ValueError("missing page picture endpoint")
             index+=1
     if mode=="enable":
-        if "--" in result: raise ValueError("cannot enable page pictures after an argument terminator")
         result.extend([f"{k}={v}" for k,v in flags.items()])
     return result
 

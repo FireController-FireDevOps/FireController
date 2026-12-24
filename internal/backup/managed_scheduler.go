@@ -146,14 +146,22 @@ func safeManaged(err error) error {
 	return unavailable()
 }
 func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager, error) {
-	if store == nil {
+	return NewManagerContext(context.Background(), store, dataDir, cfg)
+}
+
+// NewManagerContext bounds startup validation and respects the daemon lifetime.
+func NewManagerContext(parent context.Context, store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager, error) {
+	if parent == nil || store == nil {
 		return nil, unavailable()
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
 	}
 	cfg, err := ValidateScheduleConfig(dataDir, cfg)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), managedStartupTimeout)
+	ctx, cancel := context.WithTimeout(parent, managedStartupTimeout)
 	defer cancel()
 	if err = CheckDataDirectory(dataDir); err != nil {
 		return nil, err

@@ -373,6 +373,27 @@ func TestConfigNamesOneSite(t *testing.T) {
 	}
 }
 
+func TestConfigRequiresDialableServicePort(t *testing.T) {
+	for _, tc := range []struct {
+		service string
+		ok      bool
+	}{
+		{"http://pictures", true}, {"https://pictures:443", true},
+		{"http://pictures:1", true}, {"http://pictures:65535", true},
+		{"http://pictures:08090", true}, {"http://[::1]:8090", true},
+		{"http://pictures:0", false}, {"http://pictures:65536", false},
+		{"http://[::1]:65536", false}, {"http://pictures:999999999999", false},
+		{"http://pictures:bad", false},
+	} {
+		t.Run(tc.service, func(t *testing.T) {
+			cfg := Config{Enabled: true, Service: tc.service, Origin: "https://fc.example.net"}
+			if err := cfg.Validate(); (err == nil) != tc.ok {
+				t.Errorf("service %q: %v, want accepted=%v", tc.service, err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestConfigRequiresBrowserSerializedSitePort(t *testing.T) {
 	for _, tc := range []struct {
 		origin string

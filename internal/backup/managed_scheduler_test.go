@@ -406,3 +406,59 @@ func TestManagedEncodedConfigurationBudgetPreservesPreviousSuccess(t *testing.T)
 		t.Fatal("configuration validation created destination")
 	}
 }
+
+func TestManagedStartupCancellation(t *testing.T) {
+	f, m := newManagedFixture(t, 1)
+	before := backupRows(t, f.store.DB())
+	parent, cancel := context.WithCancel(t.Context())
+	cancel()
+	if manager, err := NewManagerContext(parent, f.store, f.dir, m.config); manager != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("already cancelled daemon started a manager", manager, err)
+	}
+
+	// Keep the only read connection occupied until cancellation finishes startup.
+	// WaitCount proves the actual startup SQL has reached the blocked pool.
+	db := f.store.DB()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	parent, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	waitCount := db.Stats().WaitCount
+	result := make(chan error, 1)
+	go func() {
+		_, err := NewManagerContext(parent, f.store, f.dir, m.config)
+		result <- err
+	}()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for db.Stats().WaitCount == waitCount {
+		select {
+		case err := <-result:
+			t.Fatal("startup did not wait for the occupied reader", err)
+		case <-deadline.C:
+			t.Fatal("startup did not reach its reader")
+		case <-ticker.C:
+		}
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("cancelled startup returned success")
+		}
+	case <-deadline.C:
+		t.Fatal("startup ignored daemon cancellation")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if after := backupRows(t, db); !reflect.DeepEqual(before, after) {
+		t.Fatal("cancelled startup changed retained backup state")
+	}
+}

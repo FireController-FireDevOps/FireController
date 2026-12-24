@@ -51,6 +51,12 @@ func (c Config) Validate() error {
 	if err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "" {
 		return errors.New("The page picture service must be an http or https origin without a path.")
 	}
+	if port := service.Port(); port != "" {
+		value, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || value == 0 {
+			return errors.New("The page picture service port must be between 1 and 65535.")
+		}
+	}
 	site, err := url.Parse(c.Origin)
 	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && (site.Hostname() == "localhost" || site.Hostname() == "127.0.0.1" || site.Hostname() == "::1")) {
 		return errors.New("The page picture origin must be this site's https origin without a path.")

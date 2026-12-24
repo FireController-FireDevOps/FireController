@@ -1039,6 +1039,19 @@ class PagePictureArgumentTests(unittest.TestCase):
             deployment.page_picture_args(["--github-token-file"], "enable")
 
 
+    def test_preserves_consumed_terminator_value_but_rejects_real_terminators(self):
+        for flag in ("--github-token-file", "-review-catalog"):
+            for mode in ("enable", "disable"):
+                with self.subTest(flag=flag, mode=mode):
+                    original = [flag, "--", "--page-pictures-enabled=false"]
+                    expected = [flag, "--"] + deployment.page_picture_args([], mode)
+                    self.assertEqual(deployment.page_picture_args(original, mode), expected)
+        for original in (["--"], ["--github-token-file", "--", "--"],
+                         ["--", "--page-pictures-enabled=false"]):
+            for mode in ("enable", "disable"):
+                with self.subTest(original=original, mode=mode), self.assertRaises(ValueError):
+                    deployment.page_picture_args(original, mode)
+
     def test_daemon_boolean_grammar(self):
         valid = ("1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False")
         for value in valid:

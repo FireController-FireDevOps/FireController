@@ -9,7 +9,12 @@
 # this script does not validate the CNI topology.
 set -eu
 dev=eth0
-gateway=$(ip -4 route show default dev "$dev" | awk '{print $3; exit}')
+# An unsuccessful route inspection is not evidence that no route exists.
+default_routes=$(ip -4 route show default dev "$dev") || exit $?
+gateway=$(awk '{print $3; exit}' <<EOF
+$default_routes
+EOF
+) || exit $?
 if [ -n "$gateway" ]; then # empty when this step runs again in the same container
   ip -4 route replace "$FIRECONTROLLER_SERVICE_HOST/32" via "$gateway" dev "$dev"
   ip -4 route del default dev "$dev"
@@ -17,4 +22,6 @@ fi
 ip link set dev "$dev" addrgenmode none
 ip -6 addr flush dev "$dev"
 ip -6 route flush table local dev "$dev" # one-way multicast needs no address
-[ -z "$(ip -4 route show default)$(ip -6 addr show dev "$dev")" ]
+remaining_default=$(ip -4 route show default) || exit $?
+remaining_ipv6=$(ip -6 addr show dev "$dev") || exit $?
+[ -z "$remaining_default$remaining_ipv6" ]
