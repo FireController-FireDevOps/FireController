@@ -36,12 +36,11 @@ type questionDeviceRequest struct {
 	Silent   bool   `json:"silent"`
 }
 
-func requireLoginUser(ctx context.Context, tx *sql.Tx, scope core.Scope) (*questionUser, error) {
-	user, err := readLoginUser(ctx, tx, scope.PrincipalID)
-	if err == nil && user == nil {
-		err = core.Fail("no_login_user", "Sign in again to use your inbox.", http.StatusConflict)
-	}
-	return user, err
+// actingUser is the signed-in person, made here when this is the first thing they
+// do. Call it only after requireUserSession.
+func actingUser(ctx context.Context, tx *sql.Tx, scope core.Scope) (questionUser, error) {
+	id, name, err := core.EnsureLoginUser(ctx, tx, scope.PrincipalID)
+	return questionUser{ID: id, Name: name}, err
 }
 
 func listQuestionDevices(store *core.Store) http.HandlerFunc {
@@ -110,7 +109,7 @@ func saveQuestionDevice(store *core.Store) http.HandlerFunc {
 		// A browser write always has this server's exact origin.
 		origin := r.Header.Get("Origin")
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "projects.question_device", Target: scope.ProjectID, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			user, err := requireLoginUser(ctx, tx, scope)
+			user, err := actingUser(ctx, tx, scope)
 			if err != nil {
 				return nil, err
 			}
@@ -153,7 +152,7 @@ func removeQuestionDevice(store *core.Store) http.HandlerFunc {
 		scope.WorkerID = ""
 		id := r.PathValue("device_id")
 		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "projects.question_device_remove", Target: id, Key: key, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			user, err := requireLoginUser(ctx, tx, scope)
+			user, err := actingUser(ctx, tx, scope)
 			if err != nil {
 				return nil, err
 			}

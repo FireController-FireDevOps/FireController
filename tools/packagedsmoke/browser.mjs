@@ -343,7 +343,7 @@ try {
     }
     else if (url.pathname === prefix + '/browser-session/renew' && request.method() === 'POST') { sessionRenewals++; if (request.postData() !== '{}' || request.headers()['authorization'] || request.headers()['x-fc-instance'] !== config.instance) forbiddenWrites++; }
     else if (url.pathname === prefix + '/browser-session' && request.method() === 'DELETE') {sessionDeletes++;if(phase==='renewal-missing-cookie')retainAuthEvent({kind:'delete-request',deletes:sessionDeletes,terminal_all:terminalResponsesAll,control_enabled:controlledAccessFailure});}
-    else if (explicitActions && ((request.method() === 'POST' && (url.pathname === prefix + '/messages' || /^messages\/[^/]+\/(?:seen|ack)$/.test(url.pathname.slice(prefix.length + 1)))) || (request.method() === 'PUT' && url.pathname === prefix + '/presentation'))) actionWrites++;
+    else if (explicitActions && ((request.method() === 'POST' && url.pathname === prefix + '/messages') || (request.method() === 'PUT' && url.pathname === prefix + '/presentation'))) actionWrites++;
     else forbiddenWrites++;
   });
   page.on('requestfailed', request => {
@@ -958,7 +958,7 @@ try {
   checkpoint = 'worker-appeared';
   await pendingPanel.getByText('Context worker pending', {exact:true}).waitFor();
   const workerPanelBox = await pendingPanel.boundingBox();
-  const inboxBox = await page.locator('.main-content > .panel:not(.contextual-notes)').first().boundingBox();
+  const inboxBox = await page.getByRole('region', {name:'Waiting messages', exact:true}).boundingBox();
   need(workerPanelBox && inboxBox && workerPanelBox.y < inboxBox.y);
   need(await page.locator('.sidebar').count() === 1);
   await captureLayouts('inbox-pending-notes', [1440, 390, 320]);
@@ -1790,11 +1790,12 @@ try {
   checkpoint = 'incoming-unread';
   need(await row.getByText('Unread',{exact:true}).count() === 1);
   checkpoint = 'incoming-seen-submit';
-  await row.getByRole('button',{name:'Mark seen',exact:true}).click();
+  need(await row.getByRole('button').count() === 0);
+  await write('POST',`/messages/${incoming.id}/seen`,{},200);
   checkpoint = 'incoming-seen';
   await row.getByText('Seen',{exact:true}).waitFor();
   checkpoint = 'incoming-ack-submit';
-  await row.getByRole('button',{name:'Acknowledge',exact:true}).click();
+  await write('POST',`/messages/${incoming.id}/ack`,{},200);
   checkpoint = 'incoming-ack';
   await row.getByText('Acknowledged',{exact:true}).waitFor();
 
@@ -1956,7 +1957,7 @@ try {
   checkpoint = 'action-counters';
   // Sign-out clears the tab first; its session DELETE follows under the cookie lock.
   await expect.poll(() => sessionDeletes, {timeout:5000}).toBe(2);
-  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===7 && forbiddenWrites===0 && errors===0 && external===0);
+  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===5 && forbiddenWrites===0 && errors===0 && external===0);
 
   beginPhase('renewal-missing-cookie'); checkpoint = 'root-form';
   // Signout stays on the same friendly project, already selected for login.
@@ -2014,7 +2015,7 @@ try {
   checkpoint = 'storage';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   checkpoint = 'counters';
-  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0);
+  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 5 && forbiddenWrites === 0 && errors === 0 && external === 0);
   await authSnapshot('cleanup-complete');
 
   beginPhase('progress-access-ended'); checkpoint = 'isolated-progress-refusal';
@@ -2035,7 +2036,7 @@ try {
   await expect.poll(() => sessionDeletes).toBe(4);
   await page.getByRole('button', {name:'Connect to project',exact:true}).waitFor();
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
-  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
+  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 5 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
 
   beginPhase('cleanup'); operation = 'cleanup'; checkpoint = 'context-close'; publishProgress();
   await context.close();

@@ -445,9 +445,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Every person and every agent has their own inbox
 
-- **Rule.** Signing in makes someone's profile, and their [inbox](job-questions.md#people-and-their-inboxes) is there with nothing to claim or set up. A question goes to the person the agent names, otherwise to whoever asked for the job, otherwise to everyone on the project. The first person to answer keeps it. It is never handed to somebody else by itself when its person loses access, not even a new one about work they asked for: the agent is told each time.
-- **Origin.** The user, 23 Dec 2026 ("inboxes are attached to an entity. They could be a human user or agent worker"; approved the plan the same day). It replaces one named person per project, who had to press "Send questions to me". Everyone getting a question when nobody is named, and two logins being two people, were our choices, shown in the approved plan.
-- **Pinned by.** `internal/jobs/people_test.go`; `cmd/fcd/migrate_test.go` for profiles made before; `webapp/src/job-questions.test.tsx`: `shows the name agents see, with nothing to set up first`.
+- **Rule.** A person's [inbox](job-questions.md#people-and-their-inboxes) is there when they sign in, with nothing to claim or set up. Their profile is made the first time they do something in their own name, so a login that agents use to look at pages never becomes a person. The inbox asks once what to call them, and a login's label is never their name. A person can always change their own name and answer their own questions, whatever worker is selected and without permission to manage the project. A question goes to the person the agent names, otherwise to whoever asked for the job, otherwise to everyone on the project. The first person to answer keeps it. It is never handed to somebody else by itself when its person loses access, not even a new one about work they asked for: the agent is told each time.
+- **Origin.** The user, 23 Dec 2026 ("inboxes are attached to an entity. They could be a human user or agent worker"; approved the plan the same day). It replaces one named person per project, who had to press "Send questions to me". Everyone getting a question when nobody is named, and two logins being two people, were our choices, shown in the approved plan. The user, 24 Dec 2026: the name rules, and that agents' logins are not people. Making the profile at the first action instead of at sign-in was our choice.
+- **Pinned by.** `internal/jobs/people_test.go`; `cmd/fcd/migrate_test.go` for profiles made before; `webapp/src/job-questions.test.tsx`: `shows the name agents see, with nothing to set up first`, `asks once what to call someone, and never shows the name they started with`; `webapp/src/job-questions-api.test.ts`.
 
 ### A message from a job page goes to the agent that has the job
 
@@ -466,6 +466,18 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** The project banner with the review queue is folded into one bar on a person's own inbox, so the first question shows without scrolling. A tap opens it. Every other page keeps it open.
 - **Origin.** The user, 24 Dec 2026.
 - **Pinned by.** `webapp/src/project-views.test.tsx`: `folds the banner only on the person's own inbox, one tap from open`.
+
+### An answer is confirmed where the question was
+
+- **Rule.** After an answer, a confirmation takes the question's place, with the question, the answer and who got it, until the user leaves the page. The page doesn't jump. A tapped notification puts its question at the top of the screen, just below the page's header, also when it has been answered since. See [where it shows](job-questions.md#where-it-shows).
+- **Origin.** The user, 24 Dec 2026 (the old "Sent to" line was barely noticeable).
+- **Pinned by.** `webapp/src/job-questions.test.tsx`: `confirms an answer where the question was, until the agent asks again`; `internal/jobs/question_push_test.go` for the address a notification opens. Where the page scrolls is checked in the demo with a browser.
+
+### People only read a worker's inbox
+
+- **Rule.** On the website, a worker's inbox shows whether each message is unread, seen or acknowledged, with no button to change that. Only the worker clears its messages, through its own tools, so nobody makes it miss one.
+- **Origin.** The user, 24 Dec 2026 (approved removing "Mark seen" and "Acknowledge").
+- **Pinned by.** `webapp/src/controller-inbox.test.tsx`: `labels the inbox author Controller without a fake worker identity, and only the agent clears its messages`.
 
 ### An agent's login works only as that agent
 
@@ -493,8 +505,8 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A new question can reach the user's phone
 
-- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The app's icon then shows how many questions need an answer, and each new question notifies once. The buzz is on to start with and can be turned off while the number stays. Answers, follow-ups and reminders don't notify.
-- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon, with the buzz optional).
+- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The choices are a notification with a sound, one without, or off, with the current one marked. Each new question notifies once, and the app's icon shows how many questions need an answer. One icon covers every project. Answers, follow-ups and reminders don't notify.
+- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon); 24 Dec 2026 (asked for a clear choice). The number without a notification is not offered, because Apple shows every notification.
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
 
 ### One question sets a project up, and nothing changes until it is saved

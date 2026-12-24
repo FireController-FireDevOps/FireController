@@ -98,6 +98,7 @@ const all: MyQuestion[] = [
 
 export const myQuestions: MyQuestions = {
   user,
+  needs_name: false,
   needs_answer: all.filter((item) => item.state === 'open'),
   waiting_for_agent: all.filter((item) => item.state === 'replied'),
   closed: all.filter((item) => item.state === 'answered' || item.state === 'withdrawn'),

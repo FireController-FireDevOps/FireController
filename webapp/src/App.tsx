@@ -37,7 +37,6 @@ import {
   BrowserActionMemory,
   DetachedActionNotice,
   MessageComposer,
-  RecipientActions,
   detachBrowserActions,
   recoverBrowserActions,
   type DetachedBrowserActionRecovery,
@@ -1645,7 +1644,7 @@ export function Workspace({
     void session.api
       .watchMessages(
         session.worker.id,
-        { limit: pageSize },
+        waitingMessages,
         {
           snapshot: (value) => {
             if (!active || signal.aborted) return;
@@ -2717,32 +2716,69 @@ function MessageWorkerLabel({ id, labels }: { id: string; labels: ReadonlyMap<st
     </span>
   );
 }
+// What still waits for the worker. The live feed fills its first page.
+const waitingMessages = { limit: pageSize, unacknowledged: true, newest: true } as const;
 function InboxPage() {
   const { session, key, home, ready } = useWorkspace();
   const labels = useMessageWorkerLabels();
   const paging = usePaging();
-  const query = useQuery({
+  const waiting = useQuery({
     queryKey: [...key, 'inbox', paging.cursor],
     queryFn: ({ signal }) =>
       session.api.inbox(
         session.worker!.id,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
+        { ...waitingMessages, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
         signalFor(session, signal),
       ),
     enabled: ready,
     staleTime: Infinity,
   });
+  const allPaging = usePaging();
+  const all = useQuery({
+    queryKey: [...key, 'inbox', allPaging.cursor, 'all'],
+    queryFn: ({ signal }) =>
+      session.api.inbox(
+        session.worker!.id,
+        { limit: pageSize, newest: true, ...(allPaging.cursor ? { cursor: allPaging.cursor } : {}) },
+        signalFor(session, signal),
+      ),
+    enabled: ready,
+    staleTime: Infinity,
+  });
+  const listed = new Set(waiting.data?.items.map((item) => item.id));
+  const others = all.data?.items.filter((item) => !listed.has(item.id)) ?? [];
+  const list = (items: InboxItem[]) => (
+    <ul className="inbox-list">
+      {items.map((item) => (
+        <InboxRow key={item.id} item={item} home={home} labels={labels} />
+      ))}
+    </ul>
+  );
   return (
-    <section className="panel">
-      <ReadState error={query.error} loading={!ready || query.isPending} empty={!query.data?.items.length}>
-        <ul className="inbox-list">
-          {query.data?.items.map((item) => (
-            <InboxRow key={item.id} item={item} home={home} labels={labels} />
-          ))}
-        </ul>
-      </ReadState>
-      <Pager paging={paging} page={query.data} label="inbox" busy={query.isFetching || !ready} />
-    </section>
+    <>
+      <section className="question-section" aria-label="Waiting messages">
+        <h3>Waiting</h3>
+        <div className="panel">
+          <ReadState error={waiting.error} loading={!ready || waiting.isPending} empty={false}>
+            {waiting.data?.items.length ? list(waiting.data.items) : <p className="empty">Nothing is waiting</p>}
+          </ReadState>
+          {(paging.number > 1 || waiting.data?.has_more) && (
+            <Pager paging={paging} page={waiting.data} label="waiting messages" busy={waiting.isFetching || !ready} />
+          )}
+        </div>
+      </section>
+      <section className="question-section" aria-label="Other messages">
+        <h3>Other messages, newest first</h3>
+        <div className="panel">
+          <ReadState error={all.error} loading={!ready || all.isPending} empty={false}>
+            {others.length ? list(others) : <p className="empty">No other messages on this page</p>}
+          </ReadState>
+          {(allPaging.number > 1 || all.data?.has_more) && (
+            <Pager paging={allPaging} page={all.data} label="other messages" busy={all.isFetching || !ready} />
+          )}
+        </div>
+      </section>
+    </>
   );
 }
 function ForwardedMessageNotice({
@@ -2823,7 +2859,6 @@ function InboxRow({ item, home, labels }: { item: InboxItem; home: string; label
         {item.kind !== 'question' && item.acknowledged && <span>Acknowledged</span>}
       </div>
       <ForwardedMessageNotice message={item} labels={labels} />
-      <RecipientActions item={item} />
     </li>
   );
 }

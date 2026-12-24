@@ -1302,7 +1302,8 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
           (row) =>
             row.recipient_worker_id === rest[0] &&
             (query.get('unread') !== 'true' || !row.seen) &&
-            (query.get('unacknowledged') !== 'true' || !row.acknowledged),
+            (query.get('unacknowledged') !== 'true' ||
+              (row.kind === 'question' ? row.question_state === 'open' : !row.acknowledged)),
         );
       const inbox = paged(rows, query);
       return ok(rest[1] === 'snapshot' ? { inbox, event_cursor: 'demo' } : inbox);

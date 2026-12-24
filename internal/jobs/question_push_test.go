@@ -115,7 +115,7 @@ func TestNewQuestionNotifiesTheUsersPhoneOnce(t *testing.T) {
 	notification := message["notification"].(map[string]any)
 	if message["web_push"] != float64(8030) || message["app_badge"] != "1" || notification["app_badge"] != "1" || notification["silent"] != false ||
 		notification["body"] != "Which look?" || !strings.HasPrefix(notification["title"].(string), "builder asks") ||
-		!strings.HasPrefix(notification["navigate"].(string), "http://localhost/projects/") || !strings.HasSuffix(notification["navigate"].(string), "/inbox") {
+		!strings.HasPrefix(notification["navigate"].(string), "http://localhost/projects/") || !strings.Contains(notification["navigate"].(string), "/inbox#question_") {
 		t.Fatalf("message: %v", message)
 	}
 	checkPushSignature(t, apple.requests[0])

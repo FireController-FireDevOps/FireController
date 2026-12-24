@@ -1731,7 +1731,9 @@ describe('Api binding and bounded reads', () => {
     expect((await client.workers()).items).toEqual([worker]);
     expect((await client.jobs({ status: 'active', worker_id: 'worker_one', limit: 10 })).items).toEqual([jobSummary]);
     expect((await client.job('job_one')).brief).toBe('private brief');
-    expect((await client.inbox('worker_one', { unread: true, unacknowledged: true })).items).toEqual([inboxItem]);
+    expect((await client.inbox('worker_one', { unread: true, unacknowledged: true, newest: true })).items).toEqual([
+      inboxItem,
+    ]);
     expect((await client.snapshot('worker_one')).event_cursor).toBe('signed_event_cursor');
     expect((await client.thread('conv_one')).items).toEqual([message]);
 
@@ -1751,6 +1753,7 @@ describe('Api binding and bounded reads', () => {
     expect(new Headers(calls[5].init.headers).get('x-fc-worker')).toBe('worker_one');
     expect(calls[5].url).toContain('unread=true');
     expect(calls[5].url).toContain('unacknowledged=true');
+    expect(calls[5].url).toContain('newest=true');
     expect(new Headers(calls[6].init.headers).get('x-fc-worker')).toBe('worker_one');
   });
 

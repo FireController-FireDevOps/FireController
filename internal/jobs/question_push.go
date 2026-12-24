@@ -222,7 +222,7 @@ func readDuePush(ctx context.Context, tx *sql.Tx, now int64) (*waitingPush, erro
 }
 
 // pushMessage is a declarative message: Safari shows it by itself, sets the
-// number on the app's icon and opens the inbox when it is tapped.
+// number on the app's icon and opens the question in the inbox when it is tapped.
 func pushMessage(push waitingPush) ([]byte, error) {
 	count := strconv.Itoa(push.count)
 	return json.Marshal(map[string]any{
@@ -230,7 +230,7 @@ func pushMessage(push waitingPush) ([]byte, error) {
 		"notification": map[string]any{
 			"title":     push.worker + " asks (" + push.projectName + ")",
 			"body":      shortText(push.text, 300),
-			"navigate":  push.device.origin + "/projects/" + url.PathEscape(push.handle) + "/inbox",
+			"navigate":  push.device.origin + "/projects/" + url.PathEscape(push.handle) + "/inbox#" + url.PathEscape(push.question),
 			"silent":    push.device.silent,
 			"app_badge": count,
 		},
