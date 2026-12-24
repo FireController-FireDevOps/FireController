@@ -348,6 +348,18 @@ add('Too many files to review', () => ({
   },
 }));
 
+add('Many review rounds', (n) => {
+  const unlimited = { minimum: 0, maximum: 0, maximum_unbounded: true };
+  const rounds = (channel: 'hosted' | 'cli', gap: number, accepted: number[]) =>
+    accepted.map((count, index) =>
+      run(at, n, channel, { minutesAgo: 32 + index * gap, found: count + 1, accepted: count }),
+    );
+  const items = [
+    ...rounds('hosted', 480, [0, 0, 1, 0, 2, 1, 3, 5, 6]),
+    ...rounds('cli', 104, [0, 1, 0, 2, 1, 0, 3, 1, 4, 2, 0, 3, 5, 2, 1, 3, 4, 2, 5, 3, 4, 1, 5, 3, 6, 4, 2, 5, 6, 4]),
+  ].sort((a, b) => Date.parse(b.finished_at) - Date.parse(a.finished_at));
+  return { runs: items, hosted: { used: 9, ...unlimited }, cli: { used: 30, ...unlimited } };
+});
 add('Every kind of review result', (n) => {
   const items = [
     run(at, n, 'hosted', { minutesAgo: 30 * hours, found: 7, accepted: 2, routed: 3 }),

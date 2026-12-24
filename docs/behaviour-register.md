@@ -427,9 +427,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Review rounds are scored major 5, minor 2, trivial 1
 
-- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. See [the review graphs](browser-experience.md).
-- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors).
-- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`.
+- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. [The review graphs](browser-experience.md) show each round as a bar split by severity. Hosted and CLI never share a graph or a scale.
+- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors). The bars and the separate graphs: the user, 24 Dec 2026 ("one can taper to 0 while the other one's still got heaps of findings, so they cannot be mixed").
+- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`, `stacks a bar by severity, keeps a scale for each channel and shows a zero and an unknown round`.
 
 ### "Levelled off" is advice only
 

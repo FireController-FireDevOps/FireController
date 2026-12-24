@@ -1,3 +1,6 @@
+import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { DetailJoin } from './detail-separator';
+import { RelativeTime } from './relative-time';
 import type {
   ReviewAcceptedSeverity,
   ReviewChannel,
@@ -11,8 +14,18 @@ import type {
 export const SCORE_WEIGHTS = { major: 5, minor: 2, trivial: 1 } as const;
 const SMOOTHING_ROUNDS = 3;
 
+type Severity = keyof typeof SCORE_WEIGHTS;
+const severities: [Severity, name: string][] = [
+  ['major', 'Major'],
+  ['minor', 'Minor'],
+  ['trivial', 'Trivial'],
+];
+
 export interface RoundScore {
   round: number;
+  run: ReviewRunSummary;
+  /** Accepted findings by severity. All zero when the score is undefined. */
+  counts: Record<Severity, number>;
   /** Undefined when the run's accepted severities are not fully known. */
   score?: number;
   unrated: number;
@@ -64,6 +77,11 @@ export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewCh
     }
     return {
       round: first + index,
+      run,
+      counts:
+        score && counts
+          ? { major: counts.major, minor: counts.minor, trivial: counts.trivial }
+          : { major: 0, minor: 0, trivial: 0 },
       score,
       unrated: counts?.unknown ?? 0,
       finalized: run.finalized,
@@ -78,85 +96,204 @@ export function roundScores(runs: readonly ReviewRunSummary[], channel: ReviewCh
   return points;
 }
 
-const WIDTH = 480;
-const HEIGHT = 160;
-const PAD = { left: 34, right: 12, top: 12, bottom: 26 };
-
 function niceStep(raw: number): number {
   const power = 10 ** Math.floor(Math.log10(raw));
   return [1, 2, 5, 10].map((factor) => factor * power).find((step) => step >= raw) ?? 10 * power;
 }
 
-function ScoreGraph({ title, points }: { title: string; points: RoundScore[] }) {
-  const scored = points.filter((point) => point.score !== undefined);
-  const max = Math.max(3, ...scored.map((point) => point.score ?? 0));
+function describe({ round, score, counts, smoothed = 0, finalized }: RoundScore): string {
+  if (score === undefined) return `Round ${round}: ${finalized ? 'severities not fully known' : 'not finished yet'}`;
+  const split = severities.map(([severity]) => `${counts[severity]} ${severity}`).join(', ');
+  return `Round ${round}: score ${score}, ${split}, average ${smoothed.toFixed(1)}`;
+}
+
+/** The rounds since the last major, for one channel. An unknown round ends the count. */
+export function sinceMajor(points: RoundScore[], partial: boolean): string | undefined {
+  const latest = points.at(-1);
+  if (latest?.score !== undefined && latest.counts.major) return `${latest.counts.major} major in the latest round`;
+  const stop = points.map((point) => point.score === undefined || point.counts.major > 0).lastIndexOf(true);
+  const clean = points.length - 1 - stop;
+  if (!clean) return undefined;
+  if (stop < 0 && !partial) return clean === 1 ? 'No major in the only round' : `No major in all ${clean} rounds`;
+  return `No major in the last ${clean === 1 ? 'round' : `${clean} rounds`}`;
+}
+
+function Bars({
+  title,
+  points,
+  picked,
+  pick,
+}: {
+  title: string;
+  points: RoundScore[];
+  picked: number;
+  pick(index: number): void;
+}) {
+  const max = Math.max(3, ...points.map((point) => point.score ?? 0));
   const step = niceStep(max / 3);
   const top = Math.ceil(max / step) * step;
-  const plotW = WIDTH - PAD.left - PAD.right;
-  const plotH = HEIGHT - PAD.top - PAD.bottom;
-  const x = (index: number) => PAD.left + (points.length <= 1 ? plotW / 2 : (index / (points.length - 1)) * plotW);
-  const y = (value: number) => PAD.top + plotH - (value / top) * plotH;
-  const line = points
-    .map((point, index) => (point.smoothed === undefined ? undefined : `${x(index)},${y(point.smoothed)}`))
-    .filter(Boolean)
-    .join(' ');
-  const latest = points.at(-1);
   const ticks = Array.from({ length: Math.round(top / step) + 1 }, (_, index) => index * step);
-  const labelEvery = Math.max(1, Math.ceil(points.length / 8));
+  const last = points.length - 1;
+  // Every round up to 14, then every fifth, so the numbers never touch.
+  const labelled = (index: number) =>
+    last < 14 || index === last || ((index === 0 || points[index].round % 5 === 0) && last - index >= 3);
+  const average = points.flatMap(({ smoothed }, index) =>
+    smoothed === undefined ? [] : [`${index + 0.5},${top - smoothed}`],
+  );
+  // The whole plot takes the tap, so a narrow bar is as easy to hit as a wide one.
+  const tap = (event: MouseEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const index = Math.floor(((event.clientX - box.left) / box.width) * points.length);
+    pick(Math.min(last, Math.max(0, index)));
+  };
+  const move = (event: KeyboardEvent) => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    const next = picked < 0 ? last : picked + by;
+    if (points[next]) pick(next);
+  };
+  const current = points[picked] ?? points[last];
+  return (
+    <div className="review-score-chart">
+      <div className="review-score-scale" aria-hidden="true">
+        {ticks.map((tick) => (
+          <span key={tick} style={{ bottom: `${(tick / top) * 100}%` }}>
+            {tick}
+          </span>
+        ))}
+      </div>
+      <div
+        className="review-score-plot"
+        role="slider"
+        tabIndex={0}
+        aria-label={`${title} accepted-finding score by round: ${points
+          .map((point) => `round ${point.round} ${point.score ?? 'unknown'}`)
+          .join(', ')}`}
+        aria-valuemin={points[0].round}
+        aria-valuemax={points[last].round}
+        aria-valuenow={current.round}
+        aria-valuetext={describe(current)}
+        onClick={tap}
+        onKeyDown={move}
+      >
+        {ticks.map((tick) => (
+          <i key={tick} className="review-score-grid" style={{ bottom: `${(tick / top) * 100}%` }} />
+        ))}
+        {points.map((point, index) => (
+          <div
+            key={point.round}
+            className={`review-score-round${index === picked ? ' review-score-picked' : ''}`}
+            title={describe(point)}
+          >
+            {point.score ? (
+              <span className="review-score-bar" style={{ height: `${(point.score / top) * 100}%` }}>
+                {severities.map(
+                  ([severity]) =>
+                    point.counts[severity] > 0 && (
+                      <i
+                        key={severity}
+                        className={`score-${severity}`}
+                        style={{ flexGrow: point.counts[severity] * SCORE_WEIGHTS[severity] }}
+                      />
+                    ),
+                )}
+              </span>
+            ) : (
+              <b>{point.score ?? '?'}</b>
+            )}
+          </div>
+        ))}
+        {average.length > 1 && (
+          <svg viewBox={`0 0 ${points.length} ${top}`} preserveAspectRatio="none" aria-hidden="true">
+            <polyline className="review-score-halo" points={average.join(' ')} />
+            <polyline points={average.join(' ')} />
+          </svg>
+        )}
+      </div>
+      <div className="review-score-axis" aria-hidden="true">
+        {points.map((point, index) => (
+          <span key={point.round}>{labelled(index) && <em>{point.round}</em>}</span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ScoreGraph({
+  title,
+  points,
+  partial,
+  findings,
+}: {
+  title: string;
+  points: RoundScore[];
+  partial: boolean;
+  findings(run: ReviewRunSummary): ReactNode;
+}) {
+  // Kept by run, so loading earlier rounds can't move it to another round.
+  const [open, setOpen] = useState<string>();
+  const picked = points.findIndex(({ run }) => run.id === open);
+  const shown = points[picked];
+  const latest = points.at(-1);
+  const since = sinceMajor(points, partial);
+  const pick = (index: number) => setOpen(points[index].run.id);
   return (
     <figure className="review-score-graph">
       <figcaption>
-        <span className="review-score-title">{title}</span>
-        <span className="review-score-latest">
-          {latest ? `Latest round ${latest.round}: ${latest.score ?? 'unknown'}` : 'No scored rounds yet'}
+        <h4>{title}</h4>
+        <span>
+          {latest
+            ? `Latest round ${latest.round}: ${
+                latest.score === undefined ? 'unknown' : `${latest.score} ${latest.score === 1 ? 'point' : 'points'}`
+              }`
+            : 'No scored rounds yet'}
         </span>
+        {since && <strong>{since}</strong>}
       </figcaption>
       {points.length ? (
-        <svg
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          role="img"
-          aria-label={`${title} accepted-finding score by round: ${points
-            .map((point) => `round ${point.round} ${point.score ?? 'unknown'}`)
-            .join(', ')}`}
-        >
-          {ticks.map((tick) => (
-            <g key={tick} className="review-score-grid">
-              <line x1={PAD.left} x2={WIDTH - PAD.right} y1={y(tick)} y2={y(tick)} />
-              <text x={PAD.left - 6} y={y(tick)} dy="0.32em" textAnchor="end">
-                {tick}
-              </text>
-            </g>
-          ))}
-          {points.map((point, index) =>
-            index % labelEvery === 0 || index === points.length - 1 ? (
-              <text key={point.round} className="review-score-axis" x={x(index)} y={HEIGHT - 8} textAnchor="middle">
-                {point.round}
-              </text>
-            ) : null,
-          )}
-          {line && <polyline className="review-score-line" points={line} />}
-          {points.map((point, index) => (
-            <g key={point.round} className="review-score-point">
-              <title>
-                {point.score === undefined
-                  ? `Round ${point.round}: ${point.finalized ? 'severities not fully known' : 'not finished yet'}`
-                  : `Round ${point.round}: score ${point.score}` +
-                    (point.smoothed !== undefined ? ` · trend ${point.smoothed.toFixed(1)}` : '') +
-                    (point.unrated ? ` · ${point.unrated} unrated not scored` : '')}
-              </title>
-              {point.score === undefined ? (
-                <text className="review-score-unknown" x={x(index)} y={y(0) - 4} textAnchor="middle">
-                  ?
-                </text>
-              ) : (
-                <circle cx={x(index)} cy={y(point.score)} r={4} />
-              )}
-              <rect className="review-score-hit" x={x(index) - 10} y={PAD.top} width={20} height={plotH} />
-            </g>
-          ))}
-        </svg>
+        <Bars
+          title={title}
+          points={points}
+          picked={picked}
+          pick={(index) => (index === picked ? setOpen(undefined) : pick(index))}
+        />
       ) : (
         <p className="review-empty">No completed rounds.</p>
+      )}
+      {shown && (
+        <div className="review-score-detail">
+          <div className="review-score-detail-head">
+            <h5>Round {shown.round}</h5>
+            <span>
+              <DetailJoin
+                parts={[
+                  <RelativeTime key="when" value={shown.run.started_at || shown.run.finished_at} />,
+                  `Found: ${shown.run.found}`,
+                  `Accepted: ${shown.finalized ? (shown.run.current_accepted ?? shown.run.accepted) : '?'}`,
+                  !!shown.run.current_routed && `Routed: ${shown.run.current_routed}`,
+                ]}
+              />
+            </span>
+            <div>
+              <button type="button" disabled={picked === 0} aria-label="Earlier round" onClick={() => pick(picked - 1)}>
+                ←
+              </button>
+              <button
+                type="button"
+                disabled={picked === points.length - 1}
+                aria-label="Later round"
+                onClick={() => pick(picked + 1)}
+              >
+                →
+              </button>
+              <button type="button" onClick={() => setOpen(undefined)}>
+                Close
+              </button>
+            </div>
+          </div>
+          {findings(shown.run)}
+        </div>
       )}
     </figure>
   );
@@ -172,28 +309,43 @@ export function ReviewLevelledOffLine({ value }: { value: ReviewLevelledOff }) {
   );
 }
 
+/** Hosted and CLI find different kinds of problems, so they never share a graph or a scale. */
 export function ReviewScoreGraphs({
   runs,
   channelTotals,
   partial,
+  findings,
 }: {
   runs: readonly ReviewRunSummary[];
   channelTotals: ReviewRunCounts;
   partial: boolean;
+  /** What one round found, shown when its bar is picked. */
+  findings(run: ReviewRunSummary): ReactNode;
 }) {
   const hosted = roundScores(runs, 'hosted', channelTotals.hosted);
   const cli = roundScores(runs, 'cli', channelTotals.cli);
   if (!hosted.length && !cli.length) return null;
+  // Earlier rounds can be missing from one channel only.
+  const missing = (points: RoundScore[]) => partial && points.length > 0 && points[0].round > 1;
   return (
     <div className="review-score-graphs">
-      <p className="small-label">
-        Accepted-finding score per round (major {SCORE_WEIGHTS.major}, minor {SCORE_WEIGHTS.minor}, trivial{' '}
-        {SCORE_WEIGHTS.trivial}); the line is a {SMOOTHING_ROUNDS}-round average.
-        {partial && ' Shows only the rounds loaded below.'}
+      <p className="review-score-key">
+        <span>Accepted findings per round:</span>
+        {severities.map(([severity, name]) => (
+          <span key={severity}>
+            <i className={`score-${severity}`} />
+            {name}, {SCORE_WEIGHTS[severity]} {severity === 'trivial' ? 'point' : 'points'}
+          </span>
+        ))}
+        <span>
+          <i className="score-average" />
+          {SMOOTHING_ROUNDS}-round average
+        </span>
+        {partial && <span>Shows only the rounds loaded below.</span>}
       </p>
       <div className="review-score-graph-row">
-        <ScoreGraph title="Hosted CodeRabbit" points={hosted} />
-        <ScoreGraph title="CLI CodeRabbit" points={cli} />
+        <ScoreGraph title="Hosted CodeRabbit" points={hosted} partial={missing(hosted)} findings={findings} />
+        <ScoreGraph title="CLI CodeRabbit" points={cli} partial={missing(cli)} findings={findings} />
       </div>
     </div>
   );
