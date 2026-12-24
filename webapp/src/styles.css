@@ -1314,19 +1314,6 @@ select {
 .review-attempts li code {
   font-size: 0.62rem;
 }
-.review-run-summary {
-  padding: 21px;
-  margin-bottom: 19px;
-}
-.review-run-summary > .review-round {
-  margin-bottom: 20px;
-}
-.review-run-summary .notice {
-  margin-bottom: 0;
-}
-.review-run-summary > .review-warning {
-  margin: 13px 0 0;
-}
 .review-finding {
   padding: 24px;
   overflow-wrap: anywhere;
@@ -1432,9 +1419,6 @@ select {
     width: calc(50% - 5px);
     padding: 12px 8px;
   }
-  .review-run-summary > .review-round {
-    width: 142px;
-  }
   .review-pull-facts {
     font-size: 0.66rem;
     gap: 7px 11px;
@@ -1445,9 +1429,6 @@ select {
   .review-history .section-heading {
     align-items: flex-start;
     flex-direction: column;
-  }
-  .review-run-summary {
-    padding: 18px;
   }
   .review-finding {
     padding: 19px;

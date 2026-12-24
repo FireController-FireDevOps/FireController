@@ -1096,7 +1096,17 @@ function reviewAnswer(at: DemoProject, path: string[], query: URLSearchParams): 
       const run = allRuns(at).find((item) => item.id === selected);
       if (!run) return missing;
       const { findings, ...summary } = run;
-      return ok({ ...frame(at), pull_number: run.pull_number, run: summary, findings });
+      const round =
+        run.outcome === 'completed'
+          ? allRuns(at).filter(
+              (item) =>
+                item.pull_number === run.pull_number &&
+                item.channel === run.channel &&
+                item.outcome === 'completed' &&
+                item.started_at <= run.started_at,
+            ).length
+          : undefined;
+      return ok({ ...frame(at), pull_number: run.pull_number, run: summary, findings, ...(round ? { round } : {}) });
     }
   }
   return missing;

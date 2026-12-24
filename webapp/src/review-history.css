@@ -814,3 +814,125 @@
     padding: 12px 10px;
   }
 }
+
+/* A review's own page: one card that says which review, how it ended and what it found, then its findings. */
+.back-link.review-run-back {
+  margin-bottom: 12px;
+}
+.review-run-heading {
+  display: grid;
+  gap: 6px;
+  padding: 14px 18px 14px 14px;
+  border-left: 4px solid var(--fc-hero_background, #a51f27);
+  border-bottom: 1px solid var(--fc-surface_border, #d5d0cb);
+}
+.review-run-heading p {
+  margin: 0;
+}
+.review-run-warnings {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 6px;
+  padding: 10px 12px;
+  background: #b3202f;
+  color: #fff;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.review-run-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.review-run-title h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 1.35rem;
+  line-height: 1.25;
+}
+.review-run-status,
+.review-run-count {
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid;
+  border-radius: 5px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.review-run-done {
+  background: #e4f4e8;
+  border-color: #88c89a;
+  color: #236239;
+}
+.review-run-due,
+.review-run-count-minor {
+  background: #fff1d6;
+  border-color: #d7aa61;
+  color: #755018;
+}
+.review-run-bad,
+.review-run-count-major {
+  background: #b3202f;
+  border-color: #b3202f;
+  color: #fff;
+}
+.review-run-pull {
+  font-size: 0.95rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.review-run-facts {
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.86rem;
+}
+.review-run-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.review-run-count:not(.review-run-count-major, .review-run-count-minor) {
+  background: #edf0f4;
+  border-color: #c7cdd5;
+  color: #43505d;
+}
+.review-run-decided {
+  margin-left: 8px;
+  font-size: 0.86rem;
+}
+.review-run-decided > span {
+  white-space: nowrap;
+}
+.review-run-record {
+  margin-top: 16px;
+}
+.review-run-record code {
+  overflow-wrap: anywhere;
+}
+.review-run-record .review-assessment {
+  margin-top: 14px;
+}
+.review-run-record .review-assessment .section-heading {
+  padding: 12px 14px;
+  border: 0;
+}
+.review-run-record .review-assessment h3 {
+  font-size: 1rem;
+}
+@media (max-width: 650px) {
+  .review-run-heading {
+    padding-block: 12px;
+  }
+  .review-run-counts .review-run-decided {
+    flex-basis: 100%;
+    margin: 2px 0 0;
+  }
+}
+@media (max-width: 359px) {
+  .review-run-title h2 {
+    font-size: 1.15rem;
+  }
+}

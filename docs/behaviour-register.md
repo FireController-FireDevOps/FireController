@@ -521,6 +521,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"); the user agreed to add "already handled" on 24 Dec 2026. It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
 - **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
 
+### A review's own page is one short card, then its findings
+
+- **Rule.** The page behind a review pill opens with one card: the kind of review and its number ("CodeRabbit Hosted #1"), how it ended, the PR, when it ran, how long, its size, its findings by severity and what was decided. The findings follow straight after, in the same lines the PR's page uses. Warnings about an incomplete or unattributed review show in red at the very top. Commits, source and snapshot stay in a closed Run details below. The explanation of review states is on the main queue pages, not here.
+- **Origin.** The user, 24 Dec 2026 ("it's got this weird box square at the top"; picked version 1 of two; "those limits and states should only be on the main queue page").
+- **Pinned by.** `webapp/src/review-history.test.tsx`: "opens a review's page with which review it was, how it ended and what it found" and "puts what to doubt about a review above everything else"; `internal/reviews/round_test.go`.
+
 ### PR titles open our page, and only the GitHub link opens GitHub
 
 - **Rule.** A PR's title or number opens FireController's own page for it, [everywhere in the private workspace](browser-experience.md#pr-links). On a PR row, GitHub is the mark in the numbered rail, clear on striped rails and easy to tap on a phone. The row has no separate Review history link.

@@ -517,6 +517,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("Authorization", "Bearer "+c.token)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
+	if method == http.MethodGet && (len(segments) == 3 || len(segments) == 4) && segments[2] == "projects" {
+		r.Header.Set("X-FC-Project-Published", "1")
+	}
 	// Assessment facts are optional retained data, not a wait or watch handshake.
 	if facts.ciAssessment {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")
@@ -564,6 +567,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		if wait.runDetails {
 			r.Header.Set("X-FC-Review-Start", "v2")
 			r.Header.Set("X-FC-Run-Lines", "1")
+			r.Header.Set("X-FC-Run-Round", "1")
 		}
 		if wait.reviewBlockers {
 			r.Header.Set("X-FC-Review-Blockers", "true")

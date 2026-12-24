@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -261,10 +262,22 @@ func TestProjectSaysWhenItIsPublished(t *testing.T) {
 	f := setup(t)
 	project := f.project(t, "owner/one")
 	other := f.project(t, "owner/two")
+	asks := true
+	get := func(path string) map[string]any {
+		t.Helper()
+		r := httptest.NewRequest("GET", path, nil)
+		r.Header.Set("Authorization", "Bearer "+f.admin)
+		if asks {
+			r.Header.Set("X-FC-Project-Published", "1")
+		}
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		return require(t, w, 200)
+	}
 	published := func(id string) bool {
 		t.Helper()
-		one := require(t, request(f.handler, "GET", "/api/v1/projects/"+id, f.admin, "", "", ""), 200)["published"] == true
-		for _, item := range require(t, request(f.handler, "GET", "/api/v1/projects", f.admin, "", "", ""), 200)["items"].([]any) {
+		one := get("/api/v1/projects/" + id)["published"] == true
+		for _, item := range get("/api/v1/projects")["items"].([]any) {
 			if row := item.(map[string]any); row["id"] == id && (row["published"] == true) != one {
 				t.Fatalf("the list and the project disagree: %v", row)
 			}
@@ -284,6 +297,10 @@ func TestProjectSaysWhenItIsPublished(t *testing.T) {
 	if !published(project) || published(other) {
 		t.Fatal("want only the published project to say so")
 	}
+	if asks = false; published(project) {
+		t.Fatal("a client that did not ask was told, which older ones refuse")
+	}
+	asks = true
 	exec(`UPDATE project_publications SET enabled=0 WHERE project_id=?`)
 	if published(project) {
 		t.Fatal("an unpublished project still says it is published")

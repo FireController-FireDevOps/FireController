@@ -1448,9 +1448,9 @@ try {
   const partialDetails = partialRow.getByRole('link',{name:/run details/});
   await expect(partialDetails).toHaveAttribute('href',partialURL);
   await partialDetails.click();
-  await expect(page.getByRole('heading',{name:'Review findings',exact:true})).toBeVisible();
+  await expect(page.locator('.review-run-heading h2')).toHaveText('CodeRabbit CLI');
   await expect(page.getByText('Partial finding undecided',{exact:true})).toBeVisible();
-  await expect(page.locator('.review-run-summary')).toContainText('Accepted: ?, Routed: ?');
+  await expect(page.locator('.review-run-heading')).toContainText(/Accepted: \?.*Routed: \?/u);
   checkpoint = 'reviews-return';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
   checkpoint = 'reviews-heading';
@@ -1465,7 +1465,7 @@ try {
   await expect(currentLink().locator('.review-pill-status')).toHaveText('Fixes due, 1');
   const pendingURL = await currentLink().getAttribute('href');
   await currentLink().click();
-  await expect(page.locator('.review-run-summary .review-pill-status')).toHaveText('Fixes pending');
+  await expect(page.locator('.review-run-heading .review-run-status')).toHaveText('Fixes pending');
   await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Review queue',exact:true}).click();
   const rejected = {...corrected,findings:[...corrected.findings.slice(0,2),finding('corrected','rejected')]};
   await publishCurrent(5,[rejected]);
@@ -1475,18 +1475,18 @@ try {
   await expect(currentLink().locator('time')).toHaveAttribute('datetime',activityStart);
   await expect(currentLink()).toHaveAttribute('title',/2 currently accepted; 0 fixes pending/u);
   await currentLink().click();
-  await expect(page.locator('.review-run-summary .review-pill-status')).toHaveText('Finished');
+  await expect(page.locator('.review-run-heading .review-run-status')).toHaveText('Finished');
   // One of three captured acceptances was later rejected: the run shows the
   // current count and keeps the capture-time count in its details.
-  await expect(page.locator('.review-run-summary')).toContainText('Accepted: 2 (was 3), Routed: 0, 2 fixed');
-  await expect(page.locator('.review-run-summary [title="3 accepted when this run was captured; 2 still accepted after later decisions"]').first()).toBeVisible();
+  await expect(page.locator('.review-run-heading')).toContainText('Accepted: 2 (was 3), Fixed: 2, Routed: 0');
+  await expect(page.locator('.review-run-heading [title="3 accepted when this run was captured; 2 still accepted after later decisions"]').first()).toBeVisible();
   // Pinned old detail must retain its genuine pending obligation.
   // Follow real browser history to the earlier detail without renewing the
   // session via a full document reload or changing the lifecycle counters.
   await page.goBack();
   await page.goBack();
   await expect(page).toHaveURL(config.origin+pendingURL);
-  await expect(page.locator('.review-run-summary .review-pill-status')).toHaveText('Fixes pending');
+  await expect(page.locator('.review-run-heading .review-run-status')).toHaveText('Fixes pending');
   await page.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Review queue',exact:true}).click();
   const zero = {...run,source_run_id:'current-zero-correction',found:1,accepted:0,findings:[finding('new-acceptance','rejected')]};
   await publishCurrent(6,[rejected,zero]);

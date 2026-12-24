@@ -311,35 +311,6 @@
 .delivery-more .delivery-page-note {
   margin: 0;
 }
-.review-freshness {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  font-size: 0.8rem;
-  color: var(--fc-canvas_muted, #666874);
-  margin-bottom: 12px;
-}
-.review-freshness details {
-  min-width: 0;
-  max-width: 100%;
-}
-.review-freshness summary {
-  cursor: pointer;
-}
-.review-freshness dl {
-  margin: 12px 0;
-  overflow-wrap: anywhere;
-}
-.review-freshness dt {
-  font-weight: 650;
-}
-.review-freshness dd {
-  margin: 0 0 8px;
-}
-.review-freshness code {
-  overflow-wrap: anywhere;
-}
 .review-count-key {
   margin: 0 0 14px;
   font-size: 0.74rem;

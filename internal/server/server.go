@@ -146,7 +146,8 @@ type projectValue struct {
 	RepositoryID int64  `json:"github_repository_id"`
 	Repository   string `json:"repository"`
 	ArchivedAt   string `json:"archived_at,omitempty"`
-	// Published says anyone can open the project's public page.
+	// Published says anyone can open the project's public page. Older clients
+	// refuse a field they don't know, so only a caller that asks is told.
 	Published bool `json:"published,omitempty"`
 }
 
@@ -280,6 +281,8 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 	complete(w, result, err)
 }
 
+func wantsPublished(r *http.Request) bool { return r.Header.Get("X-FC-Project-Published") == "1" }
+
 func (a *api) project(w http.ResponseWriter, r *http.Request) {
 	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
@@ -291,6 +294,7 @@ func (a *api) project(w http.ResponseWriter, r *http.Request) {
 	if err == nil && value.Name == "" {
 		value.Name = value.Handle
 	}
+	value.Published = value.Published && wantsPublished(r)
 	complete(w, value, err)
 }
 
@@ -340,6 +344,7 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, err)
 			return
 		}
+		value.Published = value.Published && wantsPublished(r)
 		values = append(values, value)
 	}
 	if err = rows.Err(); err != nil {
