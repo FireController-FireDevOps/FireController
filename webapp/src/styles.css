@@ -30,6 +30,17 @@ body {
   margin: 0;
   min-width: 320px;
 }
+/* The page paints its own colour, so only a stretch past the top shows the
+   document's: see header-edge.ts. */
+#root {
+  display: flow-root;
+  background: var(--fc-canvas_background, #e8e7e4);
+}
+@media (pointer: coarse) {
+  html.header-edge:has(.mast) {
+    background: var(--fc-header_background, #a21f29);
+  }
+}
 button,
 input,
 select {

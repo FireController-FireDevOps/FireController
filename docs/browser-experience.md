@@ -102,7 +102,7 @@ Each PR history page includes the [routed findings view](review-routes.md#browse
 
 ## Surface hierarchy
 
-The signed-in workspace header is one compact line: a small brand line sits above the project icon, the active project name and, for a multi-project session, a ▾ that opens the native project selector without a boxed control. The right side holds a refresh button and a menu with the connection status, Connected apps and Sign out.
+The signed-in workspace header is one compact line: a small brand line sits above the project icon, the active project name and, for a multi-project session, a ▾ that opens the native project selector without a boxed control. The right side holds a refresh button and a menu with the connection status, Connected apps and Sign out. When a touch device stretches a long page past its top, the gap above the header takes the header's colour; the bottom keeps the page's own colour.
 
 While FireController restarts, the gateway answers for it. A view that can't load then says FireController isn't answering, tries again within seconds and every 15 seconds after that, and loads by itself once the service is back. It never calls its data unreadable for that reason.
 
