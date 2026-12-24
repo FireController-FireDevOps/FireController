@@ -536,5 +536,6 @@ var mcpTools = map[string]Tool{
 	"worker_wake_location_claim":        {Rule: Rule{Level: Write}, ReadOnly: false},
 	"worker_wake_location_clear":        {Rule: Rule{Level: Write}, ReadOnly: false},
 	"worker_wake_location_read":         {Rule: Rule{Level: Read}, ReadOnly: true},
+	"worker_inboxes_list":               nativeTool("GET /api/v1/projects/{project_id}/worker-inboxes", true),
 	"workers_list":                      {Rule: Rule{Level: Read}, ReadOnly: true},
 }

@@ -132,11 +132,15 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
         )}
       </section>
       {retained && (
-        <WorkerRoleBriefPanel key={retained.retired ? 'retired' : 'active'} workerId={workerId} editable={editable} />
+        <WorkerRoleBriefPanel
+          key={retained.retired ? 'brief-retired' : 'brief'}
+          workerId={workerId}
+          editable={editable}
+        />
       )}
       {retained && worker.isSuccess && <ContextualNotes workerId={workerId} />}
       {retained && (
-        <ProjectRolesPanel key={retained.retired ? 'retired' : 'active'} workerId={workerId} editable={editable} />
+        <ProjectRolesPanel key={retained.retired ? 'roles-retired' : 'roles'} workerId={workerId} editable={editable} />
       )}
       <section className="panel">
         <ReadState error={pause.error} loading={pause.isPending} empty={false}>

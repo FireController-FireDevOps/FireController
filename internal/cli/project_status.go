@@ -17,6 +17,7 @@ import (
 //	health backups
 //	health computers
 //	jobs changes [--days N]
+//	workers inboxes
 //	workers wake-location [WORKER_ID]
 type statusInvocation struct {
 	operation, worker string
@@ -26,7 +27,7 @@ type statusInvocation struct {
 
 func projectStatusOperation(operation string) bool {
 	switch operation {
-	case "reviews next", "reviews progress", "health stuck", "health backups", "health computers", "jobs changes", "workers wake-location":
+	case "reviews next", "reviews progress", "health stuck", "health backups", "health computers", "jobs changes", "workers inboxes", "workers wake-location":
 		return true
 	}
 	return false
@@ -85,6 +86,8 @@ func executeProjectStatus(ctx, parent context.Context, c *client.Client, in *sta
 		value, err = c.Computers(ctx)
 	case "jobs changes":
 		value, err = c.JobChanges(ctx, in.days)
+	case "workers inboxes":
+		value, err = c.WorkerInboxes(ctx)
 	case "workers wake-location":
 		if in.worker != "" {
 			value, err = c.WakeLocation(ctx, in.worker)
@@ -124,6 +127,9 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 		out.Optional = []string{"--days N (1-30, default 14)"}
 		out.Semantics = []string{"The What changed page: the entries agents wrote with jobs update --what-changed, newest first. at_is_latest_possible_start=true means the change was written by at, not necessarily on that date."}
 		out.Documentation = "docs/job-summaries.md"
+	case "workers inboxes":
+		out.Semantics = []string{"Every worker with its roles, its active jobs and what waits in its inbox (questions, messages and FireController's own notices), as on the website's Workers page: the longest-waiting open question first, then messages, then by name. waiting_since is the oldest open question, or else the oldest message.", "Marks nothing seen. Read one worker's messages with inbox list --worker WORKER_ID."}
+		out.Documentation = "docs/browser-guide.md"
 	case "workers wake-location":
 		out.Usage += " [WORKER_ID]"
 		out.Optional = []string{"WORKER_ID (default: the bound worker)"}
