@@ -22,7 +22,7 @@ func TestMissingCoordinatorHealthLifecycle(t *testing.T) {
 		if err := monitor.Check(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.store.DB().QueryRow(`SELECT count(*),coalesce(max(CASE WHEN state='open' THEN 'open' ELSE 'resolved' END),''),coalesce(max(detail),'') FROM instance_health_issues WHERE kind='contact_missing' AND subject=?`, project).Scan(&count, &state, &detail); err != nil {
+		if err := f.store.DB().QueryRow(`SELECT count(*),coalesce(min(state),''),coalesce(max(detail),'') FROM instance_health_issues WHERE kind='contact_missing' AND subject=?`, project).Scan(&count, &state, &detail); err != nil {
 			t.Fatal(err)
 		}
 		return state, detail, count

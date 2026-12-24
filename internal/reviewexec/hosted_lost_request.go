@@ -30,7 +30,7 @@ func (e *Engine) ReleaseLostHosted(ctx context.Context, project, attemptID strin
 	var stopped time.Time
 	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var recorded string
-		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM review_execution_transitions WHERE project_id=? AND attempt_id=? AND revision=? AND state='uncertain' AND external_id=''`, project, attemptID, revision).Scan(&recorded); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT t.created_at FROM review_execution_transitions t JOIN review_execution_attempts a ON a.id=t.attempt_id WHERE a.project_id=? AND t.attempt_id=? AND t.revision=? AND t.state='uncertain' AND t.external_id=''`, project, attemptID, revision).Scan(&recorded); errors.Is(err, sql.ErrNoRows) {
 			return conflict()
 		} else if err != nil {
 			return err

@@ -372,6 +372,54 @@ func TestConfigNamesOneSite(t *testing.T) {
 	}
 }
 
+func TestConfigRequiresBrowserSerializedSiteHost(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		ok     bool
+	}{
+		{"https://fc.example.net", true},
+		{"https://fc.example.net.", true},
+		{"https://xn--bcher-kva.example", true},
+		{"https://127.0.0.2", true},
+		{"https://192.0.2.42:8443", true},
+		{"https://[2001:db8::1]", true},
+		{"https://[::ffff:7f00:1]", true},
+		{"https://[1::2:0:0:3:4]", true},
+		{"http://localhost", true},
+		{"http://127.0.0.1:8081", true},
+		{"http://[::1]:443", true},
+		{"https://FC.example.net", false},
+		{"https://bücher.example", false},
+		{"https://XN--BCHER-KVA.example", false},
+		{"https://127.1", false},
+		{"https://0177.0.0.1", false},
+		{"https://0x7f000001", false},
+		{"https://2130706433", false},
+		{"https://127.0.0.1.", false},
+		{"https://foo.42", false},
+		{"https://[2001:DB8::1]", false},
+		{"https://[2001:db8:0:0:0:0:0:1]", false},
+		{"https://[::ffff:127.0.0.1]", false},
+		{"https://[1:0:0:2::3:4]", false},
+		{"https://[fe80::1%25eth0]", false},
+		{"https://[example.net]", false},
+		{"http://127.0.0.2", false},
+		{"http://127.12.1.2:8081", false},
+		{"http://LOCALHOST", false},
+		{"http://localhost.", false},
+		{"http://[0:0:0:0:0:0:0:1]", false},
+		{"http://[::ffff:7f00:1]", false},
+		{"http://fc.example.net", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			cfg := Config{Service: "http://pictures:8090", Origin: tc.origin}
+			if err := cfg.Validate(); (err == nil) != tc.ok {
+				t.Errorf("origin %q: %v, want accepted=%v", tc.origin, err, tc.ok)
+			}
+		})
+	}
+}
+
 func TestConfigRequiresBrowserSerializedSitePort(t *testing.T) {
 	for _, tc := range []struct {
 		origin string
