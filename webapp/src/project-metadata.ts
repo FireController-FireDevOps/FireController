@@ -167,6 +167,7 @@ export async function refreshProjectMetadata(
       'project-roles',
       'project-role-history',
       'worker',
+      'worker-role-brief',
       'worker-pause',
       'worker-pause-history',
       'worker-primary',

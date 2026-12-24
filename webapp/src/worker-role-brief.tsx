@@ -82,7 +82,15 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
           </label>
           {conflict && (
             <p className="notice" role="alert">
-              The role brief changed since you opened it. Cancel and edit the current text.
+              {action.locked
+                ? 'The latest retry was refused because the role brief changed.'
+                : 'The role brief changed since you opened it. Cancel and edit the current text.'}
+            </p>
+          )}
+          {action.retained?.uncertain && (
+            <p className="notice" role="alert">
+              The earlier role brief save result is unknown. Retry only the retained text and recovery key:{' '}
+              <code>{action.retained.key}</code>.
             </p>
           )}
           <div className="action-buttons">
