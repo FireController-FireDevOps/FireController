@@ -231,5 +231,6 @@ browser-smoke-steps:
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedBusyMergedHeadBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedSubagentReportsSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedReviewArchiveSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^(TestPictureFixtureServesHTML|TestPictureHarnessUsesExactPlaywrightRoot)$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPageShot$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^(TestPackagedPagePictures|TestPagePictureServiceIsolation|TestPagePictureServiceRecoversFromAStuckBrowser)$$' -count=1 -timeout=180s ./tools/packagedsmoke

@@ -13,7 +13,7 @@ import (
 
 var (
 	alertHealthKind = regexp.MustCompile(`(?:\bkind:\s*|[kK]ind\s*=\s*)"([a-z_]+)"`)
-	alertFaultClass = regexp.MustCompile(`ObserveControllerFault\([^\n]*?"([a-z_]+)/`)
+	alertFaultClass = regexp.MustCompile(`(?:ObserveControllerFault|reportRecordFault)\([^\n]*?"([a-z_]+)/`)
 	alertProducer   = regexp.MustCompile(`\bPublish(?:ControllerMessage|ControllerMessageOnce|ControllerAttention|ControllerInboxMessage|BranchNotice|FollowerNotice)\(`)
 	alertMessageKey = regexp.MustCompile(`"((?:coordinator:)?[a-z]+(?:-[a-z]+)*):(?:%|")`)
 	alertCode       = regexp.MustCompile("`([^`]+)`")

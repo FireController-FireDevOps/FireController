@@ -368,7 +368,7 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 	if got["restore_proof/resolved"].State != "resolved" || got["unclean_restart/resolved"].State != "resolved" || got["memory_high/open"].Reminders != 1 {
 		t.Fatal("resolve or reminder wrong", got)
 	}
-	if pushes.Load() != 2 || lastTitle.Load() != "FireController cleared: restore_proof|default" {
+	if pushes.Load() != 2 || lastTitle.Load() != "Cleared: Backup restore test failing|default" {
 		t.Fatal("clear push wrong", pushes.Load(), lastTitle.Load())
 	}
 	bodies := strings.Join(pending(t, f.store, f.operator), "\n")

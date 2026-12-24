@@ -121,7 +121,7 @@ func TestCLIQuotaEstimateRetainedSuccessfulNativeReview(t *testing.T) {
 	now := ended.Add(11 * time.Minute)
 	f.e.schedulingNow = func() time.Time { return now }
 	capability := f.e.capabilities["test-capability"]
-	if got, err := cliAccountRetryDeadline(ctx, f.store.DB(), capability, now); err != nil || !got.Equal(want) {
+	if got, err := f.e.cliAccountRetryDeadline(ctx, f.store.DB(), capability, now); err != nil || !got.Equal(want) {
 		t.Fatalf("reopened account lost its proven deadline beyond the fallback: got %v, want %v, err %v", got, want, err)
 	}
 	view, err := f.e.ReadOperation(ctx, f.scope(t, attemptProject, f.writer, false), waiting.ID)
@@ -132,7 +132,7 @@ func TestCLIQuotaEstimateRetainedSuccessfulNativeReview(t *testing.T) {
 		t.Fatalf("reopened account started an early attempt: %+v, %v", attempt, err)
 	}
 	now = want
-	if got, err := cliAccountRetryDeadline(ctx, f.store.DB(), capability, now); err != nil || !got.IsZero() {
+	if got, err := f.e.cliAccountRetryDeadline(ctx, f.store.DB(), capability, now); err != nil || !got.IsZero() {
 		t.Fatalf("estimate stayed active at its deadline: %v, %v", got, err)
 	}
 

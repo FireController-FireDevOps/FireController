@@ -298,7 +298,11 @@ func TestRunSelectionPendingNativeEvidenceAndLiveActionHold(t *testing.T) {
 				reason = "review_evidence_pending"
 			}
 			if mode == "dirty-proof" {
-				reason = "review_evidence_unavailable"
+				// PR 2's own evidence cannot be read: it waits and PR 4 goes on.
+				if got.State != "selected" || attemptCount(t, f.store, `SELECT count(*) FROM review_operations WHERE id=? AND pull_number=4`, got.OperationID) != 1 {
+					t.Fatal("one unreadable PR stopped the others", got)
+				}
+				return
 			}
 			if got.State != "held" || got.Reason != reason {
 				t.Fatal(got)

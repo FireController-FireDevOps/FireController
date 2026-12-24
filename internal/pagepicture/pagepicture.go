@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,17 @@ func (c Config) Validate() error {
 	site, err := url.Parse(c.Origin)
 	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && core.LoopbackHost(site.Hostname())) {
 		return errors.New("The page picture origin must be this site's https origin without a path.")
+	}
+	// The browser service compares this exact string with URL.origin, which
+	// strips default/empty ports and serializes other ports in decimal.
+	if port := site.Port(); port != "" {
+		value, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || strconv.FormatUint(value, 10) != port ||
+			site.Scheme == "https" && value == 443 || site.Scheme == "http" && value == 80 {
+			return errors.New("Use the browser's canonical page picture origin port: omit default ports (:443 or :80) and use decimal without leading zeros for other ports.")
+		}
+	} else if strings.HasSuffix(site.Host, ":") {
+		return errors.New("Omit the empty port from the page picture origin.")
 	}
 	return nil
 }

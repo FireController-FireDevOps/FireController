@@ -8,7 +8,7 @@ import { conforms } from './shape';
 const alert = (id: number): PhoneAlert => ({
   id,
   sent_at: '2026-12-24T01:00:00Z',
-  title: `FireController critical: alert_${id}`,
+  title: `Alert title ${id}`,
   priority: 'urgent',
   body: `Reason ${id}.`,
   issue_id: `health_issue_${id}`,
@@ -40,6 +40,6 @@ describe('phone alerts', () => {
   });
 
   it('says when nothing was sent', () => {
-    expect(html([])).toContain('Nothing was sent to the phone');
+    expect(html([])).toContain('No phone alerts recorded yet');
   });
 });

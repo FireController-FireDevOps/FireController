@@ -6,7 +6,6 @@ import {
   BrowserActionMemory,
   DetachedActionNotice,
   MessageComposer,
-  RecipientActions,
   actionEndsAccess,
   detachBrowserActions,
   recoverBrowserActions,
@@ -28,8 +27,6 @@ function workspace(
   const api = {
     browserCapabilities: { allow_writes: allowWrites, can_edit_presentation: false },
     sendMessage: vi.fn(),
-    markMessageSeen: vi.fn(),
-    acknowledgeMessage: vi.fn(),
   };
   context.value = {
     session: {
@@ -243,31 +240,10 @@ describe('explicit browser actions', () => {
   });
   it('renders no mutation controls or calls for read-only or unselected workers', () => {
     const api = workspace(false);
-    expect(
-      render(
-        <>
-          <MessageComposer />
-          <RecipientActions item={item} />
-        </>,
-      ),
-    ).toBe('');
+    expect(render(<MessageComposer />)).toBe('');
     expect(api.sendMessage).not.toHaveBeenCalled();
-    expect(api.markMessageSeen).not.toHaveBeenCalled();
     workspace(true, '');
-    expect(
-      render(
-        <>
-          <MessageComposer />
-          <RecipientActions item={item} />
-        </>,
-      ),
-    ).toBe('');
-    workspace(true, 'worker_other');
-    expect(render(<RecipientActions item={item} />)).toBe('');
-    workspace();
-    const html = render(<RecipientActions item={item} />);
-    expect(html).toContain('Mark seen');
-    expect(html).toContain('Acknowledge');
+    expect(render(<MessageComposer />)).toBe('');
   });
   it('does not offer new message or reply from a retired historical selection', () => {
     const api = workspace(true, 'worker_one', undefined, true);
@@ -289,9 +265,8 @@ describe('explicit browser actions', () => {
       ),
     ).toBe('');
     expect(api.sendMessage).not.toHaveBeenCalled();
-    expect(render(<RecipientActions item={item} />)).toContain('Mark seen');
   });
-  it('restores locked retry content in its original worker view, including seen state updated by live reads', async () => {
+  it('restores locked retry content in its original worker view', async () => {
     const actions = new BrowserActionMemory(() => 'original_key');
     const input = {
       worker: 'worker_one',
@@ -316,17 +291,6 @@ describe('explicit browser actions', () => {
     expect(html).toContain('disabled=""');
     expect(html).not.toContain('PRIVATE_ERROR');
     expect(html).not.toContain('<script>');
-    await actions
-      .run(
-        JSON.stringify(['worker_one', 'seen', item.id]),
-        { worker: 'worker_one', id: item.id },
-        async () => {
-          throw new ApiError('connection_failed', 'Unknown', 0, true);
-        },
-        new AbortController().signal,
-      )
-      .catch(() => {});
-    expect(render(<RecipientActions item={{ ...item, seen: true }} />)).toContain('Retry exact seen');
   });
 });
 

@@ -88,6 +88,8 @@ export interface ReviewProgressItem {
   pull_number: number;
   channels: ReviewRoundProgress[];
   incoming_routes_pending?: number;
+  /** A saved review record of this PR can’t be read, so it has no channels. */
+  unreadable?: boolean;
   hostedLaneHold?: HostedLaneHold;
   hostedCooldownUntil?: string;
   hostedCooldownChatLimit?: boolean;
@@ -410,9 +412,12 @@ export function validReviewProgress(
       (!Object.hasOwn(item, 'incoming_routes_pending') || natural(item.incoming_routes_pending)) &&
       item.pull_number === pulls[index] &&
       Array.isArray(item.channels) &&
-      item.channels.length === 2 &&
-      validRoundProgress(item.channels[0], 'hosted') &&
-      validRoundProgress(item.channels[1], 'cli'),
+      (item.unreadable === true
+        ? item.channels.length === 0
+        : !Object.hasOwn(item, 'unreadable') &&
+          item.channels.length === 2 &&
+          validRoundProgress(item.channels[0], 'hosted') &&
+          validRoundProgress(item.channels[1], 'cli')),
   );
 }
 export function roundProgressState(c: ReviewRoundProgress): string {
