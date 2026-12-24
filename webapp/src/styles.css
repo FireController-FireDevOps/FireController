@@ -2143,7 +2143,10 @@ select {
 }
 
 .mast {
-  padding-top: env(safe-area-inset-top, 0px);
+  /* The colour runs the full width of the screen; the contents keep clear of the notch. */
+  margin-right: calc(-1 * env(safe-area-inset-right, 0px));
+  margin-left: calc(-1 * env(safe-area-inset-left, 0px));
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   position: sticky;
   top: 0;
   z-index: 20;
