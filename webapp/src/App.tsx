@@ -70,6 +70,7 @@ import {
   newSessionID,
   renewedBrowserSessionBinding,
   saveBrowserSession,
+  updateBrowserSession,
   terminalBrowserSession,
   type BrowserSessionBinding,
 } from './browser-session';
@@ -547,7 +548,7 @@ function PrivateApp() {
           api.instanceId!,
           !restored && api.browserCapabilities.allow_writes,
         );
-        if (!saveBrowserSession(binding))
+        if (!(restored ? updateBrowserSession(binding) : saveBrowserSession(binding)))
           throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
         saved.current = binding;
         setResumable(binding);
@@ -779,7 +780,7 @@ function PrivateApp() {
         const live = current.current!;
         const binding = renewedBrowserSessionBinding(live.binding, value);
         if (!binding) return;
-        if (!saveBrowserSession(binding)) {
+        if (!updateBrowserSession(binding)) {
           clear('The browser session could not be retained safely. Connect again.', 'tab', false, true);
           return;
         }

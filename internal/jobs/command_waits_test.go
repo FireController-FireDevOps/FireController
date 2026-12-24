@@ -165,6 +165,7 @@ func TestCommandWaitUpgradeKeepsLiveWaits(t *testing.T) {
 		`CREATE TABLE kept AS SELECT project_id,job_id,id,kind,target_job,target_pull,target_worker,target_repository,detail FROM job_typed_blockers`,
 		`DROP TABLE job_typed_blockers`,
 		`ALTER TABLE kept RENAME TO job_typed_blockers`,
+		`DROP INDEX job_change_entries_recent`,
 		`DROP TABLE job_requesters`,
 		oldProjectUsersTableSQL, dropFinishClosing, dropChangeSize,
 		`UPDATE metadata SET value='21' WHERE key='schema:jobs'`,
