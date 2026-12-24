@@ -65,6 +65,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, monitor *Monitor) {
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/issues/{issue_id}", readIssue(store))
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/issues/{issue_id}/resolve", resolveIssue(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/settings", readSettings(store, monitor))
+	apiroutes.Client(mux).HandleFunc("GET "+base+"/phone-alerts", listPhoneAlerts(store))
 	apiroutes.Private(mux).HandleFunc("POST "+base+"/test-push", testPush(store, monitor))
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}", reportIssue(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/watched-branches", readWatchedBranches(store))

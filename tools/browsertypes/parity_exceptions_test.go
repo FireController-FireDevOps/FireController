@@ -134,6 +134,8 @@ var agentTypes = map[string]string{
 	"ComputerEvent":                 "internal/computers.Event",
 	"Computer":                      "internal/computers.Computer",
 	"Computers":                     "internal/computers.List",
+	"PhoneAlert":                    "HealthPhoneAlert",
+	"PhoneAlertList":                "HealthPhoneAlertList",
 }
 
 // websiteOnlyTypes have no agent equivalent.
