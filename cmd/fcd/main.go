@@ -36,6 +36,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/oauth"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
@@ -91,7 +92,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	proxyListen := flags.String("proxy-listen", "", "optional second HTTP listen address, IP and port, for a TLS proxy outside this host or container")
 	var remoteMCP mcpadapter.RemoteConfig
 	var pagePictures pagepicture.Config
-	flags.StringVar(&pagePictures.Service, "page-picture-service", "", "origin of the separate page picture browser service; requires --page-picture-origin")
+	flags.StringVar(&pagePictures.Service, "page-picture-service", "", "separate page picture browser service: \"socket\" for one on this machine (docs/page-pictures.md), or its origin; requires --page-picture-origin")
 	flags.StringVar(&pagePictures.Origin, "page-picture-origin", "", "this site's canonical origin, as the page picture browser opens it")
 	flags.StringVar(&remoteMCP.Origin, "remote-mcp-origin", "", "canonical HTTPS origin; explicitly enables worker-bound Streamable HTTP at /mcp")
 	flags.Func("remote-mcp-allowed-origin", "additional permitted HTTPS Origin header (repeatable)", func(origin string) error {
@@ -454,6 +455,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		return 3
 	}
 	index := search.New(store, *dataDir)
+	pictureListener, err := pagePictures.Listen(*dataDir)
+	if err != nil {
+		diagnostic(stderr, "page_pictures_socket_failed", err.Error())
+	}
+	if pictureListener != nil {
+		defer pictureListener.Close()
+		// Pictures are optional: losing this listener never stops the daemon.
+		go func() {
+			if err := srv.Serve(pictureListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				diagnostic(stderr, "page_pictures_socket_failed", err.Error())
+			}
+		}()
+	}
+	if warning := pagePictures.Warning(); warning != "" {
+		diagnostic(stderr, pagepicturemodel.CodeUnprotected, warning)
+	}
 	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
