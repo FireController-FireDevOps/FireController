@@ -1143,6 +1143,9 @@ func TestSearchDeadlineRemainsBounded(t *testing.T) {
 
 func TestSearchLookaheadCannotRefuseARequestedOwnerThatFits(t *testing.T) {
 	f := newFixture(t)
+	// Ten thousand candidates under -race can outlast the production deadline,
+	// which TestSearchDeadlineRemainsBounded covers.
+	f.index.limit = time.Minute
 	job := f.job("one", "platypus platypus platypus", "platypus")
 	f.must(f.index.follow(t.Context()))
 	tx, err := f.index.writer.Begin()
