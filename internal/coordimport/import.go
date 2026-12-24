@@ -31,7 +31,7 @@ type Receipt = coordimportmodel.Receipt
 type MessageMapping = coordimportmodel.MessageMapping
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "coordination_import")
+	return store.EnsureSchema(ctx, "coordination_import", core.ImportRevisionStep)
 }
 
 func Register(mux apiroutes.Registrar, store *core.Store) {
