@@ -202,20 +202,38 @@ try {
 
   const pictures = partWriter('full');
   const previews = partWriter('preview');
-  const desk = await browser.newPage();
+  let desk;
+  let compared = 0;
   for (const [size, shape] of Object.entries(SIZES)) {
     for (const signedOut of [false, true]) {
       const context = await browser.newContext({ ...shape, reducedMotion: 'reduce' });
       await context.addInitScript(useInter, inter);
       if (signedOut) await context.addInitScript(refuseSignIn);
-      const page = await context.newPage();
       let at = '';
-      page.on('pageerror', (error) => problems.push(`${at}: script error: ${error.message}`));
+      let page;
+      const open = async () => {
+        await page?.close();
+        page = await context.newPage();
+        page.on('pageerror', (error) => problems.push(`${at}: script error: ${error.message}`));
+      };
+      await open();
+      // A busy computer can stall one picture. One more try saves the whole run.
+      const take = (address) =>
+        capture(page, address, at).catch(async (error) => {
+          console.log(`${at}: trying again after ${error.message.split('\n')[0]}`);
+          await open();
+          return capture(page, address, at);
+        });
       for (const wantedPage of pages.filter((item) => Boolean(item.signedOut) === signedOut)) {
         const shots = [];
         for (const index of wantedPage.in) {
           at = `${versions[index].name}, ${size}, ${wantedPage.address}`;
-          shots.push({ version: index, ...(await capture(page, versions[index].origin + wantedPage.address, at)) });
+          shots.push({ version: index, ...(await take(versions[index].origin + wantedPage.address)) });
+        }
+        // Long pictures leave a lot behind in the page that compares them.
+        if (compared++ % 20 === 0) {
+          await desk?.close();
+          desk = await browser.newPage();
         }
         const result = await compareVersions(desk, shots, { scale: shape.deviceScaleFactor, size });
         const [first] = result.shots;
@@ -240,6 +258,9 @@ try {
   }
   await previews.flush();
   await pictures.flush();
+} catch (error) {
+  if (!options.out) await rm(out, { recursive: true });
+  throw error;
 } finally {
   await browser.close();
   for (const server of servers) server.close();
