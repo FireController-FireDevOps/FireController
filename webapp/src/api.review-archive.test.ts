@@ -87,7 +87,7 @@ afterEach(() => {
 
 // PR #226 as the live service sent it on 24 Dec 2026, when its page showed no rounds.
 const levelledOffPull = {
-  levelled_off: { rounds: 3, average_score: 4.666666666666667 },
+  levelled_off: { cli: { rounds: 3, average_score: 4.666666666666667 } },
   merge_status: { state: 'blocked', reason: 'github_blocked', auto_merge: { method: 'merge', enabled_by: 'operator' } },
   diff: { files: 50, additions: 737, deletions: 340 },
   is_draft: false,
@@ -205,9 +205,9 @@ describe('bounded review archive API', () => {
         vi.fn(async () => json(value)),
       );
     answer({ ...metadata, pull: levelledOffPull });
-    expect((await api.reviewPull(226, snapshot)).pull.levelled_off?.average_score).toBe(4.666666666666667);
+    expect((await api.reviewPull(226, snapshot)).pull.levelled_off?.cli?.average_score).toBe(4.666666666666667);
     answer({ ...metadata, configured: true, items: [levelledOffPull], has_more: false });
-    expect((await api.reviewQueue()).items[0].levelled_off?.average_score).toBe(4.666666666666667);
+    expect((await api.reviewQueue()).items[0].levelled_off?.cli?.average_score).toBe(4.666666666666667);
     answer({ ...metadata, pull: { ...levelledOffPull, run_count: 25.5 } });
     await expect(api.reviewPull(226, snapshot)).rejects.toMatchObject({ code: 'invalid_response' });
   });

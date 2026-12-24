@@ -116,3 +116,89 @@ func TestRerunPullCIPicksTheExactCompletedRun(t *testing.T) {
 		t.Fatal("a path in the workflow name must be refused", err)
 	}
 }
+
+// Full CI on review close reruns the PR's newest completed run on any base.
+func TestRerunPullCIAnyBase(t *testing.T) {
+	head, base, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	var reruns []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet:
+			_, _ = fmt.Fprintf(w, `{"workflow_runs":[
+{"id":11,"run_number":5,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]},
+{"id":13,"run_number":9,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[3]q}}]}]}`, head, base, other)
+		case r.Method == http.MethodPost:
+			reruns = append(reruns, r.URL.Path)
+			w.WriteHeader(http.StatusCreated)
+		}
+	}))
+	defer s.Close()
+	g := testGitHub(s, "synthetic-secret")
+	if started, err := g.RerunPullCI(t.Context(), "owner/repo", "ci.yml", 7, head, ""); err != nil || !started || len(reruns) != 1 || reruns[0] != "/repos/owner/repo/actions/runs/13/rerun" {
+		t.Fatal(started, err, reruns)
+	}
+}
+
+// Labels and commit statuses for full CI on review close.
+func TestPullLabelsAndCommitStatusState(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	var seen []string
+	labelMissing := false
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seen = append(seen, r.Method+" "+r.URL.EscapedPath()+" "+string(body))
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/owner/repo/issues/7/labels":
+			_, _ = w.Write([]byte(`[{"name":"full-ci"}]`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/repos/owner/repo/issues/7/labels/full ci":
+			if labelMissing {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"Label does not exist"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/commits/"+sha+"/statuses":
+			_, _ = w.Write([]byte(`[{"state":"success","context":"Other"},{"state":"pending","context":"Full CI","description":"Quick checks only on merge x."},{"state":"failure","context":"Full CI"}]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/pulls/7":
+			_, _ = w.Write([]byte(`{"state":"open","mergeable":true,"merge_commit_sha":"` + strings.Repeat("c", 40) + `"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/pulls/8":
+			_, _ = w.Write([]byte(`{"state":"open","mergeable":null,"merge_commit_sha":"` + strings.Repeat("c", 40) + `"}`))
+		default:
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	defer s.Close()
+	g := testGitHub(s, "synthetic-secret")
+	if merge, err := g.PullTestMerge(t.Context(), "owner/repo", 7); err != nil || merge != strings.Repeat("c", 40) {
+		t.Fatal("current test merge", merge, err)
+	}
+	if merge, err := g.PullTestMerge(t.Context(), "owner/repo", 8); err != nil || merge != "" {
+		t.Fatal("a merge GitHub has not computed is none", merge, err)
+	}
+	seen = nil
+	if err := g.AddPullLabel(t.Context(), "owner/repo", 7, "full-ci"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(seen[0], `{"labels":["full-ci"]}`) {
+		t.Fatalf("add body: %s", seen[0])
+	}
+	if err := g.RemovePullLabel(t.Context(), "owner/repo", 7, "full ci"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(seen[1], "/labels/full%20ci") {
+		t.Fatalf("label not escaped: %s", seen[1])
+	}
+	labelMissing = true
+	if err := g.RemovePullLabel(t.Context(), "owner/repo", 7, "full ci"); err != nil {
+		t.Fatal("a label the PR lacks is no error", err)
+	}
+	if state, description, err := g.CommitStatusState(t.Context(), "owner/repo", sha, "Full CI"); err != nil || state != "pending" || description != "Quick checks only on merge x." {
+		t.Fatal("newest Full CI status", state, err)
+	}
+	if state, _, err := g.CommitStatusState(t.Context(), "owner/repo", sha, "Missing"); err != nil || state != "" {
+		t.Fatal("unset context", state, err)
+	}
+	if err := g.AddPullLabel(t.Context(), "owner/repo", 7, " bad"); err == nil {
+		t.Fatal("padded label accepted")
+	}
+}

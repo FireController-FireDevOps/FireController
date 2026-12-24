@@ -1048,7 +1048,7 @@ function reviewAnswer(at: DemoProject, path: string[], query: URLSearchParams): 
       return ok({ project_id, revision: 1, mode: 'auto', writable: true });
     case 'routed-findings': {
       const number = Number(query.get('pull_number') ?? 0);
-      const listed = at.reads['reviews/routed-findings'] as object | undefined;
+      const listed = at.reads['reviews/routed-findings'] as { counts?: { open_major?: number } } | undefined;
       const items = routeItems(at).filter(
         (item) => !number || item.source_pull_numbers.includes(number) || item.target_pull_number === number,
       );
@@ -1060,6 +1060,7 @@ function reviewAnswer(at: DemoProject, path: string[], query: URLSearchParams): 
         pull_number: number,
         counts: {
           open: count('open'),
+          open_major: number ? 0 : (listed?.counts?.open_major ?? 0),
           fixed: count('fixed'),
           rejected: count('rejected'),
           deferred: count('deferred'),
@@ -1159,11 +1160,19 @@ function searchAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
     query: query.get('q') ?? '',
     ...(kind ? { kind } : {}),
     counts: { job: count('job'), note: count('note'), finding: count('finding') },
-    ...paged(
-      every.filter((item) => !kind || item.kind === kind),
-      query,
-      20,
-    ),
+    // Without a kind, the answer has the first few of each and no next page.
+    ...(kind
+      ? paged(
+          every.filter((item) => item.kind === kind),
+          query,
+          20,
+        )
+      : {
+          items: ['job', 'note', 'finding'].flatMap((value) =>
+            every.filter((item) => item.kind === value).slice(0, Number(query.get('limit') ?? 5)),
+          ),
+          has_more: false,
+        }),
   });
 }
 

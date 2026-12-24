@@ -37,8 +37,11 @@ const (
 // Config names the browser service and the site it opens. The zero value
 // leaves page pictures unavailable whatever the setting says.
 type Config struct {
+	// Service is SocketService, or an http or https origin.
 	Service string
 	Origin  string
+	// sockets is the private folder Listen prepared for SocketService.
+	sockets string
 }
 
 func (c Config) Validate() error {
@@ -46,8 +49,8 @@ func (c Config) Validate() error {
 		return nil
 	}
 	service, err := url.Parse(c.Service)
-	if err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "" {
-		return errors.New("The page picture service must be an http or https origin without a path.")
+	if c.Service != SocketService && (err != nil || service.Scheme != "http" && service.Scheme != "https" || service.Host == "" || c.Service != service.Scheme+"://"+service.Host || service.User != nil || service.Path != "" || service.RawQuery != "" || service.Fragment != "") {
+		return errors.New("The page picture service must be \"socket\", or an http or https origin without a path.")
 	}
 	site, err := url.Parse(c.Origin)
 	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && core.LoopbackHost(site.Hostname())) {
@@ -76,7 +79,7 @@ type handler struct {
 
 func Register(mux apiroutes.Registrar, store *core.Store, config Config, lifetime context.Context) {
 	h := &handler{lifetime: lifetime, callers: make(map[string]int), store: store, config: config, wait: pagepicturemodel.WaitBudget,
-		client: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConns: 1}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		client: &http.Client{Transport: config.transport(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	h.register(mux)
 }
 
@@ -112,6 +115,10 @@ func (h *handler) read(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.config.Service == "" {
 		core.WriteError(w, core.Fail(pagepicturemodel.CodeUnavailable, "Page pictures are turned on, but no page picture service is set up.", 503))
+		return
+	}
+	if h.config.refused() != "" {
+		core.WriteError(w, core.Fail(pagepicturemodel.CodeUnprotected, h.config.refused(), 503))
 		return
 	}
 	// The daemon's ordinary response deadline is shorter than one picture.
@@ -212,7 +219,7 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 		return pagepicturemodel.Picture{}, err
 	}
 	body, _ := json.Marshal(map[string]string{"origin": h.config.Origin, "path": path, "size": request.Size, "scroll_to": request.ScrollTo, "cookie_name": session.CookieName, "cookie_value": session.CookieValue})
-	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.config.Service+"/capture", bytes.NewReader(body))
+	call, err := http.NewRequestWithContext(ctx, http.MethodPost, h.config.captureURL(), bytes.NewReader(body))
 	if err != nil {
 		return pagepicturemodel.Picture{}, failed
 	}

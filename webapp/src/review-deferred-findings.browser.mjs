@@ -68,6 +68,8 @@ test('the Deferred count filters the routed findings list to deferred findings i
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     await page.goto('http://127.0.0.1:' + port + '/deferred-findings-test');
+    // Nothing is open, so the folded line shows the deferred count instead.
+    await page.getByRole('button', { name: 'Routed Findings Deferred: 2' }).click();
     const panel = page.locator('section.review-routed-findings');
     const filter = panel.getByRole('button', { name: 'Deferred: 2' });
     assert.equal(await filter.getAttribute('aria-pressed'), 'false');

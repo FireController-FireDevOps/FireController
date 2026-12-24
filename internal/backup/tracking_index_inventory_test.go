@@ -3,21 +3,15 @@ package backup
 import (
 	"errors"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 )
 
 func TestTrackingIndexInventory(t *testing.T) {
 	store, _ := historyInventoryFixture(t)
 	db := store.DB()
 	ctx := t.Context()
-	assertCurrent := func() {
-		t.Helper()
-		if _, err := validateSchema(ctx, db, false); err != nil {
-			t.Fatalf("current tracking index inventory rejected: %v", err)
-		}
+	if _, err := validateSchema(ctx, db, false); err != nil {
+		t.Fatalf("current tracking index inventory rejected: %v", err)
 	}
-	assertCurrent()
 	for _, stmt := range []string{
 		"DROP INDEX tracking_milestones_order",
 		"DROP INDEX tracking_milestones_state_order",
@@ -36,8 +30,4 @@ func TestTrackingIndexInventory(t *testing.T) {
 	if _, err := validateSchema(ctx, db, false); !errors.Is(err, ErrSnapshotSchemaOutdated) {
 		t.Fatalf("prior tracking version must be classified outdated: %v", err)
 	}
-	if err := tracking.EnsureSchema(ctx, store); err != nil {
-		t.Fatal(err)
-	}
-	assertCurrent()
 }

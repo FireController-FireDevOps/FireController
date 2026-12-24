@@ -20,13 +20,18 @@ const (
 	// IntegrationReport names a workflow on the integration branch that
 	// reports whether the branch contains a PR head.
 	IntegrationReport = Prefix + "review.integration_report_workflow"
-	HostedDispatch    = Prefix + "review.hosted_dispatch"
-	CLIDispatch       = Prefix + "review.cli_dispatch"
-	On                = "on"
-	Off               = "off"
-	Hold              = "hold"
-	Quiet             = "quiet"
-	CoordinatorFeed   = Prefix + "coordinator.feed"
+	// FullCIWorkflow, FullCILabel and FullCIStatus together start a PR's
+	// full CI once its reviews close; see docs/review-source.md#full-ci-on-review-close.
+	FullCIWorkflow  = Prefix + "review.full_ci_workflow"
+	FullCILabel     = Prefix + "review.full_ci_label"
+	FullCIStatus    = Prefix + "review.full_ci_status"
+	HostedDispatch  = Prefix + "review.hosted_dispatch"
+	CLIDispatch     = Prefix + "review.cli_dispatch"
+	On              = "on"
+	Off             = "off"
+	Hold            = "hold"
+	Quiet           = "quiet"
+	CoordinatorFeed = Prefix + "coordinator.feed"
 
 	JobQuietTimeout      = Prefix + "jobs.quiet_timeout_seconds"
 	WorkerLaunchDeadline = Prefix + "workers.launch_deadline_seconds"
@@ -154,6 +159,9 @@ var registry = []spec{
 	{key: AutoRestack, description: "Automatically restack stacked review PRs.", boundary: "before_automatic_branch_push", def: Off, values: []string{On, Off}, scopes: bothScopes, stop: Off},
 	{key: IntegrationBranch, description: "Branch that must contain every queued PR's head, for example develop. While auto-restack is on, a PR head the branch lacks is merged into it once the head's own Actions CI is green, and a conflict reaches the PR's review owner. Empty turns this off.", boundary: "before_automatic_branch_push", def: "", text: true, scopes: projectScope},
 	{key: IntegrationReport, description: "Workflow file on the integration branch, for example contains-head.yml, that reports whether the branch contains a PR head. FireController starts it on the integration branch with input pull set to the PR number when it first sees a queued PR's new head, so the report never waits for the branch to move. Needs actions: write. Empty turns this off.", boundary: "before_automatic_branch_push", def: "", text: true, scopes: projectScope},
+	{key: FullCIWorkflow, description: "Workflow file, for example ci.yml, whose newest completed run on a PR head FireController reruns once the PR's reviews close while the head's full-CI status (settings.review.full_ci_status) is still pending, after adding the full-CI label. Needs the label and status settings too. Empty turns this off.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
+	{key: FullCILabel, description: "PR label that asks the project's CI for its full checks, for example full-ci. FireController adds it before the rerun and removes it once the head's full-CI status is no longer pending, so later pushes start quick again. Empty turns this off.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
+	{key: FullCIStatus, description: "Commit status context the project's CI sets on a PR head: pending after quick checks only, success or failure after the full checks, for example Full CI. Empty turns this off.", boundary: "before_full_ci_rerun", def: "", text: true, scopes: projectScope},
 	{key: CLIDispatch, description: "Admit new CLI provider processes.", boundary: "before_cli_process_launch", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: HostedDispatch, description: "Admit new Hosted allowance queries and review posts.", boundary: "before_hosted_allowance_query_or_review_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
 	{key: SummaryPosts, description: "Post review summaries to GitHub. Hold keeps finished summaries queued until released.", boundary: "before_review_summary_post", def: On, values: []string{On, Hold}, scopes: bothScopes, stop: Hold},
@@ -281,6 +289,12 @@ func (d Descriptor) ValidValue(value string) bool {
 		return false
 	}
 	if d.Key == IntegrationReport && value != "" && !workflowFile.MatchString(value) {
+		return false
+	}
+	if d.Key == FullCIWorkflow && value != "" && !workflowFile.MatchString(value) {
+		return false
+	}
+	if (d.Key == FullCILabel || d.Key == FullCIStatus) && (len(value) > 100 || strings.TrimSpace(value) != value) {
 		return false
 	}
 	if d.Key == AutoEnroll && value != "" {

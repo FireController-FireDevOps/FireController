@@ -152,6 +152,7 @@ type Engine struct {
 	hostedUnreadReader       HostedUnreadReader
 	restackers               map[string]Restacker
 	integrators              map[string]Integrator
+	fullCIRunners            map[string]FullCIRunner
 	restackPermissions       map[string]RestackPermission
 	restackStates            map[string]bool
 	sourceReadGroups         map[string]string

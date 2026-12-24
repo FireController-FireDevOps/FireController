@@ -30,10 +30,19 @@ body {
   margin: 0;
   min-width: 320px;
 }
-/* The page reaches the edges of an iPhone's screen, so keep clear of its notch. */
+/* The page paints its own colour, so only a stretch past the top shows the
+   document's: see header-edge.ts. It reaches the edges of an iPhone's screen,
+   so it keeps clear of the notch. */
 #root {
+  display: flow-root;
   padding-right: env(safe-area-inset-right, 0px);
   padding-left: env(safe-area-inset-left, 0px);
+  background: var(--fc-canvas_background, #e8e7e4);
+}
+@media (pointer: coarse) {
+  html.header-edge:has(.mast) {
+    background: var(--fc-header_background, #a21f29);
+  }
 }
 button,
 input,

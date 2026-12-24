@@ -59,6 +59,7 @@ import { Delivery, DeliveryHero } from './delivery';
 import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigation';
 import { refreshEventQueries } from './queries';
 import { CoalescedRefresh } from './live-refresh';
+import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
 import { HeaderUtilitiesSkeleton, PageSkeleton, WorkspaceSkeleton } from './loading';
 import {
@@ -891,6 +892,7 @@ function PrivateApp() {
     const live = current.current;
     if (!live || switching.current || live.controller.signal.aborted || refreshingSession === live) return;
     setRefreshingSession(live);
+    const noticed = new Promise((resolve) => window.setTimeout(resolve, refreshShownFor));
     const key = ['fc', live.nonce, live.instanceId, live.project.id, live.worker?.id ?? ''];
     const acceptAppearance = appearanceAcceptor.current;
     const active = () =>
@@ -915,6 +917,8 @@ function PrivateApp() {
       const failure = failures.find(terminal);
       if (active() && failure) clear(errorText(failure), 'tab', false, true);
     } finally {
+      // A quick refresh still shows its button turning once.
+      await noticed;
       setRefreshingSession((previous) => (previous === live ? null : previous));
     }
   }
@@ -983,6 +987,9 @@ function PrivateApp() {
       validPublicGeneration(historyGeneration));
   return (
     <PresentationContext.Provider value={visibleAppearance}>
+      {connected && (
+        <PullRefresh refreshing={refreshingSession === session} refresh={() => void refreshVisibleData()} />
+      )}
       <header className="mast workspace-mast">
         <div className="mast-inner">
           <div className="mast-identity">
@@ -1422,6 +1429,18 @@ export function ProjectSwitcher({
   );
 }
 
+/** One turn of the refresh icon. */
+const refreshShownFor = 800;
+
+// Drawn rather than typed, so it turns about its own middle in every font.
+function RefreshIcon() {
+  return (
+    <svg className="refresh-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L20 9.4M20 4v5.4h-5.4" />
+    </svg>
+  );
+}
+
 export function ProjectHeaderUtilities({
   status,
   refreshing,
@@ -1449,7 +1468,7 @@ export function ProjectHeaderUtilities({
         disabled={refreshing || busy}
         onClick={refresh}
       >
-        <span aria-hidden="true">↻</span>
+        <RefreshIcon />
         <span className="visually-hidden">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
       </button>
       {notices}
@@ -1477,13 +1496,11 @@ export function ProjectIdentityHero({
   repository,
   category,
   introduction,
-  overviewHref,
 }: {
   name: string;
   repository: string;
   category?: string;
   introduction?: string;
-  overviewHref?: string;
 }) {
   const href = githubRepositoryURL(repository);
   return (
@@ -1501,11 +1518,6 @@ export function ProjectIdentityHero({
           )}
         </p>
         {introduction && <p className="project-introduction-text">{introduction}</p>}
-        {overviewHref && (
-          <Link className="project-introduction-link" to={overviewHref}>
-            Project overview ↗
-          </Link>
-        )}
       </div>
     </section>
   );
@@ -1694,7 +1706,6 @@ export function Workspace({
         repository={session.project.repository}
         category={presentation?.headings.hero_eyebrow}
         introduction={presentation?.headings.hero_description}
-        overviewHref={`${home}/project`}
       />
     </DeliveryHero>
   );

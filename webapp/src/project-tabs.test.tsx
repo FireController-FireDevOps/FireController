@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HealthIssueList } from './api';
-import { ProjectTabs, tabAt } from './project-tabs';
+import { keyboardOpen, ProjectTabs, tabAt } from './project-tabs';
 import { WorkspaceContext } from './workspace';
 
 const home = '/projects/lantern';
@@ -107,4 +107,22 @@ it('leaves Health out for people who may not see it', () => {
     expect([...bar, ...behind]).not.toContain('Health');
     expect(html).not.toContain('health-mark');
   }
+});
+
+it('makes room for the keyboard only while a field has the focus and the screen is much shorter', () => {
+  const open = (field: boolean, height: number, scale = 1) => {
+    vi.stubGlobal('window', { visualViewport: { height, scale } });
+    vi.stubGlobal('document', {
+      activeElement: { matches: () => field },
+      documentElement: { clientHeight: 800 },
+    });
+    return keyboardOpen();
+  };
+  expect(open(true, 480)).toBe(true);
+  // Search puts the focus in its field by itself, without a keyboard.
+  expect(open(true, 800)).toBe(false);
+  // A browser's own bars, a pinch zoom, and iOS 26 keeping the old height after the keyboard closes.
+  expect(open(true, 700)).toBe(false);
+  expect(open(true, 400, 2)).toBe(false);
+  expect(open(false, 480)).toBe(false);
 });

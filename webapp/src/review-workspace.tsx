@@ -113,7 +113,7 @@ import type {
   Project,
   ReviewGroup,
   ReviewChannel,
-  ReviewLevelledOff,
+  ReviewLevelledOffChannels,
   ReviewRunCounts,
   ReviewAttemptSummary,
   ReviewAttemptItem,
@@ -125,7 +125,8 @@ import type {
   ReviewSnapshot,
   ReviewAutoMerge,
 } from './types';
-import { acceptedSeverityForDisplay, ReviewLevelledOffLine, ReviewScoreGraphs } from './review-score-graphs';
+import { notifyReadingNavigation } from './reading-position';
+import { acceptedSeverityForDisplay, ReviewScoreGraphs } from './review-score-graphs';
 import { refreshEvery, retryOverloaded } from './read-retry';
 
 const pageSize = 20;
@@ -174,8 +175,9 @@ function reviewAttemptReason(attempt: ReviewAttemptSummary): string | undefined 
 function ReviewNotice({ history = false }: { history?: boolean }) {
   const { home } = useWorkspace();
   return (
-    <aside className="review-guide" aria-label="Reading the review queue">
-      <h3>Review states</h3>
+    <details className="review-guide review-guide-folded">
+      {/* Opens in place: the page must not follow the queue below it. */}
+      <summary onClick={notifyReadingNavigation}>Review states</summary>
       <dl>
         <div>
           <dt>Checking limits</dt>
@@ -236,7 +238,7 @@ function ReviewNotice({ history = false }: { history?: boolean }) {
           </>
         )}
       </p>
-    </aside>
+    </details>
   );
 }
 function ReviewProvenance({ value }: { value: ReviewSnapshot }) {
@@ -666,7 +668,7 @@ export function reviewCIDisplay(pull: ReviewPullSummary) {
 const autoMergeMethods = { merge: 'merge commit', squash: 'squash', rebase: 'rebase' };
 export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): string {
   const when = autoMerge.enabled_at ? ` ${relativeAge(autoMerge.enabled_at, now)}` : '';
-  return `Auto-merge on: ${autoMergeMethods[autoMerge.method]}, enabled by ${autoMerge.enabled_by}${when}`;
+  return `Auto-Merge on: ${autoMergeMethods[autoMerge.method]}, enabled by ${autoMerge.enabled_by}${when}`;
 }
 /**
  * `reviewClosed` is the same fact the queue merge control is gated on. When it
@@ -710,7 +712,8 @@ export function ReviewMergeStatus({
   const tones = { ready: 'ok', blocked: 'bad', pending: 'waiting', unknown: 'none' };
   // Auto-merge renames the pill only; its width share stays the same.
   const autoMerge = status.auto_merge;
-  const prefix = autoMerge ? 'Auto-merge' : 'Merge';
+  const prefix = autoMerge ? 'Auto-Merge' : 'Merge';
+  const afterReviews = `${prefix}: ${autoMerge ? 'After Reviews' : 'After reviews'}`;
   const onlyReviewsHold =
     status.reason === 'github_blocked' && pull.observation?.ci_review_check === 'holding' && !pull.parent_base_moved;
   if (reviewClosed === false && (mergeableNow || onlyReviewsHold))
@@ -718,9 +721,9 @@ export function ReviewMergeStatus({
       <span
         title={
           mergeableNow
-            ? `${prefix}: After reviews. GitHub allows the merge. ${reviewsOpenMergeHold}`
+            ? `${afterReviews}. GitHub allows the merge. ${reviewsOpenMergeHold}`
             : [
-                `${prefix}: After reviews`,
+                afterReviews,
                 'Required CI passed. FireController’s review check holds the merge until reviews finish',
                 autoMerge && `${autoMergeSummary(autoMerge)}. GitHub merges this PR when its requirements pass`,
               ]
@@ -730,7 +733,7 @@ export function ReviewMergeStatus({
         data-tone="waiting"
         className="badge review-fact-pill review-mergeability review-fact-pending"
       >
-        {prefix}: After reviews
+        {afterReviews}
       </span>
     );
   if (reviewClosed === undefined && reviewsMissing && mergeableNow)
@@ -2008,7 +2011,7 @@ export function ReviewPullView() {
                   </div>
                   {value.pull.state === 'open' && value.pull.merge_status?.auto_merge && (
                     <div>
-                      <dt>Auto-merge</dt>
+                      <dt>Auto-Merge</dt>
                       <dd>
                         <ReviewAutoMergeDetail value={value.pull.merge_status.auto_merge} />
                       </dd>
@@ -3694,7 +3697,7 @@ export function ReviewRoundHistory({
   head: string;
   expected: number;
   channelTotals: ReviewRunCounts;
-  levelledOff?: ReviewLevelledOff;
+  levelledOff?: ReviewLevelledOffChannels;
   context?: ReactNode;
 }) {
   const { key, fail } = useWorkspace();
@@ -3736,9 +3739,14 @@ export function ReviewRoundHistory({
           {null}
         </ReadState>
       )}
-      {levelledOff && <ReviewLevelledOffLine value={levelledOff} />}
       {!archive.loading && (
-        <ReviewScoreGraphs runs={archive.items} channelTotals={channelTotals} partial={archive.hasMore} />
+        <ReviewScoreGraphs
+          runs={archive.items}
+          channelTotals={channelTotals}
+          partial={archive.hasMore}
+          levelledOff={levelledOff}
+          findings={(run) => <InlineReviewFindings number={number} run={run} snapshot={archive.snapshot} />}
+        />
       )}
       <div className="review-timeline-continuation">
         <span>

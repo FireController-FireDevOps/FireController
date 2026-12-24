@@ -122,6 +122,29 @@
   opacity: 0.6;
   cursor: wait;
 }
+.refresh-icon {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Loading fills the button, so it also reads without motion. */
+.header-utilities .header-icon-button[aria-busy="true"] {
+  opacity: 1;
+  background: var(--fc-header_text, #fff);
+  color: var(--fc-header_background, #a21f29);
+}
+.header-icon-button[aria-busy="true"] > .refresh-icon {
+  animation: loading-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .header-icon-button[aria-busy="true"] > .refresh-icon {
+    animation: none;
+  }
+}
 .header-menu {
   position: relative;
 }

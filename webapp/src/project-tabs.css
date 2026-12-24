@@ -40,7 +40,7 @@
   :root:has(.phone-tabs) {
     scroll-padding-bottom: calc(var(--phone-tabs) + 10px);
   }
-  body:has(.phone-tabs) {
+  #root:has(.phone-tabs) {
     padding-bottom: var(--phone-tabs);
   }
   body:has(.phone-tabs) .browser-update {

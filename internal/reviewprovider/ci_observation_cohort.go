@@ -85,6 +85,9 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 		o := &out[i].Observation
 		t := targets[i]
 		candidate := row.Candidate
+		if row.Err == nil {
+			candidate = g.provenPreviousBase(ctx, candidate)
+		}
 		o.Candidate = &candidate
 		o.MergeState = candidate.MergeState
 		stages[i] = "candidate"
@@ -160,6 +163,9 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 				o := &out[i].Observation
 				t := targets[i]
 				stages[i] = "candidate_recheck"
+				if row.Err == nil {
+					row.Candidate = g.provenPreviousBase(ctx, row.Candidate)
+				}
 				if row.Err != nil || !sameCICandidate(*o.Candidate, row.Candidate) || !matchesCITarget(row.Candidate, t) && !NonstrictHeadCICandidate(row.Candidate, t, o.Authority) {
 					finish(i, row.Err)
 					continue

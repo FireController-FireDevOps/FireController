@@ -93,6 +93,25 @@ export async function capture(browser, options) {
   return { request, waitFor, exiting, log: () => log, release: () => child.send('release') };
 }
 
+test('refuses to lead the sign-in over plain HTTP to another address', async () => {
+  const run = async (settings) => {
+    const child = spawn(process.execPath, [new URL('./service.mjs', import.meta.url).pathname], {
+      env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: 'http://127.0.0.1', ...settings },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let log = '';
+    child.stderr.on('data', data => { log += data; });
+    const [code] = await once(child, 'exit');
+    return { code, log };
+  };
+  const plain = await run({ FC_PAGE_PICTURE_CONNECT_TO: 'firecontroller:80' });
+  assert.equal(plain.code, 1);
+  assert.match(plain.log, /only lead to another address when FC_PAGE_PICTURE_ORIGIN is https/u);
+  const both = await run({ FC_PAGE_PICTURE_CONNECT_TO: '127.0.0.1:80', FC_PAGE_PICTURE_SOCKETS: '/nowhere' });
+  assert.equal(both.code, 1);
+  assert.match(both.log, /Set only one/u);
+});
+
 test('malformed scalar capture inputs refuse before launching a browser', async t => {
   const f = await fixture(t, false, true);
   for (const overrides of [
@@ -166,7 +185,8 @@ test('resolver excludes only the configured host; IPv6 EXCLUDE is bracketless bu
     ['http://127.0.0.1:1234','','MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'],
     ['http://localhost:1234','','MAP * ~NOTFOUND, EXCLUDE localhost'],
     ['https://controller.example','','MAP * ~NOTFOUND, EXCLUDE controller.example'],
-    ['http://[::1]:1234','controller.internal:8080','MAP [::1]:1234 controller.internal:8080, MAP * ~NOTFOUND'],
+    ['http://[::1]:1234','127.0.0.1:8080','MAP [::1]:1234 127.0.0.1:8080, MAP * ~NOTFOUND'],
+    ['https://controller.example','controller.internal:8443','MAP controller.example:443 controller.internal:8443, MAP * ~NOTFOUND'],
   ]) {
     const f=await fixture(t,false,true,false,origin,target);
     assert.equal((await f.request()).status,200);

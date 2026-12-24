@@ -78,7 +78,7 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
           else if (project.data) void action.run({ revision: project.data.revision, priority: !priority });
         }}
       >
-        {action.busy ? 'Saving priority…' : action.locked ? 'Retry exact priority change' : 'Priority'}
+        {action.busy ? 'Saving Priority…' : action.locked ? 'Retry Exact Priority Change' : 'Priority'}
       </button>
       {(Boolean(project.error) || (Boolean(action.error) && !action.locked)) && (
         <button
@@ -89,7 +89,7 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
             void client.invalidateQueries({ queryKey: reviewQueuePriorityKey(key) });
           }}
         >
-          Reload priority settings
+          Reload Priority Settings
         </button>
       )}
       {/* The card shows lasting state only: the pressed button is the confirmation. */}
@@ -382,12 +382,12 @@ function ProjectSchedulingEditor({
           {action.busy
             ? 'Saving…'
             : action.locked
-              ? 'Retry exact scheduling change'
+              ? 'Retry Exact Scheduling Change'
               : automatic === value.automatic_hosted
                 ? automatic
-                  ? 'Save authorization'
-                  : 'Save scheduling'
-                : `${automatic ? 'Enable' : 'Disable'} automatic Hosted`}
+                  ? 'Save Authorization'
+                  : 'Save Scheduling'
+                : `${automatic ? 'Enable' : 'Disable'} Automatic Hosted`}
         </button>
         {Boolean(action.error) && !action.locked && (
           <button
@@ -402,7 +402,7 @@ function ProjectSchedulingEditor({
               })
             }
           >
-            Reload current settings
+            Reload Current Settings
           </button>
         )}
         <ActionNotice error={action.error} done={action.done} />
@@ -464,7 +464,7 @@ export function ReviewPullSchedulingControl({ number }: { number: number }) {
       )}
       {writer && (
         <SchedulingDetails
-          label={value?.paused ? 'Resume reviews' : 'Pause reviews'}
+          label={value?.paused ? 'Resume Reviews' : 'Pause Reviews'}
           help={
             value?.paused
               ? 'Allow new Hosted and CLI reviews to start again.'
@@ -535,7 +535,7 @@ function PullSchedulingEditor({
   };
   return (
     <form ref={form} data-browser-draft data-browser-dirty={Boolean(reason)} onSubmit={submit}>
-      <strong>{paused ? 'Pause new reviews' : 'Resume reviews'}</strong>
+      <strong>{paused ? 'Pause New Reviews' : 'Resume Reviews'}</strong>
       <p>Applies to Hosted and CLI. Issued reviews keep collecting.</p>
       {loading && !value && <small>Loading current settings…</small>}
       {Boolean(error) && <p role="alert">PR scheduling could not be loaded.</p>}
@@ -557,10 +557,10 @@ function PullSchedulingEditor({
         {action.busy
           ? 'Saving…'
           : action.locked
-            ? 'Retry exact pause change'
+            ? 'Retry Exact Pause Change'
             : paused
-              ? 'Pause reviews'
-              : 'Resume reviews'}
+              ? 'Pause Reviews'
+              : 'Resume Reviews'}
       </button>
       {(Boolean(error) || (Boolean(action.error) && !action.locked)) && (
         <button
@@ -571,7 +571,7 @@ function PullSchedulingEditor({
             })
           }
         >
-          Reload current settings
+          Reload Current Settings
         </button>
       )}
       <ActionNotice error={action.error} done={action.done} />
@@ -774,7 +774,7 @@ export function ReviewRoundsControl({
           {revision === undefined && <p role="alert">Current round limits are still loading.</p>}
           {retained ? (
             <button type="button" disabled={action.busy} onClick={() => void action.run(retained)}>
-              {action.busy ? 'Saving…' : 'Retry exact round change'}
+              {action.busy ? 'Saving…' : 'Retry Exact Round Change'}
             </button>
           ) : (
             <>
@@ -807,7 +807,7 @@ export function ReviewRoundsControl({
                   shown={editEpoch > 0}
                 />
                 <button type="submit" disabled={blocked || !grantValid}>
-                  Set rounds
+                  Set Rounds
                 </button>
               </form>
               {grantValid && progress && (
@@ -835,7 +835,7 @@ export function ReviewRoundsControl({
                   shown={editEpoch > 0}
                 />
                 <button type="submit" disabled={blocked || !taperValid || !progress?.configured}>
-                  Set target
+                  Set Target
                 </button>
               </form>
               <button
@@ -844,7 +844,7 @@ export function ReviewRoundsControl({
                 disabled={blocked || progress?.closed === true}
                 onClick={() => run({ action: 'close' })}
               >
-                {progress?.closed ? 'Lane closed' : `Close ${name} lane`}
+                {progress?.closed ? 'Lane Closed' : `Close ${name} Lane`}
               </button>
             </>
           )}
@@ -915,7 +915,7 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
         <strong>Close reviews for PR #{number}?</strong>
         <p>No new Hosted or CLI reviews will start. Reviews already running can finish.</p>
         <button type="submit" disabled={busy || (!retries && (closed || unavailable))}>
-          {busy ? 'Closing…' : retries ? 'Retry exact close' : closed ? 'Reviews closed' : 'Close both lanes'}
+          {busy ? 'Closing…' : retries ? 'Retry Exact Close' : closed ? 'Reviews Closed' : 'Close Both Lanes'}
         </button>
       </form>
       {Boolean(hosted.error) && <strong>Hosted</strong>}
@@ -987,7 +987,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
           : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
             ? 'The current PR head or base is unavailable.'
             : unavailableReason;
-  const label = armed ? 'Auto-merge on' : intent === 'merge' ? 'Merge' : 'Auto-merge';
+  const label = armed ? 'Auto-Merge On' : intent === 'merge' ? 'Merge' : 'Auto-Merge';
   const helpID = useId();
   const help = {
     enable: reviewClosed
@@ -1008,7 +1008,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
         void action.run(action.retained?.input ?? { action: intent, head_sha: pull.head_sha, base_ref: pull.base_ref })
       }
     >
-      {action.busy ? 'Saving…' : action.locked ? 'Retry action' : label}
+      {action.busy ? 'Saving…' : action.locked ? 'Retry Action' : label}
     </button>
   );
   return (
@@ -1044,7 +1044,7 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
 }
 
 /**
- * The per-card Scheduling block: Priority, Pause reviews and merge under "Queue",
+ * The per-card Scheduling block: Priority, Pause Reviews and merge under "Queue",
  * Close, Hosted and CLI under "Review rounds". Read-only viewers see the
  * pause state only.
  */

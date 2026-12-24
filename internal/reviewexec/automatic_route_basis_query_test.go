@@ -24,7 +24,7 @@ func TestAutomaticFindingRoutesBasisUsesBothEndpointsInIDOrder(t *testing.T) {
 		disposition TEXT NOT NULL, has_fix INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range core.FindingRouteBasisIndexesStep {
+	for _, statement := range []string{core.ReviewFindingRouteBasisSourceIndexSQL, core.ReviewFindingRouteBasisTargetIndexSQL} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			t.Fatal(err)
 		}

@@ -146,104 +146,9 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 			}
 		}
 		for _, number := range numbers {
-			item := RoundProgressItem{PullNumber: number, Channels: make([]RoundProgressChannel, 0, 2), IncomingRoutesPending: incoming[number]}
-			for _, channel := range []string{"hosted", "cli"} {
-				control, err := readRoundRecord(ctx, tx, scope.ProjectID, number, channel)
-				if err != nil {
-					return err
-				}
-				var execution, adjudication int64
-				if control.Configured {
-					// Older releases could leave undispatched requests on closed lanes.
-					execution, adjudication, err = readRoundOccupancyStages(ctx, tx, control, "", control.Closed)
-					if err != nil {
-						return err
-					}
-				}
-				progress := RoundProgressChannel{
-					Channel: channel, Configured: control.Configured, Revision: control.Revision,
-					Epoch: control.Epoch, Closed: control.Closed, Minimum: control.Minimum,
-					Maximum: control.Maximum, MaximumUnbounded: control.MaximumUnbounded, Taper: control.Taper, Used: control.Used,
-					Dry: control.Dry, Tapered: control.Tapered, Pending: execution + adjudication,
-				}
-				if view.stages {
-					progress.PendingExecution, progress.PendingAdjudication = &execution, &adjudication
-					if !control.Closed {
-						progress.Wait, err = e.readChannelWait(ctx, tx, scope.ProjectID, number, channel, view.queuePriority)
-						if err != nil {
-							return err
-						}
-						progress.WaitChatLimit = view.chatLimit && progress.Wait != nil && progress.Wait.chatLimit
-					}
-					if progress.Wait == nil && progress.Pending == 0 {
-						progress.CancelledWait, err = readChannelCancelledWait(ctx, tx, scope.ProjectID, number, channel)
-						if err != nil {
-							return err
-						}
-					}
-				}
-				if view.activity {
-					progress.SubmissionEvidence, err = readSubmissionEvidence(ctx, tx, scope.ProjectID, number, channel)
-					if err != nil {
-						return err
-					}
-					progress.ActivityEvidence, err = readActivityEvidence(ctx, tx, scope.ProjectID, number, channel)
-					if err != nil {
-						return err
-					}
-					if channel == "hosted" {
-						progress.AbandonedHostedActivity, err = readAbandonedHostedActivity(ctx, tx, scope.ProjectID, number)
-						if err != nil {
-							return err
-						}
-					}
-				}
-				if view.sourceRetry && !control.Closed {
-					progress.SourceRetry, err = readChannelSourceRetry(ctx, tx, scope.ProjectID, number, channel)
-					if err != nil {
-						return err
-					}
-				}
-				if view.replyWait && channel == "hosted" {
-					progress.ReplyWait, err = readChannelHostedReplyWait(ctx, tx, scope.ProjectID, number)
-					if err != nil {
-						return err
-					}
-				}
-				if view.queuedSince && !control.Closed && execution > 0 {
-					progress.QueuedSince, err = readChannelQueuedSince(ctx, tx, scope.ProjectID, number, channel)
-					if err != nil {
-						return err
-					}
-					progress.DeploymentDraining = view.deploymentDraining && progress.QueuedSince != "" && draining
-				}
-				if view.sourceRetryTiming && progress.SourceRetry != nil {
-					progress.SourceRetry.TimingState, err = sourceRetryTimingState(ctx, tx, progress.SourceRetry.AttemptID)
-					if err != nil {
-						return err
-					}
-				}
-				if view.fixes {
-					progress.FixesPending, err = pendingReviewFixes(ctx, tx, scope.ProjectID, number, channel)
-					if err != nil {
-						return err
-					}
-					if channel == "cli" {
-						var retainedFixes bool
-						progress.RetainedAdjudicationPending, retainedFixes, err = retainedCLIObligations(ctx, tx, scope.ProjectID, number)
-						if err != nil {
-							return err
-						}
-						progress.FixesPending = progress.FixesPending || retainedFixes
-					}
-					if channel == "hosted" {
-						progress.UnreadReviews, err = hostedUnreadImportExists(ctx, tx, scope.ProjectID, number)
-						if err != nil {
-							return err
-						}
-					}
-				}
-				item.Channels = append(item.Channels, progress)
+			item, err := e.roundProgressItem(ctx, tx, scope.ProjectID, number, view, incoming[number], draining)
+			if err != nil {
+				return err
 			}
 			out.Items = append(out.Items, item)
 		}
@@ -402,4 +307,108 @@ func readChannelCancelledWait(ctx context.Context, tx *sql.Tx, project string, n
 		return nil, waitUnavailable()
 	}
 	return &CancelledWait{BaselineAttemptID: o.Wait.BaselineAttemptID, HeadSHA: o.HeadSHA, CancelledAt: o.UpdatedAt}, nil
+}
+
+// roundProgressItem reads one PR's review lanes inside an open transaction.
+func (e *Engine) roundProgressItem(ctx context.Context, tx *sql.Tx, project string, number int64, view roundProgressView, incoming *int64, draining bool) (RoundProgressItem, error) {
+	item := RoundProgressItem{PullNumber: number, Channels: make([]RoundProgressChannel, 0, 2), IncomingRoutesPending: incoming}
+	for _, channel := range []string{"hosted", "cli"} {
+		control, err := readRoundRecord(ctx, tx, project, number, channel)
+		if err != nil {
+			return RoundProgressItem{}, err
+		}
+		var execution, adjudication int64
+		if control.Configured {
+			// Older releases could leave undispatched requests on closed lanes.
+			execution, adjudication, err = readRoundOccupancyStages(ctx, tx, control, "", control.Closed)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+		}
+		progress := RoundProgressChannel{
+			Channel: channel, Configured: control.Configured, Revision: control.Revision,
+			Epoch: control.Epoch, Closed: control.Closed, Minimum: control.Minimum,
+			Maximum: control.Maximum, MaximumUnbounded: control.MaximumUnbounded, Taper: control.Taper, Used: control.Used,
+			Dry: control.Dry, Tapered: control.Tapered, Pending: execution + adjudication,
+		}
+		if view.stages {
+			progress.PendingExecution, progress.PendingAdjudication = &execution, &adjudication
+			if !control.Closed {
+				progress.Wait, err = e.readChannelWait(ctx, tx, project, number, channel, view.queuePriority)
+				if err != nil {
+					return RoundProgressItem{}, err
+				}
+				progress.WaitChatLimit = view.chatLimit && progress.Wait != nil && progress.Wait.chatLimit
+			}
+			if progress.Wait == nil && progress.Pending == 0 {
+				progress.CancelledWait, err = readChannelCancelledWait(ctx, tx, project, number, channel)
+				if err != nil {
+					return RoundProgressItem{}, err
+				}
+			}
+		}
+		if view.activity {
+			progress.SubmissionEvidence, err = readSubmissionEvidence(ctx, tx, project, number, channel)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+			progress.ActivityEvidence, err = readActivityEvidence(ctx, tx, project, number, channel)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+			if channel == "hosted" {
+				progress.AbandonedHostedActivity, err = readAbandonedHostedActivity(ctx, tx, project, number)
+				if err != nil {
+					return RoundProgressItem{}, err
+				}
+			}
+		}
+		if view.sourceRetry && !control.Closed {
+			progress.SourceRetry, err = readChannelSourceRetry(ctx, tx, project, number, channel)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+		}
+		if view.replyWait && channel == "hosted" {
+			progress.ReplyWait, err = readChannelHostedReplyWait(ctx, tx, project, number)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+		}
+		if view.queuedSince && !control.Closed && execution > 0 {
+			progress.QueuedSince, err = readChannelQueuedSince(ctx, tx, project, number, channel)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+			progress.DeploymentDraining = view.deploymentDraining && progress.QueuedSince != "" && draining
+		}
+		if view.sourceRetryTiming && progress.SourceRetry != nil {
+			progress.SourceRetry.TimingState, err = sourceRetryTimingState(ctx, tx, progress.SourceRetry.AttemptID)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+		}
+		if view.fixes {
+			progress.FixesPending, err = pendingReviewFixes(ctx, tx, project, number, channel)
+			if err != nil {
+				return RoundProgressItem{}, err
+			}
+			if channel == "cli" {
+				var retainedFixes bool
+				progress.RetainedAdjudicationPending, retainedFixes, err = retainedCLIObligations(ctx, tx, project, number)
+				if err != nil {
+					return RoundProgressItem{}, err
+				}
+				progress.FixesPending = progress.FixesPending || retainedFixes
+			}
+			if channel == "hosted" {
+				progress.UnreadReviews, err = hostedUnreadImportExists(ctx, tx, project, number)
+				if err != nil {
+					return RoundProgressItem{}, err
+				}
+			}
+		}
+		item.Channels = append(item.Channels, progress)
+	}
+	return item, nil
 }

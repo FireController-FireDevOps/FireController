@@ -18,24 +18,53 @@ const (
 	levelledOffLinesBudget = 3 * time.Second
 )
 
-// LevelledOff says a PR's last few Hosted and CLI rounds found little.
+// LevelledOff says the last few rounds of one channel found little.
 type LevelledOff struct {
 	Rounds       int     `json:"rounds"`
 	AverageScore float64 `json:"average_score"`
+}
+
+// LevelledOffChannels holds the channels of a PR that have levelled off. Hosted
+// and CLI find different kinds of problems, so each is judged by itself.
+type LevelledOffChannels struct {
+	Hosted *LevelledOff `json:"hosted,omitempty"`
+	CLI    *LevelledOff `json:"cli,omitempty"`
+}
+
+// quietRounds is a channel that passes the stored part of the rule, with its
+// reviewed commits, oldest first, for the size check.
+type quietRounds struct {
+	channel string
+	value   LevelledOff
+	heads   []string
 }
 
 // ChangedLinesReader counts the lines changed between two exact commits.
 type ChangedLinesReader func(ctx context.Context, project, from, to string) (int64, error)
 
 // readLevelledOff applies every part of the rule that FireController has
-// stored. It returns the reviewed commits, oldest first, for the size check.
-func readLevelledOff(ctx context.Context, tx *sql.Tx, project, snapshot string, number int64) (*LevelledOff, []string, error) {
+// stored, to each channel by itself.
+func readLevelledOff(ctx context.Context, tx *sql.Tx, project, snapshot string, number int64) ([]quietRounds, error) {
+	var quiet []quietRounds
+	for _, channel := range []string{"hosted", "cli"} {
+		value, heads, err := readChannelLevelledOff(ctx, tx, project, snapshot, number, channel)
+		if err != nil {
+			return nil, err
+		}
+		if value != nil {
+			quiet = append(quiet, quietRounds{channel, *value, heads})
+		}
+	}
+	return quiet, nil
+}
+
+func readChannelLevelledOff(ctx context.Context, tx *sql.Tx, project, snapshot string, number int64, channel string) (*LevelledOff, []string, error) {
 	rows, err := tx.QueryContext(ctx, `WITH selected AS (SELECT id,source,source_run_id,channel,head_sha,complete,finalized,found,coverage_limits_json,run_order,coalesce(nullif(finished_at,''),started_at) AS raw_time
- FROM review_runs WHERE project_id=? AND snapshot_id=? AND pull_number=? AND channel IN ('hosted','cli') AND outcome='completed'),
+ FROM review_runs WHERE project_id=? AND snapshot_id=? AND pull_number=? AND channel=? AND outcome='completed'),
  normalized AS (SELECT *,`+normalizedTimelineTimeSQL+` AS timeline_time FROM selected),
  ordered AS (SELECT *,`+timelineKeySQL+` AS timeline_key FROM normalized)
  SELECT id,source,source_run_id,channel,head_sha,complete,finalized,found,coverage_limits_json FROM ordered ORDER BY timeline_key DESC,run_order DESC,id DESC LIMIT ?`,
-		project, snapshot, number, levelledOffRounds)
+		project, snapshot, number, channel, levelledOffRounds)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -126,25 +155,41 @@ func quietRoundScore(ctx context.Context, tx *sql.Tx, project, snapshot string, 
 	return score, quiet && total == run.Found, rows.Err()
 }
 
-// confirmLevelledOff leaves the line out when a big change came between the
+// confirmLevelledOff leaves a channel out when a big change came between its
 // rounds, or when GitHub can't say how big the change was.
-func confirmLevelledOff(ctx context.Context, project string, value *LevelledOff, heads []string, lines ChangedLinesReader) *LevelledOff {
-	if value == nil {
-		return nil
-	}
-	// Closing the page must not waste the one request GitHub gets.
+func confirmLevelledOff(ctx context.Context, project string, quiet []quietRounds, lines ChangedLinesReader) *LevelledOffChannels {
+	// Closing the page must not waste the one request GitHub gets. Both
+	// channels share the time, so the page waits no longer for two than for one.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), levelledOffLinesBudget)
 	defer cancel()
+	var result *LevelledOffChannels
+	for _, item := range quiet {
+		if !smallChanges(ctx, project, item.heads, lines) {
+			continue
+		}
+		if result == nil {
+			result = &LevelledOffChannels{}
+		}
+		if item.channel == "hosted" {
+			result.Hosted = &item.value
+		} else {
+			result.CLI = &item.value
+		}
+	}
+	return result
+}
+
+func smallChanges(ctx context.Context, project string, heads []string, lines ChangedLinesReader) bool {
 	for i := 1; i < len(heads); i++ {
 		if heads[i-1] == heads[i] {
 			continue
 		}
 		if lines == nil {
-			return nil
+			return false
 		}
 		if changed, err := lines(ctx, project, heads[i-1], heads[i]); err != nil || changed >= levelledOffMaxLines {
-			return nil
+			return false
 		}
 	}
-	return value
+	return true
 }
