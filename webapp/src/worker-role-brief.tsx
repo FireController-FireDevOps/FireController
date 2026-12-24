@@ -36,7 +36,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   }, [conflict, action.error, refetch]);
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input || !editable) return;
+    if (!input || !editable || (conflict && !action.locked)) return;
     void action.run(action.retained?.input ?? { ...input, actor: session.worker?.id ?? '' });
   }
   return (
@@ -80,7 +80,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
               value={input.body}
               disabled={action.locked}
               onChange={(event) => {
-                action.clearNotice();
+                // A refused save stays refused until the newer text is dealt with.
+                if (!conflict) action.clearNotice();
                 setDraft({ expectedRevision: input.expectedRevision, body: event.target.value });
               }}
             />
@@ -96,6 +97,17 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <>
               <p className="field-note">Current text (revision {brief.data.revision})</p>
               <p className="worker-role-brief-body">{brief.data.body}</p>
+              {editable && !action.locked && !action.busy && !brief.isFetching && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft({ expectedRevision: brief.data.revision, body: input.body });
+                    action.clearNotice();
+                  }}
+                >
+                  Keep my draft instead
+                </button>
+              )}
             </>
           )}
           {action.retained?.uncertain && (
@@ -108,7 +120,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <button
               className="primary"
               type="submit"
-              disabled={!editable || action.busy || (!action.locked && input.body === brief.data?.body)}
+              disabled={!editable || action.busy || (!action.locked && (conflict || input.body === brief.data?.body))}
             >
               {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save role brief'}
             </button>
