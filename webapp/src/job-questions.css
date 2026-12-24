@@ -297,10 +297,6 @@
 }
 /* A readable line length on wide screens. */
 .user-inbox,
-.job-questions,
-.agent-inboxes {
+.job-questions {
   max-width: 760px;
-}
-.agent-inboxes > .worker-panel {
-  margin-top: 14px;
 }
