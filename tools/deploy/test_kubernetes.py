@@ -973,10 +973,6 @@ class ArtifactLeaseTests(unittest.TestCase):
             output.assert_not_called()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PagePictureArgumentTests(unittest.TestCase):
     def test_page_picture_args(self):
         original=["--other","value"]
@@ -987,3 +983,21 @@ class PagePictureArgumentTests(unittest.TestCase):
         self.assertIs(deployment.page_picture_args(enabled,None),enabled)
         with self.assertRaises(ValueError):
             deployment.page_picture_args(["--page-picture-service","--other"],"enable")
+
+
+    def test_daemon_boolean_grammar(self):
+        valid = ("1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False")
+        for value in valid:
+            for mode in ("enable", "disable"):
+                with self.subTest(value=value, mode=mode):
+                    old = ["--other", "value", f"--page-pictures-enabled={value}"]
+                    result = deployment.page_picture_args(old, mode)
+                    self.assertEqual(result[:2], old[:2])
+                    self.assertEqual(result[2:], deployment.page_picture_args([], mode))
+        for value in ("", "TRUEE", "TRUEfalse", "true ", "TrUe", "2"):
+            with self.subTest(invalid=value), self.assertRaises(ValueError):
+                deployment.page_picture_args([f"--page-pictures-enabled={value}"], "disable")
+
+
+if __name__ == "__main__":
+    unittest.main()

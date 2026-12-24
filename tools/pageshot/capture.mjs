@@ -73,21 +73,23 @@ export function captureLoadingState({ full, maxFullHeight }) {
   return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
-async function settle(page, budget, refused, full) {
+async function settle(page, budget, refused, full, authenticated) {
   const deadline = Date.now() + budget;
   let previous = '';
   let still = 0;
   let formSince = 0;
+  let signedIn = false;
   while (Date.now() < deadline) {
     const now = await page.evaluate(captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
+    signedIn = now.signedIn;
     formSince = now.signInForm ? formSince || Date.now() : 0;
-    if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
-    still = now.signedIn && !now.waiting && now.shape === previous ? still + 1 : 0;
+    if (authenticated && formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
+    still = (!authenticated || (now.signedIn && !now.signInForm)) && !now.waiting && now.shape === previous ? still + 1 : 0;
     previous = now.shape;
     if (still >= 4) return 'ready';
     await page.waitForTimeout(250);
   }
-  return 'still-loading';
+  return authenticated && (!signedIn || formSince) ? 'signed-out' : 'still-loading';
 }
 
 // Keep only bounded same-origin path labels. Never read a browser failure
@@ -114,7 +116,7 @@ export function observeFailures(page, origin) {
     if (path === null) return;
     if (path.endsWith('/browser-session')) signInRefused = true;
     // Asked behind the sign-in form; 404 only means the project is unpublished.
-    if (!path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
+    if (response.status() !== 404 || !path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
   });
   page.on('requestfailed', (request) => {
     const path = pathname(request.url());
@@ -157,6 +159,22 @@ export function observeCaptureOrigin(page, origin) {
   };
 }
 
+// evaluate has no per-call timeout; a never-settled font promise must not
+// retain the capture context indefinitely. The caller's finally closes it.
+async function waitForFonts(page, budget) {
+  let timer;
+  try {
+    await Promise.race([
+      page.evaluate(() => document.fonts.ready.then(() => undefined)),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Stop('The page fonts did not become ready. No picture was taken.')), Math.min(budget, 5000));
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
@@ -191,10 +209,10 @@ export async function capture(browser, { origin, target, size, full = false, coo
       .catch(() => null);
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
     requireOrigin(response.url());
-    const state = await settle(page, settleBudget, failures.refused, full);
+    const state = await settle(page, settleBudget, failures.refused, full, Boolean(cookie || binding));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await waitForFonts(page, settleBudget);
     const height = await page.evaluate(() => document.documentElement.scrollHeight);
     const { viewport } = SIZES[size];
     requireOrigin();
