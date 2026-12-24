@@ -242,10 +242,8 @@ func TestSchemaChangeValidatesSourceAfterServing(t *testing.T) {
 	if err = ensureDaemonSchemas(t.Context(), store); err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{"DROP TABLE computers", "UPDATE metadata SET value='10' WHERE key='schema:instance_health'"} {
-		if _, err = store.DB().Exec(q); err != nil {
-			t.Fatal(q, err)
-		}
+	if _, err = store.DB().Exec(`UPDATE metadata SET value='12' WHERE key='schema:instance_health'`); err != nil {
+		t.Fatal(err)
 	}
 	_ = store.Close()
 	if err = backup.ValidateSource(t.Context(), dir); !errors.Is(err, backup.ErrSnapshotSchemaOutdated) {
