@@ -50,6 +50,8 @@ type UpdateJobRequest struct {
 	CheckOffReason *string `json:"check_off_reason,omitempty"`
 	// AskedBy names the person who asked for the job. Empty clears it.
 	AskedBy *string `json:"asked_by,omitempty"`
+	// Dropped closes a job that won't be done.
+	Dropped *JobDropInput `json:"dropped,omitempty"`
 }
 
 // WhatChanged is the job's shareable summary, written with a job edit.
@@ -59,6 +61,8 @@ type WhatChanged struct {
 	// ExpectedRevision optionally guards the summary itself: the job read's
 	// summary_revision. Omitted, only the job revision guards the edit.
 	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+	// Size is big, small, or none for nothing to see. A new title needs one.
+	Size string `json:"size,omitempty"`
 }
 
 type SendMessageRequest struct {
@@ -136,6 +140,9 @@ type JobSummary struct {
 	ProgressTruncated bool     `json:"progress_truncated"`
 	BlockerTruncated  bool     `json:"blocker_truncated"`
 	Work              *JobWork `json:"work,omitempty"`
+	// ClosedAs is done or dropped; empty when open or closed before jobs said how.
+	ClosedAs   string `json:"closed_as,omitempty"`
+	DropReason string `json:"drop_reason,omitempty"`
 }
 type Job struct {
 	ID                  string              `json:"id"`

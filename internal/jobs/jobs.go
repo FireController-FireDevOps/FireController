@@ -133,6 +133,9 @@ type compactJob struct {
 	ProgressTruncated bool     `json:"progress_truncated"`
 	BlockerTruncated  bool     `json:"blocker_truncated"`
 	Work              *jobWork `json:"work,omitempty"`
+	// ClosedAs is done or dropped, with the drop's reason. Sent only on request.
+	ClosedAs   string `json:"closed_as,omitempty"`
+	DropReason string `json:"drop_reason,omitempty"`
 }
 
 type createRequest struct {
@@ -166,6 +169,7 @@ type editRequest struct {
 	ApprovedWork        *string           `json:"approved_work,omitempty"`
 	CheckOffReason      *string           `json:"check_off_reason,omitempty"`
 	AskedBy             *string           `json:"asked_by,omitempty"`
+	Dropped             *dropInput        `json:"dropped,omitempty"`
 	// question is set only by the job question code, never by a request.
 	question *questionWait
 }
@@ -439,6 +443,14 @@ func listJobs(store *core.Store) http.HandlerFunc {
 				for i := range result.Items {
 					result.Items[i].Work = work[result.Items[i].ID]
 				}
+				if err != nil || !wantsJobClosing(r) {
+					return err
+				}
+				closings, err := readClosings(ctx, tx, scope.ProjectID, ids)
+				for i := range result.Items {
+					closing := closings[result.Items[i].ID]
+					result.Items[i].ClosedAs, result.Items[i].DropReason = closing.closedAs, closing.reason
+				}
 				return err
 			})
 			if err != nil {
@@ -486,7 +498,7 @@ func getJob(store *core.Store) http.HandlerFunc {
 				item.AskedBy, err = readRequester(ctx, tx, scope.ProjectID, item.ID)
 			}
 			if err == nil && wantsJobFinish(r) {
-				item.Finish, err = readJobFinish(ctx, tx, scope.ProjectID, item.ID)
+				item.Finish, err = readJobFinish(ctx, tx, scope.ProjectID, item.ID, wantsJobClosing(r))
 			}
 			if err == nil && wantsJobSummaryRevision(r) {
 				var summary Summary
@@ -626,7 +638,20 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	if err != nil {
 		return receipt{}, err
 	}
-	finish, logged, err := applyFinishEdit(scope, previousFinish, current, &next, req, changedAt.Format(time.RFC3339Nano))
+	note, err := ReadSummary(ctx, tx, scope.ProjectID, jobID)
+	if err != nil {
+		return receipt{}, err
+	}
+	if req.WhatChanged != nil {
+		if want := req.WhatChanged.ExpectedRevision; want != nil && *want != note.Revision {
+			return receipt{}, &core.Error{Code: "summary_revision_conflict", Message: "Reload the current summary before replacing it.", Status: 409, Details: map[string]any{"current_revision": note.Revision}}
+		}
+	}
+	change, err := planChange(ctx, tx, scope.ProjectID, jobID, req.WhatChanged, note)
+	if err != nil {
+		return receipt{}, err
+	}
+	finish, logged, err := applyFinishEdit(ctx, tx, scope, previousFinish, current, &next, req, change.listed, changedAt.Format(time.RFC3339Nano))
 	if err != nil {
 		return receipt{}, err
 	}
@@ -659,23 +684,13 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 			return receipt{}, err
 		}
 	}
-	note, noteChanged := Summary{}, false
-	if req.WhatChanged != nil {
-		if note, err = ReadSummary(ctx, tx, scope.ProjectID, jobID); err != nil {
-			return receipt{}, err
-		}
-		if want := req.WhatChanged.ExpectedRevision; want != nil && *want != note.Revision {
-			return receipt{}, &core.Error{Code: "summary_revision_conflict", Message: "Reload the current summary before replacing it.", Status: 409, Details: map[string]any{"current_revision": note.Revision}}
-		}
-		noteChanged = note.Title != *req.WhatChanged.Title || note.Body != *req.WhatChanged.Body
-	}
 	requesterChanged := false
 	if req.AskedBy != nil {
 		if requesterChanged, err = setRequester(ctx, tx, scope, jobID, *req.AskedBy, changedAt.Format(time.RFC3339Nano)); err != nil {
 			return receipt{}, err
 		}
 	}
-	if next == current && !requesterChanged && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !noteChanged && len(logged) == 0 {
+	if next == current && !requesterChanged && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !change.write && !change.resize && len(logged) == 0 && reflect.DeepEqual(previousFinish, finish) {
 		return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
 	}
 	if current.Revision == math.MaxInt64 {
@@ -708,16 +723,21 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 			return receipt{}, err
 		}
 	}
-	if noteChanged {
-		if note.Revision == math.MaxInt64 {
-			return receipt{}, core.Fail("invalid_revision", "The current summary revision cannot advance.", 409)
-		}
-		if err := storeSummary(ctx, tx, scope, note.Revision+1, next.Revision, jobID, *req.WhatChanged.Title, *req.WhatChanged.Body, next.UpdatedAt); err != nil {
+	// How the job closed is stored first: a dropped job takes no new entries.
+	if !reflect.DeepEqual(previousFinish, finish) {
+		if err := storeFinish(ctx, tx, scope.ProjectID, jobID, finish); err != nil {
 			return receipt{}, err
 		}
 	}
-	if !reflect.DeepEqual(previousFinish, finish) {
-		if err := storeFinish(ctx, tx, scope.ProjectID, jobID, finish); err != nil {
+	if change.write {
+		if note.Revision == math.MaxInt64 {
+			return receipt{}, core.Fail("invalid_revision", "The current summary revision cannot advance.", 409)
+		}
+		if err := storeSummary(ctx, tx, scope, note.Revision+1, next.Revision, jobID, change.title, change.body, change.size, next.UpdatedAt); err != nil {
+			return receipt{}, err
+		}
+	} else if change.resize {
+		if err := resizeChange(ctx, tx, scope.ProjectID, jobID, change); err != nil {
 			return receipt{}, err
 		}
 	}
@@ -799,7 +819,7 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	}
 	projection := config.publicProjection
 	if current.Status != "completed" && next.Status == "completed" {
-		if err := releaseDependents(ctx, tx, scope, next.ID, config); err != nil {
+		if err := releaseDependents(ctx, tx, scope, next.ID, finish, config); err != nil {
 			return receipt{}, err
 		}
 	}
@@ -978,7 +998,7 @@ func validateEdit(req editRequest) error {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
 	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil && req.WhatChanged == nil &&
-		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil && req.CheckOffReason == nil && req.AskedBy == nil {
+		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil && req.CheckOffReason == nil && req.AskedBy == nil && req.Dropped == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
@@ -994,8 +1014,8 @@ func validateEdit(req editRequest) error {
 		req.ClearBlocker != nil && !req.ClearBlocker.Valid() {
 		return invalidBlocker("Supply one valid blocker to add or clear.")
 	}
-	if req.WhatChanged != nil && (req.WhatChanged.Title == nil || req.WhatChanged.Body == nil || !validSummary(*req.WhatChanged.Title, *req.WhatChanged.Body)) {
-		return core.Fail("validation_failed", "what_changed needs a title up to 240 bytes and a body up to 2000 bytes, or both empty to clear.", http.StatusBadRequest)
+	if err := validateClosing(req); err != nil {
+		return err
 	}
 	if req.WhatChanged != nil && req.WhatChanged.ExpectedRevision != nil && (*req.WhatChanged.ExpectedRevision < 0 || *req.WhatChanged.ExpectedRevision == math.MaxInt64) {
 		return core.Fail("invalid_revision", "what_changed.expected_revision must be the current summary revision (0 when there is none).", http.StatusBadRequest)

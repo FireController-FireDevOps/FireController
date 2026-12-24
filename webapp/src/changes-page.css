@@ -25,3 +25,21 @@
   font-size: 0.75rem;
   color: var(--fc-surface_muted, #817983);
 }
+.smaller-changes {
+  padding: 13px 18px;
+  font-size: 0.9rem;
+}
+.change-day .job-list:not(:empty) + .smaller-changes {
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.smaller-changes > summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.smaller-changes > ul {
+  display: grid;
+  gap: 8px;
+  margin: 10px 0 2px;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}

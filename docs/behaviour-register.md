@@ -591,9 +591,16 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A job can need a check before it finishes
 
-- **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a check, recorded separately after the result, says it matches. The chat that built it must not check it. FireController can't tell chats of one worker apart, so it says when the worker that built it also checked it. Any agent can switch the check off with a reason, which stays in the history. Without the check, a job finishes in one edit.
+- **Rule.** A job says when it is done, and at the end what was delivered and how it was checked. Changes to "Done when" stay visible. With the optional [check](job-finish.md#the-check) on, the job finishes only when a check, recorded separately after the result, says it matches. The chat that built it must not check it. FireController can't tell chats of one worker apart, so it says when the worker that built it also checked it. Any agent can switch the check off with a reason, which stays in the history. Without the check, a job finishes in one edit. A job that is dropped needs no check.
 - **Origin.** The user, 23 Dec 2026 (approved the optional check). How it works when chats share a worker was our choice.
 - **Pinned by.** `internal/jobs/finish_test.go`: `TestJobResultAndDoneWhen`, `TestJobNeedsACheckBeforeItFinishes`, `TestCheckByTheSameWorkerSaysSo`, `TestSwitchingACheckOffNeedsAReason`; `webapp/src/job-finish.test.tsx`.
+
+### A job closes as done or dropped
+
+- **Rule.** Closing a job says which it was. **Done** needs what was delivered and a pick for [What changed](job-summaries.md#big-small-or-nothing): big (shown in full), small (a one-liner folded under Smaller changes for its day) or nothing to see. **Dropped** needs a reason from a list (redundant, replaced by another job, not worth it, no longer needed, other), and only "other" needs words. A dropped job never shows on What changed. The coordinator can move a pick later. Jobs closed before this stay as they were.
+- **Why.** What changed should fill itself as jobs close, without a separate task to curate it.
+- **Origin.** The user, 24 Dec 2026 ("if its a requiremnt onclsure for work properly completed not closed as redundant etc we could require it and have a flag for importance?" and, on dropped, "idk if want some preset options as alernative to text reason required"). Asking for the pick when the result of a job that needs a check is recorded, and telling jobs that waited for a dropped one, were our choices.
+- **Pinned by.** `internal/jobs/closing_test.go`; `webapp/src/changes-page.test.tsx`: `folds the small changes of a day away`; `webapp/src/job-finish.test.tsx`: `says why a job was dropped instead of showing an empty result`.
 
 ### Approved work can't be parked and forgotten
 

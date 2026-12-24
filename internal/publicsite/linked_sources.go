@@ -75,7 +75,8 @@ func resolveLinkedEditorial(ctx context.Context, tx *sql.Tx, project string, man
 		}
 		var current linkedJob
 		current.title, current.body = summary.Title, summary.Body
-		if err = tx.QueryRowContext(ctx, `SELECT status,COALESCE(worker_id,'') FROM jobs WHERE project_id=? AND id=?`, project, ref.JobID).Scan(&current.status, &current.worker); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT CASE WHEN f.closed_as='dropped' THEN 'dropped' ELSE j.status END,COALESCE(j.worker_id,'')
+			FROM jobs j LEFT JOIN job_finish f ON f.project_id=j.project_id AND f.job_id=j.id WHERE j.project_id=? AND j.id=?`, project, ref.JobID).Scan(&current.status, &current.worker); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return Manifest{}, linkedSourceUnavailable()
 			}

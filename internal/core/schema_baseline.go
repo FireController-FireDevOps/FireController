@@ -1371,7 +1371,7 @@ var baselineDomainVersions = map[string]int{
 	"inbox_attention":                   4,
 	"instance_health":                   13,
 	"job_progress_retention":            1,
-	"jobs":                              23,
+	"jobs":                              24,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,

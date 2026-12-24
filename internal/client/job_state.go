@@ -67,7 +67,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		return p, fail("invalid_revision", "A positive writable job revision is required.", "Read the current job and supply its revision.", 400)
 	}
 	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.QuietTimeoutSeconds == nil && p.WhatChanged == nil &&
-		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil && p.CheckOffReason == nil && p.AskedBy == nil {
+		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil && p.CheckOffReason == nil && p.AskedBy == nil && p.Dropped == nil {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {
@@ -92,7 +92,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		p.QuietTimeoutSeconds != nil && (*p.QuietTimeoutSeconds < 0 || *p.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
 		return p, mutationValidation()
 	}
-	if p.WhatChanged != nil && (!validSummaryText(p.WhatChanged.Title, p.WhatChanged.Body) || p.WhatChanged.ExpectedRevision != nil && (*p.WhatChanged.ExpectedRevision < 0 || *p.WhatChanged.ExpectedRevision == math.MaxInt64)) {
+	if !validClosing(p) {
 		return p, mutationValidation()
 	}
 	if p.DoneWhen != nil && !validDoneWhen(*p.DoneWhen) || p.ApprovedWork != nil && !validApprovedWork(*p.ApprovedWork) || p.Result != nil && !p.Result.valid() || p.Check != nil && (p.Result != nil || !p.Check.valid()) ||
@@ -155,7 +155,7 @@ func nonnullJobPatch(data []byte) bool {
 		if strings.TrimSpace(string(raw)) == "null" {
 			return false
 		}
-		if name == "progress" || name == "add_blocker" || name == "clear_blocker" || name == "what_changed" || name == "result" || name == "check" {
+		if name == "progress" || name == "add_blocker" || name == "clear_blocker" || name == "what_changed" || name == "result" || name == "check" || name == "dropped" {
 			var nested map[string]json.RawMessage
 			if json.Unmarshal(raw, &nested) != nil || nested == nil {
 				return false

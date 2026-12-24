@@ -29,6 +29,7 @@ var agentTypes = map[string]string{
 	"JobResult":                     "JobResult",
 	"JobCheck":                      "JobCheck",
 	"JobDoneWhenVersion":            "JobDoneWhenVersion",
+	"JobDrop":                       "JobDrop",
 	"JobFinish":                     "JobFinish",
 	"Job":                           "Job",
 	"JobPublicSummary":              "JobShareableSummary",

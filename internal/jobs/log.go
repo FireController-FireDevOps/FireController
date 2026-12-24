@@ -161,7 +161,8 @@ func movesLogged(current, next job, req editRequest, before, after []jobblocker.
 		entries = append(entries, joblog.Entry{Kind: joblog.WaitCleared, Body: waitText(resolution.Blocker), Detail: reason})
 	}
 	// A wait that starts or ends moves the status by itself; that is not news.
-	if next.Status != current.Status && (req.Status != nil || next.Status == "completed" || next.Status == "parked") {
+	// A drop has an entry of its own.
+	if req.Dropped == nil && next.Status != current.Status && (req.Status != nil || next.Status == "completed" || next.Status == "parked") {
 		entries = append(entries, joblog.Entry{Kind: joblog.Status, Body: next.Status})
 	}
 	return entries

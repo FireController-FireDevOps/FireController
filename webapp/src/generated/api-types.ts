@@ -97,6 +97,8 @@ export interface JobSummary {
   progress_truncated: boolean;
   blocker_truncated: boolean;
   work?: JobWork;
+  closed_as?: 'done'|'dropped';
+  drop_reason?: 'redundant'|'replaced'|'not_worth_it'|'not_needed'|'other';
 }
 
 export interface JobBlocker {
@@ -277,6 +279,14 @@ export interface JobDoneWhenVersion {
   created_at: string;
 }
 
+export interface JobDrop {
+  reason: 'redundant'|'replaced'|'not_worth_it'|'not_needed'|'other';
+  note: string;
+  replaced_by: string;
+  worker_id: string;
+  created_at: string;
+}
+
 export interface JobFinish {
   done_when: string;
   needs_check: boolean;
@@ -284,6 +294,9 @@ export interface JobFinish {
   check?: JobCheck;
   check_off_reason: string;
   done_when_versions: JobDoneWhenVersion[];
+  closed_as?: 'done'|'dropped';
+  dropped?: JobDrop;
+  what_changed?: 'big'|'small'|'none';
 }
 
 export interface Job {
@@ -1157,6 +1170,7 @@ export interface JobChange {
   body: string;
   at: string;
   at_is_latest_possible_start?: boolean;
+  size?: 'big'|'small';
 }
 
 export interface JobChanges {
@@ -1666,20 +1680,21 @@ export const apiShapes = {
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
   Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i', asked_by: '?@QuestionUser' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s', command_id: '?s', host: '?s', until: '?s' },
-  JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b' },
+  JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b', size: '?s' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },
   JobCheck: { matches: 'b', note: 's', worker_id: 's', same_worker: 'b', created_at: 's' },
   JobChecklist: { job_id: 's', job_revision: 'i', revision: 'i', items: '[]@ChecklistItem' },
   JobChecklistSummary: { revision: 'i', remaining: '[]@ChecklistItem', completed: 'i', total: 'i' },
   JobDoneWhenVersion: { text: 's', worker_id: 's', created_at: 's' },
-  JobFinish: { done_when: 's', needs_check: 'b', result: '?@JobResult', check: '?@JobCheck', check_off_reason: 's', done_when_versions: '[]@JobDoneWhenVersion' },
+  JobDrop: { reason: 's', note: 's', replaced_by: 's', worker_id: 's', created_at: 's' },
+  JobFinish: { done_when: 's', needs_check: 'b', result: '?@JobResult', check: '?@JobCheck', check_off_reason: 's', done_when_versions: '[]@JobDoneWhenVersion', closed_as: '?s', dropped: '?@JobDrop', what_changed: '?s' },
   JobLogEntry: { id: 's', kind: 's', created_at: 's', worker_id: 's', user_name: 's', body: 's', detail: 's', evidence: '[]s', truncated: 'b' },
   JobProgress: { summary: 's', next: 's', blocker: '?s', evidence: '[]s' },
   JobPublicSummary: { job_id: 's', job_revision: 'i', revision: 'i', title: 's', body: 's' },
   JobQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i' },
   JobQuestionReply: { writer: 's', name: 's', body: 's', created_at: 's', delivered: 'b', user_id: '?s' },
   JobResult: { delivered: 's', how_checked: 's', worker_id: 's', created_at: 's' },
-  JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b', work: '?@JobWork' },
+  JobSummary: { id: 's', title: 's', worker_id: 's', status: 's', revision: 'i', progress_summary: 's', blocker: 's', progress_truncated: 'b', blocker_truncated: 'b', work: '?@JobWork', closed_as: '?s', drop_reason: '?s' },
   JobUpdate: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', body: 's', evidence: '[]s', created_at: 's' },
   JobWork: { state: 's', reason: 's', approved_work: 's', approved_by: 's', last_moved_at: 's' },
   JobWorkstream: { job_id: 's', workstream_id: 's', workstream_title: 's', revision: 'i' },
@@ -1842,6 +1857,7 @@ export interface ApiShapeTypes {
   JobChecklist: JobChecklist;
   JobChecklistSummary: JobChecklistSummary;
   JobDoneWhenVersion: JobDoneWhenVersion;
+  JobDrop: JobDrop;
   JobFinish: JobFinish;
   JobLogEntry: JobLogEntry;
   JobProgress: JobProgress;

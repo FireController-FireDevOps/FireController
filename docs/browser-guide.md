@@ -50,7 +50,7 @@ Anonymous routes are `/public/{slug}` and `/public/{slug}/history/{revision}?gen
 
 Inbox opens on the user's own [questions from agents](job-questions.md), with a number on the tab for those that need an answer. Agents' inboxes are listed below. The worker picker and incoming-feed sidebar belong to an agent's inbox and conversation views. Selecting a roster worker opens its inbox; worker changes cancel the previous inbox requests/subscription and clear their cache without changing credentials, assignments or server state. Jobs defaults to Open and All workers, with its own worker/status filters independent of the inbox selection. Delivery and other project-wide pages do not gain that inbox sidebar. Project-scoped read access permits conversation reads within the project, as documented by the API.
 
-What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. See [job summaries](job-summaries.md#what-changed).
+What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. One-line changes are folded under Smaller changes for their day. See [job summaries](job-summaries.md#what-changed).
 
 Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
 

@@ -124,7 +124,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 		edit(job, 4, setter, map[string]any{"add_blocker": blocker("Another problem")})
 		count(creator, job, 4)
 		notices(creator, job, 1)
-		edit(job, 5, setter, map[string]any{"status": "completed"})
+		edit(job, 5, setter, map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 		notices(creator, job, 0)
 		tick(24 * time.Hour)
 		count(creator, job, 4)
@@ -144,7 +144,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 		}
 		count(creator, job, 0)
 		count(coordinator, job, 0)
-		edit(prerequisite, 1, setter, map[string]any{"status": "completed"})
+		edit(prerequisite, 1, setter, map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 		count(creator, job, 0)
 	})
 
@@ -154,7 +154,7 @@ WHERE m.project_id=? AND m.recipient_worker_id=? AND instr(m.body,?)>0`, f.other
 		count(creator, job, 0)
 		edit(job, 2, setter, map[string]any{"status": "blocked"})
 		count(creator, job, 1)
-		edit(job, 3, setter, map[string]any{"status": "completed"})
+		edit(job, 3, setter, map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	})
 
 	t.Run("fallback routing", func(t *testing.T) {

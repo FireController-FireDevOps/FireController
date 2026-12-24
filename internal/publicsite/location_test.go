@@ -138,7 +138,7 @@ func TestLinkedJobWritesRefreshOnlyApprovedFacts(t *testing.T) {
 		t.Fatal("unselected job rebuilt optional publication", configuration.RefreshError)
 	}
 	f.setFacts(nil, false)
-	patch(job, "selected-completed", map[string]any{"expected_revision": 3, "status": "completed"})
+	patch(job, "selected-completed", map[string]any{"expected_revision": 3, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	next := f.public(t)
 	if next.Revision != initial.Revision+1 || next.Generation != initial.Generation || next.Content.Progress[0].Title != "Approved job title" || next.Content.Progress[0].Description != "Approved job body" || next.Content.Progress[0].Status != "completed" || next.Content.WorkerLanes[0].Status != "completed" {
 		t.Fatal("selected safe facts did not update while retaining approved prose", next)
@@ -149,7 +149,7 @@ func TestLinkedJobWritesRefreshOnlyApprovedFacts(t *testing.T) {
 		t.Fatal("changed public facts lacked committed hint")
 	}
 	initial = next
-	patch(job, "selected-completed", map[string]any{"expected_revision": 3, "status": "completed"})
+	patch(job, "selected-completed", map[string]any{"expected_revision": 3, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
 	quiet()
 	f.setFacts(nil, true)
 	patch(job, "selected-projection-failure", map[string]any{"expected_revision": 4, "status": "blocked"})
@@ -349,7 +349,7 @@ func TestLinkedBlockerCompletionRetainsEachSelectedJobRevision(t *testing.T) {
 		t.Fatal("both initial selections must be blocked", initial)
 	}
 
-	completion := map[string]any{"expected_revision": 1, "status": "completed"}
+	completion := map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}
 	patch(blocker, "finish-shared-blocker", completion)
 	current := f.public(t)
 	if current.Generation != initial.Generation || current.Revision != initial.Revision+2 || count(current, "active") != 2 {

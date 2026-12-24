@@ -38,7 +38,7 @@ func TestJobBlockersBlockAndReleaseOnCompletion(t *testing.T) {
 	}
 	finish := func(id string) {
 		t.Helper()
-		progressOK(t, a.call("PATCH", base+"/"+id, a.admin, "completed-"+id, map[string]any{"expected_revision": 1, "status": "completed"}), 200)
+		progressOK(t, a.call("PATCH", base+"/"+id, a.admin, "completed-"+id, map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), 200)
 	}
 	assert := func(revision int64, status string, blockers, notices int) {
 		t.Helper()
@@ -133,6 +133,12 @@ func createBlockedTestJob(t *testing.T, a *testAPI, base, title, worker string) 
 	return out.ID
 }
 
+// finishTestJob closes a new job as done.
+func finishTestJob(t *testing.T, a *testAPI, base, token, id string) {
+	t.Helper()
+	progressOK(t, a.call("PATCH", base+"/"+id, token, "finish-"+id, map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}), 200)
+}
+
 type testResponse struct {
 	code int
 	body string
@@ -158,7 +164,7 @@ func TestTypedBlockerFanoutReleasesOnlyReadyDependents(t *testing.T) {
 		add(job, shared, 1)
 	}
 	add(waiting, other, 2)
-	request := map[string]any{"expected_revision": 1, "status": "completed"}
+	request := map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}
 	progressOK(t, a.call("PATCH", base+"/"+shared, a.admin, "complete-shared", request), 200)
 	progressOK(t, a.call("PATCH", base+"/"+shared, a.admin, "complete-shared", request), 200)
 	for _, job := range []string{first, second, waiting} {
