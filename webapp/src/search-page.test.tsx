@@ -203,6 +203,14 @@ describe('search page', () => {
     }
   });
 
+  it('tells the reader to narrow a broad query instead of retrying', () => {
+    fixture.query.error = new ApiError('search_too_broad', 'private upstream location', 400);
+    const html = page('/projects/project_one/search?q=backup');
+    expect(html).toContain('Too many matching documents. Narrow the query.');
+    expect(html).not.toContain('>Retry</button>');
+    expect(html).not.toContain('private upstream location');
+  });
+
   it('offers a retry while search starts up', () => {
     fixture.query.error = new ApiError('search_unavailable', 'later', 503);
     const html = page('/projects/project_one/search?q=backup');

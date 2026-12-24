@@ -153,11 +153,15 @@ function SearchResultsView({ query, kind }: { query: string; kind?: SearchKind }
           <p>
             {read.error instanceof ApiError && read.error.code === 'search_unavailable'
               ? 'Search is starting up. Try again in a minute.'
-              : errorText(read.error)}
+              : read.error instanceof ApiError && read.error.code === 'search_too_broad'
+                ? 'Too many matching documents. Narrow the query.'
+                : errorText(read.error)}
           </p>
-          <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
-            Retry
-          </button>
+          {!(read.error instanceof ApiError && read.error.code === 'search_too_broad') && (
+            <button type="button" disabled={read.isFetching} onClick={() => void read.refetch({ cancelRefetch: false })}>
+              Retry
+            </button>
+          )}
         </div>
         {kind && paging.number > 1 && <Pager paging={paging} label="matches" busy={read.isFetching} />}
       </>

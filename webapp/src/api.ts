@@ -146,6 +146,7 @@ const serverErrorCodes = new Set([
   'response_too_large',
   'review_held',
   'review_capacity',
+  'search_too_broad',
   'search_unavailable',
   'resync_required',
   'schema_invalid',
@@ -492,12 +493,13 @@ function boundedText(value: unknown, max: number, empty = false): value is strin
 function boundedContentText(value: unknown, max: number, empty = false): value is string {
   return contentText(value, max, empty) && withinBytes(value, max);
 }
-// Retained job reads and Changes follow the service primary-ID contract.
-export function retainedJobID(value: unknown): value is string {
+// Retained job reads, Changes, and note worker filters follow the service primary-ID contract.
+export function retainedPrimaryID(value: unknown): value is string {
   return (
     boundedContentText(value, 128) && value !== '.' && value !== '..' && !/[\/\\%?#\p{White_Space}\p{Cc}]/u.test(value)
   );
 }
+export const retainedJobID = retainedPrimaryID;
 function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
 }
@@ -3117,7 +3119,7 @@ export class Api {
     const query = coordinationQuery(options);
     for (const field of ['worker_id', 'job_id'] as const)
       if (options[field] !== undefined) {
-        if (!(field === 'job_id' ? retainedJobID(options[field]) : id(options[field])))
+        if (!(field === 'job_id' ? retainedJobID(options[field]) : retainedPrimaryID(options[field])))
           throw new ApiError('invalid_request', 'The note scope filter is invalid.');
         query.set(field, options[field]);
       }

@@ -305,6 +305,61 @@ describe('opaque retained job reads', () => {
   );
 });
 
+describe('retained note worker filters', () => {
+  it.each(['legacy:worker', 'legacy.worker', '工作', '_worker', '😀'.repeat(32)])(
+    'reads the exact retained worker scope %s',
+    async (worker_id) => {
+      setupLocation();
+      const client = api();
+      await connect(client);
+      const note = {
+        id: 'note_one',
+        project_id: 'project_one',
+        revision: 1,
+        worker_id,
+        job_id: '',
+        phase: '',
+        kind: 'source',
+        status: 'pending',
+        created_at: job.created_at,
+        updated_at: job.updated_at,
+        body_preview: 'Retained history',
+        body_truncated: false,
+      };
+      const response = { items: [note], has_more: false };
+      const fetched = vi.fn(async (input: RequestInfo | URL) => {
+        const request = new URL(String(input));
+        expect(request.pathname).toBe('/api/v1/projects/project_one/notes');
+        expect(request.searchParams.get('worker_id')).toBe(worker_id);
+        return json(response);
+      });
+      vi.stubGlobal('fetch', fetched);
+      await expect(client.notes({ worker_id })).resolves.toEqual(response);
+      expect(fetched).toHaveBeenCalledTimes(1);
+      for (const unsafe of [
+        '',
+        '.',
+        '..',
+        'a/b',
+        'a\\b',
+        'a%b',
+        'a?b',
+        'a#b',
+        'a b',
+        'a\u0085b',
+        'a\u0000b',
+        'a\u007fb',
+        '\ud800',
+        '😀'.repeat(33),
+        'a'.repeat(129),
+      ]) {
+        await expect(client.notes({ worker_id: unsafe })).rejects.toMatchObject({ code: 'invalid_request' });
+      }
+      expect(fetched).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
 describe('retained Changes job IDs', () => {
   it('accepts the service retained primary-ID contract without widening unsafe IDs', async () => {
     setupLocation();

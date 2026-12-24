@@ -56,7 +56,7 @@ async function installFont(context) {
 // only counts once the server refused the cookie or the form stayed.
 // Standalone function passed into the page; full capture begins at document
 // y=0, whereas viewport capture uses the current viewport coordinates.
-export function captureLoadingState({ full, maxFullHeight }) {
+export function captureLoadingState({ full, maxFullHeight, frame = false }) {
   const root = document.documentElement;
   const visible = (node) => {
     const box = node.getBoundingClientRect();
@@ -73,7 +73,9 @@ export function captureLoadingState({ full, maxFullHeight }) {
   ].some(visible);
   const signedIn = Boolean(document.querySelector('nav.navigation'));
   const signInForm = Boolean(document.querySelector('#project-credential'));
-  return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
+  return frame
+    ? { waiting, signedIn, signInForm, height: root.scrollHeight, scrolled: Math.round(scrollY) }
+    : { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
 async function settle(page, deadline, captureDeadline, evaluationBudget, refused, full, authenticated) {
@@ -212,18 +214,6 @@ async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture t
   }
 }
 
-// Read the metadata that determines the screenshot and confirm the page is
-// still authorized. This is checked on both sides of a capture; a detected
-// layout change discards the picture rather than reporting stale dimensions.
-function captureFrameState() {
-  return {
-    height: document.documentElement.scrollHeight,
-    scrolled: Math.round(window.scrollY),
-    signedIn: Boolean(document.querySelector('nav.navigation')),
-    signInForm: Boolean(document.querySelector('#project-credential')),
-  };
-}
-
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
@@ -269,6 +259,19 @@ export async function capture(browser, { origin, target, size, full = false, coo
     let state = await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, Boolean(cookie));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
+    // A picture and its text must describe one settled main-frame identity.
+    // Never retry into another route, even if it has the same height, or
+    // accept a transient navigation that returned to the original URL.
+    const settledURL = page.url();
+    let navigated = false;
+    page.on('framenavigated', frame => {
+      if (frame === page.mainFrame()) navigated = true;
+    });
+    const requireFrameIdentity = () => {
+      requireOrigin();
+      if (navigated || page.url() !== settledURL)
+        stop('The page changed during capture. No picture was taken.');
+    };
     await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
     let sectionFound = true;
     if (scrollTo) {
@@ -284,8 +287,9 @@ export async function capture(browser, { origin, target, size, full = false, coo
     }
     const { viewport } = SIZES[size];
     const readFrame = async () => {
-      const frame = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), captureFrameState);
-      requireOrigin();
+      requireFrameIdentity();
+      const frame = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT, frame: true });
+      requireFrameIdentity();
       if (frame.signInForm || (Boolean(cookie) && !frame.signedIn))
         stop('The page asked for a sign-in. The view-only key may not cover this project.');
       return frame;
@@ -299,8 +303,10 @@ export async function capture(browser, { origin, target, size, full = false, coo
         timeout: remaining,
         ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
       });
+      requireFrameIdentity();
       const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
       const after = await readFrame();
+      if (before.waiting || after.waiting) state = 'still-loading';
       if (height !== after.height || (!full && scrolled !== after.scrolled)) {
         if (attempt === 1) stop('The page layout changed during capture. No picture was taken.');
         state = 'still-loading';
