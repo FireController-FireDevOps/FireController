@@ -174,9 +174,28 @@ func TestRestackOnlyAConflictBlocksTheOwner(t *testing.T) {
 	}
 	walk("l", 2)
 	tried = tried[:2]
-	// An agent's running review leaves the PR alone.
+	// A review that starts while the restack is being prepared stops the
+	// retarget and push, and leaves no result behind, so a later pass retries.
 	clear(restacks.last)
-	f.start(t, attemptProject, f.enqueue(t, attemptProject, "restack-busy", "hosted", 2, 1))
+	original := f.e.restackers["test-capability"]
+	prepared := 0
+	f.e.SetRestacker("test-capability", func(ctx context.Context, target RestackTarget) (RestackOutcome, error) {
+		prepared++
+		if !target.BeforePush(ctx) {
+			t.Fatal("an idle PR was not restacked")
+		}
+		f.start(t, attemptProject, f.enqueue(t, attemptProject, "restack-busy", "hosted", 2, 1))
+		if target.BeforePush(ctx) {
+			t.Fatal("restacked a PR whose review had just started")
+		}
+		return RestackOutcome{Outcome: "disabled"}, nil
+	})
+	f.e.restackPass(t.Context(), io.Discard)
+	if prepared != 1 || len(restacks.last) != 0 {
+		t.Fatal("a review that started meanwhile left a restack result", prepared, restacks.last)
+	}
+	f.e.SetRestacker("test-capability", original)
+	// An agent's running review leaves the PR alone.
 	f.e.restackPass(t.Context(), io.Discard)
 	if len(tried) != 2 {
 		t.Fatal("restacked a PR under review")
