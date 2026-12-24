@@ -82,6 +82,7 @@ type agentProblem struct {
 	ProjectName   string `json:"project_name"`
 	JobID         string `json:"job_id"`
 	JobTitle      string `json:"job_title"`
+	WorkerID      string `json:"worker_id"`
 	WorkerName    string `json:"worker_name"`
 	Reason        string `json:"reason"`
 	LastMovedAt   string `json:"last_moved_at"`
@@ -94,7 +95,7 @@ func readAgentProblems(ctx context.Context, tx *sql.Tx, user string, projects []
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,COALESCE(h.handle,p.id),p.name,j.id,j.title,w.name
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,COALESCE(h.handle,p.id),p.name,j.id,j.title,w.id,w.name
 		FROM jobs j JOIN projects p ON p.id=j.project_id JOIN workers w ON w.project_id=j.project_id AND w.id=j.worker_id
 		LEFT JOIN project_handles h ON h.project_id=p.id LEFT JOIN job_requesters r ON r.project_id=j.project_id AND r.job_id=j.id
 		WHERE j.project_id IN (SELECT value FROM json_each(?2)) AND j.status='active'
@@ -108,7 +109,7 @@ func readAgentProblems(ctx context.Context, tx *sql.Tx, user string, projects []
 	jobs := map[string][]string{}
 	for rows.Next() {
 		var item agentProblem
-		if err := rows.Scan(&item.ProjectID, &item.ProjectHandle, &item.ProjectName, &item.JobID, &item.JobTitle, &item.WorkerName); err != nil {
+		if err := rows.Scan(&item.ProjectID, &item.ProjectHandle, &item.ProjectName, &item.JobID, &item.JobTitle, &item.WorkerID, &item.WorkerName); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -358,7 +359,7 @@ func saveAnswer(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, re
 	}
 	out := questionReceipt{ID: q.ID, JobID: q.JobID, Revision: q.Revision, State: q.State, Outcome: "waiting_for_assignee"}
 	if delivered {
-		out.Outcome = "delivered"
+		out.Outcome, out.SentToWorkerID = "delivered", j.WorkerID
 		if err := tx.QueryRowContext(ctx, `SELECT name FROM workers WHERE project_id=? AND id=?`, scope.ProjectID, j.WorkerID).Scan(&out.SentTo); err != nil {
 			return nil, err
 		}

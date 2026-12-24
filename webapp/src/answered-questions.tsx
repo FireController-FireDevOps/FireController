@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { JobBar } from './question-zones';
+import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
 import type { JobQuestion, QuestionReceipt } from './types';
 
@@ -45,10 +46,13 @@ export const isAnswered = <Q extends JobQuestion>(row: Q | Answered<Q>): row is 
 /** What was asked, what the user answered and who got it. */
 export function AnswerSent<Q extends JobQuestion>({
   item: { question, receipt, answer, at },
+  project,
   job,
   later,
 }: {
   item: Answered<Q>;
+  /** The question's project when it isn't the open one. */
+  project?: string;
   job?: { title: string; href: string; project: string };
   /** Where the question is once this confirmation has gone. */
   later: string;
@@ -57,15 +61,21 @@ export function AnswerSent<Q extends JobQuestion>({
   // The button that was pressed is gone, so keyboard and screen readers carry on here.
   useEffect(() => card.current?.focus({ preventScroll: true }), []);
   const delivered = receipt.outcome === 'delivered';
-  const label = delivered
-    ? `Sent to ${receipt.sent_to ?? question.worker_name}`
-    : 'Saved for whoever takes this job next';
+  const holder = receipt.sent_to ?? question.worker_name;
+  const label = delivered ? `Sent to ${holder}` : 'Saved for whoever takes this job next';
   return (
     <article ref={card} id={question.id} className="question-card question-sent" tabIndex={-1} aria-label={label}>
       <p className="question-strip question-done">
         <span>
           <span aria-hidden="true">✓ </span>
-          {label}
+          {delivered ? (
+            <>
+              Sent to{' '}
+              <WorkerLink id={receipt.sent_to_worker_id ?? question.worker_id} name={holder} project={project} />
+            </>
+          ) : (
+            label
+          )}
         </span>{' '}
         <span className="question-when">
           <RelativeTime value={at} />
@@ -73,7 +83,9 @@ export function AnswerSent<Q extends JobQuestion>({
       </p>
       {job && <JobBar {...job} />}
       <div className="question-message">
-        <p className="question-meta">{question.worker_name} asked</p>
+        <p className="question-meta">
+          <WorkerLink id={question.worker_id} name={question.worker_name} project={project} /> asked
+        </p>
         <p className="question-text">{question.question}</p>
       </div>
       <div className="question-message question-own">

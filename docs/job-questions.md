@@ -58,7 +58,7 @@ Every change to a question carries the revision that was read. An answer to a qu
 
 ## Where it shows
 
-- **Inbox** opens on the user's own questions from every project their login can change: what needs an answer, what waits for an agent, and the newest settled ones. Under "Agents not answering" it lists jobs whose agent [couldn't be reached or didn't answer](job-state.md#quiet-work), for whoever asked for the job, else everyone on the project, until the job moves. New [replies to messages they sent](page-questions.md#reading-replies) are listed too. Settled questions are under "Earlier questions". The number on the tab counts only questions that need an answer. Agents' inboxes are below.
+- **Inbox** opens on the user's own questions from every project their login can change: what needs an answer, what waits for an agent, and the newest settled ones. Under "Agents not answering" it lists jobs whose agent [couldn't be reached or didn't answer](job-state.md#quiet-work), for whoever asked for the job, else everyone on the project, until the job moves. New [replies to messages they sent](page-questions.md#reading-replies) are listed too. Settled questions are under "Earlier questions". The number on the tab counts only questions that need an answer. **Workers' inboxes**, beside the heading, leads to [the workers' own pages](browser-guide.md#a-workers-page).
 - **The jobs list** opens with "Needs you": jobs that wait entirely for the user, with the question. Other jobs are grouped by status, and one with a held step says it has a question for the user. Choosing a status or worker shows only what was chosen.
 - **The job page** shows the job's questions at the top. The user can answer there too.
 

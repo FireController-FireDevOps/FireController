@@ -8,6 +8,8 @@ package main
 var agentTypes = map[string]string{
 	"Project":                       "ProjectSummary",
 	"Worker":                        "Worker",
+	"WorkerInbox":                   "WorkerInbox",
+	"WorkerInboxes":                 "WorkerInboxes",
 	"WorkerRetirementBlockers":      "WorkerRetirementBlocker",
 	"WorkerRetirementBlockerGroups": "WorkerRetirementBlockers",
 	"WorkerRetirement":              "WorkerRetirement",
@@ -304,6 +306,7 @@ var unshownFields = map[string]string{
 	"Job.created_by":                                "gap: who wrote a job's instructions, and its earlier versions",
 	"Job.summary_revision":                          "by design: sent only when an agent asks, to guard its what_changed edit; the website doesn't write summaries",
 	"Job.instructions_by":                           "gap: who wrote a job's instructions, and its earlier versions",
+	"WorkerInbox.waiting_since":                     "by design: the list is already in this order",
 	"DeliveryProgress.summary_truncated":            "gap: sent to the website but unused; show it or drop it",
 	"DeliveryProgress.next_truncated":               "gap: sent to the website but unused; show it or drop it",
 	"InboxItemAttention.inactive":                   "gap: sent to the website but unused; show it or drop it",

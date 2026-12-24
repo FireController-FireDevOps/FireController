@@ -193,10 +193,11 @@ describe('project appearance and metadata boundary', () => {
     // The page paints its own colour, so the document can match the header.
     // Hover styles sit in (hover: hover), so a tap never leaves one stuck.
     // An empty inbox no longer sits in a large gap.
+    // Styles of the old worker list and inbox sidebar are gone.
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      '9f2cb5bd7e3d4835dc78bd5a054e1903c595de58c1603302bbae72bc31e65351',
+      '28e7695808ae7915d4c2ff3e60c1b14347023b0a58056167a73ca9d371c98373',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));

@@ -18,7 +18,7 @@ import {
 } from './build';
 
 const at = 'lantern';
-const own = project(at, 'Lantern');
+const own = { ...project(at, 'Lantern'), published: true };
 const w = (key: string) => workerID(at, key);
 const longTitle =
   'Keep the reader’s place when an article is opened on a second device while the first one is still offline, including footnotes, image galleries and right-to-left languages';
@@ -304,6 +304,24 @@ export const lantern: DemoProject = {
       state: 'open',
       body: 'How much space may saved articles use before we warn the reader?',
       at: 22,
+    },
+    {
+      key: 'ask-fonts',
+      thread: 'fonts',
+      from: 'coordinator',
+      to: 'builder',
+      kind: 'question',
+      state: 'open',
+      body: 'Can offline reading ship without the reader’s own fonts, or do they have to be saved too?',
+      at: 3 * hours,
+    },
+    {
+      key: 'covers',
+      thread: 'covers',
+      from: 'designer',
+      to: 'coordinator',
+      body: 'The new covers are in PR #45. Nothing for you to do unless you want them smaller.',
+      at: 55,
     },
     {
       key: 'handoff',

@@ -207,6 +207,65 @@ test('hanging loading, height and text evaluation end safely and close the conte
   }
 });
 
+test('standalone capture bounds context creation and every setup step with one deadline', {timeout: 2000}, async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100000 });
+  for (const stuck of ['context', 'route', 'routeWebSocket', 'addCookies', 'addInitScript', 'newPage']) {
+    const page = fakePage();
+    let browserClosed = 0, contextClosed = 0, navigated = 0, entered;
+    page.goto = async () => { navigated++; throw new Error('must not navigate'); };
+    const started = new Promise(resolve => { entered = resolve; });
+    let finish;
+    const hang = () => {
+      entered();
+      return new Promise(resolve => { finish = resolve; });
+    };
+    const context = {
+      route: async () => {}, routeWebSocket: async () => {}, addCookies: async () => {},
+      addInitScript: async () => {}, newPage: async () => page, close: async () => { contextClosed++; },
+    };
+    if (stuck !== 'context') context[stuck] = hang;
+    const browser = {
+      newContext: stuck === 'context' ? hang : async () => { t.mock.timers.tick(1000); return context; },
+      close: async () => { browserClosed++; },
+    };
+    const runStandalone = async () => {
+      try {
+        await capture(browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20,
+          cookie: {name:'fixture',value:'fixture'} });
+      } finally {
+        await browser.close();
+      }
+    };
+    const refused = assert.rejects(runStandalone(), {message:'Page capture timed out. No picture was taken.'});
+    await started;
+    // The 20ms settle preference and existing 5s reserve define the one
+    // standalone deadline, not a fresh allowance after each setup step.
+    t.mock.timers.tick(stuck === 'context' ? 5019 : 4019);
+    assert.equal(browserClosed, 0);
+    t.mock.timers.tick(1);
+    await refused;
+    assert.equal(browserClosed, 1);
+    assert.equal(contextClosed, stuck === 'context' ? 0 : 1);
+    assert.equal(navigated, 0);
+    // A late setup result cannot start navigation after owner retirement.
+    finish(stuck === 'context' ? context : undefined);
+    await Promise.resolve();
+    assert.equal(navigated, 0);
+  }
+});
+
+test('an already expired hosted capture deadline does not acquire a browser context', async () => {
+  let acquired = 0;
+  await assert.rejects(capture({
+    newContext: async () => {
+      acquired++;
+      throw new Error('must not acquire');
+    },
+  }, {origin, target:'/projects/p', size:'desktop', captureDeadline:Date.now() - 1}),
+  {message:'Page capture timed out. No picture was taken.'});
+  assert.equal(acquired, 0);
+});
+
 test('standalone capture refuses stuck context cleanup and releases browser owner', {timeout: 5000}, async () => {
   await Promise.all(['loading', ''].map(async stuck => {
     const f = fakeCapture({ signedIn: true, stuck, stuckClose: true });

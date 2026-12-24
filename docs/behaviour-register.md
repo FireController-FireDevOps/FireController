@@ -35,10 +35,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B03 The health banner shows real faults only
 
-- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers.
+- **Rule:** the health list, banner and phone pushes show real faults. Agent work waits (owned conditions) stay off them. The opt-in, non-critical "stuck work" line includes eligible front-of-queue PR waits, stalled reviews and overdue job or launch conditions. Platform faults show on every project page to those who may see them; stuck work shows only on its own project's pages, to its readers. On phones the Notices button carries the number of notices in its panel, fills only while one is new to that device, and is absent when there are none. A bad restart leaves the banner after an hour without another; the Health page keeps it.
 - **Why:** a banner full of normal waits hides the faults that need the user.
-- **Origin:** a375cfd0 (11 Dec 2026); project scoping, the user 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts).
-- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues".
+- **Origin:** a375cfd0 (11 Dec 2026); project scoping, the user 20 Dec 2026 ("same user" sees platform alerts everywhere; stuck jobs are not platform alerts); the number and fill, the user 24 Dec 2026 (a filled button with nothing to act on behind it).
+- **Pinned by:** `internal/instancehealth/instancehealth_test.go`: `TestFaultStopAlertsOnlyForRealFaults`, `TestBlockedReviewRemindsOnlyTheOwner`; `webapp/src/health-banner.test.tsx`: "shows front-of-queue stuck work as its own non-critical line, without health issues", "puts both notices in the header as exclusive badges, or one Notices button on phones", "leaves out a bad restart once an hour passes without another".
 
 ### B04 A stack is a queue; the merge gate judges only its front PR
 
@@ -335,10 +335,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B41 Queue order decides the next review slot
 
-- **Rule:** the queue works out one order, Priority included, and the scheduler takes the first ready PR from it, rechecked until the review starts. A PR ahead that has not filed a request yet is checked first and does not lose its turn; requests someone asked for follow the same order. A review that has started is never stopped or repeated; it has started once its request may have been sent to CodeRabbit. One that a restart stopped before that goes back to its place and is sent afterwards. Exception: a free slot waits at most two minutes for PRs that nobody has checked, then the first ready request goes ahead. The selection decision history then names the PRs it started before.
+- **Rule:** the queue works out one order, Priority included, and the scheduler takes the first ready PR from it, rechecked until the review starts. A PR ahead that has not filed a request yet is checked first and does not lose its turn; requests someone asked for follow the same order. A review that has started is never stopped or repeated; it has started once its request may have been sent to CodeRabbit. One that a restart stopped before that goes back to its place and is sent afterwards. A Hosted request whose comment is still missing from the PR more than ten minutes later counts as never sent, so the same PR asks again. Exception: a free slot waits at most two minutes for PRs that nobody has checked, then the first ready request goes ahead. The selection decision history then names the PRs it started before.
 - **Why:** a PR moved to the front was overtaken because a later PR had asked earlier.
-- **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception, and on 24 Dec 2026 that a review stopped before it was sent is sent afterwards.
-- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/launch_marker_test.go`: `TestStopAroundLaunchSendsAtMostOnce`, `TestPossiblySentReviewIsNeverQueuedAgain`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
+- **Origin:** the user, 22 Dec 2026, who also accepted the two-minute exception, and on 24 Dec 2026 that a review stopped before it was sent is sent afterwards, and that a lost request is retried for the same PR.
+- **Pinned by:** `internal/reviewexec/review_turn_test.go`: `TestReviewTurnChecksUnrequestedPRAheadFirst`, `TestReviewTurnOrderChangeDuringPreparation`, `TestReviewTurnLeavesStartedReviewAlone`, `TestReviewTurnStuckCheckGivesUpVisibly`, `TestReviewTurnLimitKeepsReadyRequestsInOrder`, `TestReviewTurnLimitKeptWhenCandidateChanges`, `TestReviewTurnRepeatedMovesBackOff`, `TestReviewTurnRejectsStaleDraftVerdict`, `TestReviewTurnRechecksLocalState`, `TestReviewTurnOvertakenWalkIsRetriedWithoutRequest`, `TestReviewTurnOldCachedReadDoesNotDecide`, `TestReviewTurnOvertakenRetryIsWalkedAgain`, `TestReviewTurnLiftedLocalHoldIsWalkedWithoutRequest`; `internal/reviewexec/launch_marker_test.go`: `TestStopAroundLaunchSendsAtMostOnce`, `TestPossiblySentReviewIsNeverQueuedAgain`; `internal/reviewruntime/hosted_lost_request_test.go`: `TestLostHostedRequestIsReleasedAfterTwoReadings`; `internal/reviewexec/walk_ending_test.go`: `TestEveryWalkEndingAfterRestartLeadsToAnotherWalk`, `TestEveryWalkEndingAfterSourceFetchTimeoutLeadsToAnotherWalk`, `TestEveryOtherWalkEndingLeadsToAnotherWalk`.
 
 ### B42 Agents log mistakes in one line and the coordinator reviews them
 
@@ -473,11 +473,17 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 24 Dec 2026 (the old "Sent to" line was barely noticeable).
 - **Pinned by.** `webapp/src/job-questions.test.tsx`: `confirms an answer where the question was, until the agent asks again`; `internal/jobs/question_push_test.go` for the address a notification opens. Where the page scrolls is checked in the demo with a browser.
 
+### Every worker has a page, and switching is quick
+
+- **Rule.** Every worker has [a page](browser-guide.md#a-workers-page) with its inbox, jobs and details, and every worker's name on the website opens it. The Inbox tab is only the person's own. From one worker's inbox another is one or two taps away, without going back. The page shows what FireController knows, such as the jobs' last movement, and never asks workers to report a status.
+- **Origin.** The user, 24 Dec 2026 ("if I had to go to each worker's inbox via clicking on their worker first, that'll be very annoying"). The order of the list, folding the notices and messaging a worker as yourself were our choices.
+- **Pinned by.** `webapp/src/worker-page.test.tsx`; `internal/inbox/worker_inboxes_test.go`: `TestWorkerPageMessagesAndInboxOrder`.
+
 ### People only read a worker's inbox
 
 - **Rule.** On the website, a worker's inbox shows whether each message is unread, seen or acknowledged, with no button to change that. Only the worker clears its messages, through its own tools, so nobody makes it miss one.
 - **Origin.** The user, 24 Dec 2026 (approved removing "Mark seen" and "Acknowledge").
-- **Pinned by.** `webapp/src/controller-inbox.test.tsx`: `labels the inbox author Controller without a fake worker identity, and only the agent clears its messages`.
+- **Pinned by.** `webapp/src/worker-page.test.tsx`: `shows questions, then messages, then what was handled, and nothing that clears them`.
 
 ### An agent's login works only as that agent
 
@@ -523,9 +529,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The website's pages stay plain
 
-- **Rule.** The PR header is only as tall as its content. Above the review queue, Routed Findings and Review states are one line each until opened, and open major findings show in red. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. A Health issue is one line, and opens to first seen, last seen, how often and what can be done; with nothing open it says "Nothing is wrong with FireController or its server." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation.
-- **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think."). The two folded lines: the user, 24 Dec 2026, from versions of the queue page on a phone.
-- **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
+- **Rule.** The PR header is only as tall as its content. Above the review queue, Routed Findings and Review states are one line each until opened, and open major findings show in red. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. A Health issue is one line, and opens to first seen, last seen, how often and what can be done; with nothing open it says "Nothing is wrong with FireController or its server." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation. The project's name in the header opens its public page when the project is published, and is plain text when it isn't.
+- **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think."). The two folded lines: the user, 24 Dec 2026, from versions of the queue page on a phone. The project's name: the user, 24 Dec 2026 ("I agree with all of the public side things").
+- **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `header-utilities.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
 
 ### A phone's tabs are a bar at the bottom
 
@@ -538,6 +544,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** For review findings and routed ones alike: rejected means we won't fix it, because it is wrong, already handled, far-fetched or not worth it, and the reason says which. Deferred means it is real, but for later; it waits on its own quiet list and never blocks a PR. Routed means it needs fixing and is on the open list; unassigned is normal. A major finding is never deferred, and never rejected as not worth it. Deferred findings do not wait on a named job. See [Deferred findings](review-controls.md#deferred-findings).
 - **Origin.** The user, 23 Dec 2026 ("I think thats simpler and better, agree"); the user agreed to add "already handled" on 24 Dec 2026. It replaces the 19 Dec meaning of deferred, a real finding not worth fixing at all, which left finished findings on a list of work. Telling later CLI reviews about rejected findings, except major ones, was our addition.
 - **Pinned by.** `internal/reviewexec/deferred_test.go`; `internal/reviewexec/route_entries_test.go`: `TestUnassignedRouteEntryStaysVisibleOnItsOrigin`. The meanings themselves are wording that no test can check.
+
+### A review's own page is one short card, then its findings
+
+- **Rule.** The page behind a review pill opens with one card: the kind of review and its number ("CodeRabbit Hosted #1"), how it ended, the PR, when it ran, how long, its size, its findings by severity and what was decided. The findings follow straight after, in the same lines the PR's page uses. Warnings about an incomplete or unattributed review show in red at the very top. Commits, source and snapshot stay in a closed Run details below. The explanation of review states is on the main queue pages, not here.
+- **Origin.** The user, 24 Dec 2026 ("it's got this weird box square at the top"; picked version 1 of two; "those limits and states should only be on the main queue page").
+- **Pinned by.** `webapp/src/review-history.test.tsx`: "opens a review's page with which review it was, how it ended and what it found" and "puts what to doubt about a review above everything else"; `internal/reviews/round_test.go`.
 
 ### PR titles open our page, and only the GitHub link opens GitHub
 

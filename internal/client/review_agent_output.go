@@ -54,7 +54,11 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 		switch value.Reason {
 		case "capture_invalid", "coverage_incomplete", "execution_interrupted":
 			value.NextAction = "settle_attempt"
-			hint = &ReviewOperationDiagnostic{"The original CLI attempt has retained evidence and remains uncertain.", "Verify started=true and exited=true in the original private capture. Only after confirming exit, use review_attempt_settle with the settlement_target guards and external_action_stopped=true. Settlement earns no review credit."}
+			if value.ProcessEndedAt != "" {
+				hint = &ReviewOperationDiagnostic{"The CLI review's process ended (process_ended_at), but its result is incomplete.", "Nothing is still running, so settle it with review_attempt_settle: the settlement_target guards, external_action_stopped=true and process_ended_at as the evidence_reference. Settlement earns no review credit; the PR can then be reviewed again."}
+			} else {
+				hint = &ReviewOperationDiagnostic{"The CLI review's result is incomplete, and FireController did not see its process end.", "Don't settle it on a guess. Someone with access to the server can check that the process is gone (exited=true in the original private capture). Then use review_attempt_settle with the settlement_target guards and external_action_stopped=true. Settlement earns no review credit."}
+			}
 		}
 	}
 	if attribution := hostedAttributionWindowDiagnostic(value.Channel, value.State, value.AttemptID, value.EvidenceID, value.Observer); attribution != nil {

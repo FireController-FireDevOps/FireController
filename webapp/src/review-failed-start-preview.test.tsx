@@ -89,9 +89,7 @@ function render(compact: boolean, history = false, limited = false, items = mixe
               session,
               key: ['fixture'],
               home: '/projects/project_one',
-              ready: true,
               fail: () => {},
-              selectWorker: () => {},
             }}
           >
             {history ? (
@@ -320,9 +318,7 @@ describe('completed round previews retain failed-start history separately', () =
                 session,
                 key: ['transport'],
                 home: '/projects/project_one',
-                ready: true,
                 fail: () => {},
-                selectWorker: () => {},
               }}
             >
               <ReviewRunsView

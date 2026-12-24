@@ -3,6 +3,7 @@ package mcpadapter
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -65,7 +66,9 @@ func addBatchTool(s *mcp.Server, handlers map[string]mcp.ToolHandler, known map[
 		if len(raw) == 0 || strictjson.Decode(raw, &in) != nil || len(in.Calls) == 0 || len(in.Calls) > maxBatchCalls {
 			return resultFailure(invalidArguments()), nil
 		}
-		for _, call := range in.Calls {
+		for i := range in.Calls {
+			in.Calls[i].Tool = batchToolName(in.Calls[i].Tool)
+			call := in.Calls[i]
 			if batchExcluded[call.Tool] || handlers[call.Tool] == nil {
 				return resultFailure(diagnostic("invalid_arguments", "A batch call names an unavailable or waiting tool: "+call.Tool, "Use only non-waiting FireController tools in a batch. No call was run.")), nil
 			}
@@ -98,4 +101,13 @@ func addBatchTool(s *mcp.Server, handlers map[string]mcp.ToolHandler, known map[
 			Results []batchItem `json:"results"`
 		}{items}, false), nil
 	})
+}
+
+// batchToolName accepts a tool under the longer name a chat app shows for it,
+// such as mcp__codex_apps__firecontroller_job_read.
+func batchToolName(name string) string {
+	if at := strings.LastIndex(name, "__"); strings.HasPrefix(name, "mcp__") && at > 0 {
+		name = strings.TrimPrefix(name[at+2:], "firecontroller_")
+	}
+	return name
 }

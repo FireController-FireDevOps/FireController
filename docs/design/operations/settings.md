@@ -104,7 +104,7 @@ These are live, but each belongs to one PR, worker or role, is a list of PRs, or
 | S10 | Schema migration timeout | `--schema-migration-timeout` | Keep startup | Large databases need longer migrations. |
 | S11 | Offsite transfer: schedule, keep, timeout, mirrors | Host unit and private config | Keep startup (16) | Slow or metered links need their own window. |
 | S12 | Weekly restore proof calendar | systemd timer, default Sunday 04:30 Pacific/Auckland | Keep startup, drop the Auckland default (17) | The calendar is a site choice. |
-| S13 | Host heartbeat (5 min, 150 s deadline) | Host unit, private URL file | Keep startup (18) | Sites with outside monitoring choose their own checks. |
+| S13 | Alive signal to an outside monitor (5 min) | Private URL file | Keep startup (18) | Sites with outside monitoring choose their own checks. |
 | S14 | Deployment resources: host, paths, memory 1536 MiB, drain 600 s, snapshots 2 | `deploy.py` flags, private `deploy.json` | Keep startup (19) | RAM and rollback budgets differ per host. |
 | S15 | Managed CodeRabbit CLI image, legacy mount removal **NEW** | `deploy.py --managed-coderabbit-cli`, `--detach-coderabbit-mount` | Keep startup | Puts the CLI inside the private image instead of a host bind. |
 | S16 | Controller `/tmp` size **NEW** | `deploy.py --tmp-size-limit` | Keep startup | Review workspaces need scratch space sized to the host disk. |

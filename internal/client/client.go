@@ -523,6 +523,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("Authorization", "Bearer "+c.token)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
+	if method == http.MethodGet && (len(segments) == 3 || len(segments) == 4) && segments[2] == "projects" {
+		r.Header.Set("X-FC-Project-Published", "1")
+	}
 	// Assessment facts are optional retained data, not a wait or watch handshake.
 	if facts.ciAssessment {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")
@@ -571,6 +574,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		if wait.runDetails {
 			r.Header.Set("X-FC-Review-Start", "v2")
 			r.Header.Set("X-FC-Run-Lines", "1")
+			r.Header.Set("X-FC-Run-Round", "1")
 		}
 		if wait.reviewBlockers {
 			r.Header.Set("X-FC-Review-Blockers", "true")
@@ -957,6 +961,18 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "credential_already_granted":
 			result.Message = "This credential already has access to the project."
 			result.Action = "Change its permissions with credentials update (MCP project_credential_update), or its connector workers with the worker-list replacement."
+		case "coordinator_required":
+			result.Message = "Only this project's coordinator can pass a PR whose CI can't be read. Nothing was changed."
+			result.Action = "Ask the coordinator (inbox_send to coordinator) to check the PR's CI on GitHub and pass it with review_ci_pass."
+		case "ci_pass_head_changed":
+			result.Message = "The PR has a different commit now, so nothing was passed."
+			result.Action = "Check the required checks of the PR's current commit on GitHub, then pass that head_sha with a new idempotency key."
+		case "ci_pass_failed_checks":
+			result.Message = "FireController read this commit's CI and a required check failed, so it can't be passed."
+			result.Action = "Fix the failing check or rerun it. review_ci_pass is only for CI that can't be read."
+		case "last_manager":
+			result.Message = "This is the project's last personal login that can manage it, so nothing was changed."
+			result.Action = "Give another personal login manage first with credentials update or credentials add (MCP project_credential_update, project_credential_add), then try again."
 		case "project_is_operations_home":
 			result.Message = "This project receives instance health alerts."
 			result.Action = "Ask the instance administrator to choose another operations home before deleting it."
@@ -984,6 +1000,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "role_limit":
 			result.Message = "This project already has the maximum of 64 role names. Vacating a role does not free its name."
 			result.Action = "Reuse an existing role name (roles list, then roles set NAME)."
+		case "question_requires_resolution":
+			result.Message = "This message is a question, so it can't just be acknowledged."
+			result.Action = "Reply to it with inbox_send and reply_to_message_id, or acknowledge it with a close_reason if it no longer matters."
 		case "worker_retired":
 			result.Message = "This worker is retired."
 			result.Action = "Select an active worker for new assignments or messages; retained historical records remain readable."
@@ -1005,6 +1024,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	case status == http.StatusConflict && result.Code == "primary_job_assignment_conflict":
 		result.Message = "That job is not assigned to the selected worker."
 		result.Action = "Pick a job assigned to the worker (jobs assigned), or reassign the job first."
+	case status == http.StatusBadRequest && result.Code == "validation_failed":
+		result.Message = "A value in this request isn't allowed. Nothing was changed."
+		result.Action = "Check each ID, name and field against the tool's description. Access and credentials need no change."
 	case status == http.StatusBadRequest && result.Code == "empty_edit":
 		result.Message = "The edit changed no fields."
 		result.Action = "Supply at least one field to change."

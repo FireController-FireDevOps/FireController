@@ -25,9 +25,7 @@ export type WorkspaceValue = {
   session: Session;
   key: readonly string[];
   home: string;
-  selectWorker(worker: Worker | null): void;
   fail(error: unknown): void;
-  ready: boolean;
 };
 export const WorkspaceContext = createContext<WorkspaceValue | null>(null);
 export function useWorkspace(): WorkspaceValue {

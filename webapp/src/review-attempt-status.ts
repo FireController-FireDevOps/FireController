@@ -249,6 +249,7 @@ export function reviewAttemptCause(attempt: ReviewAttemptSummary): string {
     hosted_finished_inventory_unproven: 'CodeRabbit finished. FireController could not verify all findings.',
     hosted_finished_incomplete:
       'CodeRabbit finished but FireController couldn’t read the review. The review agent records it by hand.',
+    hosted_request_lost: 'The request never reached the PR, so FireController asks again',
     target_superseded: 'The PR changed, so this review ended without a result',
     hosted_comparison_changed: 'The PR changed, so the result covers another comparison',
     hosted_allowance_cooldown: 'Hosted allowance stopped this attempt',

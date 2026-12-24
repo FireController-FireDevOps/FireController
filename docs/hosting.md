@@ -50,6 +50,8 @@ Replace the example hostname with the operator's configured hostname. Existing i
 
 Everything that can reach the address can try to sign in, and traffic to it isn't encrypted. Only a private network may reach it, and the public must only ever get the proxy's HTTPS address. The proxy must keep the public Host header, not buffer responses, and allow 935 seconds for a quiet response. The Nginx locations below are only for a proxy that uses the loopback listener.
 
+A proxy written in Go, such as Traefik, can close its connection to the daemon while a quick reply is still arriving ([Go issue 40747](https://golang.org/issue/40747)). So the daemon sends a reply to a request with a body in one piece when it is finished within 20 ms of its first flush. A slower one, or one over 1 MiB, streams as usual.
+
 ## Persistence, streams and updates
 
 Use an owner-private persistent data directory and one controller writer. A deployment update must stop the predecessor before starting its replacement; a one-replica rolling deployment can still overlap writers, so use a replacement strategy that prevents that overlap. Readiness checks use `/readyz`; provider outages do not make local coordination unready.
@@ -70,7 +72,7 @@ The implemented browser feed uses SSE over HTTPS. Disable response buffering and
 
 ## One-command deploy and its settings
 
-`python3 tools/deploy/deploy.py` validates a clean, pushed `develop` checkout and joins the target host's deployment queue over SSH. At the front of that queue, it resolves the current `origin/develop`, which must still contain the starting commit. Before building, it takes the workstation's [machine lock](../tools/ci/README.md#machine-lock) and refreshes the selected tip. An ordinary deploy prints `already live` and exits when the ready deployment and its verified helper selection agree on that revision or a descendant, and the postflight for the live revision has finished. Postflight is the host unit install (restore proof, heartbeat) and this machine's client refresh. The host records `operator-health-tools/postflight-source` as its last install step, and the workstation records `deploy-postflight/<host>.json` under `~/.local/state/firecontroller` once its refresh finished. When either receipt is missing for the live revision, the deploy runs only that revision's postflight from a worktree pinned at it, with no rollout or CI wait, and fails until it finishes. A skills plugin publication that did not finish is part of that retry. If it cannot confirm the live revision, it builds and deploys. Explicit recovery, configuration changes given on the command line and `--redeploy` always reach the host; the saved settings alone never do.
+`python3 tools/deploy/deploy.py` validates a clean, pushed `develop` checkout and joins the target host's deployment queue over SSH. At the front of that queue, it resolves the current `origin/develop`, which must still contain the starting commit. Before building, it takes the workstation's [machine lock](../tools/ci/README.md#machine-lock) and refreshes the selected tip. An ordinary deploy prints `already live` and exits when the ready deployment and its verified helper selection agree on that revision or a descendant, and the postflight for the live revision has finished. Postflight is the host unit install (restore proof, offsite batch settings) and this machine's client refresh. The host records `operator-health-tools/postflight-source` as its last install step, and the workstation records `deploy-postflight/<host>.json` under `~/.local/state/firecontroller` once its refresh finished. When either receipt is missing for the live revision, the deploy runs only that revision's postflight from a worktree pinned at it, with no rollout or CI wait, and fails until it finishes. A skills plugin publication that did not finish is part of that retry. If it cannot confirm the live revision, it builds and deploys. Explicit recovery, configuration changes given on the command line and `--redeploy` always reach the host; the saved settings alone never do.
 
 The machine lock covers local image, binary and package preparation. It is available to local checks during the live-revision probe, upload, snapshot, migration rehearsal and drain. The single queue for the configured host staging root remains held, and `tools/deploy/deploy_host.py` independently locks the rollout, helper generation and backup phase. The host also refuses a release if another deploy finished after this one joined the queue, for example because its queue session dropped. Deploy output reports phase durations for local preparation, upload, host custody waits, snapshot, rehearsal, helper staging, drain, rollout and readiness.
 
@@ -86,7 +88,7 @@ By default a deploy [requests cooperative backup cancellation](backups.md#coordi
 | `deploy_root` | `/root/firecontroller-deploy` | staging folder and deploy lock on the server |
 | `data_root` | `/var/lib/firecontroller` | server data: database (`data/`), snapshots, backup helper (`operator-offsite-v1/`), health and restore-proof files |
 | `instance_file` | required | file on the server holding the instance ID |
-| `url` | required | public origin used to verify the rollout and by the heartbeat `/readyz` check |
+| `url` | required | public origin used to verify the rollout |
 | `kubectl` | `["k3s", "kubectl"]` | kubectl command on the server |
 | `namespace`, `deployment` | `firecontroller` | Kubernetes namespace and deployment |
 | `keep_snapshots` | `2` | pre-deploy database snapshots kept |
@@ -148,6 +150,10 @@ The handover pause is the `preStop` second, plus the old daemon's shutdown, plus
 
 - **Schema changes.** A migration runs after the lock, so it is inside the pause; a data backfill never is ([online backfills](#online-backfills)). `fcd migrate` reports `schema_changed` and `schema_seconds`, and the deploy's rehearsal on the snapshot copy refuses a schema change whose migration takes more than 5 s, before anything changes on the live service. `--accept-migration-pause` (on `deploy.py`) allows it for planned maintenance. On a copy of the 19 Dec live database with a real upgrade step rewound (two tables and an index), the new daemon served 0.11 to 0.23 s after taking the lock; the develop build of the same day took 1.44 s to start, all of it a gap.
 - **The old daemon's shutdown.** A signalled daemon logs one `INFO daemon_shutdown` line with the time of each stop step (HTTP, each worker, cache save, store close). The rollout helper follows the old pod's log during the rollout and puts that line in its receipt as `old_daemon_shutdown`, so a slow step shows up at the next deploy. In a local run on a copy of the 19 Dec live database (1.27 GB), through a proxy that switched like the ingress, no probe request failed and the slowest took 0.99 s. The develop build of the same day had 16 failed requests out of 72 in the same run. The daemon logs `daemon handover lock acquired waited_ms=N` when it had to wait.
+
+### Outside monitoring
+
+Nothing on the host reports an outage: a new or rebuilt server depends on the outside monitor noticing that the [controller's signal](instance-health.md#heartbeats) has stopped. Put the monitor's ping address in `health-alive.url`, and check the period and grace time on the monitor's own site. They exist only there, so no backup or deploy restores them. Too long a grace time means a dead server goes unnoticed that long.
 
 ## GitHub webhook route
 

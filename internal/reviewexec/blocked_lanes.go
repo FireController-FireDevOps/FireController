@@ -86,9 +86,8 @@ func BlockedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]BlockedPu
 			continue
 		}
 		if p.Reason == "integration_blocked" {
-			// The integrator role, when held, resolves these instead of the
-			// PR's review owner.
-			holder, err := inbox.RoleHolder(ctx, tx, p.ProjectID, inbox.RoleIntegrator)
+			// The coordinator hears about these as well as the PR's review owner.
+			holder, err := inbox.RoleHolder(ctx, tx, p.ProjectID, inbox.RoleCoordinator)
 			if err != nil {
 				return nil, err
 			}

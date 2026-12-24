@@ -52,9 +52,7 @@ function renderPanel(
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
         <MemoryRouter>
-          <WorkspaceContext.Provider
-            value={{ ...env, home: `/projects/${project}`, selectWorker: () => {}, fail: () => {}, ready: false }}
-          >
+          <WorkspaceContext.Provider value={{ ...env, home: `/projects/${project}`, fail: () => {} }}>
             <ContextualNotes {...target} />
           </WorkspaceContext.Provider>
         </MemoryRouter>

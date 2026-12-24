@@ -106,14 +106,14 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 		t.Fatal("a conflict must reach the owner", got)
 	}
 	if got[0].Recipient != "" {
-		t.Fatal("no integrator role: the review owner resolves it", got[0].Recipient)
+		t.Fatal("no coordinator: only the review owner hears", got[0].Recipient)
 	}
-	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'integrator-worker','Integrator')`, attemptProject)
-	admissionSQL(t, f, `INSERT INTO project_roles VALUES(?,'integrator','integrator-worker',1,'principal','2026-12-19T07:00:00Z')`, attemptProject)
-	if got = blocked(); len(got) != 1 || got[0].Recipient != "integrator-worker" {
-		t.Fatal("the integrator role holder resolves integration conflicts", got)
+	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'coordinating-worker','Coordinating')`, attemptProject)
+	admissionSQL(t, f, `INSERT INTO project_roles VALUES(?,'coordinator','coordinating-worker',1,'principal','2026-12-19T07:00:00Z')`, attemptProject)
+	if got = blocked(); len(got) != 1 || got[0].Recipient != "coordinating-worker" {
+		t.Fatal("the coordinator hears about integration conflicts", got)
 	}
-	admissionSQL(t, f, `DELETE FROM project_roles WHERE project_id=? AND role='integrator'`, attemptProject)
+	admissionSQL(t, f, `DELETE FROM project_roles WHERE project_id=? AND role='coordinator'`, attemptProject)
 	// Same tip: asked again, the integrator reports nothing new and the
 	// notice stays.
 	f.e.restackPass(t.Context(), io.Discard)

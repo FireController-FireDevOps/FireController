@@ -89,6 +89,22 @@ type UnreadHostedReleaseReceipt struct {
 	ReleasedAt  string `json:"released_at"`
 }
 
+// PassReviewCIRequest is the project coordinator's word that one PR's CI is
+// green on one exact head while FireController cannot read it.
+type PassReviewCIRequest struct {
+	PullNumber int64  `json:"pull_number"`
+	HeadSHA    string `json:"head_sha"`
+	Reason     string `json:"reason"`
+}
+
+type PassReviewCIReceipt struct {
+	PullNumber int64  `json:"pull_number"`
+	HeadSHA    string `json:"head_sha"`
+	Reason     string `json:"reason"`
+	WorkerID   string `json:"worker_id"`
+	PassedAt   string `json:"passed_at"`
+}
+
 type WorkerCreateReceipt struct {
 	ID       string `json:"id"`
 	Revision int64  `json:"revision"`
@@ -316,6 +332,28 @@ func (c *Client) ReleaseUnreadHosted(ctx context.Context, key, id string, r Rele
 	}
 	if receipt.AttemptID != id || receipt.OperationID != r.OperationID || receipt.Revision != r.ExpectedRevision || receipt.State != "released" || receipt.Reason != r.Reason || !controlTime(receipt.ReleasedAt) {
 		return UnreadHostedReleaseReceipt{}, unknownMutation("invalid_response", "The release receipt was invalid; retain the original key and request.", 200)
+	}
+	return receipt, nil
+}
+
+func ValidatePassReviewCI(r PassReviewCIRequest) error {
+	if !validPullNumber(r.PullNumber) || !validReviewSHA(r.HeadSHA) || !settlementText(r.Reason, true) {
+		return mutationValidation()
+	}
+	return nil
+}
+
+func (c *Client) PassReviewCI(ctx context.Context, key string, r PassReviewCIRequest) (PassReviewCIReceipt, error) {
+	var receipt PassReviewCIReceipt
+	if !validMutationKey(key) || ValidatePassReviewCI(r) != nil {
+		return receipt, mutationValidation()
+	}
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("reviews", "ci-passes"), key, r, http.StatusOK, &receipt); err != nil {
+		return receipt, err
+	}
+	// An earlier pass of the same commit keeps its own reason.
+	if receipt.PullNumber != r.PullNumber || receipt.HeadSHA != r.HeadSHA || receipt.Reason == "" || receipt.WorkerID == "" || !controlTime(receipt.PassedAt) {
+		return PassReviewCIReceipt{}, unknownMutation("invalid_response", "The CI pass receipt was invalid; retain the original key and request.", 200)
 	}
 	return receipt, nil
 }

@@ -169,7 +169,8 @@ type RunSummary struct {
 	MissingFindings bool `json:"missing_findings,omitempty"`
 	// Files is the count the round's PR checkpoint comment states.
 	Files *int64 `json:"files,omitempty"`
-	// Lines is on round lists only, opt-in for agents: older clients reject it.
+	// Lines is on round lists and paged run detail, opt-in for agents: older
+	// clients reject it.
 	Lines            *RunLines         `json:"lines,omitempty"`
 	AcceptedSeverity *AcceptedSeverity `json:"accepted_severity,omitempty"`
 	Source           string            `json:"source"`
@@ -308,4 +309,8 @@ type RunDetailResponse struct {
 	// StartedAheadOf lists PRs that were ahead in the queue but could not be
 	// checked within two minutes, so this review started before them.
 	StartedAheadOf []int64 `json:"started_ahead_of,omitempty"`
+	// Round is this review's place among its PR's completed reviews of the same
+	// kind, oldest first: the N in "CodeRabbit CLI #N". Only completed reviews
+	// have one. Opt-in for agents: older clients reject it.
+	Round int64 `json:"round,omitempty"`
 }

@@ -5,13 +5,14 @@ import type { BrowserMessageReceipt } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { EditorialMarkdown } from './editorial-markdown';
 import { JobBar, Message } from './question-zones';
+import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
 import type { PageConversation, PageQuestion, PageRecipient, PersonReply } from './types';
 import { ReadState, signalFor, useWorkspace } from './workspace';
 import './page-questions.css';
 
 export type QuestionPage = { page: PageQuestionKind; pageId: string };
-export type PageQuestionKind = 'pull' | 'job';
+export type PageQuestionKind = 'pull' | 'job' | 'worker';
 export type AskInput = QuestionPage & {
   question: string;
   conversationId: string;
@@ -22,6 +23,9 @@ export type AskInput = QuestionPage & {
 };
 export type ReadRepliesInput = { projectId: string; conversationId: string; replyIds: string[] };
 
+/** Messages being written, kept for this tab when the page is left before sending. */
+const drafts = new Map<string, string>();
+
 const visible = 'Visible to everyone who can read this project.';
 const noCoordinator = 'This project has no coordinator to answer. Set the coordinator role on a worker’s page first.';
 
@@ -29,7 +33,9 @@ const noCoordinator = 'This project has no coordinator to answer. Set the coordi
 function goesTo(to: PageRecipient, page: PageQuestionKind): string {
   switch (to.kind) {
     case 'holder':
-      return `Goes to ${to.worker_name}, who has this job. ${visible}`;
+      return page === 'worker'
+        ? `${to.worker_name}’s reply comes to your Inbox. ${visible}`
+        : `Goes to ${to.worker_name}, who has this job. ${visible}`;
     case 'next_holder':
       return `Nobody has this job. Whoever takes it next gets your message. ${visible}`;
     case 'coordinator':
@@ -37,7 +43,7 @@ function goesTo(to: PageRecipient, page: PageQuestionKind): string {
         ? `This job is finished, so it goes to ${to.worker_name}, the project’s coordinator. ${visible}`
         : `Goes to ${to.worker_name}, the project’s coordinator. ${visible}`;
     case 'nobody':
-      return noCoordinator;
+      return page === 'worker' ? 'This worker is retired, so nobody would read a message.' : noCoordinator;
   }
 }
 
@@ -87,13 +93,20 @@ function Compose({
 }) {
   const { session } = useWorkspace();
   const refresh = useRefresh(target);
-  const [text, setText] = useState('');
+  const slot = askSlot(target, conversationId);
+  const draft = JSON.stringify([session.project.id, slot]);
+  const [text, setText] = useState(() => drafts.get(draft) ?? '');
+  const write = (value: string) => {
+    setText(value);
+    if (value) drafts.set(draft, value);
+    else drafts.delete(draft);
+  };
   const action = useBrowserAction<AskInput, BrowserMessageReceipt>(
-    askSlot(target, conversationId),
+    slot,
     (input, actionKey, signal) => session.api.askPageQuestion(input, actionKey, signal),
     async (receipt) => {
       onSent(receipt.worker_notice?.message ?? '');
-      setText('');
+      write('');
       await refresh();
     },
   );
@@ -109,7 +122,7 @@ function Compose({
         Message
         <textarea
           value={retained?.question ?? text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => write(event.target.value)}
           disabled={action.locked || nobody}
           required
           autoFocus={focus}
@@ -144,7 +157,18 @@ function MarkRead({ target, input }: { target: QuestionPage; input: ReadRepliesI
   );
 }
 
-function Messages({ questions, author, own }: { questions: PageQuestion[]; author: string; own: boolean }) {
+function Messages({
+  questions,
+  author,
+  own,
+  project,
+}: {
+  questions: PageQuestion[];
+  author: string;
+  own: boolean;
+  /** Set when they are from another project than the open one. */
+  project?: string;
+}) {
   return questions.map((question) => (
     <div key={question.id} className="page-message">
       <Message name={author} at={question.created_at} own={own}>
@@ -152,7 +176,11 @@ function Messages({ questions, author, own }: { questions: PageQuestion[]; autho
         {question.waiting && <p className="question-meta">Saved for whoever takes this job next</p>}
       </Message>
       {question.replies.map((reply) => (
-        <Message key={reply.id} name={reply.worker_name} at={reply.created_at}>
+        <Message
+          key={reply.id}
+          name={<WorkerLink id={reply.worker_id} name={reply.worker_name} project={project} />}
+          at={reply.created_at}
+        >
           {reply.late && <p className="question-meta">{reply.worker_name} no longer has this job</p>}
           <EditorialMarkdown>{reply.body}</EditorialMarkdown>
         </Message>
@@ -187,11 +215,19 @@ function ConversationCard({ value, children }: { value?: PageConversation; child
 }
 
 /** Messages the agent that has this job, or the coordinator from a PR, and shows the replies here. */
-export function AskAboutThis(target: QuestionPage) {
+export function AskAboutThis({
+  name,
+  page,
+  pageId,
+}: QuestionPage & {
+  /** The worker's name, on its own page. */
+  name?: string;
+}) {
+  const target = { page, pageId };
   // Kept here because the form can go away once its message is sent.
   const [notice, setNotice] = useState('');
-  const [open, setOpen] = useState(false);
   const { session, key } = useWorkspace();
+  const [open, setOpen] = useState(() => drafts.has(JSON.stringify([session.project.id, askSlot(target, '')])));
   const read = useQuery({
     queryKey: [...key, 'page-questions', target.page, target.pageId],
     queryFn: ({ signal }) => session.api.pageQuestions(target.page, target.pageId, signalFor(session, signal)),
@@ -214,7 +250,7 @@ export function AskAboutThis(target: QuestionPage) {
           disabled={unconfirmed}
           onClick={() => setOpen((value) => !value)}
         >
-          {target.page === 'job' ? 'Message the agent' : 'Ask about this'}
+          {name ? `Message ${name}` : page === 'job' ? 'Message the agent' : 'Ask about this'}
         </button>
       )}
       {notice && (
@@ -264,6 +300,13 @@ export function AskAboutThis(target: QuestionPage) {
   );
 }
 
+const pagePaths: Record<PageQuestionKind, string> = { pull: 'reviews/pulls', job: 'jobs', worker: 'workers' };
+function about(value: PersonReply): { kind: string; title: string } {
+  if (value.page === 'pull') return { kind: 'PR', title: `#${value.page_id}` };
+  if (value.page === 'job') return { kind: 'Job', title: value.job_title || value.page_id };
+  return { kind: 'Worker', title: value.to.worker_name ?? newestReply(value.questions)?.worker_name ?? value.page_id };
+}
+
 /** A reply the person signed in has not read, in their inbox. */
 export function ReplyCard({ value, onSent }: { value: PersonReply; onSent: (notice: string) => void }) {
   const { session } = useWorkspace();
@@ -286,12 +329,16 @@ export function ReplyCard({ value, onSent }: { value: PersonReply; onSent: (noti
         )}
       </p>
       <JobBar
-        kind={value.page === 'job' ? 'Job' : 'PR'}
-        title={value.page === 'job' ? value.job_title || value.page_id : `#${value.page_id}`}
-        href={`${project}/${value.page === 'job' ? 'jobs' : 'reviews/pulls'}/${encodeURIComponent(value.page_id)}`}
+        {...about(value)}
+        href={`${project}/${pagePaths[value.page]}/${encodeURIComponent(value.page_id)}`}
         project={value.project_id === session.project.id ? '' : value.project_name}
       />
-      <Messages questions={value.questions} author="You" own />
+      <Messages
+        questions={value.questions}
+        author="You"
+        own
+        project={value.project_id === session.project.id ? undefined : value.project_id}
+      />
       {canAsk && newest && (
         <div className="question-answer page-question-actions">
           {!composing && (

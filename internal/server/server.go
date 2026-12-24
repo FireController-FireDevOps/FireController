@@ -146,7 +146,14 @@ type projectValue struct {
 	RepositoryID int64  `json:"github_repository_id"`
 	Repository   string `json:"repository"`
 	ArchivedAt   string `json:"archived_at,omitempty"`
+	// Published says anyone can open the project's public page. Older clients
+	// refuse a field they don't know, so only a caller that asks is told.
+	Published bool `json:"published,omitempty"`
 }
+
+// The same condition the public page's own address lookup uses.
+const projectPublishedSQL = `EXISTS(SELECT 1 FROM project_publications pub WHERE pub.project_id=p.id AND pub.enabled=1 AND pub.public_revision>=1)`
+
 type workerValue struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"project_id"`
@@ -274,6 +281,8 @@ func (a *api) createProject(w http.ResponseWriter, r *http.Request) {
 	complete(w, result, err)
 }
 
+func wantsPublished(r *http.Request) bool { return r.Header.Get("X-FC-Project-Published") == "1" }
+
 func (a *api) project(w http.ResponseWriter, r *http.Request) {
 	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
@@ -281,10 +290,11 @@ func (a *api) project(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var value projectValue
-	err = a.store.DB().QueryRowContext(r.Context(), "SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at,'') FROM projects p JOIN project_handles h ON h.project_id=p.id LEFT JOIN project_archives a ON a.project_id=p.id WHERE p.id=?", scope.ProjectID).Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository, &value.ArchivedAt)
+	err = a.store.DB().QueryRowContext(r.Context(), "SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at,''),"+projectPublishedSQL+" FROM projects p JOIN project_handles h ON h.project_id=p.id LEFT JOIN project_archives a ON a.project_id=p.id WHERE p.id=?", scope.ProjectID).Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository, &value.ArchivedAt, &value.Published)
 	if err == nil && value.Name == "" {
 		value.Name = value.Handle
 	}
+	value.Published = value.Published && wantsPublished(r)
 	complete(w, value, err)
 }
 
@@ -318,7 +328,7 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	rows, err := a.store.DB().QueryContext(r.Context(), `SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at,'')
+	rows, err := a.store.DB().QueryContext(r.Context(), `SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at,''),`+projectPublishedSQL+`
 		FROM projects p JOIN project_handles h ON h.project_id=p.id LEFT JOIN project_archives a ON a.project_id=p.id
 		WHERE p.id>? AND (?='' OR EXISTS(SELECT 1 FROM grants g WHERE g.credential_id=? AND g.project_id=p.id AND g.can_read=1))
 		AND (? OR a.project_id IS NULL) ORDER BY p.id LIMIT ?`, after, credential, credential, includeArchived, limit+1)
@@ -330,10 +340,11 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 	values := make([]projectValue, 0, limit+1)
 	for rows.Next() {
 		var value projectValue
-		if err = rows.Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository, &value.ArchivedAt); err != nil {
+		if err = rows.Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository, &value.ArchivedAt, &value.Published); err != nil {
 			core.WriteError(w, err)
 			return
 		}
+		value.Published = value.Published && wantsPublished(r)
 		values = append(values, value)
 	}
 	if err = rows.Err(); err != nil {

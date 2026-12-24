@@ -19,13 +19,14 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// A page question is a message a person sends from a PR or job page. It goes to
-// whoever has the job, or from a PR to the project coordinator, as an ordinary
-// question message. The replies are read back on that page and in the person's
+// A page question is a message a person sends from a PR, job or worker page. It
+// goes to whoever has the job, to that worker, or from a PR to the project
+// coordinator, as an ordinary question message. The replies are read back on that page and in the person's
 // inbox. See docs/page-questions.md.
 const (
-	pagePull = "pull"
-	pageJob  = "job"
+	pagePull   = "pull"
+	pageJob    = "job"
+	pageWorker = "worker"
 	// The rest of the 16 KiB message body holds the page address and how to reply.
 	maxPageQuestionBytes  = 8 << 10
 	pageConversationLimit = 10
@@ -71,15 +72,18 @@ func validPage(page, id string) bool {
 		number, err := strconv.ParseInt(id, 10, 32)
 		return err == nil && number > 0 && strconv.FormatInt(number, 10) == id
 	}
-	return page == pageJob && cleanID(id) && utf8.ValidString(id)
+	return (page == pageJob || page == pageWorker) && cleanID(id) && utf8.ValidString(id)
 }
 
 // pageAddress describes the page and links to it. The link is absolute only
 // when the request carries a verified same-origin browser address.
 func pageAddress(r *http.Request, project, page, id string) (string, string) {
 	name, path := "PR #"+id, "/reviews/pulls/"+id
-	if page == pageJob {
+	switch page {
+	case pageJob:
 		name, path = "job "+id, "/jobs/"+url.PathEscape(id)
+	case pageWorker:
+		name, path = "your page", "/workers/"+url.PathEscape(id)
 	}
 	link := "/projects/" + url.PathEscape(project) + path
 	if core.BrowserSessionOrigin(r, true) == nil {
@@ -90,8 +94,14 @@ func pageAddress(r *http.Request, project, page, id string) (string, string) {
 
 func checkPage(ctx context.Context, tx *sql.Tx, project, page, id string) error {
 	query := `SELECT EXISTS(SELECT 1 FROM jobs WHERE project_id=? AND id=?)`
-	if page == pagePull {
+	switch page {
+	case pagePull:
 		query = `SELECT EXISTS(SELECT 1 FROM review_pull_versions WHERE project_id=? AND number=CAST(? AS INTEGER))`
+	case pageWorker:
+		query = `SELECT EXISTS(SELECT 1 FROM workers WHERE project_id=? AND id=?)`
+		if id == pageMailbox(project) {
+			return missing(sql.ErrNoRows)
+		}
 	}
 	var found bool
 	if err := tx.QueryRowContext(ctx, query, project, id).Scan(&found); err != nil {
@@ -119,7 +129,7 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validPage(request.Page, request.PageID) || strings.TrimSpace(request.Question) == "" || len(request.Question) > maxPageQuestionBytes || !utf8.ValidString(request.Question) || request.ConversationID != "" && !cleanID(request.ConversationID) || len(request.ReadReplyIDs) > 0 && request.ConversationID == "" || !validReplies(request.ReadReplyIDs) {
-		core.WriteError(w, core.Fail("validation_failed", "Provide a pull or job page and a nonempty question of at most 8 KiB.", http.StatusBadRequest))
+		core.WriteError(w, core.Fail("validation_failed", "Provide a pull, job or worker page and a nonempty question of at most 8 KiB.", http.StatusBadRequest))
 		return
 	}
 	key, err := mutationKey(r)
@@ -147,9 +157,12 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		recipient := to.workerID
+		recipient := to.WorkerID
 		switch to.Kind {
 		case toNobody:
+			if request.Page == pageWorker {
+				return nil, core.Fail("worker_retired", "This worker is retired, so nobody would read the message.", http.StatusConflict)
+			}
 			if recipient, _, err = resolveRecipient(ctx, tx, scope.ProjectID, CoordinatorRecipient); err != nil {
 				return nil, err
 			}
@@ -203,7 +216,10 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		if person.name != "" {
 			from, shows = "Message from "+person.name, "The reply shows on that page and in their inbox."
 		}
-		body := fmt.Sprintf("%s on %s: %s\n\nPage: %s\nReply to this message, addressed to its sender (%s). %s", from, name, request.Question, link, mailbox, shows)
+		if request.Page != pageWorker {
+			from += " on " + name
+		}
+		body := fmt.Sprintf("%s: %s\n\nPage: %s\nReply to this message, addressed to its sender (%s). %s", from, request.Question, link, mailbox, shows)
 		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,kind,question_state) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 			scope.ProjectID, id, conversation, mailbox, recipient, reply, body, at, questionKind, questionOpen); err != nil {
 			return nil, err
@@ -221,7 +237,7 @@ func (h *handler) askPageQuestion(w http.ResponseWriter, r *http.Request) {
 		if err := pageQuestionChanged(ctx, tx, scope, conversation); err != nil {
 			return nil, err
 		}
-		notice, err := core.NoticeForQuestion(ctx, tx, scope, to.workerID, to.Kind == toHolder)
+		notice, err := core.NoticeForQuestion(ctx, tx, scope, to.WorkerID, request.Page == pageWorker, to.Kind == toHolder)
 		if err != nil {
 			return nil, err
 		}
@@ -302,7 +318,7 @@ func (h *handler) readPageQuestions(w http.ResponseWriter, r *http.Request) {
 	}
 	page, id := r.URL.Query().Get("page"), r.URL.Query().Get("page_id")
 	if !validPage(page, id) {
-		core.WriteError(w, core.Fail("validation_failed", "Select a pull or job page.", http.StatusBadRequest))
+		core.WriteError(w, core.Fail("validation_failed", "Select a pull, job or worker page.", http.StatusBadRequest))
 		return
 	}
 	result := pageQuestions{ProjectID: scope.ProjectID, Items: []pageConversation{}}

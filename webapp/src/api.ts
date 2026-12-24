@@ -8,6 +8,7 @@ import type { AdoptionObligationPage, AdoptionObligationDetail } from './review-
 import { presenceWorkers, validWorkerPresence, type WorkerPresence } from './worker-presence';
 import type {
   WorkerOptions,
+  WorkerInboxes,
   WorkerRetirement,
   WorkerRetirementReceipt,
   WorkerPrimary,
@@ -165,6 +166,7 @@ const serverErrorCodes = new Set([
   'project_presentation_revision_conflict',
   'worker_required',
   'worker_retirement_blocked',
+  'last_manager',
   'last_operator',
   'worker_retired',
   'no_role_holder',
@@ -585,6 +587,17 @@ function pageOptions(options: PageOptions = {}): URLSearchParams {
   const query = new URLSearchParams();
   if (options.limit !== undefined) query.set('limit', String(options.limit));
   if (options.cursor !== undefined) query.set('cursor', options.cursor);
+  return query;
+}
+function inboxQuery(options: InboxOptions): URLSearchParams {
+  const query = pageOptions(options);
+  for (const name of ['unread', 'unacknowledged', 'newest', 'handled'] as const) {
+    if (options[name] !== undefined && typeof options[name] !== 'boolean')
+      throw new ApiError('invalid_request', 'The inbox filter is invalid.');
+    if (options[name]) query.set(name, 'true');
+  }
+  if (options.from) query.set('from', options.from);
+  if (options.kind) query.set('kind', options.kind);
   return query;
 }
 function withQuery(path: string, query: URLSearchParams): string {
@@ -2019,28 +2032,23 @@ export class Api {
   }
 
   async replacePresentation(
-    worker: string,
     config: BrowserPresentationConfig,
     expectedRevision: number,
     key: string,
     signal?: AbortSignal,
   ): Promise<BrowserPresentationReceipt> {
     if (
-      !id(worker) ||
       !validPresentationConfig(config) ||
       !Number.isSafeInteger(expectedRevision) ||
       expectedRevision < 0 ||
       expectedRevision >= Number.MAX_SAFE_INTEGER ||
       !mutationKey(key)
     )
-      throw new ApiError(
-        'invalid_request',
-        'Use a validated presentation, observed revision, selected worker and original action key.',
-      );
+      throw new ApiError('invalid_request', 'Use a validated presentation, observed revision and original action key.');
     return this.browserMutation(
       this.projectRoute('presentation'),
       'PUT',
-      worker,
+      '',
       key,
       { expected_revision: expectedRevision, presentation: config },
       200,
@@ -2078,22 +2086,20 @@ export class Api {
     return value as unknown as QueueSorting;
   }
   async setQueueSorting(
-    worker: string,
     revision: number,
     mode: 'auto' | 'manual',
     key: string,
     signal?: AbortSignal,
   ): Promise<QueueSortingReceipt> {
     if (
-      !id(worker) ||
       !Number.isSafeInteger(revision) ||
       revision < 1 ||
       revision >= Number.MAX_SAFE_INTEGER ||
       !['auto', 'manual'].includes(mode) ||
       !mutationKey(key)
     )
-      throw new ApiError('invalid_request', 'Use the current queue sorting revision and selected worker.');
-    const receipt = await this.putProjectSetting(worker, 'settings.review.queue_sort', mode, revision, key, signal);
+      throw new ApiError('invalid_request', 'Use the current queue sorting revision.');
+    const receipt = await this.putProjectSetting('', 'settings.review.queue_sort', mode, revision, key, signal);
     return { id: this.projectId, state: 'configured', revision: receipt.revision };
   }
   // putProjectSetting writes one project setting from a dedicated control.
@@ -3644,6 +3650,28 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned invalid unread review comments.');
     return value as unknown as HostedUnreadComments;
   }
+  /** Lets the PR's Hosted lane and merge go on after its unread findings were recorded by hand. */
+  async releaseHostedUnread(
+    review: Pick<HostedUnreadComments, 'attempt_id' | 'attempt_revision' | 'operation_id'>,
+    actingWorker: string,
+    reason: string,
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<{ attempt_id: string; reason: string }> {
+    if ((actingWorker !== '' && !id(actingWorker)) || !reason.trim() || reason.length > 1024 || !mutationKey(key))
+      throw new ApiError('invalid_request', 'Say what was done with the findings, in at most 1,024 characters.');
+    return this.browserMutation(
+      this.projectRoute(`reviews/attempts/${encodeURIComponent(review.attempt_id)}/unread-release`),
+      'POST',
+      actingWorker,
+      key,
+      { expected_revision: review.attempt_revision, operation_id: review.operation_id, reason },
+      200,
+      (value): value is { attempt_id: string; reason: string } =>
+        record(value) && value.attempt_id === review.attempt_id && typeof value.reason === 'string',
+      signal,
+    );
+  }
   async reviewRoutedFindings(
     options: ReviewRoutedFindingsOptions = {},
     signal?: AbortSignal,
@@ -3849,6 +3877,7 @@ export class Api {
             value.recorded_at !== first.recorded_at ||
             value.pull_number !== first.pull_number ||
             String(value.started_ahead_of) !== String(first.started_ahead_of) ||
+            value.round !== first.round ||
             !sameRetainedRun(value.run, first.run) ||
             value.run.found !== first.run.found ||
             value.run.complete !== first.run.complete ||
@@ -3913,19 +3942,15 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned an invalid captured comparison assessment.');
     return value;
   }
+  async workerInboxes(signal?: AbortSignal): Promise<WorkerInboxes> {
+    const value = await this.finiteGet(this.projectRoute('worker-inboxes'), signal);
+    if (!conforms(value, 'WorkerInboxes') || value.project_id !== this.projectId)
+      throw new ApiError('invalid_response', 'The service returned an invalid list of workers.');
+    return value as unknown as WorkerInboxes;
+  }
   async inbox(worker: string, options: InboxOptions = {}, signal?: AbortSignal): Promise<Page<InboxItem>> {
     if (!id(worker)) throw new ApiError('invalid_request', 'The inbox worker is invalid.');
-    const query = pageOptions(options);
-    if (options.unread !== undefined) {
-      if (typeof options.unread !== 'boolean') throw new ApiError('invalid_request', 'The inbox filter is invalid.');
-      if (options.unread) query.set('unread', 'true');
-    }
-    if (options.unacknowledged !== undefined) {
-      if (typeof options.unacknowledged !== 'boolean')
-        throw new ApiError('invalid_request', 'The inbox filter is invalid.');
-      if (options.unacknowledged) query.set('unacknowledged', 'true');
-    }
-    if (options.newest) query.set('newest', 'true');
+    const query = inboxQuery(options);
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`inbox/${encodeURIComponent(worker)}`), query),
       signal,
@@ -3952,17 +3977,7 @@ export class Api {
   }
   async snapshot(worker: string, options: InboxOptions = {}, signal?: AbortSignal): Promise<InboxSnapshot> {
     if (!id(worker)) throw new ApiError('invalid_request', 'The inbox worker is invalid.');
-    const query = pageOptions(options);
-    if (options.unread !== undefined) {
-      if (typeof options.unread !== 'boolean') throw new ApiError('invalid_request', 'The inbox filter is invalid.');
-      if (options.unread) query.set('unread', 'true');
-    }
-    if (options.unacknowledged !== undefined) {
-      if (typeof options.unacknowledged !== 'boolean')
-        throw new ApiError('invalid_request', 'The inbox filter is invalid.');
-      if (options.unacknowledged) query.set('unacknowledged', 'true');
-    }
-    if (options.newest) query.set('newest', 'true');
+    const query = inboxQuery(options);
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`inbox/${encodeURIComponent(worker)}/snapshot`), query),
       signal,
@@ -4244,6 +4259,7 @@ export class Api {
   }
   private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
+    if (path === this.projectRoute('')) headers.set('X-FC-Project-Published', '1');
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
     if (path.startsWith(this.projectRoute('jobs/'))) {
       headers.set('X-FC-Job-Questions', '1');

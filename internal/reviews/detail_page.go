@@ -103,7 +103,9 @@ func checkRunDetailCapacity(detail RunDetailResponse, paged bool) error {
 	detail.Run.DisplayStartAt, detail.Run.DisplayRequestAt = timestamp, timestamp
 	detail.Run.Files = &files
 	detail.Run.MissingFindings = true
+	detail.Run.Lines = &RunLines{Additions: math.MaxInt64, Deletions: math.MaxInt64}
 	detail.StartedAheadOf = slices.Repeat([]int64{math.MaxInt32}, 20)
+	detail.Round = math.MaxInt64
 	for i := range detail.Findings {
 		detail.Findings[i].DisplaySeverity = "medium"
 	}

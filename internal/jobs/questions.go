@@ -108,7 +108,8 @@ type questionReceipt struct {
 	State    string `json:"state"`
 	Outcome  string `json:"outcome"`
 	// SentTo is the agent that got a person's answer. Only an answer has it.
-	SentTo string `json:"sent_to,omitempty"`
+	SentTo         string `json:"sent_to,omitempty"`
+	SentToWorkerID string `json:"sent_to_worker_id,omitempty"`
 }
 
 // questionWait is the question's own change to its job's linked wait.
