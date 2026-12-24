@@ -24,7 +24,7 @@ Check them after every fix push and before reporting a round as done, and check 
 How to decide a finding:
 
 - **Accepted:** only when you will fix it here. Automated reviewers flag eagerly; fix what could realistically cause harm, keep fixes proportional, and follow the project's own fix policy (e.g. AGENTS.md).
-- **Rejected:** we won't fix it, because it's wrong, far-fetched or not worth it. The reason says which. Never reject a major finding as not worth it.
+- **Rejected:** we won't fix it, because it's wrong, already handled, far-fetched or not worth it. The reason says which. Never reject a major finding as not worth it.
 - **Routed:** a valid finding still needs fixing and you won't fix it here. Route it (`reviews route-create` / `review_finding_route`); leave it unassigned unless the PR that should fix it is obvious. Unassigned is normal, so don't stop to pick a target.
 - **Deferred:** real, but for later. It waits on its own list and never blocks the PR. Major findings are never deferred, and FireController refuses it.
 
@@ -42,12 +42,12 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 
 ## Working through a Hosted review
 
-- **While one is running,** prepare fixes locally and push them after it finishes. A push changes the head, and the provider can drop the review.
+- **While one is running,** prepare fixes locally. Push them, or retarget the PR, after it finishes. A push changes the head, and the provider can drop the review.
 - **When it finishes,** read every unresolved thread, current and outdated, on all pages, plus the latest summary, before judging CI. Check findings that appear only in the summary or outside the diff too.
 - **Resolve a thread** once its fix is in, or once a decision not to fix it here is recorded. An accepted finding stays open until its fix lands. Leave threads people wrote for them to close.
 - **Don't comment in CodeRabbit's threads.** Comments use up an hourly chat limit the whole account shares, and FireController needs it to ask about allowance.
 - **Ask for another full review** only when current findings are handled and none is running or rate limited. Handle requests already posted before asking for new ones.
-- **Draft means not ready for review.** Put a PR back in draft (`gh pr ready --undo`) when you start adding something new to it. Fixing review findings, however big, doesn't count. Mark it ready once everything it's meant to do is in; passing checks alone don't make it ready. Don't hold a finished PR in draft to wait for CI: reviews run alongside it and don't start on a draft.
+- **Draft means not ready for review.** Put a PR back in draft (`gh pr ready --undo`) when you start adding something new to it. Fixing review findings, however big, doesn't count. Mark it ready once everything it's meant to do is in; passing checks alone don't make it ready. Don't hold a finished PR in draft to wait for CI: reviews run alongside it and don't start on a draft. Finished reviews don't restart for new work, so say if it needs another round.
 - **When told to finish and close a PR's reviews,** close its lanes before pushing the last fix, or that push can start another round.
 - **Say "N more reviews",** or "N more after this" while one is pending. "More" never includes the pending one.
 
