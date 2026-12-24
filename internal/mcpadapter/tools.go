@@ -196,7 +196,6 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, queuePriorityDefinitions()...)
 	definitions = append(definitions, operationListDefinition(), reviewWatchDefinition())
 	definitions = append(definitions, jobStatusDefinitions()...)
-	definitions = append(definitions, varReadDefinition())
 	definitions = append(definitions, settingDefinitions()...)
 	definitions = append(definitions, workStyleDefinitions()...)
 	definitions = append(definitions, healthDefinitions()...)
@@ -394,10 +393,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 							profile.Context
 							Verified bool `json:"verified"`
 							buildinfo.Connection
-							WorkerPause       client.WorkerPause `json:"worker_pause"`
-							OperatorVariables *map[string]string `json:"operator_variables,omitempty"`
-							RoleBrief         *client.RoleBrief  `json:"role_brief,omitempty"`
-						}{service.Identity(), true, buildinfo.ConnectionInfo(Version), pause, service.DoctorOperatorVariables(ctx), service.DoctorRoleBrief(ctx)}
+							WorkerPause client.WorkerPause `json:"worker_pause"`
+							RoleBrief   *client.RoleBrief  `json:"role_brief,omitempty"`
+						}{service.Identity(), true, buildinfo.ConnectionInfo(Version), pause, service.DoctorRoleBrief(ctx)}
 					}
 				case "review_queue_add", "review_queue_move", "review_queue_remove", "review_queue_restore", "review_queue_reorder":
 					value, err = service.ChangeReviewQueue(ctx, strings.TrimPrefix(tool.name, "review_queue_"), args.key, args.queueChange)
@@ -594,8 +592,6 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					})
 				case "setting_set":
 					value, err = forProject(service, args.settingProject, func(c *client.Client) (any, error) { return c.SetSetting(ctx, args.key, args.id, args.setting) })
-				case "var_read":
-					value, err = runVarRead(ctx, service, args)
 				case "job_read":
 					value, err = service.Job(ctx, args.id)
 				case "job_revision_read":

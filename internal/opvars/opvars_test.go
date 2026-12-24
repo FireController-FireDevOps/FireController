@@ -18,6 +18,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type fixture struct {
@@ -117,22 +118,6 @@ func (f *fixture) grant(project, token string, permissions ...string) string {
 	return token
 }
 
-func (f *fixture) path(project, key string) string {
-	p := "/api/v1/projects/" + project + "/vars"
-	if key != "" {
-		p += "/" + key
-	}
-	return p
-}
-
-func (f *fixture) set(token, project, key, scope string, value any, extra map[string]any) *httptest.ResponseRecorder {
-	body := map[string]any{"scope": scope, "value": value}
-	for k, v := range extra {
-		body[k] = v
-	}
-	return f.call("PUT", f.path(project, key), token, body)
-}
-
 func expect(t *testing.T, w *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if w.Code != status {
@@ -155,229 +140,16 @@ func receipt(t *testing.T, w *httptest.ResponseRecorder) opvars.Receipt {
 	return r
 }
 
-func effective(t *testing.T, f *fixture, token, project string) map[string]opvars.Variable {
-	t.Helper()
-	w := f.call("GET", f.path(project, ""), token, nil)
-	expect(t, w, 200)
-	var list opvars.List
-	decode(t, w, &list)
-	out := map[string]opvars.Variable{}
-	for _, v := range list.Variables {
-		if _, exists := out[v.Key]; exists {
-			t.Fatalf("duplicate effective key %q", v.Key)
-		}
-		out[v.Key] = v
-	}
-	if list.Variables == nil {
-		t.Fatal("variables must be an explicit list")
-	}
-	return out
-}
-
-func TestInstanceValueOverrideAndUnset(t *testing.T) {
+func TestSettingAndHistoryCursorRemainIndependentAfterAppend(t *testing.T) {
 	f := setup(t)
-	if got := effective(t, f, f.reader, f.project); len(got) != 0 {
-		t.Fatal("expected empty", got)
-	}
-	if r := receipt(t, f.set(f.admin, f.project, "provider_mode", "instance", "both", nil)); r.Revision != 1 || r.Outcome != "updated" || r.Scope != "instance" {
-		t.Fatal(r)
-	}
-	if r := receipt(t, f.set(f.admin, f.project, "provider_mode", "instance", "both", nil)); r.Revision != 1 || r.Outcome != "unchanged" {
-		t.Fatal("repeat must be unchanged", r)
-	}
-	receipt(t, f.set(f.admin, f.project, "provider_mode", "instance", "codex-low", nil))
-	// Both projects see the instance value through any read credential.
-	for _, c := range []struct{ token, project string }{{f.reader, f.project}, {f.outside, f.other}} {
-		got := effective(t, f, c.token, c.project)["provider_mode"]
-		if got.Value != "codex-low" || got.Scope != "instance" || got.Revision != 2 {
-			t.Fatal("instance value", got)
+	path := "/api/v1/projects/" + f.project + "/settings/" + settingsmodel.AutoRestack
+	set := func(value any, revision int) {
+		t.Helper()
+		w := f.call("PUT", path, f.manager, map[string]any{"scope": "project", "value": value, "expected_revision": revision})
+		if got := receipt(t, w); got.Revision != int64(revision)+1 || got.Outcome != "updated" {
+			t.Fatal(got)
 		}
 	}
-	// A project override applies only to that project.
-	receipt(t, f.set(f.admin, f.project, "provider_mode", "project", "claude-low", nil))
-	if got := effective(t, f, f.reader, f.project)["provider_mode"]; got.Value != "claude-low" || got.Scope != "project" || got.Revision != 1 {
-		t.Fatal("override", got)
-	}
-	if got := effective(t, f, f.outside, f.other)["provider_mode"]; got.Value != "codex-low" {
-		t.Fatal("override leaked", got)
-	}
-	w := f.call("GET", f.path(f.project, "provider_mode"), f.reader, nil)
-	expect(t, w, 200)
-	var detail opvars.Detail
-	decode(t, w, &detail)
-	if !detail.Set || detail.Value != "claude-low" || detail.Scope != "project" || detail.Instance == nil || detail.Instance.Value != "codex-low" || detail.Instance.Revision != 2 || detail.Project == nil || detail.Project.Revision != 1 {
-		t.Fatal("detail", w.Body.String())
-	}
-	// Unsetting the override falls back to the instance value.
-	if r := receipt(t, f.set(f.admin, f.project, "provider_mode", "project", nil, nil)); r.Revision != 2 || r.Outcome != "updated" {
-		t.Fatal(r)
-	}
-	if r := receipt(t, f.set(f.admin, f.project, "provider_mode", "project", nil, nil)); r.Outcome != "unchanged" || r.Revision != 2 {
-		t.Fatal(r)
-	}
-	if got := effective(t, f, f.reader, f.project)["provider_mode"]; got.Value != "codex-low" || got.Scope != "instance" {
-		t.Fatal("fallback", got)
-	}
-	// Unknown keys read as unset.
-	w = f.call("GET", f.path(f.project, "never_set"), f.reader, nil)
-	expect(t, w, 200)
-	if strings.TrimSpace(w.Body.String()) != `{"key":"never_set","set":false}` {
-		t.Fatal(w.Body.String())
-	}
-	// History is per scope, newest first, with paging.
-	w = f.call("GET", f.path(f.project, "provider_mode")+"/history?scope=instance&limit=1", f.reader, nil)
-	expect(t, w, 200)
-	var page opvars.Page
-	decode(t, w, &page)
-	if len(page.Items) != 1 || page.Items[0].Revision != 2 || !page.HasMore || page.Cursor == "" {
-		t.Fatal(w.Body.String())
-	}
-	w = f.call("GET", f.path(f.project, "provider_mode")+"/history?scope=instance&limit=1&cursor="+page.Cursor, f.reader, nil)
-	expect(t, w, 200)
-	page = opvars.Page{}
-	decode(t, w, &page)
-	if len(page.Items) != 1 || page.Items[0].Revision != 1 || page.Items[0].Value != "both" || page.HasMore {
-		t.Fatal(w.Body.String())
-	}
-	w = f.call("GET", f.path(f.project, "provider_mode")+"/history?scope=project", f.reader, nil)
-	expect(t, w, 200)
-	page = opvars.Page{}
-	decode(t, w, &page)
-	if len(page.Items) != 2 || page.Items[0].Set || page.Items[0].Value != "" || page.Items[1].Value != "claude-low" {
-		t.Fatal(w.Body.String())
-	}
-}
-
-func TestWriteAuthorization(t *testing.T) {
-	f := setup(t)
-	for _, token := range []string{f.reader, f.writer, f.outside} {
-		w := f.set(token, f.project, "provider_mode", "project", "x", nil)
-		if w.Code != 403 && w.Code != 404 {
-			t.Fatalf("non-admin write: %d %s", w.Code, w.Body.String())
-		}
-	}
-	// A project manager may set its own override but not the instance value.
-	expect(t, f.set(f.manager, f.project, "provider_mode", "instance", "x", nil), 403)
-	var n int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM operator_variable_history WHERE project_id=?`, f.project).Scan(&n); err != nil || n != 0 {
-		t.Fatal("denied write recorded project history", n, err)
-	}
-	if r := receipt(t, f.set(f.manager, f.project, "provider_mode", "project", "x", nil)); r.Outcome != "updated" || r.Revision != 1 {
-		t.Fatalf("first authorized write did not create revision one: %+v", r)
-	}
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM operator_variable_history WHERE project_id=''`).Scan(&n); err != nil || n != 0 {
-		t.Fatal("instance row written by manager", n, err)
-	}
-	// Reads need a credential for that project.
-	expect(t, f.call("GET", f.path(f.project, ""), f.outside, nil), 403)
-}
-
-func TestValidationGuardAndBound(t *testing.T) {
-	f := setup(t)
-	for _, c := range []struct {
-		key   string
-		body  map[string]any
-		token string
-	}{
-		{"Upper", map[string]any{"scope": "instance", "value": "x"}, f.admin},
-		{"_lead", map[string]any{"scope": "instance", "value": "x"}, f.admin},
-		{strings.Repeat("k", 65), map[string]any{"scope": "instance", "value": "x"}, f.admin},
-		{"ok", map[string]any{"scope": "global", "value": "x"}, f.admin},
-		{"ok", map[string]any{"scope": "instance", "value": ""}, f.admin},
-		{"ok", map[string]any{"scope": "instance", "value": " padded"}, f.admin},
-		{"ok", map[string]any{"scope": "instance", "value": "a\nb"}, f.admin},
-		{"ok", map[string]any{"scope": "instance", "value": strings.Repeat("v", 241)}, f.admin},
-		{"ok", map[string]any{"scope": "instance", "value": "x", "extra": true}, f.admin},
-		{"ok", map[string]any{"scope": "instance", "value": "x", "expected_revision": -1}, f.admin},
-		{"ok", map[string]any{"scope": "instance"}, f.admin},
-		{"ok", map[string]any{"scope": "instance", "value": 5}, f.admin},
-	} {
-		w := f.call("PUT", f.path(f.project, c.key), c.token, c.body)
-		if w.Code != 400 {
-			t.Fatalf("%s %v accepted: %d %s", c.key, c.body, w.Code, w.Body.String())
-		}
-	}
-	receipt(t, f.set(f.admin, f.project, "ok", "instance", strings.Repeat("v", 240), nil))
-	w := f.set(f.admin, f.project, "ok", "instance", "y", map[string]any{"expected_revision": 0})
-	expect(t, w, 409)
-	if !strings.Contains(w.Body.String(), "operator_variable_revision_conflict") || !strings.Contains(w.Body.String(), `"current_revision":1`) {
-		t.Fatal(w.Body.String())
-	}
-	if r := receipt(t, f.set(f.admin, f.project, "ok", "instance", "y", map[string]any{"expected_revision": 1})); r.Revision != 2 {
-		t.Fatal(r)
-	}
-	for i := 1; i < 32; i++ {
-		receipt(t, f.set(f.admin, f.project, fmt.Sprintf("k%d", i), "instance", "v", nil))
-	}
-	w = f.set(f.admin, f.project, "k32", "instance", "v", nil)
-	expect(t, w, 409)
-	if !strings.Contains(w.Body.String(), "operator_variable_limit") {
-		t.Fatal(w.Body.String())
-	}
-	// Changing an existing key and project overrides are still allowed at the bound.
-	receipt(t, f.set(f.admin, f.project, "k1", "instance", "changed", nil))
-	receipt(t, f.set(f.admin, f.project, "k32", "project", "v", nil))
-	receipt(t, f.set(f.admin, f.project, "k1", "instance", nil, nil))
-	receipt(t, f.set(f.admin, f.project, "k32", "instance", "v", nil))
-	if got := effective(t, f, f.reader, f.project); len(got) != 32 || got["k32"].Scope != "project" {
-		t.Fatal("effective set", len(got))
-	}
-}
-
-func TestEffectiveIgnoresRetiredLatestRevisions(t *testing.T) {
-	f := setup(t)
-	for n := 0; n < 40; n++ {
-		key := fmt.Sprintf("retired-%d", n)
-		receipt(t, f.set(f.admin, f.project, key, "instance", "old", nil))
-		receipt(t, f.set(f.admin, f.project, key, "instance", nil, nil))
-	}
-	receipt(t, f.set(f.admin, f.project, "keep", "instance", "fallback", nil))
-	receipt(t, f.set(f.manager, f.project, "keep", "project", "override", nil))
-	receipt(t, f.set(f.manager, f.project, "keep", "project", nil, nil))
-	got := effective(t, f, f.reader, f.project)
-	if len(got) != 1 || got["keep"].Value != "fallback" || got["keep"].Scope != "instance" {
-		t.Fatalf("unexpected effective values: %+v", got)
-	}
-}
-
-func TestExactVariableRetryReturnsOldReceiptAfterLaterUpdate(t *testing.T) {
-	f := setup(t)
-	path := f.path(f.project, "provider_mode")
-	const key = "first-variable-update"
-	firstBody := map[string]any{"scope": "instance", "value": "both", "expected_revision": 0}
-	first := f.callKey(http.MethodPut, path, f.admin, key, firstBody)
-	if got := receipt(t, first); got.Revision != 1 || got.Outcome != "updated" {
-		t.Fatal(got)
-	}
-	later := f.set(f.admin, f.project, "provider_mode", "instance", "codex-low", map[string]any{"expected_revision": 1})
-	if got := receipt(t, later); got.Revision != 2 || got.Outcome != "updated" {
-		t.Fatal(got)
-	}
-	replayed := f.callKey(http.MethodPut, path, f.admin, key, firstBody)
-	expect(t, replayed, http.StatusOK)
-	if replayed.Body.String() != first.Body.String() {
-		t.Fatalf("replayed receipt differs: got %q want %q", replayed.Body.String(), first.Body.String())
-	}
-	if got := effective(t, f, f.reader, f.project)["provider_mode"]; got.Revision != 2 || got.Value != "codex-low" {
-		t.Fatalf("exact replay changed current value: %+v", got)
-	}
-	history := f.call(http.MethodGet, path+"/history?scope=instance", f.reader, nil)
-	expect(t, history, http.StatusOK)
-	var page opvars.Page
-	decode(t, history, &page)
-	if len(page.Items) != 2 || page.Items[0].Revision != 2 || page.Items[1].Revision != 1 || page.HasMore {
-		t.Fatalf("exact replay changed variable history: %+v", page)
-	}
-}
-
-func TestCurrentVariableAndHistoryCursorRemainIndependentAfterAppend(t *testing.T) {
-	f := setup(t)
-	const key = "paging_example"
-	receipt(t, f.set(f.admin, f.project, key, "instance", "inherited", nil))
-	receipt(t, f.set(f.admin, f.project, key, "project", "first", nil))
-	receipt(t, f.set(f.admin, f.project, key, "project", nil, nil))
-	receipt(t, f.set(f.admin, f.project, key, "project", "third", nil))
-	path := f.path(f.project, key)
 	readPage := func(cursor string) (out opvars.Page) {
 		t.Helper()
 		w := f.call("GET", path+"/history?scope=project&limit=1"+cursor, f.reader, nil)
@@ -385,24 +157,27 @@ func TestCurrentVariableAndHistoryCursorRemainIndependentAfterAppend(t *testing.
 		decode(t, w, &out)
 		return
 	}
+	set("on", 0)
+	set(nil, 1)
+	set("on", 2)
 	first := readPage("")
 	if len(first.Items) != 1 || first.Items[0].Revision != 3 || !first.HasMore || first.Cursor == "" {
 		t.Fatalf("expected newest retained row and continuation: %+v", first)
 	}
-	receipt(t, f.set(f.admin, f.project, key, "project", "fourth", nil))
+	set("off", 3)
 	w := f.call("GET", path, f.reader, nil)
 	expect(t, w, 200)
-	var detail opvars.Detail
+	var detail settingsmodel.Detail
 	decode(t, w, &detail)
-	if !detail.Set || detail.Value != "fourth" || detail.Project == nil || detail.Project.Revision != 4 {
+	if detail.Value != "off" || detail.Scope != "project" || detail.Project.Revision != 4 {
 		t.Fatalf("current read failed to see new revision: %+v", detail)
 	}
 	second := readPage("&cursor=" + first.Cursor)
 	if len(second.Items) != 1 || second.Items[0].Revision != 2 || second.Items[0].Set || !second.HasMore || second.Cursor == "" {
-		t.Fatalf("append displaced historical unset: %+v", second)
+		t.Fatalf("append displaced historical reset: %+v", second)
 	}
 	last := readPage("&cursor=" + second.Cursor)
-	if len(last.Items) != 1 || last.Items[0].Revision != 1 || !last.Items[0].Set || last.Items[0].Value != "first" || last.HasMore || last.Cursor != "" {
+	if len(last.Items) != 1 || last.Items[0].Revision != 1 || !last.Items[0].Set || last.Items[0].Value != "on" || last.HasMore || last.Cursor != "" {
 		t.Fatalf("older value repeated, skipped, or failed to finish: %+v", last)
 	}
 }

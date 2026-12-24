@@ -111,13 +111,6 @@ func TestAutoRestackSettingScopesValidationAndReplay(t *testing.T) {
 	if got := set(f.manager, key, "project", "off", 0); got.Code != 409 || !strings.Contains(got.Body.String(), `"current_revision":1`) || !strings.Contains(got.Body.String(), "setting_revision_conflict") {
 		t.Fatal("stale set did not return the current revision", got)
 	}
-	expect(t, f.set(f.admin, f.project, key, "instance", "on", nil), 400)
-	expect(t, f.call(http.MethodGet, f.path(f.project, key), f.reader, nil), 400)
-	expect(t, f.call(http.MethodGet, f.path(f.project, key)+"/history", f.reader, nil), 400)
-	if got := effective(t, f, f.reader, f.project); len(got) != 0 {
-		t.Fatal("typed setting leaked into opaque variables", got)
-	}
-
 	// A pre-existing opaque value that happens to match the public key
 	// must never be interpreted as a typed setting.
 	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO operator_variable_history

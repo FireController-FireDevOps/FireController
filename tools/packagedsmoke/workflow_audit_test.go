@@ -56,7 +56,7 @@ func TestPackagedWorkflowAuditRepairs(t *testing.T) {
 			}
 		}
 	})
-	var external, requests, pauseReads, doctorInstanceReads, doctorPauseReads, doctorVarsReads atomic.Int64
+	var external, requests, pauseReads, doctorInstanceReads, doctorPauseReads atomic.Int64
 	deny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		external.Add(1)
 		w.WriteHeader(http.StatusBadGateway)
@@ -122,8 +122,6 @@ func TestPackagedWorkflowAuditRepairs(t *testing.T) {
 				doctorInstanceReads.Add(1)
 			case "/api/v1/projects/" + project + "/workers/" + receiver + "/pause":
 				doctorPauseReads.Add(1)
-			case "/api/v1/projects/" + project + "/vars":
-				doctorVarsReads.Add(1)
 			}
 		}
 		proxy.ServeHTTP(w, r)
@@ -158,14 +156,13 @@ func TestPackagedWorkflowAuditRepairs(t *testing.T) {
 	targetMu.Unlock()
 	transport.CloseIdleConnections()
 	type doctor struct {
-		Verified          bool               `json:"verified"`
-		WorkerID          string             `json:"worker_id"`
-		Pause             client.WorkerPause `json:"worker_pause"`
-		OperatorVariables map[string]string  `json:"operator_variables"`
+		Verified bool               `json:"verified"`
+		WorkerID string             `json:"worker_id"`
+		Pause    client.WorkerPause `json:"worker_pause"`
 	}
-	type doctorReads struct{ total, instance, pause, vars int64 }
+	type doctorReads struct{ total, instance, pause int64 }
 	readCounts := func() doctorReads {
-		return doctorReads{requests.Load(), doctorInstanceReads.Load(), doctorPauseReads.Load(), doctorVarsReads.Load()}
+		return doctorReads{requests.Load(), doctorInstanceReads.Load(), doctorPauseReads.Load()}
 	}
 	verifyDoctor := func(raw []byte, before doctorReads) {
 		t.Helper()
@@ -174,14 +171,11 @@ func TestPackagedWorkflowAuditRepairs(t *testing.T) {
 		if !value.Verified || value.WorkerID != receiver || value.Pause.WorkerID != receiver || value.Pause.Revision != 1 || !value.Pause.Paused || value.Pause.Reason != pauseReason {
 			t.Fatal("doctor lost retained pause")
 		}
-		if value.OperatorVariables == nil || len(value.OperatorVariables) != 0 {
-			t.Fatal("doctor did not report the empty effective operator variables")
-		}
 		after := readCounts()
-		// The fourth read is the worker's role brief.
-		if after.total-before.total != 4 || after.instance-before.instance != 1 ||
-			after.pause-before.pause != 1 || after.vars-before.vars != 1 {
-			t.Fatal("doctor did not perform exactly one instance, retained pause, effective variables and role brief read")
+		// The third read is the worker's role brief.
+		if after.total-before.total != 3 || after.instance-before.instance != 1 ||
+			after.pause-before.pause != 1 {
+			t.Fatal("doctor did not perform exactly one instance, retained pause and role brief read")
 		}
 	}
 	beforeDoctor := readCounts()

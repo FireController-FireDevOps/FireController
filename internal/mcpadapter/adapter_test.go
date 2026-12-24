@@ -204,7 +204,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["job_revision_read"] = true
 			expected["inbox_message_read"], expected["job_checklist_item_update"] = true, true
 			expected["presentation_read"] = true
-			expected["var_read"], expected["setting_read"], expected["setting_set"] = true, true, true
+			expected["setting_read"], expected["setting_set"] = true, true
 			expected["setting_list"], expected["setting_history"], expected["setting_reset"] = true, true, true
 			for _, name := range []string{"milestone_list", "milestone_read", "milestone_upsert", "milestone_update", "item_list", "item_read", "item_upsert", "item_update", "item_links_change", "tracking_batch", "tracking_history", "tracking_revision_read"} {
 				expected[name] = true

@@ -220,9 +220,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET tracking/*":                                  "gap: milestones and tracked items wait for the new project page (docs/tracking.md)",
 	"GET wake/report":                                 "by design: a count of wake causes for tuning noisy wakes; the worker page shows whether it can be woken (docs/worker-wake.md)",
 	"GET reviews/lanes/*":                             "by design: diagnostics behind the queue's next review and its reason",
-	"GET vars":                                        "gap: operator variables, which nobody has set; removing them waits for the user",
-	"GET vars/{key}":                                  "gap: operator variables, which nobody has set; removing them waits for the user",
-	"GET vars/{key}/history":                          "gap: operator variables, which nobody has set; removing them waits for the user",
 	"GET reviews/activity":                            "gap: review counts per hour",
 	"GET reviews/pulls/{pull_number}/following":       "by design: audit detail behind pages that show the current state",
 	"GET jobs/{job_id}/summary/history":               "by design: audit detail behind pages that show the current state",
@@ -262,8 +259,6 @@ var agentOnlyRoutes = map[string]string{
 // oneSidedOperations are on only one of the CLI and MCP.
 var oneSidedOperations = map[string]string{
 	"PagePicture":             "by design: on a computer with the repository, tools/pageshot takes the picture itself",
-	"SetOperatorVariable":     "by design: MCP has no variable write (docs/operator-variables.md)",
-	"OperatorVariableHistory": "by design: MCP has no variable write (docs/operator-variables.md)",
 	"EnrollCISuccessNotices":  "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
 	"WatchCIWithFailedTests":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
 	"PreviewMapImport":        "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
@@ -280,7 +275,6 @@ var dynamicAgentPaths = map[string][]string{
 	"ChangeHistoryCollection": {"POST history/collections/{}/cancel", "POST history/collections/{}/resume"},
 	"transition":              {"POST messages/{}/ack", "POST messages/{}/seen"},
 	"MarkMessages":            {"POST messages/ack", "POST messages/seen"},
-	"variableHistory":         {"GET vars/{}/history", "GET settings/{}/history"},
 	"setArchived":             {"POST archive", "POST restore"},
 	"reviewBatchControl":      {"POST reviews/evidence/{}/decisions/batch", "POST reviews/evidence/{}/fixes/batch"},
 	"reviewControl":           {"POST reviews/evidence/{}/decisions", "POST reviews/evidence/{}/fixes", "POST reviews/evidence/{}/corrections", "POST reviews/evidence/{}/operational-fixes", "POST reviews/evidence/{}/finalization"},

@@ -46,8 +46,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_following_update` | Required pull_number, expected_revision, following and idempotency_key; own worker follow/mute, with persistent explicit opt-out and no ownership or queue change. |
 | `context` | No fields; configured local identity plus running client source revision/state, without service verification. |
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
-| `doctor` | No fields; verified instance/project/worker identity, current worker pause, effective [operator variables](operator-variables.md) as `operator_variables` and running client source revision/state. |
-| `var_read` | Optional key; without it every effective [operator variable](operator-variables.md), with it one key's effective value and its instance and project entries. Read-only. |
+| `doctor` | No fields; verified instance/project/worker identity, current worker pause and running client source revision/state. |
 | `setting_list` | Discovers every registered operator setting and its descriptor, including `store` for settings kept in their own record. |
 | `setting_read` | Required `key`; optional `target_project`. Reads a typed setting, its effective value and both scope revisions. |
 | `setting_history` | Required `key` and `scope`. Reads one audit page with optional `limit` and `cursor`; settings with a `store` refuse with `setting_history_unavailable`. |

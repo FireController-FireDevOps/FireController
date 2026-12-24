@@ -2,7 +2,6 @@ package backup
 
 import (
 	"database/sql"
-	"net/http"
 	"reflect"
 	"testing"
 
@@ -21,12 +20,16 @@ func seedOperatorVariableRestore(t *testing.T, f *restoreFixture) {
 	if err := opvars.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
-	opvars.Register(f.handler.(*http.ServeMux), f.store)
-	base := "/api/v1/projects/" + f.project + "/vars/provider_mode"
-	f.request(t, "PUT", base, map[string]any{"scope": "instance", "value": "both"})
-	f.request(t, "PUT", base, map[string]any{"scope": "instance", "value": "codex-low"})
-	f.request(t, "PUT", base, map[string]any{"scope": "project", "value": "claude-low"})
-	f.request(t, "PUT", base, map[string]any{"scope": "project", "value": nil})
+	// Free-form variables are gone, but a backup may hold what they wrote.
+	for _, row := range []struct {
+		project  string
+		revision int
+		value    any
+	}{{"", 1, "both"}, {"", 2, "codex-low"}, {f.project, 1, "claude-low"}, {f.project, 2, nil}} {
+		if _, err := f.store.DB().Exec(`INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES(?,'provider_mode',?,?,'old-operator','2026-12-03T00:00:00Z')`, row.project, row.revision, row.value); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestOperatorVariableCurrentHistoryValidatesWithoutWrites(t *testing.T) {

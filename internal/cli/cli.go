@@ -76,7 +76,7 @@ type invocation struct {
 	projectMap            *projectMapInvocation
 	tracking              *trackingInvocation
 	presentation          *presentationInvocation
-	vars                  *varsInvocation
+	settings              *settingsInvocation
 	roles                 *rolesInvocation
 	health                *healthInvocation
 	clients               *clientsInvocation
@@ -334,8 +334,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.roles != nil {
 		return executeRoles(requestCtx, ctx, service, call.roles, stdout, stderr)
 	}
-	if call.vars != nil {
-		return executeVars(requestCtx, ctx, service, call.vars, stdout, stderr)
+	if call.settings != nil {
+		return executeSettings(requestCtx, ctx, service, call.settings, stdout, stderr)
 	}
 	if call.health != nil {
 		return executeHealth(requestCtx, ctx, service, call.health, stdout, stderr)
@@ -444,10 +444,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			profile.Context
 			Verified bool `json:"verified"`
 			buildinfo.Connection
-			WorkerPause       client.WorkerPause `json:"worker_pause"`
-			OperatorVariables *map[string]string `json:"operator_variables,omitempty"`
-			RoleBrief         *client.RoleBrief  `json:"role_brief,omitempty"`
-		}{identity, true, buildinfo.ConnectionInfo(Version), pause, service.DoctorOperatorVariables(requestCtx), service.DoctorRoleBrief(requestCtx)}
+			WorkerPause client.WorkerPause `json:"worker_pause"`
+			RoleBrief   *client.RoleBrief  `json:"role_brief,omitempty"`
+		}{identity, true, buildinfo.ConnectionInfo(Version), pause, service.DoctorRoleBrief(requestCtx)}
 	case call.command == "reviews":
 		value, err = executeReview(requestCtx, service, call)
 	case call.command == "search":
@@ -647,7 +646,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.command, call.helpOperation = "help", operation
 		return call, validHelpOptions(call.options)
 	}
-	if len(remaining) == 2 && ((call.command == "reviews" || call.command == "jobs" || call.command == "workers" || call.command == "credentials" || call.command == "projects" || call.command == "inbox" || call.command == "notes" || call.command == "vars" || call.command == "roles" || call.command == "health" || call.command == "clients") && (remaining[1] == "help" || remaining[1] == "--help") || remaining[0] == "help" && (remaining[1] == "reviews" || remaining[1] == "jobs" || remaining[1] == "workers" || remaining[1] == "credentials" || remaining[1] == "projects" || remaining[1] == "inbox" || remaining[1] == "notes" || remaining[1] == "vars" || remaining[1] == "roles" || remaining[1] == "health" || remaining[1] == "clients")) {
+	if len(remaining) == 2 && ((call.command == "reviews" || call.command == "jobs" || call.command == "workers" || call.command == "credentials" || call.command == "projects" || call.command == "inbox" || call.command == "notes" || call.command == "roles" || call.command == "health" || call.command == "clients") && (remaining[1] == "help" || remaining[1] == "--help") || remaining[0] == "help" && (remaining[1] == "reviews" || remaining[1] == "jobs" || remaining[1] == "workers" || remaining[1] == "credentials" || remaining[1] == "projects" || remaining[1] == "inbox" || remaining[1] == "notes" || remaining[1] == "roles" || remaining[1] == "health" || remaining[1] == "clients")) {
 		group := call.command
 		if group == "help" {
 			group = remaining[1]
@@ -680,7 +679,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "vars" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -716,11 +715,6 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "publication" {
 		var ok bool
 		call.publication, ok = parsePublication(call.subcommand, operationArgs)
-		return call, ok
-	}
-	if call.command == "vars" {
-		var ok bool
-		call.vars, ok = parseVars(call.subcommand, operationArgs, false)
 		return call, ok
 	}
 	if call.command == "roles" {
@@ -844,11 +838,7 @@ func parseInvocation(args []string) (invocation, bool) {
 	switch call.command + " " + call.subcommand {
 	case "settings list", "settings get", "settings set", "settings reset", "settings history":
 		var ok bool
-		operation := call.subcommand
-		if operation == "reset" {
-			operation = "unset"
-		}
-		call.vars, ok = parseVars(operation, operationArgs, true)
+		call.settings, ok = parseSettings(call.subcommand, operationArgs)
 		return call, ok
 	case "workers pause-history", "jobs primary-history", "workers list", "jobs history", "jobs log", "jobs progress-history", "jobs checklist-history", "inbox thread":
 		allowed["--limit"], allowed["--cursor"] = true, true
