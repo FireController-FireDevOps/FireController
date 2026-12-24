@@ -9,7 +9,7 @@ import { useProjectHeading } from './presentation-context';
 import { WorkerDeliveryConsole } from './worker-delivery-console';
 import { WorkerManagement } from './worker-management';
 import { ApiError } from './api';
-import { terminalBrowserSession } from './browser-session';
+import { terminalBrowserSession, workerIdentity } from './browser-session';
 import './coordination.css';
 
 const pageSize = 20;
@@ -137,7 +137,7 @@ function NotesList({ options }: { options: NoteOptions }) {
   return <section className="panel" data-browser-window-unsafe={Boolean(paging.cursor)}><ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}><NoteSummaryRows rows={query.data?.items ?? []} home={home} /></ReadState><Pager paging={paging} page={query.data} label="notes" busy={query.isFetching} /></section>;
 }
 function NoteScope({ value, home }: { value: Pick<NoteSummary, 'worker_id' | 'job_id' | 'phase'>; home: string }) {
-  return <dl className="coordination-scope"><div><dt>Worker selector</dt><dd>{value.worker_id ? <Link to={workerPath(home, value.worker_id)}>{value.worker_id}</Link> : 'No worker selector'}</dd></div><div><dt>Job selector</dt><dd>{value.job_id ? <Link to={jobPath(home, value.job_id)}>{value.job_id}</Link> : 'No job selector'}</dd></div><div><dt>Phase selector</dt><dd className="full-text">{value.phase || 'No phase selector'}</dd></div></dl>;
+  return <dl className="coordination-scope"><div><dt>Worker selector</dt><dd>{workerIdentity(value.worker_id) ? <Link to={workerPath(home, value.worker_id)}>{value.worker_id}</Link> : value.worker_id || 'No worker selector'}</dd></div><div><dt>Job selector</dt><dd>{value.job_id ? <Link to={jobPath(home, value.job_id)}>{value.job_id}</Link> : 'No job selector'}</dd></div><div><dt>Phase selector</dt><dd className="full-text">{value.phase || 'No phase selector'}</dd></div></dl>;
 }
 export function NoteSummaryRows({ rows, home }: { rows: NoteSummary[]; home: string }) {
   return <ul className="coordination-notes">{rows.map(note => <li key={note.id}><p><span className="badge neutral">{note.kind} · {note.status}</span> · Revision {note.revision}</p><NoteScope value={note} home={home} /><p className="full-text">{note.body_preview}</p><p className="item-meta">{note.body_truncated ? 'Truncated preview.' : 'Preview.'} Open the note to read its full body.</p><Link to={notePath(home, note.id)}>Read note {note.id}</Link></li>)}</ul>;

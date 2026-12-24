@@ -591,6 +591,11 @@ func toolWaitBudgets(name string, args arguments) (dispatch, admission time.Dura
 // Actions reads have their own bounded admission from bootstrap through
 // result. Their longer dispatch budget must not consume ordinary wait slots.
 func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWait bool) chan struct{} {
+	// Keep the former eight-call ceiling for pictures without occupying
+	// ordinary long waits; shared request and daemon caps still apply.
+	if name == pagePictureTool {
+		return remote.pagePictureSlots
+	}
 	if actionsReadTool(name) {
 		return remote.actionsReads
 	}

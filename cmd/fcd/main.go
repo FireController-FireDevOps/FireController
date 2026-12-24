@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -142,7 +141,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	storeOption := core.WithSchemaMigrationTimeout(migrationTimeout)
 	providedBackupFlags := map[string]bool{}
 	if err := pictures.Validate(); err != nil {
-		fmt.Fprintln(stderr, err)
+		diagnostic(stderr, "configuration_invalid", err.Error())
 		return 2
 	}
 	flags.Visit(func(f *flag.Flag) { providedBackupFlags[f.Name] = true })
