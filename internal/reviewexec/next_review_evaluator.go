@@ -81,7 +81,7 @@ func (e *Engine) evaluateReadablePlan(ctx context.Context, q *sql.Tx, r Run, rep
 	if policy.BlockReviewsOnIncomingFindings && pending > 0 {
 		return evaluatedReview{state: "held", reason: "routed_findings_pending", plan: plan}, nil
 	}
-	state, err := channelProgress(ctx, q, r.ProjectID, repo, plan.Pull.Number, r.Channel)
+	state, err := e.nextReviewProgress(ctx, q, r.ProjectID, repo, plan.Pull.Number, r.Channel)
 	if err != nil {
 		return evaluatedReview{}, err
 	}

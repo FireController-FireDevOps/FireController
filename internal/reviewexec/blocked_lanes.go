@@ -143,7 +143,7 @@ func blockedPullsFor(ctx context.Context, tx *sql.Tx, since time.Time, holds []s
 					continue
 				}
 				// Counts only while the waiting PR still owes this lane a review.
-				state, err := channelProgress(ctx, tx, project, repository.Int64, c.PullNumber, channel)
+				state, _, err := owedReviewProgress(ctx, tx, project, repository.Int64, c.PullNumber, channel)
 				if err != nil {
 					if ctx.Err() != nil {
 						rows.Close()
@@ -167,7 +167,7 @@ func blockedPullsFor(ctx context.Context, tx *sql.Tx, since time.Time, holds []s
 		// stack, so an idle PR's stale base troubles nobody yet, unless a PR
 		// owing a review waits behind it.
 		if !h.blocker {
-			state, err := channelProgress(ctx, tx, h.project, h.repository, h.candidate.PullNumber, h.channel)
+			state, _, err := owedReviewProgress(ctx, tx, h.project, h.repository, h.candidate.PullNumber, h.channel)
 			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()

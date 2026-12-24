@@ -64,17 +64,15 @@ func creditExternalHostedRound(ctx context.Context, tx *sql.Tx, project string, 
 	if busy {
 		return roundDenied("review_round_inflight", "Finish the Hosted work already underway before counting an external batch.")
 	}
-	queued, adjudication, err := roundOccupancyStages(ctx, tx, c, "")
+	queued, _, err := roundOccupancyStages(ctx, tx, c, "")
 	if err != nil {
 		return err
 	}
-	if !c.cumulative {
-		adjudication, err = roundUnfinalizedOccupancy(ctx, tx, c, "")
-		if err != nil {
-			return err
-		}
+	unfinalized, lost, err := roundUnfinalizedResults(ctx, tx, c, "")
+	if err != nil {
+		return err
 	}
-	if adjudication != 0 {
+	if unfinalized != 0 {
 		return roundDenied("review_round_inflight", "Finalize the earlier native Hosted result before counting an external batch.")
 	}
 	used, err := roundCompletionCount(ctx, tx, project, pull, "hosted", c.Epoch)
@@ -84,7 +82,7 @@ func creditExternalHostedRound(ctx context.Context, tx *sql.Tx, project string, 
 	if used != c.Used {
 		return roundUnavailable()
 	}
-	if !roundHasCapacity(c.RoundControl, queued) {
+	if !roundHasCapacity(c.RoundControl, queued+lost) {
 		return roundDenied("review_round_capacity", "The remaining Hosted rounds are reserved by queued work.")
 	}
 	for _, id := range ids {

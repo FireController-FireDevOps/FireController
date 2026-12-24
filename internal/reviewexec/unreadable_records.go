@@ -66,6 +66,12 @@ func refusedLocally(read func(context.Context, *sql.Tx) error) func(context.Cont
 	}
 }
 
+// unreadableResult is an earlier review result that cannot be read. It is
+// reported, and holds nothing back but the merge.
+type unreadableResult struct{ error }
+
+func (e *unreadableResult) Unwrap() error { return e.error }
+
 // predecessorUnreadable holds a request because it cannot be proven that an
 // earlier one, already reported, does not block it.
 type predecessorUnreadable struct{ error }
@@ -78,6 +84,8 @@ type unreadableRecord struct {
 	// shared rows can also hold other PRs: a Hosted cooldown and the queue's
 	// history cover the whole project.
 	shared bool
+	// result rows hold nothing but the merge.
+	result bool
 }
 
 // noteUnreadable remembers a skipped row. It never writes, so any transaction
@@ -86,6 +94,8 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 	record := unreadableRecord{project: project, pull: pull, operation: operation, cause: workerFailureCode(err)}
 	var earlier *predecessorUnreadable
 	record.shared = errors.As(err, &earlier)
+	var finished *unreadableResult
+	record.result = errors.As(err, &finished)
 	var failure *core.Error
 	if errors.As(err, &failure) {
 		record.cause = failure.Message
@@ -139,6 +149,9 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 		detail := "FireController cannot read a saved review record. "
 		if record.pull > 0 {
 			detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. Only that PR is held; other PRs go on. ", record.pull)
+			if record.result {
+				detail = fmt.Sprintf("FireController cannot read an earlier review result of PR #%d. New reviews of the PR go on and the unreadable one counts as a used round, but the PR cannot pass the merge check. ", record.pull)
+			}
 			if record.shared {
 				detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. PRs behind it on the same project may wait too. ", record.pull)
 			}
