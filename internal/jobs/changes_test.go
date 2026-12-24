@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
