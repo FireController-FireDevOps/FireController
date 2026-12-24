@@ -504,7 +504,7 @@ func TestSendMessageRetainedJobAddressUsesSuffixBound(t *testing.T) {
 			t.Fatalf("address %q receipt=%+v err=%v", id, got, err)
 		}
 	}
-	for _, address := range []string{"job:", "job:..", "job:a/b", "job:" + strings.Repeat("j", 129), strings.Repeat("w", 129)} {
+	for _, address := range []string{"job:a/b", "job:" + strings.Repeat("j", 129), strings.Repeat("w", 129)} {
 		_, err := c.SendMessage(t.Context(), "invalid", client.SendMessageRequest{RecipientWorkerID: address, Body: "reject"})
 		checkError(t, err, "validation_failed")
 	}

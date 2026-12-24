@@ -68,7 +68,7 @@ func projectRoleArguments(name string, data json.RawMessage) (arguments, error) 
 			Key      string  `json:"idempotency_key"`
 			Revision *int64  `json:"expected_revision"`
 		}
-		if strictjson.Decode(data, &v) != nil || !client.ValidRoleName(v.Role) || v.Worker == nil || *v.Worker != "" && !validID(*v.Worker) || !validKey(v.Key) || v.Revision == nil || *v.Revision < 0 || *v.Revision == math.MaxInt64 {
+		if strictjson.Decode(data, &v) != nil || !client.ValidRoleName(v.Role) || v.Worker == nil || *v.Worker != "" && !client.ValidRoleWorkerID(*v.Worker) || !validKey(v.Key) || v.Revision == nil || *v.Revision < 0 || *v.Revision == math.MaxInt64 {
 			return a, invalidArguments()
 		}
 		a.id, a.key = v.Role, v.Key
@@ -117,7 +117,7 @@ func projectRoleDefinitions() []definition {
 		{"worker_role_read", "Read one same-project worker's retained role brief; defaults to the bound worker. Context only, never authorization.", schema(map[string]any{"worker_id": worker})},
 		{"worker_role_replace", "Replace one same-project worker's role brief under its independent revision. UTF-8 body at most 8192 bytes. Retain the same key and request after uncertain results.", schema(map[string]any{"worker_id": worker, "idempotency_key": key, "expected_revision": revision, "body": body}, "idempotency_key", "expected_revision", "body")},
 		{"project_roles_list", "List up to 64 current responsibilities in this project; 'contact' remains the built-in project contact.", schema(map[string]any{})},
-		{"project_role_set", "Set a role's exact active worker or vacate it with an empty worker_id. Supply the current revision and exact key. This does not change credential permissions.", schema(map[string]any{"role": role, "worker_id": map[string]any{"type": "string", "maxLength": 128}, "idempotency_key": key, "expected_revision": revision}, "role", "worker_id", "idempotency_key", "expected_revision")},
+		{"project_role_set", "Set a role's exact active worker or vacate it with an empty worker_id. Supply the current revision and exact key. This does not change credential permissions.", schema(map[string]any{"role": role, "worker_id": map[string]any{"type": "string", "maxLength": 256}, "idempotency_key": key, "expected_revision": revision}, "role", "worker_id", "idempotency_key", "expected_revision")},
 		{"project_role_history", "Read one role's immutable history page in the selected project, with an opaque scope-bound cursor.", schema(map[string]any{"role": role, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}}, "role")},
 	}
 }

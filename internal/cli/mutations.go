@@ -166,7 +166,7 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 		}
 		call.create = client.CreateJobRequest{Title: values["--title"], Brief: values["--brief"], WorkerID: values["--worker"], Status: values["--status"]}
 	case "inbox send":
-		if !validResourceID(values["--to"]) || strings.TrimSpace(values["--body"]) == "" || len(values["--body"]) > 16<<10 {
+		if !client.ValidMessageRecipient(values["--to"]) || strings.TrimSpace(values["--body"]) == "" || len(values["--body"]) > 16<<10 {
 			return nil, false
 		}
 		if reply, present := values["--reply-to"]; present && !validResourceID(reply) {

@@ -47,10 +47,12 @@ func parseWorkerRoleSet(args []string) (*mutationInvocation, bool) {
 		return nil, false
 	}
 	if fromFile {
-		var ok bool
-		if body, ok = readPrivateTextFile(file, client.MaxRoleBriefBytes); !ok {
-			return nil, false
+		value, ok, failure := readPrivateTextFileArgument(file, client.MaxRoleBriefBytes, "--body-file")
+		if !ok {
+			call.argumentDiagnostic = failure
+			return call, false
 		}
+		body = value
 	}
 	if worker, ok := values["--worker"]; ok {
 		if !validResourceID(worker) {

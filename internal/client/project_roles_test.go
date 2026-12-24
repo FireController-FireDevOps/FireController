@@ -119,7 +119,7 @@ func TestLegacyPrefixedDirectReceiptRecoveryDoesNotRedeliver(t *testing.T) {
 	server := httptest.NewServer(f.handler)
 	defer server.Close()
 	c := f.newClient(t, f.admin, f.sender, server.URL)
-	for _, worker := range []string{"role:contact", "job:original"} {
+	for _, worker := range []string{"role:contact", "job:original", "job:", "job:.", "job:.."} {
 		t.Run(worker, func(t *testing.T) {
 			if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", f.project, worker, worker); err != nil {
 				t.Fatal(err)
@@ -166,8 +166,10 @@ func TestLegacyPrefixedDirectReceiptRecoveryDoesNotRedeliver(t *testing.T) {
 			if err != nil || replay.ID != id || replay.ConversationID != conversation || replay.RecipientWorkerID != worker || f.eventCount(t) != count {
 				t.Fatal(replay, err)
 			}
-			if _, err := c.SendMessage(t.Context(), "fresh-"+worker, request); err == nil || f.eventCount(t) != count {
-				t.Fatal("fresh ambiguous address delivered again", err)
+			_, err = c.SendMessage(t.Context(), "fresh-"+worker, request)
+			checkError(t, err, "ambiguous_recipient")
+			if f.eventCount(t) != count {
+				t.Fatal("fresh ambiguous address delivered again")
 			}
 		})
 	}

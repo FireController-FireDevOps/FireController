@@ -324,13 +324,18 @@ func validID(value string) bool {
 // use the same guard before loading credentials or constructing a client.
 func ValidID(value string) bool { return validID(value) }
 
-// ValidMessageRecipient validates the address, not the whole address as a
-// resource ID. A job address may carry a full 128-byte retained job identity.
+// ValidMessageRecipient preserves the earlier direct worker identifier contract
+// for exact same-key recovery, even if the ID now has a reserved prefix.
+// The service rejects new ambiguous addresses. A job address may also carry
+// a full 128-byte retained job identity after its prefix.
 func ValidMessageRecipient(value string) bool {
+	if validID(value) {
+		return true
+	}
 	if job, ok := strings.CutPrefix(value, "job:"); ok {
 		return validID(job)
 	}
-	return validID(value)
+	return false
 }
 
 // ValidConnectorProjectID accepts a bounded exact roster identity. Unlike

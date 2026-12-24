@@ -94,3 +94,38 @@ it.each([
  expect(actionErrorText(error)).toContain(message);
  expect(actionErrorText(error)).not.toContain('PRIVATE_DETAILS');
 });
+
+it('accepts exact bounded retained holder IDs only in role and indirect send responses',async()=>{
+ const api=await connected();
+ for(const holder of ['legacy%dispatcher','legacy worker','role:old','雪'.repeat(85)+'a','legacy\tworker','\ufeffold']){
+  const role={role:'contact',worker_id:holder,state:'held',revision:1,updated_at:at};
+  const roleHistory={role:'contact',items:[{revision:1,worker_id:holder,actor_id:'principal_one',actor_worker_id:'worker_one',created_at:at}],cursor:'',has_more:false};
+  const receipt={id:'msg_one',conversation_id:'conv_one',outcome:'sent',recipient_worker_id:holder};
+  const fetchMock=vi.fn(async(input:RequestInfo|URL)=>{
+   const path=String(input);
+   if(path.endsWith('/roles'))return json({project_id:project.id,items:[role]});
+   if(path.includes('/history'))return json(roleHistory);
+   return json(receipt,201);
+  });
+  vi.stubGlobal('fetch',fetchMock);
+  await expect(api.projectRoles()).resolves.toMatchObject({items:[role]});
+  await expect(api.projectRoleHistory('contact')).resolves.toEqual(roleHistory);
+  await expect(api.sendMessage('worker_one','job:job_one','Exact','','send-original')).resolves.toEqual(receipt);
+  await expect(api.sendMessage('worker_one','role:contact','Exact','','send-role')).resolves.toEqual(receipt);
+ }
+ for(const holder of ['', ' legacy', 'legacy\u0085', '雪'.repeat(86), '\ud800']){
+  const role={role:'contact',worker_id:holder,state:'held',revision:1,updated_at:at};
+  vi.stubGlobal('fetch',vi.fn(async(input:RequestInfo|URL)=>String(input).endsWith('/roles')?
+   json({project_id:project.id,items:[role]}):json({id:'msg_one',conversation_id:'conv_one',outcome:'sent',recipient_worker_id:holder},201)));
+  await expect(api.projectRoles()).rejects.toMatchObject({code:'invalid_response'});
+  await expect(api.sendMessage('worker_one','job:job_one','Exact','','send-original')).rejects.toMatchObject({code:'invalid_response',outcomeUnknown:true});
+ }
+ const fetchMock=vi.fn(async()=>json({id:'msg_one',conversation_id:'conv_one',outcome:'sent',recipient_worker_id:'legacy%dispatcher'},201));
+ vi.stubGlobal('fetch',fetchMock);
+ await expect(api.sendMessage('worker_one','legacy%dispatcher','Exact','','send-original')).rejects.toMatchObject({code:'invalid_request'});
+ await expect(api.setProjectRole('worker_one','contact','legacy%dispatcher',1,'role-original')).rejects.toMatchObject({code:'invalid_request'});
+ expect(fetchMock).not.toHaveBeenCalled();
+ await expect(api.sendMessage('worker_one','worker_two','Exact','','send-original')).rejects.toMatchObject({code:'invalid_response',outcomeUnknown:true});
+ vi.stubGlobal('fetch',vi.fn(async()=>json({id:'msg_one',conversation_id:'conv_one',outcome:'sent'},201)));
+ await expect(api.sendMessage('worker_one','job:job_one','Exact','','send-original')).rejects.toMatchObject({code:'invalid_response',outcomeUnknown:true});
+});

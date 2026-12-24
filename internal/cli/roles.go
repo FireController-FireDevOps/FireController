@@ -90,7 +90,7 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 	in.role = positional[0]
 	if !vacate {
 		in.worker = positional[1]
-		if !client.ValidID(in.worker) {
+		if !client.ValidRoleWorkerID(in.worker) {
 			return nil, false
 		}
 	}

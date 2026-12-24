@@ -37,6 +37,7 @@ func TestPrivateTextFilePermissionsDiagnosticBeforeProfileAndNetwork(t *testing.
 	}{
 		{"--brief-file", []string{"jobs", "create", "--title", "Job", "--key", "original-key"}},
 		{"--body-file", []string{"inbox", "send", "--to", "worker-1", "--key", "original-key"}},
+		{"--body-file", []string{"workers", "role-set", "--expect-revision", "0", "--key", "original-key"}},
 		{"--brief-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "original-key"}},
 		{"--progress-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "original-key"}},
 		{"--next-file", []string{"jobs", "update", "job-1", "--expect-revision", "1", "--key", "original-key"}},

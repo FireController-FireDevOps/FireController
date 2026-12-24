@@ -94,6 +94,9 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, recipient); err != nil {
 			return nil, err
 		}
+		if !validStoredRecipientID(recipient) {
+			return nil, core.Fail("validation_failed", "The resolved worker identity does not fit a message recipient.", http.StatusBadRequest)
+		}
 		id := core.NewID("msg")
 		conversationID := core.NewID("conv")
 		if request.ReplyToMessageID != "" {

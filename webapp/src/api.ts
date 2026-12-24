@@ -177,6 +177,12 @@ function text(value: unknown, max: number, empty = false): value is string {
 function contentText(value: unknown, max: number, empty = false): value is string {
   return typeof value === 'string' && (empty || value.length > 0) && !/[\uD800-\uDFFF]/u.test(value) && new TextEncoder().encode(value).byteLength <= max;
 }
+// Resolved recipients and role holders are opaque stored IDs, not selectors.
+// Mirror Inbox cleanID/validStoredRecipientID and the Go role client: a
+// nonempty, valid UTF-8 value of at most 256 bytes, with no edge whitespace.
+function retainedRecipientWorkerID(value: unknown): value is string {
+  return contentText(value, 256) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
+}
 const projectRoleName = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value);
 const validRoleBriefText = (value: unknown): value is string => contentText(value,8192,true) && !/[^\P{Cc}\t\n]/u.test(value);
 const indirectRecipient = (value: string): boolean => value.startsWith('role:') || value.startsWith('job:');
@@ -184,7 +190,7 @@ const validRecipient = (value: string): boolean => value.startsWith('role:') && 
 function validProjectRole(value:unknown): value is ProjectRole {
  if(!record(value)||!conforms(value,'ProjectRole')||!projectRoleName(value.role)||!nonnegative(value.revision))return false;
  return (value.revision===0?value.updated_at===undefined:coordinationTime(value.updated_at)) &&
- (value.state==='vacant'?value.worker_id==='': ['held','vacant_holder_retired'].includes(value.state)&&value.revision>0&&workerIdentity(value.worker_id));
+ (value.state==='vacant'?value.worker_id==='': ['held','vacant_holder_retired'].includes(value.state)&&value.revision>0&&retainedRecipientWorkerID(value.worker_id));
 }
 function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
@@ -1116,7 +1122,7 @@ export class Api {
   async sendMessage(worker: string, recipient: string, body: string, replyTo: string, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
     if (!workerIdentity(worker) || !validRecipient(recipient) || !contentText(body, 16 << 10) || body.trim() === '' || replyTo !== '' && !id(replyTo) || !mutationKey(key)) throw new ApiError('invalid_request', 'Use a selected worker, recipient, bounded message and original action key.');
     return this.browserMutation(this.projectRoute('messages'), 'POST', worker, key, { recipient_worker_id: recipient, body, reply_to_message_id: replyTo }, 201,
-      (value): value is BrowserMessageReceipt & { outcome: 'sent' } => record(value) && keys(value, ['id', 'conversation_id', 'outcome'], ['recipient_worker_id']) && id(value.id) && id(value.conversation_id) && value.outcome === 'sent' && (indirectRecipient(recipient) ? workerIdentity(value.recipient_worker_id) : value.recipient_worker_id === undefined), signal);
+      (value): value is BrowserMessageReceipt & { outcome: 'sent' } => record(value) && keys(value, ['id', 'conversation_id', 'outcome'], ['recipient_worker_id']) && id(value.id) && id(value.conversation_id) && value.outcome === 'sent' && (indirectRecipient(recipient) ? retainedRecipientWorkerID(value.recipient_worker_id) : value.recipient_worker_id === undefined), signal);
   }
   async markMessageSeen(worker: string, messageId: string, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt> {
     return this.messageTransition(worker, messageId, key, false, signal);
@@ -1209,7 +1215,7 @@ export class Api {
     const value=await this.finiteGet(withQuery(this.projectRoute(`roles/${role}/history`),coordinationQuery(options)),signal,undefined,64<<10,assessmentJSON);
     if(!record(value)||!conforms(value,'ProjectRoleHistory')||value.role!==role||!coordinationPage({items:value.items,has_more:value.has_more,cursor:value.cursor},defaultLimit(options)))throw new ApiError('invalid_response','The service returned invalid role history.');
     let previous=Infinity;
-    for(const item of value.items){if(!positive(item.revision)||item.revision>=previous||item.worker_id!==''&&!workerIdentity(item.worker_id)||!id(item.actor_id)||item.actor_worker_id!==''&&!workerIdentity(item.actor_worker_id)||!coordinationTime(item.created_at))throw new ApiError('invalid_response','The service returned invalid role history.');previous=item.revision;}
+    for(const item of value.items){if(!positive(item.revision)||item.revision>=previous||item.worker_id!==''&&!retainedRecipientWorkerID(item.worker_id)||!id(item.actor_id)||item.actor_worker_id!==''&&!workerIdentity(item.actor_worker_id)||!coordinationTime(item.created_at))throw new ApiError('invalid_response','The service returned invalid role history.');previous=item.revision;}
     return value;
   }
   async setProjectRole(actor:string,role:string,worker:string,revision:number,key:string,signal?:AbortSignal):Promise<ProjectRole>{

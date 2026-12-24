@@ -52,6 +52,9 @@ func ValidRoleName(name string) bool { return roleNamePattern.MatchString(name) 
 // Match Inbox's exact bounded worker ID contract for role assignments.
 func validRoleWorkerID(value string) bool { return cleanText(value, 256) }
 
+// ValidRoleWorkerID admits a nonempty role-assignment holder field, not a route selector.
+func ValidRoleWorkerID(value string) bool { return validRoleWorkerID(value) }
+
 func validRole(r ProjectRole) bool {
 	if r.Revision == 0 && r.UpdatedAt != "" || r.Revision > 0 && !validJobProgressTime(r.UpdatedAt) {
 		return false
