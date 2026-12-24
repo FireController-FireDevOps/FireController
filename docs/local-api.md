@@ -182,9 +182,9 @@ The [prepared coordination import](legacy-adoption.md) owns administrator previe
 
 [Job summaries](job-summaries.md#what-changed) owns `GET /changes`: the notes agents wrote about changes people will notice, newest first, with ordinary project read access.
 
-## Page questions
+## Messages from a page
 
-[Page questions](page-questions.md) owns `GET /page-questions` (project read) and `POST /page-questions` (project write): questions asked from a PR or job page, and their replies.
+[Messages from a page](page-questions.md) owns `GET /page-questions` (project read), `POST /page-questions` (project write) and `POST /page-questions/read` (browser session): messages sent from a PR or job page, and their replies. An unanswered one that moves to a job's new agent shows `forwarded_on_retirement` like a message forwarded from a retired worker.
 
 [Job questions](job-questions.md) owns the routes for questions agents ask the user on a job, the user's own inbox and answers.
 

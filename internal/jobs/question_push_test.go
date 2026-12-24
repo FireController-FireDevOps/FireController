@@ -29,13 +29,20 @@ type phone struct {
 	status   int
 	requests []*http.Request
 	messages []map[string]any
+	// during runs once, while the next message is on its way.
+	during func()
 }
 
 func (p *phone) RoundTrip(r *http.Request) (*http.Response, error) {
 	body, _ := io.ReadAll(r.Body)
+	status := p.status
 	p.requests = append(p.requests, r)
 	p.messages = append(p.messages, p.open(body))
-	return &http.Response{StatusCode: p.status, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
+	if during := p.during; during != nil {
+		p.during = nil
+		during()
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("")), Header: http.Header{}}, nil
 }
 
 // open decrypts a message the way a browser does.
@@ -91,8 +98,7 @@ func TestNewQuestionNotifiesTheUsersPhoneOnce(t *testing.T) {
 		return next
 	}
 
-	f.want(f.browse(user, "POST", base+"/question-devices", apple.subscription(false)), 409, "no_login_user")
-	f.want(f.browse(user, "POST", base+"/question-user", map[string]any{"name": "Sam"}), 200, "")
+	f.want(f.browse(user, "POST", base+"/my-profile", map[string]any{"name": "Sam"}), 200, "")
 	elsewhere := apple.subscription(false)
 	elsewhere["endpoint"] = "https://example.org/push"
 	f.want(f.browse(user, "POST", base+"/question-devices", elsewhere), 400, "unsupported_device")
@@ -167,7 +173,6 @@ func TestNewQuestionNotifiesTheUsersPhoneOnce(t *testing.T) {
 	const other = "synthetic-question-second-login-token"
 	f.grant(f.project, other, "read", "write", "manage")
 	again := f.login(other, f.project)
-	f.want(f.browse(again, "POST", base+"/question-user", map[string]any{"same_person": true}), 200, "")
 	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE principal_id IN (SELECT principal_id FROM user_devices)`); err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +199,54 @@ func TestNewQuestionNotifiesTheUsersPhoneOnce(t *testing.T) {
 	if list(); len(devices.Devices) != 0 {
 		t.Fatalf("after removing the phone: %+v", devices)
 	}
+}
+
+// What happens while one notification is on its way counts for the ones after it.
+func TestChangesDuringASendCount(t *testing.T) {
+	f := newQuestionFixture(t)
+	f.person(samLogin, "Sam")
+	user := f.person(kimLogin, "Kim")
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apple := &phone{t: t, key: key, auth: []byte("sixteen-byte-key"), status: 201}
+	f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/question-devices", apple.subscription(false)), 200, "")
+	pusher := jobs.NewQuestionPusher(f.store, &http.Client{Transport: apple}, func(err error) { t.Error(err) })
+	send := func(step string, messages int) {
+		t.Helper()
+		if _, err := pusher.SendDue(t.Context()); err != nil || len(apple.messages) != messages {
+			t.Fatalf("%s: sent %d messages, want %d; error %v", step, len(apple.messages), messages, err)
+		}
+	}
+	job := f.job(f.builder, "active")
+	moved := f.ask(job, map[string]any{"question": "Which look?", "held_step": "Paint"})
+	apple.during = func() {
+		f.want(f.agent("PATCH", "/jobs/"+job+"/questions/"+moved, f.builder, map[string]any{"expected_revision": 1, "action": "send_to", "for_user": "Kim"}), 200, "")
+	}
+	send("sent on to Kim while the first was leaving", 2)
+
+	// Apple says an old subscription is gone, while the phone subscribes again.
+	f.ask(job, map[string]any{"question": "Which font?", "held_step": "Font"})
+	apple.status = 410
+	apple.during = func() {
+		renewed, err := ecdh.P256().GenerateKey(rand.Reader)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		apple.key, apple.status = renewed, 201
+		f.want(f.browse(user, "POST", "/api/v1/projects/"+f.project+"/question-devices", apple.subscription(false)), 200, "")
+	}
+	send("subscribed again while the old one was refused", 4)
+	f.ask(job, map[string]any{"question": "What name?", "held_step": "Rename"})
+	f.ask(job, map[string]any{"question": "What price?", "held_step": "Price"})
+	apple.during = func() {
+		if _, err := f.store.DB().Exec(`UPDATE grants SET can_write=0 WHERE credential_id IN (SELECT c.id FROM credentials c JOIN user_devices d ON d.principal_id=c.principal_id)`); err != nil {
+			t.Error(err)
+		}
+	}
+	send("Kim lost access after the first", 5)
 }
 
 // checkPushSignature verifies the request the way a push service does.

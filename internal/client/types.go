@@ -26,6 +26,8 @@ type CreateJobRequest struct {
 	NeedsCheck bool   `json:"needs_check,omitempty"`
 	// ApprovedWork is what the user said yes to and isn't finished.
 	ApprovedWork string `json:"approved_work,omitempty"`
+	// AskedBy is the person who asked for the job, by name or ID.
+	AskedBy string `json:"asked_by,omitempty"`
 }
 
 type UpdateJobRequest struct {
@@ -46,6 +48,8 @@ type UpdateJobRequest struct {
 	ApprovedWork        *string           `json:"approved_work,omitempty"`
 	// CheckOffReason goes with NeedsCheck false.
 	CheckOffReason *string `json:"check_off_reason,omitempty"`
+	// AskedBy names the person who asked for the job. Empty clears it.
+	AskedBy *string `json:"asked_by,omitempty"`
 }
 
 // WhatChanged is the job's shareable summary, written with a job edit.
@@ -150,6 +154,7 @@ type Job struct {
 	Questions           []JobQuestion       `json:"questions,omitempty"`
 	Finish              *JobFinish          `json:"finish,omitempty"`
 	Work                *JobWork            `json:"work,omitempty"`
+	AskedBy             *Person             `json:"asked_by,omitempty"`
 }
 
 // JobWriter says who created a job or last changed its brief: the project's

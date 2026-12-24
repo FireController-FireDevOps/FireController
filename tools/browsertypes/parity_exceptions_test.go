@@ -141,9 +141,12 @@ var websiteOnlyTypes = map[string]string{
 	"PageReply":            "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageQuestion":         "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageConversation":     "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
+	"PageRecipient":        "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
+	"PersonReply":          "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"PageQuestions":        "by design: agents get and answer page questions in the inbox (docs/page-questions.md)",
 	"QuestionUser":         "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"MyQuestion":           "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"AgentProblem":         "by design: agents read the same reason in a job's work state (docs/job-state.md)",
 	"MyQuestions":          "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"QuestionDevice":       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"QuestionDevices":      "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
@@ -186,9 +189,10 @@ var websiteOnlyRoutes = map[string]string{
 	"GET project-events/stream":                              "by design: tells an open page to refresh; agents have quiet waits",
 	"GET page-questions":                                     "by design: agents use the inbox (docs/page-questions.md)",
 	"POST page-questions":                                    "by design: agents use the inbox (docs/page-questions.md)",
+	"POST page-questions/read":                               "by design: agents use the inbox (docs/page-questions.md)",
 	"GET my-questions":                                       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST my-questions/{question_id}/answers":                "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"POST question-user":                                     "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST my-profile":                                        "by design: only the signed-in user has these; agents read names with people_list (docs/job-questions.md)",
 	"GET question-devices":                                   "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices":                                  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices/{device_id}/remove":               "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
@@ -203,6 +207,7 @@ var websiteOnlyRoutes = map[string]string{
 
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
 var agentOnlyRoutes = map[string]string{
+	"GET people":                                      "by design: agents look names up to address a question; the website shows them where they matter",
 	"GET outbox/{worker_id}":                          "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}/delivery":              "gap: sent messages and whether they were answered",
 	"GET messages/{message_id}":                       "by design: the conversation page shows the message",

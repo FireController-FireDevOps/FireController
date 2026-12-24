@@ -549,6 +549,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.RoleBrief(ctx, args.worker)
 				case "worker_role_replace":
 					value, err = service.ReplaceRoleBrief(ctx, args.key, args.roleBrief, args.worker)
+				case "people_list":
+					value, err = service.People(ctx)
 				case "project_roles_list":
 					value, err = service.ProjectRoles(ctx)
 				case "project_role_set":

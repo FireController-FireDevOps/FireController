@@ -19,6 +19,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
@@ -143,6 +144,8 @@ type createRequest struct {
 	DoneWhen     string `json:"done_when,omitempty"`
 	NeedsCheck   bool   `json:"needs_check,omitempty"`
 	ApprovedWork string `json:"approved_work,omitempty"`
+	// AskedBy is the person who asked for the job, by name or ID.
+	AskedBy string `json:"asked_by,omitempty"`
 }
 
 type editRequest struct {
@@ -162,6 +165,7 @@ type editRequest struct {
 	Check               *checkInput       `json:"check,omitempty"`
 	ApprovedWork        *string           `json:"approved_work,omitempty"`
 	CheckOffReason      *string           `json:"check_off_reason,omitempty"`
+	AskedBy             *string           `json:"asked_by,omitempty"`
 	// question is set only by the job question code, never by a request.
 	question *questionWait
 }
@@ -221,6 +225,10 @@ func createJob(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
+		if req.AskedBy = strings.TrimSpace(req.AskedBy); !validPerson(req.AskedBy) {
+			core.WriteError(w, invalidPerson("asked_by"))
+			return
+		}
 		key, err := core.IdempotencyKey(r, "idempotency_key_required")
 		if err != nil {
 			core.WriteError(w, err)
@@ -263,6 +271,11 @@ func insertJob(ctx context.Context, tx *sql.Tx, scope core.Scope, req createRequ
 	}
 	if err := startFinish(ctx, tx, scope, created, req); err != nil {
 		return receipt{}, err
+	}
+	if req.AskedBy != "" {
+		if _, err := setRequester(ctx, tx, scope, created.ID, req.AskedBy, now); err != nil {
+			return receipt{}, err
+		}
 	}
 	if err := core.AppendEvent(ctx, tx, scope, "job.created", created.ID, 1,
 		map[string]string{"status": created.Status, "worker_id": created.WorkerID, "creator_worker_id": scope.WorkerID}); err != nil {
@@ -465,6 +478,12 @@ func getJob(store *core.Store) http.HandlerFunc {
 			}
 			if err == nil && wantsJobQuestions(r) {
 				item.Questions, err = readJobQuestions(ctx, tx, scope.ProjectID, item.ID)
+				if err == nil && !wantsJobPeople(r) {
+					withoutWriters(item.Questions)
+				}
+			}
+			if err == nil && wantsJobPeople(r) {
+				item.AskedBy, err = readRequester(ctx, tx, scope.ProjectID, item.ID)
 			}
 			if err == nil && wantsJobFinish(r) {
 				item.Finish, err = readJobFinish(ctx, tx, scope.ProjectID, item.ID)
@@ -642,7 +661,13 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 		}
 		noteChanged = note.Title != *req.WhatChanged.Title || note.Body != *req.WhatChanged.Body
 	}
-	if next == current && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !noteChanged && len(logged) == 0 {
+	requesterChanged := false
+	if req.AskedBy != nil {
+		if requesterChanged, err = setRequester(ctx, tx, scope, jobID, *req.AskedBy, changedAt.Format(time.RFC3339Nano)); err != nil {
+			return receipt{}, err
+		}
+	}
+	if next == current && !requesterChanged && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !noteChanged && len(logged) == 0 {
 		return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
 	}
 	if current.Revision == math.MaxInt64 {
@@ -732,6 +757,11 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 	}
 	if current.WorkerID != next.WorkerID {
 		if err := deliverPendingReplies(ctx, tx, scope, next); err != nil {
+			return receipt{}, err
+		}
+	}
+	if current.WorkerID != next.WorkerID || current.Status != next.Status {
+		if err := inbox.MoveJobMessages(ctx, tx, scope, next.ID); err != nil {
 			return receipt{}, err
 		}
 	}
@@ -940,7 +970,7 @@ func validateEdit(req editRequest) error {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
 	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil && req.WhatChanged == nil &&
-		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil && req.CheckOffReason == nil {
+		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil && req.CheckOffReason == nil && req.AskedBy == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {
@@ -961,6 +991,9 @@ func validateEdit(req editRequest) error {
 	}
 	if err := validateFinish(req.DoneWhen, req.ApprovedWork, req.CheckOffReason, req.NeedsCheck, req.Result, req.Check); err != nil {
 		return err
+	}
+	if req.AskedBy != nil && !validPerson(*req.AskedBy) {
+		return invalidPerson("asked_by")
 	}
 	if req.QuietTimeoutSeconds != nil && (*req.QuietTimeoutSeconds < 0 || *req.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
 		return invalidBlocker("Use quiet_timeout_seconds from 0 through 2592000.")
@@ -985,6 +1018,10 @@ func normalizeEdit(req *editRequest) {
 	if req.WorkerID != nil {
 		value := strings.TrimSpace(*req.WorkerID)
 		req.WorkerID = &value
+	}
+	if req.AskedBy != nil {
+		value := strings.TrimSpace(*req.AskedBy)
+		req.AskedBy = &value
 	}
 }
 

@@ -2193,6 +2193,7 @@ export function JobDetail() {
                     }
                   />
                 </span>
+                {job.asked_by && <span>Asked for by {job.asked_by.name}</span>}
               </p>
               <ApprovedWork job={job} />
             </div>

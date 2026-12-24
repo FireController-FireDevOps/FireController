@@ -91,7 +91,7 @@ import type {
   ReviewRoutedFindingDetail,
   ReviewRouteEntry,
 } from './review-routed-findings';
-import type { AnswerInput, QuestionUserInput } from './job-questions';
+import type { AnswerInput, ProfileInput } from './job-questions';
 import type { QuestionDeviceInput } from './phone-notifications';
 import type {
   JobChanges,
@@ -104,7 +104,7 @@ import type {
   SearchResults,
 } from './types';
 import type { WorkStyleReceipt, WorkStyleView } from './types';
-import type { QuestionPage } from './page-questions';
+import type { AskInput, QuestionPage, ReadRepliesInput } from './page-questions';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
 
@@ -173,16 +173,19 @@ const serverErrorCodes = new Set([
   'worker_name_changed',
   'review_conflict',
   'pull_scheduling_paused',
-  'no_project_user',
+  'person_not_on_project',
+  'person_unclear',
+  'messages_waiting',
   'question_settled',
   'question_revision_conflict',
   'too_many_replies',
   'job_completed',
   'not_your_question',
+  'not_your_conversation',
   'no_login_user',
   'too_many_devices',
   'unsupported_device',
-  'login_already_linked',
+  'name_taken',
 ]);
 const questionStates = new Set(['open', 'replied', 'answered', 'withdrawn']);
 
@@ -1758,7 +1761,7 @@ export class Api {
     );
   }
   async askPageQuestion(
-    input: QuestionPage & { question: string; conversationId: string },
+    input: AskInput,
     key: string,
     signal?: AbortSignal,
   ): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
@@ -1767,6 +1770,8 @@ export class Api {
       !boundedContentText(input.question, 8 << 10) ||
       input.question.trim() === '' ||
       (input.conversationId !== '' && !id(input.conversationId)) ||
+      (input.readReplyIds !== undefined && !input.readReplyIds.every(id)) ||
+      (input.projectId !== undefined && !id(input.projectId)) ||
       !mutationKey(key)
     )
       throw new ApiError('invalid_request', 'Use a selected page, bounded question and original action key.');
@@ -1780,6 +1785,8 @@ export class Api {
         page_id: input.pageId,
         question: input.question,
         ...(input.conversationId ? { conversation_id: input.conversationId } : {}),
+        ...(input.conversationId && input.readReplyIds?.length ? { read_reply_ids: input.readReplyIds } : {}),
+        ...(input.projectId ? { project_id: input.projectId } : {}),
       },
       201,
       (value): value is BrowserMessageReceipt & { outcome: 'sent' } =>
@@ -1789,6 +1796,26 @@ export class Api {
         id(value.id) &&
         id(value.conversation_id) &&
         value.outcome === 'sent',
+      signal,
+    );
+  }
+  async markRepliesRead(input: ReadRepliesInput, key: string, signal?: AbortSignal): Promise<{ outcome: 'read' }> {
+    if (
+      !id(input.projectId) ||
+      !id(input.conversationId) ||
+      !input.replyIds.length ||
+      !input.replyIds.every(id) ||
+      !mutationKey(key)
+    )
+      throw new ApiError('invalid_request', 'Use the original action key.');
+    return this.browserMutation(
+      this.projectRoute('page-questions/read'),
+      'POST',
+      '',
+      key,
+      { project_id: input.projectId, conversation_id: input.conversationId, reply_ids: input.replyIds },
+      200,
+      (value): value is { outcome: 'read' } => record(value) && value.outcome === 'read',
       signal,
     );
   }
@@ -1882,10 +1909,11 @@ export class Api {
       signal,
     );
   }
-  async setQuestionUser(input: QuestionUserInput, key: string, signal?: AbortSignal): Promise<QuestionUser> {
-    if (!mutationKey(key)) throw new ApiError('invalid_request', 'Use the original action key.');
+  async changeName(input: ProfileInput, key: string, signal?: AbortSignal): Promise<QuestionUser> {
+    if (!mutationKey(key) || !boundedContentText(input.name, 80))
+      throw new ApiError('invalid_request', 'Use the original action key.');
     return this.browserMutation(
-      this.projectRoute('question-user'),
+      this.projectRoute('my-profile'),
       'POST',
       '',
       key,
@@ -4162,6 +4190,7 @@ export class Api {
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
     if (path.startsWith(this.projectRoute('jobs/'))) {
       headers.set('X-FC-Job-Questions', '1');
+      headers.set('X-FC-Job-People', '1');
       headers.set('X-FC-Job-Finish', '1');
     }
     if (path === this.projectRoute('jobs') || path.startsWith(this.projectRoute('jobs') + '?'))

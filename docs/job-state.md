@@ -10,7 +10,7 @@ The service, CLI, MCP adapter and browser implement the selected model below, re
 
 A job has a title, private brief, optional assigned worker, status, current progress and blockers. Status is `active`, `blocked`, `parked` or `completed`. [Worker pause](worker-pause.md) and [primary-job focus](worker-focus.md) are independent. Progress contains `summary`, `next` and `evidence`. Keep scope in the brief, what finished looks like in ["Done when"](job-finish.md), and current work and the next step in progress. A checklist and audience-facing summary are optional. Use a text blocker to record why a parked job is waiting.
 
-`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed), and [`done_when`, `needs_check`, `result`, `check` and `check_off_reason`](job-finish.md), and [`approved_work`](#approved-work) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
+`PATCH /api/v1/projects/{project_id}/jobs/{job_id}` and MCP `job_update` take `expected_revision`, an explicit idempotency key and selected `title`, `brief`, `worker_id`, `status`, `progress`, `add_blocker`, `clear_blocker`, `quiet_timeout_seconds` and [`what_changed`](job-summaries.md#what-changed), and [`done_when`, `needs_check`, `result`, `check` and `check_off_reason`](job-finish.md), [`approved_work`](#approved-work) and [`asked_by`](#who-asked-for-it) fields. Progress is partial. Explicit empty strings or arrays clear progress members. The request accepts one blocker add or clear. Unknown, duplicate, null and malformed supplied fields are refused. The transaction updates the job, history, inbox and affected projections together. A no-op keeps the current revision. Retry an uncertain request with its original arguments and key.
 
 The CLI uses `fc jobs update JOB_ID --expect-revision N --key KEY`. Pass `--add-blocker JSON` to add a wait, or `--clear-blocker BLOCKER_ID` with `--clear-reason TEXT` when recording an answer or cancelling an automatic wait. `--progress` updates the summary, `--next` updates the next step and repeated `--evidence` replaces references. A sole empty evidence value clears the list.
 
@@ -59,6 +59,10 @@ Every unfinished job says whether anyone is working on it and when it last moved
 | `nobody` | Anything else. `reason` is `parked`, `stopped` (blocked without a blocker), `unassigned`, `worker_paused`, `worker_retired`, `quiet`, `unreachable` or `no_answer` (see [quiet work](#quiet-work)). |
 
 A job moves when its progress, assignee, status, ["Done when", result or check](job-finish.md) or approved work changes, or its last blocker clears. A new title, brief or message doesn't count. FireController sees job records, not what a chat is doing, so an agent that works for hours without an update shows as quiet.
+
+### Who asked for it
+
+`asked_by` is the person who asked for the job, by name or ID from the [people on the project](job-questions.md#people-and-their-inboxes). An agent sets it when it creates the job, or later. Questions on the job then go to that person. FireController keeps which worker said so, and never fills it in by itself: an older job has none until an agent adds it. An empty string clears it.
 
 ### Approved work
 

@@ -1,19 +1,29 @@
 # Job questions
 
-**In short:** an agent can ask the user a question on a job. The question holds one named step, or the whole job, until it is settled. The user answers in their own inbox on the website or on the job page, and the answer goes to the agent as a message.
+**In short:** an agent can ask the user a question on a job. The question holds one named step, or the whole job, until it is settled. It goes to the inbox of whoever asked for the job, or of everyone on the project. They answer there or on the job page, and the answer goes to the agent as a message.
 
-This is for decisions only the user can make. Agents ask each other with an [inbox question](local-api.md#durable-messages). A person who wants to ask an agent something uses [Ask about this](page-questions.md).
+This is for decisions only the user can make. Agents ask each other with an [inbox question](local-api.md#durable-messages). A person who wants to tell or ask an agent something [messages it from the job page](page-questions.md).
 
-## Who the user is
+## People and their inboxes
 
-People are **users** and agents are **workers**. They are separate records: a user can't be assigned a job, woken, paused or retired, and a worker can't answer as a user.
+People are **users** and agents are **workers**. Each has their own inbox. They are separate records: a user can't be assigned a job, woken, paused or retired, and a worker can't answer as a user.
 
-- A project has one user who gets its questions. A person with project management permission sets this in the website's inbox: the first time, they give the name agents should see.
-- A person can sign in with several logins. A second login is linked by choosing "I'm NAME" in a project that already sends its questions to that person. It needs project management permission too.
+- **Signing in to the website makes someone's profile.** There is nothing to set up. Agents see the login's label as their name until they change it in their inbox. No two people can have the same name, and nobody can be called "everyone". A taken name gets a number.
+- **Two logins are two people.** Someone who uses several devices signs in with the same login on each.
 - Only a signed-in browser session acts as a user. A bearer credential, the CLI and MCP can't answer a question, even with administrator permission.
-- Setting a different user moves the project's unsettled questions to them.
+- Someone is **on the project** when they have signed in and their login can change it now. `people_list` or `roles people` lists their names.
 
-A project without a user refuses questions with `409 no_project_user`.
+## Who a question goes to
+
+1. The person the agent names in `for_user`. An agent does this when only that person can decide.
+2. Otherwise whoever asked for the job, when the job records them in `asked_by`.
+3. Otherwise everyone on the project. If nobody is on it yet, the question waits for the first person who is.
+
+**The first person to answer a question for everyone keeps it.** An option settles it. After a typed answer the question leaves the other people's inboxes, and follow-ups go back to the person who wrote it. A second answer that arrives later is refused.
+
+A question for one person can be answered only by them. Others see it on the job page, marked as theirs. The agent can send an unsettled question to someone else or to everyone with the action `send_to`; it then needs a new answer.
+
+When that person can no longer change the project, the question stays theirs and the job's agent gets one message each time that happens, so it can ask someone who can decide. That also goes for a new question about a job they asked for. When neither the job's agent nor the one that asked is active any more, the message waits for the job's next agent. It can't send them a follow-up (`409 person_not_on_project`).
 
 ## Asking
 
@@ -45,13 +55,11 @@ Every change to a question carries the revision that was read. An answer to a qu
 
 ## Where it shows
 
-- **Inbox** opens on the user's own questions from every project the login can open: what needs an answer, what waits for an agent, and the newest settled ones. The number on the tab counts only questions that need an answer. Agents' inboxes are below.
+- **Inbox** opens on the user's own questions from every project their login can change: what needs an answer, what waits for an agent, and the newest settled ones. Under "Agents not answering" it lists jobs whose agent [couldn't be reached or didn't answer](job-state.md#quiet-work), for whoever asked for the job, else everyone on the project, until the job moves. New [replies to messages they sent](page-questions.md#reading-replies) are listed too. The number on the tab counts only questions that need an answer. Agents' inboxes are below.
 - **The jobs list** opens with "Needs you": jobs that wait entirely for the user, with the question. Other jobs are grouped by status, and one with a held step says it has a question for the user. Choosing a status or worker shows only what was chosen.
 - **The job page** shows the job's questions at the top. The user can answer there too.
 
-A sign-in lists at most eight projects. The inbox says when more questions wait in projects it doesn't list.
-
-The open project updates live. Questions in other projects are read again once a minute.
+The open project updates live. Questions in other projects are read again once a minute. They can be answered in the inbox however many projects there are, but opening the job in a project beyond the eight in the project switcher asks the person to sign in to it.
 
 ## On a phone
 
@@ -61,22 +69,24 @@ In their inbox a user can turn on notifications for the device they are using. T
 - While the app is open the number is always current. While it is closed only a new question changes it, because Apple allows no update without a notification. So it can stay too high after questions are answered elsewhere, until the app is opened.
 - A follow-up on an existing question changes the number the next time the app opens or a new question arrives, without a notification of its own.
 - A notification is saved with its question and sent straight away. If Apple can't be reached it is tried again for an hour, then dropped, and the inbox says the last one failed. It isn't sent if the question was answered or withdrawn first.
+- Access is checked again right before each notification leaves.
 - The message is encrypted for that one device. It holds the agent's name, the project's name and the start of the question.
-- Only the login that turned a device on counts: once it is revoked or can't read the project, the device gets nothing. Signing out turns the device off. A sign-in that simply runs out leaves it on, so questions still arrive.
+- A question for everyone notifies each person on the project. Someone who can no longer change the project gets nothing. Signing out turns the device off. A sign-in that simply runs out leaves it on, so questions still arrive.
 - FireController sends only to Apple's push service (`*.push.apple.com`), so its host needs outbound HTTPS there. The signing key comes from the instance's own key; there is nothing to set up.
 
 ## API
 
-- `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?}`.
-- `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` (project write, worker required) takes `{expected_revision, action, text?}`. `action` is `accept`, `follow_up` or `withdraw`; the last two need `text`.
-- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, project_user, needs_answer, waiting_for_agent, closed, elsewhere}`. `question_id` selects one question. `elsewhere` counts open questions in projects this sign-in doesn't list.
-- `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` (browser session, project write) takes `{project_id, expected_revision}` with `option` or `reply`. `project_id` is the question's project, which can differ from the open one. The receipt's `outcome` is `delivered` or `waiting_for_assignee`.
-- `POST /api/v1/projects/{project_id}/question-user` (browser session, project management) takes `{name}`, `{same_person: true}`, or `{}` for a login that already has a user.
+- `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?, for_user?}`. `for_user` is a name or ID from the people list, or `everyone`. A name that could mean two people is refused with `409 person_unclear`, which lists their IDs.
+- `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` (project write, worker required) takes `{expected_revision, action, text?, for_user?}`. `action` is `accept`, `follow_up` or `withdraw`, where the last two need `text`, or `send_to`, which needs `for_user`.
+- `GET /api/v1/projects/{project_id}/people` (project read) returns `{project_id, items: [{id, name}]}`: the people on the project.
+- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`. `question_id` selects one question. The lists hold the first hundred, and `needs_answer_count` is exact.
+- `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` (browser session, project write) takes `{project_id, expected_revision}` with `option` or `reply`. `project_id` is the question's project, which can differ from the open one. The receipt's `outcome` is `delivered`, with the agent's name in `sent_to`, or `waiting_for_assignee`.
+- `POST /api/v1/projects/{project_id}/my-profile` (browser session, project write) takes `{name}`, the name agents see for the person signed in. A name someone else has is refused with `409 name_taken`.
 - `GET /api/v1/projects/{project_id}/question-devices` (browser session) returns `{key, devices}`: the key a browser subscribes with, and the user's devices.
 - `POST /api/v1/projects/{project_id}/question-devices` (browser session, project write) takes `{endpoint, p256dh, auth, silent}` from the browser's subscription. It adds the device or changes `silent`. A user can have ten.
 - `POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove` (browser session, project write) takes `{}`.
 
-A job read includes `questions` when the request has the header `X-FC-Job-Questions: 1`: every unsettled question and the newest five settled ones. Clients from before this feature refuse unknown fields, so they are not sent without it. Reads carry the newest six replies of a question, or three once it is settled on a job read, and `earlier_replies` counts the rest.
+A job read includes `questions` when the request has the header `X-FC-Job-Questions: 1`: every unsettled question and the newest five settled ones. Clients from before this feature refuse unknown fields, so they are not sent without it. A question's `user_name` is who it is with now, and empty while it is for everyone. `asked_by` on the job, `{id, name}`, and `user_id` on each reply a person wrote need `X-FC-Job-People: 1`. Reads carry the newest six replies of a question, or three once it is settled on a job read, and `earlier_replies` counts the rest.
 
 Limits: question 1000 bytes, detail 4 KiB, held step 500 bytes, option 300 bytes, reply 4 KiB, 10 follow-ups and 20 replies per question.
 

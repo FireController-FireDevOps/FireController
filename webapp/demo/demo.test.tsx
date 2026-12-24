@@ -212,7 +212,7 @@ async function readEverything(at: DemoProject): Promise<void> {
     await api.reviewObligations(number, { ...pageOf, status: 'open' });
     await api.reviewRoutedFindings({ ...pageOf, pullNumber: number });
     await api.reviewDeferredFindings({ ...pageOf, pullNumber: number });
-    await api.pageQuestions('pull', String(number));
+    await keep(api.pageQuestions('pull', String(number)), 'PageQuestions');
     for (const run of (await api.reviewRuns(number, { ...pageOf, view: 'timeline' })).items) {
       const { findings } = await keep(api.reviewRun(run.id), 'ReviewRunDetail');
       await keep(api.reviewPolicyAssessment(run.source_run_id), 'ReviewPolicyAssessment');

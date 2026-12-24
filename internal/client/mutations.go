@@ -44,10 +44,11 @@ func (c *Client) CreateJob(ctx context.Context, key string, request CreateJobReq
 	}
 	request.Title = strings.TrimSpace(request.Title)
 	request.WorkerID = strings.TrimSpace(request.WorkerID)
+	request.AskedBy = strings.TrimSpace(request.AskedBy)
 	if request.Status == "" {
 		request.Status = "active"
 	}
-	if !utf8.ValidString(request.Title) || !utf8.ValidString(request.Brief) || request.Title == "" || len(request.Title) > 240 || len(request.Brief) > 32<<10 || request.WorkerID != "" && !validID(request.WorkerID) || !validStatus(request.Status) || !validDoneWhen(request.DoneWhen) || !validApprovedWork(request.ApprovedWork) {
+	if !utf8.ValidString(request.Title) || !utf8.ValidString(request.Brief) || request.Title == "" || len(request.Title) > 240 || len(request.Brief) > 32<<10 || request.WorkerID != "" && !validID(request.WorkerID) || !validStatus(request.Status) || !validDoneWhen(request.DoneWhen) || !validApprovedWork(request.ApprovedWork) || !validPersonName(request.AskedBy, false) {
 		return JobReceipt{}, mutationValidation()
 	}
 	var result JobReceipt
