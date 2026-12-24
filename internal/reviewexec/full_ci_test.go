@@ -59,8 +59,16 @@ func TestFullCIOnReviewClose(t *testing.T) {
 	}
 	setFullCISetting(t, f, "settings.review.full_ci_status", "Full CI")
 
-	// Only the PR whose reviews closed is looked at, and asked to rerun.
+	// Only the PR whose reviews closed is looked at, and asked to rerun, even
+	// when a saved record of the PR before it can't be read.
+	var reported []string
+	WithRecordFaultReporter(func(_ context.Context, subject, _ string) error { reported = append(reported, subject); return nil })(f.e)
+	admissionSQL(t, f, `UPDATE review_round_changes SET body_json='{}' WHERE project_id=? AND pull_number=2`, attemptProject)
 	got := pass()
+	f.e.reportUnreadable(t.Context())
+	if len(reported) != 1 || reported[0] != "review_record_unreadable/"+attemptProject+"/2" {
+		t.Fatalf("the unreadable record was not reported once for its PR: %v", reported)
+	}
 	if len(got) != 1 || got[0].PullNumber != 4 || got[0].Head != pulls[4].HeadSHA || !got[0].ReviewsClosed || !got[0].Rerun ||
 		got[0].Workflow != "ci.yml" || got[0].Label != "full-ci" || got[0].Status != "Full CI" {
 		t.Fatalf("first pass: %+v", got)
