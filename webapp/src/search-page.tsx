@@ -205,6 +205,7 @@ export function SearchPage() {
     event.preventDefault();
     (document.activeElement as HTMLElement | null)?.blur?.();
     const next = draft.trim();
+    setDraft(next);
     const refresh = refreshSameSearch(client, key, query, next, kind, !tooManyBytes && !invalidWords);
     if (refresh) {
       void refresh;
@@ -217,7 +218,13 @@ export function SearchPage() {
       <div className="page-heading tab-heading">
         <h2>Search</h2>
       </div>
-      <form className="search-form" role="search" onSubmit={submit}>
+      <form
+        className="search-form"
+        role="search"
+        data-browser-readonly-filter
+        data-browser-dirty={draft !== query}
+        onSubmit={submit}
+      >
         <input
           type="search"
           name="q"

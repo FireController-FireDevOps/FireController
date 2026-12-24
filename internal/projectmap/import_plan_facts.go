@@ -108,9 +108,10 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 		return f, err
 	}
 	requested, source := string(encoded), doc.Source.Key
-	// Each query joins the requested keys to one table on its primary key.
+	// Keep requested keys outermost even without SQLite planner statistics:
+	// every key must seek the table primary key, not scan retained source rows.
 	from := func(table string) string {
-		return ` FROM json_each(?) j JOIN ` + table + ` t ON t.project_id=? AND t.source_key=? AND t.item_key=j.value`
+		return ` FROM json_each(?) j CROSS JOIN ` + table + ` t ON t.project_id=? AND t.source_key=? AND t.item_key=j.value`
 	}
 	mapping := func(into map[string]planned[ImportMapping]) func(*keyedRow) {
 		return func(row *keyedRow) {
@@ -207,7 +208,7 @@ func loadImportPlanFacts(ctx context.Context, q importPlanReader, project string
 		f.entries[row.key] = p
 		f.newer[row.key] = newer
 	}, `SELECT j.value,`+readEntryColumns+`,EXISTS(SELECT 1 FROM project_map_entry_history h WHERE h.project_id=e.project_id AND h.entry_id=e.id AND h.revision>e.revision)
-		FROM project_map_entries e JOIN (SELECT value FROM json_each(?)) j ON e.project_id=? AND e.id=j.value`, maxEntryBytes, string(encoded), project)
+		FROM (SELECT value FROM json_each(?)) j CROSS JOIN project_map_entries e ON e.project_id=? AND e.id=j.value`, maxEntryBytes, string(encoded), project)
 	return f, err
 }
 
@@ -261,7 +262,7 @@ func refuseExistingCaptureWitnesses(ctx context.Context, q importPlanReader, pro
 		return err
 	}
 	var witnessed bool
-	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM json_each(?) j JOIN project_map_import_first_captures c
+	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM json_each(?) j CROSS JOIN project_map_import_first_captures c
 		ON c.project_id=? AND c.source_key=? AND c.item_key=json_extract(j.value,'$[0]') AND c.entry_revision=json_extract(j.value,'$[1]'))`,
 		string(encoded), project, source).Scan(&witnessed); err != nil {
 		return err

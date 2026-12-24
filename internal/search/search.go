@@ -76,6 +76,22 @@ FROM budget b CROSS JOIN selected r CROSS JOIN matched m ON m.kind=r.kind AND m.
 UNION ALL SELECT '', '', 0, 0, 0, '', '', 0, 0, 0, 0 FROM budget WHERE candidates>?6)
 SELECT kind,owner,part,place,total,source,key,revision FROM results ORDER BY kind,place,alternate,score,id DESC`
 
+// Notes and findings have one indexed document per owner/part, enforced by
+// the disposable index schema. Their requested-kind page can rank directly
+// without grouping or scoring other kinds. Counts still include all matches
+// in the same project snapshot, and BM25 uses the same project-wide corpus.
+const singletonHitsSQL = `WITH matched AS MATERIALIZED (SELECT d.kind,d.owner,d.part,d.source_id,d.id,CASE WHEN d.kind=?3 THEN bm25({{words}},5.0,1.0,8.0) ELSE 0 END AS score FROM {{words}} CROSS JOIN docs d ON d.id={{words}}.rowid WHERE {{words}} MATCH ?1 AND d.project=?2),
+totals AS MATERIALIZED (SELECT count(DISTINCT CASE WHEN kind='job' THEN owner END) AS jobs,coalesce(sum(kind='note'),0) AS notes,coalesce(sum(kind='finding'),0) AS findings FROM matched),
+top AS MATERIALIZED (SELECT * FROM matched WHERE kind=?3 ORDER BY score,id DESC LIMIT ?5),
+ranked AS (SELECT *,row_number() OVER (ORDER BY score,id DESC) AS place FROM top),
+budget AS MATERIALIZED (SELECT count(*) AS candidates FROM top LIMIT 1),
+results AS (SELECT r.kind,r.owner,r.part,r.place,CASE r.kind WHEN 'note' THEN t.notes ELSE t.findings END AS total,s.source,s.key,s.revision FROM ranked r CROSS JOIN totals t CROSS JOIN budget b CROSS JOIN sources s ON s.id=r.source_id WHERE r.place>?4 AND max(b.candidates-?4,0)<=?6
+UNION ALL SELECT 'job','',0,0,jobs,'','',0 FROM totals CROSS JOIN budget WHERE jobs>0 AND max(candidates-?4,0)<=?6
+UNION ALL SELECT 'note','',0,0,notes,'','',0 FROM totals CROSS JOIN budget WHERE notes>0 AND max(candidates-?4,0)<=?6
+UNION ALL SELECT 'finding','',0,0,findings,'','',0 FROM totals CROSS JOIN budget WHERE findings>0 AND max(candidates-?4,0)<=?6
+UNION ALL SELECT '', '', 0, 0, 0, '', '', 0 FROM budget WHERE max(candidates-?4,0)>?6)
+SELECT * FROM results ORDER BY kind,place`
+
 func validation(message string) error {
 	return core.Fail("validation_failed", message, http.StatusBadRequest)
 }
@@ -183,7 +199,11 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 	if !hasWords {
 		return nil, nil
 	}
-	rows, err := tx.QueryContext(ctx, strings.ReplaceAll(hitsSQL, "{{words}}", projectWords(project)), expression, project, kind, offset, offset+limit, maxCandidates)
+	querySQL := hitsSQL
+	if kind == "note" || kind == "finding" {
+		querySQL = singletonHitsSQL
+	}
+	rows, err := tx.QueryContext(ctx, strings.ReplaceAll(querySQL, "{{words}}", projectWords(project)), expression, project, kind, offset, offset+limit, maxCandidates)
 	if err != nil {
 		return nil, searchError(ctx, err)
 	}

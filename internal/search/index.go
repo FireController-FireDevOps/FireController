@@ -26,7 +26,7 @@ import (
 const (
 	// indexVersion covers the tables below and what load puts in them. A file
 	// of another version is thrown away and rebuilt.
-	indexVersion = "5"
+	indexVersion = "6"
 	pollInterval = 3 * time.Second
 	// A full comparison finds rows that changed without an event, such as
 	// progress removed by retention.
@@ -42,8 +42,9 @@ const ftsTokenizer = "tokenize='ascii'"
 var indexSchema = []string{
 	`CREATE TABLE state(key TEXT PRIMARY KEY,value TEXT NOT NULL)`,
 	`CREATE TABLE sources(id INTEGER PRIMARY KEY,project TEXT NOT NULL,source TEXT NOT NULL,key TEXT NOT NULL,revision INTEGER NOT NULL,title_hash TEXT NOT NULL,UNIQUE(project,source,key))`,
-	`CREATE TABLE docs(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL,project TEXT NOT NULL,kind TEXT NOT NULL,owner TEXT NOT NULL,part INTEGER NOT NULL)`,
+	`CREATE TABLE docs(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL,project TEXT NOT NULL,kind TEXT NOT NULL,owner TEXT NOT NULL,part INTEGER NOT NULL CHECK(kind<>'job' OR part=0))`,
 	`CREATE INDEX docs_source ON docs(source_id)`,
+	`CREATE UNIQUE INDEX docs_singleton ON docs(project,kind,owner,part) WHERE kind IN ('note','finding')`,
 	`CREATE TABLE project_indexes(project TEXT PRIMARY KEY,has_words INTEGER NOT NULL CHECK(has_words IN (0,1)))`,
 }
 
