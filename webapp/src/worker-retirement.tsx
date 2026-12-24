@@ -26,7 +26,7 @@ export function RetirementBlockers({ value, home }: { value: WorkerRetirement; h
     {
       kind: 'messages' as const,
       count: value.messages_to_forward.count,
-      href: `${home}/inbox?worker_id=${selected}`,
+      href: `${home}/workers/${selected}`,
     },
   ].filter(({ count }) => count > 0);
   return (

@@ -141,11 +141,7 @@ function markup(node: React.ReactNode) {
     return renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
-          >
-            {node}
-          </WorkspaceContext.Provider>
+          <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>{node}</WorkspaceContext.Provider>
         </QueryClientProvider>
       </MemoryRouter>,
     );
@@ -205,9 +201,7 @@ describe('bounded Delivery board', () => {
     try {
       const html = markup(
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
             <Delivery />
           </WorkspaceContext.Provider>
         </QueryClientProvider>,
@@ -449,7 +443,7 @@ describe('bounded Delivery board', () => {
     expect(lanes[0].jobs.map((item) => item.id)).toEqual(['job_parked', 'job_active', 'job_blocked']);
     const html = markup(<DeliveryLanes value={value} home={home} />);
     expect(html).toContain('Worker inbox');
-    expect(html).toContain(`href="${home}/inbox?worker_id=worker_one"`);
+    expect(html).toContain(`href="${home}/workers/worker_one"`);
     expect(html).toContain('Job history');
     expect(html).toContain('worker_id=worker_one&amp;status=all');
     expect(html).toContain('badge delivery-primary');
@@ -754,9 +748,7 @@ describe('stored merge head and review summaries', () => {
     const render = () =>
       markup(
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
             <DeliveryHero>
               <h1>Project name</h1>
             </DeliveryHero>
@@ -785,9 +777,7 @@ describe('stored merge head and review summaries', () => {
       try {
         const html = markup(
           <QueryClientProvider client={client}>
-            <WorkspaceContext.Provider
-              value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
-            >
+            <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
               <DeliveryHero>
                 <h1>Project name</h1>
               </DeliveryHero>
@@ -816,9 +806,7 @@ describe('stored merge head and review summaries', () => {
     try {
       const html = markup(
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
             <DeliveryHero>
               <h1>Project name</h1>
             </DeliveryHero>

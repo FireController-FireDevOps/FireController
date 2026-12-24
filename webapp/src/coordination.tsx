@@ -18,6 +18,7 @@ import type {
 import { useProjectHeading } from './presentation-context';
 import { ContextualNotes } from './contextual-notes';
 import { EditorialMarkdown } from './editorial-markdown';
+import { MessageComposer } from './browser-actions';
 import { DetailGap } from './detail-separator';
 import { JobTitle, WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
@@ -26,7 +27,6 @@ import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerNameEditor } from './worker-name-editor';
 import { ApiError } from './api';
 import { sessionIdentity, terminalBrowserSession } from './browser-session';
-import { projectMatches } from './project-address';
 
 const pageSize = 20;
 const workerPath = (home: string, id: string) => `${home}/workers/${encodeURIComponent(id)}`;
@@ -42,14 +42,13 @@ export function notesPath(home: string, filters: { worker_id?: string; job_id?: 
 export function PauseContent({ value }: { value: WorkerPause }) {
   return (
     <>
-      <h3>Explicit pause</h3>
+      <h3>Pause</h3>
       <p>
         <strong>{value.paused ? 'Paused' : 'Not paused'}</strong>
         <DetailGap />
         Pause revision {value.revision}
       </p>
       <EditorialMarkdown>{value.reason || 'No pause reason recorded.'}</EditorialMarkdown>
-      <p className="item-meta">A coordination choice, not agent presence or an execution control.</p>
     </>
   );
 }
@@ -70,12 +69,8 @@ export function PrimaryContent({ value, home }: { value: WorkerPrimary; home: st
     </>
   );
 }
-export function WorkerCoordinationView() {
-  const { projectId = '', workerId = '' } = useParams();
-  const { key } = useWorkspace();
-  return <WorkerDetails key={JSON.stringify([key, projectId, workerId])} projectId={projectId} workerId={workerId} />;
-}
-function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: string }) {
+/** Who a worker is: its name, standing instructions, roles, notes, pause and retiring it. */
+export function WorkerDetails({ workerId }: { workerId: string }) {
   const { session, key, home } = useWorkspace();
   const [pauseHistory, setPauseHistory] = useState(false);
   const [primaryHistory, setPrimaryHistory] = useState(false);
@@ -100,7 +95,6 @@ function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: s
     worker.error instanceof ApiError &&
     (terminalBrowserSession(worker.error) || worker.error.status === 404 || worker.error.status === 410);
   const retained =
-    projectMatches(session.project, projectId) &&
     !session.controller.signal.aborted &&
     !session.projectController.signal.aborted &&
     !unavailable &&
@@ -119,9 +113,8 @@ function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: s
         <ReadState error={worker.error} loading={worker.isPending} empty={false}>
           {worker.data && (
             <>
-              <p className="eyebrow">Worker details</p>
-              <h2>{worker.data.name}</h2>
-              {worker.data.retired && <p className="badge">Retired</p>}
+              <p className="eyebrow">Name</p>
+              <p>{worker.data.name}</p>
               <p className="item-meta">{worker.data.id}</p>
             </>
           )}
@@ -141,11 +134,10 @@ function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: s
       {retained && (
         <WorkerRoleBriefPanel key={retained.retired ? 'retired' : 'active'} workerId={workerId} editable={editable} />
       )}
+      {retained && worker.isSuccess && <ContextualNotes workerId={workerId} />}
       {retained && (
         <ProjectRolesPanel key={retained.retired ? 'retired' : 'active'} workerId={workerId} editable={editable} />
       )}
-      {retained && <WorkerRetirementPanel worker={retained} current={current} />}
-      {retained && worker.isSuccess && <ContextualNotes workerId={workerId} />}
       <section className="panel">
         <ReadState error={pause.error} loading={pause.isPending} empty={false}>
           {pause.data && <PauseContent value={pause.data} />}
@@ -155,6 +147,16 @@ function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: s
         </button>
         {pauseHistory && <PauseHistory workerId={workerId} />}
       </section>
+      {retained && (
+        <section className="panel">
+          <h3>Write as {retained.name}</h3>
+          <p className="item-meta">
+            The older way to step in. Whoever gets it thinks {retained.name} wrote it. “Message {retained.name}” on the
+            Inbox is sent as you.
+          </p>
+          <MessageComposer worker={{ worker_id: workerId, name: retained.name, retired: retained.retired }} />
+        </section>
+      )}
       <section className="panel">
         <ReadState error={primary.error} loading={primary.isPending} empty={false}>
           {primary.data && <PrimaryContent value={primary.data} home={home} />}
@@ -164,6 +166,7 @@ function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: s
         </button>
         {primaryHistory && <PrimaryHistory workerId={workerId} />}
       </section>
+      {retained && <WorkerRetirementPanel worker={retained} current={current} />}
     </div>
   );
 }

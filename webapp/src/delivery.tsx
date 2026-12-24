@@ -9,6 +9,7 @@ import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
 import type { DeliverySnapshot, ReviewQueue } from './types';
 import { ReviewQueueRow, reviewQueueQuery } from './review-workspace';
 import { DeliveryBoardArchive } from './delivery-board';
+import { workerPath } from './record-names';
 import { RelativeTime } from './relative-time';
 import { EditorialMarkdown } from './editorial-markdown';
 import { DeliveryJobCard, WorkerLaneDisplay } from './delivery-display';
@@ -132,22 +133,6 @@ function JobContextPreview({ job }: { job: DeliveryJob }) {
     </div>
   );
 }
-function LaneInboxLink({ lane, home }: { lane: DeliveryLane; home: string }) {
-  const { session, selectWorker } = useWorkspace();
-  return (
-    <Link
-      to={`${home}/inbox?${new URLSearchParams({ worker_id: lane.id })}`}
-      onClick={(event) => {
-        if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-          event.preventDefault();
-          selectWorker({ id: lane.id, name: lane.name, project_id: session.project.id });
-        }
-      }}
-    >
-      Worker inbox
-    </Link>
-  );
-}
 export function DeliveryLanes({
   value,
   home,
@@ -183,7 +168,7 @@ export function DeliveryLanes({
           links={
             lane.id && (
               <>
-                <LaneInboxLink lane={lane} home={home} />
+                <Link to={workerPath(home, lane.id)}>Worker inbox</Link>
                 <Link to={`${home}/jobs?${new URLSearchParams({ worker_id: lane.id, status: 'all' })}`}>
                   Job history
                 </Link>

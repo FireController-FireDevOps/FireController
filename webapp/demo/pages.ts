@@ -45,7 +45,10 @@ export function demoPages(): DemoSection[] {
           `${home(lantern)}/workers/${named(lantern, 'worker', item.key)}`,
         ]),
         ['Note', `${home(lantern)}/notes/${named(lantern, 'note', 'slow-phone')}`],
-        ['Conversation', `${home(lantern)}/inbox/${named(lantern, 'conversation', 'handoff')}`],
+        [
+          'Conversation',
+          `${home(lantern)}/workers/${named(lantern, 'worker', 'builder')}?conversation=${named(lantern, 'conversation', 'handoff')}`,
+        ],
         ['Project entry', `${home(lantern)}/project/entries/${first.id}`],
         ['Review run', `${home(gallery)}/reviews/runs/${run.id}`],
         [

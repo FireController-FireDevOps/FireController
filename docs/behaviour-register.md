@@ -473,11 +473,17 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 24 Dec 2026 (the old "Sent to" line was barely noticeable).
 - **Pinned by.** `webapp/src/job-questions.test.tsx`: `confirms an answer where the question was, until the agent asks again`; `internal/jobs/question_push_test.go` for the address a notification opens. Where the page scrolls is checked in the demo with a browser.
 
+### Every worker has a page, and switching is quick
+
+- **Rule.** Every worker has [a page](browser-guide.md#a-workers-page) with its inbox, jobs and details, and every worker's name on the website opens it. The Inbox tab is only the person's own. From one worker's inbox another is one or two taps away, without going back. The page shows what FireController knows, such as the jobs' last movement, and never asks workers to report a status.
+- **Origin.** The user, 24 Dec 2026 ("if I had to go to each worker's inbox via clicking on their worker first, that'll be very annoying"). The order of the list, folding the notices and messaging a worker as yourself were our choices.
+- **Pinned by.** `webapp/src/worker-page.test.tsx`; `internal/inbox/worker_inboxes_test.go`: `TestWorkerPageMessagesAndInboxOrder`.
+
 ### People only read a worker's inbox
 
 - **Rule.** On the website, a worker's inbox shows whether each message is unread, seen or acknowledged, with no button to change that. Only the worker clears its messages, through its own tools, so nobody makes it miss one.
 - **Origin.** The user, 24 Dec 2026 (approved removing "Mark seen" and "Acknowledge").
-- **Pinned by.** `webapp/src/controller-inbox.test.tsx`: `labels the inbox author Controller without a fake worker identity, and only the agent clears its messages`.
+- **Pinned by.** `webapp/src/worker-page.test.tsx`: `shows questions, then messages, then what was handled, and nothing that clears them`.
 
 ### An agent's login works only as that agent
 

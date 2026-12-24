@@ -74,9 +74,7 @@ function markup(query: string, detail = false, items = [job], needsAnswer: Parti
               session,
               key,
               home: '/projects/project_nav',
-              selectWorker: () => {},
               fail: () => {},
-              ready: false,
             }}
           >
             {detail ? <JobDetail /> : <Jobs />}

@@ -306,6 +306,7 @@ it('lists agents that could not be reached or did not answer, without counting t
     project_name: 'Other project',
     job_id: 'job_two',
     job_title: 'Mend the gate',
+    worker_id: 'worker_scout',
     worker_name: 'Scout',
     reason: 'unreachable' as const,
     last_moved_at: '2026-12-22T01:00:00Z',

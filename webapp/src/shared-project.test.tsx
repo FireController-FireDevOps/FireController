@@ -205,9 +205,7 @@ describe('one public/private project address', () => {
       const html = renderToStaticMarkup(
         <MemoryRouter>
           <QueryClientProvider client={client}>
-            <WorkspaceContext.Provider
-              value={{ session, key, home: projectHome(project), selectWorker: () => {}, fail: () => {}, ready: false }}
-            >
+            <WorkspaceContext.Provider value={{ session, key, home: projectHome(project), fail: () => {} }}>
               <JobSummaryPanel jobId="job_one" jobRevision={5} />
             </WorkspaceContext.Provider>
           </QueryClientProvider>
@@ -220,9 +218,7 @@ describe('one public/private project address', () => {
       const cleared = renderToStaticMarkup(
         <MemoryRouter>
           <QueryClientProvider client={client}>
-            <WorkspaceContext.Provider
-              value={{ session, key, home: projectHome(project), selectWorker: () => {}, fail: () => {}, ready: false }}
-            >
+            <WorkspaceContext.Provider value={{ session, key, home: projectHome(project), fail: () => {} }}>
               <JobSummaryPanel jobId="job_one" jobRevision={5} />
             </WorkspaceContext.Provider>
           </QueryClientProvider>
@@ -260,7 +256,6 @@ describe('signed-in Project publication routes', () => {
               session={session}
               metadataStatus="live"
               reconnectProjectUpdates={() => {}}
-              selectWorker={() => {}}
               fail={() => {}}
             />
           ),

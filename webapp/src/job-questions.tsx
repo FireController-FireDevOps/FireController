@@ -9,6 +9,7 @@ import { useLinkedQuestion } from './linked-question';
 import { ReplyCard } from './page-questions';
 import { clearSettledNotifications, PhoneNotifications, showIconNumber } from './phone-notifications';
 import { JobBar, Message, QuestionNotice } from './question-zones';
+import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
 import type { AgentProblem, Job, JobQuestion, MyQuestion, QuestionReceipt, QuestionUser } from './types';
 import { ReadState, signalFor, useWorkspace, type WorkspaceValue } from './workspace';
@@ -206,6 +207,13 @@ export function QuestionCard({
   // Someone else may have answered before the question came to this person.
   const me = useQuery(myQuestionsQuery(useWorkspace())).data?.user?.id;
   const { tone, label } = strip(question);
+  const worker = (
+    <WorkerLink
+      id={question.worker_id}
+      name={question.worker_name}
+      project={projectId === session.project.id ? undefined : projectId}
+    />
+  );
   const unconfirmed = Boolean(session.actions.get(answerSlot(question)));
   const open = question.state === 'open';
   const answerable = unsettled(question) && mine && session.api.browserCapabilities.allow_writes;
@@ -233,7 +241,7 @@ export function QuestionCard({
           {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
         </div>
       ) : (
-        <Message name={question.worker_name} at={question.created_at}>
+        <Message name={worker} at={question.created_at}>
           <p className="question-text">{question.question}</p>
           {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
         </Message>
@@ -248,7 +256,7 @@ export function QuestionCard({
         return (
           <Message
             key={`${reply.created_at}-${index}`}
-            name={user && me && reply.user_id === me ? 'You' : reply.name}
+            name={!user ? worker : me && reply.user_id === me ? 'You' : reply.name}
             at={reply.created_at}
             own={user}
           >
@@ -268,7 +276,7 @@ export function QuestionCard({
       )}
       {unsettled(question) && (open || !mine) && (
         <p className="question-meta question-foot">
-          <span>{question.worker_name}</span> {mine !== undefined && <strong>{addressee}</strong>}
+          <span>{worker}</span> {mine !== undefined && <strong>{addressee}</strong>}
         </p>
       )}
     </article>
@@ -433,6 +441,7 @@ function QuestionSection({
           <AnswerSent
             key={item.question.id}
             item={item}
+            project={item.question.project_id === session.project.id ? undefined : item.question.project_id}
             job={job(item.question)}
             later={
               item.receipt.state === 'answered' && item.receipt.outcome === 'delivered'
@@ -459,19 +468,23 @@ function QuestionSection({
 function AgentProblems({ items }: { items: AgentProblem[] }) {
   const { session } = useWorkspace();
   return items.map((item) => {
-    const label =
-      item.reason === 'unreachable'
-        ? `FireController couldn’t reach ${item.worker_name}`
-        : `No answer from ${item.worker_name}`;
+    const problem = item.reason === 'unreachable' ? 'FireController couldn’t reach' : 'No answer from';
+    const other = item.project_id === session.project.id ? undefined : item.project_id;
     return (
-      <article key={`${item.project_id}/${item.job_id}`} className="question-card" aria-label={label}>
+      <article
+        key={`${item.project_id}/${item.job_id}`}
+        className="question-card"
+        aria-label={`${problem} ${item.worker_name}`}
+      >
         <p className="question-strip question-wait">
-          <span>{label}</span>
+          <span>
+            {problem} <WorkerLink id={item.worker_id} name={item.worker_name} project={other} />
+          </span>
         </p>
         <JobBar
           title={item.job_title}
           href={`/projects/${encodeURIComponent(item.project_handle)}/jobs/${encodeURIComponent(item.job_id)}`}
-          project={item.project_id === session.project.id ? '' : item.project_name}
+          project={other ? item.project_name : ''}
         />
         <p className="question-meta question-message">
           <span>

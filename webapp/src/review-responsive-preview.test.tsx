@@ -81,9 +81,7 @@ describe('shared width-sized review previews', () => {
                   session,
                   key: ['test'],
                   home: '/projects/test',
-                  ready: true,
                   fail: () => {},
-                  selectWorker: () => {},
                 }}
               >
                 <ReviewRunsView
@@ -135,9 +133,7 @@ describe('shared width-sized review previews', () => {
                 session,
                 key: ['test'],
                 home: '/projects/test',
-                ready: true,
                 fail: () => {},
-                selectWorker: () => {},
               }}
             >
               <ReviewRunsView
@@ -197,9 +193,7 @@ describe('shared width-sized review previews', () => {
                 session: { api: { reviewRuns: vi.fn() }, controller: new AbortController() } as unknown as Session,
                 key: ['test'],
                 home: '/projects/test',
-                ready: true,
                 fail: () => {},
-                selectWorker: () => {},
               }}
             >
               <ReviewRunsView
@@ -251,9 +245,7 @@ describe('shared width-sized review previews', () => {
                 session,
                 key: ['test'],
                 home: '/projects/test',
-                ready: true,
                 fail: () => {},
-                selectWorker: () => {},
               }}
             >
               <ReviewRunsView
@@ -298,9 +290,7 @@ describe('shared width-sized review previews', () => {
                     session,
                     key: ['test'],
                     home: '/projects/test',
-                    ready: true,
                     fail: () => {},
-                    selectWorker: () => {},
                   }}
                 >
                   <ReviewRunsView

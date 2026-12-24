@@ -76,9 +76,7 @@ describe('setting rows', () => {
               session,
               key,
               home: '/projects/project_one',
-              ready: true,
               fail: () => {},
-              selectWorker: () => {},
             }}
           >
             <SettingRow descriptor={descriptor} />

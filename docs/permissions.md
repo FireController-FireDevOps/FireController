@@ -164,6 +164,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/wake/report` | client | read | |
 | `GET /api/v1/projects/{project_id}/watched-branches` | client | read | |
 | `GET /api/v1/projects/{project_id}/work-style` | client | read | |
+| `GET /api/v1/projects/{project_id}/worker-inboxes` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/presence` | client | read | |
 | `GET /api/v1/projects/{project_id}/workers/{worker_id}` | client | read | |

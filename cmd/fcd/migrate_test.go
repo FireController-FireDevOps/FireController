@@ -115,8 +115,67 @@ func TestMigrateWakeSchemasMatchesBackupSource(t *testing.T) {
 		 ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id
 		 WHERE m.kind='report' AND m.question_state='' AND m.close_reason='' AND
 		 ((m.id='message_root' AND m.body='Original' AND m.reply_to_message_id IS NULL AND m.outbox_state=3 AND s.seen=1 AND s.acknowledged=1 AND s.revision=3) OR
-		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "14" || preserved != 2 {
+		  (m.id='message_reply' AND m.body='Reply' AND m.reply_to_message_id='message_root' AND m.outbox_state=1 AND s.seen=0 AND s.acknowledged=0 AND s.revision=1)))`).Scan(&version, &preserved); err != nil || version != "15" || preserved != 2 {
 		t.Fatalf("upgraded inbox v%s preserved %d reports with receipts: %v", version, preserved, err)
+	}
+}
+
+// The upgrade lets a worker's page hold messages and keeps every message and
+// reply people already have, read or not.
+func TestMigrateKeepsPageMessages(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	migrate := func() {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"migrate", "--data-dir", dir, "--validate-source"}, &stdout, &stderr); code != 0 {
+			t.Fatalf("migrate code %d: %s", code, stderr.String())
+		}
+	}
+	migrate()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	read := func(query string) (value string) {
+		t.Helper()
+		if err := db.QueryRow(query).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	schema := `SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('page_questions','page_replies') AND sql IS NOT NULL ORDER BY name)`
+	rows := `SELECT (SELECT group_concat(message_id||conversation_id||page||page_id||question,',') FROM page_questions)||'|'||(SELECT group_concat(message_id||question_id||read||late,',') FROM page_replies)`
+	baseline := read(schema)
+	old := strings.Replace(read(`SELECT sql FROM sqlite_schema WHERE name='page_questions'`), `'job','worker'`, `'job'`, 1)
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF; DROP TABLE page_questions; ` + old + `;
+		CREATE INDEX page_questions_page ON page_questions(project_id,page,page_id);
+		CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id);
+		UPDATE metadata SET value='14' WHERE key='schema:inbox';
+		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture');
+		INSERT INTO workers(project_id,id,name) VALUES('p','w','Agent'),('p','mail','Page questions');
+		INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES('p','c','q1');
+		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at,kind,question_state) VALUES
+		 ('p','q1','c','mail','w',NULL,'One','2026-12-23T00:00:00Z','question','answered'),('p','q2','c','mail','w','q1','Two','2026-12-23T00:01:00Z','question','answered');
+		INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES
+		 ('p','r1','c','w','mail','q1','Yes','2026-12-23T00:02:00Z'),('p','r2','c','w','mail','q2','No','2026-12-23T00:03:00Z');
+		INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision) VALUES('p','q1','w',1,1,3),('p','q2','w',1,1,3),('p','r1','mail',0,0,1),('p','r2','mail',0,0,1);
+		INSERT INTO page_questions(project_id,message_id,conversation_id,page,page_id,question) VALUES('p','q1','c','job','j','One'),('p','q2','c','job','j','Two');
+		INSERT INTO page_replies(project_id,message_id,question_id,read,late) VALUES('p','r1','q1',1,1),('p','r2','q2',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	kept := read(rows)
+	migrate()
+	migrate()
+	if version := read(`SELECT value FROM metadata WHERE key='schema:inbox'`); version != "15" || read(schema) != baseline {
+		t.Fatalf("inbox v%s differs from the baseline: %s", version, read(schema))
+	}
+	if got := read(rows); got != kept {
+		t.Fatalf("messages changed: %q, was %q", got, kept)
+	}
+	if left := read(`SELECT count(*) FROM pragma_foreign_key_check`); left != "0" {
+		t.Fatalf("%s broken links after the upgrade", left)
 	}
 }
 

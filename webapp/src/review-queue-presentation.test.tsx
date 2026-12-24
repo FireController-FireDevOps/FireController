@@ -78,9 +78,7 @@ function markup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
           <PresentationContext.Provider value={presentation}>
-            <WorkspaceContext.Provider
-              value={{ session, key, home: '/projects/project', selectWorker: () => {}, fail: () => {}, ready: true }}
-            >
+            <WorkspaceContext.Provider value={{ session, key, home: '/projects/project', fail: () => {} }}>
               {node}
             </WorkspaceContext.Provider>
           </PresentationContext.Provider>
@@ -1367,9 +1365,7 @@ describe('queue card strip and lane labels', () => {
             session: { project: { id: 'project', repository: 'example/project' } } as unknown as Session,
             key: ['test'],
             home: '/projects/project',
-            ready: true,
             fail: () => {},
-            selectWorker: () => {},
           }}
         >
           <ReviewPullFacts pull={value} status={{ kind: 'closed', text: 'Review closed', description: 'Done.' }} />

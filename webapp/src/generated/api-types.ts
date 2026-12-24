@@ -196,6 +196,7 @@ export interface AgentProblem {
   project_name: string;
   job_id: string;
   job_title: string;
+  worker_id: string;
   worker_name: string;
   reason: 'unreachable'|'no_answer';
   last_moved_at: string;
@@ -233,6 +234,7 @@ export interface QuestionReceipt {
   state: 'open'|'replied'|'answered'|'withdrawn';
   outcome: string;
   sent_to?: string;
+  sent_to_worker_id?: string;
 }
 
 export interface JobLogEntry {
@@ -607,6 +609,25 @@ export interface InboxPage {
   has_more: boolean;
 }
 
+export interface WorkerInbox {
+  worker_id: string;
+  name: string;
+  roles: string[];
+  retired?: boolean;
+  questions: number;
+  messages: number;
+  notices: number;
+  waiting_since?: string;
+  active_jobs: number;
+  jobs_moved_at?: string;
+}
+
+export interface WorkerInboxes {
+  project_id: string;
+  people_id: string;
+  items: WorkerInbox[];
+}
+
 export interface InboxSnapshot {
   inbox: InboxPage;
   event_cursor: string;
@@ -639,13 +660,14 @@ export interface ConversationPage {
 export interface PageRecipient {
   kind: 'holder'|'coordinator'|'next_holder'|'nobody';
   worker_name?: string;
+  worker_id?: string;
 }
 
 export interface PersonReply {
   project_id: string;
   project_handle: string;
   project_name: string;
-  page: 'pull'|'job';
+  page: 'pull'|'job'|'worker';
   page_id: string;
   job_title?: string;
   conversation_id: string;
@@ -1631,7 +1653,7 @@ export interface ReviewAllowanceObservation {
 // are accepted. Field codes: ? optional, ~ nullable, s string, i safe integer,
 // n number, b boolean, u any value, @Name nested shape, []X array, {}X object map.
 export const apiShapes = {
-  AgentProblem: { project_id: 's', project_handle: 's', project_name: 's', job_id: 's', job_title: 's', worker_name: 's', reason: 's', last_moved_at: 's' },
+  AgentProblem: { project_id: 's', project_handle: 's', project_name: 's', job_id: 's', job_title: 's', worker_id: 's', worker_name: 's', reason: 's', last_moved_at: 's' },
   BackupHealth: { version: 'i', checked_at: 's', local: '@BackupHealthRow', offsite: '[]@BackupHealthRow', restore: '?@BackupHealthRow' },
   BackupHealthRow: { label: '?s', state: 's', last_success_at: '?s', last_attempt_at: '?s', last_transfer_at: '?s', reason: '?s' },
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
@@ -1694,7 +1716,7 @@ export const apiShapes = {
   PageConversation: { conversation_id: 's', user_name: '?s', mine: '?b', questions: '[]@PageQuestion' },
   PageQuestion: { id: 's', question: 's', state: 's', close_reason: '?s', created_at: 's', waiting: '?b', replies: '[]@PageReply' },
   PageQuestions: { project_id: 's', to: '@PageRecipient', items: '[]@PageConversation', truncated: 'b' },
-  PageRecipient: { kind: 's', worker_name: '?s' },
+  PageRecipient: { kind: 's', worker_name: '?s', worker_id: '?s' },
   PageReply: { id: 's', worker_id: 's', worker_name: 's', body: 's', created_at: 's', unread: '?b', late: '?b' },
   PersonReply: { project_id: 's', project_handle: 's', project_name: 's', page: 's', page_id: 's', job_title: '?s', conversation_id: 's', to: '@PageRecipient', questions: '[]@PageQuestion' },
   PhoneAlert: { id: 'i', sent_at: 's', title: 's', priority: 's', body: 's', issue_id: '?s' },
@@ -1726,7 +1748,7 @@ export const apiShapes = {
   PullScheduling: { project_id: 's', pull_number: 'i', revision: 'i', paused: 'b', reason: 's', actor_id: '?s', updated_at: '?s' },
   QuestionDevice: { id: 's', endpoint: 's', silent: 'b', failed_at: 's', created_at: 's' },
   QuestionDevices: { key: 's', devices: '[]@QuestionDevice' },
-  QuestionReceipt: { id: 's', job_id: 's', revision: 'i', state: 's', outcome: 's', sent_to: '?s' },
+  QuestionReceipt: { id: 's', job_id: 's', revision: 'i', state: 's', outcome: 's', sent_to: '?s', sent_to_worker_id: '?s' },
   QuestionUser: { id: 's', name: 's' },
   RetirementForward: { from_worker_id: 's', actor_worker_id: '?s', actor_id: 's' },
   ReviewAcceptedSeverity: { major: 'i', minor: 'i', trivial: 'i', unknown: 'i', complete: 'b' },
@@ -1788,6 +1810,8 @@ export const apiShapes = {
   WorkStyleView: { styles: '[]@WorkStylePreset', amounts: '[]@WorkStyleAmount', current: '@WorkStyleCurrent', reviews: 's', main_branch: 's', branch: 's', suggested: '?@WorkStyleSuggestion', default_rounds: 's', basis: 's' },
   Worker: { id: 's', project_id: 's', name: 's', retired: '?b' },
   WorkerContact: { worker_id: 's', attached: 'b', last_seen_at: '~s' },
+  WorkerInbox: { worker_id: 's', name: 's', roles: '[]s', retired: '?b', questions: 'i', messages: 'i', notices: 'i', waiting_since: '?s', active_jobs: 'i', jobs_moved_at: '?s' },
+  WorkerInboxes: { project_id: 's', people_id: 's', items: '[]@WorkerInbox' },
   WorkerPause: { worker_id: 's', revision: 'i', paused: 'b', reason: 's' },
   WorkerPauseHistoryEntry: { worker_id: 's', revision: 'i', paused: 'b', reason: 's', actor_id: 's', actor_worker_id: 's', created_at: 's' },
   WorkerPresence: { project_id: 's', evaluated_at: 's', observed_since: 's', complete: 'b', items: '[]@WorkerContact' },
@@ -1957,6 +1981,8 @@ export interface ApiShapeTypes {
   WorkStyleView: WorkStyleView;
   Worker: Worker;
   WorkerContact: WorkerContact;
+  WorkerInbox: WorkerInbox;
+  WorkerInboxes: WorkerInboxes;
   WorkerPause: WorkerPause;
   WorkerPauseHistoryEntry: WorkerPauseHistoryEntry;
   WorkerPresence: WorkerPresence;
