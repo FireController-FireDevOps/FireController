@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { useWorkspace } from './workspace';
@@ -18,6 +19,19 @@ export async function reloadWorkerNameDraft(
 ) {
   const name = await read();
   if (name !== undefined && currentDraft() === draft) apply({ expectedName: name, name: draft.name });
+}
+
+export async function readCurrentWorkerName(client: QueryClient, detailKey: QueryKey) {
+  try {
+    await client.invalidateQueries({ queryKey: detailKey, exact: true }, { throwOnError: true });
+  } catch {
+    return undefined;
+  }
+  // Inactive or paused reads can finish invalidation without fetching fresh data.
+  const state = client.getQueryState<Worker>(detailKey);
+  return state?.status === 'success' && !state.isInvalidated && state.fetchStatus === 'idle'
+    ? state.data?.name
+    : undefined;
 }
 
 type RenameInput = { actor: string; expectedName: string; name: string };
@@ -63,10 +77,7 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
     if (!allowed || !draft || action.locked) return;
     await reloadWorkerNameDraft(
       draft,
-      async () => {
-        await client.invalidateQueries({ queryKey: detailKey });
-        return client.getQueryData<Worker>(detailKey)?.name;
-      },
+      () => readCurrentWorkerName(client, detailKey),
       () => currentDraft.current,
       (next) => {
         setDraft(next);

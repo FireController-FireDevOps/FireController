@@ -198,6 +198,17 @@ LIMIT 1`).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}
+	// A summary revision names exactly one title, even if its source row
+	// has been pruned. Group the two durable endpoints per entry, allowing
+	// one title's first and last endpoints to coincide but never two titles.
+	err = db.QueryRowContext(ctx, `SELECT 1 FROM (
+ SELECT project_id,job_id,title,first_revision AS revision FROM job_change_entries
+ UNION ALL
+ SELECT project_id,job_id,title,last_revision AS revision FROM job_change_entries
+) GROUP BY project_id,job_id,revision HAVING min(title)<>max(title) LIMIT 1`).Scan(&bad)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return invalid()
+	}
 	err = db.QueryRowContext(ctx, jobChangeEntryFirstSourceConsistency).Scan(&bad)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return invalid()
@@ -259,11 +270,13 @@ const jobChangeEntryHistoryConsistency = `WITH oldest AS MATERIALIZED (
 SELECT 1 FROM job_change_entries e
  LEFT JOIN job_summaries c ON c.project_id=e.project_id AND c.job_id=e.job_id
  LEFT JOIN job_summary_history first ON first.project_id=e.project_id AND first.job_id=e.job_id AND first.revision=e.first_revision
+ LEFT JOIN job_summary_history predecessor ON predecessor.project_id=e.project_id AND predecessor.job_id=e.job_id AND predecessor.revision=e.first_revision-1
  LEFT JOIN job_summary_history last ON last.project_id=e.project_id AND last.job_id=e.job_id AND last.revision=e.last_revision
  LEFT JOIN latest corrected ON corrected.project_id=e.project_id AND corrected.job_id=e.job_id AND corrected.title=e.title
  LEFT JOIN latest cleared ON cleared.project_id=e.project_id AND cleared.job_id=e.job_id AND cleared.title=''
  WHERE c.job_id IS NULL OR e.last_revision>c.revision
  OR first.title<>e.title OR first.created_at<>e.original_at
+ OR predecessor.title=e.title
  OR last.title<>e.title OR last.body<>e.body
  OR corrected.revision>e.last_revision OR corrected.first_proven<e.first_revision
  OR cleared.revision>=e.first_revision

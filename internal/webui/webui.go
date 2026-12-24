@@ -7,9 +7,12 @@ import (
 	"embed"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
@@ -158,13 +161,30 @@ func securityHeaders(w http.ResponseWriter) {
 // traversal or an encoded separator into a permitted SPA route.
 func safePath(r *http.Request) bool {
 	path := r.URL.Path
-	if path == "" || len(path) > 2048 || path[0] != '/' || r.URL.RawPath != "" || strings.ContainsAny(path, "%\\") {
+	if path == "" || len(path) > 2048 || path[0] != '/' || strings.ContainsAny(path, "%\\") {
 		return false
 	}
 	if path == "/" {
-		return true
+		return r.URL.RawPath == ""
 	}
-	for _, segment := range strings.Split(path[1:], "/") {
+	segments := strings.Split(path[1:], "/")
+	jobRoute := len(segments) == 4 && segments[0] == "projects" && segments[2] == "jobs" && uiRoute(path)
+	if r.URL.RawPath != "" {
+		// A job link uses encodeURIComponent on exactly its final segment.
+		// Keep the rest of the path under the existing canonical-escape rule.
+		if !jobRoute {
+			return false
+		}
+		prefix := (&url.URL{Path: "/projects/" + segments[1] + "/jobs/"}).EscapedPath()
+		if r.URL.RawPath != prefix+browserJobSegment(segments[3]) {
+			return false
+		}
+	}
+	for i, segment := range segments {
+		if jobRoute && i == 3 {
+			// uiRoute verified the retained job identity and exact route shape.
+			continue
+		}
 		if segment == "" || segment[0] == '.' {
 			return false
 		}
@@ -242,7 +262,34 @@ func uiRoute(path string) bool {
 			return err == nil && number > 0 && strconv.FormatInt(number, 10) == parts[4]
 		}
 	}
-	return len(parts) == 4 && (parts[2] == "jobs" || parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "notes" || parts[2] == "health") && validID(parts[3])
+	if len(parts) == 4 && parts[2] == "jobs" {
+		return validJobID(parts[3])
+	}
+	return len(parts) == 4 && (parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "notes" || parts[2] == "health") && validID(parts[3])
+}
+
+// Match the service's retained job primary-ID contract, not other UI resource IDs.
+func validJobID(value string) bool {
+	return value != "" && len(value) <= 128 && utf8.ValidString(value) && value != "." && value != ".." &&
+		!strings.ContainsAny(value, "/\\%?#") && strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) < 0
+}
+
+// browserJobSegment is the UTF-8 encodeURIComponent form used by job links.
+func browserJobSegment(value string) string {
+	const hex = "0123456789ABCDEF"
+	var encoded strings.Builder
+	for _, b := range []byte(value) {
+		if asciiID(rune(b)) || strings.ContainsRune(".!~*'()", rune(b)) {
+			encoded.WriteByte(b)
+		} else {
+			encoded.WriteByte('%')
+			encoded.WriteByte(hex[b>>4])
+			encoded.WriteByte(hex[b&15])
+		}
+	}
+	return encoded.String()
 }
 
 func validID(value string) bool {
