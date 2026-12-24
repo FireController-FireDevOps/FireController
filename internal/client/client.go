@@ -547,6 +547,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		}
 		if wait.incomingRoutes {
 			r.Header.Set("X-FC-Incoming-Routes", "1")
+			r.Header.Set("X-FC-Hosted-Running", "1")
 		}
 		if wait.ownPendingFixes {
 			r.Header.Set("X-FC-Own-Pending-Fixes", "1")

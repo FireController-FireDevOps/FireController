@@ -510,10 +510,19 @@ func (e *Engine) advanceWithSourceRefusal(ctx context.Context, project, id strin
 type attemptAdvanceGuard func(context.Context, *sql.Tx, Attempt, Operation) error
 
 func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expectedRevision int64, state, reason, externalID string, refusal *SourceRefusal, guard attemptAdvanceGuard) (Attempt, error) {
+	return e.advanceThen(ctx, project, id, expectedRevision, state, reason, externalID, refusal, guard, nil)
+}
+
+// advanceThen runs then in the same transaction, once the transition and its
+// released reservation are recorded.
+func (e *Engine) advanceThen(ctx context.Context, project, id string, expectedRevision int64, state, reason, externalID string, refusal *SourceRefusal, guard, then attemptAdvanceGuard) (Attempt, error) {
 	if reason == HostedFinishedIncompleteReason && (state != "failed" || guard == nil) || reason == CLIUsablePartialReason && state != "failed" {
 		return Attempt{}, invalid()
 	}
 	if reason == HostedEndedWithoutResultReason && (state != "cancelled" || guard == nil) {
+		return Attempt{}, invalid()
+	}
+	if reason == HostedComparisonChangedReason && (state != "failed" || guard == nil) {
 		return Attempt{}, invalid()
 	}
 	if reason == cliUnreadableSettlementReason && (state != "failed" || guard == nil || externalID != "") {
@@ -624,6 +633,11 @@ func (e *Engine) advanceGuarded(ctx context.Context, project, id string, expecte
 		}
 		if err = core.AppendEvent(ctx, tx, core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}, "review.operation_updated", o.ID, o.Revision+1, struct{}{}); err != nil {
 			return err
+		}
+		if then != nil {
+			if err = then(ctx, tx, a, o); err != nil {
+				return err
+			}
 		}
 		result = a
 		return nil

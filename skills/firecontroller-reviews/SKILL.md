@@ -17,7 +17,7 @@ For newly created automatic requests or project/PR/channel activity without a kn
 
 For CI, use one background `fc reviews ci-wait` when you have a shell, rather than running polling subagents. Pin the known PR head and base, keep working, and use verified host completion delivery if available. Without a shell, use bounded MCP `wait_for_ci`. Neither a shell handle nor a bounded MCP wait is a durable wake. See [Waiting for CI](../../docs/ci-wait.md).
 
-A PR is not done while its own findings are undecided or accepted without a fix, or findings routed to it from other PRs are open; a finalized review does not mean its fixes are in. `ci-wait` / `wait_for_ci` and single-PR `reviews watch` / `wait_for_reviews` report them as `own_undecided_findings`, `own_pending_fixes` and `incoming_routes_pending`, each with a matching `_action` line.
+A PR is not done while its own findings are undecided or accepted without a fix, or findings routed to it from other PRs are open; a finalized review does not mean its fixes are in. `ci-wait` / `wait_for_ci` and single-PR `reviews watch` / `wait_for_reviews` report them as `own_undecided_findings`, `own_pending_fixes` and `incoming_routes_pending`, each with a matching `_action` line. They also report `hosted_review_running`: hold pushes, retargets and restacks on that PR until the review ends, unless they can't wait. If you do push, FireController asks for the lost review again by itself, within the usual limits.
 
 Check them after every fix push and before reporting a round as done, and check that the next allowed round is queued or that you know why not.
 
