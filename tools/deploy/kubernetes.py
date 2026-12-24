@@ -250,7 +250,9 @@ def page_picture_args(current, mode):
         if canonical in seen: raise ValueError("duplicate page picture option")
         seen.add(canonical)
         if canonical == "--page-pictures-enabled":
-            if eq and inline not in ("true","false"): raise ValueError("invalid page picture enable value")
+            # Match strconv.ParseBool, which Go's flag.BoolVar uses.
+            if eq and inline not in ("1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False"):
+                raise ValueError("invalid page picture enable value")
         elif not eq:
             if index == len(current) or current[index].startswith("-"): raise ValueError("missing page picture endpoint")
             index+=1

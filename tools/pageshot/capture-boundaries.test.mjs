@@ -97,3 +97,40 @@ test('capture rejects a redirected navigation before screenshot or text collecti
   assert.equal(evaluations, 0);
   assert.equal(closed, true);
 });
+
+function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false } = {}) {
+  const page = fakePage();
+  const calls = { closed: 0, screenshots: 0, fonts: 0 };
+  page.goto = async () => ({ ok: () => true, url: () => page.url() });
+  page.waitForTimeout = async () => {};
+  page.evaluate = async (fn) => {
+    if (fn === captureLoadingState) return { waiting: false, signedIn, signInForm, shape: '900:12' };
+    if (String(fn).includes('document.fonts.ready')) {
+      calls.fonts++;
+      if (stuckFonts) return new Promise(() => {});
+      return;
+    }
+    if (String(fn).includes('scrollHeight')) return 900;
+    return 'Fixture text';
+  };
+  page.screenshot = async () => { calls.screenshots++; return Buffer.from('fixture'); };
+  const context = { route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {},
+    addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed++; } };
+  return { browser: { newContext: async () => context }, calls };
+}
+
+test('static capture settles without authenticated navigation, but authenticated captures refuse absent navigation', async () => {
+  const unsigned = fakeCapture();
+  const result = await capture(unsigned.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20 });
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(unsigned.calls, { closed: 1, screenshots: 1, fonts: 1 });
+  const signed = fakeCapture();
+  await assert.rejects(capture(signed.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /asked for a sign-in/);
+  assert.deepEqual(signed.calls, { closed: 1, screenshots: 0, fonts: 0 });
+});
+
+test('unresolved fonts refuse capture within budget and close the context', async () => {
+  const f = fakeCapture({ signedIn: true, stuckFonts: true });
+  await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /fonts did not become ready/);
+  assert.deepEqual(f.calls, { closed: 1, screenshots: 0, fonts: 1 });
+});
