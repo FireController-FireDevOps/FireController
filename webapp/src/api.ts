@@ -1111,7 +1111,7 @@ function assessmentJSON(raw: string, allowDecimals = false): unknown {
   return value;
 }
 function reviewDisplayJSON(raw: string): unknown {
-  // levelled_off.average_score is a decimal.
+  // levelled_off's average_score is a decimal.
   const value = assessmentJSON(raw, true);
   const normalize = (pull: unknown) => {
     if (!record(pull)) return;

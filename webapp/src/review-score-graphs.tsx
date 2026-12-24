@@ -5,6 +5,7 @@ import type {
   ReviewAcceptedSeverity,
   ReviewChannel,
   ReviewLevelledOff,
+  ReviewLevelledOffChannels,
   ReviewRunCounts,
   ReviewRunSummary,
 } from './types';
@@ -224,11 +225,13 @@ function ScoreGraph({
   title,
   points,
   partial,
+  levelledOff,
   findings,
 }: {
   title: string;
   points: RoundScore[];
   partial: boolean;
+  levelledOff?: ReviewLevelledOff;
   findings(run: ReviewRunSummary): ReactNode;
 }) {
   // Kept by run, so loading earlier rounds can't move it to another round.
@@ -249,7 +252,7 @@ function ScoreGraph({
               }`
             : 'No scored rounds yet'}
         </span>
-        {since && <strong>{since}</strong>}
+        {levelledOff ? <ReviewLevelledOffLine value={levelledOff} /> : since && <strong>{since}</strong>}
       </figcaption>
       {points.length ? (
         <Bars
@@ -299,13 +302,13 @@ function ScoreGraph({
   );
 }
 
-/** Advice that recent rounds found little. The service decides it, so agents read the same thing. */
+/** Advice that a channel's recent rounds found little. The service decides it, so agents read the same thing. */
 export function ReviewLevelledOffLine({ value }: { value: ReviewLevelledOff }) {
   return (
-    <p className="review-levelled-off">
+    <span className="review-levelled-off">
       <strong>Levelled off</strong> No major in the last {value.rounds} rounds, average score{' '}
       {Number(value.average_score.toFixed(1))}
-    </p>
+    </span>
   );
 }
 
@@ -314,11 +317,13 @@ export function ReviewScoreGraphs({
   runs,
   channelTotals,
   partial,
+  levelledOff,
   findings,
 }: {
   runs: readonly ReviewRunSummary[];
   channelTotals: ReviewRunCounts;
   partial: boolean;
+  levelledOff?: ReviewLevelledOffChannels;
   /** What one round found, shown when its bar is picked. */
   findings(run: ReviewRunSummary): ReactNode;
 }) {
@@ -344,8 +349,20 @@ export function ReviewScoreGraphs({
         {partial && <span>Shows only the rounds loaded below.</span>}
       </p>
       <div className="review-score-graph-row">
-        <ScoreGraph title="Hosted CodeRabbit" points={hosted} partial={missing(hosted)} findings={findings} />
-        <ScoreGraph title="CLI CodeRabbit" points={cli} partial={missing(cli)} findings={findings} />
+        <ScoreGraph
+          title="Hosted CodeRabbit"
+          points={hosted}
+          partial={missing(hosted)}
+          levelledOff={levelledOff?.hosted}
+          findings={findings}
+        />
+        <ScoreGraph
+          title="CLI CodeRabbit"
+          points={cli}
+          partial={missing(cli)}
+          levelledOff={levelledOff?.cli}
+          findings={findings}
+        />
       </div>
     </div>
   );

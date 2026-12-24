@@ -113,7 +113,7 @@ import type {
   Project,
   ReviewGroup,
   ReviewChannel,
-  ReviewLevelledOff,
+  ReviewLevelledOffChannels,
   ReviewRunCounts,
   ReviewAttemptSummary,
   ReviewAttemptItem,
@@ -125,7 +125,7 @@ import type {
   ReviewSnapshot,
   ReviewAutoMerge,
 } from './types';
-import { acceptedSeverityForDisplay, ReviewLevelledOffLine, ReviewScoreGraphs } from './review-score-graphs';
+import { acceptedSeverityForDisplay, ReviewScoreGraphs } from './review-score-graphs';
 import { refreshEvery, retryOverloaded } from './read-retry';
 
 const pageSize = 20;
@@ -3693,7 +3693,7 @@ export function ReviewRoundHistory({
   head: string;
   expected: number;
   channelTotals: ReviewRunCounts;
-  levelledOff?: ReviewLevelledOff;
+  levelledOff?: ReviewLevelledOffChannels;
   context?: ReactNode;
 }) {
   const { key, fail } = useWorkspace();
@@ -3735,12 +3735,12 @@ export function ReviewRoundHistory({
           {null}
         </ReadState>
       )}
-      {levelledOff && <ReviewLevelledOffLine value={levelledOff} />}
       {!archive.loading && (
         <ReviewScoreGraphs
           runs={archive.items}
           channelTotals={channelTotals}
           partial={archive.hasMore}
+          levelledOff={levelledOff}
           findings={(run) => <InlineReviewFindings number={number} run={run} snapshot={archive.snapshot} />}
         />
       )}

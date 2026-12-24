@@ -265,4 +265,22 @@ describe('review score graphs', () => {
     expect(text(2 / 3)).toBe('Levelled off No major in the last 3 rounds, average score 0.7');
     expect(text(0)).toContain('average score 0');
   });
+  it('says it on the channel that levelled off, not the other one', () => {
+    const [hosted, cli] = renderToStaticMarkup(
+      <ReviewScoreGraphs
+        runs={[
+          run('h', '2026-12-04T00:00:00Z', severity(0, 0, 1), 'hosted'),
+          run('c', '2026-12-04T00:00:00Z', severity(0, 0, 1)),
+        ]}
+        channelTotals={{ hosted: 1, cli: 1, subagent: 0, manual: 0 }}
+        partial={false}
+        levelledOff={{ cli: { rounds: 3, average_score: 0 } }}
+        findings={() => null}
+      />,
+    )
+      .split('<figure')
+      .slice(1);
+    expect(hosted).not.toContain('Levelled off');
+    expect(cli).toContain('Levelled off');
+  });
 });
