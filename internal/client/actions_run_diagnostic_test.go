@@ -200,3 +200,36 @@ func TestActionsRunDiagnosticClientOrdersCompletedJobsByConclusionClass(t *testi
 		})
 	}
 }
+
+func TestActionsRunDiagnosticClientSendsWaitAndAcceptsTimeoutOnlyForOne(t *testing.T) {
+	var sent atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sent.Store(body)
+		sample := actionsRunSample()
+		sample.TimedOut = true
+		write(w, 200, sample)
+	}))
+	defer server.Close()
+	c := newClient(t, server)
+	got, err := c.ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2, WaitSeconds: 60})
+	if err != nil || !got.TimedOut || sent.Load().(map[string]any)["wait_seconds"] != float64(60) {
+		t.Fatal(got, err, sent.Load())
+	}
+	if _, err := c.ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2}); err == nil {
+		t.Fatal("timed_out accepted without a wait")
+	}
+	if _, present := sent.Load().(map[string]any)["wait_seconds"]; present {
+		t.Fatal("a plain read must stay valid for an older server")
+	}
+	for _, wait := range []int{-1, 901} {
+		if _, err := c.ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2, WaitSeconds: wait}); err == nil {
+			t.Fatal("wait outside 0-900 accepted", wait)
+		}
+	}
+}

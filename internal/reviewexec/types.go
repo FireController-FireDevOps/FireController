@@ -140,6 +140,7 @@ type Engine struct {
 	actionsDiagnosticActive  bool
 	actionsDiagnosticCurrent *actionsDiagnosticRequest
 	actionsDiagnosticProject string
+	actionsRunWaits          actionsRunWaits
 	queueSortingWrites       bool
 	restartEndsCLI           bool
 	cliParallelLimit         int64

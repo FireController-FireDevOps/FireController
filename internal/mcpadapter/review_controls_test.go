@@ -723,7 +723,7 @@ func TestInvalidArgumentsNameTheField(t *testing.T) {
 		tool, field, message string
 		args                 map[string]any
 	}{
-		{"review_adjudication_read", "evidence_id", "evidence_id must be a string, matching ^review_evidence_[a-f0-9]{32}$, exactly 48 characters long.", map[string]any{"evidence_id": cut}},
+		{"review_adjudication_read", "evidence_id", "evidence_id must be a string, matching ^(review_evidence_)?[a-f0-9]{32}$, at most 48 characters long.", map[string]any{"evidence_id": cut}},
 		{"review_adjudication_read", "evidence_id", "evidence_id is required.", map[string]any{}},
 		{"review_evidence_read", "finding_limit", "finding_limit must be an integer from 1 through 100.", map[string]any{"evidence_id": full, "finding_limit": 0}},
 		{"review_evidence_read", "", "An undeclared field was sent.", map[string]any{"evidence_id": full, "findings": 3}},
