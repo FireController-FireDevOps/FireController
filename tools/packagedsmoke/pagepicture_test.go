@@ -443,6 +443,42 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	}
 }
 
+func pictureBrowserWrapperScript(marker, executable string) string {
+	return fmt.Sprintf("#!/bin/sh\nif [ ! -e %s ]; then : > %s; exec /bin/sleep 60; fi\nexec %s \"$@\"\n",
+		runSelectionShellQuote(marker), runSelectionShellQuote(marker), runSelectionShellQuote(executable))
+}
+
+func TestPictureBrowserWrapperQuotesPaths(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "O'Neil files")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	wrapper, marker, executable := filepath.Join(dir, "browser'wrapper"), filepath.Join(dir, "started'once"), filepath.Join(dir, "fake'browser")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wrapper, []byte(pictureBrowserWrapperScript(marker, executable)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// First start must create the intended marker and enter the controlled sleep;
+	// the context kills that process without waiting for a real browser.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, wrapper).CombinedOutput(); ctx.Err() != context.DeadlineExceeded {
+		t.Fatalf("first wrapper did not hang: %v %q", err, output)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("first wrapper did not create the exact marker", err)
+	}
+	// A later invocation executes the inert fake binary, preserving arguments.
+	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, wrapper, "two words", "O'Neil").CombinedOutput()
+	if err != nil || string(output) != "two words\nO'Neil\n" {
+		t.Fatalf("recovery wrapper output %q: %v", output, err)
+	}
+}
+
 // TestPagePictureServiceRecoversFromAStuckBrowser: a browser that never starts,
 // or stops answering, costs its own picture only and does not hold up the next.
 func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
@@ -477,7 +513,7 @@ func TestPagePictureServiceRecoversFromAStuckBrowser(t *testing.T) {
 	}
 	// The first start hangs, later ones are the real browser.
 	wrapper, marker := filepath.Join(in.private, "browser"), filepath.Join(in.private, "started")
-	script := fmt.Sprintf("#!/bin/sh\nif [ ! -e '%s' ]; then : > '%s'; exec /bin/sleep 60; fi\nexec '%s' \"$@\"\n", marker, marker, executable)
+	script := pictureBrowserWrapperScript(marker, executable)
 	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
