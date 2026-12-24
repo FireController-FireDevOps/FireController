@@ -11,7 +11,7 @@ node tools/pageshot/pageshot.mjs 'settings?section=reviews' --scroll-to 'Git fet
 node tools/pageshot/pageshot.mjs delivery --project other-project
 ```
 
-It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. `--help` lists the options.
+It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. The picture and text are separate, bounded browser observations of the same settled main-frame route. Matching text and layout before and after the picture detects ordinary changes, not every transient update; this is not an atomic renderer or application snapshot. `--help` lists the options.
 
 Agents connected to a controller that has page pictures turned on can instead call the [`page_picture` tool](../../docs/page-pictures.md). `capture.mjs` takes the picture for both; `service.mjs` is the browser service behind the tool.
 
