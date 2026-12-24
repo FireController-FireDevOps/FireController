@@ -356,9 +356,15 @@ add('Many review rounds', (n) => {
     );
   const items = [
     ...rounds('hosted', 480, [0, 0, 1, 0, 2, 1, 3, 5, 6]),
-    ...rounds('cli', 104, [0, 1, 0, 2, 1, 0, 3, 1, 4, 2, 0, 3, 5, 2, 1, 3, 4, 2, 5, 3, 4, 1, 5, 3, 6, 4, 2, 5, 6, 4]),
+    ...rounds('cli', 104, [0, 0, 0, 2, 1, 0, 3, 1, 4, 2, 0, 3, 5, 2, 1, 3, 4, 2, 5, 3, 4, 1, 5, 3, 6, 4, 2, 5, 6, 4]),
   ].sort((a, b) => Date.parse(b.finished_at) - Date.parse(a.finished_at));
-  return { runs: items, hosted: { used: 9, ...unlimited }, cli: { used: 30, ...unlimited } };
+  return {
+    runs: items,
+    hosted: { used: 9, ...unlimited },
+    cli: { used: 30, ...unlimited },
+    // CLI has gone quiet while Hosted found a major two rounds ago.
+    extra: { levelled_off: { cli: { rounds: 3, average_score: 0 } } },
+  };
 });
 add('Every kind of review result', (n) => {
   const items = [
