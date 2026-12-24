@@ -95,7 +95,7 @@ Deploys keep instance health on without a flag: `tools/deploy/deploy_host.py` en
 
 ### Phone alerts
 
-Every alert the phone topic accepted, test alerts included, is recorded with its time, title, text and issue, so agents see what the user sees. The newest 200 are kept, for 90 days. The **Health** tab, `fc health phone-alerts` and `health_phone_alerts_list` show them to those who can see health issues. One alert can't be in the list: the [outside monitor's](#heartbeats) "site down".
+Every alert the phone topic accepted, test alerts included, is recorded with its time, title, text and issue, so agents see what the user sees. The title says in plain words what is wrong; the text ends with the kind. The newest 200 are kept, for 90 days. The **Health** tab, `fc health phone-alerts` and `health_phone_alerts_list` show them to those who can see health issues. One alert can't be in the list: the [outside monitor's](#heartbeats) "site down".
 
 ## Operator duties
 

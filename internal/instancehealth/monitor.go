@@ -1082,10 +1082,10 @@ func (m *Monitor) push(ctx context.Context, now time.Time) error {
 		if issue.ID == "" {
 			continue
 		}
-		title, priority, body := "FireController critical: "+issue.Name(), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
+		title, priority, body := phoneTitle(issue), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+". Kind "+issue.Name()+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
-			title, priority, body, column = "FireController cleared: "+issue.Name(), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
+			priority, body, column = "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+". Kind "+issue.Name()+".", "clear_pushed_at"
 		}
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failed, err)

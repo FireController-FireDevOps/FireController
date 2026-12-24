@@ -595,6 +595,14 @@ const computer = (
   events: events.map(([at, state, saw, did]) => ({ at: ago(at), state, saw, did })),
 });
 const fault = issue('controller_fault', 'warning', 'A review was imported twice.', { subject: 'reviews' });
+const phoneTitles: Record<string, string> = {
+  disk_low: 'Server disk nearly full',
+  backup_offsite: 'Offsite backup late or failing: Cloud storage',
+  coderabbit_chat_limit: 'CodeRabbit chat limit reached: demo',
+  computer_quiet: 'Computer not responding: studio',
+  branch_ci_failed: 'Checks failing on a shared branch',
+  stuck_review_operation: 'Code review stuck',
+};
 const issues = [
   issue('disk_low', 'critical', 'The data disk has 9% free.'),
   issue('backup_offsite', 'critical', 'No copy has finished for 2 days.', {
@@ -618,6 +626,7 @@ const issues = [
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
   issue('overload', 'warning', 'Some reads were refused.'),
   issue('overload', 'warning', '3 GitHub deliveries were refused.', { subject: 'webhooks' }),
+  issue('ci_read_failed', 'warning', 'Required CI could not be read for 2 PRs since 09:10 UTC.'),
   issue('wake_failed', 'warning', 'A worker could not be woken.'),
   issue('wake_stuck', 'warning', 'A worker was woken but has not answered.'),
   issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: 'main' }),
@@ -808,7 +817,7 @@ export const gallery: DemoProject = {
         .map((item, index) => ({
           id: 40 - index,
           sent_at: ago(20 + index * 5 * hours),
-          title: `FireController critical: ${item.kind}`,
+          title: phoneTitles[item.kind] ?? 'FireController needs attention',
           priority: 'urgent',
           body: item.detail,
           issue_id: item.id,
