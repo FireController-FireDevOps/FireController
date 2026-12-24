@@ -1162,7 +1162,7 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 // Planning can move on to a distinct unattempted PR without treating an
 // operation's state transition as a reason to recreate that operation. A
 // selected PR is suppressed by its own semantic basis, independently of peers.
-func automaticPlanningBasis(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string) (string, bool, error) {
+func (e *Engine) automaticPlanningBasis(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string) (string, bool, error) {
 	return e.automaticPlanningBasisChannel(ctx, tx, project, c, ignoreSelection, "hosted")
 }
 
