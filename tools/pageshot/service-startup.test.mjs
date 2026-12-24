@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import test from 'node:test';
+
+async function fixture(t, stuck) {
+  const directory = await mkdtemp(join(tmpdir(), 'pageshot-service-'));
+  await copyFile(new URL('./service.mjs', import.meta.url), join(directory, 'service.mjs'));
+  await writeFile(join(directory, 'capture.mjs'), `
+export const SIZES = { desktop: {} };
+let launches = 0;
+export async function launch() {
+  const n = ++launches;
+  console.log('launch', n);
+  if (n === 1) await ${stuck ? 'new Promise(() => {})' : 'new Promise(resolve => setTimeout(resolve, 3700))'};
+  return {
+    isConnected: () => true,
+    async close() { console.log('closed', n); },
+  };
+}
+export async function capture() {
+  return { image: Buffer.from('image'), text: 'text', state: 'ready', page_height: 1, cut_off: false, failed_requests: [] };
+}
+`);
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const origin = 'http://127.0.0.1';
+  const child = spawn(process.execPath, [join(directory, 'service.mjs')], {
+    env: { ...process.env, FC_PAGE_PICTURE_ORIGIN: origin, FC_PAGE_PICTURE_PORT: String(port), FC_PAGE_PICTURE_LIMIT_MS: '500', FC_PAGE_PICTURE_IDLE_MS: '60000' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let log = '';
+  child.stdout.on('data', data => { log += data; });
+  child.stderr.on('data', data => { log += data; });
+  const exiting = once(child, 'exit');
+  t.after(async () => {
+    child.kill();
+    await exiting;
+    await rm(directory, { recursive: true, force: true });
+  });
+  const waitFor = async expected => {
+    const deadline = Date.now() + 6000;
+    while (!log.includes(expected) && Date.now() < deadline) await delay(20);
+    assert.ok(log.includes(expected), log);
+  };
+  await waitFor('Page picture service ready');
+  const request = () => fetch(origin + ':' + port + '/capture', {
+    method: 'POST',
+    body: JSON.stringify({
+      origin, path: '/projects/project_one', size: 'desktop', cookie_name: 'fc-local-browser-' + 'a'.repeat(32),
+      cookie_value: 'valid', session_id: 'a'.repeat(32), project_id: 'project_one', instance_id: 'instance_one',
+      expires_at: new Date(Date.now() + 60000).toISOString(), worker_id: 'worker_one',
+    }),
+  });
+  return { request, waitFor, exiting, log: () => log };
+}
+
+test('late startup holds exclusive custody until late browser close, then accepts a new capture', async t => {
+  const f = await fixture(t, false);
+  assert.equal((await f.request()).status, 502);
+  // During the existing 3s cleanup grace, startup remains unresolved.
+  // The subsequent request must not launch another browser while it owns custody.
+  const second = f.request();
+  await f.waitFor('closed 1');
+  const reply = await second;
+  // It may run after the late close, but not before.
+  if (reply.status === 502) assert.equal((await f.request()).status, 200);
+  else assert.equal(reply.status, 200);
+  await f.waitFor('launch 2');
+  assert.ok(f.log().indexOf('closed 1') < f.log().indexOf('launch 2'), f.log());
+});
+
+test('an unresolved startup exits the isolated service with no second launch', { timeout: 10000 }, async t => {
+  const f = await fixture(t, true);
+  assert.equal((await f.request()).status, 502);
+  const second = f.request().catch(() => null);
+  const [code] = await f.exiting;
+  assert.equal(code, 1);
+  await second;
+  assert.ok(!f.log().includes('launch 2'), f.log());
+});

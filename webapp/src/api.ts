@@ -303,6 +303,10 @@ const compactPreviewKeys = ['progress_summary', 'blocker', 'progress_truncated',
 function validSummary(value: unknown): value is JobSummary {
   return record(value) && keys(value, ['id', 'title', 'worker_id', 'status', 'revision'], compactPreviewKeys) && (!compactPreviewKeys.some(key => Object.hasOwn(value, key)) || checkpointText(value.progress_summary, 240, false) && checkpointText(value.blocker, 240, false) && typeof value.progress_truncated === 'boolean' && typeof value.blocker_truncated === 'boolean') && id(value.id) && contentText(value.title, 240) && jobOwner(value.worker_id) && typeof value.status === 'string' && jobStatuses.has(value.status) && Number.isSafeInteger(value.revision) && Number(value.revision) > 0;
 }
+// Retained Changes job IDs follow the service primary-ID contract.
+function retainedChangeJobID(value: unknown): value is string {
+  return contentText(value, 128) && value !== "." && value !== ".." && !/[\/\\%?#\p{White_Space}\p{Cc}]/u.test(value);
+}
 // Blocker IDs describe retained rows, not browser navigation selectors.
 function retainedBlockerID(value: unknown): value is string {
   return contentText(value, 128) && value !== '.' && value !== '..' && !/[\/\\%?#\p{White_Space}\p{Cc}]/u.test(value);
@@ -1263,7 +1267,7 @@ export class Api {
 
   async changes(signal?: AbortSignal): Promise<JobChanges> {
     const value = await this.finiteGet(this.projectRoute('changes'), signal, undefined, 5 << 20, assessmentJSON);
-    if (!record(value) || !keys(value, ['project_id', 'days', 'items'], ['truncated']) || value.project_id !== this.projectId || value.days !== 14 || value.truncated !== undefined && typeof value.truncated !== 'boolean' || !Array.isArray(value.items) || value.items.length > 300 || value.truncated === true && value.items.length !== 300 || !value.items.every(item => record(item) && keys(item, ['job_id', 'title', 'body', 'at'], ['at_is_latest_possible_start']) && (item.at_is_latest_possible_start === undefined || typeof item.at_is_latest_possible_start === 'boolean') && id(item.job_id) && contentText(item.title, 240) && !/^\p{White_Space}*$/u.test(item.title) && !/\p{Cc}/u.test(item.title) && checkpointText(item.body, 2000, true) && validRetainedDecisionTimestamp(item.at)) || !conforms(value, 'JobChanges'))
+    if (!record(value) || !keys(value, ['project_id', 'days', 'items'], ['truncated']) || value.project_id !== this.projectId || value.days !== 14 || value.truncated !== undefined && typeof value.truncated !== 'boolean' || !Array.isArray(value.items) || value.items.length > 300 || value.truncated === true && value.items.length !== 300 || !value.items.every(item => record(item) && keys(item, ['job_id', 'title', 'body', 'at'], ['at_is_latest_possible_start']) && (item.at_is_latest_possible_start === undefined || typeof item.at_is_latest_possible_start === 'boolean') && retainedChangeJobID(item.job_id) && contentText(item.title, 240) && !/^\p{White_Space}*$/u.test(item.title) && !/\p{Cc}/u.test(item.title) && checkpointText(item.body, 2000, true) && validRetainedDecisionTimestamp(item.at)) || !conforms(value, 'JobChanges'))
       throw new ApiError('invalid_response', 'The service returned an invalid list of changes.');
     for (let i = 1; i < value.items.length; i++) if (compareRetainedInstants(value.items[i].at, value.items[i-1].at) > 0) throw new ApiError('invalid_response', 'The service returned changes out of order.');
     return value;

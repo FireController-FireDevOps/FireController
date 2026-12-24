@@ -504,7 +504,20 @@ func splitInvocationOptions(args []string) (invocation, []string, bool) {
 	remaining := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		argument := args[i]
-		// Checklist item is the command with a literal end-of-options marker.
+		// Search accepts option-looking query words after a literal marker.
+		// A marker consumed as a search option value is not an option boundary.
+		if len(remaining) >= 2 && remaining[0] == "search" && searchOperation(remaining[1]) {
+			if argument == "--" {
+				remaining = append(remaining, args[i:]...)
+				break
+			}
+			if (argument == "--limit" || argument == "--cursor") && i+1 < len(args) && args[i+1] == "--" {
+				remaining = append(remaining, argument, args[i+1])
+				i++
+				continue
+			}
+		}
+		// Checklist item also accepts a literal end-of-options marker.
 		// Other subcommands may consume "--" as an ordinary option value.
 		if len(remaining) >= 2 && remaining[0] == "jobs" && remaining[1] == "checklist-item" {
 			if argument == "--" {

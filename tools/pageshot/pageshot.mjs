@@ -32,7 +32,8 @@ const LOOPBACK = ['127.0.0.1', 'localhost', '[::1]'];
 async function privateFile(file, limit, what) {
   let handle;
   try {
-    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // Open nonblocking so a FIFO cannot stall before the descriptor's regular-file check.
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0));
     const info = await handle.stat();
     if (!info.isFile() || info.size > limit || (info.mode & 0o077) !== 0) throw new Error();
     return await handle.readFile('utf8');

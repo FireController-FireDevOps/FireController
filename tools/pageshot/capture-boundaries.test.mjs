@@ -98,12 +98,13 @@ test('capture rejects a redirected navigation before screenshot or text collecti
   assert.equal(closed, true);
 });
 
-function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false } = {}) {
+function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '' } = {}) {
   const page = fakePage();
   const calls = { closed: 0, screenshots: 0, fonts: 0 };
   page.goto = async () => ({ ok: () => true, url: () => page.url() });
   page.waitForTimeout = async () => {};
   page.evaluate = async (fn) => {
+    if (fn === captureLoadingState ? stuck === 'loading' : (String(fn).includes('scrollHeight') && stuck === 'height') || (String(fn).includes('body.innerText') && stuck === 'text')) return new Promise(() => {});
     if (fn === captureLoadingState) return { waiting: false, signedIn, signInForm, shape: '900:12' };
     if (String(fn).includes('document.fonts.ready')) {
       calls.fonts++;
@@ -133,4 +134,19 @@ test('unresolved fonts refuse capture within budget and close the context', asyn
   const f = fakeCapture({ signedIn: true, stuckFonts: true });
   await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /fonts did not become ready/);
   assert.deepEqual(f.calls, { closed: 1, screenshots: 0, fonts: 1 });
+});
+
+test('local copy of a protected Controller without a key refuses its sign-in form', async () => {
+  const local = fakeCapture({ signInForm: true });
+  await assert.rejects(capture(local.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20 }), /asked for a sign-in/);
+  assert.deepEqual(local.calls, { closed: 1, screenshots: 0, fonts: 0 });
+});
+
+test('hanging loading, height and text evaluation end safely and close the context', async () => {
+  for (const stuck of ['loading', 'height', 'text']) {
+    const f = fakeCapture({ signedIn: true, stuck });
+    await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /Page capture timed out/);
+    assert.equal(f.calls.closed, 1);
+    assert.equal(f.calls.screenshots, stuck === 'text' ? 1 : 0);
+  }
 });
