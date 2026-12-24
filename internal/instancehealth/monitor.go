@@ -789,7 +789,9 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	// Reported below as an import fault, sooner and whatever its check run says.
 	importBlocked := `o.channel='hosted' AND o.state='uncertain' AND o.reason='hosted_finished_inventory_unproven' AND NOT ` + reviewexec.HostedPullClosedSQL("o")
 	const laneCutoff = `CASE WHEN o.channel='hosted' AND o.state IN ('active','uncertain') THEN ? ELSE ? END`
-	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at`+stuckOperationFrom+`
+	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at,o.project_id,
+ o.reason IN ('capture_invalid','coverage_incomplete','execution_interrupted') AND EXISTS(SELECT 1 FROM review_execution_evidence v WHERE v.attempt_id=o.attempt_id),
+ coalesce((SELECT r.execution_ended_at FROM review_execution_reservations r WHERE r.attempt_id=o.attempt_id AND r.action_class='cli'),'')`+stuckOperationFrom+`
  WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<? AND NOT (`+importBlocked+`)
  AND o.updated_at<(`+laneCutoff+`)
  AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=(`+laneCutoff+`))
@@ -807,14 +809,19 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, channel, state, updated string
+		var id, project, channel, state, updated, projectID, ended string
 		var pull int64
-		if err = rows.Scan(&id, &project, &pull, &channel, &state, &updated); err != nil {
+		var settleable bool
+		if err = rows.Scan(&id, &project, &pull, &channel, &state, &updated, &projectID, &settleable, &ended); err != nil {
 			return f, err
 		}
 		age := duration(now.Sub(parse(updated)))
 		if channel == "hosted" && (state == "active" || state == "uncertain") {
 			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a proven CodeRabbit publication or a confirmed running check. Check the original review on GitHub.", project, pull, state, age)})
+			continue
+		}
+		if channel == "cli" && state == "uncertain" && settleable {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", coordinatorOf: projectID, coordinatorSteps: cliEndSteps(id, ended != ""), detail: fmt.Sprintf("%s PR #%d: a CLI review stopped %s ago with an incomplete result. %s Only this PR's CLI reviews wait.", project, pull, age, cliEnded(now, ended))})
 			continue
 		}
 		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the %s review has been %s with no change for %s and no live observer activity.", project, pull, channelName(channel), state, age)})

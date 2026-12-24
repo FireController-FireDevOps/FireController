@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
@@ -26,7 +27,7 @@ func tellCoordinator(ctx context.Context, tx *sql.Tx, ops operators, issue Issue
 	if err != nil || worker == "" || worker == except || project == ops.home && slices.Contains(ops.workers, worker) {
 		return err
 	}
-	body := short(fmt.Sprintf("FireController: %s %s You get this once, as this project's coordinator, and it goes away by itself when the problem clears. Condition %s.", issue.Detail, steps, issue.ID), 2000)
+	body := short(fmt.Sprintf("FireController: %s %s You get this once, as this project's coordinator, and it goes away by itself when the problem clears. If a step is refused, report that once with health_issue_report (kind controller_fault). Condition %s.", issue.Detail, steps, issue.ID), 2000)
 	_, err = inbox.PublishHealthNotice(ctx, tx, core.Scope{ProjectID: project, PrincipalID: servicePrincipal}, "health:"+issue.ID+":coordinator:"+worker, worker, body, issue.ID, true)
 	return err
 }
@@ -56,6 +57,23 @@ func tellWakeCoordinator(ctx context.Context, tx *sql.Tx, ops operators, issue I
 // could not read, or read only in part, without waiting for a fix.
 func unreadSteps(attempt string) string {
 	return fmt.Sprintf("You don't have to wait for a FireController fix. What to do: read CodeRabbit's comments with review_hosted_unread_read (attempt_id %s); record the findings that are missing with review_subagent_record and decide them as usual; then let the PR carry on with review_hosted_release. On the website: the PR's Attempts, \"Couldn’t read\".", attempt)
+}
+
+// cliEnded says whether FireController saw a CLI review's process end.
+func cliEnded(now time.Time, ended string) string {
+	if ended == "" {
+		return "FireController did not see its process end, so it may still be running."
+	}
+	return "Its process ended " + ago(now, ended) + ", so nothing is still running."
+}
+
+// cliEndSteps tells the coordinator how to clear a CLI review whose result is
+// incomplete, which depends on whether its process is known to have ended.
+func cliEndSteps(operation string, ended bool) string {
+	if ended {
+		return fmt.Sprintf("What to do: read it with review_operation_read (operation_id %s), then settle it with review_attempt_settle: the settlement_target values, external_action_stopped true, and process_ended_at as the evidence_reference. The PR can then be reviewed again.", operation)
+	}
+	return fmt.Sprintf("What to do: don't settle it on a guess. Ask someone with access to the server to check that the review's process is gone, then settle it with review_attempt_settle (operation_id %s in review_operation_read gives the settlement_target values).", operation)
 }
 
 // withdrawCoordinatorCopies clears an issue's messages outside its own project.

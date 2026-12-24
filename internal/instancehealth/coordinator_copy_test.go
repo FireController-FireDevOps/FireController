@@ -72,4 +72,22 @@ func TestCoordinatorIsToldHowToClearItsOwnProblem(t *testing.T) {
 		t.Fatal(err)
 	}
 	told("review_hosted_unread_read (attempt_id attempt-partly)", 1, 0)
+
+	// An incomplete CLI review: whether its process ended decides the steps.
+	old := now.Add(-3 * time.Hour).Format(time.RFC3339Nano)
+	for i, ended := range []string{old, ""} {
+		id := []string{"ended", "unseen"}[i]
+		exec(`INSERT INTO review_operations (id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at,capability_fingerprint,policy_revision)
+ VALUES (?1,?2,'',?3,1,?4,'cli',?5,'uncertain',1,'coverage_incomplete','attempt-'||?1,?6,?6,'',1)`, id, f.other, builder, 5+i, strings.Repeat("a", 40), old)
+		exec(`INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id) VALUES('attempt-'||?1,?1,?2,'coderabbit','a','uncertain',3,'null','','')`, id, f.other)
+		exec(`INSERT INTO review_execution_evidence(id,attempt_id,operation_id,project_id,body_json,fingerprint) VALUES('evidence-'||?1,'attempt-'||?1,?1,?2,'{}','')`, id, f.other)
+		exec(`INSERT INTO review_execution_reservations(attempt_id,provider,account,action_class,repository_id,pull_number,execution_ended_at) VALUES('attempt-'||?1,'coderabbit','a','cli',2,?2,?3)`, id, 5+i, ended)
+	}
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	told("operation_id ended), then settle it", 1, 1)
+	told("so nothing is still running", 1, 1)
+	told("so it may still be running", 1, 1)
+	told("don't settle it on a guess", 1, 1)
 }
