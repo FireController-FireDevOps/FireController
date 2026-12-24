@@ -258,21 +258,31 @@ export async function capture(browser, { origin, target, size, full = false, coo
         stop('The page asked for a sign-in. The view-only key may not cover this project.');
       return frame;
     };
+    const readText = async () => {
+      requireFrameIdentity();
+      const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
+      requireFrameIdentity();
+      return text;
+    };
     for (let attempt = 0; attempt < 2; attempt++) {
       const before = await readFrame();
       const { height, scrolled, scrolledX } = before;
+      const beforeText = await readText();
       const remaining = captureDeadline - Date.now();
       if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
       const image = await page.screenshot({
         timeout: remaining,
         ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
       });
-      requireFrameIdentity();
-      const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
+      const text = await readText();
       const after = await readFrame();
       if (before.waiting || after.waiting) state = 'still-loading';
-      if (height !== after.height || (!full && (scrolled !== after.scrolled || scrolledX !== after.scrolledX))) {
-        if (attempt === 1) stop('The page layout changed during capture. No picture was taken.');
+      const layoutChanged = height !== after.height || (!full && (scrolled !== after.scrolled || scrolledX !== after.scrolledX));
+      // Same-sized live updates can change the meaning of the picture without changing its geometry.
+      if (layoutChanged || beforeText !== text) {
+        if (attempt === 1) stop(layoutChanged
+          ? 'The page layout changed during capture. No picture was taken.'
+          : 'The page text changed during capture. No picture was taken.');
         state = 'still-loading';
         continue;
       }
