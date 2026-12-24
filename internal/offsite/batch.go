@@ -29,6 +29,7 @@ type BatchConfig struct {
 	Configs      []string `json:"configs"`
 	MinFreeBytes int64    `json:"min_free_bytes"`
 	configPath   string
+	health       *batchHealth
 }
 type BatchDestinationResult struct {
 	Index  int    `json:"index"`
@@ -58,6 +59,7 @@ type batchPreparation struct {
 	floor          int64
 	space          func(string) (uint64, error)
 	verified       map[Receipt]bool
+	started        func() // the current destination's attempt is on record
 }
 
 func (p *batchPreparation) selectSource(ctx context.Context, c Config) (_ backup.Summary, _ bool, err error) {
@@ -412,6 +414,7 @@ func PushBatch(ctx context.Context, path string) (BatchResult, error) {
 	if err != nil {
 		return BatchResult{}, err
 	}
+	b.health = loadBatchHealth(b)
 	return pushBatch(ctx, b, configs, nil)
 }
 
@@ -675,9 +678,11 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 			tr = transports[i]
 		}
 		shared.destination = i
+		shared.started = func() { b.health.report(ctx, i) }
 		finish := beginBatchPhase(ctx, i, "destination")
 		r, e := pushPrepared(ctx, c, tr, shared)
 		finish(e)
+		b.health.report(ctx, i)
 		item := BatchDestinationResult{Index: i, Result: r}
 		if deployInterrupted(ctx, e) || r.State == backupphase.CancelledByDeploy {
 			item.Result.State = backupphase.CancelledByDeploy

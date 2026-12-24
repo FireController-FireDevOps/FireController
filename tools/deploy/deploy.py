@@ -851,6 +851,8 @@ def find_go(settings=None):
 
 RESTORE_PROOF = ("restore_proof.py", "firecontroller-restore-proof.service", "firecontroller-restore-proof.timer")
 BATCH_QUEUE = "90-restore-proof-queue.conf"
+# The copy of the backup key, note and set-up files, as the batch's last step.
+BACKUP_KEY = ("backup_key.py", "95-backup-key.conf")
 RESTORE_PROOF_TIMEOUT = "90-restore-proof-timeout.conf"
 NEEDRESTART = "firecontroller-needrestart.conf"
 DATABASE_COPIES = "firecontroller-database-copies.conf"
@@ -900,11 +902,12 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
     """
     local = tmp / "restore-proof"
     local.mkdir()
-    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] + [("tools/heartbeat/", f) for f in HEARTBEAT]
+    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] + [("tools/heartbeat/", f) for f in HEARTBEAT] \
+        + [("tools/recovery/", f) for f in BACKUP_KEY]
     for directory, filename in sources:
         with (local / filename).open("wb") as stream:
             run(git + ["show", source + ":" + directory + filename], stdout=stream)
-        if filename.endswith(".service"):
+        if filename.endswith(".service") or filename == BACKUP_KEY[1]:
             # The unit names its paths and public origin literally; point them at this host.
             unit = local / filename
             unit.write_text(unit.read_text().replace(DATA_ROOT, data_root).replace(HEARTBEAT_URL, url))
@@ -921,6 +924,9 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
         "install -m 0700 " + staged[HEARTBEAT[0]] + " " + shlex.quote(data_root + "/operator-health-tools/heartbeat.py"),
         "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:] + HEARTBEAT[1:]) + " /etc/systemd/system/",
         "install -D -m 0644 " + staged[BATCH_QUEUE] + " /etc/systemd/system/firecontroller-offsite-batch.service.d/" + BATCH_QUEUE,
+        # The script first: the drop-in names it.
+        "install -m 0500 " + staged[BACKUP_KEY[0]] + " " + shlex.quote(data_root + "/operator-offsite-v1/" + BACKUP_KEY[0]),
+        "install -D -m 0644 " + staged[BACKUP_KEY[1]] + " /etc/systemd/system/firecontroller-offsite-batch.service.d/" + BACKUP_KEY[1],
         "install -D -m 0644 " + staged[RESTORE_PROOF_TIMEOUT] + " /etc/systemd/system/firecontroller-restore-proof.service.d/" + RESTORE_PROOF_TIMEOUT,
         # Library upgrades must not restart a running offsite batch or proof.
         "install -D -m 0644 " + staged[NEEDRESTART] + " /etc/needrestart/conf.d/" + NEEDRESTART,
