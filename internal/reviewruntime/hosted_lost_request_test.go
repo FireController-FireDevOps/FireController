@@ -84,7 +84,14 @@ func TestFoundOrUnreadableHostedRequestIsNotLost(t *testing.T) {
 	if err != nil || got.TriggerCommentID != 200 {
 		t.Fatal(got, err)
 	}
-	if released, err := f.engine.ReleaseLostHosted(t.Context(), f.project, a.ID, a.Revision, time.Now().Add(9*time.Minute)); err == nil || released {
-		t.Fatal("a confirmed request was released", err)
+	// Two late readings that still miss it can't release it.
+	for _, after := range []time.Duration{9 * time.Minute, 20 * time.Minute} {
+		if released, err := f.engine.ReleaseLostHosted(t.Context(), f.project, a.ID, a.Revision, time.Now().Add(after)); released {
+			t.Fatal("a confirmed request was released", after, err)
+		}
+	}
+	var state string
+	if err := f.store.DB().QueryRow(`SELECT state FROM review_operations WHERE id=?`, a.OperationID).Scan(&state); err != nil || state == "failed" {
+		t.Fatal("the confirmed review did not carry on", state, err)
 	}
 }
