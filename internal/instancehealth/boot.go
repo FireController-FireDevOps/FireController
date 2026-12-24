@@ -112,7 +112,7 @@ func (b *Boot) ReportPrevious(ctx context.Context) error {
 			detail += fmt.Sprintf(" The last startup phase recorded was %s.", stage)
 		}
 		if recent > 1 {
-			detail += fmt.Sprintf(" %d unclean starts in the last hour.", recent)
+			detail += fmt.Sprintf(" %d unclean starts within an hour.", recent)
 		}
 		return reconcile(ctx, tx, b.started, []finding{{kind: "unclean_restart", ok: true, problems: []observation{{kind: "unclean_restart", severity: severity, detail: detail, repeat: true}}, resolveAfter: uncleanResolveAfter}})
 	})

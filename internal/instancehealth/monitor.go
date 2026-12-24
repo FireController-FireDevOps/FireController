@@ -272,6 +272,11 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
 			return err
 		}
+		// A crash loop is critical while it lasts, not for the day its record
+		// stays open.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='warning' WHERE state='open' AND severity='critical' AND kind='unclean_restart' AND last_seen_at<=?`, stamp(now.Add(-crashLoopWindow))); err != nil {
+			return err
+		}
 		return pruneResolved(ctx, tx, now)
 	})
 	if err == nil {
