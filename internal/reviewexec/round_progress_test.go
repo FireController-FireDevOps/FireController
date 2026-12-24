@@ -490,6 +490,7 @@ func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, posting)
 	for _, channel := range readProgress(t, f, 2).Items[0].Channels {
 		if channel.Epoch != 1 || channel.Pending != 1 || channel.Used != 0 {
 			t.Fatal("startup fixture lacks current-epoch pending work", channel)

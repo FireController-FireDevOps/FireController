@@ -581,17 +581,17 @@ One rule decides what happens to a review that a restart, a stop or a refused lo
 
 | Last durable fact | What happens |
 | --- | --- |
-| Nothing paid was sent: the attempt was still preparing | The same request returns to its queue, with its identity, place, requester, options and any cooldown. The next attempt repeats every check, so a closed PR, a moved head or a finished round still stops it. |
+| Nothing paid was sent: the attempt was still preparing, or was admitted and never recorded its launch | The same request returns to its queue, with its identity, place, requester, options and any cooldown. The next attempt repeats every check, so a closed PR, a moved head or a finished round still stops it. |
 | Only the free allowance question is out: its comment is confirmed, no answer is retained, and that question's [reply wait](behaviour-register.md#b01-hosted-reply-wait-backs-off-then-re-asks-once) can still run for more than a minute | The request holds as `hosted_allowance_reply_pending` and keeps watching that same question, with the deadline counted from the question. Otherwise the first row applies. |
-| A review may have been sent: the attempt was admitted | It is only watched and recovered. It keeps its reservation and is never sent again. |
+| A review may have been sent: the launch was recorded | It is only watched and recovered. It keeps its reservation and is never sent again. |
 
-A graceful stop during preparation decides nothing; it leaves the attempt as a killed process would, and startup applies the rule. When the database refuses a local write under load, a known result is recorded again after a short pause, and a preparation without one is settled by the same rule. The daemon and its other reviews keep running. Only the worker that owned the attempt does this, after its driver returned. An attempt that turns out to be admitted, a provider answer that could not be retained, and any other storage fault still stop the daemon for startup recovery.
+A graceful stop before the launch decides nothing; it leaves the attempt as a killed process would, and startup applies the rule. When the database refuses a local write under load, a known result is recorded again after a short pause, and an attempt without one, or whose launch could not be recorded, is settled by the same rule. The daemon and its other reviews keep running. If an unrecorded launch still cannot be settled after about 45 seconds of retries, that request ends as `failed` / `admission_changed`, unsent, rather than stopping the daemon. Only the worker that owned the attempt does this, after its driver returned. An attempt that may have been sent, a provider answer that could not be retained, and any other storage fault still stop the daemon for startup recovery.
 
 A request returns to its queue at most three times, counted across replaced bases. After that, or when its allowance facts are damaged, it is cancelled as `supervisor_interrupted`.
 
-An admitted attempt is treated as possibly sent even when the interruption came just before sending, because nothing durable tells the two apart.
+Admission marks the operation as not launched yet, and the driver records the launch in its own commit immediately before it posts the Hosted request or starts the CLI process. If that commit fails or its outcome is unknown, the driver sends nothing. From that commit on, the review counts as possibly sent, even if the process dies before the request leaves. Only a driver with proof that nothing left, such as a stop before the CLI process started, takes the record back. An attempt from a release without this record counts as possibly sent. Any retained trace of a launch outweighs the mark. The mark is local: operation reads show an empty reason.
 
-A release from before this rule cannot validate an interrupted attempt that retains allowance facts. After rolling back to one, its backup check fails while such history exists.
+A release from before this rule cannot validate an interrupted attempt that retains allowance facts. After rolling back to one, its backup check fails while such history exists. It also treats every admitted attempt as possibly sent.
 
 ### CLI execution capacity versus unresolved results
 

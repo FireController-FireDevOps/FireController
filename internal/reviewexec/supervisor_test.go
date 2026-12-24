@@ -288,9 +288,11 @@ func TestSupervisorBusyQueueDoesNotEnterWriterAndCoordinationStaysUsable(t *test
 	}
 	r := f.enqueue(t, attemptProject, "reserved", "cli", 2, 2)
 	busy := f.start(t, attemptProject, r)
-	if _, err := f.e.Admit(context.Background(), attemptProject, busy.ID, busy.Revision, attemptAnchor(attemptProject, 2), ""); err != nil {
+	busy, err := f.e.Admit(context.Background(), attemptProject, busy.ID, busy.Revision, attemptAnchor(attemptProject, 2), "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, busy)
 	for i := range 31 {
 		f.enqueue(t, attemptProject, fmt.Sprintf("busy-%02d", i), "cli", int64(100+i), 2)
 	}
@@ -916,6 +918,7 @@ func TestSupervisorStartCommitsRecoveryBeforeReturning(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				markLaunched(t, f.e, a)
 			}
 			beforeTransitions := attemptCount(t, f.store, `SELECT count(*) FROM review_execution_transitions WHERE attempt_id=?`, a.ID)
 			driver := &controlledDriver{}

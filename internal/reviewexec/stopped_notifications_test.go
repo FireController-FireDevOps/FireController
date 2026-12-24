@@ -336,6 +336,7 @@ func TestStoppedNoticeObserverHoldAndOperatorSettlement(t *testing.T) {
 
 func TestStoppedNoticeInterruptedIssuedWorkDoesNotClaimPreparation(t *testing.T) {
 	f, a := captureAttentionFixture(t, "cli")
+	markLaunched(t, f.e, a)
 	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
 		t.Fatal(err)
 	}

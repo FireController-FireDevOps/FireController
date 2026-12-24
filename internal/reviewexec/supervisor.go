@@ -36,6 +36,8 @@ type Result struct {
 
 // Driver is an in-process operator-selected adapter, never a client-provided
 // command. The journal records intent before Dispatch can perform its action.
+// Dispatch must call Engine.BeginLaunch immediately before a paid request and
+// send nothing if it fails; until then a restart returns the request to its queue.
 type Driver interface {
 	Prepare(context.Context, Operation, Configuration, Attempt) (Preparation, error)
 	Dispatch(context.Context, Operation, Attempt, func(context.Context, string) error) (Result, error)
@@ -793,6 +795,21 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		cancel()
 		progressMu.Lock()
 		defer progressMu.Unlock()
+		unrecorded := result.Reason == LaunchUnrecordedReason
+		if (ctx.Err() != nil || unrecorded) && err == nil && result.State == "failed" && result.ExternalID == "" && e.stoppedBeforeLaunch(o.ProjectID, a) {
+			// A stop decides nothing about a request that was never sent.
+			// Startup returns it to the queue, exactly as after a kill.
+			if ctx.Err() != nil {
+				return nil
+			}
+			busy := core.Fail("overloaded", "The launch could not be recorded.", 503)
+			if e.releaseOverloadedPreparation(ctx, a, busy, busy) == nil {
+				return nil
+			}
+		}
+		if unrecorded {
+			result.Reason = "admission_changed"
+		}
 		if err != nil {
 			result = Result{State: "uncertain", Reason: "dispatch_interrupted", ExternalID: result.ExternalID}
 		}

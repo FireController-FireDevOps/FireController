@@ -209,7 +209,7 @@ func (e *Engine) rebindQueuedIntentTx(ctx context.Context, tx *sql.Tx, expected 
 
 		// A queued projection is not sufficient proof that prior external work is absent.
 		var unsafe bool
-		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_attempts a LEFT JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND NOT (a.state='cancelled' AND a.revision=2 AND a.anchor_json='null' AND a.intent='' AND a.external_id='' AND t.state IS 'cancelled' AND t.reason IS 'supervisor_interrupted') AND (a.state<>'held' OR a.anchor_json<>'null' OR a.intent<>'' OR a.external_id<>'' OR t.state IS NULL OR t.state<>'held' OR t.reason NOT IN ('allowance_exhausted','hosted_allowance_cooldown','source_rate_limit_wait','intent_source_changed')))
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_attempts a LEFT JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision WHERE a.operation_id=? AND NOT (a.state='cancelled' AND (a.revision=2 AND a.anchor_json='null' AND a.intent='' OR a.revision=3) AND a.external_id='' AND t.state IS 'cancelled' AND t.reason IS 'supervisor_interrupted') AND (a.state<>'held' OR a.anchor_json<>'null' OR a.intent<>'' OR a.external_id<>'' OR t.state IS NULL OR t.state<>'held' OR t.reason NOT IN ('allowance_exhausted','hosted_allowance_cooldown','source_rate_limit_wait','intent_source_changed')))
  OR EXISTS(SELECT 1 FROM review_execution_reservations r JOIN review_execution_attempts a ON a.id=r.attempt_id WHERE a.operation_id=?)
  OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE operation_id=?)`, o.ID, o.ID, o.ID).Scan(&unsafe)
 		if err != nil {

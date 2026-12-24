@@ -126,7 +126,8 @@ func routineAutomaticStop(ctx context.Context, tx *sql.Tx, project, operation, l
  JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision
  WHERE o.project_id=?1 AND o.id=?2 AND o.channel=?3 AND o.state=?4 AND o.reason=?5
  AND a.state=o.state AND t.state=o.state AND t.reason=o.reason AND a.provider='coderabbit'
- AND NOT EXISTS(SELECT 1 FROM review_execution_attempts other WHERE other.operation_id=o.id AND
+ AND NOT EXISTS(SELECT 1 FROM review_execution_attempts other WHERE other.operation_id=o.id
+  AND NOT (other.id<>a.id AND other.state='cancelled' AND EXISTS(SELECT 1 FROM review_execution_transitions ended WHERE ended.attempt_id=other.id AND ended.revision=other.revision AND ended.reason='`+supervisorInterruptedReason+`')) AND
    (other.intent<>'' OR other.external_id<>'' OR EXISTS(SELECT 1 FROM review_activity_evidence activity WHERE activity.attempt_id=other.id)
     OR EXISTS(SELECT 1 FROM review_execution_transitions past WHERE past.attempt_id=other.id AND
      (past.external_id<>'' OR past.state IN ('posting','uncertain') OR (past.state='active' AND (?3<>'cli' OR other.id<>a.id))))))

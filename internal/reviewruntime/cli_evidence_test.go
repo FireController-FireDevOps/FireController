@@ -562,6 +562,9 @@ func TestRetainCLIRestartBetweenCaptureAndLedgerPreservesMeasuredTimes(t *testin
 	f := newCLIEvidenceFixture(t)
 	ctx := context.Background()
 	attempt, workspace := f.startAdmitted(t, 2)
+	if err := f.engine.BeginLaunch(t.Context(), attempt); err != nil {
+		t.Fatal(err)
+	}
 	record := CaptureRecord{Capture: makeCompleteCLICapture(t, workspace, mustChangedFiles(t, f.manager, workspace)), StartedAt: time.Now().Add(-2 * time.Second).UTC(), FinishedAt: time.Now().Add(-time.Second).UTC()}
 	reference, err := f.captures.Save(ctx, attempt.ID, record)
 	if err != nil {

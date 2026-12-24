@@ -332,13 +332,20 @@ func TestOverloadedPreparationWriteDoesNotStopSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 	interruptedRequeued(t, f, before, a)
-	// An admission that did commit is never returned to the queue.
+	// An admission that did commit, but never launched, returns too.
 	a = f.start(t, attemptProject, r)
 	if _, err := f.e.Admit(t.Context(), attemptProject, a.ID, a.Revision, attemptAnchor(attemptProject, 2), ""); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.e.releaseOverloadedPreparation(t.Context(), a, core.Fail("overloaded", "busy", 503), fatal); err != nil {
+		t.Fatal(err)
+	}
+	interruptedRequeued(t, f, before, a)
+	// One that may have been sent never does.
+	a = admitForLaunch(t, f, r, "cli")
+	markLaunched(t, f.e, a)
 	if err := f.e.releaseOverloadedPreparation(t.Context(), a, core.Fail("overloaded", "busy", 503), fatal); err != fatal {
-		t.Fatal("an admitted attempt was treated as unused", err)
+		t.Fatal("a possibly sent attempt was treated as unused", err)
 	}
 	if o := cliWaitRead(t, f, r.ID); o.State != "active" || o.AttemptID != a.ID {
 		t.Fatal("an admitted attempt changed", o)

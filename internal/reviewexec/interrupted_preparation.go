@@ -26,12 +26,18 @@ const (
 var interruptedPreparationBackoff = 15 * time.Second
 
 // settleInterruptedPreparation applies the recovery rule to one attempt that
-// stopped while preparing: nothing paid was sent, so the same request returns
-// to the queue, or keeps watching the free question it already posted. It
-// grants no allowance or admission; the next attempt repeats every check.
+// stopped while preparing, or after admission but provably before its launch:
+// nothing paid was sent, so the same request returns to the queue, or keeps
+// watching the free question it already posted. It grants no allowance or
+// admission; the next attempt repeats every check.
 // False leaves the attempt for the terminal cancellation.
 func (e *Engine) settleInterruptedPreparation(ctx context.Context, tx *sql.Tx, o Operation, a Attempt, stopped time.Time) (bool, error) {
-	if o.State != "preparing" || o.AttemptID != a.ID || a.State != "preparing" || a.Revision != 1 || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" || o.Revision == math.MaxInt64 {
+	unlaunched, err := launchPending(ctx, tx, o, a)
+	if err != nil {
+		return false, err
+	}
+	preparing := o.State == "preparing" && o.AttemptID == a.ID && a.State == "preparing" && a.Revision == 1 && a.Anchor == nil && a.Intent == "" && a.ExternalID == ""
+	if !preparing && !unlaunched || o.Revision == math.MaxInt64 {
 		return false, nil
 	}
 	var evidence bool
@@ -48,7 +54,7 @@ func (e *Engine) settleInterruptedPreparation(ctx context.Context, tx *sql.Tx, o
 	}
 	now := e.sampleExecutionTime().UTC()
 	watch := false
-	if !asked.IsZero() {
+	if !asked.IsZero() && preparing {
 		generation, window, err := hostedReplyChain(ctx, tx, o.ID)
 		if err != nil {
 			return false, err
@@ -140,9 +146,9 @@ func interruptedAllowanceFacts(ctx context.Context, tx *sql.Tx, o Operation, a A
 	return err == nil, time.Time{}, err
 }
 
-// historicalInterruptedOperation restores local ownership for a preparation
-// that an interruption detached before admission. It is history only: it grants
-// no allowance and never matches an attempt that was admitted.
+// historicalInterruptedOperation restores local ownership for an attempt that
+// an interruption detached before its launch, admitted or not. It is history
+// only: it grants no allowance and never matches a possibly sent request.
 func historicalInterruptedOperation(ctx context.Context, q EvidenceQuery, o Operation, a Attempt) (Operation, bool, error) {
 	if a.State != "cancelled" || a.ID == o.AttemptID {
 		return Operation{}, false, nil
@@ -154,7 +160,17 @@ func historicalInterruptedOperation(ctx context.Context, q EvidenceQuery, o Oper
 	if reason != supervisorInterruptedReason {
 		return Operation{}, false, nil
 	}
-	if a.OperationID != o.ID || a.ProjectID != o.ProjectID || !validChannel(o.Channel) || a.Revision != 2 || a.Anchor != nil || a.Intent != "" || a.ExternalID != "" {
+	if a.OperationID != o.ID || a.ProjectID != o.ProjectID || !validChannel(o.Channel) || a.ExternalID != "" {
+		return Operation{}, false, waitUnavailable()
+	}
+	admitted := ""
+	switch {
+	case a.Revision == 2 && a.Anchor == nil && a.Intent == "":
+	case a.Revision == 3 && a.Anchor != nil && o.Channel == "hosted" && a.Intent != "":
+		admitted = "posting"
+	case a.Revision == 3 && a.Anchor != nil && o.Channel == "cli" && a.Intent == "":
+		admitted = "active"
+	default:
 		return Operation{}, false, waitUnavailable()
 	}
 	var started, ended string
@@ -162,9 +178,11 @@ func historicalInterruptedOperation(ctx context.Context, q EvidenceQuery, o Oper
 	var occupied bool
 	err := q.QueryRowContext(ctx, `SELECT p.created_at,t.created_at,(SELECT count(*) FROM review_execution_transitions WHERE attempt_id=p.attempt_id),
  EXISTS(SELECT 1 FROM review_execution_reservations WHERE attempt_id=p.attempt_id) OR EXISTS(SELECT 1 FROM review_execution_evidence WHERE attempt_id=p.attempt_id)
- FROM review_execution_transitions p JOIN review_execution_transitions t ON t.attempt_id=p.attempt_id AND t.revision=2
- WHERE p.attempt_id=? AND p.revision=1 AND p.state='preparing' AND p.reason='preparing' AND p.external_id=''
- AND t.state='cancelled' AND t.external_id=''`, a.ID).Scan(&started, &ended, &count, &occupied)
+ OR EXISTS(SELECT 1 FROM review_activity_evidence WHERE attempt_id=p.attempt_id) OR EXISTS(SELECT 1 FROM review_hosted_submission_evidence WHERE attempt_id=p.attempt_id)
+ FROM review_execution_transitions p JOIN review_execution_transitions t ON t.attempt_id=p.attempt_id AND t.revision=?2
+ WHERE p.attempt_id=?1 AND p.revision=1 AND p.state='preparing' AND p.reason='preparing' AND p.external_id=''
+ AND t.state='cancelled' AND t.external_id=''
+ AND (?3='' OR EXISTS(SELECT 1 FROM review_execution_transitions m WHERE m.attempt_id=?1 AND m.revision=2 AND m.state=?3 AND m.reason='admitted' AND m.external_id=''))`, a.ID, a.Revision, admitted).Scan(&started, &ended, &count, &occupied)
 	if err != nil {
 		return Operation{}, false, waitDependencyError(err)
 	}
@@ -172,7 +190,7 @@ func historicalInterruptedOperation(ctx context.Context, q EvidenceQuery, o Oper
 	end, endOK := attemptRecordedTime(ended)
 	created, createdOK := attemptRecordedTime(o.CreatedAt)
 	updated, updatedOK := attemptRecordedTime(o.UpdatedAt)
-	if count != 2 || occupied || !startOK || !endOK || !createdOK || !updatedOK || start.Before(created) || end.Before(start) || end.After(updated) {
+	if int64(count) != a.Revision || occupied || !startOK || !endOK || !createdOK || !updatedOK || start.Before(created) || end.Before(start) || end.After(updated) {
 		return Operation{}, false, waitUnavailable()
 	}
 	o.AttemptID, o.State, o.Reason, o.Wait = a.ID, "cancelled", reason, nil
@@ -202,11 +220,11 @@ func (e *Engine) persistOutcome(ctx context.Context, a Attempt, state, reason, e
 	}
 }
 
-// releaseOverloadedPreparation settles one unused preparation whose local write
+// releaseOverloadedPreparation settles one unsent attempt whose local write
 // was refused by load, instead of stopping the daemon and every review it is
 // running. Only the worker that owned the attempt calls it, after its driver
-// returned. Every other failure, or an attempt that is no longer preparing,
-// keeps the original failure.
+// returned. Every other failure, or an attempt that may have been sent, keeps
+// the original failure.
 func (e *Engine) releaseOverloadedPreparation(ctx context.Context, a Attempt, cause, failure error) error {
 	var refusal *core.Error
 	if !errors.As(core.NormalizeStorageError(cause), &refusal) || refusal.Code != "overloaded" {
@@ -216,7 +234,7 @@ func (e *Engine) releaseOverloadedPreparation(ctx context.Context, a Attempt, ca
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return nil // Startup settles the preparing attempt.
+		return nil // Startup settles the unsent attempt.
 	case <-timer.C:
 	}
 	local, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -234,7 +252,7 @@ func (e *Engine) releaseOverloadedPreparation(ctx context.Context, a Attempt, ca
 		var err error
 		settled, err = readAttempt(ctx, tx, a.ProjectID, a.ID)
 		return err
-	}); err != nil || settled.Revision != a.Revision+1 || settled.Anchor != nil || settled.State != "cancelled" && settled.State != "held" {
+	}); err != nil || settled.Revision <= a.Revision || settled.State != "cancelled" && settled.State != "held" {
 		if ctx.Err() != nil {
 			return nil
 		}

@@ -301,6 +301,12 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 		defer cleanup()
 		reviewCtx = context.WithValue(reviewCtx, cliInstructionsKey{}, path)
 	}
+	if err := d.engine.BeginLaunch(ctx, attempt); err != nil {
+		if reason := reviewexec.LaunchRefusal(ctx, err); reason != "" {
+			return failed(reason)
+		}
+		return failed(actionRefusalReason(err, "admission_changed"))
+	}
 	capture, executionErr := d.review(reviewCtx, prepared.workspace)
 	finished := time.Now().UTC()
 	if capture.Started && capture.Exited {
@@ -317,6 +323,10 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 	var processFailure *reviewprocess.Error
 	if errors.As(executionErr, &processFailure) && processFailure.OutcomeUnknown {
 		possibleStart = true
+	}
+	if executionErr != nil && !possibleStart && errors.Is(ctx.Err(), context.Canceled) && d.engine.RetractLaunch(attempt) == nil {
+		// Stopped before the process started: there is no capture to retain.
+		return failed("process_not_started")
 	}
 	// Local capture retention remains finite but survives caller cancellation.
 	retentionCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

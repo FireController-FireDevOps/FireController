@@ -256,7 +256,10 @@ func TestSettlementPermanentSQLiteFailureStopsSupervisorAndCancelsOtherWork(t *t
 	f := supervisorFixture(t)
 	locks := make(chan settlementLockResult, 1)
 	otherEntered, otherCancelled := make(chan struct{}), make(chan struct{})
-	driver := &controlledDriver{dispatch: func(ctx context.Context, o Operation, _ Attempt, _ func(context.Context, string) error) (Result, error) {
+	driver := &controlledDriver{dispatch: func(ctx context.Context, o Operation, a Attempt, _ func(context.Context, string) error) (Result, error) {
+		if err := f.e.BeginLaunch(ctx, a); err != nil {
+			return Result{}, err
+		}
 		if o.Channel == "hosted" {
 			close(otherEntered)
 			<-ctx.Done()

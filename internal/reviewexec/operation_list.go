@@ -154,6 +154,7 @@ func (e *Engine) listOperationsSnapshot(ctx context.Context, scope core.Scope, o
 				_ = rows.Close()
 				return err
 			}
+			item.Reason = VisibleOperationReason(item.Reason)
 			items = append(items, item)
 		}
 		err = rows.Err()
