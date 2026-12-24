@@ -586,12 +586,6 @@
     font-size: 0.7rem;
   }
 }
-.review-levelled-off {
-  margin: 0 0 10px;
-}
-.review-levelled-off strong {
-  margin-right: 8px;
-}
 .review-score-graphs {
   --score-ink: var(--fc-surface_text, #242832);
   --score-soft: var(--fc-surface_muted, #5d636e);
@@ -665,6 +659,12 @@
   flex-basis: 100%;
   color: var(--score-ink);
   font-size: 0.95rem;
+}
+.review-score-graph .review-levelled-off {
+  flex-basis: 100%;
+}
+.review-score-graph .review-levelled-off strong {
+  margin-right: 8px;
 }
 .review-score-chart {
   display: grid;

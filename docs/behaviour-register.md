@@ -433,8 +433,8 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### "Levelled off" is advice only
 
-- **Rule.** A PR's page says "Levelled off", with the reason beside it, when its last 3 Hosted and CLI rounds together found no major and averaged 5 points or less, with no change of 1,000 lines or more between them. Otherwise nothing shows. It never adds, skips or stops a round. [Browser experience](browser-experience.md) owns the details.
-- **Origin.** The user, 23 Dec 2026.
+- **Rule.** A PR's page says "Levelled off", with the reason beside it, on the Hosted or CLI graph whose last 3 rounds found no major and averaged 5 points or less, with no change of 1,000 lines or more between them. Each channel is judged by itself, never together. Otherwise nothing shows. It never adds, skips or stops a round. [Browser experience](browser-experience.md) owns the details.
+- **Origin.** The user, 23 Dec 2026. Each channel by itself: the user's rule of 24 Dec 2026 that the two are never mixed.
 - **Pinned by.** `internal/reviews/levelled_off_test.go`: `TestLevelledOffRule`.
 
 ### Findings are listed by severity, then decision
