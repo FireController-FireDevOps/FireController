@@ -13,8 +13,8 @@ import (
 // rolesInvocation is the project roles surface:
 //
 //	roles list
-//	roles set NAME WORKER_ID --expect-revision N [--key KEY]
-//	roles set NAME --vacate --expect-revision N [--key KEY]
+//	roles set NAME (WORKER_ID | --holder WORKER_ID) --expect-revision N --key KEY
+//	roles set NAME --vacate --expect-revision N --key KEY
 //	roles history NAME [--limit N] [--cursor CURSOR]
 type rolesInvocation struct {
 	operation, role, worker, key string
@@ -28,7 +28,7 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 	switch operation {
 	case "list":
 	case "set":
-		allowed["--expect-revision"], allowed["--key"], allowed["--vacate"] = true, true, true
+		allowed["--expect-revision"], allowed["--key"], allowed["--vacate"], allowed["--holder"] = true, true, true, true
 	case "history":
 		allowed["--limit"], allowed["--cursor"] = true, true
 	default:
@@ -84,15 +84,29 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 		in.page.Cursor = values["--cursor"]
 		return in, true
 	}
-	if vacate && len(positional) != 1 || !vacate && len(positional) != 2 || !client.ValidRoleName(positional[0]) {
+	holder, explicitHolder := values["--holder"]
+	if len(positional) == 0 || !client.ValidRoleName(positional[0]) {
 		return nil, false
 	}
 	in.role = positional[0]
-	if !vacate {
-		in.worker = positional[1]
-		if !client.ValidRoleWorkerID(in.worker) {
+	switch {
+	case vacate:
+		if explicitHolder || len(positional) != 1 {
 			return nil, false
 		}
+	case explicitHolder:
+		if len(positional) != 1 {
+			return nil, false
+		}
+		in.worker = holder
+	default:
+		if len(positional) != 2 {
+			return nil, false
+		}
+		in.worker = positional[1]
+	}
+	if !vacate && !client.ValidRoleWorkerID(in.worker) {
+		return nil, false
 	}
 	v, ok := values["--expect-revision"]
 	n, err := strconv.ParseInt(v, 10, 64)

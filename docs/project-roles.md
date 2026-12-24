@@ -31,6 +31,10 @@ Use bound `fc roles list`, `fc roles set NAME WORKER_ID --expect-revision N --ke
 (or `fc roles set NAME --vacate --expect-revision N --key KEY`), and
 `fc roles history NAME [--limit N] [--cursor CURSOR]`. MCP exposes
 `project_roles_list`, `project_role_set` and `project_role_history`.
+For retained holder IDs that look like options, use `fc roles set NAME --holder=WORKER_ID --expect-revision N --key KEY`
+(or the separate `--holder WORKER_ID` value form). For example, `--holder=--vacate`
+assigns the exact worker named `--vacate`; bare `--vacate` still clears the role.
+Supply exactly one holder form or vacancy.
 The private worker management panel permits role moves and vacancies under the
 same revision and write authorization, and shows history.
 

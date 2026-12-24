@@ -136,7 +136,7 @@ it('admits maximum roster and role history with fully JSON-escaped retained hold
  const created='2026-12-23T01:00:00.123456789Z';
  const items=Array.from({length:64},(_,i)=>({role:'role-'+String(i).padStart(2,'0')+'x'.repeat(56),worker_id:holder,state:'vacant_holder_retired',revision:Number.MAX_SAFE_INTEGER,updated_at:created}));
  const roster={project_id:project.id,items};
- const history={role:'contact',items:Array.from({length:100},(_,i)=>({revision:Number.MAX_SAFE_INTEGER-i,worker_id:holder,actor_id:'a'.repeat(128),actor_worker_id:'w'.repeat(128),created_at:created})),cursor:'c'.repeat(4096),has_more:true};
+ const history={role:'contact',items:Array.from({length:100},(_,i)=>({revision:Number.MAX_SAFE_INTEGER-i,worker_id:holder,actor_id:'a'.repeat(128),actor_worker_id:'<'.repeat(4096),created_at:created})),cursor:'c'.repeat(4096),has_more:true};
  const goJSON=(value:unknown)=>new Response(JSON.stringify(value).replace(/</gu,'\\u003c'),{status:200,headers:{'content-type':'application/json'}});
  expect(new TextEncoder().encode(JSON.stringify(roster).replace(/</gu,'\\u003c')).byteLength).toBeGreaterThan(64<<10);
  expect(new TextEncoder().encode(JSON.stringify(history).replace(/</gu,'\\u003c')).byteLength).toBeGreaterThan(64<<10);
@@ -155,4 +155,21 @@ it('preserves exact role revision conflict code without treating a refusal as un
  const api=await connected();
  vi.stubGlobal('fetch',vi.fn(async()=>json({request_id:'request_one',error:{code:'role_revision_conflict',message:'PRIVATE_DETAILS',details:{current_revision:2}}},409)));
  await expect(api.setProjectRole('worker_one','contact','worker_two',1,'original')).rejects.toMatchObject({code:'role_revision_conflict',status:409,outcomeUnknown:false});
+});
+
+it('accepts retained role-history acting workers as exact response attribution only',async()=>{
+ const api=await connected();
+ const history=(actor_worker_id:string)=>({role:'contact',items:[{revision:1,worker_id:'worker_one',actor_id:'principal_one',actor_worker_id,created_at:at}],cursor:'',has_more:false});
+ for(const actor of ['', 'legacy%worker','legacy worker','role:historical','雪'.repeat(1365)+'a','legacy\tworker','legacy\u0085worker']){
+   vi.stubGlobal('fetch',vi.fn(async()=>json(history(actor))));
+   await expect(api.projectRoleHistory('contact')).resolves.toEqual(history(actor));
+ }
+ for(const actor of ['a'.repeat(4097),'bad\nworker','bad\u007fworker','\ud800']){
+   vi.stubGlobal('fetch',vi.fn(async()=>json(history(actor))));
+   await expect(api.projectRoleHistory('contact')).rejects.toMatchObject({code:'invalid_response'});
+ }
+ const fetchMock=vi.fn(async()=>json(history('legacy%worker')));
+ vi.stubGlobal('fetch',fetchMock);
+ await expect(api.setProjectRole('legacy%worker','contact','worker_one',1,'original')).rejects.toMatchObject({code:'invalid_request'});
+ expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type { FormEvent, ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import { ApiError } from './api';
+import { ApiError, retainedReplyRecipient } from './api';
 import { newSessionID } from './browser-session';
 import { signalFor, useWorkspace } from './workspace';
 import type { InboxItem, Message } from './types';
@@ -112,24 +112,28 @@ export function MessageComposer({ reply }: { reply?: Message }) {
   const [resolvedWorker,setResolvedWorker]=useState('');
   const worker = session.worker?.id ?? '';
   const replyRecipient = reply ? reply.sender_worker_id === worker ? reply.recipient_worker_id : reply.sender_worker_id : '';
+  const replyAllowed = !reply || retainedReplyRecipient(worker, reply) !== undefined;
   const slot = JSON.stringify([worker, 'send', reply?.id ?? 'new']);
   const action = useBrowserAction<SendInput, { id: string; conversation_id: string; outcome: 'sent'; recipient_worker_id?: string }>(slot,
-    (input, actionKey, signal) => session.api.sendMessage(input.worker, input.recipient, input.body, input.replyTo, actionKey, signal),
+    (input, actionKey, signal) => reply
+      ? session.api.sendReply(input.worker, input.recipient, input.body, input.replyTo, actionKey, reply, signal)
+      : session.api.sendMessage(input.worker, input.recipient, input.body, input.replyTo, actionKey, signal),
     async receipt => { setOpen(true); setBody(''); setSentRecipient(recipient); setSentConversation(receipt.conversation_id); setResolvedWorker(receipt.recipient_worker_id ?? ''); await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] }); if (reply) await queryClient.invalidateQueries({ queryKey: [...key, 'thread', reply.conversation_id] }); });
   const dirty = body !== '' || (!reply && recipient !== '' && recipient !== sentRecipient);
   const allowed = session.api.browserCapabilities.allow_writes && !session.worker?.retired;
   if (!worker || reply && reply.sender_worker_id !== worker && reply.recipient_worker_id !== worker ||
       !allowed && !action.locked && !dirty) return null;
   const input = action.retained?.input;
-  const submit = (event: FormEvent) => { event.preventDefault(); if (allowed) void action.run({ worker, recipient: replyRecipient || recipient, body, replyTo: reply?.id ?? '' }); };
+  const submit = (event: FormEvent) => { event.preventDefault(); if (allowed && replyAllowed) void action.run({ worker, recipient: reply ? replyRecipient : recipient, body, replyTo: reply?.id ?? '' }); };
   return <section className="browser-composer" data-browser-dirty={dirty ? 'true' : undefined} aria-label={reply ? 'Reply composer' : 'New message composer'}>
     <button type="button" aria-expanded={open || action.locked} onClick={() => setOpen(value => !value)}>{reply ? 'Reply' : 'New message'}</button>
     {(open || action.locked || !allowed && dirty) && <form className="browser-action-form" onSubmit={submit}>
       {!allowed && <p className="notice">This connection no longer permits sending. Keep your draft or exact recovery details until access returns.</p>}<p className="field-note">Send as {worker}.{reply && <> Reply stays in this conversation.</>}</p>
       {!reply && <label>Recipient worker ID<input value={input?.recipient ?? recipient} onChange={event => setRecipient(event.target.value)} disabled={action.locked || !allowed} required maxLength={132} spellCheck={false} /></label>}
       {!reply && <p className="field-note">Use a worker ID, role:NAME or job:JOB_ID.</p>}{reply && <p>To {input?.recipient ?? replyRecipient}</p>}
-      <label>{reply ? 'Reply message' : 'Message'}<textarea value={input?.body ?? body} onChange={event => setBody(event.target.value)} disabled={action.locked || !allowed} required maxLength={16384} rows={4} /></label>
-      <button className="primary" type="submit" disabled={action.busy || !allowed}>{action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : reply ? 'Send reply' : 'Send message'}</button>
+      {!replyAllowed && <p className="notice" role="alert">This retained recipient cannot be addressed safely as an exact reply. No message will be sent.</p>}
+      <label>{reply ? 'Reply message' : 'Message'}<textarea value={input?.body ?? body} onChange={event => setBody(event.target.value)} disabled={action.locked || !allowed || !replyAllowed} required maxLength={16384} rows={4} /></label>
+      <button className="primary" type="submit" disabled={action.busy || !allowed || !replyAllowed}>{action.busy ? 'Sending…' : action.locked ? 'Retry exact send' : reply ? 'Send reply' : 'Send message'}</button>
       <ActionNotice error={action.error} done={action.done}>Message sent.{resolvedWorker && <> Delivered to {resolvedWorker}.</>}</ActionNotice>
       {!reply && action.done && sentConversation && <Link to={`${home}/inbox/${encodeURIComponent(sentConversation)}`}>Open sent conversation</Link>}
       {action.retained?.uncertain && <p className="field-note">Recovery key: <code>{action.retained.key}</code>. Keep the displayed recipient and message with this key if you need manual recovery.</p>}

@@ -452,3 +452,21 @@ it.each([false,true])('refetches changed role authority without changing local o
  }
  client.clear();
 });
+
+it('shows an exact opaque reply recipient but refuses reserved prefixes rather than re-resolving them',()=>{
+ workspace();
+ const reply={id:item.id,conversation_id:item.conversation_id,sender_worker_id:'worker_one',recipient_worker_id:'retained%worker',body:'Original indirect delivery',created_at:item.created_at};
+ const view=(recipient_worker_id:string)=>{
+   context.composerDraft=[[false,true]];
+   try{return render(<MessageComposer reply={{...reply,recipient_worker_id}}/>);}
+   finally{context.composerDraft=[];}
+ };
+ const allowed=view('retained%worker');
+ expect(allowed).toContain('To retained%worker');
+ expect(allowed).not.toContain('disabled="">Send reply');
+ for(const target of ['role:contact','job:job_one']){
+   const refused=view(target);
+   expect(refused).toContain('cannot be addressed safely as an exact reply');
+   expect(refused).toContain('disabled="">Send reply');
+ }
+});

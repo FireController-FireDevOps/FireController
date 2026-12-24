@@ -166,3 +166,35 @@ it('sends exact retained job addresses and bounds only their suffix', async () =
   }
   expect(fetchMock).toHaveBeenCalledTimes(calls);
 });
+
+it('replies only to the exact immutable retained counterpart and conversation, not a fresh opaque selector',async()=>{
+ const api=await connected();
+ const original={id:'message_original',conversation_id:'conversation_original',sender_worker_id:'worker_one',recipient_worker_id:'retained%worker',body:'Prior indirect message',created_at:'2026-12-25T00:00:00Z'};
+ const receipt={id:'message_reply',conversation_id:original.conversation_id,outcome:'sent'};
+ const fetchMock=vi.fn(async(_input:RequestInfo|URL,init:RequestInit)=>json(receipt,201));
+ vi.stubGlobal('fetch',fetchMock);
+ await expect(api.sendReply('worker_one',original.recipient_worker_id,'Reply text',original.id,'original-key',original)).resolves.toEqual(receipt);
+ expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({recipient_worker_id:'retained%worker',body:'Reply text',reply_to_message_id:original.id});
+ expect(new Headers(fetchMock.mock.calls[0][1].headers).get('idempotency-key')).toBe('original-key');
+ const incoming={...original,sender_worker_id:'雪'.repeat(85)+'a',recipient_worker_id:'worker_one'};
+ await expect(api.sendReply('worker_one',incoming.sender_worker_id,'Reply text',incoming.id,'another-key',incoming)).resolves.toEqual(receipt);
+ expect(JSON.parse(String(fetchMock.mock.calls[1][1].body)).recipient_worker_id).toBe(incoming.sender_worker_id);
+ const count=fetchMock.mock.calls.length;
+ for(const attempt of [
+   ()=>api.sendMessage('worker_one','retained%worker','Reply text','','new-key'),
+   ()=>api.sendMessage('worker_one','retained%worker','Reply text',original.id,'new-key'),
+   ()=>api.sendReply('worker_one','worker_other','Reply text',original.id,'key',original),
+   ()=>api.sendReply('worker_one',original.recipient_worker_id,'Reply text','another_message','key',original),
+   ()=>api.sendReply('foreign_worker',original.recipient_worker_id,'Reply text',original.id,'key',original),
+   ()=>api.sendReply('worker_one','role:contact','Reply text',original.id,'key',{...original,recipient_worker_id:'role:contact'}),
+   ()=>api.sendReply('worker_one','job:job_one','Reply text',original.id,'key',{...original,recipient_worker_id:'job:job_one'}),
+   ()=>api.sendReply('retained%worker','worker_one','Reply text',original.id,'key',original),
+ ]){
+   await expect(attempt()).rejects.toMatchObject({code:'invalid_request',outcomeUnknown:false});
+ }
+ expect(fetchMock).toHaveBeenCalledTimes(count);
+ vi.stubGlobal('fetch',vi.fn(async()=>json({...receipt,conversation_id:'wrong_conversation'},201)));
+ await expect(api.sendReply('worker_one',original.recipient_worker_id,'Reply text',original.id,'original-key',original)).rejects.toMatchObject({code:'invalid_response',outcomeUnknown:true});
+ vi.stubGlobal('fetch',vi.fn(async()=>json({...receipt,recipient_worker_id:'different_worker'},201)));
+ await expect(api.sendReply('worker_one',original.recipient_worker_id,'Reply text',original.id,'original-key',original)).rejects.toMatchObject({code:'invalid_response',outcomeUnknown:true});
+});

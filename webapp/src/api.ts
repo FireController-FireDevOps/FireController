@@ -183,6 +183,10 @@ function contentText(value: unknown, max: number, empty = false): value is strin
 function retainedRecipientWorkerID(value: unknown): value is string {
   return contentText(value, 256) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
 }
+// Historical acting workers are retained attribution, not request selectors.
+function retainedRoleActorWorkerID(value: unknown): value is string {
+  return contentText(value, 4096) && !/[\x00-\x08\x0a-\x1f\x7f]/u.test(value);
+}
 const projectRoleName = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9-]{0,62}$/u.test(value);
 const validRoleBriefText = (value: unknown): value is string => contentText(value,8192,true) && !/[^\P{Cc}\t\n]/u.test(value);
 const indirectRecipient = (value: string): boolean => value.startsWith('role:') || value.startsWith('job:');
@@ -707,6 +711,15 @@ function validInboxItem(value: unknown, worker: string): value is InboxItem {
 function validMessage(value: unknown, conversation: string): value is Message {
   return record(value) && keys(value, ['id', 'conversation_id', 'sender_worker_id', 'recipient_worker_id', 'body', 'created_at'], ['reply_to_message_id', 'historical_import']) && (value.historical_import === undefined || value.historical_import === true) && id(value.id) && value.conversation_id === conversation && retainedRecipientWorkerID(value.sender_worker_id) && retainedRecipientWorkerID(value.recipient_worker_id) && (value.reply_to_message_id === undefined || id(value.reply_to_message_id)) && contentText(value.body, 16384) && timestamp(value.created_at);
 }
+// A reply's recipient is the exact immutable message counterpart, never a
+// newly typed selector. The current service resolves reserved prefixes before
+// reading the parent, so those opaque identities cannot safely be replied to.
+export function retainedReplyRecipient(worker: string, reply: Message): string | undefined {
+  if (!workerIdentity(worker) || !id(reply.conversation_id) || !validMessage(reply, reply.conversation_id)) return undefined;
+  const counterpart = reply.sender_worker_id === worker ? reply.recipient_worker_id :
+    reply.recipient_worker_id === worker ? reply.sender_worker_id : undefined;
+  return counterpart !== undefined && !indirectRecipient(counterpart) ? counterpart : undefined;
+}
 function validEvent(value: unknown, project: string, worker: string): value is MessageEvent {
   if (!record(value) || !keys(value, ['sequence', 'project_id', 'type', 'resource_id', 'revision', 'actor_id', 'payload', 'created_at']) || !Number.isSafeInteger(value.sequence) || Number(value.sequence) < 1 || value.project_id !== project || !id(value.resource_id) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || !id(value.actor_id) || !timestamp(value.created_at) || !record(value.payload)) return false;
   if (value.type === 'message.sent') return keys(value.payload, ['conversation_id', 'recipient_worker_id', 'sender_worker_id']) && id(value.payload.conversation_id) && value.payload.recipient_worker_id === worker && retainedRecipientWorkerID(value.payload.sender_worker_id);
@@ -1121,8 +1134,16 @@ export class Api {
 
   async sendMessage(worker: string, recipient: string, body: string, replyTo: string, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
     if (!workerIdentity(worker) || !validRecipient(recipient) || !contentText(body, 16 << 10) || body.trim() === '' || replyTo !== '' && !id(replyTo) || !mutationKey(key)) throw new ApiError('invalid_request', 'Use a selected worker, recipient, bounded message and original action key.');
+    return this.sendMessageRequest(worker, recipient, body, replyTo, key, signal);
+  }
+  async sendReply(worker: string, recipient: string, body: string, replyTo: string, key: string, reply: Message, signal?: AbortSignal): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
+    const counterpart = retainedReplyRecipient(worker, reply);
+    if (!counterpart || counterpart !== recipient || reply.id !== replyTo || !contentText(body, 16 << 10) || body.trim() === '' || !mutationKey(key)) throw new ApiError('invalid_request', 'Use the exact retained message counterpart, reply identity, bounded message and original action key.');
+    return this.sendMessageRequest(worker, recipient, body, replyTo, key, signal, reply.conversation_id);
+  }
+  private async sendMessageRequest(worker: string, recipient: string, body: string, replyTo: string, key: string, signal?: AbortSignal, conversation?: string): Promise<BrowserMessageReceipt & { outcome: 'sent' }> {
     return this.browserMutation(this.projectRoute('messages'), 'POST', worker, key, { recipient_worker_id: recipient, body, reply_to_message_id: replyTo }, 201,
-      (value): value is BrowserMessageReceipt & { outcome: 'sent' } => record(value) && keys(value, ['id', 'conversation_id', 'outcome'], ['recipient_worker_id']) && id(value.id) && id(value.conversation_id) && value.outcome === 'sent' && (indirectRecipient(recipient) ? retainedRecipientWorkerID(value.recipient_worker_id) : value.recipient_worker_id === undefined), signal);
+      (value): value is BrowserMessageReceipt & { outcome: 'sent' } => record(value) && keys(value, ['id', 'conversation_id', 'outcome'], ['recipient_worker_id']) && id(value.id) && id(value.conversation_id) && (conversation === undefined || value.conversation_id === conversation) && value.outcome === 'sent' && (indirectRecipient(recipient) ? retainedRecipientWorkerID(value.recipient_worker_id) : value.recipient_worker_id === undefined), signal);
   }
   async markMessageSeen(worker: string, messageId: string, key: string, signal?: AbortSignal): Promise<BrowserMessageReceipt> {
     return this.messageTransition(worker, messageId, key, false, signal);
@@ -1215,13 +1236,13 @@ export class Api {
   }
   async projectRoleHistory(role:string, options:PageOptions={},signal?:AbortSignal):Promise<ProjectRoleHistory>{
     if(!projectRoleName(role))throw new ApiError('invalid_request','Select a valid role.');
-    // At most the requested (1–100) rows, each with the same escaped holder
-    // plus two bounded ASCII actor IDs, revision and time. Allow a fully
-    // escaped 4096-byte cursor and the role/envelope separately.
-    const value=await this.finiteGet(withQuery(this.projectRoute(`roles/${role}/history`),coordinationQuery(options)),signal,undefined,(defaultLimit(options) * 2 + 32)<<10,assessmentJSON);
+    // Each row may include a 4096-byte retained actor escaped to 24576
+    // JSON bytes plus the 1536-byte escaped holder and bounded principal,
+    // revision and time. Allow the fully escaped cursor/envelope separately.
+    const value=await this.finiteGet(withQuery(this.projectRoute(`roles/${role}/history`),coordinationQuery(options)),signal,undefined,(defaultLimit(options) * 27 + 32)<<10,assessmentJSON);
     if(!record(value)||!conforms(value,'ProjectRoleHistory')||value.role!==role||!coordinationPage({items:value.items,has_more:value.has_more,cursor:value.cursor},defaultLimit(options)))throw new ApiError('invalid_response','The service returned invalid role history.');
     let previous=Infinity;
-    for(const item of value.items){if(!positive(item.revision)||item.revision>=previous||item.worker_id!==''&&!retainedRecipientWorkerID(item.worker_id)||!id(item.actor_id)||item.actor_worker_id!==''&&!workerIdentity(item.actor_worker_id)||!coordinationTime(item.created_at))throw new ApiError('invalid_response','The service returned invalid role history.');previous=item.revision;}
+    for(const item of value.items){if(!positive(item.revision)||item.revision>=previous||item.worker_id!==''&&!retainedRecipientWorkerID(item.worker_id)||!id(item.actor_id)||item.actor_worker_id!==''&&!retainedRoleActorWorkerID(item.actor_worker_id)||!coordinationTime(item.created_at))throw new ApiError('invalid_response','The service returned invalid role history.');previous=item.revision;}
     return value;
   }
   async setProjectRole(actor:string,role:string,worker:string,revision:number,key:string,signal?:AbortSignal):Promise<ProjectRole>{

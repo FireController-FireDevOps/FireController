@@ -102,3 +102,44 @@ func TestInboxSendAddressUsesJobSuffixBound(t *testing.T) {
 		t.Fatal("broadened reply resource selector")
 	}
 }
+
+func TestRoleExplicitHolderPreservesOptionLookingIdentity(t *testing.T) {
+	for _, holder := range []string{"--vacate", "--profile", "--profiles-file", "--key", "--expect-revision", "--holder", "--help", "--profile=retained"} {
+		for _, form := range [][]string{{"--holder=" + holder}, {"--holder", holder}} {
+			args := append([]string{"--profile", "local", "roles", "set", "coordinator"}, form...)
+			args = append(args, "--expect-revision", "1", "--key", "same", "--profiles-file", "/private/profiles.json")
+			call, ok := parseInvocation(args)
+			if !ok || call.roles.worker != holder || call.roles.expected != 1 || call.roles.key != "same" || call.profile != "local" || call.profilesFile != "/private/profiles.json" {
+				t.Fatalf("holder or global options changed: %q", args)
+			}
+		}
+	}
+	for _, args := range [][]string{
+		{"--holder=worker", "--vacate"},
+		{"--holder", "worker", "positional"},
+		{"--holder=worker", "--holder=worker"},
+		{"--holder="},
+		{"--holder"},
+		{"--holder= worker"},
+		{"--holder=" + strings.Repeat("w", 257)},
+	} {
+		in := append([]string{"roles", "set", "coordinator", "--expect-revision", "1", "--key", "same"}, args...)
+		if _, ok := parseInvocation(in); ok {
+			t.Fatalf("ambiguous/invalid explicit holder accepted: %q", in)
+		}
+	}
+	for _, args := range []struct {
+		selector []string
+		worker   string
+	}{{[]string{"worker_a"}, "worker_a"}, {[]string{"--vacate"}, ""}} {
+		in := append([]string{"roles", "set", "coordinator", "--expect-revision", "1", "--key", "same"}, args.selector...)
+		call, ok := parseInvocation(in)
+		if !ok || call.roles.worker != args.worker {
+			t.Fatal("legacy role syntax changed", in)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := RunContext(t.Context(), []string{"roles", "set", "--help"}, nil, &out, &stderr); code != ExitSuccess || !strings.Contains(out.String(), "--holder") {
+		t.Fatal("explicit holder missing from local help", code, out.String(), stderr.String())
+	}
+}

@@ -328,7 +328,7 @@ func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	before := int64(math.MaxInt64)
+	var before int64
 	if anchor != "" {
 		if before, err = strconv.ParseInt(anchor, 10, 64); err != nil || before < 2 {
 			core.WriteError(w, core.CursorMismatch())
@@ -340,7 +340,14 @@ func (h *handler) roleHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := ValidateRolesSchema(ctx, tx); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT revision,coalesce(worker_id,''),actor_id,actor_worker_id,created_at FROM project_role_history WHERE project_id=? AND role=? AND revision<? ORDER BY revision DESC LIMIT ?`, scope.ProjectID, role, before, limit+1)
+		query := `SELECT revision,coalesce(worker_id,''),actor_id,actor_worker_id,created_at FROM project_role_history WHERE project_id=? AND role=?`
+		args := []any{scope.ProjectID, role}
+		if anchor != "" {
+			query += " AND revision<?"
+			args = append(args, before)
+		}
+		query += " ORDER BY revision DESC LIMIT ?"
+		rows, err := tx.QueryContext(ctx, query, append(args, limit+1)...)
 		if err != nil {
 			return err
 		}

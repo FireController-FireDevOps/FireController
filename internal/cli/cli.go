@@ -482,7 +482,7 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 func privateTextMutationOption(command, operation, argument string) bool {
 	switch command + " " + operation {
 	case "roles set":
-		return argument == "--key" || argument == "--expect-revision"
+		return argument == "--key" || argument == "--expect-revision" || argument == "--holder"
 	case "workers role-set":
 		return argument == "--key" || argument == "--expect-revision" || argument == "--body" ||
 			argument == "--body-file" || argument == "--worker"

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/benhook1013/FireController/internal/cli"
+	"github.com/benhook1013/FireController/internal/inbox"
 )
 
 func mutationProfiles(t *testing.T, f *serviceFixture, address string, identities map[string][2]string) string {
@@ -323,5 +324,52 @@ func TestDashLikeMalformedOptionsRejectBeforeCredentialsAndHTTP(t *testing.T) {
 	}
 	if requests.Load() != 0 {
 		t.Fatal("malformed option interpretation contacted HTTP")
+	}
+}
+
+func TestRoleExplicitHolderNativeAssignmentAndReplay(t *testing.T) {
+	f := setupServiceFixture(t)
+	if err := inbox.EnsureRolesSchema(t.Context(), f.store); err != nil {
+		t.Fatal(err)
+	}
+	project := f.project(t, "literal-role-holder")
+	sender := f.worker(t, project, "Sender")
+	for _, holder := range []string{"--vacate", "--profile"} {
+		if _, err := f.store.DB().Exec("INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", project, holder, holder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	path := mutationProfiles(t, f, service.URL, map[string][2]string{"sender": {project, sender}})
+	assign := func(args ...string) map[string]any {
+		t.Helper()
+		code, stdout, stderr := mutationInvoke(t, path, "sender", args...)
+		var receipt map[string]any
+		if code != cli.ExitSuccess || stderr != "" || json.Unmarshal([]byte(stdout), &receipt) != nil {
+			t.Fatalf("native role assignment failed: %d %s %s", code, stdout, stderr)
+		}
+		return receipt
+	}
+	first := []string{"roles", "set", "coordinator", "--holder=--vacate", "--expect-revision", "0", "--key", "first"}
+	got := assign(first...)
+	if got["worker_id"] != "--vacate" || got["revision"] != float64(1) {
+		t.Fatal(got)
+	}
+	replayed := assign(first...)
+	if replayed["worker_id"] != "--vacate" || replayed["revision"] != float64(1) {
+		t.Fatal(replayed)
+	}
+	got = assign("roles", "set", "coordinator", "--holder", "--profile", "--expect-revision", "1", "--key", "second")
+	if got["worker_id"] != "--profile" || got["revision"] != float64(2) {
+		t.Fatal(got)
+	}
+	got = assign("roles", "set", "coordinator", "--vacate", "--expect-revision", "2", "--key", "third")
+	if got["worker_id"] != "" || got["state"] != "vacant" || got["revision"] != float64(3) {
+		t.Fatal(got)
+	}
+	var historyRows int
+	if err := f.store.DB().QueryRow("SELECT count(*) FROM project_role_history WHERE project_id=? AND role='coordinator'", project).Scan(&historyRows); err != nil || historyRows != 3 {
+		t.Fatal(historyRows, err)
 	}
 }
