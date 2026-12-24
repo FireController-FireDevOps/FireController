@@ -612,7 +612,7 @@ const issues = [
     'computer_quiet',
     'critical',
     'WSL on laptop stopped sending readings at 24 Dec 01:05 UTC. It may be frozen, switched off or offline, and agent chats there may not answer. This clears when readings return.',
-    { subject: 'laptop' },
+    { subject: 'wsl-on-laptop' },
   ),
   issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
@@ -620,7 +620,7 @@ const issues = [
   issue('overload', 'warning', '3 GitHub deliveries were refused.', { subject: 'webhooks' }),
   issue('wake_failed', 'warning', 'A worker could not be woken.'),
   issue('wake_stuck', 'warning', 'A worker was woken but has not answered.'),
-  issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: 'main' }),
+  issue('branch_ci_failed', 'critical', 'The main branch has failed CI for an hour.', { subject: `${own.id} main` }),
   issue('stuck_review_operation', 'critical', 'A Hosted review of PR #111 has shown no progress for an hour.'),
   fault,
   issue('unclean_restart', 'warning', 'The service restarted without closing down first.', {

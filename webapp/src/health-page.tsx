@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueList, type HealthTriage } from './api';
 import { terminalBrowserSession } from './browser-session';
-import { ComputersPanel } from './computers';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import {
   FaultTriage,
@@ -17,6 +16,7 @@ import {
   useHealthBannerIssues,
   useHealthIssue,
 } from './health-banner';
+import { HealthBoard } from './health-board';
 import { RelativeTime } from './relative-time';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { refreshEvery, retryOverloaded } from './read-retry';
@@ -173,29 +173,55 @@ function IssueDetail({ issue, direct, triage }: { issue: HealthIssue; direct: bo
   );
 }
 
-function Row({ issue, href, triage }: { issue: HealthIssue; href?: string; triage?: HealthTriage }) {
+const issueWord = (issue: HealthIssue) =>
+  issue.state === 'resolved' ? 'Resolved' : issue.severity === 'critical' ? 'Critical' : 'Warning';
+
+/** The issue's own page. */
+function Row({ issue, triage }: { issue: HealthIssue; triage?: HealthTriage }) {
   const badge =
     issue.state === 'resolved'
       ? 'status-completed'
       : issue.severity === 'critical'
         ? 'status-blocked'
         : 'status-active';
-  const text = issue.state === 'resolved' ? 'Resolved' : issue.severity === 'critical' ? 'Critical' : 'Open';
   return (
     <li>
       <div>
-        <span className={`badge ${badge}`}>{text}</span>
-        {href ? (
-          <Link className="job-title" to={href}>
-            {healthIssueLabel(issue)}
-          </Link>
-        ) : (
-          <span className="job-title">{healthIssueLabel(issue)}</span>
-        )}
-        <Facts issue={issue} notices={!href} />
+        <span className={`badge ${badge}`}>{issueWord(issue)}</span>
+        <span className="job-title">{healthIssueLabel(issue)}</span>
+        <Facts issue={issue} notices />
         <p className="full-text">{issue.detail}</p>
-        <IssueDetail issue={issue} direct={!href} triage={triage} />
+        <IssueDetail issue={issue} direct triage={triage} />
       </div>
+    </li>
+  );
+}
+
+/** One line in the list, which opens to what can be done about it. */
+function IssueRow({ issue, href }: { issue: HealthIssue; href: string }) {
+  const word = issueWord(issue);
+  return (
+    <li>
+      <details className={`health-issue issue-${word.toLowerCase()}`}>
+        <summary>
+          <span className="health-pill">{word}</span>
+          <span className="health-what">
+            <strong>{healthIssueLabel(issue)}</strong>
+            <span>{issue.detail}</span>
+          </span>
+          <span className="health-when">
+            <RelativeTime value={issue.last_seen_at} label="Last seen" />
+          </span>
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2 4l4 4 4-4" />
+          </svg>
+        </summary>
+        <div className="health-more">
+          <Facts issue={issue} />
+          <IssueDetail issue={issue} direct={false} />
+          <Link to={href}>Open this issue ↗</Link>
+        </div>
+      </details>
     </li>
   );
 }
@@ -334,49 +360,36 @@ function HealthList({ open, related }: { open: HealthIssue[]; related: Set<strin
     if (status === 'open' && !current) continue;
     byID.set(issue.id, mergeIssueSnapshots(issue, current));
   }
-  const issues = Array.from(byID.values()).filter(
-    (issue) => isIndependentHealthIssue(issue, related) && (status === 'all' || issue.state === status),
-  );
+  const independent = Array.from(byID.values()).filter((issue) => isIndependentHealthIssue(issue, related));
   const detailSearch = status === 'open' ? '' : `?status=${status}`;
+  const href = (issue: HealthIssue) => `${home}/health/${encodeURIComponent(issue.id)}${detailSearch}`;
   return (
     <>
-      <div className="filters">
-        <label>
-          Status
-          <select
-            aria-label="Issue status"
-            value={status === 'all' ? '' : status}
-            onChange={(event) => {
-              const next = event.target.value;
-              setSearch(next === 'open' ? {} : { status: next || 'all' });
-            }}
-          >
-            <option value="open">Open issues</option>
-            <option value="">All issues</option>
-            <option value="resolved">Resolved</option>
-          </select>
-        </label>
-      </div>
-      <section className="panel">
-        <ReadState
-          error={status === 'open' ? null : query.error}
-          loading={status !== 'open' && query.isPending}
-          empty={issues.length === 0}
-          emptyText={
-            status === 'open' ? 'No open issues.' : status === 'resolved' ? 'No resolved issues.' : 'No issues.'
-          }
-        >
-          <ul className="job-list">
-            {issues.map((issue) => (
-              <Row
-                key={issue.id}
-                issue={issue}
-                href={`${home}/health/${encodeURIComponent(issue.id)}${detailSearch}`}
-              />
-            ))}
-          </ul>
-        </ReadState>
-      </section>
+      <HealthBoard
+        own={{
+          open: independent.filter((issue) => issue.state === 'open'),
+          listed: independent.filter((issue) => status === 'all' || issue.state === status),
+          status,
+          loading: status !== 'open' && query.isPending,
+          error: status === 'open' ? null : query.error,
+          href,
+          row: (issue) => <IssueRow key={issue.id} issue={issue} href={href(issue)} />,
+          picker: (
+            <select
+              aria-label="Issue status"
+              value={status === 'all' ? '' : status}
+              onChange={(event) => {
+                const next = event.target.value;
+                setSearch(next === 'open' ? {} : { status: next || 'all' });
+              }}
+            >
+              <option value="open">Open issues</option>
+              <option value="">All issues</option>
+              <option value="resolved">Resolved</option>
+            </select>
+          ),
+        }}
+      />
       <button
         type="button"
         className="health-browse"
@@ -442,7 +455,7 @@ export function HealthPage() {
     <>
       <div className="page-heading tab-heading">
         <h2>{issueId ? <Link to={back}>Health</Link> : 'Health'}</h2>
-        <p>Instance health issues: open now and resolved in the last 90 days.</p>
+        <p>FireController and the computers its agents run on.</p>
       </div>
       {stale && (
         <p className="notice" role="status">
@@ -473,10 +486,14 @@ export function HealthPage() {
             </>
           )
         ) : (
-          <p className="empty">Health issues are unavailable in this project.</p>
+          <>
+            <p className="empty">Health issues are unavailable in this project.</p>
+            {!issueId && <HealthBoard />}
+          </>
         )}
       </ReadState>
-      {!issueId && <ComputersPanel />}
+      {/* The computers are a separate read, so they stay when this one fails. */}
+      {!issueId && !stale && visibility.isError && <HealthBoard />}
     </>
   );
 }
