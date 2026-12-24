@@ -120,7 +120,8 @@ type Monitor struct {
 	lastTestPush         time.Time
 	branchClearanceAfter struct{ at, id string }
 	branchAttempts       map[branchAttempt]reviewprovider.ActionsAttempt // from the last pass
-	normalPushAfter      string                                          // process-local progress past held normal notices
+	branchCooldown       map[BranchCIReader]time.Time
+	normalPushAfter      string // process-local progress past held normal notices
 	reviewIdleCursor     reviewIdleCursor
 	reviewIdleOpenOffset int
 	stuckCheckMu         sync.Mutex
