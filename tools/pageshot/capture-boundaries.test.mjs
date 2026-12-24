@@ -151,3 +151,9 @@ test('unresolved fonts refuse capture within budget and close the context', asyn
   await assert.rejects(capture(f.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20, cookie: {name:'fixture',value:'fixture'} }), /fonts did not become ready/);
   assert.deepEqual(f.calls, { closed: 1, screenshots: 0, fonts: 1 });
 });
+
+test('local copy of a protected Controller without a key refuses its sign-in form', async () => {
+  const local = fakeCapture({ signInForm: true });
+  await assert.rejects(capture(local.browser, { origin, target: '/projects/p', size: 'desktop', settleBudget: 20 }), /asked for a sign-in/);
+  assert.deepEqual(local.calls, { closed: 1, screenshots: 0, fonts: 0 });
+});

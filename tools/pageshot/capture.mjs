@@ -84,13 +84,13 @@ async function settle(page, budget, refused, full, authenticated) {
     const now = await page.evaluate(captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
     signedIn = now.signedIn;
     formSince = now.signInForm ? formSince || Date.now() : 0;
-    if (authenticated && formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
-    still = (!authenticated || (now.signedIn && !now.signInForm)) && !now.waiting && now.shape === previous ? still + 1 : 0;
+    if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
+    still = !now.signInForm && (!authenticated || now.signedIn) && !now.waiting && now.shape === previous ? still + 1 : 0;
     previous = now.shape;
     if (still >= 4) return 'ready';
     await page.waitForTimeout(250);
   }
-  return authenticated && (!signedIn || formSince) ? 'signed-out' : 'still-loading';
+  return formSince || (authenticated && !signedIn) ? 'signed-out' : 'still-loading';
 }
 
 // Brings a pixel position, or the first place that shows the given words, to the
