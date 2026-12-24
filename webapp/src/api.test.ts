@@ -132,7 +132,20 @@ describe('search retained job owners', () => {
   it('keeps the stricter finding and resource ID grammar', async () => {
     await expect(search({...findingItem, worker_id: 'legacy:worker'}, 'finding')).rejects.toMatchObject({code: 'invalid_response'});
     await expect(search({...noteItem, id: 'legacy:note', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
-    await expect(search({...noteItem, job_id: 'legacy:job', worker_id: 'legacy:worker'}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...jobItem, job_id: 'legacy:job'})).rejects.toMatchObject({code: 'invalid_response'});
+  });
+
+  it.each(['legacy:job', 'legacy.job', '工作', '.retained', '😀'.repeat(32)])('accepts exact retained job identities in job and linked note results: %s', async job_id => {
+    const job = {...jobItem, id: job_id};
+    const note = {...noteItem, job_id, worker_id: 'legacy:worker'};
+    await expect(search(job)).resolves.toMatchObject({items: [job]});
+    await expect(search(note, 'note')).resolves.toMatchObject({items: [note]});
+  });
+
+  it.each(['', '.', '..', 'a/b', 'a\\b', 'a%b', 'a?b', 'a#b', 'a b', 'a\u0085b', 'a\u0000b', 'a\u007fb',
+    '\ud800', '😀'.repeat(33), 'a'.repeat(129), null])('rejects unsafe retained job selectors in both result kinds: %s', async job_id => {
+    await expect(search({...jobItem, id: job_id})).rejects.toMatchObject({code: 'invalid_response'});
+    await expect(search({...noteItem, job_id}, 'note')).rejects.toMatchObject({code: 'invalid_response'});
   });
 
   it.each(['note', 'finding'] as const)('retains strict worker ID checks on %s items', async kind => {

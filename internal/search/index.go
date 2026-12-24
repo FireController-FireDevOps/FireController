@@ -78,11 +78,12 @@ type Index struct {
 	store *core.Store
 	path  string
 
-	mu     sync.RWMutex // guards reader against close
-	reader *sql.DB
-	writer *sql.DB
-	built  atomic.Bool
-	slots  chan struct{}
+	mu            sync.RWMutex // guards reader against close
+	reader        *sql.DB
+	writer        *sql.DB
+	built         atomic.Bool
+	readerDamaged atomic.Bool
+	slots         chan struct{}
 }
 
 // New prepares an index stored under dir. Run opens and fills it.
@@ -129,6 +130,18 @@ func (x *Index) Run(ctx context.Context) <-chan struct{} {
 }
 
 func (x *Index) step(ctx context.Context, mark *core.ChangeMark, compared *time.Time) error {
+	// A reader can discover damage while the writer and main database are
+	// idle. Closing under the write lock drains that generation's readers
+	// before clearing their signal; no reader can flag a replacement file.
+	if x.readerDamaged.Load() {
+		x.close()
+		*compared = time.Time{}
+		if err := x.remove(); err != nil {
+			return err
+		}
+		x.readerDamaged.Store(false)
+	}
+
 	if x.writer == nil {
 		if err := x.open(ctx); err != nil {
 			return err
