@@ -132,8 +132,14 @@ ORDER BY q.key,o.created_at,o.id`, string(queue), o.ProjectID, o.Channel, now, n
 	for _, id := range ids {
 		earlier, err := readOperation(ctx, tx, o.ProjectID, id)
 		if storedRecordRefused(err) {
-			// It cannot start, so it does not hold later PRs back.
+			if o.Channel == "hosted" && isWaitUnavailable(err) {
+				// The Hosted cooldown it recorded covers the whole project.
+				err = &predecessorUnreadable{err}
+				e.noteUnreadableOperation(ctx, tx, o.ProjectID, id, err)
+				return nil, err
+			}
 			e.noteUnreadableOperation(ctx, tx, o.ProjectID, id, err)
+			// It cannot start, so it does not hold later PRs back.
 			continue
 		}
 		if err != nil {
@@ -144,6 +150,12 @@ ORDER BY q.key,o.created_at,o.id`, string(queue), o.ProjectID, o.Channel, now, n
 		}
 		valid, err := binding(ctx, tx, earlier)
 		if storedRecordRefused(err) {
+			if isStoredUnavailable(err, storedConfigurationHistory) {
+				// Damaged queue history leaves the order itself unproven.
+				err = &predecessorUnreadable{err}
+				e.noteUnreadable(o.ProjectID, earlier.PullNumber, id, err)
+				return nil, err
+			}
 			e.noteUnreadable(o.ProjectID, earlier.PullNumber, id, err)
 			continue
 		}

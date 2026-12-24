@@ -645,22 +645,22 @@ func (e *Engine) settleAutomaticBasis(ctx context.Context, tx *sql.Tx, r Run, pu
 	if pull == 0 {
 		continuation, err := continuationForSelection(ctx, tx, r.ProjectID, r.ID)
 		if err != nil || continuation != nil {
-			return err
+			return refuseRow(err)
 		}
 	}
 	c, _, err := readConfiguration(ctx, tx, r.ProjectID)
 	if err != nil {
-		return err
+		return refuseRow(err)
 	}
 	basis, _, err := e.automaticPlanningBasisChannel(ctx, tx, r.ProjectID, c, r.ID, r.Channel)
 	if err != nil {
-		return err
+		return refuseRow(err)
 	}
 	pullBasis := ""
 	if pull > 0 {
 		pullBasis, err = automaticPullBasisChannel(ctx, tx, r.ProjectID, pull, r.Channel)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 	}
 	if acceptedOnly {
@@ -1087,13 +1087,13 @@ func (e *Engine) acceptAutomaticProject(ctx context.Context, project, channel st
 func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project, channel string, readers map[string]TargetReader, candidate *automaticProjectPlan, enqueue func(context.Context, *sql.Tx, core.Scope, RunRequest) (Receipt, error)) (bool, error) {
 	worked := false
 	var requeued string
-	err := e.store.BackgroundWrite(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
+	err := e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// Admission rechecks a separate snapshot. Only preflight candidates
 		// belong in the retained automatic-plan decision.
 		writerPlanContext := context.WithValue(ctx, decisionTraceKey{}, &decisionTrace{})
 		current, err := e.planAutomaticProject(writerPlanContext, tx, project, channel, readers)
 		if err != nil || current == nil {
-			return err
+			return refuseRow(err)
 		}
 		if current.basis != candidate.basis || current.scheduling.Revision != candidate.scheduling.Revision || (current.retry == nil) != (candidate.retry == nil) ||
 			(current.operationRetry == nil) != (candidate.operationRetry == nil) || (current.continuation == nil) != (candidate.continuation == nil) {
@@ -1151,7 +1151,7 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 		}
 		worked = err == nil
 		return err
-	}))
+	})
 	if err == nil && requeued != "" {
 		e.notifyOperation(requeued)
 		select {

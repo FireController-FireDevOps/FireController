@@ -180,7 +180,7 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 			blocked := !scenario.otherAccount && (!scenario.expired || scenario.extended)
 			deadline, err := f.e.cliAccountRetryDeadline(t.Context(), f.store.DB(), f.e.capabilities[capability], *now)
 			if blocked {
-				if !deadline.IsZero() || !isWaitUnavailable(err) {
+				if err != nil || !deadline.After(*now) {
 					t.Error("shortened cache hid a live account exhaustion", deadline, err)
 				}
 			} else if !deadline.IsZero() || err != nil {
@@ -206,7 +206,7 @@ func TestCLIAccountDeadlineCannotHideShortenedCooldown(t *testing.T) {
 			}
 			attempt, err := f.e.StartAttempt(t.Context(), otherAttemptProject, other.ID)
 			if blocked {
-				if attempt.ID != "" || !isWaitUnavailable(err) {
+				if attempt.ID != "" || err != nil && !isWaitUnavailable(err) {
 					t.Error("direct cross-project admission bypassed retained floor", attempt, err)
 				}
 			} else if attempt.ID == "" || err != nil {

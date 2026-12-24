@@ -44,28 +44,48 @@ func storedRecordRefused(err error) bool {
 	return strings.HasPrefix(err.Error(), "sql: Scan error on column")
 }
 
-// refusedLocally keeps an unreadable row, met inside read, with the project or
-// request being handled. Without it the row would look like failed storage,
-// which stops the worker.
+// refuseRow keeps an unreadable row with the project or request being handled.
+// Without it the row would look like failed storage, which stops the worker.
+// Inside a write transaction, mark only the reads with it: core gives a failed
+// write the same code.
+func refuseRow(err error) error {
+	if automaticProjectRefused(err) || !storedRecordRefused(err) {
+		return err
+	}
+	return &automaticProjectStateError{err}
+}
+
+// refusedLocally applies refuseRow to a transaction that only reads.
 func refusedLocally(read func(context.Context, *sql.Tx) error) func(context.Context, *sql.Tx) error {
 	return func(ctx context.Context, tx *sql.Tx) error {
 		err := read(ctx, tx)
-		if err == nil || ctx.Err() != nil || automaticProjectRefused(err) || !storedRecordRefused(err) {
+		if ctx.Err() != nil {
 			return err
 		}
-		return &automaticProjectStateError{err}
+		return refuseRow(err)
 	}
 }
+
+// predecessorUnreadable holds a request because it cannot be proven that an
+// earlier one, already reported, does not block it.
+type predecessorUnreadable struct{ error }
+
+func (e *predecessorUnreadable) Unwrap() error { return e.error }
 
 type unreadableRecord struct {
 	project, operation, cause string
 	pull                      int64
+	// shared rows can also hold other PRs: a Hosted cooldown and the queue's
+	// history cover the whole project.
+	shared bool
 }
 
 // noteUnreadable remembers a skipped row. It never writes, so any transaction
 // may call it; reportUnreadable raises the health issue afterwards.
 func (e *Engine) noteUnreadable(project string, pull int64, operation string, err error) {
 	record := unreadableRecord{project: project, pull: pull, operation: operation, cause: workerFailureCode(err)}
+	var earlier *predecessorUnreadable
+	record.shared = errors.As(err, &earlier)
 	var failure *core.Error
 	if errors.As(err, &failure) {
 		record.cause = failure.Message
@@ -75,6 +95,9 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 	e.unreadableMu.Lock()
 	defer e.unreadableMu.Unlock()
 	if e.unreadableNext[key].After(now) {
+		if _, waiting := e.unreadablePending[key]; waiting && record.shared {
+			e.unreadablePending[key] = record
+		}
 		return
 	}
 	for known, next := range e.unreadableNext {
@@ -109,13 +132,16 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 	e.unreadablePending = map[string]unreadableRecord{}
 	e.unreadableMu.Unlock()
 	for key, record := range pending {
-		slog.WarnContext(ctx, "Saved review record cannot be read", "project_id", record.project, "pull_number", record.pull, "operation_id", record.operation, "cause", record.cause)
+		slog.WarnContext(ctx, "Saved review record cannot be read", "project_id", record.project, "pull_number", record.pull, "cause", record.cause)
 		if e.reportRecordFault == nil {
 			continue
 		}
 		detail := "FireController cannot read a saved review record. "
 		if record.pull > 0 {
 			detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. Only that PR is held; other PRs go on. ", record.pull)
+			if record.shared {
+				detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. PRs behind it on the same project may wait too. ", record.pull)
+			}
 		}
 		if record.operation != "" {
 			detail += "Request " + record.operation + ". "

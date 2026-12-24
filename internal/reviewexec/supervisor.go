@@ -516,7 +516,8 @@ func (e *Engine) skipUnavailableWait(ctx context.Context, o Operation, err error
 // of a saved row, so the requests after it still start.
 func (e *Engine) skipUnreadable(ctx context.Context, id pendingCandidateID, o Operation, err error) bool {
 	if e.skipUnavailableConfiguration(ctx, o, err) || e.skipUnavailableWait(ctx, o, err) || automaticProjectRefused(err) {
-		if storedRecordRefused(err) {
+		var earlier *predecessorUnreadable
+		if storedRecordRefused(err) && !errors.As(err, &earlier) {
 			e.noteUnreadableOperation(ctx, e.store.DB(), id.project, id.operation, err)
 		}
 		return true
