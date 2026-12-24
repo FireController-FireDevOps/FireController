@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { capture, launch, SIZES, Stop, stop, MAX_FULL_HEIGHT } from './capture.mjs';
 import { prune } from './retention.mjs';
 
@@ -251,7 +252,22 @@ async function main() {
   }
 }
 
-if (import.meta.main) {
+// Node releases before 24.2 do not expose import.meta.main. Compare the
+// actual entry file on those releases, including direct symlink invocations.
+// An eval/print argument is not a script even if it happens to name this file.
+export async function isEntryPoint(meta, entry, execArgs) {
+  if (typeof meta.main === 'boolean') return meta.main;
+  if (!entry || entry === '-' || execArgs.some(arg =>
+    /^-(?:e|p)/u.test(arg) || /^--(?:eval|print)(?:=|$)/u.test(arg))) return false;
+  try {
+    const [script, module] = await Promise.all([realpath(entry), realpath(fileURLToPath(meta.url))]);
+    return script === module;
+  } catch {
+    return false;
+  }
+}
+
+if (await isEntryPoint(import.meta, process.argv[1], process.execArgv)) {
   try {
     await main();
   } catch (error) {
