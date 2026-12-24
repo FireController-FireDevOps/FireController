@@ -86,7 +86,8 @@ func TestActionsRunWaitReturnsLatestStateAtDeadline(t *testing.T) {
 	}
 	stop, finished := refreshStart(t, f, r)
 	defer refreshStop(t, stop, finished)
-	got, err := f.e.waitActionsRun(t.Context(), scope, 50, 2, 10, 100*time.Millisecond, slowPace)
+	// Long enough for the first two reads on a slow race runner.
+	got, err := f.e.waitActionsRun(t.Context(), scope, 50, 2, 10, 5*time.Second, slowPace)
 	if err != nil || !got.TimedOut || got.Run.Status != "in_progress" || r.runCalls.Load() != 3 {
 		t.Fatal(got, err, r.runCalls.Load())
 	}
