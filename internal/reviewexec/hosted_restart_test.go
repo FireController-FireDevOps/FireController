@@ -102,7 +102,7 @@ func TestHostedRestartUnconfirmedAndCorruptProofStayFailClosed(t *testing.T) {
 			} else if state != "uncertain" {
 				// A review whose history can't be read is left for the coordinator.
 				holds, err := f.e.RecordHolds(t.Context(), attemptProject)
-				if err != nil || before != hostedObservationState(t, f, a) || !slices.ContainsFunc(holds, func(h RecordHold) bool { return h.Kind == recordRunning }) {
+				if err != nil || before != hostedObservationState(t, f, a) || !slices.ContainsFunc(holds, func(h RecordHold) bool { return h.Record == recordRunning }) {
 					t.Fatal("unproven trigger survived restart", state, holds, err)
 				}
 			}
