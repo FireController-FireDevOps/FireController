@@ -489,6 +489,12 @@ function boundedText(value: unknown, max: number, empty = false): value is strin
 function boundedContentText(value: unknown, max: number, empty = false): value is string {
   return contentText(value, max, empty) && withinBytes(value, max);
 }
+// Retained Changes job IDs follow the service primary-ID contract.
+function retainedChangeJobID(value: unknown): value is string {
+  return (
+    boundedContentText(value, 128) && value !== '.' && value !== '..' && !/[\/\\%?#\p{White_Space}\p{Cc}]/u.test(value)
+  );
+}
 function displayName(value: unknown): value is string {
   return contentText(value, 200) && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
 }
@@ -3540,7 +3546,7 @@ export class Api {
       (value.truncated === true && value.items.length !== 300) ||
       !value.items.every(
         (item, index) =>
-          idPattern.test(item.job_id) &&
+          retainedChangeJobID(item.job_id) &&
           contentText(item.title, 240) &&
           /\P{White_Space}/u.test(item.title) &&
           contentText(item.body, 2000, true) &&

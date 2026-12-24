@@ -36,6 +36,8 @@ const rules = connectTo
   : `MAP * ~NOTFOUND, EXCLUDE ${site.hostname}`;
 
 let browser = null;
+// The startup lease includes custody of a late browser until it actually closes.
+let starting = null;
 let closing = null;
 let line = Promise.resolve();
 let waiting = 0;
@@ -54,6 +56,7 @@ const soon = (work) =>
 
 async function take(request, response) {
   if (response.destroyed) return;
+  if (starting) return answer(response, 502, { error: 'capture_failed' });
   clearTimeout(closing);
   let timer;
   let over = false;
@@ -64,12 +67,19 @@ async function take(request, response) {
   abandoned.catch(() => undefined);
   const work = async () => {
     if (!browser?.isConnected()) {
-      const started = await launch([`--host-resolver-rules=${rules}`, '--disable-dev-shm-usage'], limit / 2);
-      if (over) {
-        void started.close().catch(() => undefined);
-        throw new Error('late');
+      const lease = {};
+      starting = lease;
+      try {
+        const started = await launch([`--host-resolver-rules=${rules}`, '--disable-dev-shm-usage'], limit / 2);
+        if (over) {
+          await started.close().catch(() => process.exit(1));
+          throw new Error('late');
+        }
+        browser = started;
+      } finally {
+        clearTimeout(lease.watchdog);
+        if (starting === lease) starting = null;
       }
-      browser = started;
     }
     // Phone text is unreadable at one pixel per point; desktop is not.
     return capture(browser, {
@@ -103,6 +113,15 @@ async function take(request, response) {
   } catch (error) {
     if (error instanceof NoPage) return answer(response, 404, { error: 'no_page' });
     over = true;
+    if (starting) {
+      const lease = starting;
+      // The driver normally times out startup itself. If it never settles,
+      // exit the isolated browser service rather than overlap another launch.
+      // The Deployment restarts the container and retires its browser processes.
+      lease.watchdog = setTimeout(() => {
+        if (starting === lease) process.exit(1);
+      }, limit + 3000);
+    }
     // Start the next picture with a fresh browser: this one may be stuck.
     answer(response, 502, { error: 'capture_failed' });
     await closeBrowser();

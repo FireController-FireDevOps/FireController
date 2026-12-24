@@ -372,6 +372,91 @@ func TestSharedProjectBackupRejectsLaterRetainedTitleCorrectionAcrossGap(t *test
 		assertSharedProjectBundleRefused(t, damaged.Path)
 	})
 }
+
+func TestSharedProjectBackupRejectsLaterFirstTitleRevisionAcrossGap(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	for i, change := range []struct{ title, body string }{
+		{"Earlier title", "Original text"},
+		{"Another title", "Intervening text"},
+		{"Earlier title", "Corrected text"},
+		{"Gap title", "Retained projection"},
+		{"Current title", "Latest text"},
+	} {
+		f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4 + i, "title": change.title, "body": change.body})
+	}
+	bundle := restoreBundle(t, f)
+	copyBundle := historyInventoryBundleCopies(bundle)
+	// The later gap hides revision eight, not the earlier uninterrupted
+	// title correction at revisions five through seven.
+	staleFirst := `UPDATE job_change_entries SET first_revision=7,
+	 original_at=(SELECT created_at FROM job_summary_history WHERE revision=7)
+	 WHERE title='Earlier title'`
+	t.Run("stale first retained correction before gap", func(t *testing.T) {
+		damaged := copyBundle(t)
+		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_summary_history WHERE revision=8; `+staleFirst)
+		assertSharedProjectBundleRefused(t, damaged.Path)
+	})
+	t.Run("valid first with later gap", func(t *testing.T) {
+		retained := copyBundle(t)
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision=8`)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("earlier source pruned so later first is not disproved", func(t *testing.T) {
+		retained := copyBundle(t)
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision IN (5,8); `+staleFirst)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("earlier title across gap after surviving active first", func(t *testing.T) {
+		damaged := copyBundle(t)
+		mutateBundleSQL(t, damaged.Path, `DELETE FROM job_summary_history WHERE revision IN (6,8); `+staleFirst)
+		assertSharedProjectBundleRefused(t, damaged.Path)
+	})
+	t.Run("durable first source itself pruned", func(t *testing.T) {
+		retained := copyBundle(t)
+		mutateBundleSQL(t, retained.Path, `DELETE FROM job_summary_history WHERE revision IN (5,8)`)
+		if _, err := Inspect(t.Context(), retained.Path); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestSharedProjectBackupAcceptsFirstTitleAfterPrunedClear(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	for i, change := range []struct{ title, body string }{
+		{"Earlier title", "Original text"},
+		{"", ""},
+		{"Earlier title", "New epoch"},
+		{"Current title", "Latest text"},
+	} {
+		f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4 + i, "title": change.title, "body": change.body})
+	}
+	bundle := restoreBundle(t, f)
+	// The exact clear is gone, but no surviving entry asserts an earlier epoch.
+	mutateBundleSQL(t, bundle.Path, `DELETE FROM job_summary_history WHERE revision=6`)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSharedProjectBackupAcceptsFirstTitleAfterRetainedClear(t *testing.T) {
+	f := newRestoreFixture(t)
+	job := seedBackupJobSummaries(t, f)
+	base := "/api/v1/projects/" + f.project + "/jobs/" + job + "/summary"
+	f.request(t, "PUT", base, map[string]any{"expected_job_revision": 2, "expected_revision": 4, "title": "First concise title", "body": "New epoch"})
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestJobChangeEntryHistoryConsistencyUsesBoundedHistoryProbes(t *testing.T) {
 	f := newRestoreFixture(t)
 	seedBackupJobSummaries(t, f)

@@ -245,7 +245,9 @@ func TestPagePictureServiceIsolation(t *testing.T) {
 	}
 	for _, id := range []string{"a", "b"} {
 		status, text := ask(site.URL, "/projects/p", id)
-		if status != 200 || !strings.Contains(text, "Words") || strings.Contains(text, "seenseen") {
+		// Require the positive marker on each capture; its absence could
+		// otherwise make the isolation test pass without exercising storage.
+		if status != 200 || strings.Join(strings.Fields(text), " ") != "Words seen" || strings.Contains(text, "seenseen") {
 			t.Fatalf("picture %s: %d %q", id, status, text)
 		}
 		if got := cookies.Load(); got != "fc-local-browser-"+strings.Repeat(id, 32)+"=value"+id {

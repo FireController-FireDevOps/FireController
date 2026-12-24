@@ -378,15 +378,123 @@ func snippetExcerpt(text string) string {
 }
 
 var (
-	markupTags  = regexp.MustCompile(`</?[a-zA-Z][^<>\n]*>|\*\*|<!--.*?-->`)
-	markupLinks = regexp.MustCompile(`\[([^\[\]\n]*)\]\([^()\s]*\)`)
+	markupTags  = regexp.MustCompile(`^</?[a-zA-Z][^<>\n]*>`)
+	markupLinks = regexp.MustCompile(`^\[([^\[\]\n]*)\]\([^()\s]*\)`)
 )
+
+// Equal-length backtick runs delimit code spans. Link each run to its next
+// equal-length run once, avoiding repeated scans of unmatched delimiters.
+// An empty line ends an inline paragraph.
+func codeSpanEnds(text string) map[int]int {
+	next := make(map[int]int)
+	previous := make(map[int]int)
+	lineOnlySpace := false
+	for i := 0; i < len(text); {
+		switch text[i] {
+		case '\n':
+			if lineOnlySpace {
+				clear(previous)
+			}
+			lineOnlySpace = true
+		case ' ', '\t', '\r':
+		case '`':
+			end := i + 1
+			for end < len(text) && text[end] == '`' {
+				end++
+			}
+			if opening, ok := previous[end-i]; ok {
+				next[opening] = i
+			}
+			previous[end-i] = i
+			lineOnlySpace = false
+			i = end
+			continue
+		default:
+			lineOnlySpace = false
+		}
+		i++
+	}
+	return next
+}
+
+func escapedDelimiter(text string, at int) bool {
+	backslashes := 0
+	for i := at - 1; i >= 0 && text[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 != 0
+}
+
+// Strip the existing limited markup only outside literal code. A real HTML
+// comment consumes its contents before any code delimiters inside it can be
+// interpreted. Keep the original spacing around removed markup.
+func stripSnippetMarkup(text string, links bool) string {
+	if !strings.ContainsAny(text, "<*[`") {
+		return text
+	}
+	ends := codeSpanEnds(text)
+	lastCommentEnd := strings.LastIndex(text, "-->")
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); {
+		switch text[i] {
+		case '`':
+			end := i + 1
+			for end < len(text) && text[end] == '`' {
+				end++
+			}
+			if closeAt, ok := ends[i]; ok && !escapedDelimiter(text, i) {
+				content := text[end:closeAt]
+				content = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", " "), "\r", " "), "\n", " ")
+				if strings.HasPrefix(content, " ") && strings.HasSuffix(content, " ") && strings.Trim(content, " ") != "" {
+					content = content[1 : len(content)-1]
+				}
+				out.WriteString(content)
+				i = closeAt + end - i
+				continue
+			}
+			out.WriteString(text[i:end])
+			i = end
+			continue
+		case '<':
+			if strings.HasPrefix(text[i:], "<!--") && lastCommentEnd >= i+4 && !escapedDelimiter(text, i) {
+				i += 4 + strings.Index(text[i+4:], "-->") + 3
+				continue
+			}
+			if tag := markupTags.FindStringIndex(text[i:]); tag != nil && !escapedDelimiter(text, i) {
+				i += tag[1]
+				continue
+			}
+		case '*':
+			if strings.HasPrefix(text[i:], "**") && !escapedDelimiter(text, i) {
+				i += 2
+				continue
+			}
+		case '[':
+			if links && !escapedDelimiter(text, i) {
+				if link := markupLinks.FindStringSubmatchIndex(text[i:]); link != nil {
+					label := text[i+link[2] : i+link[3]]
+					// A comment crossing the proposed label boundary must be
+					// consumed by the outer scan, never split into visible text.
+					if strings.LastIndex(label, "<!--") <= strings.LastIndex(label, "-->") {
+						out.WriteString(stripSnippetMarkup(label, false))
+						i += link[1]
+						continue
+					}
+				}
+			}
+		}
+		out.WriteByte(text[i])
+		i++
+	}
+	return out.String()
+}
 
 // plainText drops the Markdown and HTML that would crowd a short snippet, and
 // a leading copy of the title.
 func plainText(text, title string) string {
-	text = strings.TrimSpace(markupTags.ReplaceAllString(markupLinks.ReplaceAllString(text, "$1"), ""))
-	title = strings.TrimSpace(markupTags.ReplaceAllString(title, ""))
+	text = strings.TrimSpace(stripSnippetMarkup(text, true))
+	title = strings.TrimSpace(stripSnippetMarkup(title, false))
 	if rest, ok := strings.CutPrefix(text, title); ok && title != "" {
 		next, _ := utf8.DecodeRuneInString(rest)
 		if rest == "" || unicode.IsSpace(next) {

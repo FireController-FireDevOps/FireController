@@ -195,6 +195,47 @@ describe('retained finding titles', () => {
   });
 });
 
+describe('retained Changes job IDs', () => {
+  it('accepts the service retained primary-ID contract without widening unsafe IDs', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const read = (ids: string[]) => {
+      const response = {
+        project_id: 'project_one',
+        days: 14,
+        items: ids.map((job_id) => ({ job_id, title: 'First', body: 'What changed.', at: '2026-12-23T09:30:00Z' })),
+      };
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(response)),
+      );
+      return { response, promise: client.changes() };
+    };
+    const good = read(['job_one', 'job.retained', '工作', 'é'.repeat(64), '😀'.repeat(32), '\uFEFF']);
+    await expect(good.promise).resolves.toEqual(good.response);
+    for (const id of [
+      '',
+      '.',
+      '..',
+      'a/b',
+      'a\\b',
+      'a%b',
+      'a?b',
+      'a#b',
+      'a b',
+      'a\u0085b',
+      'a\u0000b',
+      'a\u007fb',
+      '\ud800',
+      'é'.repeat(65),
+      'a'.repeat(129),
+    ]) {
+      await expect(read(['job_one', id]).promise).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
+});
+
 describe('retained Changes timestamps', () => {
   it('matches the service Unicode whitespace rule for retained titles', async () => {
     setupLocation();

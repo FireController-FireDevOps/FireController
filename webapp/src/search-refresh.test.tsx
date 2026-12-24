@@ -6,6 +6,41 @@ import { refreshSameSearch, SearchPage } from './search-page';
 import type { SearchResults } from './types';
 import { WorkspaceContext } from './workspace';
 
+// Capture the actual rendered form callback without pretending the Node
+// test environment has a real DOM. The standalone browser harness proves
+// native focus and keystrokes; this test protects the handler in normal CI.
+const form = vi.hoisted(() => ({ submit: undefined as ((event: { preventDefault(): void }) => void) | undefined }));
+function captureForm(type: unknown, props: unknown) {
+  if (type === 'form') {
+    const value = props as { className?: string; onSubmit?: typeof form.submit };
+    if (value.className === 'search-form') form.submit = value.onSubmit;
+  }
+}
+vi.mock('react/jsx-runtime', async (load) => {
+  const runtime = await load<typeof import('react/jsx-runtime')>();
+  return {
+    ...runtime,
+    jsx: (...args: Parameters<typeof runtime.jsx>) => {
+      captureForm(args[0], args[1]);
+      return runtime.jsx(...args);
+    },
+    jsxs: (...args: Parameters<typeof runtime.jsxs>) => {
+      captureForm(args[0], args[1]);
+      return runtime.jsxs(...args);
+    },
+  };
+});
+vi.mock('react/jsx-dev-runtime', async (load) => {
+  const runtime = await load<typeof import('react/jsx-dev-runtime')>();
+  return {
+    ...runtime,
+    jsxDEV: (...args: Parameters<typeof runtime.jsxDEV>) => {
+      captureForm(args[0], args[1]);
+      return runtime.jsxDEV(...args);
+    },
+  };
+});
+
 const key = ['instance_one', 'session_one', 'project_one'];
 const first = [...key, 'search', 'backup', 'job', ''];
 const later = [...key, 'search', 'backup', 'job', 'next'];
@@ -50,6 +85,32 @@ function view(client: QueryClient, load: () => Promise<SearchResults>) {
 }
 
 describe('submitting the current search again', () => {
+  it('does not blur the active search input when the actual same-query form submits', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const load = vi.fn(async () => finished);
+    client.setQueryData(first, initial);
+    const observer = new QueryObserver(client, { queryKey: first, queryFn: load, staleTime: 30_000 });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      form.submit = undefined;
+      expect(view(client, load)).toContain('data-browser-dirty="false"');
+      expect(form.submit).toBeTypeOf('function');
+      const blur = vi.fn();
+      const preventDefault = vi.fn();
+      vi.stubGlobal('document', { activeElement: { blur } });
+      const submit = form.submit as unknown as (event: { preventDefault(): void }) => void;
+      submit({ preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(blur).not.toHaveBeenCalled();
+      expect(load).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(client.getQueryData(first)).toEqual(finished));
+    } finally {
+      vi.unstubAllGlobals();
+      unsubscribe();
+      client.clear();
+    }
+  });
+
   it('refreshes a fresh incomplete result with the actual query provider and preserves other search scopes', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const load = vi.fn(async () => finished);

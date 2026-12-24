@@ -74,27 +74,29 @@ export function captureLoadingState({ full, maxFullHeight }) {
   return { waiting, signedIn, signInForm, shape: `${root.scrollHeight}:${document.body.innerText.length}` };
 }
 
-async function settle(page, budget, refused, full) {
-  const deadline = Date.now() + budget;
+async function settle(page, deadline, refused, full, authenticated) {
   let previous = '';
   let still = 0;
   let formSince = 0;
+  let signedIn = false;
   while (Date.now() < deadline) {
-    const now = await page.evaluate(captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT });
+    const now = await evaluateBefore(page, deadline, captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT }, undefined, true);
+    if (!now) break;
+    signedIn = now.signedIn;
     formSince = now.signInForm ? formSince || Date.now() : 0;
     if (formSince && (refused() || Date.now() - formSince > 6000)) return 'signed-out';
-    still = now.signedIn && !now.waiting && now.shape === previous ? still + 1 : 0;
+    still = !now.signInForm && (!authenticated || now.signedIn) && !now.waiting && now.shape === previous ? still + 1 : 0;
     previous = now.shape;
     if (still >= 4) return 'ready';
-    await page.waitForTimeout(250);
+    await page.waitForTimeout(Math.max(0, Math.min(250, deadline - Date.now())));
   }
-  return 'still-loading';
+  return formSince || (authenticated && !signedIn) ? 'signed-out' : 'still-loading';
 }
 
 // Brings a pixel position, or the first place that shows the given words, to the
 // top. Headings win over other text, so a section's name finds the section.
-const scrollPage = (page, to) =>
-  page.evaluate((wanted) => {
+const scrollPage = (page, to, deadline) =>
+  evaluateBefore(page, deadline, (wanted) => {
     const go = (top) => window.scrollTo({ top, behavior: 'instant' });
     if (/^\d+$/u.test(wanted)) {
       go(Number(wanted));
@@ -144,7 +146,7 @@ export function observeFailures(page, origin) {
     if (path === null) return;
     if (path.endsWith('/browser-session/adopt')) signInRefused = true;
     // Asked behind the sign-in form; 404 only means the project is unpublished.
-    if (!path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
+    if (response.status() !== 404 || !path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
   });
   page.on('requestfailed', (request) => {
     if (request.failure()?.errorText === 'net::ERR_ABORTED') return;
@@ -188,6 +190,27 @@ export function observeCaptureOrigin(page, origin) {
   };
 }
 
+// Playwright evaluate has no per-call timeout. Race the driver-side call
+// against the same deadline, and let capture's finally close the context.
+async function evaluateBefore(page, deadline, fn, arg, message = 'Page capture timed out. No picture was taken.', allowExpired = false) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    if (allowExpired) return undefined; // Settling may finish between its loop check and this call.
+    stop(message);
+  }
+  let timer;
+  try {
+    return await Promise.race([
+      page.evaluate(fn, arg),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Stop(message)), remaining);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
@@ -213,39 +236,43 @@ export async function capture(browser, { origin, target, size, full = false, coo
     const page = await context.newPage();
     const failures = observeFailures(page, origin);
     const requireOrigin = observeCaptureOrigin(page, origin);
+    const captureDeadline = Date.now() + settleBudget + 5000;
     const response = await page
       .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: settleBudget + 5000 })
       .catch(() => null);
     if (response) requireOrigin(response.url());
     if (response?.status() === 404) throw new NoPage('There is no page at that address.');
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
-    const deadline = Date.now() + settleBudget;
-    let state = await settle(page, settleBudget, failures.refused, full);
+    const deadline = Math.min(captureDeadline, Date.now() + settleBudget);
+    let state = await settle(page, deadline, failures.refused, full, Boolean(cookie));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
     let sectionFound = true;
     if (scrollTo) {
-      sectionFound = await scrollPage(page, scrollTo);
+      sectionFound = await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
       // Parts further down can load once they are on screen and move the rest.
       if (sectionFound && state === 'ready') {
-        state = await settle(page, Math.max(0, deadline - Date.now()), failures.refused, full);
+        const remaining = deadline - Date.now();
+        state = remaining > 0 ? await settle(page, deadline, failures.refused, full, Boolean(cookie)) : 'still-loading';
+        if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
         requireOrigin();
-        await scrollPage(page, scrollTo);
+        await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
       }
     }
-    const { height, scrolled } = await page.evaluate(() => ({
+    const { height, scrolled } = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => ({
       height: document.documentElement.scrollHeight,
       scrolled: Math.round(window.scrollY),
     }));
     const { viewport } = SIZES[size];
     requireOrigin();
-    const image = await page.screenshot(
-      full
-        ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } }
-        : {},
-    );
-    const text = await page.evaluate(() => document.body.innerText);
+    const remaining = captureDeadline - Date.now();
+    if (remaining <= 0) stop('Page capture timed out. No picture was taken.');
+    const image = await page.screenshot({
+      timeout: remaining,
+      ...(full ? { fullPage: true, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(height, MAX_FULL_HEIGHT) } } : {}),
+    });
+    const text = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), () => document.body.innerText);
     requireOrigin();
     return {
       image,

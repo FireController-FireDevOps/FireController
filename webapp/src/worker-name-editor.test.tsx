@@ -5,7 +5,7 @@ import { Api, ApiError } from './api';
 import { BrowserActionMemory, actionErrorText } from './browser-actions';
 import { ProjectRolesPanel } from './project-roles';
 import type { Worker } from './types';
-import { WorkerNameEditor } from './worker-name-editor';
+import { WorkerNameEditor, reloadWorkerNameDraft } from './worker-name-editor';
 
 const context = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('./workspace', () => ({
@@ -92,4 +92,54 @@ it.each([
   expect(error).toMatchObject({ code });
   expect(actionErrorText(error)).toContain(message);
   expect(actionErrorText(error)).not.toContain('PRIVATE');
+});
+
+it('applies a pending name reload only to the identical current draft', async () => {
+  const old = { expectedName: 'Old', name: 'Unsent name' };
+  let current: typeof old | undefined = old;
+  const apply = vi.fn((draft: typeof old) => {
+    current = draft;
+  });
+  let resolve!: (name: string) => void;
+  const reload = () =>
+    reloadWorkerNameDraft(
+      old,
+      () =>
+        new Promise<string>((done) => {
+          resolve = done;
+        }),
+      () => current,
+      apply,
+    );
+
+  const cancelled = reload();
+  current = undefined;
+  resolve('Now');
+  await cancelled;
+  expect(current).toBeUndefined();
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const edited = reload();
+  const newer = { ...old, name: 'New edit' };
+  current = newer;
+  resolve('Now');
+  await edited;
+  expect(current).toBe(newer);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const reopened = reload();
+  current = { ...old };
+  resolve('Now');
+  await reopened;
+  expect(current).not.toBe(old);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const unchanged = reload();
+  resolve('Now');
+  await unchanged;
+  expect(current).toEqual({ expectedName: 'Now', name: 'Unsent name' });
+  expect(apply).toHaveBeenCalledTimes(1);
 });
