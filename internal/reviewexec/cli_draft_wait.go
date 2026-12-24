@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -213,6 +214,11 @@ func (e *Engine) recordCLIDraftDecision(ctx context.Context, o Operation, reason
 	return err
 }
 
+// releasedByControl lists why a preparation in either lane goes back to the
+// queue although nothing is wrong with it. It may already have read its
+// allowance, and that answer stays with the released attempt.
+var releasedByControl = []string{"pull_scheduling_paused", "automation_authorization_changed", DispatchHeldReason, ReviewOrderChangedReason}
+
 func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, o Operation, a Attempt, scheduling bool) (Operation, bool, error) {
 	var reason string
 	if err := q.QueryRowContext(ctx, `SELECT reason FROM review_execution_transitions WHERE attempt_id=? AND revision=?`, a.ID, a.Revision).Scan(&reason); err != nil {
@@ -230,7 +236,7 @@ func historicalUnusedPreparationOperation(ctx context.Context, q EvidenceQuery, 
 	draft := reason == cliDraftWait
 	retryableCLI := scheduling && retryableUnusedPreparationReason(o.Channel, reason)
 	gated := reason == sourceGateReason
-	if !gated && !draft && !retryableCLI && !chatGate && !stopped && !(scheduling && (reason == "pull_scheduling_paused" || reason == "automation_authorization_changed" || reason == DispatchHeldReason || reason == ReviewOrderChangedReason)) {
+	if !gated && !draft && !retryableCLI && !chatGate && !stopped && !(scheduling && slices.Contains(releasedByControl, reason)) {
 		return Operation{}, false, nil
 	}
 	expectedState := "held"
