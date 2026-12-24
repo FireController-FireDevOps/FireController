@@ -3738,7 +3738,12 @@ export function ReviewRoundHistory({
       )}
       {levelledOff && <ReviewLevelledOffLine value={levelledOff} />}
       {!archive.loading && (
-        <ReviewScoreGraphs runs={archive.items} channelTotals={channelTotals} partial={archive.hasMore} />
+        <ReviewScoreGraphs
+          runs={archive.items}
+          channelTotals={channelTotals}
+          partial={archive.hasMore}
+          findings={(run) => <InlineReviewFindings number={number} run={run} snapshot={archive.snapshot} />}
+        />
       )}
       <div className="review-timeline-continuation">
         <span>

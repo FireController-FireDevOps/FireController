@@ -153,10 +153,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B20 Health has its own tab
 
-- **Rule:** the [Health tab](instance-health.md#access) defaults to open issues and keeps All issues and Resolved in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
+- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController and one for each computer its agents run on, coloured by how it is doing. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
-- **Origin:** the user selected options 1A and 2A on 12 Dec 2026.
-- **Pinned by:** `webapp/src/health-page.test.tsx` checks visibility in any project, URL filters, details, handoff and writer controls.
+- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to".
+- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, visibility in any project, URL filters, details, handoff and writer controls.
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
@@ -427,9 +427,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Review rounds are scored major 5, minor 2, trivial 1
 
-- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. See [the review graphs](browser-experience.md).
-- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors).
-- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`.
+- **Rule.** A round's score adds 5 points for each accepted major, 2 for each minor and 1 for each trivial. It is for reading trends only. [The review graphs](browser-experience.md) show each round as a bar split by severity. Hosted and CLI never share a graph or a scale.
+- **Origin.** The user, 23 Dec 2026 (3/2/1 made nine minors outscore three majors). The bars and the separate graphs: the user, 24 Dec 2026 ("one can taper to 0 while the other one's still got heaps of findings, so they cannot be mixed").
+- **Pinned by.** `webapp/src/review-score-graphs.test.tsx`: `weights accepted findings, numbers loaded rounds from the total and smooths over three rounds`, `stacks a bar by severity, keeps a scale for each channel and shows a zero and an unknown round`.
 
 ### "Levelled off" is advice only
 
@@ -511,7 +511,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### The website's pages stay plain
 
-- **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. The Health list keeps to first seen, last seen and how often; with nothing open it says "No open issues." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation.
+- **Rule.** The PR header is only as tall as its content. A PR's page hides Routed findings when there are none, and on desktop puts its scheduling buttons in the queue's side column. The Workers page has one line per worker (name and Inbox), with retiring on the worker's own page, which names only what is in the way. Notes say Worker, Job and Phase, by name, and leave out what isn't set. A Health issue is one line, and opens to first seen, last seen, how often and what can be done; with nothing open it says "Nothing is wrong with FireController or its server." Settings shows one section at a time from a side menu with icons and two parts. Long sections are split into titled cards, and each setting says what it does and whether it was changed here. Notes stay out of the navigation.
 - **Origin.** The user, 23 Dec 2026 (ten style choices: "All approved with recommended"). The Settings menu and cards: the user, 24 Dec 2026, from five looks ("B side menu looks good, I think.").
 - **Pinned by.** `webapp/src/review-routed-findings.test.tsx`, `worker-retirement.test.tsx`, `coordination.test.tsx`, `health-page.test.tsx`, `review-operator-settings.test.tsx` and `project-settings.test.tsx`. Header height and the side column are CSS, checked in the demo at 390px and 1440px.
 

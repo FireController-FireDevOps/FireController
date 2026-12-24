@@ -1159,11 +1159,19 @@ function searchAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
     query: query.get('q') ?? '',
     ...(kind ? { kind } : {}),
     counts: { job: count('job'), note: count('note'), finding: count('finding') },
-    ...paged(
-      every.filter((item) => !kind || item.kind === kind),
-      query,
-      20,
-    ),
+    // Without a kind, the answer has the first few of each and no next page.
+    ...(kind
+      ? paged(
+          every.filter((item) => item.kind === kind),
+          query,
+          20,
+        )
+      : {
+          items: ['job', 'note', 'finding'].flatMap((value) =>
+            every.filter((item) => item.kind === value).slice(0, Number(query.get('limit') ?? 5)),
+          ),
+          has_more: false,
+        }),
   });
 }
 
