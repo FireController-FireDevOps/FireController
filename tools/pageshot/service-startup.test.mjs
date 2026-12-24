@@ -119,6 +119,43 @@ test('malformed scalar capture inputs refuse before launching a browser', async 
   await f.waitFor('launch 1');
 });
 
+test('retained project identity binds the exact escaped path without broadening item paths', async t => {
+  const f = await fixture(t, false, true);
+  for (const overrides of [
+    { project_id: 'p/x', path: '/projects/p%2Fx' },
+    { project_id: '..', path: '/projects/..' },
+    { project_id: '%2e%2e', path: '/projects/%252e%252e' },
+    { project_id: 'p?x', path: '/projects/p%3Fx' },
+    { project_id: 'a\u0085b', path: '/projects/a%C2%85b' },
+    { project_id: '\ud800', path: '/projects/%EF%BF%BD' },
+    { project_id: '🦉'.repeat(33), path: '/projects/'+'%F0%9F%A6%89'.repeat(33) },
+    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old-other' },
+    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/..' },
+    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/job%2Fother' },
+    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/job_1?x=2' },
+    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project%2Cone:old/jobs/job_1\n' },
+    { project_id: 'legacy.project,one:old', path: '/projects/legacy.project,one:old' },
+  ]) {
+    const result = await f.request(overrides);
+    assert.equal(result.status, 400, JSON.stringify(overrides));
+    assert.deepEqual(await result.json(), { error: 'invalid_request' });
+    assert.ok(!f.log().includes('launch '), f.log());
+  }
+  let first = true;
+  for (const [project_id, path] of [
+    ['legacy.project,one:old', '/projects/legacy.project%2Cone:old'],
+    ['release.β', '/projects/release.%CE%B2/jobs/job_1'],
+    ["a!$&'()*+,;:=@[]^{}|<>`\"", '/projects/a%21$&%27%28%29%2A+%2C%3B:=@%5B%5D%5E%7B%7D%7C%3C%3E%60%22'],
+    ['🦉'.repeat(32), '/projects/'+'%F0%9F%A6%89'.repeat(32)],
+  ]) {
+    // Each fixture's controlled startup clock intentionally covers only its first capture.
+    const service = first ? f : await fixture(t, false, true);
+    first = false;
+    assert.equal((await service.request({ project_id, path })).status, 200, path);
+    await service.waitFor('launch 1');
+  }
+});
+
 test('late startup holds exclusive custody until late browser close, then accepts a new capture', async t => {
   const f = await fixture(t, false);
   assert.equal((await f.request()).status, 502);

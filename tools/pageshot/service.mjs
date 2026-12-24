@@ -22,7 +22,23 @@ if (process.env.FC_PAGE_PICTURE_ORIGIN !== site.origin || !(site.protocol === 'h
 if (connectTo && !/^[A-Za-z0-9.-]+:\d{1,5}$/u.test(connectTo))
   throw new Error('FC_PAGE_PICTURE_CONNECT_TO must be HOST:PORT.');
 
-const PATH = /^\/projects\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*$/u;
+// Mirror the browser/core retained project identity and Go url.PathEscape's
+// segment encoding. The caller's exact raw ID remains in the session binding;
+// only its one URL segment is escaped. Item paths keep their old ASCII grammar.
+function projectPathMatches(path, project) {
+  if (typeof path !== 'string' || typeof project !== 'string' || !project ||
+      project === '.' || project === '..' || /[\/\\%?#\p{White_Space}\p{Control}\p{Surrogate}]/u.test(project)) return false;
+  const bytes = Buffer.from(project, 'utf8');
+  if (bytes.length > 128) return false;
+  const escaped = Array.from(bytes, byte => {
+    const char = String.fromCharCode(byte);
+    return /[A-Za-z0-9._~$&+:=@-]/u.test(char)
+      ? char : '%' + byte.toString(16).toUpperCase().padStart(2, '0');
+  }).join('');
+  const root = '/projects/' + escaped;
+  return path === root || (path.startsWith(root + '/') &&
+    path.slice(root.length + 1).split('/').every(segment => segment.length > 0 && !/[^A-Za-z0-9_-]/u.test(segment)));
+}
 const COOKIE = /^(?:__Host-fc-browser|fc-local-browser)-[0-9a-f]{32}$/u;
 const MAX_IMAGE = 2 << 20;
 const MAX_TEXT = 64 << 10;
@@ -164,13 +180,11 @@ async function read(request, response) {
     const valid =
       body !== null && typeof body === 'object' && !Array.isArray(body) &&
       body.origin === site.origin &&
-      typeof body.path === 'string' && PATH.test(body.path) &&
+      projectPathMatches(body.path, body.project_id) &&
       typeof body.size === 'string' && Object.hasOwn(SIZES, body.size) &&
       typeof body.cookie_name === 'string' && COOKIE.test(body.cookie_name) &&
       typeof body.session_id === 'string' && /^[a-f0-9]{32}$/u.test(body.session_id) && body.cookie_name.endsWith("-"+body.session_id) &&
       typeof body.instance_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(body.instance_id) &&
-      typeof body.project_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(body.project_id) &&
-      (body.path === "/projects/"+body.project_id || body.path.startsWith("/projects/"+body.project_id+"/")) &&
       typeof body.expires_at === "string" && Number.isFinite(Date.parse(body.expires_at)) && Date.parse(body.expires_at) > Date.now() && Date.parse(body.expires_at) <= Date.now()+125000 &&
       typeof body.worker_id === "string" && /^[A-Za-z0-9_-]{0,128}$/u.test(body.worker_id) &&
       typeof body.cookie_value === 'string' && /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);

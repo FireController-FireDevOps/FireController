@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,6 +144,34 @@ func TestAgentGetsOnlyPagesItCanAlreadyRead(t *testing.T) {
 	}
 	f.reply <- 200
 	code(t, <-done, 401, "unauthorized")
+}
+
+func TestPictureResolvesAuthorizedRetainedProjectHandleAndBindsExactID(t *testing.T) {
+	f := setup(t)
+	const retained = "legacy.project,one:old"
+	for _, statement := range []string{
+		`INSERT INTO projects VALUES('` + retained + `','Retained',3,'synthetic/legacy')`,
+		`INSERT INTO project_handles VALUES('` + retained + `','legacy-project')`,
+		`INSERT INTO workers VALUES('` + retained + `','worker','Worker')`,
+		`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES('agent-0','` + retained + `',1,0,0)`,
+	} {
+		if _, err := f.store.DB().Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A handle cannot lend this separate project to the original connector credential.
+	code(t, f.get(t.Context(), "legacy-project", "worker", jobsPage), 403, "forbidden")
+	f.reply <- 200
+	response := f.getAs(t.Context(), agentToken+"agent-0", "legacy-project", "worker", jobsPage)
+	var picture pagepicturemodel.Picture
+	want := "/projects/" + url.PathEscape(retained)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &picture) != nil || picture.Path != want {
+		t.Fatalf("retained picture: %d %s", response.Code, response.Body)
+	}
+	asked := <-f.asked
+	if asked["project_id"] != retained || asked["path"] != want {
+		t.Fatalf("wrong retained project binding: %v", asked)
+	}
 }
 
 func TestOffUnavailableAndFailedAnswers(t *testing.T) {

@@ -10,7 +10,7 @@ node tools/pageshot/pageshot.mjs jobs/JOB_ID --full
 node tools/pageshot/pageshot.mjs delivery --project other-project
 ```
 
-It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. `--help` lists the options.
+It prints one line of JSON: the picture, a text file with the page's visible words, whether the page finished loading (`state`), whether more page continues below the picture (`cut_off`) and any requests the page made that failed. Open the picture to check the layout; read the text file to check wording. `--help` lists the options. The picture and text are separate, bounded observations of the same settled main-frame route. Matching text and layout before and after the picture can detect ordinary changes but not every transient update; this is not an atomic renderer or application snapshot.
 
 Agents connected to a controller that has page pictures turned on can instead call the [`page_picture` tool](../../docs/page-pictures.md). `capture.mjs` takes the picture for both; `service.mjs` is the browser service behind the tool.
 
@@ -32,7 +32,7 @@ The key stays in its own file. It is sent only to the profile's server, is never
 
 ## Setting up the key
 
-A project manager does this once per computer. Put a new random secret in an owner-only file, register it with `fc credentials grant --credential-file FILE --permission read --key KEY`, and give it other projects with `fc credentials add CREDENTIAL_ID --permission read --project PROJECT_ID --key KEY`. Never use a person's own login.
+A project manager does this once per computer. Put a new random secret in an owner-only file and register it with `fc credentials grant --credential-file FILE --permission read --key KEY`. Never use a person's own login. To give the existing credential read access to another project, use `POST /api/v1/projects/{project_id}/credentials/{credential_id}` with `{"permissions":["read"]}` as described in [adding an existing login or connector](../../docs/project-lifecycle.md#adding-an-existing-login-or-connector). The project manager must manage both the target project and another project where the credential is active; otherwise arrange separate provisioning. The CLI does not add existing credentials to other projects.
 
 Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 

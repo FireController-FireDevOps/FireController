@@ -240,13 +240,30 @@ def page_picture_args(current, mode):
     if not isinstance(current, list) or not all(isinstance(x, str) for x in current) or mode not in ("enable","disable") or "--" in current:
         raise ValueError("invalid page picture arguments")
     flags={"--page-picture-service":"http://firecontroller-page-pictures:8090","--page-picture-origin":"http://127.0.0.1","--page-pictures-enabled":"true"}
+    # Go's flag parser consumes the next token for these non-boolean daemon
+    # options even when it looks like a managed flag. Preserve those pairs.
+    value_options = {
+        "--data-dir", "--listen", "--remote-mcp-origin", "--remote-mcp-allowed-origin",
+        "--github-token-file", "--review-catalog", "--backup-destination",
+        "--backup-interval", "--backup-keep", "--backup-phase-lease",
+        "--backup-offsite-health-file", "--health-push-url-file", "--backup-timeout",
+        "--retention-interval", "--retention-review-history", "--retention-job-history",
+        "--retention-diagnostics", "--retention-review-internals", "--schema-migration-timeout",
+        "--backup-max-bytes", "--restore-proof-health-file", "--merge-gate-config",
+    }
     result=[]; index=0; seen=set()
     while index < len(current):
         value=current[index]; index+=1
         name, eq, inline=value.partition("=")
         canonical="--"+name.lstrip("-")
         if name not in (canonical,canonical[1:]) or canonical not in flags:
-            result.append(value); continue
+            result.append(value)
+            if name in (canonical, canonical[1:]) and canonical in value_options and not eq:
+                if index == len(current):
+                    raise ValueError("missing existing Controller option value")
+                result.append(current[index])
+                index += 1
+            continue
         if canonical in seen: raise ValueError("duplicate page picture option")
         seen.add(canonical)
         if canonical == "--page-pictures-enabled":
