@@ -282,6 +282,9 @@ func (a *api) project(w http.ResponseWriter, r *http.Request) {
 	}
 	var value projectValue
 	err = a.store.DB().QueryRowContext(r.Context(), "SELECT p.id,h.handle,p.name,p.github_repository_id,p.repository,COALESCE(a.archived_at,'') FROM projects p JOIN project_handles h ON h.project_id=p.id LEFT JOIN project_archives a ON a.project_id=p.id WHERE p.id=?", scope.ProjectID).Scan(&value.ID, &value.Handle, &value.Name, &value.RepositoryID, &value.Repository, &value.ArchivedAt)
+	if err == nil && value.Name == "" {
+		value.Name = value.Handle
+	}
 	complete(w, value, err)
 }
 

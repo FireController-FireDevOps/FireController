@@ -23,6 +23,8 @@ type browserCookieCandidate struct {
 
 // browserCookieCandidates decodes this instance's unexpired session cookies,
 // freshest first. Cookies of other instances on the same host are ignored.
+// The HTTP header limit bounds decoding; authority probes are bounded
+// separately, after ranking, so header order cannot drop the freshest one.
 func (s *Store) browserCookieCandidates(r *http.Request) []browserCookieCandidate {
 	prefix := "__Host-fc-browser-"
 	if BrowserSessionLocalHTTP(r) {
@@ -43,9 +45,6 @@ func (s *Store) browserCookieCandidates(r *http.Request) []browserCookieCandidat
 			continue
 		}
 		out = append(out, browserCookieCandidate{id, claims})
-		if len(out) == browserSessionCookieLimit*2 {
-			break
-		}
 	}
 	slices.SortFunc(out, func(a, b browserCookieCandidate) int {
 		if a.claims.ExpiresAt != b.claims.ExpiresAt {
@@ -70,7 +69,11 @@ type BrowserLogin struct {
 func (l BrowserLogin) PrincipalID() string { return l.scope.PrincipalID }
 
 func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
-	for _, candidate := range s.browserCookieCandidates(r) {
+	candidates := s.browserCookieCandidates(r)
+	if len(candidates) > browserSessionCookieLimit*2 {
+		candidates = candidates[:browserSessionCookieLimit*2]
+	}
+	for _, candidate := range candidates {
 		probe := r.Clone(r.Context())
 		probe.Method = http.MethodGet
 		probe.Header = http.Header{"Cookie": r.Header.Values("Cookie")}
