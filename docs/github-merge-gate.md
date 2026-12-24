@@ -38,13 +38,16 @@ Install a dedicated GitHub App on the selected repositories with **Commit status
       "accept_previous_base": false,
       "native_checks": [
         { "context": "Test", "app_id": 15368 }
-      ]
+      ],
+      "review_race": { "workflow": "ci.yml", "check": "Test" }
     }
   ]
 }
 ```
 
 Use the actual GitHub repository ID and canonical name, FireController project ID, default branch, and exact required native CI contexts. `accept_previous_base` is optional and off by default; see [what the signal proves](#what-the-signal-proves). Use their expected GitHub App IDs. An explicit zero permits an unrestricted source. Keep the list nonempty and omit FireController's own status. Review changes to this list alongside the CI workflow.
+
+`review_race` is optional. With it, once every review on a PR has closed, the gate's held status starts with `Reviews closed.`, and when the named check is still missing on that exact merge the gate reruns the PR's completed run of the named workflow, at most twice per merge. The CI workflow reads that status to choose its full run ([review-closed race](../tools/ci/README.md#review-closed-race)). `check` must be one of `native_checks`. A failed run is not rerun.
 
 On the reference Kubernetes host, stage both files owner-private for the controller user (UID 65532) in `operator-hosted-v1/` as `merge-gate.json` and `merge-gate.pem`. The JSON names the key at its pod path, `/operator/merge-gate.pem`. Turn the gate on with `python3 tools/deploy/deploy.py --merge-gate-mode enable`, which adds `--merge-gate-config /operator/merge-gate.json`. Later plain deploys keep it as it is and refuse when it is on and a staged file is missing. `--merge-gate-mode disable` removes the flag. Publishing the status changes nothing on GitHub until a branch rule requires it, so an enabled gate without a rule is report-only.
 

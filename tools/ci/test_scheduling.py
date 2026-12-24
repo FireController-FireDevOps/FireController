@@ -18,10 +18,12 @@ PUBLICATION = """    concurrency:
       queue: max
       cancel-in-progress: false
 """
-VALIDATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
+VALIDATE_NAME = "${{ github.event_name == 'pull_request' && github.base_ref == 'main' && needs.changes.outputs.race_mode == 'light' && 'review-validate' || github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && (needs.changes.outputs.race_mode == 'light' || needs.changes.outputs.docs_only == 'true') && 'stack-validate' || 'validate' }}"
 
 
 def validate_display(event, base, race_mode, docs_only):
+    if event == 'pull_request' and base == 'main' and race_mode == 'light':
+        return 'review-validate'
     if (event == 'pull_request' and base not in ('main', 'develop')
             and (race_mode == 'light' or docs_only == 'true')):
         return 'stack-validate'
@@ -155,7 +157,8 @@ class SchedulingTests(unittest.TestCase):
     def test_validate_display_name_is_scoped_away_from_protected_checks(self):
         self.assertEqual(validate_display('pull_request', 'topic', 'light', 'false'), 'stack-validate')
         self.assertEqual(validate_display('pull_request', 'topic', 'full', 'true'), 'stack-validate')
-        self.assertEqual(validate_display('pull_request', 'main', 'light', 'false'), 'validate')
+        self.assertEqual(validate_display('pull_request', 'main', 'light', 'false'), 'review-validate')
+        self.assertEqual(validate_display('pull_request', 'main', 'full', 'false'), 'validate')
         self.assertEqual(validate_display('pull_request', 'develop', 'light', 'true'), 'validate')
         self.assertEqual(validate_display('push', 'topic', 'light', 'true'), 'validate')
         validate_job = re.search(r'(?ms)^  validate:\n(.*?)(?=^  [\w-]+:|\Z)', self.text)[1]
@@ -186,6 +189,54 @@ class SchedulingTests(unittest.TestCase):
                                   ('pull_request', 'dot/stack-parent', 'false'), ('push', '', 'false')):
             with self.subTest(event=event, base=base, same=same):
                 self.assertEqual(policy(event, base, same), 'policy=full')
+
+    def test_prs_into_main_race_light_until_reviews_close(self):
+        def run(gate, **overrides):
+            with tempfile.TemporaryDirectory() as tmp, tempfile.NamedTemporaryFile('r') as out, \
+                    tempfile.NamedTemporaryFile('r') as summary:
+                gh = Path(tmp) / 'gh'
+                gh.write_text('#!/bin/sh\nprintf "%s\\n" "$FAKE_GATE"\n')
+                gh.chmod(0o755)
+                env = {**os.environ, 'PATH': f'{tmp}:{os.environ["PATH"]}', 'FAKE_GATE': gate,
+                       'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_SHA': 'a' * 40, 'GH_REPO': 'o/r',
+                       'REVIEW_RACE': 'on', 'SAME_REPOSITORY': 'true', 'BASE_REF': 'main',
+                       'HEAD_REF': 'claude/slice', 'DOCS_ONLY': 'false', 'FULL_LABEL': 'false',
+                       'GITHUB_OUTPUT': out.name, 'GITHUB_STEP_SUMMARY': summary.name, **overrides}
+                subprocess.run(['bash', str(ROOT / 'tools/ci/select-stack-qualification.sh'), 'review'],
+                               env=env, check=True)
+                review = out.read().strip()
+                env.update({'STACK_POLICY': 'full', 'REVIEW_POLICY': review.removeprefix('policy=')})
+                subprocess.run(['bash', str(ROOT / 'tools/ci/select-stack-qualification.sh'), 'race'],
+                               env=env, check=True)
+                return review, out.read().strip()
+        held = 'pending Held: waiting for the CodeRabbit review.'
+        self.assertEqual(run(held), ('policy=review', 'mode=light'))
+        self.assertEqual(run(''), ('policy=review', 'mode=light'))
+        self.assertEqual(run('failure Held: CI failed.'), ('policy=review', 'mode=light'))
+        closed = 'pending Reviews closed. Held: CI required check missing.'
+        self.assertEqual(run(closed), ('policy=full', 'mode=full'))
+        self.assertEqual(run('success FireController review lanes are complete'), ('policy=full', 'mode=full'))
+        for overrides in ({'REVIEW_RACE': ''}, {'BASE_REF': 'develop'}, {'HEAD_REF': 'develop'},
+                          {'DOCS_ONLY': 'true'}, {'FULL_LABEL': 'true'}, {'SAME_REPOSITORY': 'false'},
+                          {'GITHUB_EVENT_NAME': 'push'}):
+            with self.subTest(**overrides):
+                self.assertEqual(run(held, **overrides), ('policy=full', 'mode=full'))
+        self.assertIn('statuses: read', self.text)
+        self.assertIn("REVIEW_POLICY: ${{ steps.review.outputs.policy }}", self.text)
+
+    def test_real_size_search_deadline_runs_without_race_on_every_run(self):
+        # The real-size search deadline is measured without race instrumentation
+        # in packaged qualification, which light and full runs both require; the
+        # race shards skip it (#230, 24 Dec 2026).
+        makefile = (ROOT / 'Makefile').read_text()
+        self.assertIn('SEARCH_REAL_SIZE_TEST := TestSearchStaysSmallAtRealSize\n', makefile)
+        budgets = re.search(r'(?m)^ORDINARY_BUDGET_TESTS := (.*)$', makefile)[1].split('|')
+        self.assertIn('$(SEARCH_REAL_SIZE_TEST)', budgets)
+        self.assertIn("/internal/search) budget_tests='$(SEARCH_REAL_SIZE_TEST)'", makefile)
+        self.assertIn("--skip '$(ORDINARY_BUDGET_TESTS)'", makefile)
+        qualification = re.search(r'(?ms)^  qualification:\n(.*?)(?=^  [\w-]+:\n)', self.text)[1]
+        self.assertIn('make test-budgets', qualification)
+        self.assertNotIn("race_mode", qualification.split('steps:', 1)[0])
 
     def test_develop_pushes_skip_macos_and_other_full_runs_keep_it(self):
         def native(event, ref, mode='full', reuse='false'):

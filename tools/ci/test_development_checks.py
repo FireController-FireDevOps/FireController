@@ -319,7 +319,10 @@ python3() { printf '%s\n' "$*" >> "$FIXTURE_TRACE"; command python3 "$@"; }
         develop_push = dict(EVENT_NAME="push", SOURCE_REF="refs/heads/develop")
         self.assertFalse(accepted(**(develop_push | light)))
         pr = dict(EVENT_NAME="pull_request", SOURCE_REF="refs/pull/7/merge")
-        self.assertFalse(accepted(**(pr | dict(BASE_REF="main") | light)))
+        # A PR into main races light until its reviews close (README.md#review-closed-race),
+        # and reports review-validate, never the required validate.
+        self.assertTrue(accepted(**(pr | dict(BASE_REF="main", HEAD_REF="claude/slice") | light)))
+        self.assertFalse(accepted(**(pr | dict(BASE_REF="main", HEAD_REF="develop") | light)))
         self.assertFalse(accepted(**(pr | dict(BASE_REF="develop") | light)))
         self.assertTrue(accepted(**(pr | dict(BASE_REF="stack-base") | light)))
 
