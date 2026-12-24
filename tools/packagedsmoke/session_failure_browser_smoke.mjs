@@ -41,11 +41,13 @@ try {
  await expect.poll(()=>streamCounts[1].message>=2&&streamCounts[1].project>=2).toBe(true);
  checks.push('A real resume followed by one failed renewal preserves cookie, the worker’s private inbox and restarted feeds without an automatic retry');
  phase='recreated mobile tab';
- await inbox.evaluate(key=>sessionStorage.removeItem(key),key);
- await inbox.reload();await expect(inbox.getByText('Second session private message',{exact:true}).first()).toBeVisible();
- need((await binding(inbox)).sessionID===bindings[1].sessionID);need(new URL(inbox.url()).pathname===home+'/workers/'+config.worker);need(await current(inbox,bindings[1])===200);
- need((await binding(detail)).sessionID===bindings[0].sessionID);need((await binding(unaffected)).sessionID===bindings[2].sessionID);
- checks.push('Loss of per-tab metadata restores the matching project from durable public metadata and the original real HttpOnly cookie; another tab keeps its own identity');
+ // The newest sign-in owns the recovery record; the older tab's reload above must not have taken it.
+ await unaffected.bringToFront();await unaffected.evaluate(key=>sessionStorage.removeItem(key),key);
+ await unaffected.reload();await expect(unaffected.getByRole('link',{name:'Second session private job',exact:true}).first()).toBeVisible();
+ const recovered=await binding(unaffected);need(recovered.sessionID===bindings[2].sessionID);need(await current(unaffected,recovered)===200);
+ need((await binding(detail)).sessionID===bindings[0].sessionID);need((await binding(inbox)).sessionID===bindings[1].sessionID);
+ bindings[2]=recovered;
+ checks.push('Loss of per-tab metadata restores the newest sign-in from durable public metadata and the original real HttpOnly cookie, after an older tab reloaded; other tabs keep their own identity');
  phase='live credential revocation';
  await call('DELETE','/credentials/'+config.writer_credential_id,{});
  for(const page of [detail,inbox]){
