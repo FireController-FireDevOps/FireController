@@ -31,9 +31,12 @@ body {
   min-width: 320px;
 }
 /* The page paints its own colour, so only a stretch past the top shows the
-   document's: see header-edge.ts. */
+   document's: see header-edge.ts. It reaches the edges of an iPhone's screen,
+   so it keeps clear of the notch. */
 #root {
   display: flow-root;
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   background: var(--fc-canvas_background, #e8e7e4);
 }
 @media (pointer: coarse) {
@@ -2075,11 +2078,15 @@ select {
     padding: 20px;
     min-height: 120px;
   }
+  /* The tabs are in the bar at the bottom of a phone. */
   .skeleton-navigation {
-    margin-bottom: 20px;
+    height: 22px;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
   .skeleton-navigation .skeleton-line {
-    width: 85%;
+    display: none;
   }
   .skeleton-sidebar {
     min-height: 150px;
@@ -2136,6 +2143,7 @@ select {
 }
 
 .mast {
+  padding-top: env(safe-area-inset-top, 0px);
   position: sticky;
   top: 0;
   z-index: 20;

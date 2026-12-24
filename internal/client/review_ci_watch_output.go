@@ -8,6 +8,8 @@ type CIWatchTargetOutput struct {
 	CIWatchTargetResult
 	Phase      string                     `json:"phase,omitempty"`
 	Diagnostic *ReviewOperationDiagnostic `json:"diagnostic,omitempty"`
+	// A Hosted review runs on this PR, independent of the CI verdict.
+	HostedReviewAction string `json:"hosted_review_action,omitempty"`
 	// Open incoming routes are review work on this PR, independent of the CI verdict.
 	IncomingRoutesAction string `json:"incoming_routes_action,omitempty"`
 	// The PR's own accepted findings without a fix, independent of the CI verdict.
@@ -51,9 +53,18 @@ func AgentCIWatch(value CIWatchResult) CIWatchOutput {
 				diagnostic = &copy
 			}
 		}
-		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic, IncomingRoutesAction(item.PullNumber, item.IncomingRoutesPending), OwnPendingFixesAction(item.PullNumber, item.OwnPendingFixes, item.OwnPendingFixItems), OwnUndecidedFindingsAction(item.PullNumber, item.OwnUndecidedFindings, item.OwnUndecidedItems), nil})
+		out.Targets = append(out.Targets, CIWatchTargetOutput{item, phase, diagnostic, HostedReviewAction(item.PullNumber, item.HostedReviewRunning), IncomingRoutesAction(item.PullNumber, item.IncomingRoutesPending), OwnPendingFixesAction(item.PullNumber, item.OwnPendingFixes, item.OwnPendingFixItems), OwnUndecidedFindingsAction(item.PullNumber, item.OwnUndecidedFindings, item.OwnUndecidedItems), nil})
 	}
 	return out
+}
+
+// HostedReviewAction tells the PR's worker to hold a push that would stop the
+// Hosted review running on it. Empty when none is running.
+func HostedReviewAction(number int64, running bool) string {
+	if number < 1 || !running {
+		return ""
+	}
+	return fmt.Sprintf("Hosted review running on PR #%d. Hold pushes, retargets and restacks until it ends, unless it can't wait. If you do push or retarget, that review is wasted, and FireController asks for it again by itself within the usual limits; don't ask as well. Wait with reviews watch --pr %d (MCP wait_for_reviews).", number, number)
 }
 
 // IncomingRoutesAction tells the PR's worker that findings routed to this PR

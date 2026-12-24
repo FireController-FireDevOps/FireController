@@ -29,7 +29,7 @@ var normalStopReasons = []string{
 	// slices behind the lane's next PR), rounds used up or full, and the other outcomes the
 	// stopped-request notices also treat as quiet (stopped_notifications.go).
 	"review_round_closed", "review_round_complete", "review_round_capacity", "review_round_changed",
-	cliDraftWait, "cli_partial_settled", "target_merged", "target_closed", "target_superseded",
+	cliDraftWait, "cli_partial_settled", "target_merged", "target_closed", HostedSupersededReason, HostedComparisonChangedReason,
 }
 
 // CLITimeLimitReason marks a CLI review stopped because it was still running

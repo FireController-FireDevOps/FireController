@@ -370,6 +370,8 @@ describe('visible attempt reasons', () => {
       'hosted_finished_incomplete',
       'CodeRabbit finished but FireController couldn’t read the review. The review agent records it by hand.',
     ],
+    ['target_superseded', 'The PR changed, so this review ended without a result'],
+    ['hosted_comparison_changed', 'The PR changed, so the result covers another comparison'],
     ['allowance_exhausted', 'Included CLI quota was exhausted'],
     ['constructor', 'Constructor'],
     ['new_safe_reason', 'New safe reason'],

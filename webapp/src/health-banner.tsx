@@ -70,6 +70,11 @@ function openHealthSummary(open: HealthIssue[]): string {
   return open.some((issue) => issue.severity === 'critical') ? `${count} (critical)` : count;
 }
 
+/** What the header says about open instance health issues, or nothing when there are none to show. */
+export function openHealthNotice(list: HealthIssueList | undefined): string {
+  return list && healthVisible(list) ? openHealthSummary(openHealthIssues(list)) : '';
+}
+
 // Platform faults are instance-wide: a caller the server lets see them sees
 // them on every project page, not only on the operations home project.
 export function healthVisible(list: HealthIssueList | undefined): boolean {

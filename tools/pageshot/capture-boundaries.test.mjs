@@ -150,7 +150,7 @@ test('canonical same-origin 404 remains NoPage, but foreign 404 refuses capture'
   }
 });
 
-function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false } = {}) {
+function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false, stuck = '', nearDeadline = false, stuckClose = false } = {}) {
   const page = fakePage();
   const calls = { closed: 0, screenshots: 0, fonts: 0 };
   page.goto = async () => ({ ok: () => true, status: () => 200, url: () => page.url() });
@@ -172,7 +172,7 @@ function fakeCapture({ signedIn = false, signInForm = false, stuckFonts = false,
   };
   page.screenshot = async () => { calls.screenshots++; return Buffer.from('fixture'); };
   const context = { route: async () => {}, routeWebSocket: async () => {}, addInitScript: async () => {},
-    addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed++; } };
+    addCookies: async () => {}, newPage: async () => page, close: async () => { calls.closed++; if (stuckClose) await new Promise(() => {}); } };
   return { browser: { newContext: async () => context }, calls };
 }
 
@@ -205,6 +205,27 @@ test('hanging loading, height and text evaluation end safely and close the conte
     assert.equal(f.calls.closed, 1);
     assert.equal(f.calls.screenshots, stuck === 'after-text' ? 1 : 0);
   }
+});
+
+test('standalone capture refuses stuck context cleanup and releases browser owner', {timeout: 5000}, async () => {
+  await Promise.all(['loading', ''].map(async stuck => {
+    const f = fakeCapture({ signedIn: true, stuck, stuckClose: true });
+    let browserClosed = false;
+    f.browser.close = async () => { browserClosed = true; };
+    const runStandalone = async () => {
+      try {
+        await capture(f.browser, {origin, target: '/projects/p', size: 'desktop', settleBudget: 20});
+      } finally {
+        // The standalone command's browser cleanup must become reachable
+        // even when the capture's context did not close.
+        await f.browser.close();
+      }
+    };
+    await assert.rejects(runStandalone(), /The browser context did not close. No picture was taken./);
+    assert.equal(browserClosed, true);
+    assert.equal(f.calls.closed, 1);
+    assert.equal(f.calls.screenshots, stuck ? 0 : 1);
+  }));
 });
 
 test('a healthy final observation may finish just after the soft settle window', async () => {

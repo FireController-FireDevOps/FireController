@@ -5,7 +5,6 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayou
 import type { FormEvent, ReactNode } from 'react';
 import {
   Link,
-  NavLink,
   Navigate,
   Route,
   Routes,
@@ -49,7 +48,7 @@ import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
 import { JobFinish } from './job-finish';
-import { JobQuestions, QuestionCount, UserInbox, useProjectQuestions } from './job-questions';
+import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
 import './job-list.css';
 import { AskAboutThis } from './page-questions';
@@ -92,7 +91,8 @@ import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
-import { HealthBanner, healthVisible, useHeaderPopover, useHealthBannerIssues } from './health-banner';
+import { ProjectTabs } from './project-tabs';
+import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
 import { DispatchHoldNotice } from './review-operator-settings';
@@ -1573,11 +1573,7 @@ export function Workspace({
   fail(error: unknown): void;
 }) {
   const presentation = usePresentation();
-  const jobsHeading = useProjectHeading('jobs'),
-    workersHeading = useProjectHeading('workers'),
-    inboxHeading = useProjectHeading('inbox'),
-    reviewsHeading = useProjectHeading('reviews'),
-    projectHeading = useProjectHeading('map');
+  const reviewsHeading = useProjectHeading('reviews');
   const queryClient = useQueryClient();
   const key = useMemo(
     () => ['fc', session.nonce, session.instanceId, session.project.id, session.worker?.id ?? ''] as const,
@@ -1727,33 +1723,7 @@ export function Workspace({
             ) : (
               hero
             ))}
-          <nav className="navigation" aria-label="Project navigation">
-            <NavLink to={`${home}/project`}>{projectHeading}</NavLink>
-            <Link
-              to={home}
-              className={pathname === home && !reviewsSelected ? 'active' : undefined}
-              aria-current={pathname === home && !reviewsSelected ? 'page' : undefined}
-            >
-              Delivery
-            </Link>
-            <Link
-              to={reviewsPath}
-              className={reviewsSelected ? 'active' : undefined}
-              aria-current={reviewsSelected ? 'location' : undefined}
-            >
-              {reviewsHeading}
-            </Link>
-            <NavLink to={`${home}/jobs`}>{jobsHeading}</NavLink>
-            <NavLink to={`${home}/workers`}>{workersHeading}</NavLink>
-            <NavLink to={`${home}/inbox`}>
-              {inboxHeading}
-              <QuestionCount />
-            </NavLink>
-            <NavLink to={`${home}/changes`}>What changed</NavLink>
-            <NavLink to={`${home}/search`}>Search</NavLink>
-            {healthVisible(health.data) && <NavLink to={`${home}/health`}>Health</NavLink>}
-            <NavLink to={`${home}/settings`}>Settings</NavLink>
-          </nav>
+          <ProjectTabs home={home} pathname={pathname} reviewsSelected={reviewsSelected} health={health.data} />
           <ProjectUpdateNotice status={metadataStatus} reconnect={reconnectProjectUpdates} />
           {(pathname === home || reviewsSelected) && <DispatchHoldNotice />}
           {unresolved > 0 && (
