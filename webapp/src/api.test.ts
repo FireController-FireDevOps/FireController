@@ -1932,6 +1932,25 @@ describe('Api binding and bounded reads', () => {
     expect((unknownCode as Error).message).not.toContain('private-token-do-not-leak');
   });
 
+  it('tells a gateway page during a restart from an unreadable answer', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const answer = (status: number, body: string, type: string) =>
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(body, { status, headers: { 'content-type': type } })),
+      );
+    for (const status of [502, 503, 504]) {
+      answer(status, '<html>Bad Gateway</html>', 'text/html');
+      await expect(client.workers()).rejects.toMatchObject({ code: 'service_restarting', status });
+    }
+    answer(503, JSON.stringify({ error: { code: 'overloaded', message: 'Busy' } }), 'application/json');
+    await expect(client.workers()).rejects.toMatchObject({ code: 'overloaded', status: 503 });
+    answer(200, '<html></html>', 'text/html');
+    await expect(client.workers()).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+
   it('rejects oversized response bodies and prevents invalid arguments from making requests', async () => {
     setupLocation();
     const client = api();

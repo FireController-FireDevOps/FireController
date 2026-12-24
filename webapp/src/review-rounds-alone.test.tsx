@@ -68,6 +68,11 @@ describe('a PR page whose summary cannot be read', () => {
     expect(html).toContain(`data-run-id="${rounds.items[0].id}"`);
     expect(html).toContain('CLI #1');
   });
+  it('says the service is restarting, not that the page is unreadable', async () => {
+    const html = await page(new ApiError('service_restarting', 'The service is not answering.', 502));
+    expect(html).toContain('probably because it is restarting');
+    expect(html).not.toContain('could not be read');
+  });
   it('shows no rounds for a PR that does not exist or access that ended', async () => {
     for (const error of [new ApiError('not_found', 'Missing', 404), new ApiError('forbidden', 'Ended', 403)])
       expect(await page(error)).not.toContain('data-run-id');
