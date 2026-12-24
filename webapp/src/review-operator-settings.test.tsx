@@ -5,6 +5,7 @@ import {
   closedText,
   cardsOf,
   editRefusal,
+  needsAuthorizingWorker,
   SettingRow,
   settingGroup,
   settingLabels,
@@ -117,6 +118,32 @@ describe('setting rows', () => {
     const html = row(slots);
     expect(html).toContain('>View</button>');
     expect(html).not.toContain('>Save</button>');
+  });
+  it('asks for the worker that automatic reviews start as, and for no other setting', () => {
+    const hosted = { ...restack, key: 'settings.review.automatic_hosted' };
+    const on = row(hosted, { value: 'on', scope: 'project', project: { value: 'on', revision: 3 } });
+    expect(on).toContain('aria-label="Authorizing worker"');
+    // Nothing can be saved until one is chosen.
+    expect(on).toMatch(/disabled="">Save</u);
+    expect(row(restack)).not.toContain('Authorizing worker');
+    const needs = (key: string, value: string, automatic_hosted = false, automatic_cli = false) =>
+      needsAuthorizingWorker(`settings.review.${key}`, value, {
+        project_id: 'project_one',
+        revision: 1,
+        paused_pulls: [],
+        automatic_hosted,
+        automatic_cli,
+      });
+    expect(needs('automatic_hosted', 'on')).toBe(true);
+    expect(needs('automatic_cli', 'on')).toBe(true);
+    // Switching one off still needs a worker while the other stays on.
+    expect(needs('automatic_hosted', 'off', true, true)).toBe(true);
+    expect(needs('automatic_cli', 'off', true, true)).toBe(true);
+    expect(needs('automatic_hosted', 'off', true, false)).toBe(false);
+    expect(needs('automatic_cli', 'off', false, true)).toBe(false);
+    expect(needs('auto_enroll_authors', '[{"author":"one"}]')).toBe(true);
+    expect(needs('auto_enroll_authors', '')).toBe(false);
+    expect(needs('paused', 'on')).toBe(false);
   });
   it('writes values the way people read them and groups every key', () => {
     const seconds = { ...slots, type: 'integer', unit: 'seconds' } as const;

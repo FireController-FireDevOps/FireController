@@ -342,7 +342,7 @@ try {
     }
     else if (url.pathname === prefix + '/browser-session/renew' && request.method() === 'POST') { sessionRenewals++; if (request.postData() !== '{}' || request.headers()['authorization'] || request.headers()['x-fc-instance'] !== config.instance) forbiddenWrites++; }
     else if (url.pathname === prefix + '/browser-session' && request.method() === 'DELETE') {sessionDeletes++;if(phase==='renewal-missing-cookie')retainAuthEvent({kind:'delete-request',deletes:sessionDeletes,terminal_all:terminalResponsesAll,control_enabled:controlledAccessFailure});}
-    else if (explicitActions && ((request.method() === 'POST' && url.pathname === prefix + '/messages') || (request.method() === 'PUT' && url.pathname === prefix + '/presentation'))) actionWrites++;
+    else if (explicitActions && ((request.method() === 'POST' && url.pathname === prefix + '/messages') || (request.method() === 'PUT' && [prefix + '/presentation', prefix + '/settings/settings.review.automatic_hosted'].includes(url.pathname)))) actionWrites++;
     else forbiddenWrites++;
   });
   page.on('requestfailed', request => {
@@ -1848,6 +1848,23 @@ try {
   await page.getByLabel('Section',{exact:true}).selectOption({label:'Queue sorting'});
   await expect(page.getByText('Queue sorting is unavailable until review execution is configured.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Save queue sorting',exact:true})).toHaveCount(0);
+  // Automatic reviews start in a worker's name, so switching them on asks for one.
+  checkpoint='automatic-reviews-worker';
+  await page.getByLabel('Section',{exact:true}).selectOption({label:'Reviews'});
+  const automatic = page.getByRole('region',{name:'Automatic Hosted reviews',exact:true});
+  await automatic.getByRole('button',{name:'Change Automatic Hosted reviews',exact:true}).click();
+  for (const value of ['on','off']) {
+    await automatic.getByLabel('Automatic Hosted reviews project value',{exact:true}).selectOption(value);
+    const save = automatic.getByRole('button',{name:'Save',exact:true});
+    if (value === 'on') {
+      await expect(save).toBeDisabled();
+      await automatic.getByLabel('Authorizing worker',{exact:true}).selectOption({label:'Builder'});
+    }
+    const automaticSaved = page.waitForResponse(r=>r.request().method()==='PUT' && new URL(r.url()).pathname===prefix+'/settings/settings.review.automatic_hosted');
+    await save.click();
+    need((await automaticSaved).status()===200);
+    await expect(automatic.locator('.setting-row-value > span')).toHaveText(value === 'on' ? 'On' : 'Off');
+  }
   await page.getByLabel('Section',{exact:true}).selectOption({label:'Appearance'});
   checkpoint='worker-order-retained';
   await expect(page.locator('.worker-order-list strong')).toHaveText(['Builder','Inspector']);
@@ -1920,7 +1937,7 @@ try {
   checkpoint = 'action-counters';
   // Sign-out clears the tab first; its session DELETE follows under the cookie lock.
   await expect.poll(() => sessionDeletes, {timeout:5000}).toBe(2);
-  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===5 && forbiddenWrites===0 && errors===0 && external===0);
+  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===7 && forbiddenWrites===0 && errors===0 && external===0);
 
   beginPhase('renewal-missing-cookie'); checkpoint = 'root-form';
   // Signout stays on the same friendly project, already selected for login.
@@ -1978,7 +1995,7 @@ try {
   checkpoint = 'storage';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   checkpoint = 'counters';
-  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 5 && forbiddenWrites === 0 && errors === 0 && external === 0);
+  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0);
   await authSnapshot('cleanup-complete');
 
   beginPhase('progress-access-ended'); checkpoint = 'isolated-progress-refusal';
@@ -1999,7 +2016,7 @@ try {
   await expect.poll(() => sessionDeletes).toBe(4);
   await page.getByRole('button', {name:'Connect to project',exact:true}).waitFor();
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
-  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 5 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
+  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
 
   beginPhase('cleanup'); operation = 'cleanup'; checkpoint = 'context-close'; publishProgress();
   await context.close();
