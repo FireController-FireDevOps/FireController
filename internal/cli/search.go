@@ -32,6 +32,10 @@ func parseSearch(operation string, args []string) (*client.SearchOptions, bool) 
 	var words []string
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			words = append(words, args[i+1:]...)
+			break
+		}
 		if !strings.HasPrefix(args[i], "--") {
 			words = append(words, args[i])
 			continue
