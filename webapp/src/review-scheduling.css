@@ -26,7 +26,7 @@
 }
 .review-scheduling-menu > summary {
   cursor: pointer;
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   font-weight: 600;
   list-style: none;
 }
@@ -157,7 +157,7 @@ html.review-dialog-open {
   cursor: pointer;
 }
 .review-priority-toggle[aria-pressed="true"] {
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   border-color: currentColor;
 }
 .review-priority-toggle:disabled {
@@ -190,11 +190,11 @@ html.review-dialog-open {
 .review-row-footer-controls .review-priority-toggle:hover:not(:disabled),
 .review-pull-scheduling .review-scheduling-menu > summary:hover,
 .review-pull-scheduling .review-scheduling-menu[open] > summary {
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   border-color: currentColor;
 }
 .review-row-footer-controls .review-priority-toggle[aria-pressed="true"] {
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   border-color: currentColor;
 }
 .review-row-footer-controls > .review-details-link {

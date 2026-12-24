@@ -28,7 +28,7 @@
 }
 .job-result-done {
   border-color: transparent;
-  background: var(--fc-completed_background, #dfe8dc);
+  background: var(--fc-completed_background, #e1e7db);
 }
 .job-result > h3 + * {
   margin-bottom: 7px;

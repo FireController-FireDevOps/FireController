@@ -75,7 +75,7 @@
   line-height: 1.45;
 }
 .work-pick .work-why {
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   font-weight: 600;
 }
 .work-block {
@@ -107,7 +107,7 @@
 }
 .work-edited {
   display: block;
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   font-size: var(--text-s);
 }
 .work-rules {

@@ -357,7 +357,7 @@ h3 + .operator-setting {
   justify-content: flex-end;
 }
 .credential-actions .credential-revoke {
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
 }
 .credential-list > li > :nth-child(n + 4) {
   grid-column: 1 / -1;
@@ -429,7 +429,7 @@ h3 + .operator-setting {
   margin: 14px 0 0;
   padding-top: 18px;
   border-top: 1px solid var(--setting-line);
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   font-size: var(--text-xl);
 }
 @media (max-width: 900px) {

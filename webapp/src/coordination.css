@@ -94,7 +94,7 @@
   flex-wrap: wrap;
   gap: 8px 16px;
   padding: 16px 20px;
-  border-bottom: 1px solid var(--fc-surface_border, #d8d1ca);
+  border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
 }
 .contextual-notes-heading h3 {
   margin: 0;
@@ -110,7 +110,7 @@
 }
 .contextual-note-list > li {
   padding: 13px 20px;
-  border-bottom: 1px solid var(--fc-surface_border, #d8d1ca);
+  border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
 }
 .contextual-note-list > li:last-child {
   border-bottom: 0;
@@ -118,7 +118,7 @@
 .contextual-note-kind {
   font-size: 0.66rem;
   font-weight: 700;
-  color: var(--fc-surface_muted, #78656b);
+  color: var(--fc-surface_muted, #666874);
 }
 .contextual-note-preview {
   font-size: var(--text-m);
