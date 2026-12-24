@@ -6,11 +6,30 @@ import (
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 func jobUpdateDiagnostic(field, requirement string) *Diagnostic {
 	return diagnostic("invalid_arguments", field+": "+requirement, "Correct the job_update arguments. No request was sent; no profile, credential or job state was changed.")
+}
+
+// blockerRequirement says exactly which fields one kind of blocker takes.
+func blockerRequirement(kind string) string {
+	const elsewhere = " Put any explanation in progress."
+	switch kind {
+	case jobblocker.Job:
+		return "Kind job takes only job_id, without text." + elsewhere
+	case jobblocker.CI, jobblocker.PRMerged:
+		return "Kind " + kind + " takes only pull_number, without text." + elsewhere
+	case jobblocker.Person:
+		return "Kind person takes worker_id and text."
+	case jobblocker.Text:
+		return "Kind text takes only text."
+	case jobblocker.Command:
+		return "Kind command takes command_id, wait_seconds from 60 to 86400, and text."
+	}
+	return "Use kind job, pr_merged, ci, command, person or text, with only the fields that kind takes."
 }
 
 // Diagnose a refused patch, never echoing authored text or undeclared keys.
@@ -64,6 +83,21 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 		}
 		if rule.name == "status" && value != "active" && value != "parked" && value != "blocked" && value != "completed" {
 			return jobUpdateDiagnostic("status", "Use active, parked, blocked or completed.")
+		}
+	}
+	if raw, present := fields["add_blocker"]; present {
+		if fields["clear_blocker"] != nil {
+			return jobUpdateDiagnostic("add_blocker", "Add or clear one blocker per edit, not both.")
+		}
+		var blocker jobblocker.Input
+		if strictjson.Decode(raw, &blocker) != nil || !blocker.Valid() {
+			return jobUpdateDiagnostic("add_blocker", blockerRequirement(blocker.Kind))
+		}
+	}
+	if raw, present := fields["clear_blocker"]; present {
+		var clear jobblocker.Clear
+		if strictjson.Decode(raw, &clear) != nil || !clear.Valid() {
+			return jobUpdateDiagnostic("clear_blocker", "Use the blocker's exact id from the job and an optional reason of at most 4096 bytes.")
 		}
 	}
 	if raw, present := fields["what_changed"]; present {
@@ -145,5 +179,5 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 			return jobUpdateDiagnostic("progress", "The supplied progress text and evidence together must fit within 16384 UTF-8 bytes.")
 		}
 	}
-	return jobUpdateDiagnostic("job_update", "Supply at least one valid edit: title, brief, worker_id, status or the progress object. Text limits count UTF-8 bytes.")
+	return jobUpdateDiagnostic("job_update", "Supply at least one valid edit, such as title, brief, status, progress or add_blocker. Text limits count UTF-8 bytes.")
 }
