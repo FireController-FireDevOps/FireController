@@ -46,6 +46,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/health/computers` | client | read | |
 | `GET /api/v1/projects/{project_id}/health/issues` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/issues/{issue_id}` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `GET /api/v1/projects/{project_id}/health/phone-alerts` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/settings` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}` | private | write | |
 | `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages` | private | write | |
@@ -339,6 +340,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_issue_report` | write | |
 | `health_issue_resolve` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_issues_list` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
+| `health_phone_alerts_list` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_settings_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_stuck_work_list` | read | |
 | `health_test_push` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
@@ -487,6 +489,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_queue_add` | write | |
 | `review_queue_edit` | write | |
 | `review_queue_move` | write | |
+| `review_queue_priority_read` | read | |
+| `review_queue_priority_set` | write | |
 | `review_queue_remove` | write | |
 | `review_queue_reorder` | write | |
 | `review_queue_restore` | write | |

@@ -23,10 +23,14 @@ import (
 )
 
 const (
-	remoteBodyBytes = client.ReviewBatchMaxBytes + 16<<10
-	remoteRequests  = 32
-	remoteWaits     = 8
-	remoteLifetime  = 930 * time.Second
+	remoteBodyBytes    = client.ReviewBatchMaxBytes + 16<<10
+	remoteRequests     = 32
+	remoteWaits        = 8
+	remotePagePictures = 8
+	remoteLifetime     = 930 * time.Second
+	// Each response write or flush gets this long, so a client that stops
+	// reading cannot hold a request slot for the whole request lifetime.
+	remoteWriteBudget = 10 * time.Second
 )
 
 var remoteProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
@@ -76,11 +80,12 @@ type connectorRequest struct {
 }
 
 type remoteMCP struct {
-	store       *core.Store
-	destination string
-	pool        *client.TransportPool
-	waits       chan struct{}
-	events      *eventDispatcher
+	store            *core.Store
+	destination      string
+	pool             *client.TransportPool
+	waits            chan struct{}
+	pagePictureSlots chan struct{}
+	events           *eventDispatcher
 }
 
 // NewRemoteHandler exposes the same typed tool dispatch as stdio through an
@@ -98,7 +103,8 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 	remote := &remoteMCP{
 		store: store, destination: "http://" + address,
 		pool: client.NewTransportPool(), waits: make(chan struct{}, remoteWaits),
-		events: newEventDispatcher(lifetime, store, c.WakeResult),
+		pagePictureSlots: make(chan struct{}, remotePagePictures),
+		events:           newEventDispatcher(lifetime, store, c.WakeResult),
 	}
 	remote.events.start()
 	// Remote catalogs always offer as_worker: hosted clients such as ChatGPT
@@ -184,9 +190,10 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			remote.events.serveEvents(w, ctx, method, body, token)
 			return
 		}
+		// The absolute deadline must not cover the tool wait; each actual
+		// write instead gets its own short budget (privateRemoteResponse).
 		controller := http.NewResponseController(w)
-		deadline, _ := ctx.Deadline()
-		if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
 		request := &connectorRequest{
@@ -216,17 +223,33 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 type privateRemoteResponse struct{ http.ResponseWriter }
 
 func (w privateRemoteResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w privateRemoteResponse) WriteHeader(status int) {
+func (w privateRemoteResponse) startWrite() error {
 	w.Header().Set("Cache-Control", "no-store, no-transform")
-	w.ResponseWriter.WriteHeader(status)
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(remoteWriteBudget))
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+	return err
+}
+
+func (w privateRemoteResponse) WriteHeader(status int) {
+	if w.startWrite() == nil {
+		w.ResponseWriter.WriteHeader(status)
+	}
 }
 func (w privateRemoteResponse) Write(data []byte) (int, error) {
-	w.Header().Set("Cache-Control", "no-store, no-transform")
+	if err := w.startWrite(); err != nil {
+		return 0, err
+	}
 	return w.ResponseWriter.Write(data)
 }
-func (w privateRemoteResponse) Flush() {
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+func (w privateRemoteResponse) Flush() { _ = w.FlushError() }
+
+func (w privateRemoteResponse) FlushError() error {
+	if err := w.startWrite(); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) (string, []byte, bool) {

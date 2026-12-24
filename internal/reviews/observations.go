@@ -507,6 +507,15 @@ func admitObservation(ctx context.Context, tx *sql.Tx, projectID string, req Obs
 	if version != "" && currentSnapshot != "" && !slices.Equal(previousPulls, observationQueue(req.Queue)) {
 		return 0, executionOwnsQueue()
 	}
+	// The execution owns retirement descriptions too: an observation may not
+	// rewrite why a retained pull was retired.
+	if version != "" && currentSnapshot != "" {
+		for _, retired := range req.Retired {
+			if reason, retained := previouslyRetired[retired.Number]; retained && reason != retired.Reason {
+				return 0, executionOwnsQueue()
+			}
+		}
+	}
 	if err := validateRetirements(previousPulls, previouslyRetired, req.Queue, req.Retired); err != nil {
 		return 0, err
 	}
@@ -551,14 +560,14 @@ func executionOwnsQueue() error {
 // Queue edits retain retired parents for detail/history. Full replacement only
 // requires reasons for newly hidden visible entries, while current retirement
 // markers remain valid explicit targets even after their parent was omitted.
-func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapshotID string) ([]int64, map[int64]bool, error) {
-	retired := make(map[int64]bool)
+func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapshotID string) ([]int64, map[int64]string, error) {
+	retired := make(map[int64]string)
 	if snapshotID == "" {
 		return []int64{}, retired, nil
 	}
 	relation := queuePullRelation
-	rows, err := tx.QueryContext(ctx, `SELECT number,0 FROM (SELECT number FROM `+relation+` WHERE project_id=? AND snapshot_id=? ORDER BY position)
- UNION ALL SELECT number,1 FROM review_retired_pulls WHERE project_id=? AND snapshot_id=?`, projectID, snapshotID, projectID, snapshotID)
+	rows, err := tx.QueryContext(ctx, `SELECT number,0,'' FROM (SELECT number FROM `+relation+` WHERE project_id=? AND snapshot_id=? ORDER BY position)
+ UNION ALL SELECT number,1,reason FROM review_retired_pulls WHERE project_id=? AND snapshot_id=?`, projectID, snapshotID, projectID, snapshotID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -567,11 +576,12 @@ func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapsho
 	for rows.Next() {
 		var number int64
 		var isRetired bool
-		if err := rows.Scan(&number, &isRetired); err != nil {
+		var reason string
+		if err := rows.Scan(&number, &isRetired, &reason); err != nil {
 			return nil, nil, err
 		}
 		if isRetired {
-			retired[number] = true
+			retired[number] = reason
 		} else {
 			out = append(out, number)
 		}
@@ -579,7 +589,7 @@ func queueNumbersForSnapshot(ctx context.Context, tx *sql.Tx, projectID, snapsho
 	return out, retired, rows.Err()
 }
 
-func validateRetirements(previous []int64, previouslyRetired map[int64]bool, queue []PullInput, retired []RetiredPull) error {
+func validateRetirements(previous []int64, previouslyRetired map[int64]string, queue []PullInput, retired []RetiredPull) error {
 	queued := make(map[int64]struct{}, len(queue))
 	for _, pull := range queue {
 		queued[pull.Number] = struct{}{}
@@ -596,7 +606,7 @@ func validateRetirements(previous []int64, previouslyRetired map[int64]bool, que
 		previousSet[number] = struct{}{}
 		_, remains := queued[number]
 		_, noted := retiredSet[number]
-		if !remains && !noted && !previouslyRetired[number] {
+		if _, wasRetired := previouslyRetired[number]; !remains && !noted && !wasRetired {
 			return validationError("Every removed queue entry requires an explicit retirement reason.")
 		}
 	}

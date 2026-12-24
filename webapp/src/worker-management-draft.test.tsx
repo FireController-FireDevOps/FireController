@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserActionMemory } from './browser-actions';
+import { ApiError } from './api';
 import { WorkspaceContext, type WorkspaceValue } from './workspace';
 import { WorkerNameEditor } from './worker-name-editor';
 import { WorkerRoleBriefPanel } from './worker-role-brief';
@@ -20,7 +21,7 @@ vi.mock('react', async (original) => {
   };
 });
 const worker = { id: 'worker_one', project_id: 'project_one', name: 'Current' };
-function render(element: React.ReactNode, showHistory = false) {
+function render(element: React.ReactNode, showHistory = false, actions = new BrowserActionMemory()) {
   const client = new QueryClient();
   const key = ['session', 'project_one'];
   client.setQueryData([...key, 'worker-role-brief', worker.id], { worker_id: worker.id, revision: 1, body: 'Stored' });
@@ -46,7 +47,7 @@ function render(element: React.ReactNode, showHistory = false) {
     session: {
       api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true } },
       worker: null,
-      actions: new BrowserActionMemory(),
+      actions,
       controller: new AbortController(),
       projectController: new AbortController(),
     },
@@ -90,4 +91,55 @@ it('exposes retained role history to read-only workers without offering role mut
   expect(html).toContain('Vacant');
   expect(html).toContain('Changed by worker_two');
   expect(html).not.toContain('Move to this worker');
+});
+
+it('preserves the unknown role brief outcome and exact recovery details when a retry conflicts', async () => {
+  const actions = new BrowserActionMemory(() => 'brief-original');
+  const slot = JSON.stringify(['worker-role-brief', worker.id]);
+  const input = { actor: 'worker_one', expectedRevision: 1, body: 'Original role brief' };
+  const signal = new AbortController().signal;
+  await expect(
+    actions.run(
+      slot,
+      input,
+      async () => {
+        throw new ApiError('connection_failed', 'Private', 0, true);
+      },
+      signal,
+    ),
+  ).rejects.toMatchObject({ outcomeUnknown: true });
+  await expect(
+    actions.run(
+      slot,
+      input,
+      async () => {
+        throw new ApiError('role_brief_revision_conflict', 'Private', 409);
+      },
+      signal,
+    ),
+  ).rejects.toMatchObject({ code: 'role_brief_revision_conflict' });
+  const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />, false, actions);
+  expect(html).toContain('Retry save');
+  expect(html).toContain('earlier role brief save result is unknown');
+  expect(html).toContain('brief-original');
+  expect(html).toContain('Original role brief');
+  expect(html).toContain('latest retry was refused because the role brief changed.');
+  expect(html).not.toContain('Cancel and edit');
+  expect(html).not.toContain('>Cancel</button>');
+  expect(actions.get(slot)).toMatchObject({ input, key: 'brief-original', uncertain: true });
+});
+
+it('keeps ordinary role brief conflict guidance unlocked', () => {
+  draft.next.push(
+    [undefined, { expectedRevision: 1, body: 'Unsent role brief' }],
+    [undefined, new ApiError('role_brief_revision_conflict', 'Private', 409)],
+  );
+  try {
+    const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />);
+    expect(html).toContain('Cancel and edit the current text.');
+    expect(html).toContain('>Cancel</button>');
+    expect(html).not.toContain('earlier role brief save result is unknown');
+  } finally {
+    draft.next = [];
+  }
 });

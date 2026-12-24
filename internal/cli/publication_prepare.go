@@ -10,6 +10,7 @@ import (
 	"runtime"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/privateartifact"
 )
 
 type publicationPreparedReceipt struct {
@@ -78,18 +79,18 @@ func savePreparedPublication(ctx context.Context, path string, data []byte) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".fc-publication-*")
+	// Owner-only from creation on every platform: apply refuses anything
+	// else, and a Windows temp file would otherwise inherit folder access.
+	f, err := privateartifact.Create(filepath.Dir(path), ".fc-publication-")
 	if err != nil {
 		return publicationOutputFailure("prepared_file_failed")
 	}
 	defer f.Close()
 	defer os.Remove(f.Name())
-	if err = f.Chmod(0600); err == nil {
-		var n int
-		n, err = f.Write(data)
-		if err == nil && n != len(data) {
-			err = io.ErrShortWrite
-		}
+	var n int
+	n, err = f.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
 	}
 	if err == nil {
 		err = f.Sync()

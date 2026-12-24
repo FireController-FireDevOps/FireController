@@ -31,17 +31,27 @@ const MAX_TEXT = 64 << 10;
 
 // Nothing but the site resolves, so the browser cannot look up another host.
 const sitePort = site.port || (site.protocol === 'https:' ? '443' : '80');
+// Chromium EXCLUDE matches the hostname without IPv6 URL brackets, whereas
+// an explicit port-specific MAP matches the bracketed host:port spelling.
+const excludeHost = site.hostname.startsWith('[') ? site.hostname.slice(1, -1) : site.hostname;
 const rules = connectTo
   ? `MAP ${site.hostname}:${sitePort} ${connectTo}, MAP * ~NOTFOUND`
-  : `MAP * ~NOTFOUND, EXCLUDE ${site.hostname}`;
+  : `MAP * ~NOTFOUND, EXCLUDE ${excludeHost}`;
 
 let browser = null;
+// The startup lease includes custody of a late browser until it actually closes.
+let starting = null;
 let closing = null;
 let line = Promise.resolve();
 let waiting = 0;
 
-async function closeBrowser() {
+function cancelIdleClose() {
   clearTimeout(closing);
+  closing = null;
+}
+
+async function closeBrowser() {
+  cancelIdleClose();
   const old = browser;
   browser = null;
   await soon(old?.close());
@@ -53,10 +63,14 @@ const soon = (work) =>
   Promise.race([Promise.resolve(work).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 3000))]);
 
 async function take(request, response) {
+  cancelIdleClose();
   if (response.destroyed) return;
-  clearTimeout(closing);
+  if (starting) return answer(response, 502, { error: 'capture_failed' });
   let timer;
   let over = false;
+  // This clock starts before browser startup, not after it. Leave a small
+  // margin for encoding the response before the outer request timer fires.
+  const captureDeadline = Date.now() + limit - Math.min(250, Math.floor(limit / 10));
   const abandoned = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error('timeout')), limit);
     response.once('close', () => reject(new Error('gone')));
@@ -64,12 +78,19 @@ async function take(request, response) {
   abandoned.catch(() => undefined);
   const work = async () => {
     if (!browser?.isConnected()) {
-      const started = await launch([`--host-resolver-rules=${rules}`, '--disable-dev-shm-usage'], limit / 2);
-      if (over) {
-        void started.close().catch(() => undefined);
-        throw new Error('late');
+      const lease = {};
+      starting = lease;
+      try {
+        const started = await launch([`--host-resolver-rules=${rules}`, '--disable-dev-shm-usage'], limit / 2);
+        if (over) {
+          await started.close().catch(() => process.exit(1));
+          throw new Error('late');
+        }
+        browser = started;
+      } finally {
+        clearTimeout(lease.watchdog);
+        if (starting === lease) starting = null;
       }
-      browser = started;
     }
     // Phone text is unreadable at one pixel per point; desktop is not.
     return capture(browser, {
@@ -80,6 +101,7 @@ async function take(request, response) {
       scale: request.size === 'phone' ? 2 : 1,
       cookie: { name: request.cookie_name, value: request.cookie_value },
       settleBudget: Math.max(1000, limit - 8000),
+      captureDeadline,
     });
   };
   const running = work();
@@ -103,6 +125,15 @@ async function take(request, response) {
   } catch (error) {
     if (error instanceof NoPage) return answer(response, 404, { error: 'no_page' });
     over = true;
+    if (starting) {
+      const lease = starting;
+      // The driver normally times out startup itself. If it never settles,
+      // exit the isolated browser service rather than overlap another launch.
+      // The Deployment restarts the container and retires its browser processes.
+      lease.watchdog = setTimeout(() => {
+        if (starting === lease) process.exit(1);
+      }, limit + 3000);
+    }
     // Start the next picture with a fresh browser: this one may be stuck.
     answer(response, 502, { error: 'capture_failed' });
     await closeBrowser();
@@ -163,7 +194,12 @@ const server = createServer(async (request, response) => {
     line = line.then(() => take(wanted, response)).catch(() => answer(response, 502, { error: 'capture_failed' }));
     await line;
     waiting -= 1;
-    if (waiting === 0) closing = setTimeout(closeBrowser, idle);
+    if (waiting === 0) {
+      // Refused or already-abandoned requests also reach this point. Never
+      // overwrite a still-owned idle timer with a second callback.
+      cancelIdleClose();
+      closing = setTimeout(closeBrowser, idle);
+    }
   } catch {
     answer(response, 400, { error: 'invalid_request' });
   }

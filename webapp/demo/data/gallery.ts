@@ -802,6 +802,19 @@ export const gallery: DemoProject = {
       ],
       page: { has_more: false },
     },
+    'health/phone-alerts': {
+      items: issues
+        .filter((item) => item.severity === 'critical')
+        .slice(0, 6)
+        .map((item, index) => ({
+          id: 40 - index,
+          sent_at: ago(20 + index * 5 * hours),
+          title: `FireController critical: ${item.kind}`,
+          priority: 'urgent',
+          body: item.detail,
+          issue_id: item.id,
+        })),
+    },
     'health/computers': {
       project_id: own.id,
       items: [

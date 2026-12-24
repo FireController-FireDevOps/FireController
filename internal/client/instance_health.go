@@ -180,6 +180,44 @@ func (c *Client) HealthSettings(ctx context.Context) (HealthSettings, error) {
 	return result, nil
 }
 
+// HealthPhoneAlert is one alert FireController sent to the operators' phone.
+type HealthPhoneAlert struct {
+	ID       int64  `json:"id"`
+	SentAt   string `json:"sent_at"`
+	Title    string `json:"title"`
+	Priority string `json:"priority"`
+	Body     string `json:"body"`
+	IssueID  string `json:"issue_id,omitempty"`
+}
+
+type HealthPhoneAlertList struct {
+	Items []HealthPhoneAlert `json:"items"`
+}
+
+// HealthPhoneAlerts lists the alerts sent to the operators' phone, newest first.
+func (c *Client) HealthPhoneAlerts(ctx context.Context, limit int) (HealthPhoneAlertList, error) {
+	if limit < 0 || limit > 200 {
+		return HealthPhoneAlertList{}, validation()
+	}
+	q := url.Values{}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	var result HealthPhoneAlertList
+	if err := c.get(ctx, c.projectPath("health", "phone-alerts"), q, true, &result); err != nil {
+		return HealthPhoneAlertList{}, err
+	}
+	if result.Items == nil {
+		return HealthPhoneAlertList{}, invalidResponse()
+	}
+	for _, alert := range result.Items {
+		if alert.ID < 1 || !validTimestamp(alert.SentAt) || alert.Title == "" {
+			return HealthPhoneAlertList{}, invalidResponse()
+		}
+	}
+	return result, nil
+}
+
 // HealthTestPush sends one "FireController test alert" push.
 func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]string, error) {
 	if !validMutationKey(key) {

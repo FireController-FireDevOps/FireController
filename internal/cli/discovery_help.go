@@ -21,7 +21,7 @@ var discoveryGroups = map[string]string{
 	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list people set history",
-	"health":                    "list read stuck backups computers resolve settings test-push report",
+	"health":                    "list read stuck backups computers phone-alerts resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
@@ -125,7 +125,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/client-updates.md"
 	case "search all", "search jobs", "search notes", "search findings":
 		args = "WORDS [--limit N]"
-		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every unquoted word must match independently; punctuation and emoji separate words. A word longer than one Unicode code point after folding also matches longer words starting with it; one-code-point words match exactly. A \"quoted phrase\" matches consecutive exact words in order. The query must contain literal double quotes; shell grouping quotes alone do not create a phrase. The example uses POSIX shell quoting. Use 1–12 terms and at most 200 UTF-8 bytes; use a cursor only with the same query and kind. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
+		semantics = "Search the project's history by words: job titles, briefs and every retained progress entry, notes, and review findings with their decisions and fixes. Every unquoted word must match independently; punctuation and emoji separate words. A word longer than one Unicode code point after folding also matches longer words starting with it; one-code-point words match exactly. A \"quoted phrase\" matches consecutive exact words in order. The query must contain literal double quotes; shell grouping quotes alone do not create a phrase. The example uses POSIX shell quoting. Place options before -- to search literal option-looking words, for example search notes -- --force. Use 1–12 terms and at most 200 UTF-8 bytes; use a cursor only with the same query and kind. IDs, commit SHAs and PR numbers work as words. Plain text search without provider work, model calls or writes; inbox messages are not searched."
 		if operation == "search all" {
 			semantics += " Returns the best 5 of each kind and the counts; page one kind with search jobs, notes or findings."
 		} else {
@@ -262,12 +262,14 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "history":
 			args = "NAME [--limit N] [--cursor CURSOR]"
 		}
-	case "health list", "health read", "health resolve", "health settings", "health test-push", "health report":
+	case "health list", "health read", "health resolve", "health settings", "health phone-alerts", "health test-push", "health report":
 		out.Documentation = "docs/instance-health.md"
 		semantics = "Instance health issues (backups, unclean restarts, stuck review operations, disk, memory, restore proof). Visible to instance administrators and the operations home project's managers from any project, and in that project to its operator workers. Change the home and operators with fc settings set settings.health.operations_home (instance administrator) and settings.health.operators (also the home project's managers). Writes generate a key when omitted."
 		switch strings.TrimPrefix(operation, "health ") {
 		case "list":
 			args = "[--all] [--limit N]"
+		case "phone-alerts":
+			args = "[--limit N]"
 		case "read":
 			args = "ISSUE_ID"
 		case "resolve":

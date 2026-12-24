@@ -1,8 +1,12 @@
 #!/bin/sh
 # Runs once before the page picture service, as the only step allowed to change
-# the container's network; see docs/page-pictures.md#on-kubernetes. It leaves one
-# way out of the container network, to the FireController service, and turns IPv6 off: a cluster network
-# rule covers only the addresses it knows, which often leaves IPv6 open.
+# the container's network; see docs/page-pictures.md#on-kubernetes. It removes
+# the default route, retains the FireController service route, and turns IPv6
+# off. This example supports only a directly connected IPv4 pod subnet whose
+# on-link route survives default-route removal and covers the controller pods.
+# The operator verifies that return path and enforced NetworkPolicy before
+# enabling pictures. Routed /32 or unknown pod networks are unsupported;
+# this script does not validate the CNI topology.
 set -eu
 dev=eth0
 gateway=$(ip -4 route show default dev "$dev" | awk '{print $3; exit}')

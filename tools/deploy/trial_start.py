@@ -22,11 +22,19 @@ import time
 import urllib.error
 import urllib.request
 
-LIMIT_SECONDS = 180
+LIMIT_SECONDS = 420
 READ_SECONDS = 60
 # What the website and the agents open first, for every project.
 PROJECT_READS = ("", "/workers", "/jobs", "/delivery", "/notes", "/changes", "/roles", "/settings", "/health/issues",
                  "/tracking/items", "/reviews/queue", "/reviews/next", "/reviews/scheduling", "/reviews/deferred")
+# The pages a browser opens on the copy: these for every project, then the PRs
+# at the front of each queue, until the time is used up.
+PROJECT_PAGES = ("", "/project", "/reviews", "/jobs", "/workers", "/inbox", "/changes", "/health", "/settings")
+PAGE_SECONDS = 120
+PULL_PAGES = 15
+BROWSER = "firecontroller-trial-browser"
+WALK = Path(__file__).resolve().with_name("walk.mjs")  # deploy.py puts it beside this file
+CTR = ("k3s", "ctr", "-n", "k8s.io")
 
 
 class TrialError(Exception):
@@ -60,6 +68,22 @@ class Reader:
         # A proxy named in the environment must not take part.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
+    def sign_in(self, project, instance):
+        """The browser cookie for one project, as {name, value}."""
+        body = json.dumps({"session_id": secrets.token_hex(16), "project_switching": True}).encode()
+        request = urllib.request.Request(self.base + "/api/v1/projects/" + project + "/browser-session", data=body, headers={
+            "Authorization": "Bearer " + self.token, "X-FC-Instance": instance, "Content-Type": "application/json"})
+        try:
+            with self.opener.open(request, timeout=READ_SECONDS) as response:
+                cookies = response.headers.get_all("Set-Cookie") or []
+        except OSError as error:
+            raise TrialError("the browser sign-in failed: %s" % error) from None
+        for cookie in cookies:
+            name, _, value = cookie.partition(";")[0].partition("=")
+            if name.startswith("fc-local-browser-"):
+                return {"name": name, "value": value}
+        raise TrialError("the browser sign-in returned no cookie")
+
     def get(self, path):
         request = urllib.request.Request(self.base + path, headers={"Authorization": "Bearer " + self.token})
         started = time.monotonic()
@@ -88,13 +112,67 @@ def use(reader, instance):
     if json.loads(reader.get("/api/v1/instance"))["instance_id"] != instance:
         raise TrialError("the API answers for another instance")
     projects = json.loads(reader.get("/api/v1/projects"))["items"]
+    queues = {}
     for project in projects:
         for path in PROJECT_READS:
-            reader.get("/api/v1/projects/" + project["id"] + path)
-    return len(projects)
+            body = reader.get("/api/v1/projects/" + project["id"] + path)
+            if path == "/reviews/queue":
+                queues[project["id"]] = [item["number"] for item in json.loads(body).get("items", [])][:PULL_PAGES]
+    return queues
 
 
-def trial(fcd, data, options):
+def pages_to_open(queues, cookies):
+    """Every project's main pages first, then the queues' PRs in turn."""
+    home = "/projects/%s"
+    paths = [(project, page) for project in queues for page in PROJECT_PAGES]
+    paths += [(project, "/reviews/pulls/%d" % pulls[place]) for place in range(PULL_PAGES)
+              for project, pulls in queues.items() if place < len(pulls)]
+    return [{"path": home % project + page, "cookie": cookies[project]} for project, page in paths]
+
+
+def remove_browser():
+    for command in (("task", "rm", "-f", BROWSER), ("container", "rm", BROWSER)):
+        subprocess.run([*CTR, *command], capture_output=True, timeout=30)
+
+
+def open_pages(reader, instance, queues, image, data):
+    """Open real pages in the page picture browser. A page that can't read an
+    answer or crashes fails the trial; a browser that can't run does not."""
+    cookies = {project: reader.sign_in(project, instance) for project in queues}
+    request = data / "trial-pages.json"
+    request.write_text(json.dumps({"origin": reader.base, "seconds": PAGE_SECONDS, "pages": pages_to_open(queues, cookies)}))
+    # The browser runs as another user; the folder above keeps others out.
+    request.chmod(0o644)
+    script = data / "trial-walk.mjs"
+    script.write_bytes(WALK.read_bytes())
+    script.chmod(0o644)
+    # containerd runs outside this process's own process namespace, so it
+    # needs the number the host knows this process by.
+    network = "/proc/%s/ns/net" % os.readlink("/proc/self")
+    remove_browser()
+    try:
+        p = subprocess.run([*CTR, "run", "--rm", "--with-ns", "network:" + network, "--memory-limit", str(1 << 30),
+                            "--cpus", "1", "--cpu-shares", "10",
+                            "--mount", "type=bind,src=%s,dst=/app/tools/pageshot/walk.mjs,options=rbind:ro" % script,
+                            "--mount", "type=bind,src=%s,dst=/tmp/pages.json,options=rbind:ro" % request,
+                            image, BROWSER, "node", "/app/tools/pageshot/walk.mjs", "/tmp/pages.json"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PAGE_SECONDS + 60)
+        if p.returncode != 0:
+            raise ValueError("exit %d: %s" % (p.returncode, p.stderr.strip()[-300:]))
+        result = json.loads(p.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
+        return {"state": "not_run", "reason": str(error)}
+    finally:
+        remove_browser()
+        request.unlink()
+        script.unlink()
+    if result["broken"]:
+        raise TrialError("%d of %d pages could not use the server's answers: %s" % (
+            len(result["broken"]), result["opened"], json.dumps(result["broken"][:5])))
+    return {"state": "passed", **{key: result[key] for key in ("opened", "not_opened", "slow")}}
+
+
+def trial(fcd, data, options, browser_image=""):
     token = add_reader(data / "firecontroller.sqlite")
     started = time.monotonic()
     with tempfile.TemporaryFile() as errors:
@@ -110,8 +188,14 @@ def trial(fcd, data, options):
             result = {"start_seconds": round(time.monotonic() - started, 2)}
             doing = "answering"
             reader = Reader(event["address"], token)
-            result["projects"] = use(reader, event["instance_id"])
+            queues = use(reader, event["instance_id"])
+            result["projects"] = len(queues)
             result.update(reads=reader.reads, slowest_read=reader.slowest, slowest_seconds=round(reader.slowest_seconds, 2))
+            if browser_image:
+                doing = "opening pages"
+                opening = time.monotonic()
+                result["pages"] = open_pages(reader, event["instance_id"], queues, browser_image, data)
+                result["pages"]["seconds"] = round(time.monotonic() - opening, 2)
             if process.poll() is not None:
                 raise TrialError("it exited with %d while it served" % process.returncode)
             doing = "stopping"
@@ -140,13 +224,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fcd", required=True, type=Path)
     p.add_argument("--data-dir", required=True, type=Path)
+    p.add_argument("--browser-image", default="", help="page picture image that opens real pages on the copy")
     p.add_argument("options", nargs="*", help="service options to try, after --")
     a = p.parse_args()
     signal.signal(signal.SIGALRM, out_of_time)
     signal.alarm(LIMIT_SECONDS)
     try:
         require_sealed_network()
-        result = trial(a.fcd, a.data_dir, a.options)
+        result = trial(a.fcd, a.data_dir, a.options, a.browser_image)
     except (TrialError, TimeoutError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         raise SystemExit(str(error))
     print(json.dumps(result))

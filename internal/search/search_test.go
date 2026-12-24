@@ -873,7 +873,7 @@ func TestSearchCandidateBudgetRefusesRatherThanSilentlyDroppingAlternates(t *tes
 	// and that refusal would hide the one tested here.
 	f.index.limit = time.Minute
 	response := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1", readerToken("one"), nil)
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "search_too_broad") {
 		t.Fatalf("expected explicit bounded-candidate refusal: %d %s", response.Code, response.Body)
 	}
 }
@@ -904,7 +904,7 @@ func TestSearchSQLCandidateBudgetCountsSelectedDocumentsBeforeEnumeration(t *tes
 	} {
 		rows, err := f.index.reader.QueryContext(t.Context(),
 			strings.ReplaceAll(hitsSQL, "{{words}}", projectWords("project_one")),
-			match(terms), "project_one", "job", 0, 1, test.budget)
+			match(terms), "project_one", "job", 0, 1, test.budget, 1)
 		f.must(err)
 		var kinds []string
 		for rows.Next() {
@@ -919,6 +919,46 @@ func TestSearchSQLCandidateBudgetCountsSelectedDocumentsBeforeEnumeration(t *tes
 			t.Errorf("candidate budget %d: got %q, want %q", test.budget, kinds, test.want)
 		}
 	}
+	// Overview rank one includes both job documents and one note. The
+	// optional second note fits budget 4, but not budget 3. Neither case
+	// skips an owner or loses kind totals.
+	for _, budget := range []int{3, 4} {
+		rows, err := f.index.reader.QueryContext(t.Context(),
+			strings.ReplaceAll(hitsSQL, "{{words}}", projectWords("project_one")),
+			match(terms), "project_one", "", 0, 2, budget, 1)
+		f.must(err)
+		var notes []int64
+		var jobs int
+		for rows.Next() {
+			var h hit
+			var total int64
+			f.must(rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision))
+			switch h.kind {
+			case "job":
+				jobs++
+				if total != 1 || h.place != 1 {
+					t.Fatal("wrong job rank/count", h, total)
+				}
+			case "note":
+				notes = append(notes, h.place)
+				if total != 2 {
+					t.Fatal("wrong note count", total)
+				}
+			default:
+				t.Fatal("unexpected budget refusal", h)
+			}
+		}
+		f.must(rows.Err())
+		f.must(rows.Close())
+		want := []int64{1}
+		if budget == 4 {
+			want = append(want, 2)
+		}
+		if jobs != 2 || !slices.Equal(notes, want) {
+			t.Fatalf("budget %d: job candidates %d notes %v want %v", budget, jobs, notes, want)
+		}
+	}
+
 }
 
 // Compare the singleton fast path to the complete grouped ranking on the same
@@ -958,7 +998,11 @@ func TestSingletonSearchMatchesGroupedRanking(t *testing.T) {
 		overflow bool
 	}
 	query := func(sqlText, kind string, offset, limit, budget int) result {
-		rows, err := f.index.reader.QueryContext(t.Context(), strings.ReplaceAll(sqlText, "{{words}}", projectWords("project_one")), "common", "project_one", kind, offset, offset+limit, budget)
+		args := []any{"common", "project_one", kind, offset, offset + limit, budget}
+		if sqlText == hitsSQL {
+			args = append(args, offset+limit)
+		}
+		rows, err := f.index.reader.QueryContext(t.Context(), strings.ReplaceAll(sqlText, "{{words}}", projectWords("project_one")), args...)
 		f.must(err)
 		defer rows.Close()
 		var out result
@@ -1026,5 +1070,109 @@ func TestSearchDeadlineRemainsBounded(t *testing.T) {
 	var failure *core.Error
 	if ctx.Err() != nil || !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable || failure.Code != "overloaded" || len(hits) != 0 || counts != (Counts{}) {
 		t.Fatalf("search did not refuse within its own deadline: hits=%+v counts=%+v err=%v outer=%v", hits, counts, err, ctx.Err())
+	}
+}
+
+func TestSearchLookaheadCannotRefuseARequestedOwnerThatFits(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "platypus platypus platypus", "platypus")
+	f.must(f.index.follow(t.Context()))
+	tx, err := f.index.writer.Begin()
+	f.must(err)
+	defer tx.Rollback()
+	const series = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) "
+	_, err = tx.Exec(series+"INSERT INTO sources(project,source,key,revision,title_hash) SELECT 'project_one','progress','synthetic-'||i,0,'' FROM n", maxCandidates+1)
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO docs(source_id,project,kind,owner,part) SELECT id,project,'job','synthetic-job',0 FROM sources WHERE source='progress'")
+	f.must(err)
+	_, err = tx.Exec("INSERT INTO "+projectWords("project_one")+"(rowid,title,body,ids) SELECT id,?,'','' FROM docs WHERE owner='synthetic-job'", indexText("platypus "+strings.Repeat("noise ", 20)))
+	f.must(err)
+	f.must(tx.Commit())
+	var counts Counts
+	direct, err := f.index.find(t.Context(), "project_one", `"platypus"`, "job", 0, 1, &counts)
+	f.must(err)
+	if len(direct) != 1 || direct[0].owner != job {
+		t.Fatalf("fixture did not rank the small owner first: %+v", direct)
+	}
+	result := f.search("one", "platypus", "&kind=job&limit=1")
+	if len(result.Items) != 1 || result.Items[0].ID != job || !result.HasMore || result.Cursor == "" || result.Counts.Job != 2 {
+		t.Fatalf("requested owner did not fit: %+v", result)
+	}
+	next := f.call("GET", "project_one/search?q=platypus&kind=job&limit=1&cursor="+url.QueryEscape(result.Cursor), readerToken("one"), nil)
+	if next.Code != http.StatusBadRequest || !strings.Contains(next.Body.String(), "search_too_broad") {
+		t.Fatalf("oversized requested owner must refuse, not skip: %d %s", next.Code, next.Body)
+	}
+	// With the first owner now stale, the optional oversized rank is
+	// still unexamined. Return an empty page with the same rank-one cursor,
+	// not an error caused by lookahead or a cursor past the oversized rank.
+	_, err = f.store.DB().Exec("UPDATE jobs SET title='changed',brief='changed',revision=revision+1 WHERE project_id=? AND id=?", "project_one", job)
+	f.must(err)
+	stale := f.search("one", "platypus", "&kind=job&limit=1")
+	if len(stale.Items) != 0 || !stale.HasMore || stale.Cursor != result.Cursor || stale.Counts != result.Counts {
+		t.Fatalf("trimmed stale page skipped a rank: %+v", stale)
+	}
+}
+
+func TestSearchReadDamageRebuildsDisposableIndex(t *testing.T) {
+	f := newFixture(t)
+	job := f.job("one", "platypus", "test damage")
+	f.must(f.index.follow(t.Context()))
+	// Corrupt the FTS segment leaf, not the authoritative DB or the
+	// sidecar identity/source metadata. A MATCH must discover the damage.
+	res, err := f.index.writer.Exec("UPDATE " + projectWords("project_one") + "_data SET block=x'ff' WHERE id>10")
+	f.must(err)
+	n, err := res.RowsAffected()
+	f.must(err)
+	if n == 0 {
+		t.Fatal("no FTS segment leaf")
+	}
+	var counts Counts
+	_, err = f.index.find(t.Context(), "project_one", `"platypus"`, "job", 0, 1, &counts)
+	if err == nil {
+		t.Fatal("corrupt FTS data was not detected by a read")
+	}
+	if !f.index.readerDamaged.Load() {
+		t.Fatal("owner was not notified of read-discovered damage")
+	}
+	var built string
+	f.must(f.index.writer.QueryRow("SELECT value FROM state WHERE key='built'").Scan(&built))
+	if built != "1" {
+		t.Fatal("fixture lost side-file metadata")
+	}
+	// Normal owner tick with no new source events and no comparison due.
+	mark, err := f.store.ChangeMark(t.Context())
+	f.must(err)
+	compared := time.Now()
+	f.must(f.index.step(t.Context(), &mark, &compared))
+	if f.index.readerDamaged.Load() {
+		t.Fatal("retired generation damage signal survived repair")
+	}
+	got := f.search("one", "platypus", "&kind=job")
+	if len(got.Items) != 1 || got.Items[0].ID != job {
+		t.Fatalf("owner did not repair index: %+v", got)
+	}
+}
+
+func TestSearchCanceledReadDoesNotFlagIndexDamage(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var counts Counts
+	_, err := f.index.find(ctx, "project_one", `"platypus"`, "job", 0, 1, &counts)
+	if err == nil || f.index.readerDamaged.Load() {
+		t.Fatal("canceled search marked disposable file damaged", err)
+	}
+	// Ordinary subsequent reads still use this generation.
+	if got := f.search("one", "platypus", "&kind=job"); len(got.Items) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestSearchStartupReturnsDistinctRetryableRefusal(t *testing.T) {
+	f := newFixture(t)
+	f.index.close()
+	response := f.call("GET", "project_one/search?q=platypus&kind=job", readerToken("one"), nil)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "search_unavailable") {
+		t.Fatalf("expected startup refusal: %d %s", response.Code, response.Body)
 	}
 }

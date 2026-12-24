@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { editRefusal, SettingRow, settingGroup, settingText } from './review-operator-settings';
+import {
+  cardsOf,
+  editRefusal,
+  SettingRow,
+  settingGroup,
+  settingLabels,
+  settingText,
+  shortDescription,
+} from './review-operator-settings';
 import type { SettingDescriptor, SettingDetail } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { WorkspaceContext, type Session } from './workspace';
@@ -81,9 +89,11 @@ describe('setting rows', () => {
       client.clear();
     }
   };
-  it('shows a name, a value and Change on one line, with the rest closed', () => {
+  it('shows a name, what it does, a value and Change, with the rest closed', () => {
     const html = row(restack);
-    expect(html).toContain('<h4>Auto-restack</h4><span class="operator-setting-default">Off</span>');
+    expect(html).toContain('<h4>Auto-restack</h4><p>Automatically restack stacked review PRs.</p>');
+    expect(html).toContain('<span class="setting-default">Off</span>');
+    expect(html).not.toContain('Changed here');
     expect(html).toMatch(/aria-label="Change Auto-restack" aria-expanded="false">Change</u);
     expect(html).toContain('<div class="operator-setting-body" hidden="">');
     expect(html).toContain('Use the default (Off)');
@@ -97,9 +107,12 @@ describe('setting rows', () => {
       instance: { value: 'off', revision: 1 },
       notice: 'Needs a branch.',
     });
-    expect(html).toContain('<h4>Auto-restack</h4><span>On</span>');
+    expect(html).toContain('<h4>Auto-restack<span class="setting-changed">Changed here</span></h4>');
+    expect(html).toContain('<span>On</span>');
     expect(html).toContain('Use the instance value (Off)');
     expect(html.indexOf('Needs a branch.')).toBeLessThan(html.indexOf('operator-setting-body'));
+    // A value set for the whole instance was not changed here.
+    expect(row(restack, { value: 'on', scope: 'instance' })).not.toContain('Changed here');
   });
   it('offers View where this page cannot change the setting', () => {
     const html = row(slots);
@@ -107,12 +120,46 @@ describe('setting rows', () => {
     expect(html).not.toContain('>Save</button>');
   });
   it('writes values the way people read them and groups every key', () => {
-    expect(settingText({ ...slots, type: 'integer', unit: 'seconds' }, '60')).toBe('60 seconds');
+    const seconds = { ...slots, type: 'integer', unit: 'seconds' } as const;
+    for (const [value, text] of [
+      ['0', '0 seconds'],
+      ['1', '1 second'],
+      ['60', '1 minute'],
+      ['90', '90 seconds'],
+      ['14400', '4 hours'],
+      ['5400', '90 minutes'],
+    ])
+      expect(settingText(seconds, value)).toBe(text);
+    expect(settingText({ ...slots, type: 'integer', unit: 'days' }, '30')).toBe('30 days');
     expect(settingText({ ...slots, type: 'integer', unit: 'percent' }, '90')).toBe('90%');
     expect(settingText({ ...slots, type: 'integer', unit: 'count' }, '2')).toBe('2');
     expect(settingText({ ...slots, type: 'text' }, 'develop')).toBe('develop');
     expect(settingText({ ...slots, type: 'text' }, '')).toBe('Not set');
+    expect(settingText({ ...slots, type: 'text' }, 'cli,hosted')).toBe('CLI, Hosted');
+    expect(settingText({ ...slots, type: 'text' }, '{"hosted":1,"cli":2}')).toBe('{"hosted":1,"cli":2}');
     expect(settingGroup('settings.inbox.reminder_first_seconds')).toBe('reminders');
     expect(settingGroup('settings.pages.pictures')).toBe('jobs');
+  });
+  it('splits a long section into cards and drops no setting', () => {
+    const catalog = [...Object.keys(settingLabels), 'settings.review.brand_new'].map((key) => ({ ...restack, key }));
+    const reviews = catalog.filter(({ key }) => settingGroup(key) === 'reviews');
+    const cards = cardsOf(catalog, 'reviews', 'Reviews');
+    expect(cards.map(({ title }) => title)).toEqual([
+      'Starting reviews',
+      'What a PR needs',
+      'Order, stacks and branches',
+      'Timing and limits',
+      'Other',
+    ]);
+    expect(new Set(cards.flatMap(({ rows }) => rows))).toEqual(new Set(reviews));
+    // Only a setting nobody has placed lands in Other.
+    expect(cards.at(-1)?.rows.map(({ key }) => key)).toEqual(['settings.review.brand_new']);
+    expect(cardsOf(catalog, 'health', 'Health').map(({ title }) => title)).toEqual(['Health']);
+  });
+  it('says in a closed row what the setting does, not how to write it', () => {
+    expect(shortDescription('Most files, for example 2.5. Zero means no limit.')).toBe('Most files, for example 2.5.');
+    expect(shortDescription('Fixed limits for new PRs as JSON, for example {"a":1}. More.')).toBe(
+      'Fixed limits for new PRs.',
+    );
   });
 });

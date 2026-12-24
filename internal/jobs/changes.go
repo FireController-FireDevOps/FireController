@@ -45,9 +45,12 @@ func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision 
 	// If the upgrade encountered a missing epoch, even a previously unseen
 	// spelling may correct an older lost entry. Only a real clear resets that
 	// uncertainty. Corrections never move the date or its certainty flag.
+	// All active entries of a job share the epoch flag (also enforced during
+	// backup validation), so read one PK-prefix row instead of scanning every
+	// known-date entry to prove absence of an uncertain date.
 	_, err := tx.ExecContext(ctx, `INSERT INTO job_change_entries
 (project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start)
-VALUES(?1,?2,?3,?4,?5,?5,?6,EXISTS(SELECT 1 FROM job_change_entries WHERE project_id=?1 AND job_id=?2 AND at_is_latest_possible_start=1))
+VALUES(?1,?2,?3,?4,?5,?5,?6,COALESCE((SELECT at_is_latest_possible_start FROM job_change_entries WHERE project_id=?1 AND job_id=?2 LIMIT 1),0))
 ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revision=excluded.last_revision`,
 		project, job, title, body, revision, at)
 	return err

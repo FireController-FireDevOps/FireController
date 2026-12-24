@@ -5,20 +5,20 @@ The offsite copies are encrypted with a key that otherwise lives only in the
 server's rclone.conf. This puts that key next to them, so signing in to one
 cloud account is enough to restore. The set-up files are the ones around
 FireController that hold no secrets; each is checked for secrets first. No
-login is ever stored. Run on the backup host; it changes nothing there. See
-docs/offsite-backups.md.
+login is ever stored. Run on the backup host; all it writes there is its own result,
+which FireController reads and turns into a health issue. See docs/offsite-backups.md.
 """
 import argparse
 import configparser
 import datetime
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -29,6 +29,8 @@ FOLDER = "how-to-restore"
 # Settings of a cloud connection that say where it points, not who may use it.
 PUBLIC = ("type", "provider", "region", "endpoint", "drive_type", "root_folder_id")
 ROOT = "/var/lib/firecontroller"
+# How the last run went, for FireController to read.
+RESULT = "var/lib/firecontroller/operator-health/backup-key.json"
 # The set-up files, relative to the server's root folder. Nothing else is copied.
 SETUP_FILES = ("etc/systemd/system/firecontroller-*", "etc/systemd/system/firecontroller-*.d/*.conf", "etc/firecontroller/*.json",
                "var/lib/firecontroller/operator-hosted-v1/catalog.json", "var/lib/firecontroller/operator-hosted-v1/merge-gate.json",
@@ -201,8 +203,8 @@ You need: this cloud account, the FireController repository, and a Linux machine
    Cloud logins (rclone.conf)             OneDrive and Google: sign in with rclone config; Google also needs
                                           its OAuth client from Google Cloud. S3: a new access key in AWS IAM
    Phone alert address (health-push.url)  a new private ntfy topic, then subscribe to it on the phone
-   Outside monitor addresses              the two checks' ping addresses, on the monitor's site
-     (heartbeats.json)
+   Outside monitor address                the site-down check's ping address, on the monitor's site
+     (health-alive.url, heartbeats.json)
    FireController logins                  the admin token is made in step 4 of the guide; then a new login for
                                           each person, worker and connected app
    HTTPS certificate                      issued again by itself once the web address points at the new server
@@ -274,42 +276,50 @@ def keep(config_path, now, setup=None):
     return "; ".join(done) or "up to date"
 
 
-def alert(address_file, note=""):
-    """Send one phone alert through the address FireController's own health alerts use."""
-    body = ("The six-hourly copy of the backup key, restore note and set-up files to the clouds failed. The backups themselves are separate. "
-            "Details, on the server: journalctl -u firecontroller-backup-key.service -n 20")
-    request = urllib.request.Request(address_file.read_text().strip(), data=((note + " " if note else "") + body).encode(), method="POST",
-                                     headers={"Title": "FireController: backup key copy failed", "Priority": "high", "Tags": "warning"})
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            response.read(4096)
-    except (OSError, ValueError):
-        print("the alert could not be sent", file=sys.stderr)  # its message can hold the address
-        return 1
-    print("alert sent")
-    return 0
+def report(root, failed, now):
+    """Say how this run went, and since when it has been failing. Names only: what went wrong stays in the journal."""
+    path, stamp = root / RESULT, now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    result = {"version": 1, "observed_at": stamp}
+    if failed:
+        try:
+            since = json.loads(path.read_text()).get("failing_since")
+        except (OSError, ValueError, AttributeError):
+            since = None
+        result.update(failing_since=since or stamp, problem=re.sub("[^a-z0-9 ,_-]", "-", ", ".join(failed).lower())[:100])
+    owner = path.parent.stat()
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".backup-key-", delete=False) as out:  # private to its owner
+        try:
+            out.write(json.dumps(result) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+            os.fchown(out.fileno(), owner.st_uid, owner.st_gid)
+            os.replace(out.name, path)
+        except BaseException:
+            os.unlink(out.name)
+            raise
 
 
 def attempt(paths, setup_from):
-    """Bring each destination up to date. Returns the ones that failed, and whether anything else did."""
-    failed, setup, trouble = [], None, False
+    """Bring each destination up to date. Returns the names of what failed."""
+    failed, setup = [], None
     if setup_from:
         try:
             setup, left_out = setup_files(*setup_from)
+            if left_out:
+                failed.append("set-up files")
             for line in left_out:
-                trouble = True
                 print("LEFT OUT: " + line, file=sys.stderr, flush=True)
         except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
-            trouble = True  # the key and note still go; the last good copy of the set-up files stays
+            failed.append("set-up files")  # the key and note still go; the last good copy of the set-up files stays
             print("set-up files: FAILED: %s" % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
     for path in paths:
         name = Path(path).parent.name
         try:
             print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup)), flush=True)
         except (Failed, OSError, KeyError, ValueError, configparser.Error, subprocess.SubprocessError) as error:
-            failed.append(path)
+            failed.append(name)
             print("%s: FAILED: %s" % (name, error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
-    return failed, trouble
+    return failed
 
 
 def main(argv=None):
@@ -321,19 +331,17 @@ def main(argv=None):
     parser.add_argument("--namespace", default="firecontroller")
     parser.add_argument("--tries", type=int, default=1, help="how often to try before failing")
     parser.add_argument("--pause", type=float, default=300, help="seconds between tries")
-    parser.add_argument("--alert", type=Path, metavar="FILE", help="only send the failure alert, to the address in this file")
-    parser.add_argument("--alert-note", default="", help="words to put before the alert, such as for a test")
     args = parser.parse_args(argv)
-    if args.alert:
-        return alert(args.alert, args.alert_note)
     paths = [args.only] if args.only else json.loads(args.batch.read_text())["configs"]
     for left in reversed(range(max(1, args.tries))):
-        paths_failed, trouble = attempt(paths, (args.root, args.kubectl.split(), args.namespace))
-        if not paths_failed and not trouble:
-            return 0
+        failed = attempt(paths, (args.root, args.kubectl.split(), args.namespace))
+        if not failed:
+            break
         if left:
             time.sleep(args.pause)
-    return 1
+    if not args.only:
+        report(args.root, failed, datetime.datetime.now(datetime.timezone.utc))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

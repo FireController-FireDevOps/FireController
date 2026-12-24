@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ type Source interface {
 	OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error)
 	PullCICandidate(context.Context, string, int64, int64, string) (reviewprovider.CICandidate, error)
 	ObserveMergeGateCI(context.Context, reviewprovider.CITarget, string, []reviewprovider.RequiredCheck, string, bool) (reviewprovider.CIObservation, error)
+	RerunPullCI(ctx context.Context, repository, workflow string, number int64, head, base string) (bool, error)
 }
 
 type Publisher interface {
@@ -41,7 +43,28 @@ type Project struct {
 	// against an earlier base when GitHub has not regenerated it. Set it only
 	// where the branch rule does not require PRs to be up to date.
 	AcceptPreviousBase bool
+	// ReviewRace runs the full race once a PR's reviews close (agreed 17 Dec
+	// 2026). PRs into the branch run light checks until the gate's status on
+	// their test merge starts with ReviewsClosed; the gate then reruns the PR's
+	// newest ReviewRace.Workflow run so it selects the full race and reports
+	// ReviewRace.Check. Empty Workflow turns it off.
+	ReviewRace ReviewRace
 }
+
+type ReviewRace struct {
+	Workflow string
+	Check    string
+}
+
+// ReviewsClosed starts the gate's status text once every review obligation on
+// a test merge is settled. CI reads it to choose the full race; see
+// tools/ci/README.md#review-closed-race. It grants nothing by itself: the gate
+// stays pending until the required checks pass on that exact merge.
+const ReviewsClosed = "Reviews closed."
+
+// maxReviewRaceReruns bounds reruns of one test merge, so a run that keeps
+// choosing light (for example while GitHub serves an older status) cannot loop.
+const maxReviewRaceReruns = 2
 
 // Reconciler is owned by one sequential worker. Ledger tracks positive writes
 // and ambiguous positive outcomes until the worker confirms their revocation.
@@ -53,6 +76,8 @@ type Reconciler struct {
 	// The review hold each front PR had in the last full pass, for ReviewChanged.
 	project reviewexec.MergeGateProject
 	reviews map[int64]reviewedPull
+	// reruns counts review-race reruns per test merge in this process.
+	reruns map[string]int
 }
 
 type reviewedPull struct{ head, hold string }
@@ -100,11 +125,17 @@ type pullDecision struct {
 	basis  string
 	// review is the PR's review hold, nil when the pass never read it.
 	review *reviewedPull
+	// raceMissing: reviews are settled, every run on the merge has finished
+	// and the review-race check has never reported on it.
+	raceMissing bool
+	base        string
 }
 
 type gateHold struct {
 	message string
 	failed  bool
+	// settled: the hold is about CI only; every review obligation is settled.
+	settled bool
 }
 
 func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprovider.MergeGatePull) string {
@@ -211,7 +242,12 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 		d.hold = gateHold{message: fmt.Sprintf("required native CI is still running or queued for #%d", pull.Number)}
 	default:
 		d.hold = unproven
+		d.raceMissing = config.ReviewRace.Workflow != "" && slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
+			return check.Context == config.ReviewRace.Check && check.Reason == "ci_required_check_missing"
+		})
+		d.base = target.BaseSHA
 	}
+	d.hold.settled = true
 	return d
 }
 
@@ -278,6 +314,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		check := status.check
 		if status.hold.message != "" {
 			check.Summary = "Held: " + status.hold.message + "."
+			if !status.unsettled {
+				check.Summary = ReviewsClosed + " " + check.Summary
+			}
 			if status.hold.failed {
 				check.Conclusion = "failure"
 			}
@@ -310,6 +349,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 			return err
 		}
 	}
+	r.rerunReviewRace(ctx, inv, config, decisions, statuses)
 	// A ruleset's required status is checked on the PR head when GitHub merges,
 	// even though its merge box reads the test merge. Without this the merge is
 	// refused with the gate "expected" while the test merge shows success.
@@ -351,6 +391,8 @@ type comparisonStatus struct {
 	firstPR int64
 	bases   []string
 	hold    gateHold
+	// unsettled: some PR on this merge still has review obligations.
+	unsettled bool
 }
 
 // GitHub stores one status per SHA and context. One PR's passing result
@@ -368,6 +410,7 @@ func comparisonStatuses(decisions []pullDecision) map[string]comparisonStatus {
 		}
 		status.check.OnlyExisting = status.check.OnlyExisting && d.check.OnlyExisting
 		status.bases = append(status.bases, d.basis)
+		status.unsettled = status.unsettled || d.hold.message != "" && !d.hold.settled
 		if status.hold.message == "" || d.hold.failed && !status.hold.failed {
 			status.hold = d.hold
 		}
@@ -551,4 +594,30 @@ func (r *Reconciler) revoke(ctx context.Context, publisher Publisher, repo strin
 		failures = append(failures, r.save())
 	}
 	return errors.Join(failures...)
+}
+
+// rerunReviewRace reruns the newest CI run of each front PR whose reviews are
+// settled but whose test merge never ran the full race, after the gate status
+// saying so is published. A refused rerun is left for the next pass.
+func (r *Reconciler) rerunReviewRace(ctx context.Context, inv inventory, config Project, decisions []pullDecision, statuses map[string]comparisonStatus) {
+	if config.ReviewRace.Workflow == "" {
+		return
+	}
+	if r.reruns == nil {
+		r.reruns = map[string]int{}
+	}
+	for _, d := range decisions {
+		status, ok := statuses[d.check.SHA]
+		if !d.raceMissing || !ok || status.unsettled || status.hold.failed || r.reruns[d.check.SHA] >= maxReviewRaceReruns {
+			continue
+		}
+		started, err := inv.source.RerunPullCI(ctx, inv.repo.FullName, config.ReviewRace.Workflow, d.number, d.head, d.base)
+		if err != nil {
+			slog.WarnContext(ctx, "merge gate could not rerun CI for the review-closed race", "pull", d.number, "error", err)
+			continue
+		}
+		if started {
+			r.reruns[d.check.SHA]++
+		}
+	}
 }

@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -74,5 +75,44 @@ func TestDispatchWorkflowAcceptsNoContent(t *testing.T) {
 	}
 	if err := g.DispatchWorkflow(t.Context(), "owner/repo", "../x.yml", "develop", nil); err == nil || len(bodies) != 2 {
 		t.Fatal("a path in the workflow name must be refused before any request", err)
+	}
+}
+
+// The review-closed race reruns only the newest completed run of the exact
+// head and base for that PR.
+func TestRerunPullCIPicksTheExactCompletedRun(t *testing.T) {
+	head, base, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	status := "completed"
+	var reruns []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/actions/workflows/ci.yml/runs":
+			if r.URL.Query().Get("head_sha") != head || r.URL.Query().Get("event") != "pull_request" {
+				t.Errorf("query %s", r.URL.RawQuery)
+			}
+			_, _ = fmt.Fprintf(w, `{"total_count":4,"workflow_runs":[
+{"id":11,"run_number":5,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]},
+{"id":12,"run_number":6,"status":%[4]q,"event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]},
+{"id":13,"run_number":9,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[3]q}}]},
+{"id":14,"run_number":8,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":8,"base":{"sha":%[2]q}}]}]}`, head, base, other, status)
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/actions/runs/"):
+			reruns = append(reruns, r.URL.Path)
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer s.Close()
+	g := testGitHub(s, "synthetic-secret")
+	started, err := g.RerunPullCI(t.Context(), "owner/repo", "ci.yml", 7, head, base)
+	if err != nil || !started || len(reruns) != 1 || reruns[0] != "/repos/owner/repo/actions/runs/12/rerun" {
+		t.Fatal(started, err, reruns)
+	}
+	status = "in_progress"
+	if started, err := g.RerunPullCI(t.Context(), "owner/repo", "ci.yml", 7, head, base); err != nil || started || len(reruns) != 1 {
+		t.Fatal("a run still going must not be rerun", started, err, reruns)
+	}
+	if _, err := g.RerunPullCI(t.Context(), "owner/repo", "../ci.yml", 7, head, base); err == nil || len(reruns) != 1 {
+		t.Fatal("a path in the workflow name must be refused", err)
 	}
 }

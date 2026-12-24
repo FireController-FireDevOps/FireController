@@ -20,12 +20,12 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
     const secondSnapshot = new Promise((resolve) => { secondRead = resolve; });
     const firstFinished = new Promise((resolve) => { firstDone = resolve; });
     await Promise.all([
-      prune(directory, async (dir) => {
+      prune(directory, undefined, async (dir) => {
         const entries = await readdir(dir);
         await secondSnapshot;
         return entries;
       }).finally(firstDone),
-      prune(directory, async (dir) => {
+      prune(directory, undefined, async (dir) => {
         const entries = await readdir(dir);
         secondRead();
         await firstFinished;
@@ -37,6 +37,26 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
     await mkdir(path.join(directory, names[0]));
     await writeFile(path.join(directory, names[1]), '');
     await assert.rejects(prune(directory), (error) => error.code !== 'ENOENT');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a capture survives its own retention pass after the clock moves backwards', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-clock-'));
+  try {
+    const future = Array.from({ length: 100 }, (_, i) =>
+      `20990101T000000-page-${i.toString(16).padStart(6, '0')}`);
+    const current = '20260101T000000-page-aabbcc';
+    const names = [...future, current].flatMap((base) => [`${base}.png`, `${base}.txt`]);
+    await Promise.all(names.map((name) => writeFile(path.join(directory, name), '')));
+    await writeFile(path.join(directory, 'unrelated'), '');
+
+    await prune(directory, current);
+
+    await assert.rejects(prune(directory, '../' + current), /Invalid picture basename/);
+    const retained = (await readdir(directory)).sort();
+    assert.deepEqual(retained, [...names.filter((name) => !name.startsWith(future[0] + '.')), 'unrelated'].sort());
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -62,10 +82,11 @@ test('failure diagnostics are same-origin bounded labels, without raw browser de
   failed('https://controller.example/images/logo.png?token=OTHER_TOKEN');
   response('https://controller.example/api/v1/jobs?token=PRIVATE_TOKEN', 503);
   response('https://controller.example/api/v1/public/project-locations/example', 404);
+  response('https://controller.example/api/v1/public/project-locations/example', 503);
   response('https://controller.example/images/good.png', 200);
-  assert.deepEqual(failures.requests(), ['transport_failure /images/logo.png', '503 /api/v1/jobs']);
+  assert.deepEqual(failures.requests(), ['transport_failure /images/logo.png', '503 /api/v1/jobs', '503 /api/v1/public/project-locations/example']);
   failed('https://controller.example/' + 'x'.repeat(2000));
-  assert.equal(failures.requests()[2].length, 'transport_failure '.length + 512);
+  assert.equal(failures.requests()[3].length, 'transport_failure '.length + 512);
   for (let i = 0; i < 20; i++) failed(`https://controller.example/image-${i}`);
   assert.equal(failures.requests().length, 10);
   response('https://controller.example/api/v1/browser-session/adopt?token=PRIVATE_TOKEN', 401);

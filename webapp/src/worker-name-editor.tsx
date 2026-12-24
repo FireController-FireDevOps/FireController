@@ -1,17 +1,50 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import { useWorkspace } from './workspace';
 import type { Worker } from './types';
+
+type NameDraft = { expectedName: string; name: string };
+
+// A reload is scoped to the exact draft that requested it. Cancel, editing,
+// reopening, or another completed reload invalidates the pending result.
+export async function reloadWorkerNameDraft(
+  draft: NameDraft,
+  read: () => Promise<string | undefined>,
+  currentDraft: () => NameDraft | undefined,
+  apply: (draft: NameDraft) => void,
+) {
+  const name = await read();
+  if (name !== undefined && currentDraft() === draft) apply({ expectedName: name, name: draft.name });
+}
+
+export async function readCurrentWorkerName(client: QueryClient, detailKey: QueryKey) {
+  try {
+    await client.invalidateQueries({ queryKey: detailKey, exact: true }, { throwOnError: true });
+  } catch {
+    return undefined;
+  }
+  // Inactive or paused reads can finish invalidation without fetching fresh data.
+  const state = client.getQueryState<Worker>(detailKey);
+  return state?.status === 'success' && !state.isInvalidated && state.fetchStatus === 'idle'
+    ? state.data?.name
+    : undefined;
+}
 
 type RenameInput = { actor: string; expectedName: string; name: string };
 
 export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; editable?: boolean }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const [draft, setDraft] = useState<{ expectedName: string; name: string }>();
+  const [draft, storeDraft] = useState<NameDraft>();
+  const currentDraft = useRef(draft);
+  function setDraft(next: NameDraft | undefined) {
+    currentDraft.current = next;
+    storeDraft(next);
+  }
   const detailKey = [...key, 'worker', worker.id];
   const action = useBrowserAction<RenameInput, Pick<Worker, 'id' | 'name'>>(
     JSON.stringify(['rename-worker', worker.id]),
@@ -41,12 +74,16 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
     void action.run(action.retained?.input ?? { ...input, name: input.name.trim(), actor: session.worker?.id ?? '' });
   }
   async function useCurrentName() {
-    if (!allowed) return;
-    await client.invalidateQueries({ queryKey: detailKey });
-    const current = client.getQueryData<Worker>(detailKey);
-    if (!current) return;
-    setDraft((draft) => ({ expectedName: current.name, name: draft?.name ?? current.name }));
-    action.clearNotice();
+    if (!allowed || !draft || action.locked) return;
+    await reloadWorkerNameDraft(
+      draft,
+      () => readCurrentWorkerName(client, detailKey),
+      () => currentDraft.current,
+      (next) => {
+        setDraft(next);
+        action.clearNotice();
+      },
+    );
   }
 
   return (
