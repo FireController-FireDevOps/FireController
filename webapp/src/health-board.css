@@ -92,7 +92,7 @@
   stroke-linejoin: round;
 }
 .health-tile strong {
-  font-size: var(--text-xl);
+  font-size: var(--text-l);
   overflow-wrap: anywhere;
 }
 .health-tile span {

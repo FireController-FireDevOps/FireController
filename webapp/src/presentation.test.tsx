@@ -195,7 +195,7 @@ describe('project appearance and metadata boundary', () => {
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      'e990f1be83c539d8752621d27746ca6ac96680438b4cd56a4e7d305591b38e1c',
+      'a03b4971b3e58baeb2ef0cd89bf10c43b06dad9723d02f09e7a2415d4d5d40e1',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));
@@ -476,8 +476,9 @@ describe('project appearance and metadata boundary', () => {
       hero_background: ['#d62828'],
       hero_muted: ['#921a24', '#ffd0af'],
       header_muted: ['#8e1721', '#ffbd8f'],
-      // White fields, buttons and menus on a grey panel, and neutral badges.
-      surface_background: ['#fff', '#e4ded7', '#e8e4df', '#e7e4df', '#f9e7df', '#db827e77', '#f6e9db'],
+      // White fields, buttons and menus on a grey panel, neutral badges, and the
+      // review queue's darker Hosted and CLI boxes.
+      surface_background: ['#fff', '#eee9e3', '#e4ded7', '#e8e4df', '#e7e4df', '#f9e7df', '#db827e77', '#f6e9db'],
       // The dark selected tab, pressed buttons and warning text.
       accent_background: ['#292c36', '#861820', '#8e1922', '#ffbd8f', '#9d592d', '#9b6b3a'],
       accent_text: ['#f1cfcb'],

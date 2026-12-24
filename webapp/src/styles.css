@@ -1242,7 +1242,7 @@ textarea {
   padding: 12px 13px;
   border: 1px solid var(--fc-surface_border, #cfccc7);
   border-radius: 0;
-  background: var(--fc-surface_background, #f7f6f3);
+  background: var(--fc-surface_background, #eee9e3);
 }
 .review-lane-heading {
   display: flex;
