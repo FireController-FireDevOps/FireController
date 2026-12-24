@@ -2669,6 +2669,72 @@ describe('snapshot-bound current finding projections', () => {
   });
 });
 
+describe('retained job search identities', () => {
+  const jobItem = {
+    kind: 'job',
+    id: 'job_one',
+    title: 'Backup',
+    snippet: 'backup work',
+    field: 'brief',
+    status: 'active',
+    at: '2026-10-15T12:00:00Z',
+  };
+  const noteItem = { ...jobItem, kind: 'note', id: 'note_one', field: 'note' };
+  async function search(item: unknown, kind: 'job' | 'note' = 'job') {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const response = {
+      project_id: 'project_one',
+      query: 'backup',
+      kind,
+      counts: { job: 1, note: 1, finding: 0 },
+      items: [item],
+      has_more: false,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(response)),
+    );
+    return client.search({ query: 'backup', kind });
+  }
+  it.each(['legacy:job', 'legacy.job', '工作', '.retained', '😀'.repeat(32)])(
+    'accepts exact retained job identities in job and linked note results: %s',
+    async (job_id) => {
+      const job = { ...jobItem, id: job_id };
+      const note = { ...noteItem, job_id };
+      await expect(search(job)).resolves.toMatchObject({ items: [job] });
+      await expect(search(note, 'note')).resolves.toMatchObject({ items: [note] });
+    },
+  );
+  it.each([
+    '',
+    '.',
+    '..',
+    'a/b',
+    'a\\b',
+    'a%b',
+    'a?b',
+    'a#b',
+    'a b',
+    'a\u0085b',
+    'a\u0000b',
+    'a\u007fb',
+    '\ud800',
+    '😀'.repeat(33),
+    'a'.repeat(129),
+    null,
+  ])('rejects unsafe retained job selectors in both result kinds: %s', async (job_id) => {
+    await expect(search({ ...jobItem, id: job_id })).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(search({ ...noteItem, job_id }, 'note')).rejects.toMatchObject({ code: 'invalid_response' });
+  });
+  it('keeps own note IDs strict', async () => {
+    await expect(search({ ...noteItem, id: 'legacy:note' }, 'note')).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+});
+
 describe('stable finding search identity', () => {
   const item = {
     kind: 'finding',

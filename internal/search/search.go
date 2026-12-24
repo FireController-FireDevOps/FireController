@@ -58,7 +58,9 @@ type hit struct {
 // Count all matching owners, but rank only the bounded prefix needed in each
 // kind. Count-only representatives and singleton owners can use the grouped
 // source directly; only selected owners with multiple matches need the
-// alternate-document join. Check their full candidate budget before that join.
+// alternate-document join. Check the requested page's full candidate budget
+// before that join; optional lookahead may use only the remaining budget and
+// must keep a contiguous prefix of complete owner groups in each kind.
 const hitsSQL = `WITH matched AS MATERIALIZED (SELECT d.kind,d.owner,d.part,d.source_id,d.id,bm25({{words}},5.0,1.0,8.0) AS score FROM {{words}} CROSS JOIN docs d ON d.id={{words}}.rowid WHERE {{words}} MATCH ?1 AND d.project=?2),
 grouped AS MATERIALIZED (SELECT kind,owner,part,source_id,id,min(score) AS score,count(*) AS candidates FROM matched GROUP BY kind,owner,part),
 totals AS MATERIALIZED (SELECT sum(kind='job') AS jobs,sum(kind='note') AS notes,sum(kind='finding') AS findings FROM grouped),
@@ -68,11 +70,12 @@ UNION ALL SELECT * FROM (SELECT * FROM grouped WHERE kind='note' ORDER BY score,
 UNION ALL SELECT * FROM (SELECT * FROM grouped WHERE kind='finding' ORDER BY score,id DESC LIMIT CASE WHEN ?3='' OR ?3='finding' THEN ?5 ELSE 1 END)),
 ranked AS (SELECT top.*,row_number() OVER (PARTITION BY kind ORDER BY score,id DESC) AS place,CASE kind WHEN 'job' THEN jobs WHEN 'note' THEN notes ELSE findings END AS total FROM top CROSS JOIN totals),
 selected AS MATERIALIZED (SELECT *,((?3='' OR kind=?3) AND place>?4 AND place<=?5) AS in_page FROM ranked WHERE place=1 OR (?3='' OR kind=?3) AND place>?4 AND place<=?5),
-budget AS MATERIALIZED (SELECT coalesce(sum(CASE WHEN in_page THEN candidates ELSE 0 END),0) AS candidates FROM selected),
+budget AS MATERIALIZED (SELECT coalesce(sum(CASE WHEN in_page AND place<=?7 THEN candidates ELSE 0 END),0) AS candidates FROM selected),
+budgeted AS MATERIALIZED (SELECT *,sum(CASE WHEN in_page THEN candidates ELSE 0 END) OVER (ORDER BY place,kind ROWS UNBOUNDED PRECEDING) AS used FROM selected),
 results AS (SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision,0 AS alternate,r.score,r.id
-FROM budget b CROSS JOIN selected r CROSS JOIN sources s ON s.id=r.source_id WHERE b.candidates<=?6 AND (NOT r.in_page OR r.candidates=1)
+FROM budget b CROSS JOIN budgeted r CROSS JOIN sources s ON s.id=r.source_id WHERE b.candidates<=?6 AND (NOT r.in_page OR (r.used<=?6 AND r.candidates=1))
 UNION ALL SELECT r.kind,r.owner,r.part,r.place,r.total,s.source,s.key,s.revision,CASE WHEN m.id=r.id THEN 0 ELSE 1 END,m.score,m.id
-FROM budget b CROSS JOIN selected r CROSS JOIN matched m ON m.kind=r.kind AND m.owner=r.owner AND m.part=r.part CROSS JOIN sources s ON s.id=m.source_id WHERE b.candidates<=?6 AND r.in_page AND r.candidates>1
+FROM budget b CROSS JOIN budgeted r CROSS JOIN matched m ON m.kind=r.kind AND m.owner=r.owner AND m.part=r.part CROSS JOIN sources s ON s.id=m.source_id WHERE b.candidates<=?6 AND r.used<=?6 AND r.in_page AND r.candidates>1
 UNION ALL SELECT '', '', 0, 0, 0, '', '', 0, 0, 0, 0 FROM budget WHERE candidates>?6)
 SELECT kind,owner,part,place,total,source,key,revision FROM results ORDER BY kind,place,alternate,score,id DESC`
 
@@ -125,7 +128,7 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 	}
 	matcher := currentMatcher{expression: match(terms)}
 	defer matcher.close()
-	hits, err := x.find(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit)+staleLookahead, &out.Counts)
+	hits, err := x.findRanked(ctx, scope.ProjectID, matcher.expression, kind, offset, int64(limit), int64(limit)+staleLookahead, &out.Counts)
 	if err != nil {
 		return out, err
 	}
@@ -171,6 +174,10 @@ func (x *Index) Search(ctx context.Context, scope core.Scope, query, kind string
 }
 
 func (x *Index) find(ctx context.Context, project, expression, kind string, offset, limit int64, counts *Counts) ([]hit, error) {
+	return x.findRanked(ctx, project, expression, kind, offset, limit, limit, counts)
+}
+
+func (x *Index) findRanked(ctx context.Context, project, expression, kind string, offset, requested, limit int64, counts *Counts) ([]hit, error) {
 	ctx, cancel := context.WithTimeout(ctx, x.limit)
 	defer cancel()
 	// Two at a time, so searching cannot take the server over.
@@ -182,30 +189,41 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 	}
 	x.mu.RLock()
 	defer x.mu.RUnlock()
-	if x.reader == nil {
+	if x.reader == nil || x.readerDamaged.Load() {
 		return nil, core.Fail("search_unavailable", "Search is starting up. Try again in a minute.", http.StatusServiceUnavailable)
+	}
+	// Only the owner loop can dispose of this generation. Signal while its
+	// read lock still prevents a concurrent close/replacement.
+	readError := func(err error) error {
+		if ctx.Err() == nil && damaged(err) {
+			x.readerDamaged.Store(true)
+		}
+		return searchError(ctx, err)
 	}
 	// The registry and virtual table are read in one snapshot, so a concurrent
 	// project deletion cannot leave a lookup pointing at a dropped table.
 	tx, err := x.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, searchError(ctx, err)
+		return nil, readError(err)
 	}
 	defer tx.Rollback()
 	hasWords, err := projectHasWords(ctx, tx, project)
 	if err != nil {
-		return nil, searchError(ctx, err)
+		return nil, readError(err)
 	}
 	if !hasWords {
 		return nil, nil
 	}
 	querySQL := hitsSQL
+	args := []any{expression, project, kind, offset, offset + limit, maxCandidates}
 	if kind == "note" || kind == "finding" {
 		querySQL = singletonHitsSQL
+	} else {
+		args = append(args, offset+requested)
 	}
-	rows, err := tx.QueryContext(ctx, strings.ReplaceAll(querySQL, "{{words}}", projectWords(project)), expression, project, kind, offset, offset+limit, maxCandidates)
+	rows, err := tx.QueryContext(ctx, strings.ReplaceAll(querySQL, "{{words}}", projectWords(project)), args...)
 	if err != nil {
-		return nil, searchError(ctx, err)
+		return nil, readError(err)
 	}
 	defer rows.Close()
 	byKind := map[string][]hit{}
@@ -214,7 +232,7 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 		var h hit
 		var total int64
 		if err = rows.Scan(&h.kind, &h.owner, &h.part, &h.place, &total, &h.source, &h.key, &h.revision); err != nil {
-			return nil, searchError(ctx, err)
+			return nil, readError(err)
 		}
 		// The SQL aggregate counts every selected document before returning
 		// alternates. Refusal cannot require scanning thousands of rows in Go.
@@ -238,7 +256,7 @@ func (x *Index) find(ctx context.Context, project, expression, kind string, offs
 		}
 	}
 	if err = rows.Err(); err != nil {
-		return nil, searchError(ctx, err)
+		return nil, readError(err)
 	}
 	var hits []hit
 	for _, name := range Kinds {
