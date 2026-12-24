@@ -238,20 +238,55 @@ class Edits {
 
 const htmlCodeReference = /&(?:#[0-9]{1,7}|#x[A-Fa-f0-9]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});/giu;
 
+function decodeReferences(body: string, references: Map<string, string>): string {
+  return body.replace(htmlCodeReference, (reference) => {
+    const cached = references.get(reference);
+    if (cached !== undefined) return cached;
+    // Sentinel letters make this one unambiguous Markdown text node. Decode
+    // only complete references, never Markdown escapes or the original body.
+    const paragraph = parse('x' + reference + 'x').children[0];
+    const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
+    const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
+    references.set(reference, decoded);
+    return decoded;
+  });
+}
+
 function htmlCodeValue(body: string, references: Map<string, string>): string {
-  return body
-    .replace(htmlCodeReference, (reference) => {
-      const cached = references.get(reference);
-      if (cached !== undefined) return cached;
-      // Sentinel letters make this one unambiguous Markdown text node. Decode
-      // only complete references, never Markdown escapes or the original body.
-      const paragraph = parse('x' + reference + 'x').children[0];
-      const child = paragraph?.type === 'paragraph' ? paragraph.children[0] : undefined;
-      const decoded = child?.type === 'text' ? child.value.slice(1, -1) : reference;
-      references.set(reference, decoded);
-      return decoded;
-    })
-    .replace(/[\r\n]/gu, ' ');
+  return decodeReferences(body, references).replace(/[\r\n]/gu, ' ');
+}
+
+// CodeRabbit writes some review-body findings as one HTML list item with a
+// <div> per paragraph (FireController #236, 24 Dec 2026). Only that exact shape
+// is unwrapped here, to the Markdown its other findings use.
+const htmlItem = /^\s*<li><div>/u;
+const htmlItemParts =
+  /```[\s\S]*?```|<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|<\/?div>/gu;
+
+function unwrapHTMLItem(text: string): string {
+  if (!htmlItem.test(text)) return text;
+  const references = new Map<string, string>();
+  return text
+    .replace(/^\s*<li>/u, '')
+    .replace(/<\/li>\s*$/u, '')
+    .replace(
+      htmlItemParts,
+      (
+        part: string,
+        language: string | undefined,
+        code: string | undefined,
+        href: string | undefined,
+        label: string,
+      ) => {
+        if (part.startsWith('```')) return part;
+        if (href !== undefined) return `[${label}](<${href}>)`;
+        if (code === undefined) return '\n\n';
+        const body = decodeReferences(code, references).replace(/\n$/u, '');
+        let fence = '```';
+        while (body.includes(fence)) fence += '`';
+        return `\n\n${fence}${language ?? ''}\n${body}\n${fence}\n\n`;
+      },
+    );
 }
 
 function codeSpan(value: string): string {
@@ -985,7 +1020,8 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
     full: truncated ? plain + '\n\n[Display text truncated.]' : plain,
   };
   try {
-    const { text, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
+    const { text: uncommented, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
+    const text = unwrapHTMLItem(uncommented);
     const boundedTitle = title.slice(0, providerDisplayLimit);
     const full = restore(cleanedLines(cleanHTML(text, false), boundedTitle, false));
     return {
