@@ -2378,9 +2378,27 @@ select {
   font-size: 0.86rem;
   font-weight: 650;
 }
-.header-utilities .mobile-notices-critical:not([open]) > summary {
+.header-utilities .mobile-notices-new:not([open]) > summary {
   background: #fde7e7;
   color: #5a0c0c;
+}
+/* On the button's corner, so the number never widens the header. */
+.mobile-notices-count {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--fc-header_background, #a21f29);
+  border-radius: 9px;
+  background: var(--fc-header_text, #fff);
+  color: var(--fc-header_background, #a21f29);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
 }
 .mobile-notices > .header-menu-panel {
   right: -42px;
