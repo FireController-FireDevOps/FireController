@@ -19,6 +19,8 @@ import (
 type ReviewStore interface {
 	MergeGateProject(context.Context, string) (reviewexec.MergeGateProject, error)
 	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, int64, string) ([]string, error)
+	// MergeGateCIPassed: the coordinator vouched for this head's CI.
+	MergeGateCIPassed(context.Context, string, int64, string) (bool, error)
 }
 
 type Source interface {
@@ -87,6 +89,7 @@ const (
 	unselected      = "FireController no longer has a current approval for this exact comparison."
 	headFallback    = "The FireController decision is posted on GitHub's test-merge commit, not this head."
 	headApproved    = "FireController review obligations are settled and native CI passed on this PR's verified test merge."
+	headCIPassed    = "Reviews are settled. CI could not be read; the project's coordinator checked and passed this commit."
 	comparisonClaim = "fc-merge-v2:"
 )
 
@@ -125,6 +128,8 @@ type pullDecision struct {
 	basis  string
 	// review is the PR's review hold, nil when the pass never read it.
 	review *reviewedPull
+	// ciPassed: CI could not be read and the coordinator passed this head.
+	ciPassed bool
 	// raceMissing: reviews are settled, every run on the merge has finished
 	// and the review-race check has never reported on it.
 	raceMissing bool
@@ -229,7 +234,9 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName, previousBase)
 	if err != nil || proof.Target != target || proof.Candidate == nil ||
 		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
-		d.hold = unproven
+		if d.ciPassed = err != nil && unreadCI(proof) && ciPassed(ctx, store, inv.project, pull); !d.ciPassed {
+			d.hold = unproven
+		}
 		return d
 	}
 	switch {
@@ -240,6 +247,8 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 		d.hold = gateHold{message: fmt.Sprintf("required native CI failed for #%d", pull.Number), failed: true}
 	case proof.State == "pending" || reviewexec.CIWaitingForRequiredWorkflow(proof):
 		d.hold = gateHold{message: fmt.Sprintf("required native CI is still running or queued for #%d", pull.Number)}
+	case unreadCI(proof) && ciPassed(ctx, store, inv.project, pull):
+		d.ciPassed = true
 	default:
 		d.hold = unproven
 		d.raceMissing = config.ReviewRace.Workflow != "" && slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
@@ -249,6 +258,21 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	}
 	d.hold.settled = true
 	return d
+}
+
+// unreadCI reports CI the reader could not judge. A required check that was
+// read and has failed, is still running or never reported is not unread, nor
+// are results that moved during the read, so the coordinator's pass cannot
+// stand in for them.
+func unreadCI(proof reviewprovider.CIObservation) bool {
+	return proof.State != "failed" && proof.State != "pending" && proof.Reason != "ci_observation_changed" && !slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
+		return check.State == "failed" || check.State == "pending" || check.Reason == "ci_required_check_missing" || check.Reason == "ci_current_check_missing"
+	})
+}
+
+func ciPassed(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, pull reviewprovider.MergeGatePull) bool {
+	passed, err := store.MergeGateCIPassed(ctx, project.ProjectID, pull.Number, pull.HeadSHA)
+	return err == nil && passed
 }
 
 // Reconcile approves front PRs based on their review lanes and native CI.
@@ -339,7 +363,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		}
 		check.Conclusion = "success"
 		check.Summary = fmt.Sprintf("FireController review obligations are settled and #%d passed native CI.", status.firstPR)
-		if len(status.bases) > 1 {
+		if status.ciPassed {
+			check.Summary = fmt.Sprintf("Reviews are settled. #%d's CI could not be read; the project's coordinator checked and passed it.", status.firstPR)
+		} else if len(status.bases) > 1 {
 			check.Summary = "FireController review lanes are complete and native CI passed for the PRs using this test merge."
 		}
 		if err := r.remember(check, strings.Join(status.bases, ",")); err != nil {
@@ -363,6 +389,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 			}
 		}
 		check.Conclusion, check.Summary = "success", headApproved
+		if slices.ContainsFunc(decisions, func(d pullDecision) bool { return d.head == sha && d.ciPassed }) {
+			check.Summary = headCIPassed
+		}
 		if err := r.remember(check, strings.Join(bases, ",")); err != nil {
 			return err
 		}
@@ -391,6 +420,8 @@ type comparisonStatus struct {
 	firstPR int64
 	bases   []string
 	hold    gateHold
+	// ciPassed: some PR on this merge relies on the coordinator's CI pass.
+	ciPassed bool
 	// unsettled: some PR on this merge still has review obligations.
 	unsettled bool
 }
@@ -410,6 +441,7 @@ func comparisonStatuses(decisions []pullDecision) map[string]comparisonStatus {
 		}
 		status.check.OnlyExisting = status.check.OnlyExisting && d.check.OnlyExisting
 		status.bases = append(status.bases, d.basis)
+		status.ciPassed = status.ciPassed || d.ciPassed
 		status.unsettled = status.unsettled || d.hold.message != "" && !d.hold.settled
 		if status.hold.message == "" || d.hold.failed && !status.hold.failed {
 			status.hold = d.hold

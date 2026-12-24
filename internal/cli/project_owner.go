@@ -23,6 +23,7 @@ type ownerManagementInvocation struct {
 	settlement                               client.SettleReviewAttemptRequest
 	recovery                                 client.RecoverHostedReviewRequest
 	unreadRelease                            client.ReleaseUnreadHostedRequest
+	ciPass                                   client.PassReviewCIRequest
 	worker                                   client.CreateWorkerRequest
 	rename                                   client.RenameWorkerRequest
 	effective                                bool
@@ -35,7 +36,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update":
+	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update":
 		return true
 	}
 	return false
@@ -119,7 +120,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		return nil, false
 	}
 	switch operation {
-	case "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "credentials update":
+	case "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "credentials update":
 		allowed["--file"] = true
 		if !filepath.IsAbs(in.file) {
 			return nil, false
@@ -230,6 +231,10 @@ func prepareOwnerManagement(ctx context.Context, in *ownerManagementInvocation) 
 		if !decodeOwnerJSON(body, &in.unreadRelease, "expected_revision", "operation_id", "reason") || client.ValidateReleaseUnreadHosted(in.id, in.unreadRelease) != nil {
 			return bad()
 		}
+	case "reviews ci-pass":
+		if !decodeOwnerJSON(body, &in.ciPass, "pull_number", "head_sha", "reason") || client.ValidatePassReviewCI(in.ciPass) != nil {
+			return bad()
+		}
 	case "credentials update":
 		if !decodeOwnerJSON(body, &in.update, "expected_permissions", "permissions") || client.ValidateUpdateProjectCredential(in.id, in.update) != nil {
 			return bad()
@@ -262,6 +267,8 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.RecoverHostedReview(ctx, in.key, in.id, in.recovery)
 	case "reviews hosted-release":
 		v, err = c.ReleaseUnreadHosted(ctx, in.key, in.id, in.unreadRelease)
+	case "reviews ci-pass":
+		v, err = c.PassReviewCI(ctx, in.key, in.ciPass)
 	case "workers retirement":
 		v, err = c.WorkerRetirement(ctx, in.id)
 	case "workers rename":

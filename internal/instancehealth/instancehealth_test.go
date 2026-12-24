@@ -266,6 +266,9 @@ func TestInstanceHealthLifecycle(t *testing.T) {
 		t.Fatal("project manager changed instance settings", w.Code, w.Body.String())
 	}
 	f.route()
+	if w := f.do(http.MethodPut, "/api/v1/projects/"+f.home+"/roles/coordinator", f.admin, "", map[string]any{"worker_id": f.operator, "expected_revision": 0}); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
 
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
@@ -885,7 +888,7 @@ func TestBlockedReviewRemindsOnlyTheOwner(t *testing.T) {
 	step(26 * time.Hour)
 	open := 0
 	for name := range issues(t, f.store) {
-		if strings.HasSuffix(name, "/open") {
+		if strings.HasSuffix(name, "/open") && !strings.HasPrefix(name, "contact_missing:") {
 			open++
 			if !strings.Contains(name, "bbbbbbbbbbbb") {
 				t.Fatal("old head still open", name)
@@ -1032,7 +1035,8 @@ WHERE project_id=? AND number=7 ORDER BY version_revision DESC LIMIT 1`, f.other
 	if w := f.do(http.MethodGet, "/api/v1/projects/"+f.other+"/health/issues?stuck_work=true", f.admin, "", nil); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &list) != nil {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if len(list.Issues) != 0 || len(list.StuckWork) != 1 || list.StuckWork[0].PullNumber != 7 || list.StuckWork[0].ProjectID != f.other {
+	// Its one issue is the coordinator this fixture leaves out.
+	if len(list.Issues) != 1 || list.Issues[0].Kind != "contact_missing" || len(list.StuckWork) != 1 || list.StuckWork[0].PullNumber != 7 || list.StuckWork[0].ProjectID != f.other {
 		t.Fatalf("stuck work: %+v", list)
 	}
 	var home instancehealth.IssueList
@@ -1173,7 +1177,7 @@ func TestUnownedWaitsGoStraightToStuckWork(t *testing.T) {
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE state='open' AND kind='review_blocked' AND recipient=''`).Scan(&rows); err != nil || rows != 2 {
 		t.Fatal("want an unowned blocked row and an unowned idle row", rows, err, issues(t, f.store))
 	}
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages`).Scan(&notices); err != nil || notices != 0 {
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM inbox_messages WHERE instr(body,'contact_missing:')=0`).Scan(&notices); err != nil || notices != 0 {
 		t.Fatal("unowned waits must send no notice", notices, err)
 	}
 	var list instancehealth.IssueList

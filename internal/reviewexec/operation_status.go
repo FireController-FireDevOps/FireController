@@ -35,8 +35,11 @@ type OperationStatus struct {
 	ReviewFinishedAt     string                 `json:"review_finished_at,omitempty"`
 	EvidenceRecordedAt   string                 `json:"evidence_recorded_at,omitempty"`
 	RetryNotBefore       string                 `json:"retry_not_before,omitempty"`
-	UpdatedAt            string                 `json:"updated_at"`
-	NextAction           string                 `json:"next_action"`
+	// ProcessEndedAt is when FireController saw an uncertain CLI review's own
+	// process end; empty means it did not see it end.
+	ProcessEndedAt string `json:"process_ended_at,omitempty"`
+	UpdatedAt      string `json:"updated_at"`
+	NextAction     string `json:"next_action"`
 }
 
 // SettlementTarget contains original-attempt guards, not settlement eligibility
@@ -106,6 +109,12 @@ func (e *Engine) ReadOperationStatus(ctx context.Context, scope core.Scope, id s
 			result.Reason = facts.CLIFailureReason
 		}
 		result.SettlementTarget = facts.SettlementTarget
+		if o.Channel == "cli" && o.State == "uncertain" {
+			err = tx.QueryRowContext(ctx, `SELECT execution_ended_at FROM review_execution_reservations WHERE attempt_id=? AND action_class='cli'`, o.AttemptID).Scan(&result.ProcessEndedAt)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if e.hostedRetainedDecoder != nil && o.Channel == "hosted" && o.State == "failed" &&
 			o.Reason == HostedFinishedIncompleteReason && facts.ID == "" && facts.SettlementTarget != nil {
 			result.HostedRecoveryTarget, err = hostedRecoveryTarget(ctx, tx, o, *facts.SettlementTarget)

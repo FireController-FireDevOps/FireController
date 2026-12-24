@@ -96,6 +96,7 @@ import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-
 import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
 import { DispatchHoldNotice } from './review-operator-settings';
+import { MissingContactsNotice } from './missing-contacts';
 import type {
   ChecklistItem,
   JobBlocker,
@@ -1712,6 +1713,8 @@ export function Workspace({
     <WorkspaceContext.Provider value={value}>
       <RestoringReadingPosition.Provider value={restoringPosition}>
         <main ref={readingRoot} className="workspace">
+          {/* Above the queue, which fills a phone's first screens. */}
+          {!publicPreview && pathname === home && !legacyQueueLink && <MissingContactsNotice />}
           {!publicPreview &&
             (ownInboxOpen(pathname, location.search) ? (
               <FoldedHero name={projectName} label={reviewsHeading}>

@@ -234,3 +234,45 @@ func TestProjectManagerPermissionEditRollbackAndReplayAuthorization(t *testing.T
 	}
 
 }
+
+func TestProjectKeepsItsLastPersonalManager(t *testing.T) {
+	f := setup(t)
+	project := f.project(t, "owner/one")
+	first := projectManagerGrant(t, f, project, "synthetic-first-manager")
+	base := "/api/v1/projects/" + project + "/credentials/"
+	demote := `{"expected_permissions":["read","write","manage"],"permissions":["read"]}`
+	refused := func(when string) {
+		t.Helper()
+		for _, caller := range []string{"synthetic-first-manager", f.admin} {
+			for method, body := range map[string]string{"DELETE": "", "PUT": demote} {
+				w := request(f.handler, method, base+first, caller, core.NewID("key"), "", body)
+				if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "last_manager") {
+					t.Fatalf("%s %s: %d %s", when, method, w.Code, w.Body.String())
+				}
+			}
+		}
+		var manage int
+		if err := f.store.DB().QueryRow(`SELECT can_manage FROM grants WHERE credential_id=?`, first).Scan(&manage); err != nil || manage != 1 {
+			t.Fatal("a refused change still removed manage", err)
+		}
+	}
+	refused("only manager")
+
+	// A connected app can end its own connection, so it cannot be the one left.
+	worker := f.worker(t, project, "App")
+	app := projectManagerGrant(t, f, project, "synthetic-app-manager")
+	if _, err := f.store.DB().Exec(`INSERT INTO connector_credentials(credential_id,project_id,worker_id) VALUES(?,?,?)`, app, project, worker); err != nil {
+		t.Fatal(err)
+	}
+	refused("only an app beside it")
+
+	// Removing someone who cannot manage is never refused.
+	reader := f.grant(t, project, "synthetic-reader", false)
+	require(t, request(f.handler, "DELETE", base+reader, "synthetic-first-manager", core.NewID("key"), "", ""), 200)
+
+	second := projectManagerGrant(t, f, project, "synthetic-second-manager")
+	require(t, request(f.handler, "PUT", base+first, "synthetic-second-manager", core.NewID("key"), "", demote), 200)
+	if w := request(f.handler, "DELETE", base+second, f.admin, core.NewID("key"), "", ""); w.Code != http.StatusConflict {
+		t.Fatalf("the remaining manager could be removed: %d", w.Code)
+	}
+}
