@@ -2351,4 +2351,5 @@ textarea {
 }
 .review-record-choices input {
   width: auto;
+  margin: 0;
 }
