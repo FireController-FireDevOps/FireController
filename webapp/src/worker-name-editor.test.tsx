@@ -64,6 +64,19 @@ it('gives the role name field a pattern browsers accept', () => {
   expect(compiled.test('Bad')).toBe(false);
 });
 
+it('says that nobody has a role whose holder retired, on that worker’s own page', () => {
+  workspace();
+  const held = (state: string) => {
+    const client = new QueryClient();
+    const role = { role: 'design-lead', worker_id: 'worker_one', state, revision: 1, updated_at: '' };
+    client.setQueryData(['test', 'worker_one', 'project-roles'], [role]);
+    const html = render(<ProjectRolesPanel workerId="worker_one" editable={false} />, client);
+    return html.slice(html.indexOf('design lead') + 1, html.indexOf('<details'));
+  };
+  expect(held('vacant_holder_retired')).toContain('Nobody, its worker was retired');
+  expect(held('held')).not.toContain('Nobody');
+});
+
 it.each([
   ['worker_name_changed', 'The record changed'],
   ['role_revision_conflict', 'The record changed'],
