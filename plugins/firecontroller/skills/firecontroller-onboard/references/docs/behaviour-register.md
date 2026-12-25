@@ -126,7 +126,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B16 Full race runs on the front of each stack, protected PRs and every push
 
-- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. A same-repository code PR into `main` races light, reporting `review-validate`, until the FireController review gate says all its reviews are closed; the gate then reruns its CI in full ([review-closed race](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/tools/ci/README.md#review-closed-race)). [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/tools/ci/README.md#go-race-scope) defines eligibility.
+- **Rule:** a same-repository PR whose base is another PR branch (a middle stack PR, ready or draft) runs the light checks (source/browser, packaged qualification, container, Windows smoke) with no race and no macOS, and reports `stack-validate`. Every PR into `main` or `develop`, every fork PR and every `develop` and `main` push run all twelve race shards. All of them run macOS too, except `develop` pushes (the user, 23 Dec 2026). A macOS smoke job GitHub never gave a runner does not fail `validate`; Windows and any Mac that ran must still pass (the user, 23 Dec 2026). The required `validate` check on a main-bound PR requires full race on its merge. A same-repository code PR into `main` races light, reporting `review-validate`, until the FireController review gate says all its reviews are closed; the gate then reruns its CI in full ([review-closed race](https://github.com/FireController-FireDevOps/FireController/blob/45dbcb1cbac81d9da8e10179ee6164b9b7123b0a/tools/ci/README.md#review-closed-race)). [CI selection](https://github.com/FireController-FireDevOps/FireController/blob/45dbcb1cbac81d9da8e10179ee6164b9b7123b0a/tools/ci/README.md#go-race-scope) defines eligibility.
 - **Why:** each PR is raced in full once it reaches the front, before it can merge, so racing it earlier in the stack repeats the same work; `develop` and `main` pushes still catch anything a light run misses.
 - **Origin:** the user approved changed-package race on 12 Dec 2026 and replaced it with no race on middle PRs on 18 Dec 2026, because changed-package race still ran nearly the whole suite. On 19 Dec 2026 the user approved front-full, middle-light for the stack; the deepest-PR full run was dropped because it needed a write-token default-branch workflow that `main` keeps report-only. The user agreed the review-closed full race on 17 Dec 2026 and asked for it to be built on 23 Dec 2026, through the project coordinator: light checks on review-fix pushes, the full race once reviews close, and a PR never mergeable without it.
 - **Pinned by:** `tools/ci/test_validate_ci.py` `test_light_mode_is_limited_to_verified_stack_pr_shape`, `test_develop_push_runs_windows_only_and_main_keeps_macos`; `test_macos_without_a_runner_holds_nothing_up`; `tools/ci/test_native_smoke_retry.py` `OnlyMacosLostTest`; `tools/ci/test_scheduling.py` `test_develop_pushes_skip_macos_and_other_full_runs_keep_it`; `tools/ci/test_development_checks.py` exercises the required validation gate.
@@ -153,10 +153,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B20 Health has its own tab
 
-- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController and one for each computer its agents run on, coloured by how it is doing. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
+- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController, one for its backups and one for each computer its agents run on, coloured by how it is doing. Backup status shows nowhere else, apart from the notice a backup problem raises. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
-- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to".
-- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, visibility in any project, URL filters, details, handoff and writer controls.
+- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to". Backups: the user, 25 Dec 2026, from before and after pictures, instead of a line at the bottom of every page.
+- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, backups among them, visibility in any project, URL filters, details, handoff and writer controls.
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
@@ -353,6 +353,13 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin:** the user, 23 Dec 2026.
 - **Pinned by:** `tools/wake/pause_message_test.go`: `TestAskToPauseTellsAWorkingChatOnce`, `TestDeliverIfWorkingNeverStartsAChat`; `internal/jobs/host_wake_test.go`: `TestPauseAndResumeReachTheWakeFeed`.
 
+### B44 Every row of the desktop review queue starts with a status
+
+- **Rule:** in a window at least 1200 CSS pixels wide, each strip in the [review queue](next-reviews.md) starts with a status of one width: **Review queue** on an ordinary open PR, or what replaces it, such as **Review closed** or **Merged** with its age. Narrower windows and phones leave the ordinary one out.
+- **Why:** the words repeat what the lanes say, but the strips line up down the page.
+- **Origin:** the user, 25 Dec 2026.
+- **Pinned by:** `webapp/scripts/fact-strip-align.mjs`, run by `make browser-smoke`: measures the first segment, Diff, CI and Merge after every status; `webapp/src/review-queue-presentation.test.tsx`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
@@ -400,6 +407,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause Reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
 - **Origin.** The user, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
+
+### Pictures and agents' pages open in the same popup
+
+- **Rule.** A picture or page on a job or question opens in the popup the Scheduling editors use, never over the whole screen: the dimmed page stays visible on every side. It closes with its Close button, Escape or a tap on the dimmed page. A picture opens as large as fits, and a tap on it or on the zoom button enlarges it for small text.
+- **Origin.** The user, 25 Dec 2026 (a full-screen viewer looked like being taken somewhere else).
+- **Pinned by.** The markup check in `job-questions.test.tsx` and the real-browser check `TestPackagedJobFilesBrowser`, at phone and computer size.
 
 ### Single PRs sit above every stack without Priority
 
@@ -571,9 +584,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A PR that isn't based on the one before it shows its base in red
 
-- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more.
-- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
-- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
+- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more. A PR into one of the project's watched branches, such as develop, keeps its "Based on PR" text but is never in a stack on that branch's own PR, so it doesn't turn red when it follows another PR or the branch moves on.
+- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice. Watched branches: the user, 25 Dec 2026 ("sounds good"), after Renovate's PRs into develop showed as a broken stack.
+- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack", "never counts PRs into a long-lived branch as a stack on that branch’s own PR"; `internal/reviews`: `TestPullsIntoWatchedBranchAreNotStackedOnItsOwnPull`, `TestPullsIntoWatchedBranchAreNotStackBreaks`.
 
 ### A PR out of line in its stack messages its owner once
 
@@ -643,3 +656,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** When a push or a changed base branch makes CodeRabbit stop a running Hosted review, FireController frees the lane within minutes, uses no round, asks for the review again within the usual limits and tells the PR's agent once that a CodeRabbit review was wasted. It waits until pushes stop arriving before asking again, and CI and review waits tell agents to hold pushes while a Hosted review runs, unless one can't wait; nothing blocks it. That includes a review someone asked for; it is filed as a new request, so B11 still holds for the old one. A base change never leaves a review stuck. A review that still finishes on the old commit counts as before. Auto-restack never moves a PR with a running review in either lane, rechecks right before it moves one, and catches up once the review ends. See [review execution](review-execution.md#hosted-reviews-lost-to-a-pr-change).
 - **Origin.** The user, 24 Dec 2026, reported by the FireMUD coordinator (protecting a running Hosted review can't live only in FireMUD). The 3-minute second read, the 5-minute wait after the last push, the wording and who is told were our choices. #142 stayed stuck after a base change on 12 Dec, and #203 kept its lane for hours after a push on 18 Dec.
 - **Pinned by.** `TestRecoverHostedStoppedAfterMoveSettlesEarly`, `TestRecoverHostedResultForAnotherBaseSettles`, `TestLostHostedReviewAsksAgainWithinLimitsAndTellsTheAgentOnce`, `TestLostAutomaticHostedReviewLeavesTheNextRequestToScheduling`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce`, `TestWaitsReportAHostedReviewRunningOnTheCurrentHead`, `TestRestackWaitsForAReviewInEitherLane` and `TestRestackOnlyAConflictBlocksTheOwner`.
+
+### Every PR waiting for a review shows its place, then what it waits for
+
+- **Rule.** A waiting Hosted or CLI lane shows its place in that lane's queue first ("2nd in Hosted queue"), whether or not its review has been requested yet, then the one thing it waits for: the CodeRabbit limit with the time left, or else the PR before it ("after #N Hosted"). A running Hosted review is named as what a PR waits for only until CodeRabbit confirms its start (B14). PRs that are paused, held, owing work or finished have no place and keep their own label. See [review scheduling](review-scheduling.md).
+- **Origin.** The user, 25 Dec 2026 ("1st in queue" and "Waiting for #N" read like two systems mixed together). Which PRs are skipped was our choice.
+- **Pinned by.** `internal/reviewexec/round_progress_places_test.go`: `TestRoundProgressNumbersEveryWaitingPR`; `webapp/src/review-three-line-pill.test.tsx`: "every waiting lane shows its place, then what it waits for".

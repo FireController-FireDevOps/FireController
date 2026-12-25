@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/45dbcb1cbac81d9da8e10179ee6164b9b7123b0a/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -12,7 +12,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Job summaries](job-summaries.md): optional audience-facing prose with independent revision/history and explicit publication selection.
 - [Everyday-use skill](../../SKILL.md): existing worker connections, context recovery and handoffs.
 - [Review skill](../../../firecontroller-reviews/SKILL.md): existing review-tool mechanics, loaded separately from ordinary coordination.
-- [Review health check skill](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/skills/firecontroller-review-health-check/SKILL.md): coordinator-only check of whether a PR's review rounds are still finding real issues and what root-cause fixes would stop repeats.
+- [Review health check skill](https://github.com/FireController-FireDevOps/FireController/blob/45dbcb1cbac81d9da8e10179ee6164b9b7123b0a/skills/firecontroller-review-health-check/SKILL.md): coordinator-only check of whether a PR's review rounds are still finding real issues and what root-cause fixes would stop repeats.
 
 - [Worker contact](worker-presence.md): authenticated agent calls and quiet waits, separate from job state and model progress.
 
@@ -27,7 +27,6 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Review scheduling](review-scheduling.md): optional automatic Hosted/CLI requests and per-PR pauses over ordinary admission and execution.
 - [Public project website](public-site.md): shareable project showcase, publication selection and the public/private field boundary.
 - [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
-- [Operator variables](operator-variables.md): opaque administrator-set key/value strings, instance-wide with optional project overrides, read by agents and shown by `doctor`.
 - [Operator settings](settings.md): every live project and instance setting, scoped overrides and guarded audit history. [Which settings can an operator change?](design/operations/settings.md) lists every setting, where it lives and why.
 - [Ways of working](work-styles.md): "How do you want to work?", the presets that fill in a project's settings, and the suggestion from its repository.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
@@ -61,6 +60,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
 - [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
 - [Messages from a page](page-questions.md): messaging a job's agent from its page, or the coordinator from a PR page, with the replies in the person's inbox.
+- [Pictures and pages on a job](job-files.md): what an agent can show people on a job or with a question, who can open it, its limits and clean-up.
 - [Job questions](job-questions.md): questions agents ask the user on a job, the user's inbox, and how users differ from workers.
 - [How a job finishes](job-finish.md): "Done when", the result, and the optional check by another worker.
 - [A job's history](job-history.md): everything that happened on a job, newest first, in one list.
@@ -99,7 +99,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Prepared map import](map-import.md): additive map preview/application, stable source mappings and private provenance/history.
 - [Selected history collection](history-collection.md): bounded GitHub acquisition, durable source captures and explicit resume; implementation and proof status are recorded at the owner.
 - [Prepared review import](review-import.md): scoped project-management preview/apply of complete exports or bounded additive mixed-producer batches, with explicit implementation and proof status.
-- [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/skills/firecontroller-onboard/SKILL.md) guides the supported setup.
+- [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](https://github.com/FireController-FireDevOps/FireController/blob/45dbcb1cbac81d9da8e10179ee6164b9b7123b0a/skills/firecontroller-onboard/SKILL.md) guides the supported setup.
 - [Review orchestration](reviews.md) owns reusable review invariants and configurable policy.
 - [Acceptance and performance](acceptance.md) defines observable proof requirements.
 - [Inherited evidence](inherited-evidence.md) records source provenance and disposition of existing behavior and tests.
