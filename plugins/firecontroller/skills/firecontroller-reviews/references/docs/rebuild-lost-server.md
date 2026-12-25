@@ -51,7 +51,7 @@ Without the browser build, `fcd` works but its website answers 503.
 
 ## 3. Fetch and restore
 
-Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/156a4a79a0db7085dab2732a31091a3e06ba2eec/examples/offsite/offsite.json):
+Follow `how-to-restore/HOW-TO-RESTORE.txt` in the cloud folder. It gives the connection settings and a ready `offsite.json` for that destination. If the note is missing, write `/private/offsite.json` from the [example](https://github.com/FireController-FireDevOps/FireController/blob/103c5a79b4ae06342cc1c5d34ef21f07deb72b62/examples/offsite/offsite.json):
 
 - `instance_id`: the old instance. The encrypted remote lists it: `rclone --config rclone.conf lsf REMOTE:`.
 - `remote`: the encrypted remote and folder that contain that instance's folder.
@@ -106,7 +106,7 @@ Check on GitHub what the old server did after the backup was taken, then stop th
 ## 8. Reconnect everyone
 
 - Each person and agent needs a new login and a profile with the new instance ID. Connected apps have to sign in again, and connector tokens have to be [made again](remote-mcp.md#operator-setup).
-- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/156a4a79a0db7085dab2732a31091a3e06ba2eec/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
+- The [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/103c5a79b4ae06342cc1c5d34ef21f07deb72b62/tools/wake/README.md) uses those profiles; check it with `fc-wake -check`.
 - [Set up offsite backups](offsite-backups.md#installation-and-authentication) for the new instance ID, with new state folders, and run one round trip. The old copies stay where they are and are no longer thinned out.
 - Make a new server kit.
 
