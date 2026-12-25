@@ -49,6 +49,19 @@ vi.mock('./public-site', async (importOriginal) => {
     },
   };
 });
+// Whether visitors can look round is asked first. These projects have only their short page.
+vi.mock('./visitor', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./visitor')>();
+  return {
+    ...actual,
+    useVisit: (address: string | undefined) => {
+      const visit = actual.useVisit(address);
+      return address === undefined || publication.state === 'ordinary'
+        ? visit
+        : { status: 'none', slug: 'published-firemud' };
+    },
+  };
+});
 
 const project = {
   id: 'project_one',

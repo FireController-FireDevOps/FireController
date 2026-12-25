@@ -45,7 +45,8 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	// Observe the actual daemon requests as well as browser events: owning a
 	// response must not add a second GET or forward the anonymous cookie sentinel.
 	// The existing sign-out probe contributes one unpublished-location GET before
-	// the anonymous context's location/snapshot pair.
+	// the anonymous context asks what visitors can open, then reads the page's
+	// text and its live updates.
 	target, _ := url.Parse("http://" + daemon.address)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.FlushInterval = -1
@@ -128,10 +129,10 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 		RetiredSnapshotHandles   int    `json:"retired_snapshot_handles"`
 		RetiredSnapshotBodyReads int    `json:"retired_snapshot_body_reads"`
 	}
-	if len(lines) != 3 || !editorialShutdownConfirmed(lines[1]) || json.Unmarshal(lines[2], &result) != nil || result.State != "PASS" || result.EditorialReads < 2 || result.CompactReads != 1 || result.IndividualReads != 1 || result.External != 0 || result.FixtureEntries != 4 || result.SessionPosts != 1 || result.SessionDeletes != 1 || result.DomainWrites != 0 || result.Errors != 0 || result.AppearanceCalls != 1 || result.PublicationCalls != 5 || result.PublicReads != 2 || result.PublicSnapshots != 1 || result.PublicHistory != 0 || result.PublicPrivateRequests != 0 || result.PublicWrites != 0 || result.PublicErrors != 0 {
+	if len(lines) != 3 || !editorialShutdownConfirmed(lines[1]) || json.Unmarshal(lines[2], &result) != nil || result.State != "PASS" || result.EditorialReads < 2 || result.CompactReads != 1 || result.IndividualReads != 1 || result.External != 0 || result.FixtureEntries != 4 || result.SessionPosts != 1 || result.SessionDeletes != 1 || result.DomainWrites != 0 || result.Errors != 0 || result.AppearanceCalls != 1 || result.PublicationCalls != 5 || result.PublicReads != 3 || result.PublicSnapshots != 1 || result.PublicHistory != 0 || result.PublicPrivateRequests != 0 || result.PublicWrites != 0 || result.PublicErrors != 0 {
 		t.Fatalf("invalid editorial browser result: editorial=%d compact=%d individual=%d external=%d entries=%d", result.EditorialReads, result.CompactReads, result.IndividualReads, result.External, result.FixtureEntries)
 	}
-	if result.OwnedSnapshotBodies != 1 || result.RetiredSnapshotHandles != 1 || result.RetiredSnapshotBodyReads != 0 || publicWireReads.Load() != 3 || publicWirePrivate.Load() != 0 {
+	if result.OwnedSnapshotBodies != 1 || result.RetiredSnapshotHandles != 1 || result.RetiredSnapshotBodyReads != 0 || publicWireReads.Load() != 4 || publicWirePrivate.Load() != 0 {
 		t.Fatalf("editorial response ownership changed body lifetime, public GET count or anonymous transport: owned=%d retired=%d borrowed=%d wire_reads=%d private_headers=%d", result.OwnedSnapshotBodies, result.RetiredSnapshotHandles, result.RetiredSnapshotBodyReads, publicWireReads.Load(), publicWirePrivate.Load())
 	}
 	daemon.stop(t)
@@ -141,7 +142,7 @@ func TestPackagedEditorialBrowserSmoke(t *testing.T) {
 	if binaryHash(t, binary) != hash {
 		t.Fatal("editorial browser smoke changed fcd")
 	}
-	t.Logf("packaged editorial browser passed: elapsed=%s editorial_reads=%d compact_reads=%d individual_reads=%d external_http=0 browser_domain_writes=0 browser_errors=0 session_posts=1 session_deletes=1 fixture_entries=%d appearance_fixture_calls=1 publication_fixture_calls=5 public_reads=2 public_snapshots=1 public_history=0 public_private_requests=0 public_writes=0 public_errors=0 owned_snapshot_bodies=1 retired_cdp_handles=1 retired_body_reads=0 wire_public_gets=3 wire_private_headers=0 viewports=1440,390,320", time.Since(started).Round(time.Millisecond), result.EditorialReads, result.CompactReads, result.IndividualReads, result.FixtureEntries)
+	t.Logf("packaged editorial browser passed: elapsed=%s editorial_reads=%d compact_reads=%d individual_reads=%d external_http=0 browser_domain_writes=0 browser_errors=0 session_posts=1 session_deletes=1 fixture_entries=%d appearance_fixture_calls=1 publication_fixture_calls=5 public_reads=3 public_snapshots=1 public_history=0 public_private_requests=0 public_writes=0 public_errors=0 owned_snapshot_bodies=1 retired_cdp_handles=1 retired_body_reads=0 wire_public_gets=4 wire_private_headers=0 viewports=1440,390,320", time.Since(started).Round(time.Millisecond), result.EditorialReads, result.CompactReads, result.IndividualReads, result.FixtureEntries)
 }
 
 // Marker verifies successful explicit browser/server closure, not a PID or

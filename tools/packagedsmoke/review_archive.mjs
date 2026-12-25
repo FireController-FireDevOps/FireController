@@ -15,7 +15,7 @@ try {
   const prefix = `/api/v1/projects/${config.project}`;
   const path = `/projects/${config.project}/reviews/pulls/${number}`;
   const archives = [], details = [], queueReads = [], controlReads = [], previewDemandChecks = [];
-  let errors = 0, external = 0, forbiddenWrites = 0, sessionPosts = 0;
+  let errors = 0, external = 0, forbiddenWrites = 0, sessionPosts = 0, visitorLookups = 0;
   phase = 'launch';
   server = await chromium.launchServer({ headless:true, ...(config.executable ? {executablePath:config.executable} : {}), timeout:5000, proxy:{server:config.proxy,bypass:'127.0.0.1,localhost'}, args:['--disable-background-networking','--no-first-run'] });
   console.log(JSON.stringify({event:'browser_started',pid:server.process().pid}));
@@ -30,13 +30,17 @@ try {
     const page = await context.newPage(); page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(5000);
     const projectAdoption = /^\/api\/v1\/projects\/[^/]+\/browser-session\/adopt$/u;
     let connected = false;
+    // Before the sign-in, the page asks once whether visitors can open this project.
+    const visitorLookup = value => { const url = new URL(value); return !connected && url.origin === config.origin && url.pathname === `/api/v1/public/project-locations/${config.project}` && url.search === ''; };
     page.on('pageerror',() => errors++);
     page.on('console', message => {
+      if (message.type() === 'error' && message.text().includes('status of 404') && visitorLookup(message.location().url)) return;
       if (message.type() === 'error' && (connected || !message.text().includes('status of 401'))) errors++;
     });
     page.on('response', response => {
       // A fresh private browser context has no shared sign-in to adopt.
       if (!connected && response.status() === 401 && projectAdoption.test(new URL(response.url()).pathname)) return;
+      if (response.status() === 404 && visitorLookup(response.url())) { visitorLookups++; return; }
       if (response.status() >= 400) errors++;
     });
     page.on('request',request => {
@@ -443,7 +447,7 @@ try {
   ];
   need(explicitPages.size === expectedPages.length && expectedPages.every(row=>explicitPages.get(JSON.stringify(row.slice(0,5))) === row[5]));
   need(explicit.length === 19 && archives.length === explicit.length+previews.length);
-  need(errors === 0 && external === 0 && forbiddenWrites === 0 && sessionPosts === 2 && details.length === 3);
+  need(errors === 0 && external === 0 && forbiddenWrites === 0 && sessionPosts === 2 && visitorLookups === 2 && details.length === 3);
   const verifiedArchiveRequests = archives.length;
   phase = 'queue-pagination';
   const queueRoute = '**/reviews/queue?*';

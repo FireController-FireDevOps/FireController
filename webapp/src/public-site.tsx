@@ -255,12 +255,23 @@ function PublicProjectSite() {
     />
   );
 }
-export function PublicProjectAddress({ address, ...props }: Omit<PublicProjectProps, 'slug'> & { address: string }) {
-  const [slug, setSlug] = useState<string>(),
+export function PublicProjectAddress({
+  address,
+  found,
+  ...props
+}: Omit<PublicProjectProps, 'slug'> & {
+  address: string;
+  /** What the address led to, when that is known already. Without a slug it led nowhere. */
+  found?: { slug?: string };
+}) {
+  const [read, setSlug] = useState<string>(),
     [failed, setFailed] = useState(false),
     [retry, setRetry] = useState(0),
     [notice, setNotice] = useState('');
+  const known = found !== undefined;
+  const slug = known ? found.slug : read;
   useEffect(() => {
+    if (known) return;
     const controller = new AbortController();
     setSlug(undefined);
     setFailed(false);
@@ -275,8 +286,8 @@ export function PublicProjectAddress({ address, ...props }: Omit<PublicProjectPr
         else setNotice('The published view could not be loaded. Try again.');
       });
     return () => controller.abort();
-  }, [address, retry]);
-  if (!validPublicAddress(address) || failed) return props.fallback ?? <PublicUnavailable />;
+  }, [address, known, retry]);
+  if (!validPublicAddress(address) || (known ? !slug : failed)) return props.fallback ?? <PublicUnavailable />;
   if (!slug)
     return (
       <PublicProjectLoadState
