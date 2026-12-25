@@ -108,6 +108,14 @@ export function scrollToReadingTarget(element: HTMLElement): void {
   element.scrollIntoView();
 }
 
+/** Puts a landmark just under the header, and holds it there while the page around it loads. */
+export function scrollBelowHeader(element: HTMLElement, anchor: string): void {
+  const edge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
+  notifyReadingNavigation();
+  window.scrollBy({ top: element.getBoundingClientRect().top - edge, left: 0, behavior: 'instant' });
+  retainReadingTarget(anchor, edge);
+}
+
 // Follow stable document landmarks, not total page height. A tab-local position
 // contains only opaque UI identities and offsets, never copied project content.
 export function useReadingPosition(
