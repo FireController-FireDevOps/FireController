@@ -82,6 +82,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/map/imports/{source_key}` | private | manager | |
 | `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history` | private | manager | |
 | `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history/{revision}` | private | manager | |
+| `GET /api/v1/projects/{project_id}/map/overview` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events/stream` | client | read | A host query parameter requires a native project-management bearer. |
 | `GET /api/v1/projects/{project_id}/messages/{message_id}` | client | read | |
@@ -184,6 +185,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/public/projects/{slug}/view` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
 | `GET /api/v1/public/projects/{slug}/view/changes` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
 | `GET /api/v1/public/projects/{slug}/view/jobs` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/map/overview` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
 | `GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
 | `GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}/runs` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
 | `GET /api/v1/public/projects/{slug}/view/reviews/queue` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
@@ -421,6 +423,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `map_import_preview` | manager | |
 | `map_import_read` | manager | |
 | `map_import_revision_read` | manager | |
+| `map_overview_read` | read | |
 | `milestone_list` | read | |
 | `milestone_read` | read | |
 | `milestone_update` | write | |

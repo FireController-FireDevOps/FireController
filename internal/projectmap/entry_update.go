@@ -57,8 +57,10 @@ func normalizeChanges(data []byte) (map[string]json.RawMessage, error) {
 	normalized, _ := json.Marshal(value)
 	var all map[string]json.RawMessage
 	_ = json.Unmarshal(normalized, &all)
-	// Zero position is omitted by full snapshots, but remains an explicit change.
+	// Zero position and no placement are omitted by full snapshots, but remain
+	// explicit changes.
 	all["position"], _ = json.Marshal(value.Position)
+	all["placement"], _ = json.Marshal(value.Placement)
 	for name := range fields {
 		if name == "trigger" {
 			fields[name], _ = json.Marshal(triggerValue)

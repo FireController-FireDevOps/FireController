@@ -576,6 +576,31 @@ export interface ProjectMapEntry {
   created_at: string;
   updated_at: string;
   position?: number;
+  placement?: string;
+}
+
+export interface ProjectPullWeek {
+  monday: string;
+  merged: number;
+}
+
+export interface ProjectPulls {
+  open: number;
+  merged: number;
+  merged_30_days: number;
+  first_merge_at?: string;
+  weeks: ProjectPullWeek[];
+  counted_at: string;
+}
+
+export interface ProjectMapOverview {
+  project_id: string;
+  goal?: ProjectMapEntry;
+  areas: ProjectMapEntry[];
+  pieces: ProjectMapEntry[];
+  updated_at?: string;
+  active_jobs: number;
+  pulls?: ProjectPulls;
 }
 
 export interface ProjectMapHistorySummary {
@@ -1777,14 +1802,17 @@ export const apiShapes = {
   PresentationRevision: { revision: 'i', actor_id: 's', created_at: 's', state: '@Presentation' },
   PresentationSnapshot: { presentation: '@Presentation', event_cursor: 's' },
   Project: { id: 's', handle: '?s', name: 's', github_repository_id: 'i', repository: 's', archived_at: '?s', published: '?b' },
-  ProjectMapEntry: { id: 's', project_id: 's', revision: 'i', kind: 's', title: 's', description: 's', state: 's', where: 's', next: 's', trigger: 's', phases: '[]@ProjectMapPhase', links: '[]@ProjectMapLink', archived: 'b', created_at: 's', updated_at: 's', position: '?i' },
+  ProjectMapEntry: { id: 's', project_id: 's', revision: 'i', kind: 's', title: 's', description: 's', state: 's', where: 's', next: 's', trigger: 's', phases: '[]@ProjectMapPhase', links: '[]@ProjectMapLink', archived: 'b', created_at: 's', updated_at: 's', position: '?i', placement: '?s' },
   ProjectMapHistorySummary: { revision: 'i', actor_id: 's', created_at: 's' },
   ProjectMapLink: { label: 's', url: 's' },
+  ProjectMapOverview: { project_id: 's', goal: '?@ProjectMapEntry', areas: '[]@ProjectMapEntry', pieces: '[]@ProjectMapEntry', updated_at: '?s', active_jobs: 'i', pulls: '?@ProjectPulls' },
   ProjectMapPhase: { id: 's', name: 's', state: 's', archived: 'b' },
   ProjectMapRevision: { revision: 'i', actor_id: 's', created_at: 's', state: '@ProjectMapEntry' },
   ProjectMapSummary: { id: 's', kind: 's', title: 's', state: 's', archived: 'b', revision: 'i' },
   ProjectMetadataEvent: { event_type: 's', resource_id: 's', revision: 'i', event_cursor: 's' },
   ProjectMetadataPage: { items: '[]@ProjectMetadataEvent', event_cursor: 's', has_more: 'b' },
+  ProjectPullWeek: { monday: 's', merged: 'i' },
+  ProjectPulls: { open: 'i', merged: 'i', merged_30_days: 'i', first_merge_at: '?s', weeks: '[]@ProjectPullWeek', counted_at: 's' },
   ProjectRole: { role: 's', worker_id: 's', state: 's', revision: 'i', updated_at: '?s' },
   PublicCard: { key: 's', title: 's', description: 's', phase: 's', status: 's', links: '[]@PublicLink' },
   PublicChange: { revision: 'i', published_at: 's', cursor: 's' },
@@ -1955,11 +1983,14 @@ export interface ApiShapeTypes {
   ProjectMapEntry: ProjectMapEntry;
   ProjectMapHistorySummary: ProjectMapHistorySummary;
   ProjectMapLink: ProjectMapLink;
+  ProjectMapOverview: ProjectMapOverview;
   ProjectMapPhase: ProjectMapPhase;
   ProjectMapRevision: ProjectMapRevision;
   ProjectMapSummary: ProjectMapSummary;
   ProjectMetadataEvent: ProjectMetadataEvent;
   ProjectMetadataPage: ProjectMetadataPage;
+  ProjectPullWeek: ProjectPullWeek;
+  ProjectPulls: ProjectPulls;
   ProjectRole: ProjectRole;
   PublicCard: PublicCard;
   PublicChange: PublicChange;

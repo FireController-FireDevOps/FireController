@@ -108,6 +108,7 @@ type WorkerRef struct {
 // Everything is off until a manager switches it on. HiddenJobs keeps single
 // jobs out of every one of those pages.
 type Visitors struct {
+	Project        bool     `json:"project,omitempty"`
 	Reviews        bool     `json:"reviews,omitempty"`
 	HostedFindings bool     `json:"hosted_findings,omitempty"`
 	CLIFindings    bool     `json:"cli_findings,omitempty"`

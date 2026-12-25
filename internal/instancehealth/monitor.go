@@ -313,7 +313,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 		return err
 	}
 	m.checked = true
-	pushErr := errors.Join(m.push(ctx, now), inbox.RemindFrictionReviews(ctx, m.store, now), reviews.NotifyStackBreaks(ctx, m.store, now))
+	pushErr := errors.Join(m.push(ctx, now), inbox.RemindReviews(ctx, m.store, now), reviews.NotifyStackBreaks(ctx, m.store, now))
 	for _, f := range findings {
 		if f.branches != nil && f.branches.noticeErr != nil {
 			pushErr = errors.Join(pushErr, f.branches.noticeErr)

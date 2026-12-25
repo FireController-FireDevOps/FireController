@@ -6,6 +6,7 @@ import type { JobSummary, Worker, WorkerInbox, WorkerInboxes } from './types';
 export interface VisitorParts {
   slug: string;
   repository: string;
+  project: boolean;
   reviews: boolean;
   hosted_findings: boolean;
   cli_findings: boolean;
@@ -14,7 +15,7 @@ export interface VisitorParts {
   workers: boolean;
 }
 
-const parts = ['reviews', 'hosted_findings', 'cli_findings', 'changes', 'jobs', 'workers'] as const;
+const parts = ['project', 'reviews', 'hosted_findings', 'cli_findings', 'changes', 'jobs', 'workers'] as const;
 const viewRoute = (slug: string) => `/api/v1/public/projects/${encodeURIComponent(slug)}/view`;
 
 export async function visitorParts(slug: string, signal: AbortSignal): Promise<VisitorParts> {
@@ -33,7 +34,7 @@ export async function visitorParts(slug: string, signal: AbortSignal): Promise<V
 }
 
 export const visitorCanLook = (value: VisitorParts): boolean =>
-  value.reviews || value.changes || value.jobs || value.workers;
+  value.project || value.reviews || value.changes || value.jobs || value.workers;
 
 const pageLimit = 20;
 

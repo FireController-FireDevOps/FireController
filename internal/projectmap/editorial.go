@@ -10,7 +10,9 @@ import (
 )
 
 const editorialPositionSQL = `COALESCE(json_extract(state_json,'$.position'),0)`
-const editorialBaseColumns = `SELECT id,kind,title,state,archived,revision,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END,` + editorialPositionSQL + ` FROM project_map_entries WHERE project_id=? AND archived=0`
+
+// Placed entries are read with the overview instead.
+const editorialBaseColumns = `SELECT id,kind,title,state,archived,revision,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END,` + editorialPositionSQL + ` FROM project_map_entries WHERE project_id=? AND archived=0 AND ` + placementSQL + ` IS NULL`
 const editorialColumns = editorialBaseColumns + ` AND `
 const editorialFirstPageQuery = editorialBaseColumns + ` ORDER BY ` + editorialPositionSQL + `,id LIMIT ?`
 const editorialSamePositionQuery = editorialColumns + editorialPositionSQL + `=? AND id>? ORDER BY id LIMIT ?`

@@ -30,7 +30,7 @@ func mapCLIService(t *testing.T) *serviceFixture {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	f.handler = mux
 	return f
 }

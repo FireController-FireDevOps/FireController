@@ -1120,15 +1120,15 @@ export function ProjectPage() {
   const known = visit.status === 'none' ? visit : undefined;
   const actions = (
     <div className="project-view-actions">
-      <span className="badge neutral">{published ? 'Public version' : 'Private version'}</span>
+      <span className="badge neutral">{published ? 'Public' : 'Private'}</span>
       <Link className="review-details-link" to={`${home}/project${published ? '' : '?view=public'}`}>
-        {published ? 'Back to private site' : 'View public version'} ↗
+        {published ? 'Private version' : 'Public version'} ↗
       </Link>
     </div>
   );
   return published ? (
     <>
-      <header className="project-editorial-heading tab-heading">
+      <header className="page-heading tab-heading">
         <h2>{label}</h2>
         {actions}
       </header>

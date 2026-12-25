@@ -669,6 +669,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 24 and 25 Dec 2026 ("my personal preference would be to open up most of it esp since its open source project, with things known excluded like inbox messages"), approved from pictures. The refresh times and the hour's grace when GitHub can't answer were our choices.
 - **Pinned by.** `cmd/fcd/visitor_test.go`: `TestVisitorSeesOnlyPublicParts`, `TestVisitorPagesFollowTheirSwitches`, `TestVisitorNeedsAPublicRepository`, `TestSignedInRoutesStillRefuseVisitors`; `internal/publicview`: `TestEveryFieldHasARule`; `webapp/src/visitor.test.tsx`.
 
+### The Project page introduces the project
+
+- **Rule.** The [Project page](browser-experience.md#editorial-project-page) is a project's landing page, fit for visitors: a dark panel with the goal, the steps there and live numbers, then light cards that show how far along each area is, then the big pieces of work, and only then the latest changes and current work. The goal, areas and pieces are written by hand and say when they were last updated. The project's coordinator is asked for a look when none has changed for two weeks, or the time set for the project. Everything else on the page is live.
+- **Origin.** The user, 25 Dec 2026 ("something that is useful but I think entirely suitable to be public atleast for public repo", "the impressive landing page for a repo", and "allowed to get stale"), who picked the look from pictures: one option's dark panel with another's light area cards. The words for steps and parts, the twelve weeks and the two weeks were our choices.
+- **Pinned by.** `internal/projectmap/overview_test.go`; `internal/instancehealth/quiet_reviews_test.go`: `TestProjectReviewReminder`; `cmd/fcd/visitor_test.go`; `webapp/src/project-landing.test.tsx`.
+
 ### Every PR waiting for a review shows its place, then what it waits for
 
 - **Rule.** A waiting Hosted or CLI lane shows its place in that lane's queue first ("2nd in Hosted queue"), whether or not its review has been requested yet, then the one thing it waits for: the CodeRabbit limit with the time left, or else the PR before it ("after #N Hosted"). A running Hosted review is named as what a PR waits for only until CodeRabbit confirms its start (B14). PRs that are paused, held, owing work or finished have no place and keep their own label. See [review scheduling](review-scheduling.md).

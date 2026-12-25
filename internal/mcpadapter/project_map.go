@@ -22,7 +22,7 @@ type projectMapToolCall struct {
 
 func projectMapTool(name string) bool {
 	switch name {
-	case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+	case "map_overview_read", "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 		return true
 	}
 	return false
@@ -45,6 +45,7 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 	allowed := map[string]bool{}
 	var required []string
 	switch name {
+	case "map_overview_read":
 	case "map_entry_create":
 		required = []string{"idempotency_key", "entry"}
 	case "map_entry_update":
@@ -175,6 +176,8 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 }
 func executeProjectMapTool(ctx context.Context, c *client.Client, m *projectMapToolCall) (any, error) {
 	switch m.name {
+	case "map_overview_read":
+		return c.ProjectMapOverview(ctx)
 	case "map_entry_create":
 		return c.CreateProjectMapEntry(ctx, m.key, m.entry)
 	case "map_entry_update":
@@ -210,8 +213,8 @@ func projectMapDefinitions() []definition {
 	revision := map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)}
 	phase := object(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"}, "name": text(160), "state": text(240), "archived": map[string]any{"type": "boolean"}}, "id", "name")
 	link := object(map[string]any{"label": text(120), "url": text(2048)}, "label", "url")
-	entry := object(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"workstream", "return_point", "section"}}, "title": text(240), "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": []string{"array", "null"}, "items": phase, "maxItems": 64}, "links": map[string]any{"type": []string{"array", "null"}, "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}, "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}}, "kind", "title")
-	changes := object(map[string]any{"title": text(240), "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": "array", "items": phase, "maxItems": 64}, "links": map[string]any{"type": "array", "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}, "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}})
+	entry := object(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"workstream", "return_point", "section"}}, "title": text(240), "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": []string{"array", "null"}, "items": phase, "maxItems": 64}, "links": map[string]any{"type": []string{"array", "null"}, "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}, "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}, "placement": map[string]any{"type": "string", "enum": []string{"", "goal", "area", "piece"}}}, "kind", "title")
+	changes := object(map[string]any{"title": text(240), "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": "array", "items": phase, "maxItems": 64}, "links": map[string]any{"type": "array", "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}, "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}, "placement": map[string]any{"type": "string", "enum": []string{"", "goal", "area", "piece"}}})
 	changes["minProperties"] = 1
 	// Explain optional editorial fields where agents discover their schemas.
 	// Keep each description short; detailed workflow guidance stays in the skill.
@@ -223,6 +226,7 @@ func projectMapDefinitions() []definition {
 			"where":       "Optional current high-level position; omit facts already covered by description or linked jobs.",
 			"next":        "Optional next project milestone; avoid copying job steps or checklist text.",
 			"trigger":     "Optional return-point reconsideration condition; actionable reminders belong in notes or jobs.",
+			"placement":   "Shows a workstream at the top of the Project page. goal: where the project is heading, one per project. piece: a big piece of work. area: a part of the project and how far along it is. Phase states are then fixed: done, now, next or later for a goal or piece, with an optional short note after \": \"; not started, partly built, proven or finished for an area. state shows as a label, such as Draft.",
 			"phases":      "Optional named milestones; operational steps belong in job checklists. Retain existing phase IDs.",
 		} {
 			properties[name].(map[string]any)["description"] = description
@@ -237,6 +241,7 @@ func projectMapDefinitions() []definition {
 		{"map_entry_create", "Create one project-scoped entry. Prefer a narrative section with title/description; use workstream metadata only for distinct milestones, without duplicating job logs. Prose supports safe browser Markdown; position selects editorial order. Entry is bounded text, at most 64 KiB encoded; kind/title are required and omitted optional fields default empty. No provider work. Retain the exact key and request after an uncertain result.", object(map[string]any{"idempotency_key": id, "entry": entry}, "idempotency_key", "entry")},
 		{"map_entry_update", "Update only selected editable fields using the expected revision; omitted fields are preserved atomically. Explicit empty values clear where valid; kind is immutable, null is refused and phase arrays must retain every existing phase ID. No provider work or automatic publication. Retain exact key/request after uncertainty.", object(map[string]any{"idempotency_key": id, "entry_id": id, "expected_revision": revision, "changes": changes}, "idempotency_key", "entry_id", "expected_revision", "changes")},
 		{"map_entry_replace", "Replace the complete editable map entry using its expected revision; omitted optional fields clear/default. Keep every previously introduced phase ID, optionally archived. Does not change job status or provider state. Retain the exact key/request after uncertainty.", object(map[string]any{"idempotency_key": id, "entry_id": id, "expected_revision": revision, "entry": entry}, "idempotency_key", "entry_id", "expected_revision", "entry")},
+		{"map_overview_read", "Read the top of the Project page: its goal, big pieces of work and areas, when they last changed, active jobs and merged pull request counts. The counts come from GitHub about once an hour; pulls is missing until the first answer, so read again a little later. Change the handwritten parts with map_entry_update.", object(map[string]any{})},
 		{"map_entry_list", "Read one compact map-entry page, default 25 active entries. Optional exact kind/archived filters; no bodies, automatic pagination or provider reads.", object(pages(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"workstream", "return_point", "section"}}, "archived": map[string]any{"type": "boolean"}}))},
 		{"map_entry_read", "Read one complete current map entry in the bound project.", object(map[string]any{"entry_id": id}, "entry_id")},
 		{"map_entry_history", "Read one newest-first compact map revision page, default 25; select full historical content explicitly.", object(pages(map[string]any{"entry_id": id}), "entry_id")},

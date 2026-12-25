@@ -13,13 +13,14 @@ import (
 )
 
 // Register mounts provider-free project-map and job association endpoints.
-func Register(mux apiroutes.Registrar, store *core.Store) {
+func Register(mux apiroutes.Registrar, store *core.Store, pulls PullCounts) {
 	registerImport(mux, store)
 	base := "/api/v1/projects/{project_id}"
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/map/entries", createEntry(store))
 	apiroutes.Client(mux).HandleFunc("PUT "+base+"/map/entries/{entry_id}", replaceEntry(store))
 	apiroutes.Client(mux).HandleFunc("PATCH "+base+"/map/entries/{entry_id}", updateEntry(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/map/entries", listEntries(store))
+	apiroutes.Client(mux).HandleFunc("GET "+base+"/map/overview", readOverview(store, pulls))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/map/editorial", editorialEntries(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/map/entries/{entry_id}", getEntry(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/map/entries/{entry_id}/history", entryHistory(store))
@@ -111,6 +112,9 @@ func entryExists(ctx context.Context, tx *sql.Tx, project, id string) error {
 	return err
 }
 func writeEntry(ctx context.Context, tx *sql.Tx, scope core.Scope, e Entry, create bool) error {
+	if err := admitPlacement(ctx, tx, e); err != nil {
+		return err
+	}
 	data, err := json.Marshal(e)
 	if err != nil {
 		return err

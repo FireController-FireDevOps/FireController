@@ -547,10 +547,24 @@ function noteAnswer(at: DemoProject, [selected, section, revision]: string[], qu
 }
 
 function mapAnswer(at: DemoProject, [area, selected, history, revision]: string[], query: URLSearchParams): DemoAnswer {
+  const current = at.map.filter((entry) => !entry.archived);
+  if (area === 'overview') {
+    const placed = (place: string) => current.filter((entry) => entry.placement === place);
+    const updated = current.filter((entry) => entry.placement).map((entry) => entry.updated_at);
+    return ok({
+      project_id: at.project.id,
+      ...(placed('goal')[0] ? { goal: placed('goal')[0] } : {}),
+      areas: placed('area'),
+      pieces: placed('piece'),
+      ...(updated.length ? { updated_at: updated.sort().at(-1) } : {}),
+      active_jobs: at.jobs.filter((job) => job.status === 'active').length,
+      ...(at.pullCounts ? { pulls: at.pullCounts } : {}),
+    });
+  }
   if (area === 'editorial')
     return ok(
       paged(
-        at.map.filter((entry) => !entry.archived),
+        current.filter((entry) => !entry.placement),
         query,
         5,
       ),
@@ -1543,6 +1557,7 @@ function publicAnswer([area, address, section, revision]: string[]): DemoAnswer 
   if (section === 'view') {
     if (revision) return missing;
     const off = {
+      project: false,
       reviews: false,
       hosted_findings: false,
       cli_findings: false,

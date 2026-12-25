@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { ApiError } from './api';
-import { ProjectMap } from './project-map';
+import { ProjectEditorial } from './project-map';
 import { WorkspaceContext, type WorkspaceValue } from './workspace';
 
 const fixture = vi.hoisted(() => ({
@@ -85,7 +85,7 @@ function cachedEditorialError(
     <MemoryRouter>
       <WorkspaceContext.Provider value={workspace}>
         <QueryClientProvider client={new QueryClient()}>
-          <ProjectMap />
+          <ProjectEditorial />
         </QueryClientProvider>
       </WorkspaceContext.Provider>
     </MemoryRouter>,

@@ -70,13 +70,16 @@ func TestMigrateKeepsPageMessages(t *testing.T) {
 		}
 		return value
 	}
-	schema := `SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('page_questions','page_replies') AND sql IS NOT NULL ORDER BY name)`
-	rows := `SELECT (SELECT group_concat(message_id||conversation_id||page||page_id||question,',') FROM page_questions)||'|'||(SELECT group_concat(message_id||question_id||read||late,',') FROM page_replies)`
+	schema := `SELECT group_concat(sql,';') FROM (SELECT sql FROM sqlite_schema WHERE tbl_name IN ('page_questions','page_replies','inbox_branch_notices') AND sql IS NOT NULL ORDER BY name)`
+	rows := `SELECT (SELECT group_concat(message_id||conversation_id||page||page_id||question,',') FROM page_questions)||'|'||(SELECT group_concat(message_id||question_id||read||late,',') FROM page_replies)||'|'||(SELECT group_concat(message_id||kind||quiet||inactive,',') FROM inbox_branch_notices)`
 	baseline := read(schema)
 	old := strings.Replace(read(`SELECT sql FROM sqlite_schema WHERE name='page_questions'`), `'job','worker'`, `'job'`, 1)
+	oldNotices := read(`SELECT replace(replace(sql,',''project_review'')',')'),'kind IN (''friction_review'')','kind=''friction_review''') FROM sqlite_schema WHERE name='inbox_branch_notices'`)
 	if _, err := db.Exec(`PRAGMA foreign_keys=OFF; DROP TABLE page_questions; ` + old + `;
 		CREATE INDEX page_questions_page ON page_questions(project_id,page,page_id);
 		CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id);
+		DROP TABLE inbox_branch_notices; ` + oldNotices + `;
+		` + read(`SELECT sql FROM sqlite_schema WHERE name='inbox_branch_notices_red'`) + `;
 		UPDATE metadata SET value='14' WHERE key='schema:inbox';
 		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture');
 		INSERT INTO workers(project_id,id,name) VALUES('p','w','Agent'),('p','mail','Page questions');
@@ -87,13 +90,14 @@ func TestMigrateKeepsPageMessages(t *testing.T) {
 		 ('p','r1','c','w','mail','q1','Yes','2026-12-23T00:02:00Z'),('p','r2','c','w','mail','q2','No','2026-12-23T00:03:00Z');
 		INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision) VALUES('p','q1','w',1,1,3),('p','q2','w',1,1,3),('p','r1','mail',0,0,1),('p','r2','mail',0,0,1);
 		INSERT INTO page_questions(project_id,message_id,conversation_id,page,page_id,question) VALUES('p','q1','c','job','j','One'),('p','q2','c','job','j','Two');
+		INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) VALUES('p','r1','friction_review','',0,'',1,1),('p','r2','queued_merge','develop',7,'',0,0);
 		INSERT INTO page_replies(project_id,message_id,question_id,read,late) VALUES('p','r1','q1',1,1),('p','r2','q2',0,0)`); err != nil {
 		t.Fatal(err)
 	}
 	kept := read(rows)
 	migrate()
 	migrate()
-	if version := read(`SELECT value FROM metadata WHERE key='schema:inbox'`); version != "15" || read(schema) != baseline {
+	if version := read(`SELECT value FROM metadata WHERE key='schema:inbox'`); version != "16" || read(schema) != baseline {
 		t.Fatalf("inbox v%s differs from the baseline: %s", version, read(schema))
 	}
 	if got := read(rows); got != kept {

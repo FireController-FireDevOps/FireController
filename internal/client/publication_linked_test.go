@@ -164,7 +164,7 @@ func TestPublicationClientActualLinkedPreviewApplyAndAnonymousProjection(t *test
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	f.handler = mux
 	base := "/api/v1/projects/" + f.project
 	job := f.call(t, "POST", base+"/jobs", f.admin, f.sender, map[string]any{"title": "PRIVATE_TITLE", "brief": "PRIVATE_BRIEF", "worker_id": f.sender})["id"].(string)

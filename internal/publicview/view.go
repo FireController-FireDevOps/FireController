@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +37,7 @@ const (
 type Index struct {
 	Slug           string `json:"slug"`
 	Repository     string `json:"repository"`
+	Project        bool   `json:"project"`
 	Reviews        bool   `json:"reviews"`
 	HostedFindings bool   `json:"hosted_findings"`
 	CLIFindings    bool   `json:"cli_findings"`
@@ -44,12 +46,14 @@ type Index struct {
 	Workers        bool   `json:"workers"`
 }
 
-func (i Index) any() bool { return i.Reviews || i.Changes || i.Jobs || i.Workers }
+func (i Index) any() bool { return i.Project || i.Reviews || i.Changes || i.Jobs || i.Workers }
 
 // access is what the switches and the repository allow right now.
 type access struct {
 	publicsite.VisitorAccess
 	Index
+	// RepositoryPublic is whether anyone can read the repository, when a page asks.
+	RepositoryPublic bool
 }
 
 func (a access) hidden(job string) bool {
@@ -69,6 +73,7 @@ type read struct {
 }
 
 var reads = []read{
+	{path: "map/overview", shape: "ProjectMapOverview", allowed: func(a access, _ *http.Request) bool { return a.Index.Project }, trim: trimOverview},
 	{path: "reviews/queue", shape: "ReviewQueue", queries: []string{"limit", "cursor", "view", "include_observation", "include_merge_status", "include_ci_counts"},
 		headers: map[string]string{"X-FC-Review-Start": "v2", "X-FC-Queue-Topology": "v1", "X-FC-CI-Timing": "v1"}, allowed: reviewsOn},
 	{path: "reviews/pulls/{number}", shape: "ReviewPull", queries: []string{"snapshot", "include_merge_status"},
@@ -136,6 +141,43 @@ func trimJobs(ctx context.Context, s *Service, a access, r *http.Request, in obj
 		return text(job, "status") == status && text(job, "closed_as") != "dropped" && !a.hidden(text(job, "id")) &&
 			(a.Index.Jobs || text(job, "worker_id") != "")
 	})
+	return nil
+}
+
+// trimOverview keeps the counts to what the other pages would show: pull
+// requests of a public repository, and jobs when the Jobs switch is on.
+func trimOverview(ctx context.Context, s *Service, a access, _ *http.Request, in object) error {
+	if !a.RepositoryPublic {
+		delete(in, "pulls")
+	}
+	jobs := 0
+	if a.Index.Jobs {
+		rows, err := s.store.DB().QueryContext(ctx, `SELECT id FROM jobs WHERE project_id=? AND status='active'`, a.ProjectID)
+		if err != nil {
+			return unavailable()
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return unavailable()
+			}
+			if !a.hidden(id) {
+				jobs++
+			}
+		}
+		if rows.Err() != nil {
+			return unavailable()
+		}
+	}
+	in["active_jobs"] = json.Number(strconv.Itoa(jobs))
+	entries := append(list(in, "areas"), list(in, "pieces")...)
+	if goal, ok := in["goal"].(object); ok {
+		entries = append(entries, goal)
+	}
+	for _, entry := range entries {
+		keep(entry, "phases", func(phase object) bool { return phase["archived"] != true })
+	}
 	return nil
 }
 
@@ -256,8 +298,9 @@ func (s *Service) access(r *http.Request) (access, error) {
 		return access{}, err
 	}
 	on := found.Visitors
-	out := access{found, Index{Slug: found.Slug, Changes: on.Changes, Jobs: on.Jobs, Workers: on.Workers}}
-	if on.Reviews && s.repositories.public(r.Context(), found.Repository, found.RepositoryID) {
+	out := access{VisitorAccess: found, Index: Index{Slug: found.Slug, Project: on.Project, Changes: on.Changes, Jobs: on.Jobs, Workers: on.Workers}}
+	out.RepositoryPublic = (on.Reviews || on.Project) && s.repositories.public(r.Context(), found.Repository, found.RepositoryID)
+	if on.Reviews && out.RepositoryPublic {
 		out.Index.Repository, out.Index.Reviews = found.Repository, true
 		out.Index.HostedFindings, out.Index.CLIFindings = on.HostedFindings, on.CLIFindings
 	}
@@ -321,7 +364,7 @@ func (s *Service) answer(r *http.Request, wanted read, allowed access, query url
 		query.Del("cursor")
 	}
 	// The switches are part of the key, so turning one off takes effect at once.
-	state, err := json.Marshal([]any{allowed.ProjectID, allowed.Revision, allowed.Index, path, query.Encode()})
+	state, err := json.Marshal([]any{allowed.ProjectID, allowed.Revision, allowed.Index, allowed.RepositoryPublic, path, query.Encode()})
 	if err != nil {
 		return nil, err
 	}

@@ -22,6 +22,21 @@ func shapeName(rule string) (string, bool) { return strings.CutPrefix(rule, "@")
 // TestEveryFieldHasARule fails until someone adds one. Before choosing "show",
 // ask whether a stranger may read whatever an agent or a person could put there.
 var fields = map[string]map[string]string{
+	"ProjectMapOverview": {
+		"project_id": slug, "goal": inside("ProjectMapEntry"), "areas": inside("ProjectMapEntry"), "pieces": inside("ProjectMapEntry"),
+		"updated_at": show, "active_jobs": show, "pulls": inside("ProjectPulls"),
+	},
+	// Only entries placed on the Project page get here.
+	"ProjectMapEntry": {
+		"id": alias, "project_id": slug, "kind": show, "placement": show, "title": show, "description": show, "state": show, "next": show,
+		"phases": inside("ProjectMapPhase"), "links": inside("ProjectMapLink"), "archived": show, "updated_at": show,
+		"revision": blank, "where": blank, "trigger": blank, "created_at": blank, "position": omit,
+	},
+	"ProjectMapPhase": {"id": blank, "name": show, "state": show, "archived": show},
+	"ProjectMapLink":  {"label": show, "url": show},
+	"ProjectPulls":    {"open": show, "merged": show, "merged_30_days": show, "first_merge_at": show, "weeks": inside("ProjectPullWeek"), "counted_at": show},
+	"ProjectPullWeek": {"monday": show, "merged": show},
+
 	"JobSummary": {
 		"id": alias, "title": show, "worker_id": show, "status": show, "work": inside("JobWork"),
 		"revision": blank, "progress_summary": blank, "blocker": blank, "progress_truncated": blank, "blocker_truncated": blank,

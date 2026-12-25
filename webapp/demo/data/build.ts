@@ -10,6 +10,7 @@ import type {
   NoteStatus,
   Project,
   ProjectMapEntry,
+  ProjectPulls,
   ReviewAttemptItem,
   ReviewFinding,
   ReviewPullSummary,
@@ -132,6 +133,7 @@ export type DemoProject = {
   notes: DemoNote[];
   messages: DemoMessage[];
   map: ProjectMapEntry[];
+  pullCounts?: ProjectPulls;
   pulls: DemoPull[];
   // Each lane's front of the queue; the first open PR leads unless it says otherwise.
   next?: Partial<Record<'hosted' | 'cli', Partial<NextReviewChannel> & { queued?: false }>>;

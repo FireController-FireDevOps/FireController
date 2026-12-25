@@ -169,7 +169,7 @@ func linkedSharedProjectBackupFixture(t *testing.T) (*restoreFixture, *publicsit
 	jobs.Register(mux, f.store, jobs.WithPublicProjection(func(ctx context.Context, tx *sql.Tx, project, job string) error {
 		return publicsite.RefreshForJob(ctx, tx, project, job, reader)
 	}))
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	service := publicsite.New(f.store, reader)
 	service.Register(mux, t.Context())
 	f.handler = mux

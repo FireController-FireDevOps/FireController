@@ -4,6 +4,7 @@ import { Link, Navigate, Route, Routes, useLocation, useMatch, useNavigate } fro
 import { BrowserActionMemory } from './browser-actions';
 import { ChangesPage } from './changes-page';
 import { DeliveryHero } from './delivery';
+import { EditorialMarkdown } from './editorial-markdown';
 import { JobGroup, JobList, JobRow } from './job-list';
 import { workRefresh } from './job-work';
 import { WorkspaceSkeleton } from './loading';
@@ -12,6 +13,8 @@ import { PresentationContext, useProjectHeading } from './presentation-context';
 import { projectHome } from './project-address';
 import { bannerFolded, FoldedHero, ProjectIdentityHero } from './project-hero';
 import { refreshSessionProjectQueries } from './project-metadata';
+import { ProjectLanding } from './project-landing';
+import { ProjectNow } from './project-now';
 import { ProjectTabs, visitorTabs } from './project-tabs';
 import { PublicProjectLoadState, PublicSiteRouter, PublicUnavailable } from './public-site';
 import { publicProjectLocation, PublicSiteApi, validPublicSlug, type PublicContent } from './public-site-api';
@@ -146,11 +149,57 @@ export function useVisit(address: string | undefined, isSlug = false): VisitStat
   return state.address === address ? state.value : { status: 'loading' };
 }
 
+export function PublicAbout({ content }: { content: PublicContent }) {
+  if (!content.description && !content.links.length) return null;
+  return (
+    <section className="panel project-card visitor-about" aria-labelledby="visitor-about">
+      <header>
+        <h3 id="visitor-about">About</h3>
+      </header>
+      <div>
+        {content.description && (
+          <EditorialMarkdown passiveLinks headingBase={4}>
+            {content.description}
+          </EditorialMarkdown>
+        )}
+        {content.links.length > 0 && (
+          <ul>
+            {content.links.map((link) => (
+              <li key={link.key}>
+                <a href={link.url} target="_blank" rel="noreferrer noopener">
+                  {link.label} ↗
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Heading({ children }: { children: ReactNode }) {
   return (
     <div className="page-heading tab-heading">
       <h2>{children}</h2>
     </div>
+  );
+}
+
+function VisitorProject({ content }: { content: PublicContent }) {
+  const heading = useProjectHeading('map');
+  return (
+    <>
+      <Heading>{heading}</Heading>
+      <ProjectLanding
+        plain={
+          <>
+            <PublicAbout content={content} />
+            <ProjectNow />
+          </>
+        }
+      />
+    </>
   );
 }
 
@@ -294,10 +343,17 @@ export function VisitorWorkspace({
         <div className="project-main">
           <div className="main-content">
             <Routes>
-              {/* No Project page yet, so the address opens on the first part that is on. */}
-              {[home, `${home}/project`].map((path) => (
-                <Route key={path} path={path} element={<Navigate replace to={`${home}/${visitorTabs(on)[0]}`} />} />
-              ))}
+              <Route
+                path={home}
+                element={
+                  on.project ? (
+                    <VisitorProject content={content} />
+                  ) : (
+                    <Navigate replace to={`${home}/${visitorTabs(on)[0]}`} />
+                  )
+                }
+              />
+              <Route path={`${home}/project`} element={<Navigate replace to={home} />} />
               {on.reviews && (
                 <>
                   <Route path={`${home}/reviews`} element={<ReviewQueueView />} />

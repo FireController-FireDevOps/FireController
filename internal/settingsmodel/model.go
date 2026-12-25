@@ -64,6 +64,8 @@ const (
 	ReminderFirst    = Prefix + "inbox.reminder_first_seconds"
 	ReminderSecond   = Prefix + "inbox.reminder_second_seconds"
 	FrictionDays     = Prefix + "inbox.friction_review_days"
+	// Days the handwritten top of the Project page may go untouched.
+	ProjectReviewDays = Prefix + "inbox.project_review_days"
 
 	// Settings kept in their own revisioned records. Running review work pins
 	// those records by revision, so the registry reads and writes them there.
@@ -191,6 +193,7 @@ var registry = []spec{
 	{key: ReminderFirst, description: "Seconds before an unanswered owned condition or pending inbox gets its first reminder.", boundary: "next_reminder_check", def: "3600", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
 	{key: ReminderSecond, description: "Seconds before the second and later reminders.", boundary: "next_reminder_check", def: "14400", scopes: bothScopes, min: 300, max: 7 * day, unit: "seconds"},
 	{key: FrictionDays, description: "Days between inbox reminders to the project coordinator to review open mistakes log entries (notes with phase friction). The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "7", scopes: bothScopes, min: 0, max: 90, unit: "days"},
+	{key: ProjectReviewDays, description: "Days the goal, big pieces of work and areas on the Project page can go without an update before the project coordinator gets an inbox reminder to look them over. The reminder wakes nobody. 0 turns it off.", boundary: "next_health_check", def: "14", scopes: bothScopes, min: 0, max: 90, unit: "days"},
 	{key: JobQuietTimeout, description: "Seconds before an active job without a blocker is quiet.", boundary: "before_quiet_work_check", def: "14400", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: WorkerLaunchDeadline, description: "Seconds for a spawned worker to claim its wake and send its startup receipt.", boundary: "before_worker_launch_queued", def: "600", scopes: bothScopes, min: 1, max: 30 * day, unit: "seconds"},
 	{key: ComputerSteps, description: "What FireController does when a computer that runs this project's agents gets short of memory. Report only tells the coordinator what it saw and would have done. Act also holds back new workers there and asks working chats to slow down or finish. It never stops anything itself.", boundary: "next_computer_reading", def: ReportOnly, values: []string{ReportOnly, Act}, scopes: projectScope},

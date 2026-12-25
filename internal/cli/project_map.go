@@ -37,6 +37,7 @@ func parseProjectMap(command, operation string, args []string) (*projectMapInvoc
 	case "map replace", "map update":
 		positions = 1
 		allowed["--file"], allowed["--key"], allowed["--expect-revision"] = true, true, true
+	case "map overview":
 	case "map list":
 		allowed["--kind"], allowed["--archived"], allowed["--limit"], allowed["--cursor"] = true, true, true, true
 	case "map read", "jobs workstream":
@@ -212,6 +213,8 @@ func executeProjectMap(ctx context.Context, c *client.Client, m *projectMapInvoc
 		return c.ReplaceProjectMapEntry(ctx, m.key, m.id, client.ReplaceProjectMapEntryRequest{ExpectedRevision: m.revision, Entry: m.entry})
 	case "read":
 		return c.ProjectMapEntry(ctx, m.id)
+	case "overview":
+		return c.ProjectMapOverview(ctx)
 	case "list":
 		return c.ProjectMapEntries(ctx, m.page, m.filter)
 	case "history":

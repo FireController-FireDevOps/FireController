@@ -18,7 +18,7 @@ func mapImportRestoreFixture(t *testing.T) *restoreFixture {
 	if err := projectmap.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
-	projectmap.Register(f.handler.(*http.ServeMux), f.store)
+	projectmap.Register(f.handler.(*http.ServeMux), f.store, nil)
 	entry := projectmap.Editable{Kind: "workstream", Title: "First approved track", Description: "Private inferred proposal <literal>", State: "Proposed", Phases: []projectmap.Phase{{ID: "foundation", Name: "Foundation", State: "Pending"}}, Links: []projectmap.Link{{Label: "Original source", URL: "https://example.invalid/selected-source"}}}
 	item := func(key string, value projectmap.Editable) map[string]any {
 		return map[string]any{"source_key": key, "expected_revision": 0, "entry": value, "provenance": map[string]any{"references": []string{"https://example.invalid/source/" + key}, "inferred": true, "confidence": "medium", "uncertainty": "Proposal from selected source only"}}

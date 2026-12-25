@@ -51,6 +51,7 @@ import type {
   WatchCallbacks,
   Worker,
   ProjectMapEntry,
+  ProjectMapOverview,
   ProjectMapSummary,
   ProjectMapOptions,
   ProjectMapHistorySummary,
@@ -3471,6 +3472,19 @@ export class Api {
     if (!value.items.every((item) => record(item) && validMapEntry(item, this.projectId, String(item.id))))
       throw new ApiError('invalid_response', 'The service returned invalid Project content.');
     return value as Page<ProjectMapEntry>;
+  }
+  /** What the top of the Project page shows. Counts from GitHub can still be missing. */
+  async projectMapOverview(signal?: AbortSignal): Promise<ProjectMapOverview> {
+    const value = await this.finiteGet(this.projectRoute('map/overview'), signal, undefined, maxBytes, assessmentJSON);
+    if (
+      !conforms(value, 'ProjectMapOverview') ||
+      value.project_id !== this.projectId ||
+      ![...(value.goal ? [value.goal] : []), ...value.areas, ...value.pieces].every((entry) =>
+        validMapEntry(entry, this.projectId, entry.id),
+      )
+    )
+      throw new ApiError('invalid_response', 'The service returned an invalid Project page.');
+    return value;
   }
   async projectMapEntry(entryId: string, signal?: AbortSignal): Promise<ProjectMapEntry> {
     if (!id(entryId)) throw new ApiError('invalid_request', 'The map entry identifier is invalid.');
