@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { expect, it, vi } from 'vitest';
 import { JobWriters } from './job-writers';
-import type { Job } from './types';
+import type { Job, WorkerWakeLocation } from './types';
+import { WorkerWakeContent } from './worker-wake';
 
 vi.mock('./workspace', () => ({ useWorkspace: () => ({ home: '/projects/one' }) }));
 vi.mock('./record-names', () => ({ WorkerName: ({ id }: { id: string }) => <>{`Name of ${id}`}</> }));
@@ -28,4 +29,14 @@ it('names who created a job, and who changed its brief when that was someone els
 
 it('says nothing about an unknown writer', () => {
   expect(writers({ created_by: { writer: 'unknown' } })).toBe('');
+});
+
+it('says whether messages can wake a worker', () => {
+  const wake = (value: Partial<WorkerWakeLocation>) =>
+    text(renderToStaticMarkup(<WorkerWakeContent value={{ worker_id: 'worker_one', revision: 1, ...value }} />));
+  expect(wake({ revision: 0 })).toContain('No chat to wake.');
+  expect(wake({ kind: 'codex', host: 'workstation', target: 'chat', claimed_at: '2026-12-22T01:00:00Z' })).toMatch(
+    /Messages wake its Codex chat on workstation.*Set/u,
+  );
+  expect(wake({ kind: 'routine', target: 'trig_one' })).toContain('Messages wake its Claude.ai routine');
 });

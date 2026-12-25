@@ -1867,6 +1867,9 @@ textarea {
 .mobile-notices .health-banner + .health-banner {
   margin-top: 6px;
 }
+.worker-wake {
+  margin-top: 14px;
+}
 .backup-health {
   position: relative;
   max-width: 100%;

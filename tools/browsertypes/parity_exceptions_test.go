@@ -143,6 +143,7 @@ var agentTypes = map[string]string{
 	"ReviewCITiming":                "ReviewCITiming",
 	"WorkerContact":                 "WorkerContact",
 	"WorkerPresence":                "WorkerPresence",
+	"WorkerWakeLocation":            "WakeLocation",
 }
 
 // websiteOnlyTypes have no agent equivalent.
@@ -217,8 +218,7 @@ var agentOnlyRoutes = map[string]string{
 	"GET jobs/{job_id}/history":                       "by design: audit detail behind the job's History; the job shows who wrote its brief",
 	"GET jobs/{job_id}/history/{revision}":            "by design: audit detail behind the job's History; the job shows who wrote its brief",
 	"GET tracking/*":                                  "gap: milestones and tracked items wait for the new project page (docs/tracking.md)",
-	"GET wake/report":                                 "by design: a count of wake causes for tuning noisy wakes (docs/worker-wake.md)",
-	"GET workers/{worker_id}/wake-location":           "gap: whether messages can wake a worker",
+	"GET wake/report":                                 "by design: a count of wake causes for tuning noisy wakes; the worker page shows whether it can be woken (docs/worker-wake.md)",
 	"GET reviews/lanes/*":                             "by design: diagnostics behind the queue's next review and its reason",
 	"GET vars":                                        "gap: operator variables, which nobody has set; removing them waits for the user",
 	"GET vars/{key}":                                  "gap: operator variables, which nobody has set; removing them waits for the user",
@@ -297,6 +297,7 @@ var dynamicAgentPaths = map[string][]string{
 // unshownFields are website response fields no page uses.
 var unshownFields = map[string]string{
 	"Job.summary_revision":                          "by design: sent only when an agent asks, to guard its what_changed edit; the website doesn't write summaries",
+	"WorkerWakeLocation.host_wake":                  "by design: an old option that no longer changes anything (docs/worker-wake.md)",
 	"InboxItemAttention.inactive":                   "by design: marks a notice whose PR closed; the inbox already leaves it out of what needs attention",
 	"ConversationPage.root_message_id":              "by design: the page shows the conversation from its first message",
 	"ReviewPullObservationHealth.hosted_checked_at": "by design: the row shows when a check fails, not when each one last ran",

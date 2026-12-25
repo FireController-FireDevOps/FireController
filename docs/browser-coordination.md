@@ -10,7 +10,7 @@ Read-only browser views over the existing [notes](notes.md), [worker pause](work
 
 ## Explicit reads
 
-An explicit worker-details route loads that worker's identity, current pause and current primary-job reference in the connected project. It displays pause and its literal reason as an explicit coordination choice, never inferred presence. Primary focus links to the selected job without loading its brief automatically. Default unpaused and absent-focus states remain clear. Worker lists gain a separate details link without changing their existing inbox selection or adding pause/focus requests per listed worker. Pause and primary-job histories load only when opened, one newest-first page at a time.
+An explicit worker-details route loads that worker's identity, current pause and current primary-job reference in the connected project. It displays pause and its literal reason as an explicit coordination choice, never inferred presence. A line beside the pause says which chat messages wake, or that there is none ([wake location](worker-wake.md)). Primary focus links to the selected job without loading its brief automatically. Default unpaused and absent-focus states remain clear. Worker lists gain a separate details link without changing their existing inbox selection or adding pause/focus requests per listed worker. Pause and primary-job histories load only when opened, one newest-first page at a time.
 
 Anyone with project write access can rename a worker from its details page. The [scoped rename operation](local-api.md#project-and-worker-setup) preserves the worker’s identity and linked work.
 

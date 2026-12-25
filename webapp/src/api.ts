@@ -17,6 +17,7 @@ import type {
   WorkerRoleBrief,
   ProjectRole,
   WorkerPauseHistoryEntry,
+  WorkerWakeLocation,
   NoteOptions,
   NoteSummary,
   Note,
@@ -850,6 +851,13 @@ function validWorkerPrimary(value: unknown, worker: string): value is WorkerPrim
 }
 function validWorkerPause(value: unknown, worker: string): value is WorkerPause {
   return conforms(value, 'WorkerPause') && value.worker_id === worker;
+}
+function validWakeLocation(value: unknown, worker: string): value is WorkerWakeLocation {
+  return (
+    conforms(value, 'WorkerWakeLocation') &&
+    value.worker_id === worker &&
+    (value.kind === undefined || ['codex', 'claude', 'routine'].includes(value.kind))
+  );
 }
 function validQueuePriority(value: unknown, project: string): value is ReviewQueuePrioritySettings {
   return conforms(value, 'ReviewQueuePrioritySettings') && value.project_id === project;
@@ -3048,6 +3056,16 @@ export class Api {
       (value): value is ProjectRole => record(value) && value.role === role && typeof value.revision === 'number',
       signal,
     );
+  }
+  async workerWakeLocation(workerId: string, signal?: AbortSignal): Promise<WorkerWakeLocation> {
+    if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
+    const value = await this.finiteGet(
+      this.projectRoute(`workers/${encodeURIComponent(workerId)}/wake-location`),
+      signal,
+    );
+    if (!validWakeLocation(value, workerId))
+      throw new ApiError('invalid_response', 'The service returned an invalid wake location.');
+    return value;
   }
   async workerPause(workerId: string, signal?: AbortSignal): Promise<WorkerPause> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');

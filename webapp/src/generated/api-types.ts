@@ -61,6 +61,16 @@ export interface WorkerPause {
   reason: string;
 }
 
+export interface WorkerWakeLocation {
+  worker_id: string;
+  revision: number;
+  kind?: 'codex'|'claude'|'routine';
+  host?: string;
+  target?: string;
+  claimed_at?: string;
+  host_wake?: boolean;
+}
+
 export interface WorkerPauseHistoryEntry {
   worker_id: string;
   revision: number;
@@ -1844,6 +1854,7 @@ export const apiShapes = {
   WorkerRetirementBlockerGroups: { jobs: '@WorkerRetirementBlockers', notes: '@WorkerRetirementBlockers' },
   WorkerRetirementBlockers: { count: 'i', ids: '[]s' },
   WorkerRoleBrief: { worker_id: 's', revision: 'i', body: 's', updated_at: '?s' },
+  WorkerWakeLocation: { worker_id: 's', revision: 'i', kind: '?s', host: '?s', target: '?s', claimed_at: '?s', host_wake: '?b' },
 } as const;
 
 export interface ApiShapeTypes {
@@ -2017,4 +2028,5 @@ export interface ApiShapeTypes {
   WorkerRetirementBlockerGroups: WorkerRetirementBlockerGroups;
   WorkerRetirementBlockers: WorkerRetirementBlockers;
   WorkerRoleBrief: WorkerRoleBrief;
+  WorkerWakeLocation: WorkerWakeLocation;
 }
