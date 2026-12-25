@@ -371,12 +371,28 @@ func seedRecoveryHistoryCapacity(t *testing.T, dir string, count int) {
 	}
 }
 
+func timeRecoveryHistoryRead(t *testing.T, dir string) time.Duration {
+	t.Helper()
+	db, err := openDatabase(t.Context(), filepath.Join(dir, "firecontroller.sqlite"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	started := time.Now()
+	if _, err = readRecoveryStatus(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	return time.Since(started)
+}
+
 func TestRecoveryHistoryCapacityPreservesUsableCoordinationAndRestorableBundles(t *testing.T) {
 	f := activationTestFixture(t)
 	if _, err := Activate(t.Context(), f.dir, f.request); err != nil {
 		t.Fatal(err)
 	}
+	seedStarted := time.Now()
 	seedRecoveryHistoryCapacity(t, f.dir, maxRecoveryGenerations-1)
+	seeded := time.Since(seedStarted)
 	before := activationRows(t, f.dir)
 	bundle, err := CreateFromDirectory(t.Context(), f.dir, filepath.Join(t.TempDir(), "bundles"))
 	if err != nil {
@@ -393,8 +409,15 @@ func TestRecoveryHistoryCapacityPreservesUsableCoordinationAndRestorableBundles(
 	if got := generationRead(t, next, `SELECT count(*) FROM restore_history`); !reflect.DeepEqual(got, [][]any{{int64(maxRecoveryGenerations)}}) {
 		t.Fatal("restore lost archived generations", got)
 	}
+	// Activate repeats this history read inside its time-limited write. Seeding
+	// is unrelated work on the same machine: if both are slow the machine is
+	// slow, and if only the read is slow the code has slowed down.
+	historyRead := timeRecoveryHistoryRead(t, next)
 	_, file := generationToken(t)
-	if _, err = Activate(t.Context(), next, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: file}); err != nil {
+	activateStarted := time.Now()
+	_, err = Activate(t.Context(), next, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: file})
+	t.Logf("timing: seeding %v, history read %v, whole activation %v", seeded, historyRead, time.Since(activateStarted))
+	if err != nil {
 		t.Fatal("valid bounded destination cannot activate", err)
 	}
 	stable := activationRows(t, next)
