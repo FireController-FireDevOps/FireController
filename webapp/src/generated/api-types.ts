@@ -1457,6 +1457,7 @@ export interface ReviewQueuedPosition {
 export interface HostedLaneHold {
   pull_number: number;
   attempt: ReviewAttemptSummary;
+  confirmed?: boolean;
 }
 
 export interface ReviewRoundProgress {
@@ -1467,6 +1468,8 @@ export interface ReviewRoundProgress {
   wait?: ReviewOperationWait;
   wait_chat_limit?: boolean;
   queue?: ReviewQueuedPosition;
+  place?: number;
+  place_behind?: number;
   source_retry?: ReviewSourceRetry;
   reply_wait?: ReviewReplyWait;
   channel: string;
@@ -1719,7 +1722,7 @@ export const apiShapes = {
   DeliveryProgress: { summary: 's', next: 's', blocker: 's', summary_truncated: 'b', next_truncated: 'b', blocker_truncated: 'b' },
   DeliverySnapshot: { workers: '@DeliveryPage<DeliveryWorker>', jobs: '@DeliveryPage<DeliveryJob>' },
   DeliveryWorker: { id: 's', project_id: 's', name: 's', primary_job_id: 's', paused: 'b', pause_reason: 's', pause_reason_truncated: 'b' },
-  HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary' },
+  HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary', confirmed: '?b' },
   InboxItem: { kind: 's', question_state: '?s', close_reason: '?s', historical_import: '?b', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention', forwarded_on_retirement: '?@RetirementForward' },
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
@@ -1832,7 +1835,7 @@ export const apiShapes = {
   ReviewQueuePrioritySettings: { project_id: 's', revision: 'i', priority_pulls: '[]i' },
   ReviewQueuedPosition: { ahead: '?[]i', holding: '?[]i', more: '?b', ahead_count: '?i' },
   ReviewReplyWait: { operation_id: 's', attempt_id: 's', state: 's', checks: 'i', next_check_at: '?s', deadline_at: 's', replacement_operation_id: '?s', outcome: '?s' },
-  ReviewRoundProgress: { submission_evidence: '?@ReviewSubmissionEvidence', activity_evidence: '?@ReviewActivityEvidence', abandoned_hosted_activity: '?[]@ReviewActivityEvidence', cancelled_wait: '?@ReviewCancelledWait', wait: '?@ReviewOperationWait', wait_chat_limit: '?b', queue: '?@ReviewQueuedPosition', source_retry: '?@ReviewSourceRetry', reply_wait: '?@ReviewReplyWait', channel: 's', configured: 'b', revision: 'i', epoch: 'i', closed: 'b', minimum: 'i', maximum: 'i', maximum_unbounded: '?b', taper: 'i', used: 'i', dry: 'i', tapered: 'b', pending: 'i', pending_execution: '?i', retained_adjudication_pending: '?b', fixes_pending: '?b', pending_adjudication: '?i', unread_reviews: '?b', queued_since: '?s', deployment_draining: '?b' },
+  ReviewRoundProgress: { submission_evidence: '?@ReviewSubmissionEvidence', activity_evidence: '?@ReviewActivityEvidence', abandoned_hosted_activity: '?[]@ReviewActivityEvidence', cancelled_wait: '?@ReviewCancelledWait', wait: '?@ReviewOperationWait', wait_chat_limit: '?b', queue: '?@ReviewQueuedPosition', place: '?i', place_behind: '?i', source_retry: '?@ReviewSourceRetry', reply_wait: '?@ReviewReplyWait', channel: 's', configured: 'b', revision: 'i', epoch: 'i', closed: 'b', minimum: 'i', maximum: 'i', maximum_unbounded: '?b', taper: 'i', used: 'i', dry: 'i', tapered: 'b', pending: 'i', pending_execution: '?i', retained_adjudication_pending: '?b', fixes_pending: '?b', pending_adjudication: '?i', unread_reviews: '?b', queued_since: '?s', deployment_draining: '?b' },
   ReviewRunCounts: { hosted: 'i', cli: 'i', subagent: 'i', manual: 'i' },
   ReviewRunDetail: { project_id: 's', revision: 'i', snapshot_id: 's', source: 's', observed_at: 's', recorded_at: 's', pull_number: 'i', run: '@ReviewRunSummary', findings: '[]@ReviewFinding', cursor: '?s', started_ahead_of: '?[]i', round: '?i' },
   ReviewRunLines: { additions: 'i', deletions: 'i' },

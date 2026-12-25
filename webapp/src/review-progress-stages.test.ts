@@ -82,11 +82,19 @@ it('requests the staged view once and accepts mixed staged and legacy channel fi
     fetch.mockImplementationOnce(async () => json({ ...result, items: [{ ...result.items[0], unreadable: true }] }));
     await expect(api.reviewProgress([31])).rejects.toThrow('invalid current round limits');
     expect(String(fetch.mock.calls[0][0])).toBe(
-      'https://service.example/api/v1/projects/project_one/reviews/rounds/progress?pull_numbers=31&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true&include_unreadable=true',
+      'https://service.example/api/v1/projects/project_one/reviews/rounds/progress?pull_numbers=31&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true&include_unreadable=true&include_confirmed_start=true&include_queue_place=true',
     );
   } finally {
     api.close();
   }
+});
+
+it('accepts a queue place only with the PR before it', () => {
+  const at = (place: unknown, place_behind?: unknown) =>
+    validRoundProgress({ ...channel, place, ...(place_behind === undefined ? {} : { place_behind }) }, 'hosted');
+  expect(at(1)).toBe(true);
+  expect(at(2, 88)).toBe(true);
+  for (const [place, behind] of [[0], [1, 88], [2], [2, 0], [101, 88], ['1']]) expect(at(place, behind)).toBe(false);
 });
 
 it('validates exact cancelled-wait identity only with explicit staged progress', () => {

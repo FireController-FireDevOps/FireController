@@ -583,7 +583,7 @@ export const lantern: DemoProject = {
       number: 53,
       title: 'Update the image library to 4.2',
       extra: { queue_position: 7, diff: { files: 2, additions: 14, deletions: 14 } },
-      hosted: { pending: 1, pending_execution: 1, queued_since: ago(25), queue: { ahead: [48], ahead_count: 1 } },
+      hosted: { pending: 1, pending_execution: 1, queued_since: ago(25), place: 1 },
       cli: { used: 1 },
       ...only(runs.library),
     }),

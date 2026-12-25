@@ -96,6 +96,7 @@ describe('current round progress', () => {
     const queued = { ...current, pending_execution: 1, pending_adjudication: 0, queue };
     expect(validRoundProgress(queued, 'hosted')).toBe(true);
     expect(reviewQueueDescription(queue)).toBe('Holding a slot: #6. Ahead in queue: #8, #2.');
+    expect(reviewQueueDescription(queue, 'hosted')).toBe('In review: #6. Ahead in queue: #8, #2.');
     expect(renderToStaticMarkup(<ReviewProgressView value={queued} queued status="3rd in Hosted queue" />)).not.toMatch(
       /review request pending|awaiting review result/u,
     );
@@ -160,6 +161,7 @@ describe('current round progress', () => {
     expect(await api.reviewProgress([31])).toEqual(response);
     for (const invalid of [
       { ...hold, pull_number: 0 },
+      { ...hold, confirmed: false },
       { ...hold, attempt: { ...attempt, channel: 'cli' } },
       { ...hold, attempt: { ...attempt, state: 'failed' } },
     ]) {

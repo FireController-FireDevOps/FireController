@@ -983,6 +983,91 @@ it('shows an older Hosted capacity holder and identifies it from another waiting
   expect(markup([], [newer], current)).not.toContain('holds the Hosted lane');
 });
 
+it('names a running Hosted review as the blocker only until CodeRabbit confirms its start', () => {
+  const running = { ...attempt, channel: 'hosted' as const, source_run_id: '', trigger_id: '42' };
+  const current = { ...progress, channel: 'hosted' as const, used: 0 };
+  const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
+  const card = (confirmed: boolean, position?: { text: string; waitingOn?: number }) =>
+    markup(
+      [],
+      [],
+      current,
+      position,
+      { pull_number: 87, attempt: running, ...(confirmed ? { confirmed } : {}) },
+      undefined,
+      until,
+    );
+  // The project's limit shows either way.
+  for (const confirmed of [false, true]) expect(card(confirmed)).toContain('Rate limit · retry in 42m');
+  expect(card(false)).toContain('Waiting for #87 Hosted');
+  expect(card(true)).not.toContain('#87');
+  const next = card(true, { text: 'Queued', waitingOn: 88 });
+  expect(next).toMatch(/Waiting for #88 Hosted[\s\S]*Rate limit · retry in 42m/u);
+  expect(next).not.toContain('#87');
+});
+
+describe('every waiting lane shows its place, then what it waits for', () => {
+  const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
+  const lane = (channel: 'cli' | 'hosted', html: string) =>
+    html.split(`aria-label="${channel} current review state"`)[1] ?? '';
+  const card = (
+    channel: 'cli' | 'hosted',
+    value: Partial<ReviewRoundProgress>,
+    position?: { text: string; description?: string; waitingOn?: number },
+    hold?: HostedLaneHold,
+    cooldown?: string,
+    paused?: string,
+  ) => lane(channel, markup([], [], { ...progress, channel, ...value }, position, hold, paused, cooldown));
+  const running = { ...attempt, channel: 'hosted' as const, source_run_id: '', trigger_id: '42' };
+
+  it('names the Hosted limit first, then the PR before it', () => {
+    const third = { place: 3, place_behind: 88 };
+    const limited = card('hosted', third, { text: 'Queued', waitingOn: 87 }, undefined, until);
+    expect(limited).toMatch(/3rd in Hosted queue[\s\S]*Rate limit · retry in 42m/u);
+    expect(limited).not.toMatch(/Waiting for #|after #/u);
+    // The same with no hint from the queue read at all.
+    expect(card('hosted', third, undefined, undefined, until)).toMatch(/3rd in Hosted queue[\s\S]*Rate limit/u);
+    expect(card('hosted', third)).toMatch(/3rd in Hosted queue[\s\S]*after #88 Hosted/u);
+    expect(card('hosted', { place: 1 }, { text: 'Up next' })).toContain('1st in Hosted queue');
+  });
+
+  it('names a running review only before CodeRabbit confirms it', () => {
+    const hold = { pull_number: 87, attempt: running };
+    expect(card('hosted', { place: 1 }, undefined, hold)).toMatch(/1st in Hosted queue[\s\S]*after #87 Hosted/u);
+    expect(card('hosted', { place: 1 }, undefined, { ...hold, confirmed: true })).not.toContain('#87');
+  });
+
+  it('keeps the time a requested review has waited beside its place', () => {
+    const queued_since = new Date(Date.now() - 5 * 60_000).toISOString();
+    const requested = card('hosted', { place: 2, place_behind: 88, pending: 1, pending_execution: 1, queued_since });
+    expect(requested).toMatch(/2nd in Hosted queue · 5m/u);
+    expect(requested).toContain('This review has been requested.');
+    expect(card('hosted', { place: 2, place_behind: 88 })).toContain('hasn’t been requested yet');
+  });
+
+  it('reads the same on CLI', () => {
+    const second = { place: 2, place_behind: 88 };
+    expect(card('cli', second)).toMatch(/2nd in CLI queue[\s\S]*after #88 CLI/u);
+    expect(card('cli', second, { text: 'Quota wait · in 20m', description: 'Used up.' })).toMatch(
+      /2nd in CLI queue[\s\S]*Quota wait · in 20m/u,
+    );
+    expect(card('cli', { place: 1 }, { text: 'Queued', waitingOn: 87 })).toMatch(
+      /1st in CLI queue[\s\S]*after #87 CLI/u,
+    );
+    const wait = { paused: false, baseline_attempt_id: attempt.source_attempt_id, retry_not_before: until };
+    expect(card('cli', { place: 1, pending: 1, pending_execution: 1, wait })).toMatch(
+      /1st in CLI queue[\s\S]*Quota wait · in 42m/u,
+    );
+  });
+
+  it('leaves a pause, a hold and owed work to their own labels', () => {
+    const second = { place: 2, place_behind: 88 };
+    expect(card('hosted', second, undefined, undefined, until, 'Fix in progress')).not.toContain('in Hosted queue');
+    expect(card('hosted', second, { text: 'Too many files' })).not.toContain('in Hosted queue');
+    expect(card('hosted', { ...second, fixes_pending: true })).not.toContain('in Hosted queue');
+  });
+});
+
 it('shows proven finished Hosted capture without inventing a start or calling trigger-only attempts finished', () => {
   const proven = {
     ...attempt,
