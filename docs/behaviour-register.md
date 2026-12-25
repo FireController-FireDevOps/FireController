@@ -353,6 +353,13 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin:** the user, 23 Dec 2026.
 - **Pinned by:** `tools/wake/pause_message_test.go`: `TestAskToPauseTellsAWorkingChatOnce`, `TestDeliverIfWorkingNeverStartsAChat`; `internal/jobs/host_wake_test.go`: `TestPauseAndResumeReachTheWakeFeed`.
 
+### B44 Every row of the desktop review queue starts with a status
+
+- **Rule:** on a computer, each strip in the [review queue](next-reviews.md) starts with a status of one width: **Review queue** on an ordinary open PR, or what replaces it, such as **Review closed** or **Merged** with its age. Phones leave the ordinary one out.
+- **Why:** the words repeat what the lanes say, but the strips line up down the page.
+- **Origin:** the user, 25 Dec 2026.
+- **Pinned by:** `webapp/scripts/fact-strip-align.mjs`, run by `make browser-smoke`: measures the first segment, Diff, CI and Merge after every status; `webapp/src/review-queue-presentation.test.tsx`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.

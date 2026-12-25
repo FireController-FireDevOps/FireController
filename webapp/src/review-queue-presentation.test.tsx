@@ -663,7 +663,7 @@ describe('truthful stored review presentation', () => {
     expect(html).not.toContain('>Up next</span>');
   });
 
-  it('gives open rows no status of their own when channel priorities differ', () => {
+  it('starts every open row with the same status when channel priorities differ', () => {
     const v = nextReviews();
     v.channels = [2, 3].map((number, index) => ({
       channel: index === 0 ? 'hosted' : 'cli',
@@ -681,7 +681,8 @@ describe('truthful stored review presentation', () => {
     });
     for (const number of [2, 3]) {
       const row = html.match(new RegExp(`<li id="review-pr-${number}"[\\s\\S]*?<\\/li>`, 'u'))![0];
-      expect(row).not.toContain('class="badge review-position-');
+      expect(row).toMatch(/review-pull-facts"><span class="badge review-position-queued"[^>]*>Review queue<\/span>/u);
+      expect(row).not.toContain('review-status-');
       expect(row).toContain('>Checking PR</span>');
       expect(row).not.toMatch(/Hosted review priority|CLI review priority|>Queue priority</u);
     }

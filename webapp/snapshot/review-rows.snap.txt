@@ -1,18 +1,18 @@
 ## Priority, queued lanes
   heading: +01 | #1 Change 1 | Priority
-  strip: Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
+  strip: Review queue | Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
   Hosted CodeRabbit [muted]: 0 runs | hosted execution: 1st in Hosted queue · 14m | 1st in Hosted queue · 14m | 1 to 3 more after this · Clean streak 0/2
   CLI CodeRabbit [muted]: 0 runs | cli execution: 1st in CLI queue · 14m | 1st in CLI queue · 14m | 1 to 3 more after this · Clean streak 0/2
 
 ## Queued lanes waiting for a FireController update
   heading: +01 | #25 Change 25
-  strip: Based on develop | Required CI: Success {ok} | Merge: Ready {ok}
+  strip: Review queue | Based on develop | Required CI: Success {ok} | Merge: Ready {ok}
   Hosted CodeRabbit [muted]: 0 runs | hosted execution: Waiting for FireController update | Waiting for FireController update | 1 to 3 more after this · Clean streak 0/2 · 1 queued
   CLI CodeRabbit [muted]: 0 runs | cli execution: Waiting for FireController update | Waiting for FireController update | 1 to 3 more after this · Clean streak 0/2 · 1 queued
 
 ## CI pending, merge hooks
   heading: +01 | #2 Change 2
-  strip: Based on develop | CI pending {working} | Merge: After reviews {waiting}
+  strip: Review queue | Based on develop | CI pending {working} | Merge: After reviews {waiting}
   Hosted CodeRabbit [muted]: 0 runs | hosted execution: 3rd in Hosted queue · 14m | 3rd in Hosted queue · 14m | 1 to 3 more after this · Clean streak 0/2
   CLI CodeRabbit [muted]: 0 runs | cli execution: 3rd in CLI queue · 14m | 3rd in CLI queue · 14m | 1 to 3 more after this · Clean streak 0/2
 
@@ -30,31 +30,31 @@
 
 ## Auto-merge blocked, CI not required
   heading: +01 | #5 Change 5
-  strip: Based on develop | Required CI: None {none} | Auto-Merge: Blocked {bad}
+  strip: Review queue | Based on develop | Required CI: None {none} | Auto-Merge: Blocked {bad}
   Hosted CodeRabbit [waiting]: 0 runs | hosted execution: Waiting for #1 Hosted | Waiting for #1 Hosted | 2 to 4 more reviews · Clean streak 0/2
   CLI CodeRabbit [waiting]: 0 runs | cli execution: Waiting for #1 CLI | Waiting for #1 CLI | 2 to 4 more reviews · Clean streak 0/2
 
 ## To adjudicate, next review waits
   heading: +01 | #6 Change 6
-  strip: Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
+  strip: Review queue | Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
   Hosted CodeRabbit [waiting]: 0 runs | hosted execution: Waiting for #1 Hosted | Waiting for #1 Hosted | 2 to 4 more reviews · Clean streak 0/2
   CLI CodeRabbit [waiting]: 0 runs | 1 review to adjudicate | 1 to 3 more after this · after #1 CLI · Clean streak 0/2
 
 ## To adjudicate, last round pending
   heading: +01 | #7 Change 7
-  strip: Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
+  strip: Review queue | Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
   Hosted CodeRabbit [waiting]: 0 runs | hosted execution: Waiting for #1 Hosted | Waiting for #1 Hosted | 2 to 4 more reviews · Clean streak 0/2
   CLI CodeRabbit [waiting]: 0 runs | 1 review to adjudicate | No more after this
 
 ## Stale parent and stack wait
   heading: +01 | #8 Change 8
-  strip: Based on PR #1 | Required CI: Success {ok} | Merge: After reviews {waiting}
+  strip: Review queue | Based on PR #1 | Required CI: Success {ok} | Merge: After reviews {waiting}
   Hosted CodeRabbit [waiting]: 0 runs | hosted execution: Stale parent · #1 | Stale parent · #1 {alert} | 2 to 4 more reviews · Clean streak 0/2
   CLI CodeRabbit [waiting]: 0 runs | cli execution: Waiting · #1 | Waiting · #1 {alert} | 2 to 4 more reviews · Clean streak 0/2
 
 ## Waiting in both queues, not requested yet
   heading: +01 | #9 Change 9
-  strip: Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
+  strip: Review queue | Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
   Hosted CodeRabbit [waiting]: 0 runs | 1st in Hosted queue | 2 to 4 more reviews · after #11 Hosted · Clean streak 0/2
   CLI CodeRabbit [waiting]: 0 runs | 3rd in CLI queue | 2 to 4 more reviews · after #4 CLI · Clean streak 0/2
 
