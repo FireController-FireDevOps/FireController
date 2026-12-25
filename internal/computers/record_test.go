@@ -82,7 +82,7 @@ func TestLevel(t *testing.T) {
 	}
 }
 
-// The five alerts from BENDESKTOP on 24 to 26 Dec 2026 were jobs held back at
+// The five alerts from one PC on 24 to 26 Dec 2026 were jobs held back at
 // their own limits and short bursts, and the chats' group hardly stalled. The first
 // freeze that night and the overloaded PC of 23 Dec were real; their stall and
 // free memory were measured, their group sizes are estimates.
