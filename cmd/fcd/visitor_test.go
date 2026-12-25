@@ -212,6 +212,11 @@ func (f *visitorFixture) visit(path string) (int, string) {
 	return w.Code, w.Body.String()
 }
 
+// alias is the ID that visitors get instead of a worker's own.
+func (f *visitorFixture) alias(worker string) string {
+	return "worker_" + f.store.VisitorAlias(worker)
+}
+
 func (f *visitorFixture) pages() map[string]string {
 	return map[string]string{
 		"queue":    "/reviews/queue?view=recent&limit=20&include_observation=true&include_merge_status=true&include_ci_counts=true",
@@ -221,7 +226,7 @@ func (f *visitorFixture) pages() map[string]string {
 		"cli":      "/reviews/runs/" + f.runs["cli"] + "?view=display&page=true",
 		"progress": "/reviews/rounds/progress?pull_numbers=7&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true&include_unreadable=true&include_confirmed_start=true&include_queue_place=true",
 		"overview": "/map/overview", "changes": "/changes", "active": "/jobs?status=active", "blocked": "/jobs?status=blocked",
-		"finished": "/jobs?status=completed&worker_id=" + visitorAgent, "workers": "/workers?limit=20", "worker": "/workers/" + visitorAgent, "roles": "/roles",
+		"finished": "/jobs?status=completed&worker_id=" + f.alias(visitorAgent), "workers": "/workers?limit=20", "worker": "/workers/" + f.alias(visitorAgent), "roles": "/roles",
 	}
 }
 
@@ -236,7 +241,7 @@ func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("%s: %d %s", name, code, body)
 		}
-		for _, private := range []string{"PRIVATE", f.file, visitorProject, visitorIdle, visitorJob(1), "project_id\":\"project"} {
+		for _, private := range []string{"PRIVATE", f.file, visitorProject, visitorAgent, visitorBusy, visitorIdle, f.alias(visitorIdle), visitorJob(1), "project_id\":\"project"} {
 			if strings.Contains(body, private) {
 				t.Errorf("%s shows %q: %s", name, private, body)
 			}
@@ -247,7 +252,7 @@ func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 		"overview": {"Shown goal", "Shown aim", "Draft", "Shown step", "now: shown remark", "Shown area", "Shown part", `"merged":3310`, `"active_jobs":1`},
 		"queue":    {"A public pull request"}, "pull": {"A public pull request"}, "runs": {f.runs["hosted"], f.runs["subagent"]},
 		"hosted": {"Hosted finding detail"}, "cli": {"Fixed CLI finding detail", strings.Repeat("c", 40)}, "changes": {"Shown note"},
-		"active": {"Shown active job", visitorBusy}, "blocked": {"Shown blocked job"}, "finished": {"Finished job"}, "workers": {"Dot", "Busy"}, "worker": {"Dot"}, "roles": {"coordinator"},
+		"active": {"Shown active job", f.alias(visitorBusy)}, "blocked": {"Shown blocked job"}, "finished": {"Finished job"}, "workers": {"Dot", "Busy", f.alias(visitorBusy)}, "worker": {"Dot", f.alias(visitorAgent)}, "roles": {"coordinator", f.alias(visitorAgent)},
 	} {
 		for _, text := range wanted {
 			if !strings.Contains(answers[name], text) {
@@ -256,7 +261,7 @@ func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
-		"/jobs", "/jobs?status=parked", "/jobs?status=open", "/jobs?status=completed", "/workers?include_retired=true", "/workers/" + visitorIdle, "/workers/" + visitorAgent + "/role-brief",
+		"/jobs", "/jobs?status=parked", "/jobs?status=open", "/jobs?status=completed", "/workers?include_retired=true", "/workers/" + f.alias(visitorIdle), "/workers/" + visitorAgent, "/jobs?status=completed&worker_id=" + visitorAgent, "/workers/" + f.alias(visitorAgent) + "/role-brief",
 		"/reviews/runs/" + f.runs["subagent"] + "?view=display&page=true", "/reviews/pulls/7/attempts", "/reviews/next", "/reviews/deferred", "/jobs/" + visitorJob(1), "/changes?days=30", "/inbox/" + visitorAgent, "/health/issues", "/map/entries", "/map/editorial",
 		"/jobs/" + visitorJob(2) + "/files/" + f.file, "/jobs/" + visitorJob(2) + "/files/" + f.file + "/view", "/reviews/record-holds", "/vars",
 		"/reviews/pulls/7%2Fattempts", "/reviews/pulls/..%2F..%2Fjobs", "/reviews/queue?cursor=bm9wZQ", "/reviews/queue?worker_id=" + visitorAgent,
@@ -416,8 +421,8 @@ func TestVisitorCannotCountHiddenJobs(t *testing.T) {
 	on["hidden_jobs"] = hidden
 	f.publish(true, on)
 	for path, want := range map[string]int{
-		"/jobs?status=active": 2, "/jobs?status=active&worker_id=" + visitorBusy: 2, "/jobs?status=blocked": 1,
-		"/jobs?status=completed&worker_id=" + visitorBusy: 1, "/workers?": 2,
+		"/jobs?status=active": 2, "/jobs?status=active&worker_id=" + f.alias(visitorBusy): 2, "/jobs?status=blocked": 1,
+		"/jobs?status=completed&worker_id=" + f.alias(visitorBusy): 1, "/workers?": 2,
 	} {
 		cursor, seen := "", 0
 		for {
@@ -442,7 +447,7 @@ func TestVisitorCannotCountHiddenJobs(t *testing.T) {
 	}
 	// This worker has only a hidden job, so it answers like one that doesn't exist.
 	for _, path := range []string{"/workers/%s", "/jobs?status=completed&worker_id=%s", "/jobs?status=active&worker_id=%s"} {
-		code, body := f.visit(fmt.Sprintf(path, visitorIdle))
+		code, body := f.visit(fmt.Sprintf(path, f.alias(visitorIdle)))
 		unknown, other := f.visit(fmt.Sprintf(path, "worker_"+strings.Repeat("f", 32)))
 		request := regexp.MustCompile(`request_[0-9a-f]+`)
 		if code != unknown || request.ReplaceAllString(body, "") != request.ReplaceAllString(other, "") {

@@ -348,8 +348,40 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, wanted read) {
 	_, _ = w.Write(body)
 }
 
+// realWorker puts the worker's own ID back where the visitor's request names a
+// worker. One that visitors can't see answers like one that doesn't exist.
+func (s *Service) realWorker(r *http.Request, allowed access, query url.Values) (*http.Request, url.Values, error) {
+	inPath, inQuery := r.PathValue("worker_id"), query.Get("worker_id")
+	if inPath == "" && inQuery == "" {
+		return r, query, nil
+	}
+	visible, err := s.visibleWorkers(r.Context(), allowed)
+	if err != nil {
+		return nil, nil, err
+	}
+	clean := filter{s.store, allowed.Index.Slug}
+	for id := range visible {
+		switch clean.alias(id) {
+		case inPath:
+			r = r.Clone(r.Context())
+			r.SetPathValue("worker_id", id)
+			return r, query, nil
+		case inQuery:
+			r, query = r.Clone(r.Context()), cloneQuery(query)
+			query.Set("worker_id", id)
+			r.URL.RawQuery = query.Encode()
+			return r, query, nil
+		}
+	}
+	return nil, nil, notFound()
+}
+
 // answer returns the kept copy, or reads the page once for everyone waiting.
 func (s *Service) answer(r *http.Request, wanted read, allowed access, query url.Values) ([]byte, error) {
+	r, query, err := s.realWorker(r, allowed, query)
+	if err != nil {
+		return nil, err
+	}
 	path, err := wanted.target(r)
 	if err != nil {
 		return nil, err

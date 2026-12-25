@@ -38,7 +38,7 @@ var fields = map[string]map[string]string{
 	"ProjectPullWeek": {"monday": show, "merged": show},
 
 	"JobSummary": {
-		"id": alias, "title": show, "worker_id": show, "status": show, "work": inside("JobWork"),
+		"id": alias, "title": show, "worker_id": alias, "status": show, "work": inside("JobWork"),
 		"revision": blank, "progress_summary": blank, "blocker": blank, "progress_truncated": blank, "blocker_truncated": blank,
 		"closed_as": omit, "drop_reason": omit,
 	},
@@ -46,8 +46,8 @@ var fields = map[string]map[string]string{
 	"JobChanges": {"project_id": slug, "days": show, "items": inside("JobChange"), "truncated": show},
 	"JobChange":  {"job_id": alias, "title": show, "body": show, "at": show, "at_is_latest_possible_start": show, "size": show},
 
-	"Worker":      {"id": show, "project_id": slug, "name": show, "retired": omit},
-	"ProjectRole": {"role": show, "worker_id": show, "state": show, "revision": blank, "updated_at": omit},
+	"Worker":      {"id": alias, "project_id": slug, "name": show, "retired": omit},
+	"ProjectRole": {"role": show, "worker_id": alias, "state": show, "revision": blank, "updated_at": omit},
 
 	"ReviewQueue": {
 		"project_id": slug, "configured": show, "revision": show, "snapshot_id": show, "source": show, "observed_at": show, "recorded_at": show,

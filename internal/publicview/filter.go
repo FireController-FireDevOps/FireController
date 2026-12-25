@@ -126,7 +126,7 @@ func (f filter) alias(id string) string {
 	return knownKind.FindString(kind) + f.store.VisitorAlias(kind) + position
 }
 
-var knownKind = regexp.MustCompile(`^(?:job|review_attempt|review_evidence)_`)
+var knownKind = regexp.MustCompile(`^(?:job|worker|review_attempt|review_evidence)_`)
 
 // plain refuses an object under "show": its fields need their own rules.
 func plain(value any) bool {

@@ -77,7 +77,7 @@ func TestEveryFieldHasARule(t *testing.T) {
 }
 
 func TestFilterSendsNothingWithoutARule(t *testing.T) {
-	out, err := (filter{slug: "public"}).object(object{"id": "worker_1", "project_id": "project_private", "name": "Dot", "host": "PRIVATE"}, "Worker")
+	out, err := (filter{slug: "public"}).object(object{"id": "", "project_id": "project_private", "name": "Dot", "host": "PRIVATE"}, "Worker")
 	if err != nil || len(out) != 3 || out["project_id"] != "public" {
 		t.Fatalf("%v %v", out, err)
 	}
