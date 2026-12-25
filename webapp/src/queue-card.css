@@ -363,6 +363,7 @@
   background: var(--fc-accent_background, #a51e28);
 }
 .review-pull-facts > .badge.review-position-empty:first-child {
+  align-self: stretch;
   border-color: var(--fc-surface_border, #cfccc7);
   background: var(--fc-surface_background, #f7f6f3);
 }
@@ -464,13 +465,6 @@
   .review-pull-facts > .review-merged-age {
     flex: 0 0 9%;
   }
-  /* "Merged" and its age share the status slot, so Diff starts where it does on open PRs. */
-  .review-pull-facts > .badge:first-child:has(+ .review-merged-age) {
-    flex-basis: 7%;
-  }
-  .review-pull-facts > .review-merged-age {
-    flex-basis: 8%;
-  }
   .review-pull-facts > .review-diff {
     flex: 1 1 33%;
   }
@@ -479,6 +473,35 @@
   }
   .review-pull-facts > .review-mergeability {
     flex: 1 1 18%;
+  }
+}
+/* With room for it, every queue row starts with a status of one width, so the
+   strips line up. "Merged" and its age share that width. */
+@media (min-width: 1200px) {
+  .review-queue .review-pull-facts {
+    --status-slot: max(15%, 160px);
+  }
+  .review-queue .review-pull-facts > .badge:is([class*="review-position-"], [class*="review-state-"]):first-child {
+    flex-basis: var(--status-slot);
+  }
+  .review-queue
+    .review-pull-facts
+    > .badge:is([class*="review-position-"], [class*="review-state-"]):first-child:has(+ .review-merged-age) {
+    flex-basis: calc(var(--status-slot) * 0.4);
+  }
+  .review-queue .review-pull-facts > .review-merged-age {
+    flex-basis: calc(var(--status-slot) * 0.6);
+  }
+}
+/* Narrower windows and phones need the room for the PR's facts. */
+@media (max-width: 1199.98px) {
+  .review-pull-facts > :is(.review-position-queued, .review-position-empty) {
+    display: none;
+  }
+  .review-pull-facts > :is(.review-position-queued, .review-position-empty) + .badge {
+    margin-left: 0;
+    border-left-width: 1px;
+    border-radius: 6px 0 0 6px;
   }
 }
 .review-ci-timing-sizer {
@@ -504,14 +527,6 @@
   }
   .review-pull-facts > :nth-last-child(1 of .badge, .review-merged-age) {
     border-radius: 0 6px 6px 0;
-  }
-  /* Phones leave out the ordinary queue status: it only lines up the desktop rows. */
-  .review-pull-facts > :is(.review-position-queued, .review-position-empty) {
-    display: none;
-  }
-  .review-pull-facts > :is(.review-position-queued, .review-position-empty) + .badge {
-    margin-left: 0;
-    border-radius: 6px 0 0 6px;
   }
   .review-pull-facts > :is(.badge, .review-merged-age):first-child:nth-last-child(1 of .badge, .review-merged-age) {
     border-radius: 6px;

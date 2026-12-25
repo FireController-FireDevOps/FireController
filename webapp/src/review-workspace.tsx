@@ -831,8 +831,8 @@ export function ReviewPullFacts({
 }: {
   pull: ReviewPullSummary;
   status?: ReviewQueueBadge;
-  /** The review queue gives every open PR a first segment, so the strips line up down the page. */
-  queueSlot?: 'queued' | 'unknown';
+  /** The review queue gives every row a first segment, so the strips line up down the page. */
+  queueSlot?: 'queued' | 'loading' | 'unknown';
   /** False for a PR known to be in the review queue; undefined while that is not known. */
   reviewClosed?: boolean;
   reviewsMissing?: 'loading' | 'failed';
@@ -895,7 +895,14 @@ export function ReviewPullFacts({
         <span className="badge review-position-queued" title="Review queue. Each lane shows what it is waiting for.">
           Review queue
         </span>
-      ) : pull.state === 'open' && queueSlot ? (
+      ) : queueSlot === 'unknown' ? (
+        <span
+          className="badge review-position-unknown"
+          title="Review status unknown. This PR’s review rounds didn’t load."
+        >
+          Review status unknown
+        </span>
+      ) : queueSlot ? (
         <span className="badge review-position-empty" aria-hidden="true" />
       ) : null}
     </>
@@ -1169,7 +1176,7 @@ export function ReviewQueueRow({
             reviewClosed={reviewClosed}
             reviewsMissing={awaitProgress && !progress ? (progressFailed ? 'failed' : 'loading') : undefined}
             stackBreak={stackBreak}
-            queueSlot={order && (progress ? 'queued' : 'unknown')}
+            queueSlot={order && (progress || !awaitProgress ? 'queued' : progressFailed ? 'unknown' : 'loading')}
           />
         }
         footer={
