@@ -64,26 +64,28 @@ export function Popup({
     const details = ref.current;
     const editor = editorRef.current;
     if (!details) return;
-    const beside = (event: MouseEvent) => {
+    const beside = (event: PointerEvent) => {
+      if (event.target !== editor) return event.target instanceof Node && !details.contains(event.target);
       const box = editor?.getBoundingClientRect();
       return (
-        event.target === editor &&
         !!box &&
         (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)
       );
     };
-    // A press on the dimmed page targets the dialog itself. It closes on the
-    // click, not the press: on a touch screen the click would otherwise land on
-    // whatever the dialog covered, such as a tab.
-    let pressedBeside = false;
+    // The dimming lets presses through to the page, so the press that closes the
+    // popup must not also follow the link or press the button it lands on.
+    let closing = false;
     const outside = (event: PointerEvent) => {
-      if (!details.open || !(event.target instanceof Node)) return;
-      pressedBeside = beside(event);
-      if (event.target !== editor && !details.contains(event.target)) details.open = false;
+      closing = details.open && beside(event);
+      if (closing) details.open = false;
     };
     const released = (event: MouseEvent) => {
-      if (details.open && pressedBeside && beside(event)) details.open = false;
-      pressedBeside = false;
+      // A click from the keyboard has no detail, and is never part of that press.
+      if (closing && event.detail) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      closing = false;
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && details.open) {
