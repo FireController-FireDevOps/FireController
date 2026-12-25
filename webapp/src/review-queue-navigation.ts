@@ -1,5 +1,5 @@
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigationType, type Location } from 'react-router';
+import { useLocation, useNavigationType, type Location, type NavigationType } from 'react-router';
 import {
   notifyReadingNavigation,
   retainReadingTarget,
@@ -21,6 +21,20 @@ export function firstReviewProgressByPull<T extends { pull_number: number }>(
 export const reviewQueueHeadHash = '#review-queue-head';
 export const deliveryHash = '#delivery-title';
 export const ReviewFragmentNavigation = createContext({ follow: false, canFollow: (): boolean => false });
+
+/** Carried by a tap on the phone's Review queue tab. The address stays plain, so nothing later repeats the jump. */
+export const queueHeadTap = { openAt: 'review-queue-head' };
+
+/** Where this visit opens in the queue: the address's own fragment, or the head on a tap, but not on a reload or Back. */
+export function reviewQueueEntryHash(
+  location: Pick<Location, 'hash' | 'state'>,
+  navigation: `${NavigationType}`,
+  follow: boolean,
+): string {
+  if (location.hash) return follow ? location.hash : '';
+  const state = location.state as Partial<typeof queueHeadTap> | null;
+  return navigation !== 'POP' && state?.openAt === queueHeadTap.openAt ? reviewQueueHeadHash : '';
+}
 
 export function isReviewQueueFragment(hash: string): boolean {
   return hash === '#review-queue' || hash === reviewQueueHeadHash || /^#review-pr-[1-9][0-9]*$/u.test(hash);
