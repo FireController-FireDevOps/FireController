@@ -255,6 +255,10 @@
 .editorial-catalogue {
   margin-top: 18px;
 }
+/* Its label is too long for one line on the narrowest phones. */
+.fold.editorial-catalogue > summary {
+  white-space: normal;
+}
 .editorial-catalogue-content {
   padding: 0 14px 14px;
 }
