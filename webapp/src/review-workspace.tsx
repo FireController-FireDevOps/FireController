@@ -766,11 +766,14 @@ function reviewElapsedCI(pull: ReviewPullSummary, display: ReturnType<typeof rev
  * Open PRs whose base is not the PR just before them in their own stack, each
  * with the PR that is (undefined when the base sits further down the queue).
  * Only known open parents count, so PRs based on a branch and separate stacks
- * never appear, and a stack split across pages is judged within each page.
+ * never appear, and a stack split across pages is judged within each page. PRs
+ * into a long-lived branch such as develop aren't a stack on that branch's own PR.
  */
 export function stackBreaks(items: ReviewPullSummary[]): Map<number, number | undefined> {
   const open = items.filter((item) => item.state === 'open');
-  const parents = new Map(open.map((item) => [item.number, item.parent_pull_number]));
+  const parents = new Map(
+    open.map((item) => [item.number, item.long_lived_base ? undefined : item.parent_pull_number]),
+  );
   const root = (number: number) => {
     const seen = new Set<number>();
     while (!seen.has(number)) {
@@ -781,7 +784,8 @@ export function stackBreaks(items: ReviewPullSummary[]): Map<number, number | un
   };
   const before = new Map<number, number>();
   const breaks = new Map<number, number | undefined>();
-  for (const { number, parent_pull_number: parent } of open) {
+  for (const { number } of open) {
+    const parent = parents.get(number);
     const stack = root(number);
     const previous = before.get(stack);
     if (parent && previous !== parent && (previous !== undefined || parents.has(parent))) breaks.set(number, previous);

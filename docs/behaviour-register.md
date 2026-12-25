@@ -571,9 +571,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A PR that isn't based on the one before it shows its base in red
 
-- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more.
-- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
-- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
+- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more. A PR into one of the project's watched branches, such as develop, keeps its "Based on PR" text but is never in a stack on that branch's own PR, so it doesn't turn red when it follows another PR or the branch moves on.
+- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice. Watched branches: the user, 25 Dec 2026 ("sounds good"), after Renovate's PRs into develop showed as a broken stack.
+- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack", "never counts PRs into a long-lived branch as a stack on that branch’s own PR"; `internal/reviews`: `TestPullsIntoWatchedBranchAreNotStackedOnItsOwnPull`, `TestPullsIntoWatchedBranchAreNotStackBreaks`.
 
 ### A PR out of line in its stack messages its owner once
 

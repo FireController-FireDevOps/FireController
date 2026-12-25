@@ -182,8 +182,9 @@ var handWrittenPairs = []struct{ name, pkg, goType, agent string }{
 
 // fieldExceptions are keyed "<side that lacks it> <website type>.<field>".
 var fieldExceptions = map[string]string{
-	"agents ReviewPullSummary.queue_position": "by design: page position; agents read the queue in order",
-	"agents ReviewQueue.head_position":        "by design: page position; agents read the queue in order",
+	"agents ReviewPullSummary.long_lived_base": "by design: tells the page which rows are not a stack; agents read base_ref and the watched branches",
+	"agents ReviewPullSummary.queue_position":  "by design: page position; agents read the queue in order",
+	"agents ReviewQueue.head_position":         "by design: page position; agents read the queue in order",
 }
 
 var websiteOnlyRoutes = map[string]string{

@@ -38,6 +38,20 @@ func TestFindStackBreaks(t *testing.T) {
 	}
 }
 
+func TestPullsIntoWatchedBranchAreNotStackBreaks(t *testing.T) {
+	node := func(number int64, base string) queueNode { return queueNode{number: number, state: "open", base: base} }
+	// 45 is develop into main; 300 and 301 are both based on 232's branch.
+	ordered := []queueNode{node(45, "main"), node(233, "develop"), node(232, "develop"), node(300, "npm"), node(301, "npm")}
+	parents := map[int64]int64{233: 45, 232: 45, 300: 232, 301: 232}
+	real := map[int64]stackBreak{301: {base: 232, before: 300}}
+	if got := findStackBreaks(ordered, stackParents(ordered, parents, map[string]bool{"main": true, "develop": true})); !maps.Equal(got, real) {
+		t.Fatalf("watched develop: breaks = %v, want %v", got, real)
+	}
+	if got := findStackBreaks(ordered, stackParents(ordered, parents, nil)); len(got) != 2 {
+		t.Fatalf("unwatched develop: breaks = %v, want 232 and 301", got)
+	}
+}
+
 func TestStackBreakMessagesOwnerOncePerBreak(t *testing.T) {
 	f := noticeFixture(t, "open")
 	pull := func(number int64, head, base string) PullInput {

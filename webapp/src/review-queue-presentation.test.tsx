@@ -204,6 +204,20 @@ describe('truthful stored review presentation', () => {
     ]);
   });
 
+  it('never counts PRs into a long-lived branch as a stack on that branch’s own PR', () => {
+    const on = (number: number, parent?: number, longLived?: true) => ({
+      ...pull(number),
+      ...(parent ? { parent_pull_number: parent } : {}),
+      ...(longLived ? { long_lived_base: longLived } : {}),
+    });
+    // #45 merges develop into main; the others are separate PRs into develop.
+    expect([...stackBreaks([on(45), on(233, 45, true), on(232, 45, true), on(231, 45, true)])]).toEqual([]);
+    // A real stack that starts from one of them is still judged.
+    expect([...stackBreaks([on(45), on(232, 45, true), on(300, 232), on(231, 45, true), on(301, 232)])]).toEqual([
+      [301, 300],
+    ]);
+  });
+
   it('turns only the base text red when the stack breaks, and says why on hover', () => {
     const value = { ...pull(45), parent_pull_number: 226, diff: { files: 1, additions: 2, deletions: 3 } };
     const html = markup(<ReviewPullFacts pull={value} stackBreak={{ before: 230 }} />);
