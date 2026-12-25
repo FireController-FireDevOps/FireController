@@ -334,7 +334,8 @@ try {
     need(!(await shared.locator('body').innerText()).includes('PRIVATE_'));
     if(config.diagnostic_directory){await shared.evaluate(()=>window.scrollTo(0,0));await shared.screenshot({path:config.diagnostic_directory+'/public-editorial-fullpage-scroll0-'+width+'.png',fullPage:true,timeout:2000});await shared.screenshot({path:config.diagnostic_directory+'/public-editorial-viewport-scroll0-'+width+'.png',fullPage:false,timeout:2000});}
   }
-  need(publicReads===2&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
+  // What visitors can open, the page's text, then its live updates.
+  need(publicReads===3&&publicSnapshots===1&&publicHistory===0&&publicPrivateRequests===0&&publicWrites===0&&publicErrors===0&&external===0);
   await anonymous.close();await browser.close(); browser = undefined; await server.close(); server = undefined;
   console.log(JSON.stringify({event:'browser_shutdown_confirmed'}));
   console.log(JSON.stringify({state:'PASS',editorial_reads:editorialReads,compact_reads:compactReads,individual_reads:individualReads,external_page_requests:external,fixture_entries:writes,appearance_fixture_calls:1,session_posts:sessionPosts,session_deletes:sessionDeletes,session_renewals:sessionRenewals,domain_writes:domainWrites,errors,publication_fixture_calls:publicationCalls,public_reads:publicReads,public_snapshots:publicSnapshots,public_history:publicHistory,public_private_requests:publicPrivateRequests,public_writes:publicWrites,public_errors:publicErrors,owned_snapshot_bodies:ownedSnapshotBodies,retired_snapshot_handles:retiredSnapshotHandles,retired_snapshot_body_reads:retiredSnapshotBodyReads,viewports:[1440,390,320]}));

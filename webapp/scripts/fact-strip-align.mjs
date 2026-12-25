@@ -83,7 +83,7 @@ try {
     ['state-unknown', { ...pull, state: 'unknown' }, { queueSlot: 'queued' }],
     ['merged', { ...pull, state: 'merged', merged_at: new Date(Date.now() - 719 * 60_000).toISOString() }],
   ];
-  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(draw).join('')}</ul><ul class="review-queue" id="queue" style="width:calc(100vw - 244px)">${queue.map(draw).join('')}</ul>`;
+  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(draw).join('')}</ul><section class="review-queue-panel"><ul class="review-queue" id="queue" style="width:calc(100vw - 244px)">${queue.map(draw).join('')}</ul></section>`;
   browser = await chromium.launch();
   const page = await browser.newPage();
   await page.setContent(html);
@@ -148,6 +148,8 @@ try {
       for (const row of states.filter((item) => ['queued', 'loading'].includes(item.name)))
         if (row.cells[0].right > row.cells[0].left || !near(cell(row, 'review-diff').left, row.start))
           problems.push(`${width}px: the ${row.name} row should start at Diff`);
+      if (states.some((row) => cell(row, 'review-merged-age')?.cut))
+        problems.push(`${width}px: the merged row's age is cut short`);
       continue;
     }
     for (const row of states) {

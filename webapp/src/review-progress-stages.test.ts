@@ -94,7 +94,9 @@ it('accepts a queue place only with the PR before it', () => {
     validRoundProgress({ ...channel, place, ...(place_behind === undefined ? {} : { place_behind }) }, 'hosted');
   expect(at(1)).toBe(true);
   expect(at(2, 88)).toBe(true);
-  for (const [place, behind] of [[0], [1, 88], [2], [2, 0], [101, 88], ['1']]) expect(at(place, behind)).toBe(false);
+  // A busy lane can have more than 100 PRs waiting.
+  expect(at(101, 88)).toBe(true);
+  for (const [place, behind] of [[0], [1, 88], [2], [2, 0], ['1']]) expect(at(place, behind)).toBe(false);
 });
 
 it('validates exact cancelled-wait identity only with explicit staged progress', () => {

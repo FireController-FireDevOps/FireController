@@ -34,7 +34,11 @@ const refreshPeriod = 60_000;
 
 export type Visit = { session: Session & { api: VisitorApi; visitor: VisitorParts }; content: PublicContent };
 export type VisitState =
-  { status: 'loading' | 'none' } | { status: 'failed'; retry(): void } | { status: 'open'; visit: Visit };
+  | { status: 'loading' }
+  /** Only the short public page, or nothing at all when no published project was found. */
+  | { status: 'none'; slug?: string }
+  | { status: 'failed'; retry(): void }
+  | { status: 'open'; visit: Visit };
 
 function newVisit(address: string, parts: VisitorParts, content: PublicContent, publishedAt: string): Visit {
   const { name, brand_name, tagline, headings, theme } = content.presentation;
@@ -81,7 +85,7 @@ export const visitorPath = (pathname: string): boolean =>
   /^(|project|reviews(\/.*)?|changes|jobs|workers(\/[^/]+)?)$/u.test(visitorPage(pathname).replace(/\/$/u, ''));
 
 /** The pages a project shows to anyone, or 'none' when it only has its short public page. */
-export function useVisit(address: string | undefined): VisitState {
+export function useVisit(address: string | undefined, isSlug = false): VisitState {
   const client = useQueryClient();
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<{ address?: string; value: VisitState }>({ value: { status: 'loading' } });
@@ -90,6 +94,7 @@ export function useVisit(address: string | undefined): VisitState {
     const lifetime = new AbortController();
     const { signal } = lifetime;
     let open: Visit | undefined;
+    let slug = isSlug ? address : undefined;
     const show = (value: VisitState) => {
       if (!signal.aborted) setState({ address, value });
     };
@@ -102,14 +107,17 @@ export function useVisit(address: string | undefined): VisitState {
       open = undefined;
     };
     const read = async () => {
-      const slug = open?.session.visitor.slug ?? (await publicProjectLocation(address, signal));
-      const [parts, page] = await Promise.all([visitorParts(slug, signal), new PublicSiteApi(slug).snapshot(signal)]);
+      slug ??= await publicProjectLocation(address, signal);
+      const parts = await visitorParts(slug, signal);
       if (signal.aborted) return;
       if (!visitorCanLook(parts)) {
-        show({ status: 'none' });
+        // The short page reads its own text.
+        show({ status: 'none', slug });
         close();
         return;
       }
+      const page = await new PublicSiteApi(slug).snapshot(signal);
+      if (signal.aborted) return;
       if (open && JSON.stringify([open.session.visitor, open.content]) === JSON.stringify([parts, page.content]))
         return;
       const next = newVisit(address, parts, page.content, page.published_at);
@@ -119,7 +127,7 @@ export function useVisit(address: string | undefined): VisitState {
     };
     const retry = () => setAttempt((value) => value + 1);
     setState({ address, value: { status: 'loading' } });
-    read().catch((error) => show(missing(error) ? { status: 'none' } : { status: 'failed', retry }));
+    read().catch((error) => show(missing(error) ? { status: 'none', slug } : { status: 'failed', retry }));
     // Signed-in pages hear about changes. Visitors ask again now and then.
     const timer = setInterval(() => {
       if (!open || document.visibilityState !== 'visible') return;
@@ -128,7 +136,7 @@ export function useVisit(address: string | undefined): VisitState {
       void refreshSessionProjectQueries(client, key, session.controller.signal).catch(() => {});
       read().catch((error) => {
         if (!missing(error) || signal.aborted) return;
-        show({ status: 'none' });
+        show({ status: 'none', slug });
         close();
       });
     }, refreshPeriod);
@@ -137,7 +145,7 @@ export function useVisit(address: string | undefined): VisitState {
       clearInterval(timer);
       close();
     };
-  }, [address, attempt, client]);
+  }, [address, isSlug, attempt, client]);
   return state.address === address ? state.value : { status: 'loading' };
 }
 
@@ -403,7 +411,7 @@ export function PublicSite() {
   const navigate = useNavigate();
   const slug = useMatch('/public/:slug/*')?.params.slug;
   const historical = pathname.startsWith(`/public/${slug}/history/`);
-  const state = useVisit(validPublicSlug(slug) && !historical ? slug : undefined);
+  const state = useVisit(validPublicSlug(slug) && !historical ? slug : undefined, true);
   const visit = state.status === 'open' ? state.visit : undefined;
   const presentation = visit?.session.presentationSnapshot.presentation;
   useLayoutEffect(() => {

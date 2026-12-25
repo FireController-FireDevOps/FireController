@@ -2,6 +2,7 @@ package opvars_test
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
@@ -219,4 +221,39 @@ func TestIntegerSettingsKeepTheirBoundsAndScopes(t *testing.T) {
 	if got, err := opvars.IntSetting(t.Context(), tx, "", settingsmodel.CLISlots); err != nil || got != 2 {
 		t.Fatal("instance read", got, err)
 	}
+}
+
+// Saving must refuse what the store cannot read back: a longer value would block
+// every later change of the setting and fail the backup check.
+func TestLongestTextSettingStaysReadable(t *testing.T) {
+	f := setup(t)
+	path := "/api/v1/projects/" + f.project + "/settings/" + settingsmodel.FullCIMore
+	set := func(value any, rev, status int) {
+		t.Helper()
+		expect(t, f.call(http.MethodPut, path, f.manager, map[string]any{"scope": "project", "value": value, "expected_revision": rev}), status)
+	}
+	list := func(size int) string {
+		const three = `[{"workflow":"a.yml","label":"a","status":"a"},{"workflow":"b.yml","label":"run-the-b-checks","status":"b"},{"workflow":"c.yml","label":"c","status":"%s"}]`
+		return fmt.Sprintf(three, strings.Repeat("c", size-len(three)+2))
+	}
+	set(list(opvarsmodel.MaxValueBytes+1), 0, 400)
+	longest := list(opvarsmodel.MaxValueBytes)
+	set(longest, 0, 200)
+	w := f.call(http.MethodGet, path, f.reader, nil)
+	expect(t, w, 200)
+	var detail settingsmodel.Detail
+	decode(t, w, &detail)
+	if len(longest) != opvarsmodel.MaxValueBytes || detail.Value != longest {
+		t.Fatal("the longest list did not come back as saved", len(longest), len(detail.Value))
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = opvars.ValidateSnapshot(t.Context(), tx)
+	_ = tx.Rollback()
+	if err != nil {
+		t.Fatal("the backup check refused a saved setting", err)
+	}
+	set(nil, 1, 200)
 }

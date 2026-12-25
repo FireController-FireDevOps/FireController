@@ -51,6 +51,17 @@ func TestUnreadableResultLetsNextReviewRun(t *testing.T) {
 				}
 				requireStrictProgressRefusal(t, f, "cli")
 			}
+			// Its next review shows a place in the queue too.
+			f.enqueue(t, attemptProject, "next-review", "cli", 2, 1)
+			if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				waits, err := laneWaits(ctx, tx, attemptProject, 801, 2, "cli", false)
+				if err == nil && !waits {
+					t.Error("an unreadable result hid the next review's place")
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
 			var detail string
 			f.e.reportRecordFault = func(_ context.Context, _, text string) error { detail = text; return nil }
 			f.e.reportUnreadable(t.Context())

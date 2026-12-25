@@ -30,7 +30,7 @@ import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState,
 import type { Session } from './workspace';
 import { canonicalProjectLocation, projectAddress, projectHome, projectMatches } from './project-address';
 import { validPublicAddress, validPublicGeneration } from './public-site-api';
-import { PublicProjectAddress } from './public-site';
+import { PublicProjectAddress, PublicProjectLoadState } from './public-site';
 import {
   ActionRecoveryDetails,
   BrowserActionMemory,
@@ -297,6 +297,8 @@ function PrivateApp() {
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [restoring, setRestoring] = useState(() => hasBrowserSession(routeProject));
+  // The project whose saved sign-in was looked for. Visitors' pages wait for that.
+  const [checked, setChecked] = useState<string>();
   const signedOut = useRef(false);
   const [appearance, setAppearance] = useState<Presentation>();
   const appearanceAcceptor = useRef<ReturnType<typeof createAppearanceAcceptor> | null>(null);
@@ -410,6 +412,7 @@ function PrivateApp() {
     [queryClient],
   );
   useEffect(() => {
+    setChecked(routeProject);
     // Retained actions need a deliberate connection with changes enabled, not
     // an automatic restore of a possibly read-only session.
     if (current.current || pending.current || recovery.current?.actions.unresolved) return;
@@ -936,7 +939,7 @@ function PrivateApp() {
     visitorPath(location.pathname)
       ? routeProject
       : undefined;
-  const visit = useVisit(visiting);
+  const visit = useVisit(checked === routeProject ? visiting : undefined);
   const visitor = visiting !== undefined && visit.status === 'open' ? visit.visit.session : undefined;
   const visibleAppearance = connected ? appearance : visitor?.presentationSnapshot.presentation;
   const brandName = visibleAppearance?.brand_name ?? 'FireController';
@@ -1070,6 +1073,7 @@ function PrivateApp() {
           <PublicProjectAddress
             key={`${routeProject}:${historyRevision ?? ''}:${historyGeneration ?? ''}`}
             address={routeProject}
+            found={visiting !== undefined && visit.status === 'none' ? visit : undefined}
             revision={historyRevision}
             generation={historyGeneration}
             embedded
@@ -1113,6 +1117,7 @@ export function ProjectPage() {
   // Visitors get the real pages, so this opens what they see.
   if (published && visit.status === 'open')
     return <Navigate replace to={`/public/${visit.visit.session.visitor.slug}`} />;
+  const known = visit.status === 'none' ? visit : undefined;
   const actions = (
     <div className="project-view-actions">
       <span className="badge neutral">{published ? 'Public' : 'Private'}</span>
@@ -1127,12 +1132,23 @@ export function ProjectPage() {
         <h2>{label}</h2>
         {actions}
       </header>
-      <PublicProjectAddress
-        address={projectAddress(session.project)}
-        embedded
-        theme={false}
-        fallback={<PublishedOverviewUnavailable />}
-      />
+      {visit.status === 'failed' ? (
+        <PublicProjectLoadState
+          embedded
+          notice="The published view could not be loaded. Try again."
+          retry={visit.retry}
+        />
+      ) : !known ? (
+        <PublicProjectLoadState embedded retry={() => {}} />
+      ) : (
+        <PublicProjectAddress
+          address={projectAddress(session.project)}
+          found={known}
+          embedded
+          theme={false}
+          fallback={<PublishedOverviewUnavailable />}
+        />
+      )}
     </>
   ) : (
     <ProjectMap headerActions={actions} />
