@@ -316,7 +316,12 @@
 .review-finding-badges .review-severity-medium {
   background: #fff1d6;
   color: #755018;
-  border: 1px solid #d7aa61;
+  border-color: #d7aa61;
+}
+.review-finding-badges .review-severity-high {
+  background: #b3202f;
+  color: #fff;
+  border-color: #b3202f;
 }
 @media (max-width: 650px) {
   .review-timeline .review-history-counts {
@@ -424,14 +429,9 @@
 .review-detail-technical > .review-attempts {
   flex: 1 1 260px;
 }
-.review-detail-technical > details > summary,
-.review-detail-technical > .review-attempts > details > summary {
-  padding: 0;
-  margin: 0;
-  font-size: var(--text-s);
-  line-height: 1.4;
-  font-weight: 650;
-  color: inherit;
+.review-detail-technical > details > :not(summary),
+.review-detail-technical > .review-attempts > details > :not(summary) {
+  margin-inline: 14px;
 }
 
 .review-detail-group {
@@ -452,7 +452,7 @@
   }
 }
 .review-detail-page .review-round-history > .section-heading h3 {
-  font-size: 1.5rem;
+  font-size: var(--text-section);
   line-height: 1.25;
 }
 
@@ -798,7 +798,7 @@
 .review-run-title h2 {
   flex: 1;
   margin: 0;
-  font-size: 1.35rem;
+  font-size: var(--text-section);
   line-height: 1.25;
 }
 .review-run-pull {

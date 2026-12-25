@@ -1774,7 +1774,7 @@ export function ReviewAttempts({
   const expected = archive.expected;
   return (
     <section className="panel review-attempts" aria-label={`PR #${number} attempts`}>
-      <details>
+      <details className="fold">
         <summary>Attempts ({expected})</summary>
         {!!archive.error && (
           <ReadState error={archive.error} loading={false} empty={false}>
@@ -1954,7 +1954,7 @@ export function ReviewPullView() {
               }
             />
             <footer className="review-detail-technical">
-              <details className="review-comparison-details">
+              <details className="fold review-comparison-details">
                 <summary>Comparison and source details</summary>
                 <dl className="review-ref-grid">
                   <div>

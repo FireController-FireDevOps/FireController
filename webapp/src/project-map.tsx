@@ -37,7 +37,7 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
       </header>
       <div className="panel project-map-body">
         <ProjectEditorial />
-        <details className="editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
+        <details className="fold editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
           <summary>Browse the entry catalogue and archive</summary>
           <div className="editorial-catalogue-content">
             <p className="muted">

@@ -295,7 +295,7 @@ ol {
   color: var(--fc-surface_muted, #666874);
 }
 .section-heading h2 {
-  font-size: 1.45rem;
+  font-size: var(--text-section);
   margin: 0;
 }
 .small-label {
@@ -909,13 +909,6 @@ textarea {
 }
 .review-attempts {
   margin: 20px 0;
-}
-.review-attempts summary {
-  padding: 16px 19px;
-  font-weight: 750;
-  font-size: var(--text-l);
-  cursor: pointer;
-  color: var(--fc-surface_muted, #666874);
 }
 .review-attempts li {
   display: grid;
@@ -1971,6 +1964,8 @@ textarea {
 .tab-heading > p {
   flex-basis: 100%;
   margin: 0;
+}
+.tab-heading > p:not(.eyebrow) {
   color: var(--fc-canvas_muted, #666874);
   font-size: var(--text-l);
 }
@@ -1978,7 +1973,7 @@ textarea {
   .tab-heading h2 {
     font-size: 1.8rem;
   }
-  .tab-heading > p {
+  .tab-heading > p:not(.eyebrow) {
     font-size: var(--text-s);
   }
 }
