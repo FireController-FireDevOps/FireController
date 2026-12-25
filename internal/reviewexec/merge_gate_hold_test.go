@@ -106,7 +106,7 @@ func TestGateUnsettled(t *testing.T) {
 			t.Errorf("%s/%s: %v", test.context, test.state, got)
 		}
 	}
-	if text, failed := MergeGateHoldText([]string{"review_rounds_pending", "routed_findings_pending"}); text != "required reviews are still due, routed findings are waiting" || !failed {
+	if text, failed := MergeGateHoldText([]string{"review_rounds_pending", "routed_findings_pending"}); text != "required reviews are still due, findings sent here from other PRs still need dealing with" || !failed {
 		t.Fatalf("%q %v", text, failed)
 	}
 }
