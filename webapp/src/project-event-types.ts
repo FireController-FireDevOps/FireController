@@ -20,6 +20,7 @@ export const projectEventTypes = [
   'note.updated',
   'page_question.changed',
   'job.question_changed',
+  'job.file_changed',
   'project.question_user_changed',
   'review.observed',
   'reviews.configured',

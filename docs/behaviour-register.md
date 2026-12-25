@@ -401,6 +401,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
 
+### Pictures and agents' pages open in the same popup
+
+- **Rule.** A picture or page on a job or question opens in the popup the Scheduling editors use, never over the whole screen: the dimmed page stays visible on every side. It closes with its Close button, Escape or a tap on the dimmed page. A picture opens as large as fits, and a tap on it or on the zoom button enlarges it for small text.
+- **Origin.** The user, 25 Dec 2026 (a full-screen viewer looked like being taken somewhere else).
+- **Pinned by.** The markup check in `job-questions.test.tsx` and the real-browser check `TestPackagedJobFilesBrowser`, at phone and computer size.
+
 ### Single PRs sit above every stack without Priority
 
 - **Rule.** In Auto, a proven single PR (based on the delivery branch, with no children) always sorts above every stack that has no Priority, including a stack that can't be placed (for example its parent was closed). A Priority flag still moves its stack above ordinary singles. Stacks that can't be placed keep their place relative to the other ordinary stacks.

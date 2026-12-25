@@ -61,6 +61,7 @@ func jobQuestionDefinitions() []definition {
 			"recommended": text(300, "The option you recommend, repeated exactly."),
 			"held_step":   text(500, "The one step that waits for the answer. Do not take it until the question is settled."),
 			"for_user":    text(128, "Name the person when only they can decide: a name from people_list, or everyone. Omit it otherwise."),
+			"files":       map[string]any{"type": "array", "minItems": 1, "maxItems": 12, "items": id, "description": "IDs from job_file_add of pictures or pages the question is about. They show with it."},
 			"whole_job":   map[string]any{"type": "boolean", "description": "The whole job waits and shows as blocked. Use instead of held_step."},
 		}, "job_id", "idempotency_key", "question")},
 		{jobQuestionUpdateTool, "Settle, continue or move a question you asked the user. accept: a typed reply gives you what you need, so the wait ends. follow_up: ask again in text. withdraw: you no longer need it; give the reason in text. send_to: give the question to someone else, or everyone, in for_user. Questions and their revisions are in job_read.", schema(map[string]any{

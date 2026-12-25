@@ -55,6 +55,8 @@ type AskJobQuestionRequest struct {
 	// ForUser names one person, or "everyone". Empty is whoever asked for the
 	// job, else everyone on the project.
 	ForUser string `json:"for_user,omitempty"`
+	// Files are IDs of pictures and pages already on the job that it is about.
+	Files []string `json:"files,omitempty"`
 }
 
 // UpdateJobQuestionRequest settles, continues or moves a question. Action is
@@ -81,7 +83,7 @@ type JobQuestionReceipt struct {
 // The service owns the exact limits and explains a refusal.
 func ValidateAskJobQuestion(in AskJobQuestionRequest) error {
 	if !checkpointText(in.Question, 1000, true) || !checkpointText(in.Detail, 4<<10, false) || !checkpointText(in.HeldStep, 500, false) ||
-		(strings.TrimSpace(in.HeldStep) != "") == in.WholeJob || len(in.Options) == 1 || len(in.Options) > 4 || in.Recommended != "" && !slices.Contains(in.Options, in.Recommended) || !validPersonName(in.ForUser, false) {
+		(strings.TrimSpace(in.HeldStep) != "") == in.WholeJob || len(in.Options) == 1 || len(in.Options) > 4 || in.Recommended != "" && !slices.Contains(in.Options, in.Recommended) || !validPersonName(in.ForUser, false) || !validFileIDs(in.Files) {
 		return mutationValidation()
 	}
 	for _, option := range in.Options {

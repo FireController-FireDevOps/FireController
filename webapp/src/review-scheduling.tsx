@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -23,7 +22,7 @@ import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } 
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { DetailGap } from './detail-separator';
 import { NumberField } from './number-field';
-import './review-scheduling.css';
+import { Popup, type PopupProps } from './popup';
 
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
 export const reviewQueuePriorityKey = (key: readonly string[]) => [...key, 'review-queue-priority'];
@@ -102,126 +101,9 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
 // row heading names it.
 const DialogPull = createContext<string | undefined>(undefined);
 
-// Scrollbar locking is shared: only one dialog is normally open, but a quick
-// switch between two must not unlock the page under the second.
-let pageLocks = 0;
-function lockPage() {
-  const root = document.documentElement;
-  if (pageLocks++ === 0) {
-    const gutter = window.innerWidth - root.clientWidth;
-    root.classList.add('review-dialog-open');
-    if (gutter > 0) root.style.paddingRight = `${gutter}px`;
-  }
-}
-function unlockPage() {
-  if (pageLocks === 0) return;
-  if (--pageLocks === 0) {
-    document.documentElement.classList.remove('review-dialog-open');
-    document.documentElement.style.paddingRight = '';
-  }
-}
-
-/**
- * A summary button whose editor opens as a centered dialog over a dimmed,
- * locked page, so it looks and opens the same wherever the button sits.
- */
-function SchedulingDetails({
-  label,
-  accessibleLabel,
-  help,
-  children,
-  onOpen,
-  onClose,
-}: {
-  label: string;
-  accessibleLabel?: string;
-  help?: string;
-  children: ReactNode;
-  onOpen?(): void;
-  onClose?(): void;
-}) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  const editorRef = useRef<HTMLDivElement>(null);
-  const locked = useRef(false);
-  const pull = useContext(DialogPull);
-  useEffect(() => {
-    const details = ref.current;
-    const editor = editorRef.current;
-    if (!details) return;
-    const outside = (event: PointerEvent) => {
-      if (!details.open || !(event.target instanceof Node)) return;
-      // A press on the dimmed backdrop targets the dialog itself.
-      if (event.target === editor) {
-        const box = editor.getBoundingClientRect();
-        const inside =
-          event.clientX >= box.left &&
-          event.clientX <= box.right &&
-          event.clientY >= box.top &&
-          event.clientY <= box.bottom;
-        if (!inside) details.open = false;
-      } else if (!details.contains(event.target)) details.open = false;
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && details.open) {
-        details.open = false;
-        details.querySelector('summary')?.focus();
-      }
-    };
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('keydown', escape);
-      if (locked.current) {
-        locked.current = false;
-        unlockPage();
-      }
-    };
-  }, []);
-  // A live refresh can move the row, and the browser hides a dialog whose
-  // element moves. Show it again rather than drop what was being entered.
-  useLayoutEffect(() => {
-    const editor = editorRef.current;
-    if (ref.current?.open && editor?.showPopover && !editor.matches(':popover-open')) editor.showPopover();
-  });
-  return (
-    <details
-      className="review-scheduling-menu"
-      ref={ref}
-      onToggle={(event) => {
-        const editor = editorRef.current;
-        if (event.currentTarget.open) {
-          if (editor?.showPopover && !editor.matches(':popover-open')) editor.showPopover();
-          if (!locked.current) {
-            locked.current = true;
-            lockPage();
-          }
-          onOpen?.();
-        } else {
-          if (editor?.hidePopover && editor.matches(':popover-open')) editor.hidePopover();
-          if (locked.current) {
-            locked.current = false;
-            unlockPage();
-          }
-          onClose?.();
-        }
-      }}
-    >
-      <summary aria-label={accessibleLabel} title={help}>
-        {label}
-      </summary>
-      <div
-        className="review-scheduling-editor"
-        ref={editorRef}
-        popover="manual"
-        role="dialog"
-        aria-label={pull ? `${accessibleLabel ?? label}: ${pull}` : (accessibleLabel ?? label)}
-      >
-        {pull && <header className="review-dialog-pull">{pull}</header>}
-        {children}
-      </div>
-    </details>
-  );
+/** The usual popup, with the PR it belongs to in its header. */
+function SchedulingDetails(props: Omit<PopupProps, 'heading' | 'className' | 'buttonClassName'>) {
+  return <Popup heading={useContext(DialogPull)} {...props} />;
 }
 
 export function useReviewScheduling(enabled: boolean) {

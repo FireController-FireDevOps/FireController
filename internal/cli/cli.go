@@ -59,6 +59,7 @@ type invocation struct {
 	subcommand            string
 	position              []string
 	jobRevision           int64
+	jobFile               *jobFileRead
 	limit                 int
 	waitMS                int
 	cursor                string
@@ -474,6 +475,12 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		value, err = runJobStatus(requestCtx, service, call.position[0])
 	case call.command == "jobs" && call.subcommand == "read":
 		value, err = service.Job(requestCtx, call.position[0])
+	case call.jobFile != nil:
+		saved, problem, readErr := saveJobFile(requestCtx, service, call.jobFile)
+		if problem != nil {
+			return reportDetails(stderr, ExitConfig, *problem)
+		}
+		value, err = saved, readErr
 	case call.command == "jobs" && call.subcommand == "revision":
 		value, err = service.JobRevision(requestCtx, call.position[0], call.jobRevision)
 	case call.command == "jobs" && call.subcommand == "history":
@@ -577,7 +584,7 @@ func splitInvocationOptions(args []string) (invocation, []string, bool) {
 				continue
 			}
 		}
-		if len(remaining) >= 2 && remaining[0] == "jobs" && jobQuestionOption(remaining[1], argument) && i+1 < len(args) {
+		if len(remaining) >= 2 && remaining[0] == "jobs" && (jobQuestionOption(remaining[1], argument) || jobFileOption(remaining[1], argument)) && i+1 < len(args) {
 			remaining = append(remaining, argument, args[i+1])
 			i++
 			continue
@@ -813,6 +820,11 @@ func parseInvocation(args []string) (invocation, bool) {
 	if trackingCommand(call.command) {
 		var ok bool
 		call.tracking, ok = parseTracking(call.command, call.subcommand, operationArgs)
+		return call, ok
+	}
+	if call.command == "jobs" && call.subcommand == "file-read" {
+		var ok bool
+		call.jobFile, ok = parseJobFileRead(operationArgs)
 		return call, ok
 	}
 	if call.command == "jobs" && call.subcommand == "revision" {

@@ -46,6 +46,7 @@ import { NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
+import { JobFiles } from './job-files';
 import { JobWriters } from './job-writers';
 import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
@@ -1842,6 +1843,7 @@ export function JobDetail() {
               <ApprovedWork job={job} />
             </div>
             <JobQuestions key={`questions-${jobId}`} job={job} />
+            <JobFiles job={job} />
             <JobFinish job={job} />
             <AskAboutThis key={`ask-${jobId}`} page="job" pageId={jobId} />
             <ContextualNotes key={`notes-${jobId}`} jobId={jobId} initialPage={job.notes} />

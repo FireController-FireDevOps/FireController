@@ -5,13 +5,14 @@ import { ApiError } from './api';
 import { AnswerSent, isAnswered, useAnswered, type Answered } from './answered-questions';
 import { useBrowserAction } from './browser-actions';
 import { EditorialMarkdown } from './editorial-markdown';
+import { FileList } from './job-files';
 import { useLinkedQuestion } from './linked-question';
 import { ReplyCard } from './page-questions';
 import { clearSettledNotifications, PhoneNotifications, showIconNumber } from './phone-notifications';
 import { JobBar, Message, QuestionNotice } from './question-zones';
 import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
-import type { AgentProblem, Job, JobQuestion, MyQuestion, QuestionReceipt, QuestionUser } from './types';
+import type { AgentProblem, Job, JobFile, JobQuestion, MyQuestion, QuestionReceipt, QuestionUser } from './types';
 import { ReadState, signalFor, useWorkspace, type WorkspaceValue } from './workspace';
 import './job-questions.css';
 
@@ -194,6 +195,7 @@ export function QuestionCard({
   projectId,
   mine,
   job,
+  files = [],
   answered = () => {},
 }: {
   question: JobQuestion;
@@ -201,6 +203,8 @@ export function QuestionCard({
   /** Undefined until it is known whose question this is. */
   mine: boolean | undefined;
   job?: { title: string; href: string; project: string };
+  /** Files on the job. The card shows the ones asked with this question. */
+  files?: JobFile[];
   answered?: (receipt: QuestionReceipt, answer: string) => void;
 }) {
   const { session } = useWorkspace();
@@ -246,6 +250,7 @@ export function QuestionCard({
           {question.detail && <EditorialMarkdown>{question.detail}</EditorialMarkdown>}
         </Message>
       )}
+      <FileList files={files.filter((file) => file.question_id === question.id)} projectId={projectId} />
       {question.earlier_replies > 0 && (
         <p className="question-meta question-earlier">
           {question.earlier_replies === 1 ? '1 earlier reply' : `${question.earlier_replies} earlier replies`} not shown
@@ -287,7 +292,7 @@ const anyUnconfirmed = ({ session }: Pick<WorkspaceValue, 'session'>, questions:
   questions.some((question) => session.actions.get(answerSlot(question)));
 
 /** A job's questions: the unsettled ones first, the settled ones folded away. */
-export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions'> }) {
+export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions' | 'files'> }) {
   const workspace = useWorkspace();
   const mine = useQuery(myQuestionsQuery(workspace));
   const questions = job.questions ?? [];
@@ -304,6 +309,7 @@ export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions'> }) {
       question={question}
       projectId={workspace.session.project.id}
       mine={mine.data && own.has(question.id)}
+      files={job.files}
       answered={(receipt, answer) => waiting.answered(receipt, question, answer)}
     />
   );
@@ -420,10 +426,12 @@ const earlier = 'Earlier questions';
 function QuestionSection({
   title,
   items,
+  files,
   answered,
 }: {
   title: string;
   items: (MyQuestion | Answered<MyQuestion>)[];
+  files?: JobFile[];
   answered: Answer;
 }) {
   const { session } = useWorkspace();
@@ -456,6 +464,7 @@ function QuestionSection({
             projectId={item.project_id}
             mine
             job={job(item)}
+            files={files}
             answered={(receipt, answer) => answered(receipt, item, answer)}
           />
         ),
@@ -527,7 +536,7 @@ export function UserInbox() {
               That question isn’t in your inbox any more.
             </p>
           )}
-          <QuestionSection title="Needs your answer" items={needs.rows} answered={needs.answered} />
+          <QuestionSection title="Needs your answer" items={needs.rows} files={value.files} answered={needs.answered} />
           {nothing && <p className="empty">{needs.rows.length ? 'Nothing else needs' : 'Nothing needs'} your answer</p>}
           {value.needs_answer_count > value.needs_answer.length && (
             <p className="notice">Showing the oldest {value.needs_answer.length}. Answer some to see the rest.</p>
@@ -556,14 +565,19 @@ export function UserInbox() {
               <AgentProblems items={value.agent_problems} />
             </section>
           )}
-          <QuestionSection title="Waiting for the agent" items={waiting} answered={needs.answered} />
+          <QuestionSection
+            title="Waiting for the agent"
+            items={waiting}
+            files={value.files}
+            answered={needs.answered}
+          />
           <PhoneNotifications user={value.user} />
           {closed.length > 0 && (
             <details
               open={anyUnconfirmed(workspace, closed) || closed.some((item) => item.id === linked.id) || undefined}
             >
               <summary>{earlier}</summary>
-              <QuestionSection title={earlier} items={closed} answered={needs.answered} />
+              <QuestionSection title={earlier} items={closed} files={value.files} answered={needs.answered} />
             </details>
           )}
         </div>

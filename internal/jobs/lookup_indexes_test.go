@@ -12,7 +12,8 @@ import (
 
 func TestLookupIndexUpgradeMatchesTheBaseline(t *testing.T) {
 	a, _, _, _, _ := progressFixture(t)
-	if _, err := a.store.DB().Exec(`DROP INDEX job_change_entries_recent;
+	if _, err := a.store.DB().Exec(`DROP TABLE job_files;
+ DROP INDEX job_change_entries_recent;
  DROP INDEX coordination_import_records_revision;
  UPDATE metadata SET value='24' WHERE key='schema:jobs';
  UPDATE metadata SET value='2' WHERE key='schema:coordination_import'`); err != nil {

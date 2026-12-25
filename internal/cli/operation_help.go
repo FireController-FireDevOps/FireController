@@ -127,7 +127,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Documentation = "docs/worker-focus.md"
 	case "jobs help":
 		out.Usage = "<bound launcher> jobs help"
-		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs log --help", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs question --help"}
+		out.Optional = []string{"jobs create --help", "jobs primary --help", "jobs primary-set --help", "jobs primary-clear --help", "jobs primary-history --help", "jobs assigned", "jobs read JOB_ID", "jobs status JOB_ID", "jobs revision JOB_ID REVISION", "jobs log --help", "jobs history --help", "jobs progress-history --help", "jobs update --help", "jobs checklist-item --help", "jobs changes --help", "jobs ask --help", "jobs file-add --help", "jobs file-read --help", "jobs file-remove --help", "jobs question --help"}
 		out.Semantics = []string{"Use jobs read for the full current standing brief and progress; jobs status and assigned are selection aids.", "jobs log is what happened on a job, newest first. jobs history contains private state snapshots including historical briefs; progress-history contains only archived progress. Each archive read is one bounded page with explicit continuation."}
 		out.Example = "<bound launcher> jobs history --help"
 		out.Documentation = "docs/development.md"
@@ -585,10 +585,28 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Semantics = []string{"Set only one existing item's completion. Use checklist revision from the current job read; no job revision or full checklist input is required. Other items, text and order remain unchanged.", "Unrelated job progress does not invalidate the checklist guard. A stale checklist revision is refused even if the boolean already matches; a current-revision no-op adds no history.", "For a dash-prefixed item ID, put options first, then -- JOB_ID ITEM_ID.", recovery}
 		out.Example = "<bound launcher> jobs checklist-item JOB_ID verify --done true --expect-checklist-revision 2 --key checklist-verify-1"
 		out.Documentation = "docs/job-progress.md"
+	case "jobs file-add":
+		out.Usage = "<bound launcher> jobs file-add JOB_ID --file PATH --caption TEXT --key KEY"
+		out.Required = []string{"JOB_ID", "--file PATH (PNG, JPEG or one HTML page, at most 1.5 MiB)", "--caption TEXT (one line that says what it shows)", "--key KEY"}
+		out.Semantics = []string{"Put a picture or a web page on a job for people to look at. To ask about it, pass the returned id to jobs ask --attach.", "Only people and agents on the project can open it. Never include secrets.", "Scripts, forms, links and anything loaded from elsewhere don't work in a page: put styles in it, and pictures as data: addresses.", "A job holds twelve files. They go thirty days after it is finished.", recovery}
+		out.Example = "<bound launcher> jobs file-add JOB_ID --file ./phone.png --caption \"Job page on a phone\" --key phone-picture-1"
+		out.Documentation = "docs/job-files.md"
+	case "jobs file-read":
+		out.Usage = "<bound launcher> jobs file-read JOB_ID FILE_ID --out PATH"
+		out.Required = []string{"JOB_ID", "FILE_ID (listed in files on jobs read)", "--out PATH (a new file)"}
+		out.Semantics = []string{"Save one picture or page from a job. An existing file is never replaced. No service writes."}
+		out.Example = "<bound launcher> jobs file-read JOB_ID FILE_ID --out ./phone.png"
+		out.Documentation = "docs/job-files.md"
+	case "jobs file-remove":
+		out.Usage = "<bound launcher> jobs file-remove JOB_ID FILE_ID --key KEY"
+		out.Required = []string{"JOB_ID", "FILE_ID", "--key KEY"}
+		out.Semantics = []string{"Remove a picture or page from a job for good. One that belongs to an unsettled question stays until the question is settled.", recovery}
+		out.Example = "<bound launcher> jobs file-remove JOB_ID FILE_ID --key remove-phone-picture-1"
+		out.Documentation = "docs/job-files.md"
 	case "jobs ask":
-		out.Usage = "<bound launcher> jobs ask JOB_ID --question TEXT --held-step TEXT|--whole-job --key KEY [--for PERSON|everyone] [--detail TEXT] [--option TEXT ...] [--recommended TEXT]"
+		out.Usage = "<bound launcher> jobs ask JOB_ID --question TEXT --held-step TEXT|--whole-job --key KEY [--for PERSON|everyone] [--detail TEXT] [--option TEXT ...] [--recommended TEXT] [--attach FILE_ID ...]"
 		out.Required = []string{"JOB_ID", "--question TEXT", "exactly one of --held-step TEXT or --whole-job", "--key KEY"}
-		out.Optional = []string{"--for PERSON|everyone", "--detail TEXT", "--option TEXT (two to four)", "--recommended TEXT (repeats one option)"}
+		out.Optional = []string{"--for PERSON|everyone", "--detail TEXT", "--option TEXT (two to four)", "--recommended TEXT (repeats one option)", "--attach FILE_ID (from jobs file-add; up to twelve)"}
 		out.Semantics = []string{"Ask the user something only they can decide. The answer comes back to the job's assignee as a message.", "It goes to the website inbox of whoever asked for the job, else of everyone on the project, and the first person to answer keeps it. When only one person can decide, name them with --for; roles people lists the names.", "--held-step names the one step that waits: carry on with the rest. --whole-job blocks the job until the question is settled.", "Picking an option settles the question. A typed answer waits until you accept it with jobs question.", recovery}
 		out.Example = "<bound launcher> jobs ask JOB_ID --question \"Which name should the page use?\" --option Home --option Overview --recommended Home --held-step \"Rename the page\" --key ask-page-name-1"
 		out.Documentation = "docs/job-questions.md"

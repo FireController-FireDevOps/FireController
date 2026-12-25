@@ -32,7 +32,7 @@ import {
 } from './data/build';
 import settings from './data/settings.json';
 import workStyles from './data/work-style.json';
-import { myQuestions, questionsOn } from './data/questions';
+import { filesOn, myQuestions, questionsOn } from './data/questions';
 import { publicProject, publicSnapshot } from './data/public';
 import { projects, switcherProjects } from './data/world';
 
@@ -240,6 +240,7 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     notes: { items: notes.slice(0, 5), has_more: false },
     blockers: job.blockers ?? [],
     questions: questionsOn(jobID(at, job.key)),
+    files: filesOn(jobID(at, job.key)),
     ...(questionsOn(jobID(at, job.key)).length ? { asked_by: myQuestions.user! } : {}),
     finish: finishOf(at, job),
     ...(workOf(at, job) && { work: workOf(at, job) }),

@@ -26,6 +26,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `DELETE /api/v1/projects/{project_id}` | private | manager | May act on an archived project. An exact receipt replay uses the credential and deleted project ID without a current project grant. |
 | `DELETE /api/v1/projects/{project_id}/browser-session` | private | public | Expires cookies using session selection and origin rules. A current grant is not required. |
 | `DELETE /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
+| `DELETE /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}` | client | write | |
 | `DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` | client | write | |
 | `GET /api/v1` | client | read | A current credential suffices. No project grant is required. |
 | `GET /api/v1/client-bundles` | client | read | A current credential suffices. No project grant is required. |
@@ -60,6 +61,8 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checklist/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints/latest` | client | read | |
+| `GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}` | client | read | |
+| `GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}/view` | private | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/log` | client | read | |
@@ -209,6 +212,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/cancel` | private | write | |
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/resume` | private | write | |
 | `POST /api/v1/projects/{project_id}/jobs` | client | write | |
+| `POST /api/v1/projects/{project_id}/jobs/{job_id}/files` | client | write | |
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/entries` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/import` | private | manager | |
@@ -373,6 +377,9 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `job_checklist_item_update` | write | |
 | `job_checklist_read` | read | |
 | `job_checklist_replace` | write | |
+| `job_file_add` | write | |
+| `job_file_read` | read | |
+| `job_file_remove` | write | |
 | `job_history` | read | |
 | `job_log_read` | read | |
 | `job_primary_history` | read | |

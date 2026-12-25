@@ -90,7 +90,10 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_log_read` | Required job_id and optional limit/cursor; one page of [what happened on the job](job-history.md), newest first. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
 | `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result, check, dropped](job-finish.md), [approved_work](job-state.md#approved-work) or [asked_by](job-state.md#who-asked-for-it) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
-| `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options, recommended and for_user. [Asks a person](job-questions.md) and returns a compact receipt. |
+| `job_file_add` | Required job_id, idempotency_key, caption and either html or image_base64. Puts a [picture or page](job-files.md) on the job and returns its ID. |
+| `job_file_read` | Required job_id and file_id, which `job_read` lists in files. A picture comes back as an image and a page as its HTML. |
+| `job_file_remove` | Required job_id, file_id and idempotency_key. Removes it for good. |
+| `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options, recommended, for_user and files (IDs from `job_file_add`). [Asks a person](job-questions.md) and returns a compact receipt. |
 | `job_question_update` | Required job_id, question_id, expected_revision, idempotency_key and action (accept, follow_up, withdraw or send_to); text to follow up or withdraw, for_user to send it to someone else. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |
 | `job_primary_history` | Optional same-project worker_id/limit/cursor; one page of the selected worker’s focus history, without switching actor identity. |

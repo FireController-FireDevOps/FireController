@@ -317,6 +317,7 @@ var baselineSchema = []string{
 	jobLogTableSQL,
 	jobLogJobIndexSQL,
 	jobRequestersTableSQL,
+	jobFilesTableSQL,
 	`CREATE TABLE worker_wake_locations (
  project_id TEXT NOT NULL,
  worker_id TEXT NOT NULL,
@@ -1378,7 +1379,7 @@ var baselineDomainVersions = map[string]int{
 	"inbox_attention":                   4,
 	"instance_health":                   14,
 	"job_progress_retention":            1,
-	"jobs":                              25,
+	"jobs":                              26,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,

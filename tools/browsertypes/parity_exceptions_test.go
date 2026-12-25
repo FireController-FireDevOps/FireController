@@ -25,6 +25,7 @@ var agentTypes = map[string]string{
 	"JobWriter":                     "JobWriter",
 	"JobQuestionReply":              "JobQuestionReply",
 	"JobQuestion":                   "JobQuestion",
+	"JobFile":                       "JobFile",
 	"QuestionReceipt":               "JobQuestionReceipt",
 	"JobLogEntry":                   "JobLogEntry",
 	"JobWork":                       "JobWork",
@@ -196,6 +197,7 @@ var websiteOnlyRoutes = map[string]string{
 	"POST page-questions/read":                               "by design: agents use the inbox (docs/page-questions.md)",
 	"GET my-questions":                                       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST my-questions/{question_id}/answers":                "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"GET jobs/{job_id}/files/{file_id}/view":                 "by design: what the website's pictures and frames load; agents read the file itself (docs/job-files.md)",
 	"POST my-profile":                                        "by design: only the signed-in user has these; agents read names with people_list (docs/job-questions.md)",
 	"GET question-devices":                                   "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices":                                  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
@@ -210,6 +212,7 @@ var websiteOnlyRoutes = map[string]string{
 
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
 var agentOnlyRoutes = map[string]string{
+	"GET jobs/{job_id}/files/{file_id}":               "by design: the website opens the same file through its view address (docs/job-files.md)",
 	"GET people":                                      "by design: agents look names up to address a question; the website shows them where they matter",
 	"GET outbox/{worker_id}":                          "by design: each message shows in the recipient's inbox and its conversation",
 	"GET messages/{message_id}/delivery":              "by design: each message shows in the recipient's inbox and its conversation",
