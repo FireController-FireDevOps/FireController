@@ -42,6 +42,7 @@ import {
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import { ProjectSettings } from './project-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
+import { ProjectNow } from './project-now';
 import { NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
@@ -1108,7 +1109,9 @@ export function ProjectPage() {
       />
     </>
   ) : (
-    <ProjectMap headerActions={actions} />
+    <ProjectMap headerActions={actions}>
+      <ProjectNow />
+    </ProjectMap>
   );
 }
 
