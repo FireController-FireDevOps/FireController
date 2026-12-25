@@ -271,7 +271,11 @@ func TestVisitorPagesFollowTheirSwitches(t *testing.T) {
 	f.publish(true, map[string]any{"jobs": true})
 	open("jobs", "active", "blocked", "workers")
 	f.publish(true, map[string]any{"workers": true})
-	open("workers", "finished", "workers", "worker", "roles")
+	f.sql(`INSERT INTO jobs(project_id,id,title,brief,status,revision,created_at,updated_at) VALUES(?,?,'Nobody has this','PRIVATE brief','active',1,'2026-12-20T00:00:00Z','2026-12-20T00:00:00Z')`, visitorProject, visitorJob(6))
+	open("workers", "active", "blocked", "finished", "workers", "worker", "roles")
+	if _, body := f.visit(pages["active"]); strings.Contains(body, "Nobody has this") || !strings.Contains(body, "Shown active job") {
+		t.Errorf("Workers alone shows only jobs that somebody has: %s", body)
+	}
 
 	f.publish(true, everySwitch)
 	f.sql(`INSERT INTO project_archives(project_id,archived_at,actor_id) VALUES(?,'2026-12-20T00:00:00Z','actor')`, visitorProject)

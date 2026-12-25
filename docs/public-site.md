@@ -1,6 +1,6 @@
 # Public Project Website
 
-**In short:** a project manager can publish a public page for a project, with an overview, roadmap and selected progress and review summaries, that anyone can open without signing in. Projects stay private until published, and private briefs, messages, notes and finding text are never shown. The rest of this page is the detailed reference.
+**In short:** a project manager can publish a public page for a project, that anyone can open without signing in. A manager can also [let visitors look round](#looking-round-as-a-visitor) the real pages, one switch at a time. Projects stay private until published, and briefs, messages, notes, inboxes and health are never shown. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -25,6 +25,8 @@ Public worker lanes and summary cards reuse the private Delivery lane/card prese
 Initial public-address resolution and snapshot loading use the same dimensionally stable public-page skeleton at desktop and narrow widths. Loading is announced accessibly without visible transient prose, a spinner or a retry button. A failed initial request offers retry; retry clears the failure while pending. Refresh retains the last good snapshot until its replacement is ready. An unavailable publication keeps the existing not-found or same-address sign-in behavior. Published-history loading uses a compact placeholder. These presentation states do not change publication, authentication or provider boundaries.
 
 ## Field boundary
+
+This is the boundary of the short page and its published history. [Looking round](#looking-round-as-a-visitor) has its own table.
 
 | Area | Public when explicitly selected | Authenticated workspace only |
 | --- | --- | --- |
@@ -57,6 +59,31 @@ Unpublishing immediately rejects subsequent anonymous data, history and event re
 A manager sets up the public page under **Settings > Public page**, signed in, without choosing a worker: name, one line, About and links. **Preview** shows the page exactly as visitors will see it, then **Publish** puts it up. **Take down** hides it again and keeps the text. A page published from Settings carries only those words, so it leaves out an older manifest's cards, worker lanes and review list; the form says so first.
 
 `confirmed_at` in the configuration is when someone last published or confirmed the text. Automatic review and job refreshes don't move it. A month later, managers see a line on the project's first page and in Settings. **It's still right** publishes the same text again, which changes only that time: `publication apply` with unchanged input does the same for agents.
+
+## Looking round as a visitor
+
+With one of these switches on, a signed-out visitor gets the real pages, read-only, in place of the short page. Each switch is off until a manager turns it on under **Settings > Public page**.
+
+| Switch | A visitor sees | Never sent |
+| --- | --- | --- |
+| Review queue and PR pages | Order, title, reviews, CI, scores, size, merge state, history | Limits, waits, buttons, routed findings, attempt details, who reviewed |
+| Findings from Hosted reviews | The finding, how serious it is, the commit that fixed it | Agents' reasons and proof notes |
+| Findings from CLI reviews | The same, once a commit fixed it. Until then the page only says it isn't fixed | The text of a finding that isn't fixed |
+| What changed | The note and when | The link to the job |
+| Jobs | Title, status, who has it, when it last moved; active and blocked jobs only | Brief, progress, checklist, questions, who made it, parked jobs |
+| Workers | Name, role, current and finished jobs; only workers with a role or a current job | About text, instructions, computer, wake details, inbox |
+
+The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
+
+**Review pages need a public GitHub repository.** The service asks GitHub every 10 minutes. If the repository is private, gone or replaced by another, its pages stop. If GitHub can't answer, the last yes counts for an hour.
+
+**How it works.** `GET /api/v1/public/projects/{slug}/view` says which pages are open. The pages below it answer from `internal/publicview`, which asks the signed-in route in process and builds a new answer from the table in `fields.go`. That table has a rule for every field; a field without one is never sent, and `TestEveryFieldHasARule` fails until someone decides. Before choosing `show`, ask whether a stranger may read anything an agent or a person could put there. Private IDs are replaced by ones that can't be traced back, and paging cursors are sealed. Nothing from the visitor's request goes along except the listed selectors.
+
+Visitors share one copy of each page for 30 seconds, so many visitors cost one read. A changed switch counts at once. Pages already open read the switches again every minute.
+
+**In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
+
+Settings with a `visitors` part can't be read by a version from before it. Turn every switch off before rolling back that far.
 
 ## Shared links
 
