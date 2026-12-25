@@ -4,6 +4,7 @@ import { healthVisible, openHealthNotice, useHeaderPopover } from './health-bann
 import type { HealthIssueList } from './api';
 import { QuestionCount } from './job-questions';
 import { useProjectHeading } from './presentation-context';
+import { deliveryHash, reviewQueueHeadHash } from './review-queue-navigation';
 import './project-tabs.css';
 
 type TabKey =
@@ -82,6 +83,9 @@ export function tabAt(home: string, pathname: string, reviewsSelected: boolean):
   return [...barTabs, ...moreTabs].find((key) => key !== 'delivery' && key === page);
 }
 
+/** On a phone the banner fills the first screen, so these tabs open below it, on every tap. */
+const phoneHash: Partial<Record<TabKey, string>> = { delivery: deliveryHash, reviews: reviewQueueHeadHash };
+
 export function ProjectTabs({
   home,
   pathname,
@@ -120,7 +124,7 @@ export function ProjectTabs({
   const link = (key: TabKey, icon?: ReactNode, onClick?: () => void) => (
     <Link
       key={key}
-      to={key === 'delivery' ? home : `${home}/${key}`}
+      to={(key === 'delivery' ? home : `${home}/${key}`) + ((phone && phoneHash[key]) || '')}
       className={at === key ? 'active' : undefined}
       aria-current={at !== key ? undefined : pathname === `${home}/${key}` || key === 'delivery' ? 'page' : 'location'}
       onClick={onClick}

@@ -1575,6 +1575,13 @@ textarea {
   top: 0;
   z-index: 20;
 }
+/* An iPhone's top inset runs well past its clock and camera cutout. Smaller
+   insets, as on an iPad, are used in full. */
+@supports (-webkit-touch-callout: none) {
+  .mast {
+    padding-top: max(min(28px, env(safe-area-inset-top, 0px)), calc(env(safe-area-inset-top, 0px) - 15px));
+  }
+}
 .header-utilities {
   display: flex;
   align-items: center;

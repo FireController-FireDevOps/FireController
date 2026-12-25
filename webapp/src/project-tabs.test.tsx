@@ -71,6 +71,12 @@ it('keeps four tabs in the phone bar and the others behind More', () => {
   expect(summary).not.toContain('active');
 });
 
+it('opens Delivery and the review queue below the banner on a phone', () => {
+  const { html } = tabs('', { phone: true });
+  expect(html).toContain('href="/projects/lantern#delivery-title"');
+  expect(html).toContain('href="/projects/lantern/reviews#review-queue-head"');
+});
+
 it('says which tab is open, also when it is behind More', () => {
   expect(tabs('/workers/worker_one', { phone: true }).html).toMatch(
     /class="active" aria-current="location"[^>]*href="\/projects\/lantern\/workers"/u,
