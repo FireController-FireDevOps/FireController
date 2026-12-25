@@ -85,7 +85,7 @@ fc reviews decide-batch EVIDENCE_ID --file /private/decisions.json --key DECISIO
 fc reviews fix-batch EVIDENCE_ID --file /private/fixes.json --key FIX_KEY
 ```
 
-The decision file is, for example, `{"expected_revision":0,"items":[{"finding":0,"disposition":"accepted","reason":"Verified against source and focused proof."},{"finding":2,"disposition":"rejected","reason":"The stated precondition cannot occur."}]}`. A fix file contains the same envelope with explicit fix items, such as `{"finding":0,"expected_sha":"","fix_sha":"0123456789abcdef0123456789abcdef01234567","proof_note":"Focused test and immutable source reference."}`. Use actual returned revision/index values and a verified fix commit. The adapters emit only the one receipt.
+The decision file is, for example, `{"expected_revision":0,"items":[{"finding":0,"disposition":"accepted","reason":"Verified against source and focused proof."},{"finding":2,"disposition":"rejected","reason":"The stated precondition cannot occur."}]}`. A fix file contains the same envelope with explicit fix items, such as `{"finding":0,"expected_sha":"","fix_sha":"0123456789abcdef0123456789abcdef01234567","proof_note":"Rejects empty names before saving."}`. Use actual returned revision/index values and the pushed fix commit. Don't wait for CI; it's a separate gate. The adapters emit only the one receipt.
 
 MCP exposes `review_findings_decide` and `review_findings_fix` with `evidence_id`, `idempotency_key`, `expected_revision` and the corresponding explicit bounded `items` array. Argument validation runs before credentials/network work. These tools retain the existing five-second command budget and unknown-outcome recovery rules. Single-finding controls remain available and use the same action validation and transaction-level guards.
 
@@ -117,7 +117,7 @@ fc reviews decide EVIDENCE_ID --key DECISION_KEY --expect-revision 0 --finding 0
 fc reviews fix EVIDENCE_ID --key FIX_KEY --expect-revision REVISION --finding 0 --expect-sha= --fix-sha COMMIT_SHA --proof 'Focused runtime proof and source reference.'
 ```
 
-Replace the uppercase placeholders with returned identities and the verified commit. The service finalizes source decisions when the completed review has no undecided findings. Recording fixes later preserves the original summary. Read the current revision before recording fix proof.
+Replace the uppercase placeholders with returned identities and the pushed fix commit. The service finalizes source decisions when the completed review has no undecided findings. Recording fixes later preserves the original summary. Read the current revision before recording a fix.
 
 `reviews evidence --help` and `reviews adjudication --help` explain these reads locally without loading profiles or contacting the service. Native evidence IDs are `review_evidence_` followed by exactly 32 lowercase hexadecimal characters; use the complete ID returned by the original operation. Invalid evidence IDs receive format-specific guidance, without echoing the submitted value.
 

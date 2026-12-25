@@ -262,9 +262,10 @@ func ForgetCIWait(ctx context.Context, tx *sql.Tx, scope core.Scope, worker stri
 	return err
 }
 
-// forgetCI drops a merged or closed PR's waits and announced results.
+// forgetCI drops a merged or closed PR's waits, announced results and the note
+// that only the review gate failed.
 func forgetCI(ctx context.Context, tx *sql.Tx, project string, number int64) error {
-	for _, table := range []string{"review_ci_waits", "review_ci_results"} {
+	for _, table := range []string{"review_ci_waits", "review_ci_results", "review_ci_gate_only_failures"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE project_id=? AND pull_number=?`, project, number); err != nil {
 			return err
 		}

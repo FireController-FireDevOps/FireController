@@ -140,6 +140,10 @@ var agentTypes = map[string]string{
 	"Computers":                     "internal/computers.List",
 	"PhoneAlert":                    "HealthPhoneAlert",
 	"PhoneAlertList":                "HealthPhoneAlertList",
+	"ReviewCITiming":                "ReviewCITiming",
+	"WorkerContact":                 "WorkerContact",
+	"WorkerPresence":                "WorkerPresence",
+	"WorkerWakeLocation":            "WakeLocation",
 }
 
 // websiteOnlyTypes have no agent equivalent.
@@ -166,9 +170,6 @@ var websiteOnlyTypes = map[string]string{
 	"DeliverySnapshot":     "by design: one-page board of workers, jobs and pause, which agents read separately",
 	"LatestCheckpoint":     "by design: superseded by job progress, which agents read",
 	"ReviewSnapshot":       "by design: header fields each agent review type already carries",
-	"WorkerContact":        "gap: whether a worker has an agent connected",
-	"WorkerPresence":       "gap: whether a worker has an agent connected",
-	"ReviewCITiming":       "gap: PR row detail",
 }
 
 // handWrittenPairs cover website types not generated from tools/browsertypes/config.go.
@@ -181,11 +182,8 @@ var handWrittenPairs = []struct{ name, pkg, goType, agent string }{
 
 // fieldExceptions are keyed "<side that lacks it> <website type>.<field>".
 var fieldExceptions = map[string]string{
-	"agents ReviewPullObservationHealth.ci_timing":       "gap: PR row detail",
-	"agents ReviewPullObservationHealth.ci_review_check": "gap: PR row detail",
-	"agents ReviewPullSummary.queue_position":            "by design: page position; agents read the queue in order",
-	"agents ReviewQueue.head_position":                   "by design: page position; agents read the queue in order",
-	"agents ReviewSourceRetry.timing_state":              "gap: sent to the website but unused; show it or drop it",
+	"agents ReviewPullSummary.queue_position": "by design: page position; agents read the queue in order",
+	"agents ReviewQueue.head_position":        "by design: page position; agents read the queue in order",
 }
 
 var websiteOnlyRoutes = map[string]string{
@@ -207,26 +205,24 @@ var websiteOnlyRoutes = map[string]string{
 	"GET reviews/queue-sorting":                              "by design: agents read the review.queue_sort setting",
 	"GET reviews/routed-findings":                            "by design: agents list routes and obligations separately",
 	"POST reviews/pulls/{pull_number}/merge":                 "by design: the user merges",
-	"GET reviews/pulls/{number}/hosted-attempt/{attempt_id}": "gap: what each PR review lane is waiting for",
-	"GET workers/presence":                                   "gap: whether a worker has an agent connected",
+	"GET reviews/pulls/{number}/hosted-attempt/{attempt_id}": "by design: raw detail of one Hosted request for a user looking into it; agents read its state in reviews progress",
 }
 
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
 var agentOnlyRoutes = map[string]string{
 	"GET people":                                      "by design: agents look names up to address a question; the website shows them where they matter",
-	"GET outbox/{worker_id}":                          "gap: sent messages and whether they were answered",
-	"GET messages/{message_id}/delivery":              "gap: sent messages and whether they were answered",
+	"GET outbox/{worker_id}":                          "by design: each message shows in the recipient's inbox and its conversation",
+	"GET messages/{message_id}/delivery":              "by design: each message shows in the recipient's inbox and its conversation",
 	"GET messages/{message_id}":                       "by design: the conversation page shows the message",
 	"GET jobs/{job_id}/progress/history":              "by design: the job's History shows the same updates",
-	"GET jobs/{job_id}/history":                       "gap: who wrote a job's instructions, and its earlier versions",
-	"GET jobs/{job_id}/history/{revision}":            "gap: who wrote a job's instructions, and its earlier versions",
-	"GET vars/{key}":                                  "gap: operator variables",
-	"GET tracking/*":                                  "gap: milestones and tracked items have no page (planned in docs/tracking.md)",
-	"GET vars":                                        "gap: operator variables",
-	"GET vars/{key}/history":                          "gap: operator variables",
-	"GET wake/report":                                 "gap: whether and how an agent can be woken",
-	"GET workers/{worker_id}/wake-location":           "gap: whether and how an agent can be woken",
-	"GET reviews/lanes/*":                             "gap: why a review lane skipped a PR",
+	"GET jobs/{job_id}/history":                       "by design: audit detail behind the job's History; the job shows who wrote its brief",
+	"GET jobs/{job_id}/history/{revision}":            "by design: audit detail behind the job's History; the job shows who wrote its brief",
+	"GET tracking/*":                                  "gap: milestones and tracked items wait for the new project page (docs/tracking.md)",
+	"GET wake/report":                                 "by design: a count of wake causes for tuning noisy wakes; the worker page shows whether it can be woken (docs/worker-wake.md)",
+	"GET reviews/lanes/*":                             "by design: diagnostics behind the queue's next review and its reason",
+	"GET vars":                                        "gap: operator variables, which nobody has set; removing them waits for the user",
+	"GET vars/{key}":                                  "gap: operator variables, which nobody has set; removing them waits for the user",
+	"GET vars/{key}/history":                          "gap: operator variables, which nobody has set; removing them waits for the user",
 	"GET reviews/activity":                            "gap: review counts per hour",
 	"GET reviews/pulls/{pull_number}/following":       "by design: audit detail behind pages that show the current state",
 	"GET jobs/{job_id}/summary/history":               "by design: audit detail behind pages that show the current state",
@@ -300,24 +296,20 @@ var dynamicAgentPaths = map[string][]string{
 
 // unshownFields are website response fields no page uses.
 var unshownFields = map[string]string{
-	"Job.created_by":                                "gap: who wrote a job's instructions, and its earlier versions",
 	"Job.summary_revision":                          "by design: sent only when an agent asks, to guard its what_changed edit; the website doesn't write summaries",
-	"Job.instructions_by":                           "gap: who wrote a job's instructions, and its earlier versions",
+	"WorkerWakeLocation.host_wake":                  "by design: an old option that no longer changes anything (docs/worker-wake.md)",
+	"InboxItemAttention.inactive":                   "by design: marks a notice whose PR closed; the inbox already leaves it out of what needs attention",
+	"ConversationPage.root_message_id":              "by design: the page shows the conversation from its first message",
+	"ReviewPullObservationHealth.hosted_checked_at": "by design: the row shows when a check fails, not when each one last ran",
+	"ReviewScheduling.authorizing_worker_id":        "by design: a record of who turned automatic reviews on; agents need it to repair access",
+	"ReviewActivityEvidence.check_finished_at":      "by design: evidence for working out a stalled review; the row shows its stage",
+	"ReviewActivityEvidence.check_stopped":          "by design: evidence for working out a stalled review; the row shows its stage",
+	"ReviewActivityEvidence.publication_retained":   "by design: evidence for working out a stalled review; the row shows its stage",
+	"ReviewPullSummary.priority_promoted":           "by design: the website shows each Priority mark and the resulting order (docs/review-scheduling.md)",
+	"ReviewSourceReadiness.merge_gate_hold":         "by design: sent only to agents that ask; the website shows the hold on the PR row",
+	"ReviewSourceCISummary.selected_commit_sha":     "by design: the exact inputs of the CI verdict the page shows",
+	"ReviewSourceCISummary.merge_state":             "by design: the exact inputs of the CI verdict the page shows",
+	"ReviewSourceCISummary.satisfied":               "by design: the exact inputs of the CI verdict the page shows",
+	"BackupHealthRow.last_transfer_at":              "gap: when an offsite backup was copied",
 	"WorkerInbox.waiting_since":                     "by design: the list is already in this order",
-	"DeliveryProgress.summary_truncated":            "gap: sent to the website but unused; show it or drop it",
-	"DeliveryProgress.next_truncated":               "gap: sent to the website but unused; show it or drop it",
-	"InboxItemAttention.inactive":                   "gap: sent to the website but unused; show it or drop it",
-	"ConversationPage.root_message_id":              "gap: sent to the website but unused; show it or drop it",
-	"ReviewPullObservationHealth.hosted_checked_at": "gap: sent to the website but unused; show it or drop it",
-	"ReviewScheduling.authorizing_worker_id":        "gap: sent to the website but unused; show it or drop it",
-	"BackupHealthRow.last_transfer_at":              "gap: sent to the website but unused; show it or drop it",
-	"ReviewActivityEvidence.check_finished_at":      "gap: sent to the website but unused; show it or drop it",
-	"ReviewActivityEvidence.check_stopped":          "gap: sent to the website but unused; show it or drop it",
-	"ReviewActivityEvidence.publication_retained":   "gap: sent to the website but unused; show it or drop it",
-	"ReviewSourceRetry.timing_state":                "gap: sent to the website but unused; show it or drop it",
-	"ReviewPullSummary.priority_promoted":           "gap: sent to the website but unused; show it or drop it",
-	"ReviewSourceReadiness.merge_gate_hold":         "gap: sent to the website but unused; show it or drop it",
-	"ReviewSourceCISummary.selected_commit_sha":     "gap: sent to the website but unused; show it or drop it",
-	"ReviewSourceCISummary.merge_state":             "gap: sent to the website but unused; show it or drop it",
-	"ReviewSourceCISummary.satisfied":               "gap: sent to the website but unused; show it or drop it",
 }

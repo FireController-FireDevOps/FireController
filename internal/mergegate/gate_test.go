@@ -264,7 +264,7 @@ func TestMergeGatePublishesAcrossBaseAdvance(t *testing.T) {
 	}
 	f.reconcile(t, gate)
 	pending := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge])
-	if pending.State != "pending" || !strings.Contains(pending.Description, "previous base") ||
+	if pending.State != "pending" || !strings.Contains(pending.Description, "an older main") ||
 		len(gate.ledger) != 0 || f.statuses[original].Conclusion != "" || len(f.ciReads) != 1 {
 		t.Fatalf("expected previous-base pending and no CI credit: %+v, statuses %+v, CI reads %v", pending, f.statuses, f.ciReads)
 	}
@@ -337,7 +337,7 @@ func TestMergeGateAcceptsPreviousBaseOnlyWhenConfigured(t *testing.T) {
 	strict.changeCandidate = previous
 	strict.reconcile(t, &Reconciler{})
 	if p := githubStatusPayload(strict.repo.FullName, strict.statuses[staleMerge]); p.State != "pending" ||
-		!strings.Contains(p.Description, "previous base") || len(strict.ciReads) != 0 {
+		!strings.Contains(p.Description, "an older main") || len(strict.ciReads) != 0 {
 		t.Fatalf("default gate accepted a previous base: %+v, CI reads %v", p, strict.ciReads)
 	}
 }
@@ -372,7 +372,7 @@ func TestMergeGateAcceptsProvablyIdenticalPreviousBase(t *testing.T) {
 			change(f)
 			f.reconcile(t, &Reconciler{})
 			if p := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge]); p.State != "pending" ||
-				!strings.Contains(p.Description, "previous base") || len(f.ciReads) != 0 {
+				!strings.Contains(p.Description, "an older main") || len(f.ciReads) != 0 {
 				t.Fatalf("an unproven older test merge was accepted: %+v, CI reads %v", p, f.ciReads)
 			}
 		})
@@ -409,7 +409,7 @@ func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
 	f.badReview, f.badCI = 1, 2
 	f.reconcile(t, gate)
 	if status := f.statuses[sha]; status.ExternalID != approved.ExternalID || status.Conclusion != "failure" ||
-		!strings.Contains(status.Summary, "required native CI failed for #2") {
+		!strings.Contains(status.Summary, "PR #2 — a required CI check failed") {
 		t.Fatalf("pending review masked the shared native CI failure: %+v", status)
 	}
 	f.badReview, f.badCI = 0, 0
@@ -428,15 +428,15 @@ func TestMergeGatePublishesSpecificReviewHold(t *testing.T) {
 		want    string
 		failed  bool
 	}{
-		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — required reviews are still due, a review result still needs to be recorded."},
+		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — required reviews are still due, a finished review still needs its result or findings dealt with."},
 		{name: "running review", reasons: []string{"review_operation_pending"}, want: "Held: PR #1 — a review is running or queued."},
-		{name: "waiting for evidence during recheck", reasons: []string{"review_evidence_pending"}, recheck: true, want: "Held: PR #1 — a review result still needs to be recorded."},
-		{name: "routed findings", reasons: []string{"routed_findings_pending"}, want: "Held: PR #1 — routed findings are waiting.", failed: true},
-		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review obligations are open.", failed: true},
-		{name: "configuration changed during recheck", reasons: []string{"review_configuration_changed"}, recheck: true, want: "Held: PR #1 — review configuration or policy changed during proof.", failed: true},
-		{name: "policy", reasons: []string{"review_policy_unconfigured"}, want: "Held: PR #1 — review policy is missing or incomplete.", failed: true},
-		{name: "read error", readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be read."},
-		{name: "recheck error", recheck: true, readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be reread during proof."},
+		{name: "waiting for evidence during recheck", reasons: []string{"review_evidence_pending"}, recheck: true, want: "Held: PR #1 — a finished review still needs its result or findings dealt with."},
+		{name: "routed findings", reasons: []string{"routed_findings_pending"}, want: "Held: PR #1 — findings sent here from other PRs still need dealing with.", failed: true},
+		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review work carried over to this PR is unfinished.", failed: true},
+		{name: "configuration changed during recheck", reasons: []string{"review_configuration_changed"}, recheck: true, want: "Held: PR #1 — review settings changed during the check; it will check again.", failed: true},
+		{name: "policy", reasons: []string{"review_policy_unconfigured"}, want: "Held: PR #1 — this project's review settings are missing or incomplete.", failed: true},
+		{name: "read error", readErr: errors.New("private read diagnostic"), want: "Held: PR #1 — FireController could not read its own review records; it will try again."},
+		{name: "recheck error", recheck: true, readErr: errors.New("private read diagnostic"), want: "Held: PR #1 — FireController could not read its own review records; it will try again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateFixture()
@@ -512,17 +512,17 @@ func TestMergeGateNativeCIHoldStatus(t *testing.T) {
 		state   string
 		message string
 	}{
-		{name: "running check", proof: func(proof *reviewprovider.CIObservation) { proof.State = "pending" }, state: "pending", message: "required native CI is still running or queued"},
+		{name: "running check", proof: func(proof *reviewprovider.CIObservation) { proof.State = "pending" }, state: "pending", message: "PR #1 — required CI checks are still running"},
 		{name: "missing check in running workflow", proof: func(proof *reviewprovider.CIObservation) {
 			proof.State, proof.Reason = "unproven", "ci_required_checks_unproven"
 			proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: "unproven", Reason: "ci_required_check_missing"}}
 			proof.Actions = &reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{Event: "pull_request", Status: "in_progress"}}}
-		}, state: "pending", message: "required native CI is still running or queued"},
-		{name: "unverified result", proof: func(proof *reviewprovider.CIObservation) { proof.State = "unproven" }, state: "pending", message: "native CI is unproven"},
+		}, state: "pending", message: "PR #1 — required CI checks are still running"},
+		{name: "unverified result", proof: func(proof *reviewprovider.CIObservation) { proof.State = "unproven" }, state: "pending", message: "PR #1 — FireController could not read the CI results from GitHub"},
 		{name: "terminal failure alongside unproven check", proof: func(proof *reviewprovider.CIObservation) {
 			proof.State = "unproven"
 			proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: "unproven"}, {State: "failed"}}
-		}, state: "failure", message: "required native CI failed"},
+		}, state: "failure", message: "PR #1 — a required CI check failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateFixture()

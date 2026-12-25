@@ -19,7 +19,8 @@ import type { ReviewProgressItem } from './review-progress';
 import { currentNextReviews, type NextReviews } from './next-reviews';
 import { useNextReviews } from './next-reviews-view';
 import { useReviewQueueFrame } from './review-frame-view';
-import { reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
+import { scrollBelowHeader } from './reading-position';
+import { deliveryHash, reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
 
 export { selectMergeHead } from './review-queue-navigation';
 
@@ -107,6 +108,11 @@ function DeliveryProsePreview({
 }
 function ProgressPreview({ job }: { job: DeliveryJob }) {
   const parked = job.status === 'parked';
+  const truncated = {
+    summary: job.progress.summary_truncated,
+    next: job.progress.next_truncated,
+    blocker: job.progress.blocker_truncated,
+  };
   return (
     <div className="delivery-checkpoint">
       {(['summary', 'next', 'blocker'] as const).map(
@@ -119,7 +125,7 @@ function ProgressPreview({ job }: { job: DeliveryJob }) {
               <strong className="delivery-checkpoint-label">
                 {field === 'summary' ? 'Progress' : field === 'next' ? 'Next' : parked ? 'Parked reason' : 'Blocker'}:
               </strong>{' '}
-              <DeliveryProsePreview value={job.progress[field]} truncated={job.progress[`${field}_truncated`]} />
+              <DeliveryProsePreview value={job.progress[field]} truncated={truncated[field]} />
             </div>
           ),
       )}
@@ -357,6 +363,12 @@ export function Delivery() {
     'delivery',
   ]);
   const navigationType = useNavigationType();
+  const heading = useRef<HTMLDivElement>(null);
+  // Each tap on the tab jumps. A reload or Back keeps the reader's own place.
+  useEffect(() => {
+    if (location.hash === deliveryHash && navigationType !== 'POP' && heading.current)
+      scrollBelowHeader(heading.current, 'delivery-title');
+  }, [location.key, location.hash, navigationType]);
   const [retainedDepth, setRetainedDepth, windowSaved] = useReloadWindow(
     scope,
     0,
@@ -404,7 +416,7 @@ export function Delivery() {
       data-browser-busy={board.busy}
       data-browser-window-unsafe={board.depth > 0 && (!windowSaved || !validWindowDepth(board.depth))}
     >
-      <div className="delivery-section-heading tab-heading">
+      <div ref={heading} className="delivery-section-heading tab-heading" data-reading-anchor="delivery-title">
         <h2 id="delivery-title">Delivery</h2>
         <Link className="review-details-link" to={`${home}/jobs`}>
           Manage jobs ↗

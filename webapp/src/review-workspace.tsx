@@ -66,6 +66,7 @@ import { RestoringReadingPosition, scrollToReadingTarget } from './reading-posit
 import {
   ReviewFragmentNavigation,
   firstReviewProgressByPull,
+  reviewQueueEntryHash,
   reviewQueueHeadHash,
   reviewQueueHeadCursor,
   reviewQueueHeadTarget,
@@ -1236,7 +1237,7 @@ export function ReviewQueueView({ history = false }: { history?: boolean }) {
   // between routes that reuse this component type.
   const location = useLocation();
   const { follow } = useContext(ReviewFragmentNavigation);
-  const hash = follow ? location.hash : '';
+  const hash = reviewQueueEntryHash(location, useNavigationType(), follow);
   const requestedViews = new URLSearchParams(location.search).getAll('view');
   const requestedView = requestedViews.length === 1 ? requestedViews[0] : undefined;
   const selectedView = history
@@ -1247,8 +1248,8 @@ export function ReviewQueueView({ history = false }: { history?: boolean }) {
       ? 'active'
       : 'recent';
   const jumpToHead = !history && hash === reviewQueueHeadHash;
-  // A head jump starts at the current first page, including repeated clicks
-  // and reloads after a reader paginated to retained historical observations.
+  // A head jump starts at the current first page, including repeated clicks. A
+  // reload repeats the one its address names, but not a tap on the phone's tab.
   return (
     <ReviewQueueWindow
       key={`${selectedView}:${jumpToHead ? location.key : ''}`}
@@ -1754,7 +1755,7 @@ export function ReviewAttempts({
   const expected = archive.expected;
   return (
     <section className="panel review-attempts" aria-label={`PR #${number} attempts`}>
-      <details>
+      <details className="fold">
         <summary>Attempts ({expected})</summary>
         {!!archive.error && (
           <ReadState error={archive.error} loading={false} empty={false}>
@@ -1934,7 +1935,7 @@ export function ReviewPullView() {
               }
             />
             <footer className="review-detail-technical">
-              <details className="review-comparison-details">
+              <details className="fold review-comparison-details">
                 <summary>Comparison and source details</summary>
                 <dl className="review-ref-grid">
                   <div>
@@ -2699,9 +2700,10 @@ function ReviewLane({
         ? stackBadge
         : waitingForParent
           ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
-          : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
+          : candidateBadge?.text === 'Fixes pending' && !historical
             ? // The lane's own fixes come before another PR's turn, which moves
-              // to the second line (Ben, 20 Dec 2026).
+              // to the second line (Ben, 20 Dec 2026), and before a closed or
+              // used-up lane, which looks finished only once nothing is owed.
               candidateBadge
             : resultStatus
               ? // Result statuses stay on their cards, but a lane still owing
@@ -2959,6 +2961,7 @@ function ReviewLane({
     tone: currentObligation ? 'waiting' : laneTone,
     history: lastStopDetail,
     fixesDue,
+    earlierFixes,
     adjudication: ownAdjudication,
     after,
   };
@@ -3982,16 +3985,12 @@ function ReviewRunHeading({
         <ReviewRunFacts run={run} />
       </p>
       {run.found > 0 && (
-        <div className="review-run-counts">
-          <Chip large>
-            Found: <strong>{run.found}</strong>
-          </Chip>
-          {[...severities].map(([name, count]) => (
-            <Chip key={name} large tone={name.startsWith('Major') ? 'bad' : name.startsWith('Minor') ? 'due' : 'plain'}>
-              {name}: <strong>{count}</strong>
-            </Chip>
-          ))}
-          <p className="review-run-decided">
+        <>
+          <p className="review-run-tally">
+            <span>
+              Found: <strong>{run.found}</strong>
+            </span>
+            <DetailGap />
             <span title={changed}>
               Accepted: <strong>{accepted}</strong>
               {changed && ` (was ${run.accepted})`}
@@ -4005,7 +4004,18 @@ function ReviewRunHeading({
               Routed: <strong>{routed}</strong>
             </span>
           </p>
-        </div>
+          <div className="review-run-severities">
+            {[...severities].map(([name, count]) => (
+              <Chip
+                key={name}
+                large
+                tone={name.startsWith('Major') ? 'bad' : name.startsWith('Minor') ? 'due' : 'plain'}
+              >
+                {name}: <strong>{count}</strong>
+              </Chip>
+            ))}
+          </div>
+        </>
       )}
     </header>
   );

@@ -128,6 +128,7 @@ async function readEverything(at: DemoProject): Promise<void> {
     );
     await keep(api.workerPause(id), 'WorkerPause');
     await api.workerPauseHistory(id, pageOf);
+    await keep(api.workerWakeLocation(id), 'WorkerWakeLocation');
     await api.workerRoleBrief(id);
     await api.workerRetirement(id);
     const inbox = await keep(

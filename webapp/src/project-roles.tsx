@@ -1,22 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import type { ProjectRole } from './types';
 import { DetailGap } from './detail-separator';
+import { WorkerLink, WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
+import { roleWords } from './worker-inboxes';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
 const roleNamePattern = /^[a-z][a-z0-9-]{0,62}$/u;
 
 type MoveInput = { actor: string; role: string; expectedRevision: number; workerId: string };
-
-const stateLabel: Record<ProjectRole['state'], string> = {
-  held: 'held',
-  vacant: 'vacant',
-  vacant_holder_retired: 'vacant (holder retired)',
-};
 
 // What each built-in role receives, and who does when it is empty.
 const roleReceives: Record<string, string> = {
@@ -36,8 +32,16 @@ export function listedRoles(roles: ProjectRole[]): ProjectRole[] {
 }
 
 // Project roles: named responsibilities that each point at one worker; see
-// docs/project-roles.md. Shown on a worker's details with a move control.
-export function ProjectRolesPanel({ workerId, editable }: { workerId: string; editable: boolean }) {
+// docs/project-roles.md. Shows this worker's; the project's others are folded, to move here.
+export function ProjectRolesPanel({
+  workerId,
+  name: workerName = 'this worker',
+  editable,
+}: {
+  workerId: string;
+  name?: string;
+  editable: boolean;
+}) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const queryKey = [...key, 'project-roles'];
@@ -61,6 +65,11 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
     },
   );
   const conflict = action.error instanceof ApiError && action.error.code === 'role_revision_conflict';
+  const refetch = roles.refetch;
+  // The change was refused because the role changed, so read it again: the event feed may have missed it.
+  useEffect(() => {
+    if (conflict) void refetch();
+  }, [conflict, action.error, refetch]);
   const actor = session.worker?.id ?? '';
   const move = (role: ProjectRole | undefined, roleName: string, target: string) => {
     if (!editable) return;
@@ -77,78 +86,102 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
       workerId,
     );
   }
-  const held = roles.data?.filter((role) => role.worker_id === workerId) ?? [];
+  const listed = roles.data && listedRoles(roles.data);
+  const held = listed?.filter((role) => role.worker_id === workerId) ?? [];
+  const others = listed?.filter((role) => role.worker_id !== workerId) ?? [];
+  const row = (role: ProjectRole, mine: boolean) => (
+    <li key={role.role}>
+      <div className="project-role">
+        <div>
+          <strong>{roleWords(role.role)}</strong>
+          {!mine && (
+            <p className="item-meta">
+              {role.state === 'held' ? (
+                <span>
+                  Held by <WorkerLink id={role.worker_id} />
+                </span>
+              ) : (
+                'Nobody'
+              )}
+              {role.state === 'vacant_holder_retired' && ', its worker was retired'}
+            </p>
+          )}
+          {roleReceives[role.role] && <p className="item-meta">{roleReceives[role.role]}</p>}
+        </div>
+        <div className="project-role-actions">
+          {editable && (
+            <button type="button" disabled={action.busy} onClick={() => move(role, role.role, mine ? '' : workerId)}>
+              {mine ? 'Remove' : 'Move here'}
+              <span className="visually-hidden"> {roleWords(role.role)}</span>
+            </button>
+          )}
+          {role.revision > 0 && (
+            <button
+              type="button"
+              className="text-button"
+              aria-expanded={history === role.role}
+              onClick={() => setHistory(history === role.role ? '' : role.role)}
+            >
+              {history === role.role ? 'Hide history' : 'History'}
+              <span className="visually-hidden"> of {roleWords(role.role)}</span>
+            </button>
+          )}
+        </div>
+      </div>
+      {history === role.role && <RoleHistory key={role.role} role={role.role} />}
+    </li>
+  );
   return (
     <section className="panel project-roles">
-      <p className="eyebrow">Roles</p>
+      <h3>Roles</h3>
       <ReadState error={roles.error} loading={roles.isPending} empty={false}>
         {roles.data && (
           <>
-            {held.length === 0 && <p className="empty-line">This worker holds no project role.</p>}
-            <ul className="project-role-list">
-              {listedRoles(roles.data).map((role) => (
-                <li key={role.role}>
-                  <strong>{role.role}</strong>{' '}
-                  {role.state !== 'held' && <span className="badge">{stateLabel[role.state]}</span>}
-                  {role.worker_id && <span className="item-meta">{role.worker_id}</span>}
-                  {roleReceives[role.role] && <p className="item-meta">{roleReceives[role.role]}</p>}
-                  {editable && role.worker_id !== workerId && (
-                    <button type="button" disabled={action.busy} onClick={() => move(role, role.role, workerId)}>
-                      Move to this worker
-                    </button>
-                  )}
-                  {editable && role.worker_id === workerId && (
-                    <button type="button" disabled={action.busy} onClick={() => move(role, role.role, '')}>
-                      Vacate
-                    </button>
-                  )}
-                  {role.revision > 0 && (
+            {held.length ? (
+              <ul className="project-role-list">{held.map((role) => row(role, true))}</ul>
+            ) : (
+              <p className="empty-line">None</p>
+            )}
+            {(editable || others.length > 0 || name !== '') && (
+              <details className="project-role-others">
+                <summary>{editable ? `Give ${workerName} a role` : 'Other roles in this project'}</summary>
+                <ul className="project-role-list">{others.map((role) => row(role, false))}</ul>
+                {(editable || name !== '') && (
+                  <form
+                    className="browser-action-form"
+                    data-browser-dirty={name !== ''}
+                    data-browser-busy={action.busy}
+                    onSubmit={submit}
+                  >
+                    <label>
+                      New role
+                      <input
+                        value={name}
+                        placeholder="review-queue-owner"
+                        pattern="[a-z][a-z0-9\-]{0,62}"
+                        aria-invalid={name.trim() !== '' && !roleNamePattern.test(name.trim())}
+                        disabled={action.busy}
+                        onChange={(event) => {
+                          action.clearNotice();
+                          setName(event.target.value);
+                        }}
+                      />
+                    </label>
+                    {name.trim() !== '' && !roleNamePattern.test(name.trim()) && (
+                      <p className="notice" role="alert">
+                        Use a lowercase letter followed by up to 62 lowercase letters, digits or hyphens.
+                      </p>
+                    )}
                     <button
-                      type="button"
-                      aria-expanded={history === role.role}
-                      onClick={() => setHistory(history === role.role ? '' : role.role)}
+                      className="primary"
+                      type="submit"
+                      disabled={!editable || action.busy || !roleNamePattern.test(name.trim())}
                     >
-                      {history === role.role ? 'Hide history' : 'Role history'}
+                      {action.busy ? 'Saving…' : 'Add role'}
                     </button>
-                  )}
-                  {history === role.role && <RoleHistory key={role.role} role={role.role} />}
-                </li>
-              ))}
-            </ul>
-            {(editable || name !== '') && (
-              <form
-                className="browser-action-form"
-                data-browser-dirty={name !== ''}
-                data-browser-busy={action.busy}
-                onSubmit={submit}
-              >
-                <label>
-                  Give this worker a role
-                  <input
-                    value={name}
-                    placeholder="coordinator, review-queue-owner…"
-                    pattern="[a-z][a-z0-9\-]{0,62}"
-                    aria-invalid={name.trim() !== '' && !roleNamePattern.test(name.trim())}
-                    disabled={action.busy}
-                    onChange={(event) => {
-                      action.clearNotice();
-                      setName(event.target.value);
-                    }}
-                  />
-                </label>
-                {name.trim() !== '' && !roleNamePattern.test(name.trim()) && (
-                  <p className="notice" role="alert">
-                    Use a lowercase letter followed by up to 62 lowercase letters, digits or hyphens.
-                  </p>
+                  </form>
                 )}
-                <button
-                  className="primary"
-                  type="submit"
-                  disabled={!editable || action.busy || !roleNamePattern.test(name.trim())}
-                >
-                  {action.busy ? 'Saving…' : 'Assign role'}
-                </button>
-              </form>
+              </details>
             )}
           </>
         )}
@@ -181,15 +214,15 @@ function RoleHistory({ role }: { role: string }) {
     refetchOnMount: 'always',
   });
   return (
-    <div className="brief">
-      <h3>{role} role history</h3>
+    <div className="project-role-history">
+      <h4>History of {roleWords(role)}</h4>
       <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
         <ul>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
-              <strong>Revision {row.revision}</strong>: {row.worker_id || 'Vacant'}{' '}
+              <strong>{row.worker_id ? <WorkerName id={row.worker_id} /> : 'Nobody'}</strong>{' '}
               <span className="item-meta">
-                Changed by {row.actor_worker_id || row.actor_id}
+                by {row.actor_worker_id ? <WorkerName id={row.actor_worker_id} /> : row.actor_id}
                 <DetailGap />
                 <RelativeTime value={row.created_at} />
               </span>
@@ -197,7 +230,9 @@ function RoleHistory({ role }: { role: string }) {
           ))}
         </ul>
       </ReadState>
-      <Pager paging={paging} page={query.data} label="role history" busy={query.isFetching} />
+      {(paging.number > 1 || query.data?.has_more) && (
+        <Pager paging={paging} page={query.data} label="role history" busy={query.isFetching} />
+      )}
     </div>
   );
 }

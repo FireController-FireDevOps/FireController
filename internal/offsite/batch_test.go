@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -111,7 +112,7 @@ func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
 	for i, dest := range skipped.Destinations {
 		got := state(t, cs[i])
 		var expected Status
-		wantResult := Result{State: "unchanged", SourceInstanceID: cs[i].InstanceID}
+		wantResult := Result{State: backuphealth.WaitingForBackup, SourceInstanceID: cs[i].InstanceID}
 		var wantPuts map[string]int
 		if i == 0 {
 			expected = before
@@ -120,7 +121,7 @@ func TestBatchSkipsStaleSchemaUntilFreshBackupArrives(t *testing.T) {
 		}
 		remote := ts[i].(*memoryTransport)
 		if dest.Reason != "" || dest.Result != wantResult ||
-			got.LastAttempt == nil || got.LastAttempt.State != "unchanged" || got.LastAttempt.Reason != "" ||
+			got.LastAttempt == nil || got.LastAttempt.State != backuphealth.WaitingForBackup || got.LastAttempt.Reason != "" ||
 			got.Pending != nil || !reflect.DeepEqual(got.LastSuccess, expected.LastSuccess) || !slices.Equal(got.Owned, expected.Owned) ||
 			!maps.Equal(remote.puts, wantPuts) || remote.deletes != 0 {
 			t.Fatal("skipped source changed transfer state", dest, got)

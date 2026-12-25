@@ -1,9 +1,10 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { healthVisible, openHealthNotice, useHeaderPopover } from './health-banner';
+import { healthVisible, openHealthNotice, useHeaderPopover, useNoticePlacement } from './health-banner';
 import type { HealthIssueList } from './api';
 import { QuestionCount } from './job-questions';
 import { useProjectHeading } from './presentation-context';
+import { deliveryHash, queueHeadTap } from './review-queue-navigation';
 import './project-tabs.css';
 
 type TabKey =
@@ -109,7 +110,9 @@ export function ProjectTabs({
     settings: 'Settings',
   };
   const at = tabAt(home, pathname, reviewsSelected);
-  const notice = openHealthNotice(health);
+  // The header stays in view and shows the same issues, except as bars, which scroll away.
+  const inHeader = useNoticePlacement() !== 'bars';
+  const notice = inHeader ? '' : openHealthNotice(health);
   const mark = notice && (
     <span className="health-mark">
       <span aria-hidden="true">!</span>
@@ -120,7 +123,9 @@ export function ProjectTabs({
   const link = (key: TabKey, icon?: ReactNode, onClick?: () => void) => (
     <Link
       key={key}
-      to={key === 'delivery' ? home : `${home}/${key}`}
+      // On a phone the banner fills the first screen, so these two open below it, on every tap.
+      to={key === 'delivery' ? home + (phone ? deliveryHash : '') : `${home}/${key}`}
+      state={phone && key === 'reviews' ? queueHeadTap : undefined}
       className={at === key ? 'active' : undefined}
       aria-current={at !== key ? undefined : pathname === `${home}/${key}` || key === 'delivery' ? 'page' : 'location'}
       onClick={onClick}

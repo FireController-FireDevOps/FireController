@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { retainedJobID, retainedPrimaryID } from './api';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
@@ -25,6 +25,7 @@ import { RelativeTime } from './relative-time';
 import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerNameEditor } from './worker-name-editor';
+import { WorkerWake } from './worker-wake';
 import { ApiError } from './api';
 import { sessionIdentity, terminalBrowserSession } from './browser-session';
 
@@ -42,38 +43,46 @@ export function notesPath(home: string, filters: { worker_id?: string; job_id?: 
 export function PauseContent({ value }: { value: WorkerPause }) {
   return (
     <>
-      <h3>Pause</h3>
-      <p>
-        <strong>{value.paused ? 'Paused' : 'Not paused'}</strong>
-        <DetailGap />
-        Pause revision {value.revision}
-      </p>
-      <EditorialMarkdown>{value.reason || 'No pause reason recorded.'}</EditorialMarkdown>
+      <p>{value.paused ? 'Paused' : 'Not paused'}</p>
+      {value.reason && <EditorialMarkdown>{value.reason}</EditorialMarkdown>}
     </>
   );
 }
-export function PrimaryContent({ value, home }: { value: WorkerPrimary; home: string }) {
+/** The primary job, or None. A recorded change also says when the job was taken away, not cleared. */
+export function PrimaryContent({ value, home }: { value: WorkerPrimary & { reason?: string }; home: string }) {
   return (
-    <>
-      <h3>Primary job</h3>
+    <p>
       {value.job_id ? (
-        <p>
-          <Link to={jobPath(home, value.job_id)}>Open primary job {value.job_id}</Link>
-        </p>
+        <Link to={jobPath(home, value.job_id)}>
+          <JobTitle id={value.job_id} />
+        </Link>
+      ) : value.reason === 'job_reassigned' ? (
+        'None, because the job was given to someone else or left with nobody'
       ) : (
-        <p>No primary job selected.</p>
+        'None'
       )}
-      <p className="item-meta">
-        Focus revision {value.revision}. Focus is independent of job status and other assignments.
-      </p>
-    </>
+    </p>
   );
 }
-/** Who a worker is: its name, standing instructions, roles, notes, pause and retiring it. */
+/** One line until it is opened. What it holds is read then, and stays, so a draft in it is kept. */
+function Fold({ title, open = false, children }: { title: string; open?: boolean; children: ReactNode }) {
+  // Only how it starts: a later change must not close it over an answer.
+  const [starts] = useState(open);
+  const [shown, setShown] = useState(open);
+  return (
+    <details
+      className="panel worker-fold"
+      open={starts || undefined}
+      onToggle={(event) => event.currentTarget.open && setShown(true)}
+    >
+      <summary>{title}</summary>
+      {shown && <div>{children}</div>}
+    </details>
+  );
+}
+/** Who a worker is: what it was told, its notes and roles, its settings, then what is rarely needed, folded. */
 export function WorkerDetails({ workerId }: { workerId: string }) {
   const { session, key, home } = useWorkspace();
-  const [pauseHistory, setPauseHistory] = useState(false);
-  const [primaryHistory, setPrimaryHistory] = useState(false);
   const worker = useQuery({
     queryKey: [...key, 'worker', workerId],
     queryFn: ({ signal }) => session.api.worker(workerId, signalFor(session, signal)),
@@ -107,30 +116,20 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
   const editable = Boolean(
     current && !retained?.retired && session.api.browserCapabilities.allow_writes && !session.worker?.retired,
   );
+  // A change whose result is unknown stays in sight, so it can be tried again.
+  const unresolved = (...slot: string[]) => Boolean(session.actions.get(JSON.stringify(slot)));
   return (
     <div className="coordination">
-      <section className="panel">
+      {!worker.data && (
         <ReadState error={worker.error} loading={worker.isPending} empty={false}>
-          {worker.data && (
-            <>
-              <p className="eyebrow">Name</p>
-              <p>{worker.data.name}</p>
-              <p className="item-meta">{worker.data.id}</p>
-            </>
-          )}
+          {null}
         </ReadState>
-        {retained && !retained.retired && (
-          <WorkerNameEditor
-            worker={retained}
-            editable={editable && session.api.browserCapabilities.can_edit_presentation}
-          />
-        )}
-        {retained && !current && (
-          <p className="notice">
-            Worker details are being refreshed. Saving is unavailable until the current details are verified.
-          </p>
-        )}
-      </section>
+      )}
+      {retained && !current && (
+        <p className="notice">
+          Worker details are being refreshed. Saving is unavailable until the current details are verified.
+        </p>
+      )}
       {retained && (
         <WorkerRoleBriefPanel
           key={retained.retired ? 'brief-retired' : 'brief'}
@@ -140,38 +139,87 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
       )}
       {retained && worker.isSuccess && <ContextualNotes workerId={workerId} />}
       {retained && (
-        <ProjectRolesPanel key={retained.retired ? 'roles-retired' : 'roles'} workerId={workerId} editable={editable} />
+        <ProjectRolesPanel
+          key={retained.retired ? 'roles-retired' : 'roles'}
+          workerId={workerId}
+          name={retained.name}
+          editable={editable}
+        />
       )}
-      <section className="panel">
-        <ReadState error={pause.error} loading={pause.isPending} empty={false}>
-          {pause.data && <PauseContent value={pause.data} />}
-        </ReadState>
-        <button type="button" aria-expanded={pauseHistory} onClick={() => setPauseHistory((value) => !value)}>
-          {pauseHistory ? 'Hide pause history' : 'Show pause history'}
-        </button>
-        {pauseHistory && <PauseHistory workerId={workerId} />}
-      </section>
       {retained && (
-        <section className="panel">
-          <h3>Write as {retained.name}</h3>
-          <p className="item-meta">
-            The older way to step in. Whoever gets it thinks {retained.name} wrote it. “Message {retained.name}” on the
-            Inbox is sent as you.
-          </p>
-          <MessageComposer worker={{ worker_id: workerId, name: retained.name, retired: retained.retired }} />
+        <section className="panel" aria-label="Settings">
+          <h3>Settings</h3>
+          <dl className="worker-settings">
+            <div>
+              <dt>Name</dt>
+              <dd>
+                <p>{retained.name}</p>
+                {!retained.retired && (
+                  <WorkerNameEditor
+                    worker={retained}
+                    editable={editable && session.api.browserCapabilities.can_edit_presentation}
+                  />
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>Primary job</dt>
+              <dd>
+                <ReadState error={primary.error} loading={false} empty={false}>
+                  {primary.data && <PrimaryContent value={primary.data} home={home} />}
+                </ReadState>
+              </dd>
+            </div>
+            <div>
+              <dt>Pause</dt>
+              <dd>
+                <ReadState error={pause.error} loading={false} empty={false}>
+                  {pause.data && <PauseContent value={pause.data} />}
+                </ReadState>
+                <WorkerWake workerId={workerId} />
+              </dd>
+            </div>
+          </dl>
         </section>
       )}
-      <section className="panel">
-        <ReadState error={primary.error} loading={primary.isPending} empty={false}>
-          {primary.data && <PrimaryContent value={primary.data} home={home} />}
-        </ReadState>
-        <button type="button" aria-expanded={primaryHistory} onClick={() => setPrimaryHistory((value) => !value)}>
-          {primaryHistory ? 'Hide focus history' : 'Show focus history'}
-        </button>
-        {primaryHistory && <PrimaryHistory workerId={workerId} />}
-      </section>
-      {retained && <WorkerRetirementPanel worker={retained} current={current} />}
+      {retained && (
+        <>
+          <Fold title="History and ID">
+            <p className="item-meta">{retained.id}</p>
+            <p>
+              <Link to={`${notesPath(home, { worker_id: workerId })}&status=all`}>All notes</Link>
+            </p>
+            <PauseHistory workerId={workerId} />
+            <PrimaryHistory workerId={workerId} />
+          </Fold>
+          {!retained.retired && session.api.browserCapabilities.allow_writes && (
+            <Fold title={`Send as ${retained.name}`} open={unresolved(workerId, 'send', 'new')}>
+              <MessageComposer
+                expanded
+                worker={{ worker_id: workerId, name: retained.name, retired: retained.retired }}
+              />
+            </Fold>
+          )}
+          <Fold
+            key={retained.retired ? 'retire-retired' : 'retire'}
+            title={retained.retired ? 'Retired' : `Retire ${retained.name}`}
+            open={retained.retired || unresolved('retire', workerId)}
+          >
+            <WorkerRetirementPanel worker={retained} current={current} />
+          </Fold>
+        </>
+      )}
     </div>
+  );
+}
+/** Who made a recorded change and when. */
+function RecordedBy({ row }: { row: { actor_id: string; actor_worker_id: string; created_at: string } }) {
+  return (
+    <p className="item-meta">
+      By {row.actor_worker_id ? <WorkerName id={row.actor_worker_id} /> : row.actor_id}
+      <DetailGap />
+      <RelativeTime value={row.created_at} />
+    </p>
   );
 }
 function PauseHistory({ workerId }: { workerId: string }) {
@@ -192,28 +240,21 @@ function PauseHistory({ workerId }: { workerId: string }) {
   return (
     <div className="coordination-history">
       <h4>Pause history</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <ReadState error={query.error} loading={query.isPending} empty={false}>
+        {!query.data?.items.length && <p className="empty-line">None</p>}
         <ol>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
-              <strong>
-                Revision {row.revision}
-                <DetailGap />
-                {row.paused ? 'Paused' : 'Not paused'}
-              </strong>
-              <EditorialMarkdown>{row.reason || 'No reason recorded.'}</EditorialMarkdown>
-              <p className="item-meta">
-                Recorded by {row.actor_id}
-                <DetailGap />
-                Worker {row.actor_worker_id || 'not bound'}
-                <DetailGap />
-                <RelativeTime value={row.created_at} />
-              </p>
+              <strong>{row.paused ? 'Paused' : 'Not paused'}</strong>
+              {row.reason && <EditorialMarkdown>{row.reason}</EditorialMarkdown>}
+              <RecordedBy row={row} />
             </li>
           ))}
         </ol>
       </ReadState>
-      <Pager paging={paging} page={query.data} label="pause history" busy={query.isFetching} />
+      {(paging.number > 1 || query.data?.has_more) && (
+        <Pager paging={paging} page={query.data} label="pause history" busy={query.isFetching} />
+      )}
     </div>
   );
 }
@@ -234,28 +275,21 @@ function PrimaryHistory({ workerId }: { workerId: string }) {
   });
   return (
     <div className="coordination-history">
-      <h4>Focus history</h4>
-      <ReadState error={query.error} loading={query.isPending} empty={!query.data?.items.length}>
+      <h4>Primary job history</h4>
+      <ReadState error={query.error} loading={query.isPending} empty={false}>
+        {!query.data?.items.length && <p className="empty-line">None</p>}
         <ol>
           {query.data?.items.map((row) => (
             <li key={row.revision}>
-              <strong>Revision {row.revision}</strong>
-              <p>
-                {row.job_id ? <Link to={jobPath(home, row.job_id)}>Job {row.job_id}</Link> : 'No primary job selected.'}
-              </p>
-              <p className="full-text">{row.reason}</p>
-              <p className="item-meta">
-                Recorded by {row.actor_id}
-                <DetailGap />
-                Worker {row.actor_worker_id || 'not bound'}
-                <DetailGap />
-                <RelativeTime value={row.created_at} />
-              </p>
+              <PrimaryContent value={row} home={home} />
+              <RecordedBy row={row} />
             </li>
           ))}
         </ol>
       </ReadState>
-      <Pager paging={paging} page={query.data} label="focus history" busy={query.isFetching} />
+      {(paging.number > 1 || query.data?.has_more) && (
+        <Pager paging={paging} page={query.data} label="primary job history" busy={query.isFetching} />
+      )}
     </div>
   );
 }
@@ -351,7 +385,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
   }
   return (
     <div className="coordination">
-      <div className="page-heading">
+      <div className="page-heading tab-heading">
         <p className="eyebrow">Project coordination</p>
         <h2>{label}</h2>
         <p>Project reminders and source notes. Reading leaves their status unchanged.</p>

@@ -25,9 +25,13 @@ const unwell = {
   issues: [{ id: 'issue', kind: 'backup_offsite', severity: 'warning', state: 'open' }],
 } as unknown as HealthIssueList;
 
-function tabs(page: string, { phone = false, health = healthy, questions = 0 } = {}) {
+function tabs(page: string, { phone = false, notices = false, health = healthy, questions = 0 } = {}) {
   vi.stubGlobal('window', {
-    matchMedia: (query: string) => ({ matches: phone && query === '(max-width: 650px)' }),
+    matchMedia: (query: string) => ({
+      matches:
+        (phone && query === '(max-width: 650px)') ||
+        (notices && query === (phone ? '(min-width: 375px) and (max-width: 650px)' : '(min-width: 900px)')),
+    }),
   });
   const client = new QueryClient();
   client.setQueryData(['k', 'my-questions'], { needs_answer_count: questions });
@@ -71,6 +75,13 @@ it('keeps four tabs in the phone bar and the others behind More', () => {
   expect(summary).not.toContain('active');
 });
 
+it('opens Delivery and the review queue below the banner on a phone', () => {
+  const { html } = tabs('', { phone: true });
+  expect(html).toContain('href="/projects/lantern#delivery-title"');
+  // The queue's jump rides on the tap, so a reload of this address keeps the reader's place.
+  expect(html).toContain('href="/projects/lantern/reviews"');
+});
+
 it('says which tab is open, also when it is behind More', () => {
   expect(tabs('/workers/worker_one', { phone: true }).html).toMatch(
     /class="active" aria-current="location"[^>]*href="\/projects\/lantern\/workers"/u,
@@ -98,6 +109,14 @@ it('shows the Inbox number and an open Health issue without opening anything', (
   expect(summary).toContain('1 instance health issue is open');
   expect(tabs('', { health: unwell }).html).toContain('1 instance health issue is open');
   expect(tabs('', { phone: true }).html).not.toContain('health-mark');
+});
+
+it('leaves the Health mark out where the header already shows the issue', () => {
+  for (const phone of [true, false]) {
+    const { html, bar, behind } = tabs('', { phone, notices: true, health: unwell });
+    expect([...bar, ...behind]).toContain('Health');
+    expect(html).not.toContain('health-mark');
+  }
 });
 
 it('leaves Health out for people who may not see it', () => {

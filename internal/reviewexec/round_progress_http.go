@@ -15,7 +15,7 @@ func roundProgressNumbers(r *http.Request) ([]int64, error) {
 	if len(r.URL.RawQuery) > 4096 {
 		return nil, invalid()
 	}
-	query, err := core.QueryKeys(r, "validation_failed", "pull_numbers", "view", "include_activity_evidence", "include_source_retry", "include_source_retry_timing", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable")
+	query, err := core.QueryKeys(r, "validation_failed", "pull_numbers", "view", "include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable")
 	if err != nil {
 		return nil, err
 	}
@@ -23,9 +23,6 @@ func roundProgressNumbers(r *http.Request) ([]int64, error) {
 		return nil, invalid()
 	}
 	if query.Has("include_source_retry") && (query.Get("include_source_retry") != "true" || query.Get("view") != "stages") {
-		return nil, invalid()
-	}
-	if query.Has("include_source_retry_timing") && (query.Get("include_source_retry_timing") != "true" || query.Get("include_source_retry") != "true" || query.Get("view") != "stages") {
 		return nil, invalid()
 	}
 	if query.Has("include_reply_wait") && (query.Get("include_reply_wait") != "true" || query.Get("view") != "stages") {
@@ -97,7 +94,6 @@ func (e *Engine) readRoundProgressHTTP(w http.ResponseWriter, r *http.Request) {
 		stages: stages, queuePriority: !queueDetails && r.Header.Get(operationWaitHeader) == "5", queueDetails: queueDetails, queueCount: queueCount,
 		hostedLaneHold: hostedLaneHold,
 		activity:       query.Get("include_activity_evidence") == "true", sourceRetry: query.Get("include_source_retry") == "true",
-		sourceRetryTiming:  query.Get("include_source_retry_timing") == "true",
 		replyWait:          query.Get("include_reply_wait") == "true",
 		queuedSince:        stages && query.Get("include_queued_since") == "true",
 		deploymentDraining: stages && query.Get("include_deployment_draining") == "true",

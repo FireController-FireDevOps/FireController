@@ -94,8 +94,7 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
   );
   const canWrite = current && session.api.browserCapabilities.allow_writes && !session.worker?.retired;
   return (
-    <section className="panel retirement-panel" aria-label={`Retirement for ${worker.name}`}>
-      <h3>Worker retirement</h3>
+    <section className="retirement-panel" aria-label={`Retirement for ${worker.name}`}>
       <ReadState error={preview.error} loading={preview.isPending} empty={false}>
         {preview.data && (
           <>
@@ -118,9 +117,11 @@ export function WorkerRetirementPanel({ worker, current = true }: { worker: Work
                   {action.busy ? 'Retiring…' : action.locked ? 'Retry exact retirement' : `Retire ${worker.name}`}
                 </button>
               )}
-              <button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
-                Refresh retirement checks
-              </button>
+              {!preview.data.retired && !preview.data.can_retire && (
+                <button type="button" disabled={preview.isFetching} onClick={() => void preview.refetch()}>
+                  Check again
+                </button>
+              )}
             </div>
           </>
         )}

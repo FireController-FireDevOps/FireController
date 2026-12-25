@@ -126,7 +126,7 @@ func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
 	}
 	// CI waits explain the same hold, for the head they read.
 	hold := func(head string) string {
-		return f.e.readMergeGateHolds(t.Context(), f.scope(t, attemptProject, f.admin, true), map[int64]string{7: head})[7]
+		return f.e.readMergeGateHolds(t.Context(), f.scope(t, attemptProject, f.admin, true), map[int64]gateHoldPull{7: {head: head}})[7]
 	}
 	if got := hold(enrollHead); got != mergeGateHoldNextPass {
 		t.Fatalf("checked head: %q", got)

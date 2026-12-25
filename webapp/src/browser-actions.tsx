@@ -313,8 +313,11 @@ type SendInput = { worker: string; recipient: string; body: string; replyTo: str
 export function MessageComposer({
   reply,
   worker: sender,
+  expanded = false,
 }: {
   reply?: Message;
+  /** The form without its button, for a place that is opened already. */
+  expanded?: boolean;
   worker: Pick<WorkerInbox, 'worker_id' | 'name' | 'retired'>;
 }) {
   const { session, key } = useWorkspace();
@@ -363,10 +366,12 @@ export function MessageComposer({
       data-browser-dirty={Boolean(body || recipient !== savedRecipient)}
       aria-label={reply ? 'Reply composer' : 'New message composer'}
     >
-      <button type="button" aria-expanded={open || action.locked} onClick={() => setOpen((value) => !value)}>
-        {reply ? `Reply as ${sender.name}` : `Send as ${sender.name}`}
-      </button>
-      {(open || action.locked) && (
+      {!expanded && (
+        <button type="button" aria-expanded={open || action.locked} onClick={() => setOpen((value) => !value)}>
+          {reply ? `Reply as ${sender.name}` : `Send as ${sender.name}`}
+        </button>
+      )}
+      {(expanded || open || action.locked) && (
         <form className="browser-action-form" data-browser-draft onSubmit={submit}>
           <p className="field-note">The worker who gets this sees it as {sender.name}’s own words.</p>
           {!reply && (

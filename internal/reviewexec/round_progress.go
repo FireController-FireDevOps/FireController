@@ -107,7 +107,7 @@ func (e *Engine) ReadRoundProgressStages(ctx context.Context, scope core.Scope, 
 }
 
 type roundProgressView struct {
-	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, hostedCooldown, chatLimit, activity, sourceRetry, sourceRetryTiming, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, unreadable bool
+	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, hostedCooldown, chatLimit, activity, sourceRetry, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, unreadable bool
 }
 
 func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, view roundProgressView) (RoundProgress, error) {
@@ -254,12 +254,6 @@ func (e *Engine) readRoundProgressItem(ctx context.Context, tx *sql.Tx, project 
 				return RoundProgressItem{}, err
 			}
 			progress.DeploymentDraining = view.deploymentDraining && progress.QueuedSince != "" && draining
-		}
-		if view.sourceRetryTiming && progress.SourceRetry != nil {
-			progress.SourceRetry.TimingState, err = sourceRetryTimingState(ctx, tx, progress.SourceRetry.AttemptID)
-			if err != nil {
-				return RoundProgressItem{}, err
-			}
 		}
 		if view.fixes {
 			progress.FixesPending, err = pendingReviewFixes(ctx, tx, project, number, channel)

@@ -90,9 +90,9 @@ func executeProjectStatus(ctx, parent context.Context, c *client.Client, in *sta
 		value, err = c.WorkerInboxes(ctx)
 	case "workers wake-location":
 		if in.worker != "" {
-			value, err = c.WakeLocation(ctx, in.worker)
+			value, err = c.WorkerReach(ctx, in.worker)
 		} else {
-			value, err = c.WakeLocation(ctx)
+			value, err = c.WorkerReach(ctx)
 		}
 	}
 	if err != nil {
@@ -133,7 +133,7 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 	case "workers wake-location":
 		out.Usage += " [WORKER_ID]"
 		out.Optional = []string{"WORKER_ID (default: the bound worker)"}
-		out.Semantics = []string{"Where the worker last said its agent lives. Revision 0 means no claim. Set it with workers wake-claim."}
+		out.Semantics = []string{"Whether the worker can be woken, and where: where it last said its agent lives. Revision 0 means no claim. Set it with workers wake-claim.", "contact says whether an agent is connected now (attached) and when FireController last heard from it; a null last_seen_at means not lately."}
 		out.Documentation = "docs/worker-wake.md"
 	default:
 		return operationHelpResponse{}, false

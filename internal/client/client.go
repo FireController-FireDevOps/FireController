@@ -493,6 +493,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	}
 	if method == http.MethodGet && queuePriorityPath(segments) {
 		r.Header.Set("X-FC-Queue-Priority", "v1")
+		r.Header.Set("X-FC-CI-Timing", "v1")
 	}
 	if method == http.MethodGet && jobReadPath(segments) {
 		r.Header.Set("X-FC-Job-Writers", "2")

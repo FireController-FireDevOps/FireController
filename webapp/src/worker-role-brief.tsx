@@ -29,6 +29,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   );
   const input = action.retained?.input ?? draft;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
+  const newer = input && brief.data?.revision !== input.expectedRevision ? brief.data : undefined;
+  const unread = !newer && Boolean(brief.error) && !brief.isFetching;
   const refetch = brief.refetch;
   // The save was refused because the text changed, so read it again: the event feed may have missed it.
   useEffect(() => {
@@ -36,20 +38,20 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   }, [conflict, action.error, refetch]);
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input || !editable) return;
+    if (!input || !editable || (conflict && !action.locked)) return;
     void action.run(action.retained?.input ?? { ...input, actor: session.worker?.id ?? '' });
   }
   return (
     <section className="panel worker-role-brief">
-      <p className="eyebrow">Role brief</p>
+      <h3>Standing instructions</h3>
       <ReadState error={brief.error} loading={brief.isPending} empty={false}>
         {brief.data &&
           !input &&
           (brief.data.body ? (
-            <p className="worker-role-brief-body">{brief.data.body}</p>
+            <Instructions key={brief.data.revision} body={brief.data.body} />
           ) : (
             <p className="muted">
-              No role brief yet. It holds who this worker is and how it works, and the worker loads it at chat start.
+              None yet. A worker reads these at the start of every chat: who it is and how it works.
             </p>
           ))}
         {brief.data && editable && !input && (
@@ -60,7 +62,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
               setDraft({ expectedRevision: brief.data.revision, body: brief.data.body });
             }}
           >
-            {brief.data.body ? 'Edit role brief' : 'Write role brief'}
+            {brief.data.body ? 'Edit' : 'Write instructions'}
           </button>
         )}
       </ReadState>
@@ -80,7 +82,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
               value={input.body}
               disabled={action.locked}
               onChange={(event) => {
-                action.clearNotice();
+                // A refused save stays refused until the newer text is dealt with.
+                if (!conflict) action.clearNotice();
                 setDraft({ expectedRevision: input.expectedRevision, body: event.target.value });
               }}
             />
@@ -88,19 +91,39 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
           {conflict && (
             <p className="notice" role="alert">
               {action.locked
-                ? 'The latest retry was refused because the role brief changed.'
-                : 'The role brief changed since you opened it. Cancel and edit the current text.'}
+                ? 'The latest retry was refused because the instructions changed.'
+                : newer
+                  ? 'The instructions changed since you opened them. Keep your draft to save it over the current text below, or cancel to drop it.'
+                  : unread
+                    ? 'The instructions changed since you opened them, and the current text could not be loaded. Your draft is still here.'
+                    : 'The instructions changed since you opened them. Loading the current text…'}
             </p>
           )}
-          {conflict && brief.data && brief.data.revision !== input.expectedRevision && (
+          {conflict && !action.locked && unread && (
+            <button type="button" onClick={() => void refetch()}>
+              Load the current text
+            </button>
+          )}
+          {conflict && newer && (
             <>
-              <p className="field-note">Current text (revision {brief.data.revision})</p>
-              <p className="worker-role-brief-body">{brief.data.body}</p>
+              <p className="field-note">Current text (revision {newer.revision})</p>
+              <p className="worker-role-brief-body">{newer.body}</p>
+              {editable && !action.locked && !action.busy && !brief.isFetching && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft({ expectedRevision: newer.revision, body: input.body });
+                    action.clearNotice();
+                  }}
+                >
+                  Keep my draft instead
+                </button>
+              )}
             </>
           )}
           {action.retained?.uncertain && (
             <p className="notice" role="alert">
-              The earlier role brief save result is unknown. Retry only the retained text and recovery key:{' '}
+              It isn’t known whether the earlier save worked. Retry only the retained text and recovery key:{' '}
               <code>{action.retained.key}</code>.
             </p>
           )}
@@ -108,9 +131,9 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <button
               className="primary"
               type="submit"
-              disabled={!editable || action.busy || (!action.locked && input.body === brief.data?.body)}
+              disabled={!editable || action.busy || (!action.locked && (conflict || input.body === brief.data?.body))}
             >
-              {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save role brief'}
+              {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save instructions'}
             </button>
             {!action.locked && (
               <button
@@ -127,8 +150,25 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
         </form>
       )}
       <ActionNotice error={conflict ? undefined : action.error} done={action.done}>
-        Role brief saved.
+        Instructions saved.
       </ActionNotice>
     </section>
+  );
+}
+
+const longText = 700;
+/** Long instructions start folded, so the rest of the page is in reach. */
+function Instructions({ body }: { body: string }) {
+  const long = body.length > longText || body.split('\n').length > 12;
+  const [all, setAll] = useState(false);
+  return (
+    <>
+      <p className={`worker-role-brief-body${long && !all ? ' worker-role-brief-short' : ''}`}>{body}</p>
+      {long && (
+        <button type="button" className="text-button" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? 'Show less' : 'Show all'}
+        </button>
+      )}
+    </>
   );
 }

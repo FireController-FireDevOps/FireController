@@ -91,7 +91,7 @@ func schemaVersions(ctx context.Context, path string) (string, error) {
 }
 
 func daemonBackfills() []core.Backfill {
-	return nil
+	return []core.Backfill{reviews.PullTextsBackfill()}
 }
 
 // backfillReporter writes one log line per finished or failing backfill.

@@ -120,7 +120,7 @@ func historyViewsSeed(t *testing.T, f *apiFixture, count int) string {
 func historyViewsDigest(t *testing.T, f *apiFixture) [32]byte {
 	t.Helper()
 	h := sha256.New()
-	tables := []string{"review_snapshots", "review_workspace", "review_finding_versions", "review_finding_texts", "credentials", "grants", "receipts", "events", "metadata"}
+	tables := []string{"review_snapshots", "review_workspace", "review_finding_versions", "review_finding_texts", "review_pull_texts", "credentials", "grants", "receipts", "events", "metadata"}
 	for _, spec := range []historyRecordSpec{historyPullRecord, historyRunRecord, historyAttemptRecord, historyRetiredRecord} {
 		tables = append(tables, spec.versions, spec.memberships, spec.current)
 	}

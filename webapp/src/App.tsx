@@ -46,6 +46,7 @@ import { NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
+import { JobWriters } from './job-writers';
 import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
@@ -1114,7 +1115,8 @@ export function ProjectPage() {
 function FormerProjectMap() {
   const { home } = useWorkspace();
   const location = useLocation();
-  const suffix = location.pathname.slice(`${home}/map`.length);
+  // The address can still have the project's ID while home already has its handle.
+  const suffix = location.pathname.replace(/^\/projects\/[^/]+\/map/u, '');
   return <Navigate replace to={`${home}/project${suffix}${location.search}${location.hash}`} />;
 }
 
@@ -1864,6 +1866,7 @@ export function JobDetail() {
                     <RelativeTime value={job.updated_at} />
                   </dd>
                 </div>
+                <JobWriters job={job} />
               </dl>
             </section>
             <JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} />

@@ -120,6 +120,29 @@ describe('verified browser action capabilities', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('sends role and role brief changes for a sign-in that can write but not manage', async () => {
+    const change = (api: Api) => [
+      () => api.replaceWorkerRoleBrief('worker_one', 'worker_two', 0, 'Owns releases.', 'brief-key'),
+      () => api.setProjectRole('release-owner', 'worker_two', 0, 'worker_one', 'role-key'),
+    ];
+    const writer = change(await connected(true, false));
+    const reader = change(await connected(false, false));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+      expect(init.method).toBe('PUT');
+      return String(input).endsWith('/role-brief')
+        ? json({ id: 'worker_one', revision: 1, outcome: 'updated' })
+        : json({ role: 'release-owner', worker_id: 'worker_one', state: 'held', revision: 1 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    for (const send of reader) await expect(send()).rejects.toMatchObject({ code: 'forbidden' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (const send of writer) await expect(send()).resolves.toMatchObject({ revision: 1 });
+    expect(fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
+      '/api/v1/projects/project_one/workers/worker_one/role-brief',
+      '/api/v1/projects/project_one/roles/release-owner',
+    ]);
+  });
+
   it.each([
     [false, false],
     [true, false],

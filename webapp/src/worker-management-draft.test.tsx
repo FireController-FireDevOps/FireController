@@ -78,23 +78,22 @@ it('retains local role brief and name drafts without permitting stale submission
   draft.next.push([undefined, { expectedRevision: 1, body: 'Unsent brief' }]);
   const brief = render(<WorkerRoleBriefPanel workerId={worker.id} editable={false} />);
   expect(brief).toContain('Unsent brief');
-  expect(brief).toContain('disabled="">Save role brief');
+  expect(brief).toContain('disabled="">Save instructions');
   draft.next.push(['', 'review-lead']);
   const role = render(<ProjectRolesPanel workerId={worker.id} editable={false} />);
   expect(role).toContain('value="review-lead"');
   expect(role).toContain('data-browser-dirty="true"');
-  expect(role).toContain('disabled="">Assign role');
+  expect(role).toContain('disabled="">Add role');
 });
 
 it('exposes retained role history to read-only workers without offering role mutation', () => {
   draft.next.push(['', ''], ['', 'builder']);
   const html = render(<ProjectRolesPanel workerId={worker.id} editable={false} />, true);
   expect(html).toContain('Hide history');
-  expect(html).toContain('builder role history');
-  expect(html).toContain('Revision 3');
-  expect(html).toContain('Vacant');
-  expect(html).toContain('Changed by worker_two');
-  expect(html).not.toContain('Move to this worker');
+  expect(html).toContain('History of builder');
+  expect(html).toContain('<strong>Nobody</strong>');
+  expect(html).toContain('by worker_two');
+  expect(html).not.toMatch(/Remove|Move here|Revision/u);
 });
 
 it('preserves the unknown role brief outcome and exact recovery details when a retry conflicts', async () => {
@@ -124,11 +123,12 @@ it('preserves the unknown role brief outcome and exact recovery details when a r
   ).rejects.toMatchObject({ code: 'role_brief_revision_conflict' });
   const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />, false, actions);
   expect(html).toContain('Retry save');
-  expect(html).toContain('earlier role brief save result is unknown');
+  expect(html).toContain('whether the earlier save worked');
   expect(html).toContain('brief-original');
   expect(html).toContain('Original role brief');
-  expect(html).toContain('latest retry was refused because the role brief changed.');
-  expect(html).not.toContain('Cancel and edit');
+  expect(html).toContain('latest retry was refused because the instructions changed.');
+  expect(html).not.toContain('Keep your draft');
+  expect(html).not.toContain('Keep my draft instead');
   expect(html).not.toContain('>Cancel</button>');
   expect(actions.get(slot)).toMatchObject({ input, key: 'brief-original', uncertain: true });
 });
@@ -140,9 +140,12 @@ it('keeps ordinary role brief conflict guidance unlocked', () => {
   );
   try {
     const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />);
-    expect(html).toContain('Cancel and edit the current text.');
+    expect(html).toContain('Loading the current text…');
     expect(html).toContain('>Cancel</button>');
-    expect(html).not.toContain('earlier role brief save result is unknown');
+    expect(html).toContain('disabled="">Save instructions');
+    // Offered only once the newer text is on screen.
+    expect(html).not.toContain('Keep my draft instead');
+    expect(html).not.toContain('whether the earlier save worked');
   } finally {
     draft.next = [];
   }
@@ -192,8 +195,50 @@ it('reads the current role brief after a refused save and keeps the draft', asyn
     const html = view();
     expect(html).toContain('Current text (revision 2)');
     expect(html).toContain('Latest text');
+    expect(html).toContain('Keep my draft instead');
+    expect(html).toContain('Keep your draft to save it over the current text below, or cancel to drop it.');
     expect(html).toContain('Unsent role brief');
   } finally {
+    client.clear();
+  }
+});
+
+it('reads the current roles after a refused role change', async () => {
+  const conflict = new ApiError('role_revision_conflict', 'Private', 409);
+  const latest = [{ role: 'builder', worker_id: 'worker_two', state: 'held', revision: 4 }];
+  const read = vi.fn(async () => latest);
+  const client = new QueryClient();
+  const key = ['session', 'project_one'];
+  client.setQueryData([...key, 'project-roles'], []);
+  const value = {
+    session: {
+      api: { projectRoles: read },
+      worker: null,
+      actions: new BrowserActionMemory(),
+      controller: new AbortController(),
+      projectController: new AbortController(),
+    },
+    key,
+  } as unknown as WorkspaceValue;
+  draft.effects = [];
+  draft.next = [
+    ['', ''],
+    ['', ''],
+    [undefined, conflict],
+  ];
+  try {
+    renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <WorkspaceContext.Provider value={value}>
+          <ProjectRolesPanel workerId={worker.id} editable />
+        </WorkspaceContext.Provider>
+      </QueryClientProvider>,
+    );
+    draft.effects.find((effect) => effect.deps?.includes(conflict))?.run();
+    await vi.waitFor(() => expect(client.getQueryData([...key, 'project-roles'])).toEqual(latest));
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    draft.next = [];
     client.clear();
   }
 });
