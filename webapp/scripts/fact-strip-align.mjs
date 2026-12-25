@@ -37,7 +37,7 @@ try {
     fail() {},
     ready: true,
   };
-  const draw = ([id, pull]) =>
+  const draw = ([id, pull, facts]) =>
     renderToStaticMarkup(
       [
         [MemoryRouter, {}],
@@ -47,11 +47,11 @@ try {
         (inner, [part, props]) => createElement(part, props, inner),
         createElement(ReviewRowDisplay, {
           id,
-          lifecycle: 'open',
+          lifecycle: pull.state,
           position: '+01',
           number: pull.number,
           title: pull.title,
-          facts: createElement(ReviewPullFacts, { pull }),
+          facts: createElement(ReviewPullFacts, { pull, ...facts }),
         }),
       ),
     );
@@ -74,13 +74,21 @@ try {
     observed: { ...pull, observation: { state: 'unavailable', error: 'provider_unavailable' } },
     both: { ...pull, base_sha: '', observation: { state: 'unavailable', error: 'provider_unavailable' } },
   };
-  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(draw).join('')}</ul>`;
+  // The first segment of every row in the review queue. It is measured in its own list.
+  const queue = [
+    ['queued', pull, { queueSlot: 'queued' }],
+    ['loading', pull, { queueSlot: 'unknown' }],
+    ['closed', pull, { queueSlot: 'queued', status: { kind: 'closed', text: 'Review closed', description: '' } }],
+    ['unread', pull, { status: { kind: 'unknown', text: 'Review status unknown', description: '' } }],
+    ['merged', { ...pull, state: 'merged', merged_at: new Date(Date.now() - 23 * 60_000).toISOString() }],
+  ];
+  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(draw).join('')}</ul><ul class="review-queue" id="queue">${queue.map(draw).join('')}</ul>`;
   browser = await chromium.launch();
   const page = await browser.newPage();
   await page.setContent(html);
   for (const width of [1440, 1024, 651]) {
     await page.setViewportSize({ width, height: 900 });
-    const measured = await page.$$eval('.review-queue-row', (nodes) =>
+    const measured = await page.$$eval('.review-queue:not(#queue) .review-queue-row', (nodes) =>
       nodes.map((row) => {
         const box = (node) => {
           const { left, right, top, bottom } = node.getBoundingClientRect();
@@ -117,6 +125,39 @@ try {
         above = fact.bottom;
       }
     }
+    const states = await page.$$eval('#queue .review-queue-row', (nodes) =>
+      nodes.map((row) => ({
+        name: row.id,
+        cells: [...row.querySelector('.review-pull-facts').children].map((node) => {
+          const { left, right, top } = node.getBoundingClientRect();
+          return { slot: node.className, left, right, top, cut: node.scrollWidth > node.clientWidth };
+        }),
+      })),
+    );
+    if (process.env.SHOW)
+      console.log(
+        width,
+        JSON.stringify(
+          states.map((r) => [r.name, r.cells.map((c) => [Math.round(c.left), Math.round(c.right), c.cut])]),
+        ),
+      );
+    const cell = (row, name) => row.cells.find((item) => item.slot.includes(name));
+    for (const row of states) {
+      const [first] = states;
+      if (row.cells.some((item) => !near(item.top, row.cells[0].top)))
+        problems.push(`${width}px: the ${row.name} row's segments wrap`);
+      if (
+        !near(row.cells[0].left, first.cells[0].left) ||
+        !near(cell(row, 'review-diff').left, cell(first, 'review-diff').left)
+      )
+        problems.push(`${width}px: the ${row.name} row's status and Diff are out of line`);
+      if (row.name !== 'merged')
+        for (const name of ['review-ci', 'review-mergeability'])
+          if (!near(cell(row, name).left, cell(first, name).left))
+            problems.push(`${width}px: ${name} of the ${row.name} row is out of line`);
+      if (row.cells.slice(0, row.name === 'merged' ? 2 : 1).some((item) => item.cut))
+        problems.push(`${width}px: the ${row.name} row's status is cut short`);
+    }
   }
 } finally {
   await browser?.close();
@@ -126,4 +167,4 @@ if (problems.length) {
   console.error(`fact-strip-align:\n  ${problems.join('\n  ')}`);
   process.exit(1);
 }
-console.log('fact-strip-align: Diff, CI and Merge line up with and without optional facts');
+console.log('fact-strip-align: Diff, CI and Merge line up with and without optional facts, and after every status');
