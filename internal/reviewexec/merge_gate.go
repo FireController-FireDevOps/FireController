@@ -131,14 +131,12 @@ func (e *Engine) mergeGateReasons(ctx context.Context, tx *sql.Tx, current Merge
 
 func mergeGatePullReviewReason(ctx context.Context, tx *sql.Tx, project MergeGateProject, policy Policy, number int64) (string, error) {
 	projectID := project.ProjectID
-	if err := requireSourceObligationsClear(ctx, tx, projectID, number); err != nil {
-		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "review_held" {
-			if details, ok := failure.Details.(map[string]string); ok && details["reason"] == "source_obligations_pending" {
-				return "source_obligations_pending", nil
-			}
-		}
+	obligations, err := sourceObligationCount(ctx, tx, projectID, number)
+	if err != nil {
 		return "", err
+	}
+	if obligations > 0 {
+		return "source_obligations_pending", nil
 	}
 	// Only work routed to this PR holds it. A route out of this PR, including
 	// an unassigned one, has left it (as in combined readiness).

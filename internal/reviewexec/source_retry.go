@@ -636,23 +636,27 @@ func ValidateSourceRetriesSnapshot(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for _, owner := range owners {
-		o, err := readOperationBase(ctx, tx, owner[0], owner[1])
-		if err != nil {
-			return err
-		}
-		r, err := readSourceRetry(ctx, tx, o)
-		if err != nil {
-			return err
-		}
-		if r == nil {
-			return waitUnavailable()
-		}
-		if o.Reason == sourceRetryReason && (o.State != "queued" || o.AttemptID != "") {
-			return waitUnavailable()
-		}
-		if err := validateOperationWaitHistory(ctx, tx, o); err != nil {
+		if err := PassReportedOperation(ctx, tx, validateSourceRetryOwner(ctx, tx, owner[0], owner[1]), owner[1]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func validateSourceRetryOwner(ctx context.Context, tx *sql.Tx, project, operation string) error {
+	o, err := readOperationBase(ctx, tx, project, operation)
+	if err != nil {
+		return err
+	}
+	r, err := readSourceRetry(ctx, tx, o)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return waitUnavailable()
+	}
+	if o.Reason == sourceRetryReason && (o.State != "queued" || o.AttemptID != "") {
+		return waitUnavailable()
+	}
+	return validateOperationWaitHistory(ctx, tx, o)
 }

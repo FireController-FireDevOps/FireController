@@ -968,6 +968,18 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "ci_pass_head_changed":
 			result.Message = "The PR has a different commit now, so nothing was passed."
 			result.Action = "Check the required checks of the PR's current commit on GitHub, then pass that head_sha with a new idempotency key."
+		case "record_fix_forbidden":
+			result.Message = "Only this project's coordinator or someone who manages the project can put an unreadable review record right. Nothing was changed."
+			result.Action = "The coordinator gets a message about it by itself. You don't need to do anything."
+		case "record_hold_changed":
+			result.Message = "The record has changed or was already put right, so nothing was done."
+			result.Action = "Read review_record_holds again. If it still lists the problem, use its new token with a new idempotency key."
+		case "review_still_running":
+			result.Message = "This review is still running, so it can't be treated as ended."
+			result.Action = "Wait: it ends by itself."
+		case "review_settings_lost":
+			result.Message = "No earlier review settings of this project can be read, so nothing was changed."
+			result.Action = "Set reviews up again with review_execution_configure, and the required channels with setting_set."
 		case "ci_pass_ended":
 			result.Message = "This pass has ended: FireController has read this commit's CI as failed since. Nothing was passed."
 			result.Action = "Check the required checks on GitHub again. If they all pass now and the CI still can't be read, pass the commit with a new idempotency key."

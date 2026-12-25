@@ -104,7 +104,8 @@ func TestHostedComparisonReadyCannotMaskMissingCaptureAcrossHeads(t *testing.T) 
 	f, a, id, current := hostedComparisonFixture(t, true)
 	coverageFinalize(t, f, a, id, 0)
 	comparisonCompleteMissingCapture(t, f, "hosted-older-missing", "hosted", strings.Repeat("9", 40))
-	hostedComparisonRead(t, f, a, current, ComparisonState{Covered: true, Pending: true})
+	hostedComparisonRead(t, f, a, current, ComparisonState{Covered: true})
+	missingResultHoldsOnlyTheMerge(t, f, "hosted")
 	coverageComparison(t, f, a, current, ComparisonState{})
 }
 
@@ -113,7 +114,8 @@ func TestComparisonChannelsRemainIndependent(t *testing.T) {
 	coverageFinalize(t, f, a, id, 0)
 	comparisonCompleteMissingCapture(t, f, "independent-hosted-missing", "hosted", current.Pull.HeadSHA)
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true})
-	hostedComparisonRead(t, f, a, current, ComparisonState{Pending: true})
+	hostedComparisonRead(t, f, a, current, ComparisonState{})
+	missingResultHoldsOnlyTheMerge(t, f, "hosted")
 	// Reject channel errors before touching even a nil engine/store.
 	var absent *Engine
 	for _, channel := range []string{"", "CLI", "Hosted", "manual", "cli ", "hosted\x00"} {

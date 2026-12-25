@@ -24,6 +24,8 @@ type ownerManagementInvocation struct {
 	recovery                                 client.RecoverHostedReviewRequest
 	unreadRelease                            client.ReleaseUnreadHostedRequest
 	ciPass                                   client.PassReviewCIRequest
+	recordFix                                client.FixReviewRecordRequest
+	pull                                     int64
 	worker                                   client.CreateWorkerRequest
 	rename                                   client.RenameWorkerRequest
 	effective                                bool
@@ -36,7 +38,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update":
+	case "reviews operation-control", "reviews policy", "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "reviews record-holds", "reviews record-fix", "workers create", "workers spawn", "workers startup-receipt", "workers retirement", "workers retire", "workers rename", "credentials grant", "credentials revoke", "credentials update":
 		return true
 	}
 	return false
@@ -55,6 +57,15 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		}
 		in.id = args[0]
 		return in, true
+	}
+	if operation == "reviews record-holds" {
+		if len(args) == 1 {
+			var err error
+			if in.pull, err = strconv.ParseInt(args[0], 10, 32); err != nil || in.pull < 1 {
+				return nil, false
+			}
+		}
+		return in, len(args) < 2
 	}
 	if operation == "reviews policy" {
 		in.effective = len(args) == 1 && args[0] == "--effective"
@@ -120,7 +131,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		return nil, false
 	}
 	switch operation {
-	case "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "credentials update":
+	case "reviews execution-configure", "reviews attempt-settle", "reviews hosted-recover", "reviews hosted-release", "reviews ci-pass", "reviews record-fix", "credentials update":
 		allowed["--file"] = true
 		if !filepath.IsAbs(in.file) {
 			return nil, false
@@ -235,6 +246,10 @@ func prepareOwnerManagement(ctx context.Context, in *ownerManagementInvocation) 
 		if !decodeOwnerJSON(body, &in.ciPass, "pull_number", "head_sha", "reason") || client.ValidatePassReviewCI(in.ciPass) != nil {
 			return bad()
 		}
+	case "reviews record-fix":
+		if !decodeOwnerJSON(body, &in.recordFix, "pull_number", "token", "action", "reason") || client.ValidateFixReviewRecord(in.recordFix) != nil {
+			return bad()
+		}
 	case "credentials update":
 		if !decodeOwnerJSON(body, &in.update, "expected_permissions", "permissions") || client.ValidateUpdateProjectCredential(in.id, in.update) != nil {
 			return bad()
@@ -269,6 +284,10 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.ReleaseUnreadHosted(ctx, in.key, in.id, in.unreadRelease)
 	case "reviews ci-pass":
 		v, err = c.PassReviewCI(ctx, in.key, in.ciPass)
+	case "reviews record-holds":
+		v, err = c.ReviewRecordHolds(ctx, in.pull)
+	case "reviews record-fix":
+		v, err = c.FixReviewRecord(ctx, in.key, in.recordFix)
 	case "workers retirement":
 		v, err = c.WorkerRetirement(ctx, in.id)
 	case "workers rename":
@@ -291,7 +310,7 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 	if err != nil {
 		return reportClientError(stderr, err, parent)
 	}
-	if in.operation == "reviews policy" || in.operation == "workers retirement" {
+	if in.operation == "reviews policy" || in.operation == "reviews record-holds" || in.operation == "workers retirement" {
 		return emit(stdout, stderr, v)
 	}
 	b, err := json.Marshal(v)

@@ -1015,6 +1015,8 @@ var baselineSchema = []string{
 	reviewAutoEnrollTableSQL,
 	reviewMergeCIPassesTableSQL,
 	reviewCIGateOnlyFailuresTableSQL,
+	reviewRecordFixesTableSQL,
+	reviewRecordFixesIndexSQL,
 	`CREATE TABLE review_queue_priority (project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),pulls_json TEXT NOT NULL)`,
 	`CREATE TABLE review_intent_rebindings(successor_operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),predecessor_operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),root_operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),intent_created_at TEXT NOT NULL,not_before TEXT NOT NULL,cli_exhaustions INTEGER NOT NULL CHECK(cli_exhaustions BETWEEN 0 AND 3),source_retries INTEGER NOT NULL CHECK(source_retries BETWEEN 0 AND 3),depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 1000),rebound_at TEXT NOT NULL,source_json TEXT NOT NULL CHECK(length(CAST(source_json AS BLOB))<=4096),CHECK(successor_operation_id<>predecessor_operation_id))`,
 	`CREATE TABLE review_hosted_continuations(root_attempt TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),project_id TEXT NOT NULL REFERENCES projects(id),root_operation TEXT NOT NULL UNIQUE REFERENCES review_operations(id),release_revision INTEGER NOT NULL CHECK(release_revision>2),capture_sha256 TEXT NOT NULL,anchor_json TEXT NOT NULL,scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),configuration_revision INTEGER NOT NULL CHECK(configuration_revision>0),policy_revision INTEGER NOT NULL CHECK(policy_revision>0),accepted_sequence INTEGER NOT NULL CHECK(accepted_sequence>0),not_before TEXT NOT NULL,child_selection TEXT UNIQUE REFERENCES review_selections(id),child_operation TEXT UNIQUE REFERENCES review_operations(id),CHECK(child_operation IS NULL OR child_selection IS NOT NULL))`,
@@ -1422,7 +1424,7 @@ var baselineDomainVersions = map[string]int{
 	"review_round_adoption":             1,
 	"review_rounds":                     6,
 	"review_route_policy":               3,
-	"review_scheduling":                 5,
+	"review_scheduling":                 6,
 	"review_selection":                  1,
 	"review_selection_decision_history": 1,
 	"review_source_refresh":             3,
@@ -1510,6 +1512,17 @@ const reviewCIGateOnlyFailuresTableSQL = `CREATE TABLE review_ci_gate_only_failu
 // CIGateOnlyFailureStep upgrades review_scheduling v4 to v5. Remove it after it
 // is live.
 var CIGateOnlyFailureStep = []string{reviewCIGateOnlyFailuresTableSQL}
+
+// review_record_fixes keeps each damaged review record that a person or
+// FireController put right, exactly as it was, with who did what and why. Pull
+// 0 is the project's own settings.
+const reviewRecordFixesTableSQL = `CREATE TABLE review_record_fixes(id INTEGER PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 0 AND 2147483647),record TEXT NOT NULL,channel TEXT NOT NULL,operation_id TEXT NOT NULL,action TEXT NOT NULL,reason TEXT NOT NULL CHECK(length(CAST(reason AS BLOB))<=1024),worker_id TEXT NOT NULL,actor_id TEXT NOT NULL,round_revision INTEGER NOT NULL DEFAULT 0 CHECK(round_revision>=0),kept_json TEXT NOT NULL CHECK(json_valid(kept_json)),fixed_at TEXT NOT NULL)`
+
+const reviewRecordFixesIndexSQL = `CREATE INDEX review_record_fixes_pull ON review_record_fixes(project_id,pull_number,record,channel)`
+
+// RecordFixesStep upgrades review_scheduling v5 to v6. Remove it after it is
+// live.
+var RecordFixesStep = []string{reviewRecordFixesTableSQL, reviewRecordFixesIndexSQL}
 
 // started_ahead_json lists the PRs ahead in the queue that a review started
 // before because their check took longer than the two-minute limit.

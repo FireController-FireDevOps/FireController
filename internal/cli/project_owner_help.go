@@ -46,6 +46,17 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.FileExample = map[string]any{"pull_number": 42, "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reason": "FireController refuses GitHub's reply. I opened the PR's checks on GitHub: Test and Lint passed on this commit."}
 		out.Semantics = []string{"Project coordinator only. Lets the merge gate pass one PR at one exact commit while FireController cannot read its CI. First check on GitHub that every required check passed on that commit, and say so in the reason. CI that can be read still decides: a failed, running or missing check holds the PR. Reviews still count, and a new commit needs a new pass. The gate posts on its next pass, within about 3 minutes. The health operators are told each time, on their phone too."}
 		out.Documentation = "docs/github-merge-gate.md#when-ci-cannot-be-read"
+	case "reviews record-holds":
+		out.Usage += " [PULL_NUMBER]"
+		out.Optional = []string{"PULL_NUMBER (only that PR and the project's settings)"}
+		out.Semantics = []string{"Lists what FireController holds back because a saved review record can't be read, with the choices and what each one does. An item with settles_by_itself needs nobody. No provider work."}
+		out.Documentation = "docs/review-scheduling.md#when-a-saved-record-cannot-be-read"
+	case "reviews record-fix":
+		out.Usage += " --file FIX_JSON --key KEY"
+		out.Required = []string{"--file (owner-private absolute JSON path)", "--key KEY"}
+		out.FileExample = map[string]any{"pull_number": 42, "token": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "set_reviews_left", "reviews_left": 2, "reason": "The PR still needs two reviews; its own count was lost."}
+		out.Semantics = []string{"Project coordinator or project manager. Takes one choice that reviews record-holds lists; copy its pull_number, token and action. reviews_left (0 to 1000) goes with set_reviews_left only. The reason, who chose and the damaged record are kept. It is refused when the record has changed since."}
+		out.Documentation = "docs/review-scheduling.md#when-a-saved-record-cannot-be-read"
 	case "workers retirement", "workers retire":
 		out.Usage += " WORKER_ID"
 		out.Required = []string{"WORKER_ID"}

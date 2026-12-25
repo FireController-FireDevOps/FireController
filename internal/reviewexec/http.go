@@ -30,6 +30,8 @@ func (e *Engine) Register(mux apiroutes.Registrar) {
 	e.registerSchedulingHTTP(mux)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/merge", e.pullMergeHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/ci-passes", e.passMergeCIHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/record-holds", e.readRecordHoldsHTTP)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/record-holds/fix", e.fixRecordHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/external-hosted/{pull_number}/settlement", e.settleExternalHostedHTTP)
 	apiroutes.Private(mux).HandleFunc("DELETE /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("cancel"))
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/operator/deployment-drain", e.deploymentDrainHTTP("renew"))

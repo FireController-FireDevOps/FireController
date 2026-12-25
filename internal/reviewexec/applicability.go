@@ -60,14 +60,9 @@ func ValidateReviewApplicability(ctx context.Context, q EvidenceQuery) error {
 		if err != nil {
 			return err
 		}
-		type record struct {
-			id, project, evidence, channel, candidate, base, parent, ref string
-			body                                                         sql.NullString
-			repository, number, parentNumber                             int64
-		}
-		var records []record
+		var records []applicabilityRecord
 		for rows.Next() {
-			var r record
+			var r applicabilityRecord
 			if err = rows.Scan(&r.id, &r.project, &r.evidence, &r.repository, &r.number, &r.channel, &r.candidate, &r.base, &r.parent, &r.parentNumber, &r.ref, &r.body); err != nil {
 				break
 			}
@@ -84,22 +79,35 @@ func ValidateReviewApplicability(ctx context.Context, q EvidenceQuery) error {
 			return nil
 		}
 		for _, r := range records {
-			var p ReviewApplicability
-			if !r.body.Valid || len(r.body.String) > 8192 || strictjson.Decode([]byte(r.body.String), &p) != nil || encoded(p) != r.body.String || !validApplicability(p) || r.id != applicabilityID(p) || r.evidence != p.EvidenceID || r.repository != p.Current.RepositoryID || r.number != p.Current.PullNumber || r.channel != p.Channel || r.candidate != p.Current.CandidateSHA || r.base != p.Current.BaseSHA || r.parent != p.Current.ParentSHA || r.parentNumber != p.Current.ParentPullNumber || r.ref != p.Current.BaseRef {
-				return adjudicationStorageError()
-			}
-			evidence, _, err := loadReviewAdjudication(ctx, q, r.project, p.EvidenceID)
-			if err != nil {
+			if err := PassReportedPull(ctx, validateApplicabilityRecord(ctx, q, r), r.project, r.number); err != nil {
 				return err
-			}
-			derived, err := deriveComparisonProof(ctx, q, r.project, evidence.OperationID)
-			if err != nil {
-				return err
-			}
-			if derived.channel != p.Channel || evidence.Anchor != p.Original {
-				return adjudicationStorageError()
 			}
 			last = r.id
 		}
 	}
+}
+
+type applicabilityRecord struct {
+	id, project, evidence, channel, candidate, base, parent, ref string
+	body                                                         sql.NullString
+	repository, number, parentNumber                             int64
+}
+
+func validateApplicabilityRecord(ctx context.Context, q EvidenceQuery, r applicabilityRecord) error {
+	var p ReviewApplicability
+	if !r.body.Valid || len(r.body.String) > 8192 || strictjson.Decode([]byte(r.body.String), &p) != nil || encoded(p) != r.body.String || !validApplicability(p) || r.id != applicabilityID(p) || r.evidence != p.EvidenceID || r.repository != p.Current.RepositoryID || r.number != p.Current.PullNumber || r.channel != p.Channel || r.candidate != p.Current.CandidateSHA || r.base != p.Current.BaseSHA || r.parent != p.Current.ParentSHA || r.parentNumber != p.Current.ParentPullNumber || r.ref != p.Current.BaseRef {
+		return adjudicationStorageError()
+	}
+	evidence, _, err := loadReviewAdjudication(ctx, q, r.project, p.EvidenceID)
+	if err != nil {
+		return err
+	}
+	derived, err := deriveComparisonProof(ctx, q, r.project, evidence.OperationID)
+	if err != nil {
+		return err
+	}
+	if derived.channel != p.Channel || evidence.Anchor != p.Original {
+		return adjudicationStorageError()
+	}
+	return nil
 }

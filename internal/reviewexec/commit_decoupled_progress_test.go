@@ -150,14 +150,15 @@ func TestCommitDecoupledProgressPendingDominatesReadyAcrossMovement(t *testing.T
 			moved.Pull.HeadSHA = strings.Repeat("9", 40)
 			moved.Pull.BaseSHA, moved.ParentSHA = strings.Repeat("8", 40), strings.Repeat("8", 40)
 			moved.Pull.BaseRef, moved.ParentPullNumber = "new-parent", 17
+			if unfinishedID == "" {
+				missingResultHoldsOnlyTheMerge(t, f, "cli")
+				return
+			}
 			for _, plan := range []SourcePlan{current, moved} {
 				coverageComparison(t, f, ready, plan, ComparisonState{Covered: true, Pending: true})
 				if done, err := f.e.DiscoveryComplete(t.Context(), attemptProject, plan, "cli"); err != nil || done {
 					t.Fatal("ready result hid unresolved original work", done, err)
 				}
-			}
-			if unfinishedID == "" {
-				return
 			}
 			roundFinalize(t, f, unfinished, unfinishedID, 901, true)
 			finalized := adjudicationRead(t, f, unfinishedID)

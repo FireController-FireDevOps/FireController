@@ -124,20 +124,22 @@ func sourceRefusalJSON(v *SourceRefusal) string {
 
 // ValidateSourceRefusalsSnapshot checks retained diagnostics without provider work.
 func ValidateSourceRefusalsSnapshot(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT t.source_refusal_json,t.state,t.reason,o.pull_number FROM review_execution_transitions t JOIN review_execution_attempts a ON a.id=t.attempt_id JOIN review_operations o ON o.id=a.operation_id AND o.project_id=a.project_id WHERE t.source_refusal_json<>'null'`)
+	rows, err := tx.QueryContext(ctx, `SELECT t.source_refusal_json,t.state,t.reason,o.pull_number,o.project_id FROM review_execution_transitions t JOIN review_execution_attempts a ON a.id=t.attempt_id JOIN review_operations o ON o.id=a.operation_id AND o.project_id=a.project_id WHERE t.source_refusal_json<>'null'`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var body, state, reason string
+		var body, state, reason, project string
 		var selected int64
-		if err := rows.Scan(&body, &state, &reason, &selected); err != nil {
+		if err := rows.Scan(&body, &state, &reason, &selected, &project); err != nil {
 			return err
 		}
 		var v *SourceRefusal
 		if len(body) > 512 || strictjson.Decode([]byte(body), &v) != nil || v == nil || !validSourceRefusal(v, state, reason, selected) {
-			return adjudicationStorageError()
+			if err := PassReportedPull(ctx, adjudicationStorageError(), project, selected); err != nil {
+				return err
+			}
 		}
 	}
 	return rows.Err()

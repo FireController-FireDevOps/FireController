@@ -680,8 +680,9 @@
   gap: 5px 4px;
   font-size: 0.74rem;
 }
+/* The labels set the widths, so "Pause Reviews" keeps one line. */
 .review-queue-controls {
-  grid-template-columns: minmax(3.6rem, 0.85fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-columns: repeat(3, auto);
 }
 .review-split.review-queue-controls > :is(.review-merge-toggle, .review-merge-help-anchor) {
   grid-column: 3;

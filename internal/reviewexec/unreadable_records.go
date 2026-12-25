@@ -41,7 +41,7 @@ func storedRecordRefused(err error) bool {
 	if automaticProjectRefused(err) || errors.As(err, &failure) {
 		return failure == nil || failure.Code == "storage_unavailable" || failure.Code == "not_found"
 	}
-	return strings.HasPrefix(err.Error(), "sql: Scan error on column")
+	return strings.HasPrefix(err.Error(), "sql: Scan error on column") || strings.Contains(err.Error(), "malformed JSON")
 }
 
 // refuseRow keeps an unreadable row with the project or request being handled.
@@ -66,6 +66,12 @@ func refusedLocally(read func(context.Context, *sql.Tx) error) func(context.Cont
 	}
 }
 
+// unreadableResult is an earlier review result that cannot be read. It is
+// reported, and holds nothing back but the merge.
+type unreadableResult struct{ error }
+
+func (e *unreadableResult) Unwrap() error { return e.error }
+
 // predecessorUnreadable holds a request because it cannot be proven that an
 // earlier one, already reported, does not block it.
 type predecessorUnreadable struct{ error }
@@ -78,6 +84,10 @@ type unreadableRecord struct {
 	// shared rows can also hold other PRs: a Hosted cooldown and the queue's
 	// history cover the whole project.
 	shared bool
+	// result rows hold nothing but the merge.
+	result bool
+	// settled says what FireController did by itself, once nothing is held.
+	settled string
 }
 
 // noteUnreadable remembers a skipped row. It never writes, so any transaction
@@ -86,14 +96,22 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 	record := unreadableRecord{project: project, pull: pull, operation: operation, cause: workerFailureCode(err)}
 	var earlier *predecessorUnreadable
 	record.shared = errors.As(err, &earlier)
+	var finished *unreadableResult
+	record.result = errors.As(err, &finished)
 	var failure *core.Error
 	if errors.As(err, &failure) {
 		record.cause = failure.Message
 	}
 	key := fmt.Sprintf("%s/%d", project, pull)
+	if operation != "" && !record.result {
+		// Its own turn: a mark for the PR alone must not delay putting the
+		// request right.
+		key += "/" + operation
+	}
 	now := time.Now()
 	e.unreadableMu.Lock()
 	defer e.unreadableMu.Unlock()
+	e.seenUnreadable(project, pull, now)
 	if e.unreadableNext[key].After(now) {
 		if _, waiting := e.unreadablePending[key]; waiting && record.shared {
 			e.unreadablePending[key] = record
@@ -115,11 +133,28 @@ func (e *Engine) noteUnreadable(project string, pull int64, operation string, er
 	e.unreadablePending[key] = record
 }
 
+// noteSettled reports damage that FireController has just put right by itself.
+func (e *Engine) noteSettled(hold RecordHold, done string) {
+	e.unreadableMu.Lock()
+	defer e.unreadableMu.Unlock()
+	if e.unreadablePending == nil {
+		e.unreadablePending = map[string]unreadableRecord{}
+	}
+	if e.unreadableNext == nil {
+		e.unreadableNext = map[string]time.Time{}
+	}
+	e.unreadablePending["settled/"+hold.key()] = unreadableRecord{project: hold.ProjectID, pull: hold.PullNumber, operation: hold.OperationID, settled: done}
+}
+
 // noteUnreadableOperation names the PR of a row known only by its request.
 func (e *Engine) noteUnreadableOperation(ctx context.Context, q EvidenceQuery, project, operation string, err error) {
 	var pull int64
-	if q.QueryRowContext(ctx, `SELECT pull_number FROM review_operations WHERE project_id=? AND id=?`, project, operation).Scan(&pull) != nil {
+	var withdrawn bool
+	if q.QueryRowContext(ctx, `SELECT pull_number,state='cancelled' AND reason='`+unreadableWithdrawnReason+`' FROM review_operations WHERE project_id=? AND id=?`, project, operation).Scan(&pull, &withdrawn) != nil {
 		pull = 0
+	}
+	if withdrawn {
+		return // Already replaced; its damaged records hold nothing back.
 	}
 	e.noteUnreadable(project, pull, operation, err)
 }
@@ -133,20 +168,35 @@ func (e *Engine) reportUnreadable(ctx context.Context) {
 	e.unreadableMu.Unlock()
 	for key, record := range pending {
 		slog.WarnContext(ctx, "Saved review record cannot be read", "project_id", record.project, "pull_number", record.pull, "cause", record.cause)
+		refiled := e.refileReported(ctx, record)
 		if e.reportRecordFault == nil {
 			continue
 		}
 		detail := "FireController cannot read a saved review record. "
 		if record.pull > 0 {
 			detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. Only that PR is held; other PRs go on. ", record.pull)
+			if record.result {
+				detail = fmt.Sprintf("FireController cannot read an earlier review result of PR #%d. New reviews of the PR go on and the unreadable one counts as a used round, but the PR cannot pass the merge check. ", record.pull)
+			}
 			if record.shared {
 				detail = fmt.Sprintf("FireController cannot read a saved review record of PR #%d. PRs behind it on the same project may wait too. ", record.pull)
 			}
 		}
+		if record.settled != "" {
+			detail = record.settled
+		}
+		if refiled != "" {
+			detail = refiled
+		}
+		// Operators read this for every project, so it names the project.
+		var project string
+		if e.store.DB().QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, record.project).Scan(&project) == nil {
+			detail += "Project: " + project + ". "
+		}
 		if record.operation != "" {
 			detail += "Request " + record.operation + ". "
 		}
-		if err := e.reportRecordFault(ctx, "review_record_unreadable/"+key, detail+record.cause); err != nil {
+		if err := e.reportRecordFault(ctx, fmt.Sprintf("%s%s/%d", unreadableSubject, record.project, record.pull), detail+record.cause); err != nil {
 			slog.WarnContext(ctx, "Unreadable review record not reported", "project_id", record.project, "error", err)
 			e.unreadableMu.Lock()
 			delete(e.unreadableNext, key)

@@ -112,9 +112,9 @@ func TestHostedAdmissionOldHeadPendingAndLateCorrection(t *testing.T) {
 	hostedAdmissionVerify(t, f, next, "review_evidence_pending", "")
 	coverageFix(t, f, id, "hosted-old-fix", 4, 0, "")
 	hostedAdmissionVerify(t, f, next, "review_held", "target_already_covered")
-	// Missing capture on an older completed intent remains a selected-channel hold.
+	// A missing capture on an older completed intent holds nothing.
 	coverageSeedOperations(t, f, prior, 1, "completed")
-	hostedAdmissionVerify(t, f, next, "review_evidence_pending", "")
+	hostedAdmissionVerify(t, f, next, "review_held", "target_already_covered")
 }
 
 func TestHostedAdmissionChannelsDoNotShareObligations(t *testing.T) {

@@ -78,7 +78,7 @@ import { RelativeTime, UpcomingTime, formatDurationMinutes, relativeAge, useMinu
 import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay, reviewRoundCountText } from './review-display';
 import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
-import { healthVisible, useHealthBannerIssues } from './health-banner';
+import { ProjectRecordNotice, ReviewRecordNotice } from './review-record-holds';
 import { githubThreadContext } from './review-source-readiness';
 import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
 import { matchesRetainedRunRow, retainedReviewDuration } from './review-history-identity';
@@ -1166,7 +1166,7 @@ export function ReviewQueueRow({
         }
       >
         {inCard && schedule}
-        {progress?.unreadable && <UnreadableReviewNotice number={pull.number} />}
+        <ReviewRecordNotice number={pull.number} unreadable={progress?.unreadable === true} />
         <ReviewRunsView
           summaryPreview={deferPreview ? 'nearby' : 'eager'}
           readingPrefix={anchor ? `review-pr-${pull.number}` : undefined}
@@ -1189,27 +1189,6 @@ export function ReviewQueueRow({
         />
       </ReviewRowDisplay>
     </>
-  );
-}
-function UnreadableReviewNotice({ number }: { number: number }) {
-  const { session, home } = useWorkspace();
-  const list = useHealthBannerIssues(session).data;
-  // Only people who can open Health get the link, and only to this PR's issue.
-  const issue = healthVisible(list)
-    ? list?.issues.find(
-        (item) => item.state === 'open' && item.subject === `review_record_unreadable/${session.project.id}/${number}`,
-      )
-    : undefined;
-  return (
-    <p className="notice" role="status">
-      A saved review of this PR can’t be read, so its reviews are on hold.
-      {issue && (
-        <>
-          {' See '}
-          <Link to={`${home}/health/${encodeURIComponent(issue.id)}`}>Health</Link>.
-        </>
-      )}
-    </p>
   );
 }
 export function reviewQueueQuery(
@@ -1474,6 +1453,7 @@ function ReviewQueueWindow({
           )}
           {!history && (
             <>
+              <ProjectRecordNotice />
               <ReviewRoutedFindings
                 ready={!!query.error || (!!page && (!page.items.length || !!progress.data || !!progress.error))}
               />

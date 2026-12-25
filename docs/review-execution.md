@@ -564,7 +564,9 @@ The predecessor reports `source_superseded`; operation `intent` metadata exposes
 the root, immediate predecessor/successor, original creation time, generation and
 retained negative wait floor. Rebinding does not consume a review round, grant a
 positive allowance, reset retry budgets, authorize new external effects, or make
-a retained finding fixed. Automatic successors retain their original selection
+a retained finding fixed. A request withdrawn because one of its saved records
+cannot be read reports `review_record_unreadable` instead; it shows no wait,
+allowance or `intent`, and its successor names it as predecessor. Automatic successors retain their original selection
 and authorizer; disabling automatic execution still prevents them from running.
 An exact-source Hosted continuation cannot be broadened to a new comparison.
 Unknown posting/query outcomes and active attempts are never rebound.

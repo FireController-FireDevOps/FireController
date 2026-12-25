@@ -24,7 +24,7 @@ func validateRoundAdoptions(ctx context.Context, q EvidenceQuery) error {
 	if bad {
 		return roundUnavailable()
 	}
-	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_changes h LEFT JOIN review_round_adoptions a ON a.project_id=h.project_id AND a.pull_number=h.pull_number AND a.channel=h.channel WHERE json_extract(h.body_json,'$.origin_source') IS NOT NULL AND (a.project_id IS NULL OR h.epoch!=1))`).Scan(&bad); err != nil {
+	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_changes h LEFT JOIN review_round_adoptions a ON a.project_id=h.project_id AND a.pull_number=h.pull_number AND a.channel=h.channel WHERE CASE WHEN json_valid(h.body_json) THEN json_extract(h.body_json,'$.origin_source') END IS NOT NULL AND (a.project_id IS NULL OR h.epoch!=1))`).Scan(&bad); err != nil {
 		return err
 	}
 	if bad {
@@ -84,6 +84,12 @@ func validateRoundAdoptions(ctx context.Context, q EvidenceQuery) error {
 					}
 					return err
 				}
+			}
+			if fixed, err := fixedRoundRevision(ctx, q, r.project, r.pull, r.channel); err != nil {
+				return err
+			} else if fixed > 0 {
+				project, pull, channel = r.project, r.pull, r.channel
+				continue // Its first grant is no longer the lane's rule.
 			}
 			var action, baseline string
 			if err = q.QueryRowContext(ctx, `SELECT action,body_json FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND revision=1 AND epoch=1`, r.project, r.pull, r.channel).Scan(&action, &baseline); err != nil {
