@@ -3,7 +3,6 @@ package opvars_test
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -12,7 +11,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-func TestSnapshotSeparatesUnsetFromInvalidStoredVariable(t *testing.T) {
+func TestSnapshotSeparatesResetFromInvalidStoredValue(t *testing.T) {
 	f := setup(t)
 	const key = "bound"
 	const at = "2026-12-03T00:00:00Z"
@@ -46,11 +45,12 @@ func TestSnapshotSeparatesUnsetFromInvalidStoredVariable(t *testing.T) {
 	}
 }
 
-func TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity(t *testing.T) {
+func TestSnapshotKeepsSettingsAndFormerVariables(t *testing.T) {
 	f := setup(t)
 	desc, _ := settingsmodel.Lookup(settingsmodel.AutoRestack)
-	for i := 0; i < 32; i++ {
-		receipt(t, f.set(f.manager, f.project, fmt.Sprintf("opaque.%d", i), "project", "value", nil))
+	// Nothing writes a free-form key any more, but a database may hold one.
+	if _, err := f.store.DB().ExecContext(t.Context(), `INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES(?,'provider_mode',1,'both','old-operator','2026-12-03T00:00:00Z')`, f.project); err != nil {
+		t.Fatal(err)
 	}
 	expect(t, f.call("PUT", "/api/v1/projects/"+f.project+"/settings/"+desc.Key, f.manager,
 		map[string]any{"scope": "project", "value": "off", "expected_revision": 0}), 200)
@@ -64,7 +64,7 @@ func TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity(t *testing.T) {
 		return opvars.ValidateSnapshot(t.Context(), tx)
 	}
 	if err := check(); err != nil {
-		t.Fatal("typed setting consumed opaque capacity", err)
+		t.Fatal("a setting beside a former variable was refused", err)
 	}
 	expect(t, f.call("PUT", "/api/v1/projects/"+f.project+"/settings/"+desc.Key, f.manager,
 		map[string]any{"scope": "project", "value": nil, "expected_revision": 1}), 200)

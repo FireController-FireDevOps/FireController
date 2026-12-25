@@ -391,7 +391,7 @@ func TestSettingsMCPReadsAndSetsBoundScope(t *testing.T) {
 	key := settingsmodel.AutoRestack
 	args := map[string]any{"key": key, "scope": "instance", "value": "off", "expected_revision": 0, "idempotency_key": "setting-off"}
 	diagnosticResult(t, call(t, ordinary, "setting_set", args), "forbidden", false)
-	var receipt client.OperatorVariableReceipt
+	var receipt client.SettingReceipt
 	decodeResult(t, call(t, admin, "setting_set", args), &receipt)
 	if receipt.Key != key || receipt.Scope != "instance" || receipt.Revision != 1 || receipt.Outcome != "updated" {
 		t.Fatal(receipt)
@@ -412,14 +412,9 @@ func TestSettingsMCPReadsAndSetsBoundScope(t *testing.T) {
 	if receipt.Revision != 2 || receipt.Outcome != "updated" {
 		t.Fatal(receipt)
 	}
-	var history client.Page[client.OperatorVariableRevision]
+	var history client.Page[client.SettingRevision]
 	decodeResult(t, call(t, ordinary, "setting_history", map[string]any{"key": key, "scope": "instance"}), &history)
 	if len(history.Items) != 2 || history.Items[0].Set || !history.Items[1].Set || history.Items[1].Value != "off" {
 		t.Fatal(history)
-	}
-	var vars client.OperatorVariables
-	decodeResult(t, call(t, ordinary, "var_read", map[string]any{}), &vars)
-	if len(vars.Variables) != 0 {
-		t.Fatal("typed setting leaked through var_read", vars)
 	}
 }

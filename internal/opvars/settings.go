@@ -20,7 +20,7 @@ func registerSettings(mux apiroutes.Registrar, store *core.Store, kept stores) {
 	root := "/api/v1/projects/{project_id}/settings"
 	base := root + "/{key}"
 	apiroutes.Client(mux).HandleFunc("GET "+root, listSettingsHandler(store))
-	apiroutes.Client(mux).HandleFunc("GET "+base+"/history", history(store, true))
+	apiroutes.Client(mux).HandleFunc("GET "+base+"/history", history(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base, readSettingHandler(store, kept))
 	apiroutes.Private(mux).HandleFunc("PUT "+base, setSettingHandler(store, kept))
 }
@@ -57,12 +57,10 @@ func ReadSetting(ctx context.Context, tx *sql.Tx, project, key string) (settings
 	if err := settingCollision(ctx, tx, project, key); err != nil {
 		return settingsmodel.Detail{}, err
 	}
-	stored := desc.StorageKey()
-	instance, overrides, err := current(ctx, tx, project, stored, false)
+	i, p, err := current(ctx, tx, project, desc.StorageKey())
 	if err != nil {
 		return settingsmodel.Detail{}, err
 	}
-	i, p := instance[stored], overrides[stored]
 	if i.Revision > 0 && (!desc.ValidScope(opvarsmodel.ScopeInstance) || i.Set && !desc.ValidValue(i.Value)) ||
 		p.Revision > 0 && (!desc.ValidScope(opvarsmodel.ScopeProject) || p.Set && !desc.ValidValue(p.Value)) {
 		return settingsmodel.Detail{}, unavailable()

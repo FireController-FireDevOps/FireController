@@ -14,27 +14,19 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
-// varsInvocation is the light operator-variable surface:
-//
-//	vars list
-//	vars get KEY
-//	vars set KEY VALUE [--project] [--expect-revision N] [--key IDEMPOTENCY_KEY]
-//	vars unset KEY [--project] [--expect-revision N] [--key IDEMPOTENCY_KEY]
-//	vars history KEY [--project] [--limit N] [--cursor CURSOR]
-type varsInvocation struct {
+type settingsInvocation struct {
 	operation, name, value, key string
 	scope                       string
 	expected                    *int64
 	page                        client.PageOptions
-	setting                     bool
 }
 
-func (in *varsInvocation) write() bool {
-	return in.operation == "set" || in.operation == "unset"
+func (in *settingsInvocation) write() bool {
+	return in.operation == "set" || in.operation == "reset"
 }
 
-func parseVars(operation string, args []string, setting bool) (*varsInvocation, bool) {
-	in := &varsInvocation{operation: operation, scope: "instance", setting: setting}
+func parseSettings(operation string, args []string) (*settingsInvocation, bool) {
+	in := &settingsInvocation{operation: operation, scope: "instance"}
 	positions := 1
 	allowed := map[string]bool{}
 	switch operation {
@@ -44,7 +36,7 @@ func parseVars(operation string, args []string, setting bool) (*varsInvocation, 
 	case "set":
 		positions = 2
 		allowed["--project"], allowed["--expect-revision"], allowed["--key"] = true, true, true
-	case "unset":
+	case "reset":
 		allowed["--project"], allowed["--expect-revision"], allowed["--key"] = true, true, true
 	case "history":
 		allowed["--project"], allowed["--limit"], allowed["--cursor"] = true, true, true
@@ -88,13 +80,10 @@ func parseVars(operation string, args []string, setting bool) (*varsInvocation, 
 	}
 	if positions > 0 {
 		in.name = positional[0]
-		if !setting && !client.ValidOperatorVariableKey(in.name) {
-			return nil, false
-		}
 	}
 	if positions == 2 {
 		in.value = positional[1]
-		if !client.ValidOperatorVariableValue(in.value) {
+		if !client.ValidSettingValue(in.value) {
 			return nil, false
 		}
 	}
@@ -128,7 +117,7 @@ func parseVars(operation string, args []string, setting bool) (*varsInvocation, 
 		}
 		in.page.Cursor = v
 	}
-	if setting && operation != "list" {
+	if operation != "list" {
 		desc, ok := settingsmodel.Lookup(in.name)
 		if !ok || operation == "set" && !desc.ValidValue(in.value) ||
 			(in.write() || operation == "history") && !desc.ValidScope(in.scope) ||
@@ -139,49 +128,20 @@ func parseVars(operation string, args []string, setting bool) (*varsInvocation, 
 	return in, true
 }
 
-func executeVars(ctx, parent context.Context, c *client.Client, in *varsInvocation, stdout, stderr io.Writer) int {
+func executeSettings(ctx, parent context.Context, c *client.Client, in *settingsInvocation, stdout, stderr io.Writer) int {
 	var value any
 	var err error
 	switch in.operation {
 	case "list":
-		if in.setting {
-			value, err = c.Settings(ctx)
-		} else {
-			value, err = c.OperatorVariables(ctx)
-		}
+		value, err = c.Settings(ctx)
 	case "get":
-		if in.setting {
-			value, err = c.Setting(ctx, in.name)
-		} else {
-			value, err = c.OperatorVariable(ctx, in.name)
-		}
+		value, err = c.Setting(ctx, in.name)
 	case "history":
-		if in.setting {
-			value, err = c.SettingHistory(ctx, in.name, in.scope, in.page)
-		} else {
-			value, err = c.OperatorVariableHistory(ctx, in.name, in.scope, in.page)
-		}
-	case "set", "unset":
-		if in.setting {
-			if in.operation == "set" {
-				value, err = c.SetSetting(ctx, in.key, in.name, settingsmodel.SetRequest{Scope: in.scope, Value: in.value, ExpectedRevision: in.expected})
-			} else {
-				value, err = c.ResetSetting(ctx, in.key, in.name, settingsmodel.ResetRequest{Scope: in.scope, ExpectedRevision: in.expected})
-			}
-			break
-		}
-		key := in.key
-		if key == "" {
-			if key, err = client.NewOperatorVariableKey(); err != nil {
-				return report(stderr, ExitConfig, "key_unavailable", "A fresh idempotency key could not be generated.", "Retry, or pass --key KEY.")
-			}
-		}
-		request := client.SetOperatorVariableRequest{Scope: in.scope, ExpectedRevision: in.expected}
-		if in.operation == "set" {
-			v := in.value
-			request.Value = &v
-		}
-		value, err = c.SetOperatorVariable(ctx, key, in.name, request)
+		value, err = c.SettingHistory(ctx, in.name, in.scope, in.page)
+	case "set":
+		value, err = c.SetSetting(ctx, in.key, in.name, settingsmodel.SetRequest{Scope: in.scope, Value: in.value, ExpectedRevision: in.expected})
+	case "reset":
+		value, err = c.ResetSetting(ctx, in.key, in.name, settingsmodel.ResetRequest{Scope: in.scope, ExpectedRevision: in.expected})
 	}
 	if err != nil {
 		return reportClientError(stderr, err, parent)
@@ -199,10 +159,7 @@ func executeVars(ctx, parent context.Context, c *client.Client, in *varsInvocati
 		}
 	}
 	if err != nil {
-		if in.setting {
-			return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The setting receipt could not be written.", Action: "Recover by retrying the exact key, request and bound instance.", OutcomeUnknown: true})
-		}
-		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The variable receipt could not be written.", Action: "Read the variable with vars get; writes replace state, so repeating the same set is safe.", OutcomeUnknown: true})
+		return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The setting receipt could not be written.", Action: "Recover by retrying the exact key, request and bound instance.", OutcomeUnknown: true})
 	}
 	return ExitSuccess
 }

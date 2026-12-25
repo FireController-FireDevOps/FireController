@@ -37,9 +37,8 @@ func TestOperationsHomeManagersChangeSiteWideSettings(t *testing.T) {
 	expect(t, put(f.other, f.admin, key, "admin", "instance", "off", 1), 200)
 
 	// The operations home decides who has the right, so it stays with the
-	// instance administrator. So do instance-wide operator variables.
+	// instance administrator.
 	expect(t, put(f.project, f.manager, settingsmodel.OperationsHome, "move-home", "instance", f.other, 0), 403)
-	expect(t, f.set(f.manager, f.project, "example.key", "instance", "on", nil), 403)
 
 	// The right is checked again when an old request is repeated.
 	home(f.other)

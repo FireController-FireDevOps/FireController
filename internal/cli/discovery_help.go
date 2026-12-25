@@ -18,7 +18,6 @@ var discoveryGroups = map[string]string{
 	"milestones":                "list read history revision create set",
 	"presentation":              "read history revision replace",
 	"publication":               "read preview prepare apply unpublish",
-	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list people set history",
 	"health":                    "list read stuck backups computers phone-alerts resolve settings test-push report",
@@ -96,7 +95,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 	case "context":
 		semantics = "Read the selected local profile's identity and executable source metadata, not credentials. Does not authenticate or contact the service."
 	case "doctor":
-		semantics = "Verify the bound instance/project/worker and read current worker pause and effective operator variables. No provider requests or PR scan."
+		semantics = "Verify the bound instance/project/worker and read current worker pause. No provider requests or PR scan."
 	case "version":
 		semantics = "Read executable version and source metadata locally, without configuration or service access."
 	case "profile create":
@@ -239,20 +238,6 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "history":
 			args = "SETTING_KEY [--project] [--limit N] [--cursor CURSOR]"
 		}
-	case "vars list", "vars get", "vars set", "vars unset", "vars history":
-		out.Documentation = "docs/operator-variables.md"
-		semantics = "Opaque operator strings: project overrides replace instance values; reads use the bound project. Set/unset require administration. Keys are 1-64 lowercase letters/digits/_.- starting with a letter or digit; values are 1-240 UTF-8 bytes."
-		switch strings.TrimPrefix(operation, "vars ") {
-		case "get":
-			args = "KEY"
-		case "set":
-			args = "KEY VALUE [--project] [--expect-revision N] [--key KEY]"
-		case "unset":
-			args = "KEY [--project] [--expect-revision N] [--key KEY]"
-		case "history":
-			args = "KEY [--project] [--limit N] [--cursor CURSOR]"
-		}
-		semantics += " Set/unset generate a key when omitted; --project selects the bound project's override for writes/history."
 	case "roles list", "roles people", "roles set", "roles history":
 		out.Documentation = "docs/project-roles.md"
 		semantics = "Project roles: named responsibilities (coordinator, review-queue-owner or any lowercase slug) each pointing at one worker. Message a role as role:NAME (coordinator = role:coordinator) or a job as job:JOB_ID with inbox send. Set needs write access and generates a key when omitted."
