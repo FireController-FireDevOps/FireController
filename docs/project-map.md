@@ -62,7 +62,7 @@ The page draws the phases, so their states use fixed words. A step is `done`, `n
 
 These parts change a few times a month, by hand. When none has changed for `settings.inbox.project_review_days` (default 14, 0 turns it off), the project's [coordinator](project-roles.md) gets one inbox message asking for a look. It wakes nobody, comes no more often than that, and goes away when any of the parts is updated.
 
-A version from before `placement` can't read an entry that has one, or any old revision that had one. Going back that far needs the undo script. Don't clear placements first: the history keeps them, and each change adds a revision.
+A version from before `placement` can't read an entry that has one, or any old revision that had one. Going back that far needs the undo script, which also deletes a saved `settings.inbox.project_review_days`, because an older version refuses backups with a setting it doesn't know. Don't clear placements first: the history keeps them, and each change adds a revision.
 
 ## Job references
 
