@@ -115,7 +115,7 @@ func TestAgentReadsMatchTheWebsite(t *testing.T) {
 	backup, err := c.BackupHealth(ctx)
 	same("backup health", backup, err, website("backup-health", nil))
 	stall := 12.5
-	order, err := c.ReportComputer(ctx, computers.Report{Host: "desk", Answers: []computers.Answer{}, Reading: computers.Reading{Name: "WSL on desk", MemoryTotalMB: 8000, MemoryFreeMB: 3000, StallPercent: &stall,
+	order, err := c.ReportComputer(ctx, computers.Report{Host: "desk", Answers: []computers.Answer{}, Reading: computers.Reading{Name: "WSL on desk", MemoryTotalMB: 8000, MemoryFreeMB: 1500, StallPercent: &stall,
 		DiskTotalMB: 100, DiskFreeMB: 50, Users: []computers.User{{Program: "go", MemoryMB: 900}}, Groups: []computers.Group{{Name: "chats.service", MemoryMB: 10, LimitMB: 20}}}})
 	if err != nil || order.State != computers.Tight {
 		t.Fatalf("computer reading: %+v %v", order, err)

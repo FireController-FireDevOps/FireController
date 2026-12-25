@@ -606,7 +606,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** The wake helper reports the health of the environment it runs in. When it gets short, FireController may only hold back new workers and send messages: it never stops a program or a chat. The coordinator hears every time what was seen, what was done and whether it helped. When readings stop, the user is alerted too. It starts in report-only mode, and turning the steps on needs the user's yes.
 - **Why.** On 24 Dec 2026 the PC ran short of memory and every agent chat on it froze.
 - **Origin.** The user, 24 Dec 2026 ("this sounds a bit dangerous to hide off stuff, especially if we're not sure it's going to behave well and might just start killing stuff without oversight"). The levels and timings were our choices.
-- **Pinned by.** `internal/computers/record_test.go`: `TestReportOnlySaysWhatItWouldDoAndAsksNobody`, `TestStepsHoldAskAndCarryOn`; `internal/instancehealth/computers_test.go`: `TestComputerReadingsReportThenAct`, `TestQuietComputerAlertsTheUser`. See [computer health](computer-health.md).
+- **Pinned by.** `internal/computers/record_test.go`: `TestReportOnlySaysWhatItWouldDoAndAsksNobody`, `TestStepsHoldAskAndCarryOn`, `TestStallCountsWhereMemoryIsShortOrWhenItLasts`; `internal/instancehealth/computers_test.go`: `TestComputerReadingsReportThenAct`, `TestQuietComputerAlertsTheUser`. See [computer health](computer-health.md).
 
 ### A job can need a check before it finishes
 
