@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type queueNode struct {
@@ -358,6 +361,33 @@ func parentBaseMovedFromParents(nodes []queueNode, repository int64, parents map
 		}
 	}
 	return moved
+}
+
+// readLongLivedBranches returns the project's watched branches, such as main
+// and develop.
+func readLongLivedBranches(ctx context.Context, tx *sql.Tx, project string) (map[string]bool, error) {
+	watched, err := core.ReadWatchedBranches(ctx, tx, project)
+	if err != nil {
+		return nil, err
+	}
+	branches := make(map[string]bool, len(watched.Branches))
+	for _, branch := range watched.Branches {
+		branches[branch] = true
+	}
+	return branches, nil
+}
+
+// stackParents leaves out PRs into a long-lived branch. Such a branch can have
+// an open PR of its own (develop into main), but it moves with every merge and
+// takes unrelated PRs side by side, so they are not a stack on that PR.
+func stackParents(nodes []queueNode, parents map[int64]int64, longLived map[string]bool) map[int64]int64 {
+	stacked := maps.Clone(parents)
+	for _, n := range nodes {
+		if longLived[n.base] {
+			delete(stacked, n.number)
+		}
+	}
+	return stacked
 }
 
 func canonicalReviewSHA(value string) bool {

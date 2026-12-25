@@ -36,7 +36,7 @@ A passed message adds GitHub's merge state from the same read: mergeable, still 
 
 ## A PR out of line in its stack
 
-When an open PR isn't based on the PR just before it in its own stack, its [owner](#one-owner-per-notice) gets one message naming the PR it is based on and the PR before it. This is the same rule that turns "Based on PR" red in the review queue. The health monitor checks every five minutes and sends only when it finds the break twice in a row, so changing a stack's bases one by one stays quiet.
+When an open PR isn't based on the PR just before it in its own stack, its [owner](#one-owner-per-notice) gets one message naming the PR it is based on and the PR before it. This is the same rule that turns "Based on PR" red in the review queue. The health monitor checks every five minutes and sends only when it finds the break twice in a row, so changing a stack's bases one by one stays quiet. PRs into a watched branch, such as develop, don't count as stacked on that branch's own PR.
 
 Nothing more is sent while the PR stays out of line on the same base, even if other PRs join the stack. A different base, or a break that comes back after a fix, sends a new message. If nobody can receive it, it is sent once someone can.
 

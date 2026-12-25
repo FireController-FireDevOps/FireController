@@ -217,7 +217,12 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 		var displayPositions map[int]int
 		var nodes []queueNode
 		var repository int64
+		var longLived map[string]bool
 		if topology || history || mergeProjection {
+			longLived, err = readLongLivedBranches(ctx, tx, scope.ProjectID)
+			if err != nil {
+				return err
+			}
 			nodes, repository, err = readQueueNodes(ctx, tx, scope.ProjectID, meta.SnapshotID)
 			if err != nil {
 				return err
@@ -229,7 +234,7 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 			}
 			if mergeProjection && !topology && !history {
 				parents = displayParents(nodes, repository)
-				movedBases = parentBaseMovedFromParents(nodes, repository, parents)
+				movedBases = parentBaseMovedFromParents(nodes, repository, stackParents(nodes, parents, longLived))
 			}
 		}
 		if topology || history {
@@ -246,7 +251,7 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 					ordered, parents = orderedRecentNodesMode(nodes, repository, cutoff, sortMode)
 				}
 				if mergeProjection {
-					movedBases = parentBaseMovedFromParents(nodes, repository, parents)
+					movedBases = parentBaseMovedFromParents(nodes, repository, stackParents(nodes, parents, longLived))
 				}
 			}
 			displayPositions = make(map[int]int)
@@ -314,6 +319,7 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 			if displayPositions != nil {
 				position = displayPositions[position]
 				item.ParentPullNumber = parents[item.Number]
+				item.LongLivedBase = topology && item.ParentPullNumber != 0 && longLived[item.BaseRef]
 			}
 			if item.State == "open" {
 				_, item.Priority = slices.BinarySearch(priority.PriorityPulls, item.Number)
