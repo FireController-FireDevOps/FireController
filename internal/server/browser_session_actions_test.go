@@ -285,7 +285,10 @@ func TestBrowserSessionActionsAdminPresentationAndCurrentCapabilities(t *testing
 		t.Fatal("presentation replay changed")
 	}
 	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", base+"/presentation", id, cookie, worker, "appearance-stale", body)), 409)
-	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", base+"/presentation", id, cookie, "", "appearance-no-worker", body)), 400)
+	// The website saves as its user, who has no worker. An agent still names one.
+	userBody := strings.Replace(body, `"expected_revision":0`, `"expected_revision":1`, 1)
+	require(t, serveBrowserAction(f, browserActionRequest(f, "PUT", base+"/presentation", id, cookie, "", "appearance-no-worker", userBody)), 200)
+	require(t, request(f.handler, "PUT", base+"/presentation", f.admin, "appearance-agent-no-worker", "", userBody), 400)
 	token := "synthetic-browser-presentation-write-token-1234567"
 	credential := f.grant(t, p, token, true)
 	id = strings.Repeat("e", 32)

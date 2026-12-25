@@ -11,14 +11,14 @@ import (
 )
 
 func TestReviewConflictNamesGuardAndFiltersPrivateMetadata(t *testing.T) {
-	for _, mode := range []string{"fix_sha_conflict", "finding_not_accepted", "adjudication_revision_conflict", "unknown", "malformed"} {
+	for _, mode := range []string{"fix_sha_conflict", "finding_not_accepted", "adjudication_revision_conflict", "route_revision_conflict", "unknown", "malformed"} {
 		t.Run(mode, func(t *testing.T) {
 			details := map[string]any{"reason": mode, "field": "expected_sha", "current_revision": 0, "finding": 1, "current_fix_sha": "", "current_disposition": "accepted", "private_proof": "PRIVATE prose"}
 			switch mode {
 			case "finding_not_accepted":
 				details["field"] = "disposition"
 				details["current_disposition"] = "unadjudicated"
-			case "adjudication_revision_conflict":
+			case "adjudication_revision_conflict", "route_revision_conflict":
 				details["field"] = "expected_revision"
 			case "malformed":
 				details["reason"] = "fix_sha_conflict"

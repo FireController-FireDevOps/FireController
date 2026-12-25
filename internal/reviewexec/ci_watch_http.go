@@ -26,6 +26,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "X-FC-CI-Workflow-Details")
 	w.Header().Add("Vary", "X-FC-CI-Failed-Tests")
 	w.Header().Add("Vary", incomingRoutesHeader)
+	w.Header().Add("Vary", hostedRunningHeader)
 	w.Header().Add("Vary", ownPendingFixesHeader)
 	w.Header().Add("Vary", ownUndecidedFindingsHeader)
 	watchVersion := r.Header.Get("X-FC-CI-Watch")
@@ -182,6 +183,16 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 			result.Targets[i].IncomingRoutesPending = counts[result.Targets[i].PullNumber]
 		}
 	}
+	if hostedRunningRequested(r) {
+		numbers := make([]int64, 0, len(result.Targets))
+		for _, item := range result.Targets {
+			numbers = append(numbers, item.PullNumber)
+		}
+		running := e.readHostedRunning(r.Context(), scope, numbers)
+		for i := range result.Targets {
+			result.Targets[i].HostedReviewRunning = running[result.Targets[i].PullNumber]
+		}
+	}
 	if view := ownFindingAttentionRequested(r); view.fixes || view.undecided {
 		numbers := make([]int64, 0, len(result.Targets))
 		for _, item := range result.Targets {
@@ -199,13 +210,13 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if mergeGateHoldRequested(r) {
-		heads := map[int64]string{}
+		pulls := map[int64]gateHoldPull{}
 		for _, item := range result.Targets {
 			if slices.ContainsFunc(item.Checks, func(c SourceCIContext) bool { return gateUnsettled(c.Context, c.State) }) {
-				heads[item.PullNumber] = item.ObservedHeadSHA
+				pulls[item.PullNumber] = gateHoldPull{head: item.ObservedHeadSHA, base: item.BaseRef, delivery: item.GateRef}
 			}
 		}
-		holds := e.readMergeGateHolds(r.Context(), scope, heads)
+		holds := e.readMergeGateHolds(r.Context(), scope, pulls)
 		for i := range result.Targets {
 			result.Targets[i].MergeGateHold = holds[result.Targets[i].PullNumber]
 		}

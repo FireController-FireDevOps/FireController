@@ -31,7 +31,7 @@ ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUD
 COHORT_INTEGRATION_TESTS := TestLifecycleBatchedCohortDoesNotCreditLateWatch|TestLifecycleBatchedCohortStopsPartnerAfterProviderLimit|TestLifecycleCohortRealProviderPublication|TestLifecycleMetadataPairActualProviderPublication|TestLifecycleMetadataQualificationActualProvider|TestLifecycleRequiredCIBatchActualPublication|TestLifecycleSuiteQualificationLimitPreservesCooldownAndEvidence|TestLifecycleSuiteQualificationUsesActualCredentialAndReservation
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: hooks pre-push-check check check-steps batch-gate batch-gate-local check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check race-durations-refresh ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build demo demo-build demo-walk smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
+.PHONY: hooks pre-push-check check check-steps batch-gate batch-gate-local check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check race-durations-refresh ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build demo demo-build demo-walk site-pack smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
 
 # Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
@@ -83,7 +83,6 @@ ci-selection-check:
 	umask 022 && python3 -B -m unittest discover -s tools/install -p 'test_*.py'
 	python3 -m unittest discover -s tools/diagnostics -p 'test_*.py'
 	python3 -m unittest discover -s tools/release -p 'test_*.py'
-	python3 -m unittest discover -s tools/heartbeat -p 'test_*.py'
 	umask 022 && python3 -B -m unittest discover -s tools/restore-proof -p 'test_*.py'
 	python3 -m unittest discover -s tools/recovery -p 'test_*.py'
 	python3 tools/ci/test-coverage.py
@@ -161,6 +160,11 @@ demo-build:
 demo-walk:
 	node webapp/scripts/demo-walk.mjs
 
+# Pictures of the whole site from one to three versions; see docs/demo.md.
+# Example: make site-pack VERSIONS="Live=origin/develop New=HEAD"
+site-pack:
+	node webapp/scripts/site-pack.mjs $(or $(VERSIONS),HEAD) $(if $(ONLY),--only "$(ONLY)") $(if $(TITLE),--title "$(TITLE)")
+
 endif
 
 test-predeploy:
@@ -232,6 +236,6 @@ browser-smoke-steps:
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedBusyMergedHeadBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedSubagentReportsSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedReviewArchiveSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
-	$(GO) test -tags=packaged_smoke -run '^(TestPictureFixtureServesHTML|TestPictureHarnessUsesExactPlaywrightRoot)$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^(TestPictureFixtureServesHTML|TestPictureHarnessUsesExactPlaywrightRoot|TestPictureBrowserWrapperQuotesPaths|TestPictureBrowserGroupSignalPreflight)$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPageShot$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^(TestPackagedPagePictures|TestPagePictureServiceIsolation|TestPagePictureServiceRecoversFromAStuckBrowser)$$' -count=1 -timeout=180s ./tools/packagedsmoke

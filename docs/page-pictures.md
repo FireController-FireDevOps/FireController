@@ -6,21 +6,21 @@ An agent calls the `page_picture` tool with a page's address after `/projects/PR
 
 A picture shows one screen. `scroll_to` starts it further down, at a position in pixels or at words from the section to show. The answer says how far down it starts (`scrolled_to`), whether the words were found (`section_found`) and whether more continues below (`cut_off`).
 
-The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed.
+The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. At most ten different failed requests are listed, and the words stop at 64 KiB; the answer doesn't say when either was cut short.
 
 To take a picture from a computer instead, with its own view-only key, use the [picture command](../tools/pageshot/README.md).
 
 ## What an agent can see
 
 - Only the project its connection selects, and only what its own key can already read. The page is opened as that key and that worker, so every request the page makes is checked as if the agent had made it.
-- Only pages of that project on this site. FireController puts the site and the caller's own project in front of the address, and rejects pictures that leave the configured origin. The connected-apps pages are outside a project, and the server refuses them to a picture sign-in as well.
+- Only pages of that project on this site. FireController puts the site and the caller's own project in front of the address, and rejects pictures that leave the configured origin. It also refuses a picture when the website moved on to another page or project, so the address in the answer is always the page in the picture. The connected-apps pages are outside a project, and the server refuses them to a picture sign-in as well.
 - Only looking. The sign-in made for a picture can't change anything, covers one project, ends within two minutes, can't be renewed and stops working at once if the key loses its access. Controls that a view-only visitor doesn't get are missing from the picture, and so are the manager-only parts of Settings, such as the login list.
 
 Pictures are returned to the agent and are not stored.
 
 ## Taking turns
 
-One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails by itself and the next one starts. Every picture gets a clean browser session.
+One picture is taken at a time, in the order they were asked for. Up to eight more wait, at most three of them from one key. A request that would wait more than 25 seconds, or finds the line full, is told to try again. Each picture has 30 seconds; a page that hangs fails without a picture. Every picture gets a clean browser session. A browser that is still closing keeps its place, so the next request can fail with `page_picture_failed` until it has closed. If it never closes, the service exits and its container restarts it.
 
 The browser starts for the first request, works through the line and closes shortly after it empties. Between pictures only the small service around it stays running.
 
@@ -35,7 +35,7 @@ The browser starts for the first request, works through the line and closes shor
 | --- | --- |
 | `FC_PAGE_PICTURE_ORIGIN` | The address FireController's pages are opened on: its own `https` address, or a loopback address such as `http://127.0.0.1`. Pictures of other origins are refused. Browser routing blocks direct foreign requests, but redirects can bypass that routing; use the network isolation below for the service. |
 | `FC_PAGE_PICTURE_SOCKETS` | The folder shared with FireController, for the `socket` connection. |
-| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. |
+| `FC_PAGE_PICTURE_CONNECT_TO` | Optional `HOST:PORT` that serves that address inside a private network, instead of the sockets. With a plain `http` origin it must be a loopback address, or the service doesn't start. Without it or the sockets, the service itself must be able to look up and reach the origin address; where it has no DNS, add a fixed host entry for that name and keep certificate checks on. |
 | `FC_PAGE_PICTURE_PORT` | Port to listen on, default 8090. Not used with the sockets. |
 | `FC_PAGE_PICTURE_IDLE_MS` | How long the browser stays up after the last picture, default 15000. |
 | `FC_PAGE_PICTURE_LIMIT_MS` | Time for one picture, default and maximum useful value 30000. |

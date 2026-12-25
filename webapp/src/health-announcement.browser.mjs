@@ -57,7 +57,7 @@ window.pollHealth = state => client.setQueryData(key, state === 'hidden'
   ? { ...empty, visible: false, issues: [issue] }
   : { ...empty, issues: [{ ...issue, state }] });
 const home = '/projects/' + session.project.id;
-const workspace = { session, key: healthQueryKey(session), home, ready: true, fail: () => {}, selectWorker: () => {} };
+const workspace = { session, key: healthQueryKey(session), home, fail: () => {} };
 const view = detail
   ? h(WorkspaceContext.Provider, { value: workspace },
     h(MemoryRouter, { initialEntries: [home + '/health/' + issue.id] },

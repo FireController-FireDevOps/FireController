@@ -56,9 +56,7 @@ function renderFinding(value: ReviewFinding, repository = 'example/project', ori
           session,
           key: ['synthetic'],
           home: '/projects/synthetic',
-          ready: true,
           fail: () => {},
-          selectWorker: () => {},
         }}
       >
         <CompactReviewFinding finding={value} originalSource={originalSource} />
@@ -68,6 +66,17 @@ function renderFinding(value: ReviewFinding, repository = 'example/project', ori
 }
 
 describe('compact review finding', () => {
+  it('never turns HTML from a list-item finding into live HTML', () => {
+    const html = renderFinding({
+      ...finding,
+      detail:
+        '<li><div><strong>Preserve original bytes</strong></div>\n<div>Bad: &lt;img src=x&gt; <img src=x onerror="alert(1)"><script>alert(2)</script><iframe src="https://example.invalid"></iframe></div></li>',
+    });
+    expect(initial(html)).toContain('Bad: &lt;img src=x&gt;');
+    expect(initial(html)).not.toMatch(/&lt;\/?(?:li|div)&gt;/u);
+    expect(html).not.toMatch(/<(?:img|script|iframe)/u);
+  });
+
   it('renders guarded provider detail as escaped, wrapping literal text in the disclosure', () => {
     vi.mocked(reviewProviderText).mockReturnValueOnce({
       rationale: '**Plain rationale.**',
@@ -298,9 +307,7 @@ describe('retained run finding receiver', () => {
     };
     const html = renderToStaticMarkup(
       <MemoryRouter>
-        <WorkspaceContext.Provider
-          value={{ session, key: [], home: '/', ready: true, fail: () => {}, selectWorker: () => {} }}
-        >
+        <WorkspaceContext.Provider value={{ session, key: [], home: '/', fail: () => {} }}>
           <ReviewFindingView finding={value} />
         </WorkspaceContext.Provider>
       </MemoryRouter>,

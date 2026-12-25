@@ -27,7 +27,7 @@ func TestSearchAndJobChangesRealClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := "Exact authored body"
-	patch := client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &client.WhatChanged{Title: "What changed", Body: body}}
+	patch := client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &client.WhatChanged{Title: "What changed", Body: body, Size: "big"}}
 	first, err := c.UpdateJob(t.Context(), "publish-note", job.ID, patch)
 	if err != nil || first.Revision != 2 {
 		t.Fatal(first, err)

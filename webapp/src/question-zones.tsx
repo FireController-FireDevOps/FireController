@@ -29,7 +29,17 @@ export function JobBar({
 }
 
 /** One person's or agent's message, a zone of its own. */
-export function Message({ name, at, own, children }: { name: string; at: string; own?: boolean; children: ReactNode }) {
+export function Message({
+  name,
+  at,
+  own,
+  children,
+}: {
+  name: ReactNode;
+  at: string;
+  own?: boolean;
+  children: ReactNode;
+}) {
   return (
     <div className={`question-message${own ? ' question-own' : ''}`}>
       <p className="question-meta">

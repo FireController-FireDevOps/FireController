@@ -38,9 +38,7 @@ function queueMarkup(configured = true, history = false) {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project', fail: () => {} }}>
             <ReviewQueueView history={history} />
           </WorkspaceContext.Provider>
         </QueryClientProvider>
@@ -102,9 +100,7 @@ function pullMarkup(path: string) {
     return renderToStaticMarkup(
       <MemoryRouter initialEntries={[path]}>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project', fail: () => {} }}>
             <Routes>
               <Route path="/reviews/pulls/:number" element={<ReviewPullView />} />
             </Routes>

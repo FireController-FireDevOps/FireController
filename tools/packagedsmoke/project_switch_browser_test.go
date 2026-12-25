@@ -386,10 +386,10 @@ try {
       await safe();return saved;
     };
     const ownWorker=async p=>{
-      phase='worker';await nav('Workers').click();await page.getByRole('button',{name:'Open '+p.worker_name+' inbox',exact:true}).click();
-      await expect(page.getByRole('heading',{name:p.worker_name+' inbox',exact:true})).toBeVisible();
-      need((await binding()).selectedworkerID===p.worker);
-      if(p.id===a.id)await expect(page.getByRole('button',{name:'New message',exact:true})).toBeVisible();else await expect(page.getByRole('button',{name:'New message',exact:true})).toHaveCount(0);
+      phase='worker';await nav('Workers').click();await page.locator('.worker-chooser a[href="'+p.home+'/workers/'+p.worker+'"]').click();
+      await expect(page.locator('.worker-page-main').getByRole('heading',{name:new RegExp('^'+p.worker_name+'( |$)','u')})).toBeVisible();
+      const message=page.getByRole('button',{name:'Message '+p.worker_name,exact:true});
+      if(p.id===a.id)await expect(message).toBeVisible();else await expect(message).toHaveCount(0);
     };
     const photograph=async p=>{
       phase='screenshot';await nav('Delivery').click();await expect(page.getByRole('link',{name:p.title,exact:true})).toBeVisible();await settled(p,p.id===a.id?b:a);

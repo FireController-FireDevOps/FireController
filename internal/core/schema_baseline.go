@@ -26,14 +26,14 @@ const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  CHECK((kind='branch_red' AND pull_number=0) OR (kind='friction_review' AND pull_number=0 AND checks='' AND quiet=1) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
  )`
 
-// A page question links an inbox question to the PR or job page it was asked
-// on. It goes with its message.
+// A page question links an inbox question to the PR, job or worker page it
+// was asked on. It goes with its message.
 const (
 	pageQuestionsTableSQL = `CREATE TABLE page_questions (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
  conversation_id TEXT NOT NULL,
- page TEXT NOT NULL CHECK(page IN ('pull','job')),
+ page TEXT NOT NULL CHECK(page IN ('pull','job','worker')),
  page_id TEXT NOT NULL CHECK(length(CAST(page_id AS BLOB)) BETWEEN 1 AND 256),
  question TEXT NOT NULL CHECK(length(CAST(question AS BLOB)) BETWEEN 1 AND 8192),
  PRIMARY KEY(project_id,message_id),
@@ -82,7 +82,7 @@ const (
 	InboxSenderUnacknowledgedIndexSQL = `CREATE INDEX inbox_sender_unacknowledged_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE ` + InboxSenderUnacknowledgedWhere
 )
 
-const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait','coderabbit_chat_limit','computer_quiet','ci_read_failed')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
+const instanceHealthIssuesTable = `CREATE TABLE instance_health_issues (id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('backup_local','backup_offsite','unclean_restart','stuck_review_operation','disk_low','memory_high','overload','restore_proof','wake_failed','wake_stuck','controller_fault','review_blocked','branch_ci_failed','job_blocked','job_quiet','worker_startup_missing','deploy_wait','coderabbit_chat_limit','computer_quiet','ci_read_failed','contact_missing','ci_read_passed')),subject TEXT NOT NULL CHECK(length(CAST(subject AS BLOB))<=160),severity TEXT NOT NULL CHECK(severity IN ('warning','critical')),state TEXT NOT NULL CHECK(state IN ('open','resolved')),first_seen_at TEXT NOT NULL,last_seen_at TEXT NOT NULL,occurrences INTEGER NOT NULL CHECK(occurrences>=1),detail TEXT NOT NULL CHECK(length(CAST(detail AS BLOB))<=400),resolved_at TEXT NOT NULL,resolution_note TEXT NOT NULL CHECK(length(CAST(resolution_note AS BLOB))<=400),notified_at TEXT NOT NULL,reminders INTEGER NOT NULL CHECK(reminders BETWEEN 0 AND 3),last_reminder_at TEXT NOT NULL,last_push_at TEXT NOT NULL,clear_pushed_at TEXT NOT NULL,project_id TEXT NOT NULL DEFAULT '',recipient TEXT NOT NULL DEFAULT '',escalated_at TEXT NOT NULL DEFAULT '',excluded_worker TEXT NOT NULL DEFAULT '',CHECK((state='open')=(resolved_at='')),CHECK((project_id='')=(recipient='')))`
 
 const jobCreatorEventIndex = `CREATE INDEX job_creator_event ON events(project_id,resource_id) WHERE event_type='job.created' AND revision=1`
 
@@ -600,6 +600,7 @@ var baselineSchema = []string{
  snapshot_id TEXT NOT NULL,
  FOREIGN KEY (project_id, snapshot_id) REFERENCES review_snapshots(project_id, snapshot_id)
 )`,
+	reviewPullTextsTableSQL,
 	`CREATE TABLE review_pull_versions (
  project_id TEXT NOT NULL,
  number INTEGER NOT NULL CHECK (number > 0 AND number <= 2147483647),
@@ -615,7 +616,7 @@ var baselineSchema = []string{
  run_count INTEGER NOT NULL CHECK (run_count >= 0),
  attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
  recent_runs_json TEXT NOT NULL,
- latest_attempts_json TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(metadata_json AS BLOB)) <= 512),
+ latest_attempts_json TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(metadata_json AS BLOB)) <= 512), ` + reviewPullRunsTextColumnSQL + `, ` + reviewPullAttemptsTextColumnSQL + `,
  PRIMARY KEY (project_id,number,version_revision),
  FOREIGN KEY (project_id,version_revision) REFERENCES review_snapshots(project_id,revision) ON UPDATE NO ACTION ON DELETE NO ACTION
 )`,
@@ -1011,6 +1012,8 @@ var baselineSchema = []string{
 	`CREATE TABLE review_pull_scheduling(project_id TEXT NOT NULL REFERENCES projects(id),pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),revision INTEGER NOT NULL CHECK(revision>0),paused INTEGER NOT NULL CHECK(paused IN(0,1)),reason TEXT NOT NULL,actor_id TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,pull_number))`,
 	`CREATE TABLE review_automatic_selections(selection_id TEXT PRIMARY KEY REFERENCES review_selections(id),project_id TEXT NOT NULL REFERENCES projects(id),scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),basis_sha256 TEXT NOT NULL CHECK(length(basis_sha256)=64),settled_basis_sha256 TEXT NOT NULL DEFAULT '',pull_number INTEGER NOT NULL DEFAULT 0 CHECK(pull_number BETWEEN 0 AND 2147483647),pull_basis_sha256 TEXT NOT NULL DEFAULT '',actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,credential_id TEXT NOT NULL,UNIQUE(project_id,basis_sha256))`,
 	reviewAutoEnrollTableSQL,
+	reviewMergeCIPassesTableSQL,
+	reviewCIGateOnlyFailuresTableSQL,
 	`CREATE TABLE review_queue_priority (project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),pulls_json TEXT NOT NULL)`,
 	`CREATE TABLE review_intent_rebindings(successor_operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),predecessor_operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),root_operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),intent_created_at TEXT NOT NULL,not_before TEXT NOT NULL,cli_exhaustions INTEGER NOT NULL CHECK(cli_exhaustions BETWEEN 0 AND 3),source_retries INTEGER NOT NULL CHECK(source_retries BETWEEN 0 AND 3),depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 1000),rebound_at TEXT NOT NULL,source_json TEXT NOT NULL CHECK(length(CAST(source_json AS BLOB))<=4096),CHECK(successor_operation_id<>predecessor_operation_id))`,
 	`CREATE TABLE review_hosted_continuations(root_attempt TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),project_id TEXT NOT NULL REFERENCES projects(id),root_operation TEXT NOT NULL UNIQUE REFERENCES review_operations(id),release_revision INTEGER NOT NULL CHECK(release_revision>2),capture_sha256 TEXT NOT NULL,anchor_json TEXT NOT NULL,scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),configuration_revision INTEGER NOT NULL CHECK(configuration_revision>0),policy_revision INTEGER NOT NULL CHECK(policy_revision>0),accepted_sequence INTEGER NOT NULL CHECK(accepted_sequence>0),not_before TEXT NOT NULL,child_selection TEXT UNIQUE REFERENCES review_selections(id),child_operation TEXT UNIQUE REFERENCES review_operations(id),CHECK(child_operation IS NULL OR child_selection IS NOT NULL))`,
@@ -1094,6 +1097,8 @@ var baselineSchema = []string{
 	inboxForwardingIndex,
 	namedCIWatchSchema,
 	namedCIWatchPendingIndex,
+	jobChangesRecentIndexSQL,
+	importRevisionIndexSQL,
 	`CREATE INDEX jobs_project_order ON jobs(project_id, id)`,
 	`CREATE INDEX jobs_project_worker_order ON jobs(project_id, worker_id, id)`,
 	`CREATE INDEX jobs_project_status_order ON jobs(project_id, status, id)`,
@@ -1144,6 +1149,8 @@ var baselineSchema = []string{
 	`CREATE INDEX review_activity_project_time ON review_activity_current(project_id,kind,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
 	`CREATE INDEX review_activity_pull_time ON review_activity_current(project_id,kind,pull_number,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
 	`CREATE INDEX review_pull_versions_snapshot ON review_pull_versions(project_id,version_revision)`,
+	reviewPullRunsTextIndexSQL,
+	reviewPullAttemptsTextIndexSQL,
 	`CREATE INDEX review_run_versions_snapshot ON review_run_versions(project_id,version_revision)`,
 	`CREATE INDEX review_attempt_versions_snapshot ON review_attempt_versions(project_id,version_revision)`,
 	`CREATE INDEX review_retired_versions_snapshot ON review_retired_versions(project_id,version_revision)`,
@@ -1357,21 +1364,21 @@ var baselineSchema = []string{
  INSERT OR IGNORE INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) SELECT project_id,target_pull_number,id FROM review_finding_routes WHERE id=OLD.route_id UNION SELECT project_id,target_pull_number,route_id FROM review_route_policy_facts WHERE route_id=OLD.route_id UNION SELECT project_id,target_pull_number,id FROM review_finding_routes WHERE id=NEW.route_id UNION SELECT project_id,target_pull_number,route_id FROM review_route_policy_facts WHERE route_id=NEW.route_id; END`,
 	`CREATE TRIGGER review_route_policy_dirty_review_finding_route_revisions_delete AFTER DELETE ON review_finding_route_revisions BEGIN
  INSERT OR IGNORE INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) SELECT project_id,target_pull_number,id FROM review_finding_routes WHERE id=OLD.route_id UNION SELECT project_id,target_pull_number,route_id FROM review_route_policy_facts WHERE route_id=OLD.route_id; END`,
-	`CREATE VIEW review_pulls AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.position AS position,c.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_pulls c ON c.project_id=s.project_id CROSS JOIN review_pull_memberships m ON c.project_id=m.project_id AND c.number=m.number AND c.start_revision=m.start_revision AND c.position=m.position CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.position AS position,m.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_pull_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`,
-	`CREATE VIEW review_queue_pulls AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN c.position ELSE q.key END AS position,c.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_queue_snapshots qs ON qs.project_id=s.project_id AND qs.snapshot_id=s.snapshot_id CROSS JOIN review_queue_versions qv ON qv.project_id=qs.project_id AND qv.id=qs.queue_version CROSS JOIN json_each(qv.queue_json) q LEFT JOIN metadata legacy ON legacy.key='review_queue_membership:legacy_positions:'||s.project_id CROSS JOIN review_current_pulls c ON c.project_id=s.project_id AND c.number=q.value CROSS JOIN review_pull_memberships m ON c.project_id=m.project_id AND c.number=m.number AND c.start_revision=m.start_revision AND c.position=m.position CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN m.position ELSE q.key END AS position,m.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_queue_snapshots qs ON qs.project_id=s.project_id AND qs.snapshot_id=s.snapshot_id CROSS JOIN review_queue_versions qv ON qv.project_id=qs.project_id AND qv.id=qs.queue_version CROSS JOIN json_each(qv.queue_json) q LEFT JOIN metadata legacy ON legacy.key='review_queue_membership:legacy_positions:'||s.project_id CROSS JOIN review_pull_memberships m ON m.project_id=s.project_id AND m.number=q.value AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`,
+	reviewPullsViewSQL,
+	reviewQueuePullsViewSQL,
 }
 
 // baselineDomainVersions is the schema version recorded for each storage domain.
 var baselineDomainVersions = map[string]int{
 	"connector_events":                  2,
-	"coordination_import":               2,
+	"coordination_import":               3,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             14,
+	"inbox":                             15,
 	"inbox_attention":                   4,
-	"instance_health":                   13,
+	"instance_health":                   14,
 	"job_progress_retention":            1,
-	"jobs":                              23,
+	"jobs":                              25,
 	"managed_backup_publications":       2,
 	"managed_backup_unusable":           1,
 	"managed_backups":                   1,
@@ -1414,13 +1421,13 @@ var baselineDomainVersions = map[string]int{
 	"review_round_adoption":             1,
 	"review_rounds":                     6,
 	"review_route_policy":               3,
-	"review_scheduling":                 3,
+	"review_scheduling":                 5,
 	"review_selection":                  1,
 	"review_selection_decision_history": 1,
 	"review_source_refresh":             3,
 	"review_source_refusals":            4,
 	"review_source_retries":             2,
-	"reviews":                           14,
+	"reviews":                           15,
 	"worker_retirements":                1,
 }
 
@@ -1487,6 +1494,22 @@ const ReviewHostedPreflightReasonSQL = `CASE WHEN json_valid(body_json) THEN jso
 // revision whose lost-authorizer notice was sent, so it is sent once.
 const reviewAutoEnrollTableSQL = `CREATE TABLE review_auto_enroll(project_id TEXT PRIMARY KEY REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),rules_json TEXT NOT NULL CHECK(length(CAST(rules_json AS BLOB))<=2048),actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,credential_id TEXT NOT NULL,notice_revision INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)`
 
+// review_merge_ci_passes records each PR head a coordinator let through the
+// merge gate because its CI could not be read.
+const reviewMergeCIPassesTableSQL = `CREATE TABLE review_merge_ci_passes(project_id TEXT NOT NULL REFERENCES projects(id),pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),head_sha TEXT NOT NULL CHECK(length(head_sha)=40),reason TEXT NOT NULL CHECK(length(CAST(reason AS BLOB)) BETWEEN 1 AND 1024),worker_id TEXT NOT NULL,actor_id TEXT NOT NULL,passed_at TEXT NOT NULL,PRIMARY KEY(project_id,pull_number,head_sha))`
+
+// MergeCIPassStep upgrades review_scheduling v3 to v4. Remove it after it is
+// live.
+var MergeCIPassStep = []string{reviewMergeCIPassesTableSQL}
+
+// review_ci_gate_only_failures names the PR heads whose stored CI failure is
+// only FireController's own review gate, so the head's real CI is not red.
+const reviewCIGateOnlyFailuresTableSQL = `CREATE TABLE review_ci_gate_only_failures(project_id TEXT NOT NULL REFERENCES projects(id),pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),head_sha TEXT NOT NULL CHECK(length(head_sha)=40),PRIMARY KEY(project_id,pull_number))`
+
+// CIGateOnlyFailureStep upgrades review_scheduling v4 to v5. Remove it after it
+// is live.
+var CIGateOnlyFailureStep = []string{reviewCIGateOnlyFailuresTableSQL}
+
 // started_ahead_json lists the PRs ahead in the queue that a review started
 // before because their check took longer than the two-minute limit.
 const reviewAttemptStartedAheadColumn = `started_ahead_json TEXT NOT NULL DEFAULT '[]' CHECK(length(CAST(started_ahead_json AS BLOB))<=512)`
@@ -1498,6 +1521,23 @@ var AttemptStartedAheadStep = []string{`ALTER TABLE review_execution_attempts AD
 // InboxPageRepliesStep upgrades inbox v13 to v14: a page conversation belongs
 // to a person, who gets its replies in their inbox. Remove it after it is live.
 var InboxPageRepliesStep = []string{pageQuestionPeopleTableSQL, pageRepliesTableSQL, pageRepliesQuestionIndexSQL, pageRepliesUnreadIndexSQL}
+
+// InboxWorkerPageStep upgrades inbox v14 to v15: a worker's page can hold
+// messages too. SQLite can't change a CHECK, so page_questions is rebuilt, and
+// page_replies with it because dropping its parent would empty it. Remove it
+// after it is live.
+var InboxWorkerPageStep = []string{
+	`CREATE TEMP TABLE page_questions_old AS SELECT project_id,message_id,conversation_id,page,page_id,question FROM main.page_questions`,
+	`CREATE TEMP TABLE page_replies_old AS SELECT project_id,message_id,question_id,read,late FROM main.page_replies`,
+	`DROP TABLE main.page_replies`,
+	`DROP TABLE main.page_questions`,
+	pageQuestionsTableSQL, pageQuestionsPageIndexSQL, pageQuestionsConversationIndexSQL,
+	pageRepliesTableSQL, pageRepliesQuestionIndexSQL, pageRepliesUnreadIndexSQL,
+	`INSERT INTO main.page_questions(project_id,message_id,conversation_id,page,page_id,question) SELECT project_id,message_id,conversation_id,page,page_id,question FROM temp.page_questions_old`,
+	`INSERT INTO main.page_replies(project_id,message_id,question_id,read,late) SELECT project_id,message_id,question_id,read,late FROM temp.page_replies_old`,
+	`DROP TABLE temp.page_replies_old`,
+	`DROP TABLE temp.page_questions_old`,
+}
 
 // A worker whose CI wait ended before CI settled gets the result as a message.
 const reviewCIWaitsTableSQL = `CREATE TABLE review_ci_waits (
@@ -1544,6 +1584,18 @@ const phoneAlertsTable = `CREATE TABLE phone_alerts (id INTEGER PRIMARY KEY AUTO
 // InstanceHealthPhoneAlertsStep upgrades instance_health v11 to v12 with the
 // list of sent phone alerts. Remove it after it is live.
 var InstanceHealthPhoneAlertsStep = []string{phoneAlertsTable}
+
+// InstanceHealthContactStep upgrades instance_health v13 to v14 with the kinds
+// for a project without a coordinator and for a PR passed without readable CI.
+// Remove it after it is live.
+var InstanceHealthContactStep = []string{
+	`ALTER TABLE instance_health_issues RENAME TO instance_health_issues_v13`,
+	instanceHealthIssuesTable,
+	`INSERT INTO instance_health_issues SELECT * FROM instance_health_issues_v13`,
+	`DROP TABLE instance_health_issues_v13`,
+	`CREATE UNIQUE INDEX instance_health_issues_open ON instance_health_issues(kind,subject) WHERE state='open'`,
+	`CREATE INDEX instance_health_issues_recent ON instance_health_issues(state,last_seen_at)`,
+}
 
 // InstanceHealthCIReadStep upgrades instance_health v12 to v13 by accepting the
 // ci_read_failed kind. Without it one such alert failed the whole round of

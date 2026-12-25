@@ -42,7 +42,7 @@ SERVER_MADE = ("creationTimestamp", "generation", "managedFields", "resourceVers
 SERVER_NOTES = ("kubectl.kubernetes.io/last-applied-configuration", "deployment.kubernetes.io/revision")
 # Files whose values must never appear in a set-up file.
 SECRET_FILES = ("operator-hosted-v1/*.token", "operator-hosted-v1/*.secret", "operator-hosted-v1/*.pem", "operator-hosted-v1/*.url",
-                "operator-offsite-v1/*/rclone.conf", "operator-heartbeat/heartbeats.json", "operator-coderabbit-*/**/auth.json")
+                "operator-offsite-v1/*/rclone.conf", "operator-coderabbit-*/**/auth.json")
 LOOKS_SECRET = (
     ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
     ("a GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{30}|github_pat_[A-Za-z0-9_]{30})"),
@@ -88,8 +88,6 @@ def secrets(root):
             text = path.read_text()
             if path.name == "rclone.conf":  # its other settings are names and folders
                 text = "\n".join(v for s in sections(text).values() for k, v in s.items() if re.search("pass|secret|token|key|client_id", k))
-            elif path.name == "heartbeats.json":
-                text = "\n".join(v for k, v in json.loads(text).items() if k.endswith("_url"))
             # An address counts by its private part, not its public host.
             here = values(re.sub(r"https?://[^/\s\"]+/", " ", text))
             if not here:
@@ -204,7 +202,7 @@ You need: this cloud account, the FireController repository, and a Linux machine
                                           its OAuth client from Google Cloud. S3: a new access key in AWS IAM
    Phone alert address (health-push.url)  a new private ntfy topic, then subscribe to it on the phone
    Outside monitor address                the site-down check's ping address, on the monitor's site
-     (health-alive.url, heartbeats.json)
+     (health-alive.url)
    FireController logins                  the admin token is made in step 4 of the guide; then a new login for
                                           each person, worker and connected app
    HTTPS certificate                      issued again by itself once the web address points at the new server

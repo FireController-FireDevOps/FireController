@@ -79,7 +79,7 @@ export function decodePresentationDraft(draft: PresentationDraft): BrowserPresen
     ...(value.suggested_max_pr_files === undefined ? {} : { suggested_max_pr_files: value.suggested_max_pr_files }),
   };
 }
-type PresentationAction = { worker: string; config: BrowserPresentationConfig; revision: number };
+type PresentationAction = { config: BrowserPresentationConfig; revision: number };
 
 type Section = { slug: string; title: string; body: ReactNode };
 
@@ -267,7 +267,7 @@ function WorkerOrderEditor({
       <legend>Worker order</legend>
       <p className="field-note">Pinned workers appear first. Other workers follow alphabetically.</p>
       {value.length > 0 && (
-        <ol className="worker-order-list">
+        <ol className="worker-order-list small-buttons">
           {value.map((id, index) => (
             <li key={id}>
               <div>
@@ -333,8 +333,7 @@ function WorkerOrderEditor({
 function PresentationEditor({ initial, reload }: { initial: Presentation; reload(): Promise<void> }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
-  const worker = session.worker?.id ?? '';
-  const slot = JSON.stringify([worker, 'presentation']);
+  const slot = 'presentation';
   const previous = session.actions.get<PresentationAction>(slot)?.input;
   const [draft, setDraft] = useState(() => presentationDraft(previous?.config ?? initial));
   const [savedDraft, setSavedDraft] = useState(() => JSON.stringify(presentationDraft(previous?.config ?? initial)));
@@ -343,8 +342,7 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
   const [reloading, setReloading] = useState(false);
   const action = useBrowserAction<PresentationAction, BrowserPresentationReceipt>(
     slot,
-    (input, actionKey, signal) =>
-      session.api.replacePresentation(input.worker, input.config, input.revision, actionKey, signal),
+    (input, actionKey, signal) => session.api.replacePresentation(input.config, input.revision, actionKey, signal),
     async (receipt) => {
       setSavedDraft(JSON.stringify(draft));
       setRevision(receipt.revision);
@@ -363,7 +361,7 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
     event.preventDefault();
     setLocalError(undefined);
     try {
-      void action.run({ worker, config: decodePresentationDraft(draft), revision });
+      void action.run({ config: decodePresentationDraft(draft), revision });
     } catch (error) {
       setLocalError(error);
     }
@@ -378,7 +376,6 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
         onSubmit={submit}
       >
         <p className="field-note">Observed revision {revision}. Saving replaces the complete appearance record.</p>
-        {!worker && <p className="notice">Choose a worker before saving appearance changes.</p>}
         <label>
           Project name
           <input
@@ -459,7 +456,7 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
           saving.
         </p>
         <div className="action-buttons">
-          <button className="primary" type="submit" disabled={!worker || action.busy || reloading}>
+          <button className="primary" type="submit" disabled={action.busy || reloading}>
             {action.busy ? 'Saving…' : action.locked ? 'Retry exact appearance save' : 'Save appearance'}
           </button>
           <button
@@ -478,8 +475,8 @@ function PresentationEditor({ initial, reload }: { initial: Presentation; reload
         </ActionNotice>
         {action.retained?.uncertain && (
           <p className="field-note">
-            Recovery key: <code>{action.retained.key}</code>. The displayed complete configuration, revision and
-            selected worker are retained for exact retry. Keep this connection open until resolved.
+            Recovery key: <code>{action.retained.key}</code>. The displayed complete configuration and revision are
+            retained for exact retry. Keep this connection open until resolved.
           </p>
         )}
       </form>

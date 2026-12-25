@@ -162,8 +162,6 @@ def main(argv=None):
         raise SystemExit("refusing: pinned deploy tree is not at " + pinned)
     phase = os.environ[PHASE_ENV]
     if phase == "build":
-        if not a.dry_run:
-            require_heartbeat_settings(a, pinned)
         build(a, pinned, tmp)
         return 0
     if phase == "host":
@@ -745,7 +743,7 @@ def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
         remote = out(a.ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
         if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
             raise SystemExit("host did not return the expected postflight staging directory")
-    install_restore_proof(git, source, tmp, a.ssh, a.host, remote, a.data_root, settings_url(a))
+    install_restore_proof(git, source, tmp, a.ssh, a.host, remote, a.data_root)
     # Recovery's pinned parent already holds the workstation lock. Normal
     # host postflight acquires it only for local activation and settlement.
     machine = (contextlib.nullcontext() if machine_lock_held else
@@ -856,37 +854,6 @@ BACKUP_KEY = ("backup_key.py", "95-backup-key.conf")
 RESTORE_PROOF_TIMEOUT = "90-restore-proof-timeout.conf"
 NEEDRESTART = "firecontroller-needrestart.conf"
 DATABASE_COPIES = "firecontroller-database-copies.conf"
-HEARTBEAT = ("heartbeat.py", "firecontroller-heartbeat.service", "firecontroller-heartbeat.timer")
-
-
-HEARTBEAT_URL = "https://controller.example.net"  # placeholder in the heartbeat unit
-
-
-def require_heartbeat_settings(a, source):
-    """Refuse before building when the new heartbeat cannot run with the host's private settings.
-
-    From 21 Dec 2026 a deployed heartbeat needed two settings the host did not
-    have, and its backup check failed on every run for a day and a half."""
-    script = out(["git", "--no-replace-objects", "-C", str(REPO), "show", source + ":tools/heartbeat/" + HEARTBEAT[0]])
-    settings = a.data_root + "/operator-heartbeat/heartbeats.json"
-    result = subprocess.run(a.ssh + [shlex.join(["python3", "-I", "-", "--check-config", "--config", settings,
-                                                "--health", a.data_root + "/operator-health", "--readyz", settings_url(a)])],
-                            input=script, capture_output=True, text=True, timeout=60)
-    if result.returncode == 0:
-        return
-    problem = (result.stdout.strip() if result.returncode == 3 else "could not check: " + result.stderr.strip())[-300:]
-    message = ("the new heartbeat cannot use " + settings + " on the host (" + problem
-               + "); add what tools/heartbeat/README.md lists for this release")
-    if a.recover_crashloop or a.urgent:
-        print("warning: " + message, flush=True)
-        return
-    raise SystemExit("refusing: " + message + ". The live service is unchanged")
-
-
-def settings_url(a):
-    return a.settings_values.get("url", HEARTBEAT_URL)
-
-
 def database_copies_policy(data_root):
     """systemd's daily clean-up removes what nobody has read or changed for two days."""
     return ("# Installed by tools/deploy/deploy.py into /etc/tmpfiles.d/. Copies of the live\n"
@@ -894,23 +861,19 @@ def database_copies_policy(data_root):
             "e " + data_root + "/database-copies - - - 2d\n")
 
 
-def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_ROOT, url=HEARTBEAT_URL):
-    """Install the weekly restore-proof and the heartbeat host units from the deployed source.
-
-    The heartbeat timer runs every five minutes but its service is skipped
-    until the owner-private ping URL file exists on the host.
-    """
+def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_ROOT):
+    """Install the weekly restore-proof and the batch's host units from the deployed source."""
     local = tmp / "restore-proof"
     local.mkdir()
-    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] + [("tools/heartbeat/", f) for f in HEARTBEAT] \
+    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] \
         + [("tools/recovery/", f) for f in BACKUP_KEY]
     for directory, filename in sources:
         with (local / filename).open("wb") as stream:
             run(git + ["show", source + ":" + directory + filename], stdout=stream)
         if filename.endswith(".service") or filename == BACKUP_KEY[1]:
-            # The unit names its paths and public origin literally; point them at this host.
+            # The unit names its paths literally; point them at this host.
             unit = local / filename
-            unit.write_text(unit.read_text().replace(DATA_ROOT, data_root).replace(HEARTBEAT_URL, url))
+            unit.write_text(unit.read_text().replace(DATA_ROOT, data_root))
     (local / RESTORE_PROOF_TIMEOUT).write_text(helper_generation.restore_proof_timeout_dropin(), encoding="utf-8")
     (local / DATABASE_COPIES).write_text(database_copies_policy(data_root), encoding="utf-8")
     names = [f for _, f in sources] + [RESTORE_PROOF_TIMEOUT, DATABASE_COPIES]
@@ -918,11 +881,10 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
     staged = {f: shlex.quote(remote + "/" + f) for f in names}
     tools = shlex.quote(data_root + "/operator-health-tools")
     run(ssh + [" && ".join([
-        "install -d -m 0700 " + shlex.quote(data_root + "/restore-proof-work") + " " + tools + " " + shlex.quote(data_root + "/operator-heartbeat")
+        "install -d -m 0700 " + shlex.quote(data_root + "/restore-proof-work") + " " + tools
         + " " + shlex.quote(data_root + "/database-copies"),
         "install -m 0700 " + staged[RESTORE_PROOF[0]] + " " + shlex.quote(data_root + "/operator-health-tools/restore_proof.py"),
-        "install -m 0700 " + staged[HEARTBEAT[0]] + " " + shlex.quote(data_root + "/operator-health-tools/heartbeat.py"),
-        "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:] + HEARTBEAT[1:]) + " /etc/systemd/system/",
+        "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:]) + " /etc/systemd/system/",
         "install -D -m 0644 " + staged[BATCH_QUEUE] + " /etc/systemd/system/firecontroller-offsite-batch.service.d/" + BATCH_QUEUE,
         # The script first: the drop-in names it.
         "install -m 0500 " + staged[BACKUP_KEY[0]] + " " + shlex.quote(data_root + "/operator-offsite-v1/" + BACKUP_KEY[0]),
@@ -932,12 +894,12 @@ def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_RO
         "install -D -m 0644 " + staged[NEEDRESTART] + " /etc/needrestart/conf.d/" + NEEDRESTART,
         "install -D -m 0644 " + staged[DATABASE_COPIES] + " /etc/tmpfiles.d/" + DATABASE_COPIES,
         "systemctl daemon-reload",
-        "systemctl enable --now firecontroller-restore-proof.timer firecontroller-heartbeat.timer",
+        "systemctl enable --now firecontroller-restore-proof.timer",
         # Written last: the postflight completion receipt for this source.
         "printf %s " + shlex.quote(source) + " > " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT + ".tmp")
         + " && mv " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT + ".tmp") + " " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT),
     ])])
-    print("restore-proof and heartbeat units installed", flush=True)
+    print("restore-proof units installed", flush=True)
 
 
 

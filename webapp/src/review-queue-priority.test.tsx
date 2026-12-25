@@ -155,9 +155,7 @@ describe('compact priority presentation', () => {
     const render = (children: ReactNode) =>
       renderToStaticMarkup(
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project_one', ready: true, fail: vi.fn(), selectWorker: vi.fn() }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: vi.fn() }}>
             {children}
           </WorkspaceContext.Provider>
         </QueryClientProvider>,

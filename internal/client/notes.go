@@ -163,13 +163,16 @@ func ValidateUpdateNoteRequest(in UpdateNoteRequest) error {
 	if in.Status != nil {
 		if *in.Status == "dismissed" {
 			if in.StatusReason == nil || strings.TrimSpace(*in.StatusReason) == "" {
-				return mutationValidation()
+				return noteReasonValidation("status dismissed needs a status_reason.", "Say why in status_reason and send it again.")
 			}
 		} else if in.StatusReason != nil && *in.StatusReason != "" {
-			return mutationValidation()
+			return noteReasonValidation("status_reason goes only with status dismissed.", "Leave status_reason out and send it again. To keep the text, add it to the body.")
 		}
 	}
 	return nil
+}
+func noteReasonValidation(message, action string) *Error {
+	return &Error{Code: "validation_failed", Message: message, Action: action + " No request was sent.", Details: map[string]any{"field": "status_reason"}, Status: 400}
 }
 func noteBodyValidation(body string) *Error {
 	message := fmt.Sprintf("body must be nonblank valid UTF-8 text of at most %d decoded UTF-8 bytes; newline and tab are allowed, other controls are not.", MaxNoteBodyBytes)

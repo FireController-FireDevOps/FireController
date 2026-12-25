@@ -248,7 +248,7 @@ func TestReviewRoutesClientEscapedFullDetailWithinBound(t *testing.T) {
 }
 
 func TestReviewRoutesClientRejectsMalformedDetailAndPages(t *testing.T) {
-	for _, mode := range []string{"missing", "null", "alias", "unknown", "wrong-receiver-page", "duplicate-page"} {
+	for _, mode := range []string{"missing", "missing-route", "missing-finding", "empty", "null", "alias", "unknown", "wrong-receiver-page", "duplicate-page"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/instance" {
@@ -262,6 +262,12 @@ func TestReviewRoutesClientRejectsMalformedDetailAndPages(t *testing.T) {
 				switch mode {
 				case "missing":
 					delete(fields, "source_anchor")
+				case "missing-route":
+					delete(fields, "route")
+				case "missing-finding":
+					delete(fields, "source_finding")
+				case "empty":
+					fields = map[string]any{}
 				case "null":
 					fields["source_finding"] = nil
 				case "alias":

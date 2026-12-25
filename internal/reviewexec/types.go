@@ -140,6 +140,7 @@ type Engine struct {
 	actionsDiagnosticActive  bool
 	actionsDiagnosticCurrent *actionsDiagnosticRequest
 	actionsDiagnosticProject string
+	actionsRunWaits          actionsRunWaits
 	queueSortingWrites       bool
 	restartEndsCLI           bool
 	cliParallelLimit         int64
@@ -174,6 +175,7 @@ type Engine struct {
 	hostedObserverMu           sync.Mutex
 	hostedObservers            map[hostedObserverKey]*hostedObserverEntry
 	hostedAccountNext          map[hostedAccountKey]time.Time
+	hostedLostReadings         map[string]time.Time
 	schedulingNow              func() time.Time
 	configurationFailureMu     sync.Mutex
 	retainedCLIMu              sync.Mutex

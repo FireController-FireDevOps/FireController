@@ -500,9 +500,14 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		r.Header.Set("X-FC-Job-People", "1")
 		r.Header.Set("X-FC-Job-Finish", "1")
 		r.Header.Set("X-FC-Job-Summary-Revision", "1")
+		r.Header.Set("X-FC-Job-Closing", "1")
 	}
 	if method == http.MethodGet && len(segments) == 5 && segments[4] == "jobs" {
 		r.Header.Set("X-FC-Job-Finish", "1")
+		r.Header.Set("X-FC-Job-Closing", "1")
+	}
+	if method == http.MethodGet && len(segments) == 5 && segments[4] == "changes" {
+		r.Header.Set("X-FC-Job-Closing", "1")
 	}
 	if method == http.MethodGet && wakeDigestPath(segments) {
 		r.Header.Set("X-FC-Wake-Branches", "1")
@@ -517,6 +522,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("Authorization", "Bearer "+c.token)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
+	if method == http.MethodGet && (len(segments) == 3 || len(segments) == 4) && segments[2] == "projects" {
+		r.Header.Set("X-FC-Project-Published", "1")
+	}
 	// Assessment facts are optional retained data, not a wait or watch handshake.
 	if facts.ciAssessment {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")
@@ -547,6 +555,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		}
 		if wait.incomingRoutes {
 			r.Header.Set("X-FC-Incoming-Routes", "1")
+			r.Header.Set("X-FC-Hosted-Running", "1")
 		}
 		if wait.ownPendingFixes {
 			r.Header.Set("X-FC-Own-Pending-Fixes", "1")
@@ -564,6 +573,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		if wait.runDetails {
 			r.Header.Set("X-FC-Review-Start", "v2")
 			r.Header.Set("X-FC-Run-Lines", "1")
+			r.Header.Set("X-FC-Run-Round", "1")
 		}
 		if wait.reviewBlockers {
 			r.Header.Set("X-FC-Review-Blockers", "true")
@@ -874,6 +884,27 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "approved_work_left":
 			result.Message = "This job still has work the user approved, so it can't finish. Nothing was changed."
 			result.Action = "Read approved_work on the job (job_read, CLI: jobs read) and finish that work. If it is already done, or the user no longer wants it, empty approved_work in the edit that finishes the job. If you are only checking the result, ask the builder about it; don't empty the field just to get the check through."
+		case "closing_incomplete":
+			result.Message = "A job can't finish without its result and a pick for the What changed page. Nothing was changed."
+			result.Action = "Send whichever is missing together with status completed: result with delivered (CLI: --result), and what_changed with size big (with title and body), small (with a title) or none (nothing to see) (CLI: --change-size). If the job needs_check, send both without the status. If you are its checker and what_changed is missing, ask the builder what it should say and send it in the same call as your check. If the work won't be done, send only dropped with a reason: redundant, replaced (with replaced_by), not_worth_it, not_needed or other (with note) (CLI: --drop)."
+		case "change_size_required":
+			result.Message = "A new What changed entry has to say how big it is. Nothing was changed."
+			result.Action = "Add size to what_changed (CLI: --change-size): big if people will use or notice it, small for a one-liner under Smaller changes. If there is nothing to see, send size none without a title."
+		case "change_body_required":
+			result.Message = "A big change is shown in full, so it needs a body. Nothing was changed."
+			result.Action = "Say what is different for people in what_changed.body (CLI: --what-changed-detail), or make it small."
+		case "change_listed":
+			result.Message = "This job has entries on What changed, so it can't be dropped. Nothing was changed."
+			result.Action = "Close it as done with a result. If the entries are wrong, withdraw them first with what_changed size none, then drop the job."
+		case "job_closed":
+			result.Message = "This job is already closed. Nothing was changed."
+			result.Action = "Read the job to see how it closed. To close it another way, reopen it first with status active."
+		case "job_dropped":
+			result.Message = "This job was dropped, so it can't be listed on What changed."
+			result.Action = "If the work was done after all, reopen the job with status active and close it as done."
+		case "replacement_not_found":
+			result.Message = "dropped.replaced_by isn't a job in this project. Nothing was changed."
+			result.Action = "Send the ID of the job that takes over (jobs_list, CLI: jobs list), or pick another reason."
 		case "check_required":
 			result.Message = "This job needs a check before it can finish. Nothing was changed."
 			result.Action = "Record the result without completing the job, then ask a chat that didn't build it to compare it with done_when and record check with job_update. If the check no longer makes sense, set needs_check false with a check_off_reason."
@@ -910,6 +941,21 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "credential_already_granted":
 			result.Message = "This credential already has access to the project."
 			result.Action = "Change its permissions with credentials update (MCP project_credential_update), or its connector workers with the worker-list replacement."
+		case "coordinator_required":
+			result.Message = "Only this project's coordinator can pass a PR whose CI can't be read. Nothing was changed."
+			result.Action = "Ask the coordinator (inbox_send to coordinator) to check the PR's CI on GitHub and pass it with review_ci_pass."
+		case "ci_pass_head_changed":
+			result.Message = "The PR has a different commit now, so nothing was passed."
+			result.Action = "Check the required checks of the PR's current commit on GitHub, then pass that head_sha with a new idempotency key."
+		case "ci_pass_ended":
+			result.Message = "This pass has ended: FireController has read this commit's CI as failed since. Nothing was passed."
+			result.Action = "Check the required checks on GitHub again. If they all pass now and the CI still can't be read, pass the commit with a new idempotency key."
+		case "ci_pass_failed_checks":
+			result.Message = "FireController read this commit's CI and a required check failed, so it can't be passed."
+			result.Action = "Fix the failing check or rerun it. review_ci_pass is only for CI that can't be read."
+		case "last_manager":
+			result.Message = "This is the project's last personal login that can manage it, so nothing was changed."
+			result.Action = "Give another personal login manage first with credentials update or credentials add (MCP project_credential_update, project_credential_add), then try again."
 		case "project_is_operations_home":
 			result.Message = "This project receives instance health alerts."
 			result.Action = "Ask the instance administrator to choose another operations home before deleting it."
@@ -937,6 +983,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "role_limit":
 			result.Message = "This project already has the maximum of 64 role names. Vacating a role does not free its name."
 			result.Action = "Reuse an existing role name (roles list, then roles set NAME)."
+		case "question_requires_resolution":
+			result.Message = "This message is a question, so it can't just be acknowledged."
+			result.Action = "Reply to it with inbox_send and reply_to_message_id, or acknowledge it with a close_reason if it no longer matters."
 		case "worker_retired":
 			result.Message = "This worker is retired."
 			result.Action = "Select an active worker for new assignments or messages; retained historical records remain readable."
@@ -958,6 +1007,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	case status == http.StatusConflict && result.Code == "primary_job_assignment_conflict":
 		result.Message = "That job is not assigned to the selected worker."
 		result.Action = "Pick a job assigned to the worker (jobs assigned), or reassign the job first."
+	case status == http.StatusBadRequest && result.Code == "validation_failed":
+		result.Message = "A value in this request isn't allowed. Nothing was changed."
+		result.Action = "Check each ID, name and field against the tool's description. Access and credentials need no change."
 	case status == http.StatusBadRequest && result.Code == "empty_edit":
 		result.Message = "The edit changed no fields."
 		result.Action = "Supply at least one field to change."

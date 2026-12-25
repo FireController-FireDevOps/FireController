@@ -24,6 +24,8 @@ var phoneTitles = map[string]string{
 	computerQuietKind:        "Computer not responding",
 	ciReadKind:               "Can't read PR checks from GitHub",
 	branchCIKind:             "Checks failing on a shared branch",
+	contactMissingKind:       "Project has no coordinator",
+	ciPassedKind:             "Coordinator passed a PR's checks",
 }
 
 // overloadTitles are the overload subjects that are not the server's own load.

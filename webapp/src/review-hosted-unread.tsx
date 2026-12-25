@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ActionNotice, useBrowserAction } from './browser-actions';
 import { errorText, signalFor, useWorkspace } from './workspace';
 import { retryOverloaded } from './read-retry';
 
@@ -38,6 +39,60 @@ function location(comment: HostedUnreadComment): string {
     : `${comment.path}:${comment.line}`;
 }
 
+// The last step of settling an unread review by hand.
+export function ReleaseUnread({ review }: { review: HostedUnreadComments }) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  const [reason, setReason] = useState('');
+  const worker = session.worker?.id ?? '';
+  const action = useBrowserAction(
+    JSON.stringify(['hosted-unread-release', review.attempt_id]),
+    (input: { worker: string; reason: string }, actionKey, signal) =>
+      session.api.releaseHostedUnread(review, input.worker, input.reason, actionKey, signal),
+    async () => {
+      setReason('');
+      await client.invalidateQueries({ queryKey: [...key, 'reviews'] });
+    },
+  );
+  if (!session.api.browserCapabilities.allow_writes || session.worker?.retired) return null;
+  return (
+    <form
+      className="browser-action-form"
+      data-browser-dirty={reason !== ''}
+      data-browser-busy={action.busy}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void action.run(action.retained?.input ?? { worker, reason: reason.trim() });
+      }}
+    >
+      <p className="field-note">
+        This PR’s Hosted reviews and its merge wait for this review. Record its findings first, then let the PR carry
+        on.
+      </p>
+      <label>
+        What was done with the findings
+        <textarea
+          value={action.retained?.input.reason ?? reason}
+          maxLength={1024}
+          rows={2}
+          required
+          disabled={action.locked}
+          onChange={(event) => {
+            action.clearNotice();
+            setReason(event.target.value);
+          }}
+        />
+      </label>
+      <button className="primary" type="submit" disabled={action.busy || (!action.locked && !reason.trim())}>
+        {action.busy ? 'Saving…' : 'Let the PR carry on'}
+      </button>
+      <ActionNotice error={action.error} done={action.done}>
+        The PR can carry on.
+      </ActionNotice>
+    </form>
+  );
+}
+
 function UnreadComments({ attemptID }: { attemptID: string }) {
   const { session, key, fail } = useWorkspace();
   const query = useQuery({
@@ -56,17 +111,17 @@ function UnreadComments({ attemptID }: { attemptID: string }) {
       </p>
     );
   const value = query.data;
-  if (!value) return <p className="review-empty">Loading raw comments…</p>;
+  if (!value) return <p className="empty-line">Loading raw comments…</p>;
   return (
     <>
-      <p className="review-empty">
+      <p className="empty-line">
         Round {value.round} on PR #{value.pull_number}.{' '}
         {value.released
           ? `Hold released: ${value.release_reason ?? 'no reason recorded'}.`
           : 'The review agent records these findings by hand.'}
       </p>
       {value.comments.length === 0 ? (
-        <p className="review-empty">No CodeRabbit comments were captured for this review.</p>
+        <p className="empty-line">No CodeRabbit comments were captured for this review.</p>
       ) : (
         <ol className="review-unread-comments">
           {value.comments.map((comment) => (
@@ -79,6 +134,7 @@ function UnreadComments({ attemptID }: { attemptID: string }) {
         </ol>
       )}
       {value.comments_omitted ? <small>{value.comments_omitted} more comments not shown.</small> : null}
+      {!value.released && <ReleaseUnread review={value} />}
     </>
   );
 }

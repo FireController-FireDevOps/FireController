@@ -553,6 +553,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		{4, reviews.ValidateHistoryReferences},
 		{5, reviews.ValidateCurrentSummaries},
 		{6, reviews.ValidateCurrentRunOrder},
+		{15, reviews.ValidatePullTexts},
 		{8, reviews.ValidateAttemptReasonsHistory},
 		{13, reviews.ValidateOperationalProofHistory},
 		{7, reviews.ValidatePullMetadataHistory},

@@ -73,7 +73,7 @@ function Evidence({ items, emptyMessage }: { items: string[]; emptyMessage: stri
       ))}
     </ul>
   ) : (
-    <p className="muted">{emptyMessage}</p>
+    <p className="empty-line">{emptyMessage}</p>
   );
 }
 
@@ -377,7 +377,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </ul>
             </>
           ) : (
-            <p className="review-empty">
+            <p className="empty-line">
               {page.next_cursor
                 ? 'No open carried items on this page. Use Next to continue.'
                 : paging.number === 1
@@ -386,30 +386,16 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             </p>
           )}
           {(paging.number > 1 || page.next_cursor) && (
-            <div className="pager">
-              <span>Page {paging.number}</span>
-              <div>
-                <button
-                  type="button"
-                  aria-label="Previous carried obligations"
-                  disabled={paging.number === 1 || query.isFetching}
-                  onClick={() => movePage(paging.previous)}
-                >
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  aria-label="Next carried obligations"
-                  disabled={!page.next_cursor || query.isFetching}
-                  onClick={() => {
-                    const cursor = page.next_cursor;
-                    if (cursor) movePage(() => paging.next(cursor));
-                  }}
-                >
-                  Next
-                </button>
-              </div>
-            </div>
+            <Pager
+              paging={{
+                ...paging,
+                previous: () => movePage(paging.previous),
+                next: (cursor) => movePage(() => paging.next(cursor)),
+              }}
+              page={{ items: page.items, has_more: !!page.next_cursor, cursor: page.next_cursor ?? '' }}
+              label="carried obligations"
+              busy={query.isFetching}
+            />
           )}
         </>
       )}

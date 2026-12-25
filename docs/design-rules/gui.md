@@ -2,6 +2,7 @@
 
 **In short:** standing GUI rules that changes must not break. Add a rule here when the user (the person who runs this project) sets one. Where a test enforces a rule, it is named. Other areas get their own file in this folder when they have rules.
 
+- **Use the shared pieces.** The same thing looks the same on every page. States and counts use `Chip`, folded bars `fold`, actions inside text `text-button`, rows of small buttons `small-buttons`, "nothing here" lines `empty-line`, and text the `--text-*` sizes, all in `webapp/src/shared.css`. A page's own stylesheet places them and doesn't restyle them. A colour role has one fallback colour, which `presentation.test.tsx` checks.
 - **Labels never wrap.** Status labels on pills, badges and tiles fit on one line at the narrowest width they render at. Shorten the label rather than let it wrap, and keep the full wording in the hover text. Enforced for review pill labels by `webapp/scripts/pill-label-fit.mjs`, run by `make browser-smoke`, which renders each label at the 76px minimum pill width with the shipped Inter face. Add a new pill label to its list.
 - **Times are relative.** Show ages and waits ("3h ago", "retry in 16m"), never clock times. The exact time goes in the hover text. See [B05](../behaviour-register.md#b05-gui-times-are-relative).
 - **Parts are separated by a gap, never a "·".** Render a run of parts with `DetailParts` or `DetailGap` from `webapp/src/detail-separator.tsx`, which show a double-space gap. Gap: a few older detail lines still show a literal "·".

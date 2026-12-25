@@ -49,7 +49,8 @@ func TestFixGuardMCPDescribesAndRecoversStoredSHAConflict(t *testing.T) {
 		t.Fatal("guard facts or direct recovery lost", failure)
 	}
 	var state client.ReviewAdjudication
-	decodeResult(t, call(t, session, "review_adjudication_read", map[string]any{"evidence_id": id}), &state)
+	// The ID is also accepted without its type prefix.
+	decodeResult(t, call(t, session, "review_adjudication_read", map[string]any{"evidence_id": strings.TrimPrefix(id, "review_evidence_")}), &state)
 	if state.Revision != 1 || state.Findings[0].FixSHA != "" {
 		t.Fatal("failed batch changed source")
 	}

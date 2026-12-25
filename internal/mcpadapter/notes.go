@@ -175,7 +175,7 @@ func noteArguments(name string, data json.RawMessage) (arguments, error) {
 func noteValidationDiagnostic(err error) *Diagnostic {
 	var failure *client.Error
 	if errors.As(err, &failure) {
-		if details, ok := failure.Details.(map[string]any); ok && details["field"] == "body" {
+		if details, ok := failure.Details.(map[string]any); ok && (details["field"] == "body" || details["field"] == "status_reason") {
 			return &Diagnostic{Code: "invalid_arguments", Message: failure.Message, Action: failure.Action, Details: failure.Details}
 		}
 	}

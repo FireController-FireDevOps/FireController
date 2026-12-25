@@ -38,13 +38,12 @@ func PinSourceMetadata(ctx context.Context, tx *sql.Tx, project string, numbers 
 	if len(numbers) == 0 {
 		return pins, nil
 	}
-	columns := make([]string, len(historyPullFactsRecord.body))
+	columns := historyPullFactsRecord.bodyColumns()
 	body := make([]any, len(columns))
 	targets := make([]any, 1, len(columns)+1)
 	var number int64
 	targets[0] = &number
-	for i, column := range historyPullFactsRecord.body {
-		columns[i] = "v." + column
+	for i := range columns {
 		targets = append(targets, &body[i])
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT c.number,"+strings.Join(columns, ",")+`

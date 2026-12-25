@@ -18,7 +18,7 @@ import {
 } from './build';
 
 const at = 'lantern';
-const own = project(at, 'Lantern');
+const own = { ...project(at, 'Lantern'), published: true };
 const w = (key: string) => workerID(at, key);
 const longTitle =
   'Keep the reader’s place when an article is opened on a second device while the first one is still offline, including footnotes, image galleries and right-to-left languages';
@@ -158,6 +158,7 @@ const jobs: DemoJob[] = [
         note: 'Tried all four and the ? list on the live site. All there.',
       },
     },
+    closed: { as: 'done', pick: 'big' },
     published: 'Use the reader from the keyboard.',
     created: 14 * days,
     updated: 2 * days,
@@ -172,6 +173,52 @@ const jobs: DemoJob[] = [
     evidence: ['PR #41 merged'],
     created: 11 * days,
     updated: 1 * days,
+  },
+  {
+    key: 'spacing',
+    title: 'Even out the spacing in lists',
+    worker: 'designer',
+    status: 'completed',
+    brief: 'Saved articles and search results use different gaps.',
+    summary: 'Both lists use the same gaps.',
+    finish: {
+      doneWhen: [[3 * days, 'Every list on the live site has the same spacing.', 'coordinator']],
+      result: {
+        at: days,
+        delivered: 'Every list now has the same spacing.',
+        howChecked: 'Compared all five lists live.',
+      },
+    },
+    closed: { as: 'done', pick: 'small' },
+    created: 3 * days,
+    updated: days,
+  },
+  {
+    key: 'import',
+    title: 'Copy saved articles to a new phone by hand',
+    worker: 'builder',
+    status: 'completed',
+    brief: 'Let readers move their saved articles with a file.',
+    summary: 'Not started.',
+    closed: {
+      as: 'dropped',
+      reason: 'replaced',
+      note: 'Offline reading brings saved articles along by itself.',
+      replacedBy: 'offline',
+    },
+    created: 12 * days,
+    updated: 3 * days,
+  },
+  {
+    key: 'sounds',
+    title: 'Page turn sounds',
+    status: 'completed',
+    worker: 'designer',
+    brief: 'A soft sound when the page turns.',
+    summary: 'Tried it on two phones.',
+    closed: { as: 'dropped', reason: 'not_worth_it' },
+    created: 15 * days,
+    updated: 5 * days,
   },
 ];
 
@@ -257,6 +304,24 @@ export const lantern: DemoProject = {
       state: 'open',
       body: 'How much space may saved articles use before we warn the reader?',
       at: 22,
+    },
+    {
+      key: 'ask-fonts',
+      thread: 'fonts',
+      from: 'coordinator',
+      to: 'builder',
+      kind: 'question',
+      state: 'open',
+      body: 'Can offline reading ship without the reader’s own fonts, or do they have to be saved too?',
+      at: 3 * hours,
+    },
+    {
+      key: 'covers',
+      thread: 'covers',
+      from: 'designer',
+      to: 'coordinator',
+      body: 'The new covers are in PR #45. Nothing for you to do unless you want them smaller.',
+      at: 55,
     },
     {
       key: 'handoff',
@@ -576,6 +641,21 @@ export const lantern: DemoProject = {
           title: 'Faster thumbnails',
           body: 'Pictures on the home page load about twice as fast.',
           at: ago(days),
+          size: 'big',
+        },
+        {
+          job_id: id('job', `${at}/spacing`),
+          title: 'Lists all have the same spacing',
+          body: 'Lists all have the same spacing',
+          at: ago(days + 5),
+          size: 'small',
+        },
+        {
+          job_id: id('job', `${at}/spacing`),
+          title: 'Long titles wrap instead of being cut off',
+          body: 'Long titles wrap instead of being cut off',
+          at: ago(days + 6),
+          size: 'small',
         },
         {
           job_id: id('job', `${at}/shortcuts`),

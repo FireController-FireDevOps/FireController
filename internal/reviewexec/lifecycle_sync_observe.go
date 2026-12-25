@@ -365,6 +365,11 @@ func (e *Engine) observeLifecycle(ctx context.Context, target lifecycleTarget, s
 			if err != nil {
 				return err
 			}
+			if ciObserved != nil {
+				if err = settleMergeCIRead(ctx, tx, target.project, target.number, display.HeadSHA, *ciObserved); err != nil {
+					return err
+				}
+			}
 			if err = e.settleObservedPullBlockers(ctx, tx, target, gen, display.State, ciProof); err != nil {
 				return err
 			}

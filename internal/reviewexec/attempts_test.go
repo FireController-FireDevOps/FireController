@@ -627,9 +627,14 @@ func TestAttemptTerminalStatesReleaseWithoutManufacturingCoverage(t *testing.T) 
 
 func holdCLIDispatch(t *testing.T, f *attemptFixture) {
 	t.Helper()
+	holdDispatch(t, f, settingsmodel.CLIDispatch)
+}
+
+func holdDispatch(t *testing.T, f *attemptFixture, setting string) {
+	t.Helper()
 	mux := http.NewServeMux()
 	opvars.Register(mux, f.store)
-	request := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+settingsmodel.CLIDispatch,
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/projects/"+attemptProject+"/settings/"+setting,
 		strings.NewReader(`{"scope":"project","value":"hold","expected_revision":0}`))
 	request.Header.Set("Authorization", "Bearer "+f.admin)
 	request.Header.Set("Idempotency-Key", "hold-preparing-cli")

@@ -47,6 +47,8 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 		{"quiet", []string{"--quiet-timeout-seconds", "3600", "--evidence", "proof:one"}, `{"expected_revision":7,"quiet_timeout_seconds":3600,"progress":{"evidence":["proof:one"]}}`},
 		{"done when", []string{"--done-when", "People use it", "--needs-check", "true"}, `{"expected_revision":7,"done_when":"People use it","needs_check":true}`},
 		{"result", []string{"--status", "completed", "--result", "Built", "--how-checked", "Ran it"}, `{"expected_revision":7,"status":"completed","result":{"delivered":"Built","how_checked":"Ran it"}}`},
+		{"done", []string{"--status", "completed", "--result", "Built", "--change-size", "small", "--what-changed", "Faster"}, `{"expected_revision":7,"status":"completed","what_changed":{"title":"Faster","body":"","size":"small"},"result":{"delivered":"Built"}}`},
+		{"dropped", []string{"--drop", "replaced", "--replaced-by", "job-next", "--drop-note", "It does both"}, `{"expected_revision":7,"dropped":{"reason":"replaced","note":"It does both","replaced_by":"job-next"}}`},
 		{"approved work", []string{"--approved-work", ""}, `{"expected_revision":7,"approved_work":""}`},
 		{"check off", []string{"--needs-check", "false", "--check-off-reason", "Obsolete"}, `{"expected_revision":7,"needs_check":false,"check_off_reason":"Obsolete"}`},
 		{"check", []string{"--check-matches", "false", "--check-note", "A part is missing"}, `{"expected_revision":7,"check":{"matches":false,"note":"A part is missing"}}`},
@@ -93,12 +95,22 @@ func TestJobDependenciesCLIInvalidBeforeCredentials(t *testing.T) {
 		{"--how-checked", "Ran it"},
 		{"--check-off-reason", "Obsolete"},
 		{"--check-matches", "true"},
+		{"--drop", "bored"},
 	}
 	for _, flags := range cases {
 		args := append(append([]string{}, base...), flags...)
 		code, out, diagnostic := run(append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, args...), nil)
 		if code != cli.ExitUsage || out != "" || !strings.Contains(diagnostic, "invalid_arguments") {
 			t.Fatalf("invalid dependency input reached credentials: %q: %d %s", flags, code, diagnostic)
+		}
+	}
+	for missing, flags := range map[string][]string{
+		"--drop-note":   {"--drop", "other"},
+		"--replaced-by": {"--drop", "replaced"},
+	} {
+		args := append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, append(append([]string{}, base...), flags...)...)
+		if code, _, diagnostic := run(args, nil); code != cli.ExitUsage || !strings.Contains(diagnostic, missing) {
+			t.Fatalf("a drop didn't say what it is missing: %q: %d %s", flags, code, diagnostic)
 		}
 	}
 	for _, args := range [][]string{

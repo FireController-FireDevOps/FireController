@@ -203,6 +203,13 @@ func TestNormalizedEvents(t *testing.T) {
 			hint              *Hint
 		}{event, event, body, &Hint{RepositoryID: 42, CI: true, PullNumbers: []int64{7, 9}, HeadSHA: testSHA}})
 	}
+	for id, want := range map[string]int64{"9001": 9001, `"9001"`: 0, "0": 0} {
+		body := `{"repository":{"id":42},"action":"completed","workflow_run":{"id":` + id + `,"head_sha":"` + testSHA + `"}}`
+		cases = append(cases, struct {
+			name, event, body string
+			hint              *Hint
+		}{"workflow_run completed id " + id, "workflow_run", body, &Hint{RepositoryID: 42, CI: true, HeadSHA: testSHA, CompletedRunID: want}})
+	}
 	for _, status := range []string{"queued", "completed"} {
 		body := `{"repository":{"id":42},"action":"created","check_run":{"name":"Build (a / 1)","status":"` + status + `","head_sha":"` + testSHA + `","pull_requests":[{"number":7}]}}`
 		cases = append(cases, struct {

@@ -535,6 +535,7 @@ describe('live private project views', () => {
   it('updates worker, note and current review views while preserving captured history and private inbox scope', async () => {
     const f = fixture();
     const workers = f.add(['workers', '']);
+    const workerInboxes = f.add(['worker-inboxes']);
     const pause = f.add(['worker-pause', 'worker_one']);
     const focus = f.add(['worker-primary', 'worker_one']);
     const notes = f.add(['notes', { status: 'pending' }, '']);
@@ -561,7 +562,8 @@ describe('live private project views', () => {
         ]),
         new AbortController().signal,
       );
-      for (const query of [workers, pause, focus, notes, note, current, assessment]) expect(query.reads()).toBe(1);
+      for (const query of [workers, workerInboxes, pause, focus, notes, note, current, assessment])
+        expect(query.reads()).toBe(1);
       for (const query of [captured, inbox]) {
         expect(query.reads()).toBe(0);
         expect(query.state()?.isInvalidated).toBe(false);

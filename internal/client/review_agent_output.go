@@ -54,7 +54,11 @@ func AgentReviewOperationStatus(value ReviewOperationStatus) ReviewOperationStat
 		switch value.Reason {
 		case "capture_invalid", "coverage_incomplete", "execution_interrupted":
 			value.NextAction = "settle_attempt"
-			hint = &ReviewOperationDiagnostic{"The original CLI attempt has retained evidence and remains uncertain.", "Verify started=true and exited=true in the original private capture. Only after confirming exit, use review_attempt_settle with the settlement_target guards and external_action_stopped=true. Settlement earns no review credit."}
+			if value.ProcessEndedAt != "" {
+				hint = &ReviewOperationDiagnostic{"The CLI review's process ended (process_ended_at), but its result is incomplete.", "Nothing is still running, so settle it with review_attempt_settle: the settlement_target guards, external_action_stopped=true and process_ended_at as the evidence_reference. Settlement earns no review credit; the PR can then be reviewed again."}
+			} else {
+				hint = &ReviewOperationDiagnostic{"The CLI review's result is incomplete, and FireController did not see its process end.", "Don't settle it on a guess. Someone with access to the server can check that the process is gone (exited=true in the original private capture). Then use review_attempt_settle with the settlement_target guards and external_action_stopped=true. Settlement earns no review credit."}
+			}
 		}
 	}
 	if attribution := hostedAttributionWindowDiagnostic(value.Channel, value.State, value.AttemptID, value.EvidenceID, value.Observer); attribution != nil {
@@ -292,6 +296,12 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 	}
 	if channel == "hosted" && state == "active" && (reason == "trigger_recovered" || reason == "trigger_recorded" || reason == "trigger_posted") {
 		return &ReviewOperationDiagnostic{"The original Hosted review trigger was confirmed on GitHub. This proves delivery, not that CodeRabbit started or is still running. updated_at records a local state transition, not provider start or the last observation; pending observations need not change it.", "Keep the existing observer for this operation and use a bounded status wait while continuing other work. The service's driver/recovery path observes the same trigger without reposting. Use observer.last_check_at and observer.last_source_at for actual check freshness when available; observer.next_check_at is the current schedule, not an exact deadline or provider-start/finish ETA. Follow stage and evidence_id as results arrive; do not request another review, reset controls or infer a stuck provider from this reason's age alone."}
+	}
+	if channel == "hosted" && state == "failed" && reason == "target_superseded" {
+		return &ReviewOperationDiagnostic{"The PR's commit or base branch changed, or the PR closed, and CodeRabbit stopped this review without a result. It used no round.", "Read the PR's current Hosted request; FireController asks again when the usual limits allow. Don't push or change the base branch while a review runs."}
+	}
+	if channel == "hosted" && state == "failed" && reason == "hosted_comparison_changed" {
+		return &ReviewOperationDiagnostic{"The PR changed during the review, so CodeRabbit's result covers another comparison. It used no round, and its findings are kept as a separate external Hosted result.", "Handle that external result first, then request another review if one is still needed."}
 	}
 	if channel == "cli" && state == "failed" && reason == "cli_provider_reported_unverified_findings" {
 		return &ReviewOperationDiagnostic{"CodeRabbit reported unverified findings. This review earned no round credit.", "Inspect the retained evidence and handle any findings. Retrying the same comparison requires an explicit authorized request."}

@@ -557,8 +557,16 @@ func runDetail(store *core.Store) http.HandlerFunc {
 			if err := enrich(ctx); err != nil {
 				return err
 			}
+			if view == "display" || r.Header.Get("X-FC-Run-Lines") == "1" {
+				if err := attachRunLines(ctx, tx, scope.ProjectID, response.PullNumber, runs); err != nil {
+					return err
+				}
+			}
 			response.Run = runs[0]
-			return nil
+			if view == "display" || r.Header.Get("X-FC-Run-Round") == "1" {
+				response.Round, err = readRound(ctx, tx, scope.ProjectID, meta.SnapshotID, response.Run)
+			}
+			return err
 		})
 		if err != nil {
 			core.WriteError(w, err)

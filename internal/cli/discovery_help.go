@@ -7,7 +7,7 @@ import "strings"
 // Privileged setup/import commands are public, not hidden worker operations.
 var discoveryGroups = map[string]string{
 	"profile":                   "create launcher",
-	"workers":                   "create rename spawn startup-receipt retirement retire restore wake-location wake-claim wake-clear wake-report list pause-state pause resume pause-history role role-set",
+	"workers":                   "create rename spawn startup-receipt retirement retire restore wake-location wake-claim wake-clear wake-report list inboxes pause-state pause resume pause-history role role-set",
 	"credentials":               "list grant add label update revoke",
 	"projects":                  "list create watched-branches repository-set work-style work-style-set archive restore delete",
 	"jobs":                      "create list assigned status read revision log history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
@@ -26,7 +26,7 @@ var discoveryGroups = map[string]string{
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
 	"import":                    "state preview apply",
-	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release hosted-unread settle-hosted next progress queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
+	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release ci-pass hosted-unread settle-hosted next progress queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
 	"reviews rounds":            "read grant close taper adopt",
 	"reviews rounds adopt":      "preview apply",
 	"reviews obligations":       "list read retarget resolve adopt",

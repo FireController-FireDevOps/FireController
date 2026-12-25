@@ -368,7 +368,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	m.mu.Unlock()
 	used := map[branchAttempt]reviewprovider.ActionsAttempt{}
 	for _, w := range watches {
-		reader := m.config.BranchCI(ctx, w.ProjectID)
+		reader := m.branchCIReader(ctx, w.ProjectID)
 		if reader != nil {
 			reader = branchReader{reader, known, used}
 		}
@@ -443,7 +443,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 	dropped := map[int]bool{}
 	for _, j := range judged {
 		subject := branchSubject(j.w.ProjectID, j.branch)
-		reader := m.config.BranchCI(ctx, j.w.ProjectID)
+		reader := m.branchCIReader(ctx, j.w.ProjectID)
 		var head string
 		var err error
 		if reader != nil && ctx.Err() == nil {

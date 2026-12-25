@@ -72,7 +72,7 @@ func TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive(t *testing.T) {
 		t.Fatal("guarded conflict lost safe edit recovery")
 	}
 	var closed client.JobReceipt
-	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "complete", "--status", "completed")), &closed) != nil || closed.Revision != 5 || closed.Outcome != "updated" {
+	if json.Unmarshal([]byte(invoke("jobs", "update", job, "--expect-revision", "4", "--key", "complete", "--status", "completed", "--result", "Done", "--change-size", "none")), &closed) != nil || closed.Revision != 5 || closed.Outcome != "updated" {
 		t.Fatal("status-only guarded update did not return revised receipt", closed)
 	}
 	if json.Unmarshal([]byte(invoke("jobs", "read", job)), &current) != nil || current.Status != "completed" || len(current.Blockers) != 1 || current.Blockers[0].Text != "Blocked" {

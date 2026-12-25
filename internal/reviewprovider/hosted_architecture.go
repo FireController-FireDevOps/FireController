@@ -72,9 +72,12 @@ const groupedArchitectureBadge = `<sub><picture>[^
 
 var groupedArchitectureCount = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([1-9][0-9]{0,2})</summary>$`)
 
-// A title may carry a note such as "Also flagged inline." (FireMUD #3584).
-var groupedArchitectureTitle = regexp.MustCompile(`^` + groupedArchitectureBadge + ` · [^<>]+(?:<em>[^<>]+</em>)?$`)
-var singletonArchitectureSummary = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ([^<>]+)(?:<em>[^<>]+</em>)?</summary>$`)
+// A title may show code (FireController #237, 24 Dec 2026) and end with a note
+// such as "Also flagged inline." (FireMUD #3584).
+const groupedArchitectureTitleText = `((?:[^<>]|<code>[^<>]+</code>)+)(?:<em>[^<>]+</em>)?`
+
+var groupedArchitectureTitle = regexp.MustCompile(`^` + groupedArchitectureBadge + ` · ` + groupedArchitectureTitleText + `$`)
+var singletonArchitectureSummary = regexp.MustCompile(`^<summary>&nbsp;&nbsp;` + groupedArchitectureBadge + ` · ` + groupedArchitectureTitleText + `</summary>$`)
 
 // bulletedArchitectureHeader heads the rows as a plain list, one per line
 // (FireController #223, 21 Dec 2026). The emoji may change.

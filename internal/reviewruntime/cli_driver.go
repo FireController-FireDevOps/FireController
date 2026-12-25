@@ -309,6 +309,7 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 	}
 	capture, executionErr := d.review(reviewCtx, prepared.workspace)
 	finished := time.Now().UTC()
+	finished = cliFinishTime(started, finished, finished.Sub(started))
 	if capture.Started && capture.Exited {
 		exitCtx, exitCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		if err := d.engine.RecordCLIProcessExit(exitCtx, operation.ProjectID, attempt.ID, finished); err != nil {
@@ -389,6 +390,18 @@ func (d *CLIDriver) Dispatch(ctx context.Context, operation reviewexec.Operation
 		return reviewexec.Result{State: retained.Outcome, Reason: "capture_retained"}, nil
 	}
 	return reviewexec.Result{State: "uncertain", Reason: retained.Reason}, nil
+}
+
+// cliFinishTime keeps the clock's own finish time unless the clock stepped
+// back to before the start while the process ran. Nothing accepts a finish
+// before its start, so that review would stay held; the finish is then the
+// start plus the measured running time.
+func cliFinishTime(started, finished time.Time, ran time.Duration) time.Time {
+	// Round drops the monotonic reading: only the wall clock is stored.
+	if finished.Round(0).Before(started.Round(0)) && ran >= 0 {
+		return started.Add(ran)
+	}
+	return finished
 }
 
 func cliCaptureRetentionFailureReason(err error) string {

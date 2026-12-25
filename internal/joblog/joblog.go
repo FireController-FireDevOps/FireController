@@ -14,6 +14,7 @@ const (
 	Result       = "result"
 	CheckMatches = "check_matches"
 	CheckDiffers = "check_differs"
+	Dropped      = "dropped"
 	Approved     = "approved"
 	Status       = "status"
 	Assigned     = "assigned"

@@ -32,8 +32,17 @@ func TestActionsRunDiagnosticActualSDKCLIWorkerRead(t *testing.T) {
 	if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &command) != nil || command.ProjectID != observed.ProjectID || command.Total != 3 || command.Pending != 1 || command.Running != 1 || command.Completed != 1 || command.Limit != 10 || command.Omitted != 0 {
 		t.Fatal(code, out.String(), diag.String())
 	}
+	waited, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "actions_run_read", Arguments: map[string]any{"run_id": 50, "run_attempt": 2, "wait_seconds": 1}})
+	if err != nil || waited.IsError {
+		t.Fatal(waited, err)
+	}
+	raw, _ = json.Marshal(waited.StructuredContent)
+	var timedOut client.ActionsRunDiagnostic
+	if err := json.Unmarshal(raw, &timedOut); err != nil || !timedOut.TimedOut || timedOut.Run.Status != "in_progress" {
+		t.Fatal(string(raw), err)
+	}
 	actionsTransportRejectsMalformed(t, session, "actions_run_read")
-	if reader.runCalls.Load() != 2 || reader.scans.Load() != 0 || reader.calls.Load() != 0 || actionsTransportNativeCounts(t, f) != before || before[2] != 0 || before[3] != 0 {
+	if reader.runCalls.Load() != 4 || reader.scans.Load() != 0 || reader.calls.Load() != 0 || actionsTransportNativeCounts(t, f) != before || before[2] != 0 || before[3] != 0 {
 		t.Fatal("explicit read retried, expanded provider work or wrote native state", reader.runCalls.Load(), reader.calls.Load())
 	}
 }

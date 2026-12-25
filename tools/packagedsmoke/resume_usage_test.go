@@ -114,7 +114,11 @@ func TestPackagedResumeAccumulatedUsage(t *testing.T) {
 		return r
 	}
 	for i := 0; i < 25; i++ {
-		createJob(fmt.Sprintf("Historical completed job %02d", i), "completed", worker, "Historical work")
+		job := createJob(fmt.Sprintf("Historical completed job %02d", i), "active", worker, "Historical work")
+		completed := "completed"
+		if _, err = service.UpdateJob(ctx, nextKey(), job.ID, client.UpdateJobRequest{ExpectedRevision: 1, Status: &completed, Result: &client.JobResultInput{Delivered: "Historical result"}, WhatChanged: &client.WhatChanged{Size: "none"}}); err != nil {
+			t.Fatal("synthetic job close failed")
+		}
 	}
 	brief := "# Current scope\n\n" + strings.Repeat("Preserve this exact working context π. ", 700)
 	current := createJob("Resume this work", "active", worker, brief)

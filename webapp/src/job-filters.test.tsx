@@ -44,9 +44,7 @@ function markup(search: string) {
               session,
               key,
               home: '/projects/project_one',
-              selectWorker: () => {},
               fail: () => {},
-              ready: false,
             }}
           >
             <Jobs />

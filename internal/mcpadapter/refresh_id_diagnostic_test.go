@@ -18,7 +18,7 @@ func TestRefreshIDDiagnosticNamesFormatBeforeCredentialsOrNetwork(t *testing.T) 
 	binding := localContext()
 	binding.ServerURL = s.URL
 	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": binding}, "missing-credential"), "chosen")
-	for _, id := range []string{"", strings.Repeat("a", 32), "review_refresh_" + strings.Repeat("A", 32), "review_refresh_" + strings.Repeat("g", 32), "review_operation_" + strings.Repeat("a", 32), "PRIVATE_INVALID_REFRESH_ID", strings.Repeat("s", 4000)} {
+	for _, id := range []string{"", strings.Repeat("a", 8), "review_refresh_" + strings.Repeat("A", 32), "review_refresh_" + strings.Repeat("g", 32), "review_operation_" + strings.Repeat("a", 32), "PRIVATE_INVALID_REFRESH_ID", strings.Repeat("s", 4000)} {
 		d := diagnosticResult(t, call(t, session, "review_source_refresh_read", map[string]any{"refresh_id": id}), "invalid_arguments", false)
 		b, _ := json.Marshal(d)
 		if !strings.Contains(d.Message, "refresh_id") || !strings.Contains(d.Message, "32 lowercase hexadecimal") || !strings.Contains(d.Action, "No request was sent") || !strings.Contains(string(b), `"field":"refresh_id"`) || strings.Contains(string(b), "PRIVATE_INVALID_REFRESH_ID") || len(b) > 1024 || strings.Contains(d.Action, "binding") {

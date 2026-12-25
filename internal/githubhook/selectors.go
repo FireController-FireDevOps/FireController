@@ -118,6 +118,10 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 			hint.CheckName = checkName(check, "name")
 		}
 		hint.Progress = event == "workflow_run" && (action == "requested" || action == "in_progress") || event == "check_suite" && action == "requested"
+		if event == "workflow_run" && action == "completed" {
+			// An unusable ID costs a waiting reader its early wake, not the event.
+			hint.CompletedRunID, _ = positive(check, "id", 1<<63-1)
+		}
 		raw, err = field(check, "pull_requests")
 		if err != nil {
 			return hint, false, err

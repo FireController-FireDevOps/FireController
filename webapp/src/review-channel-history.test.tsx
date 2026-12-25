@@ -85,9 +85,7 @@ async function fixture() {
     renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: () => {} }}>
             {content}
           </WorkspaceContext.Provider>
         </QueryClientProvider>
@@ -237,7 +235,7 @@ describe('bounded channel review history', () => {
       expect(html).not.toContain('Retry round history');
     } else {
       expect(html.match(/role="status"/gu)).toHaveLength(1);
-      expect(html).toContain('<p role="status" class="review-empty">Round history could not be loaded.');
+      expect(html).toContain('<p role="status" class="empty-line">Round history could not be loaded.');
       expect(html).not.toContain('role="alert"');
       expect(html).toContain('<button type="button">Retry round history</button>');
     }

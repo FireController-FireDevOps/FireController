@@ -51,7 +51,7 @@ func externalHostedSettlementDefinition() definition {
 		"proof_note":  boundedText(2048),
 	}, "finding_id", "disposition", "reason")
 	run := object(map[string]any{
-		"run_id":   map[string]any{"type": "string", "pattern": "^review_run_[a-f0-9]{32}$"},
+		"run_id":   prefixedID("review_run_"),
 		"findings": map[string]any{"type": "array", "maxItems": 100, "items": finding},
 	}, "run_id", "findings")
 	return definition{

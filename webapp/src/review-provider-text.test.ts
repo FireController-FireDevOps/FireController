@@ -1150,3 +1150,65 @@ it('keeps paragraph separation when blank lines skip metadata parsing', () => {
     full: 'First.\n\nSecond.',
   });
 });
+
+describe('findings CodeRabbit writes as one HTML list item', () => {
+  // The second finding of Hosted #8 on FireController #236, as stored.
+  const stored = `<li><div><strong>Document hostname resolution for the remote-service recipe.</strong></div>
+<div><code>docs/page-pictures.md</code>, lines <code>70</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
+<div>Without <code>FC_PAGE_PICTURE_CONNECT_TO</code>, Chromium resolves the FireController hostname normally. If the recommended egress restriction prevents access to the configured resolver, captures fail unless a suitable host mapping already exists.</div>
+<div>Document that this recipe requires hostname resolution compatible with the isolation rules, for example a static host mapping. Whether the current setup fails depends on the operator&apos;s resolver and network configuration.</div>
+<!-- cr-comment:v1:896935e7ad343b92dc602465 --></li>`;
+
+  it('shows the stored finding as ordinary paragraphs', () => {
+    const title = 'Document hostname resolution for the remote-service recipe.';
+    const value = reviewProviderText(stored, title);
+    expect(value.literal).toBeUndefined();
+    expect(value.full).toBe(value.rationale);
+    expect(value.rationale.split('\n\n')).toEqual([
+      '`docs/page-pictures.md`, lines `70` · **Functional Correctness** · **Minor** · **Low value**',
+      expect.stringMatching(/^Without `FC_PAGE_PICTURE_CONNECT_TO`, Chromium resolves .* already exists\.$/u),
+      expect.stringMatching(/^Document that this recipe requires hostname resolution .* network configuration\.$/u),
+    ]);
+  });
+
+  it('keeps HTML the reviewer quoted as text, and its code blocks as code', () => {
+    const source = [
+      '<li><div>Render <code>&lt;div&gt;</code> &lt;script&gt; here, see <a href="guide.md#x">the guide</a>.</div>',
+      '<pre><code class="language-diff">-&lt;li&gt;old&lt;/li&gt;',
+      '+ if a &amp;&amp; b',
+      '</code></pre>',
+      '<div>After.</div>',
+      '</li>',
+    ].join('\n');
+    const value = reviewProviderText(source, '');
+    expect(value.full).toBe(
+      'Render `<div>` &lt;script&gt; here, see [the guide](<guide.md#x>).\n\n```diff\n-<li>old</li>\n+ if a && b\n```\n\nAfter.',
+    );
+    expect(value.rationale).toBe('Render `<div>` &lt;script&gt; here, see [the guide](<guide.md#x>).\n\nAfter.');
+  });
+
+  it('shows HTML lists as lists', () => {
+    // The shape of Hosted finding 4 on #237, 24 Dec 2026, shortened.
+    const source = [
+      '<li><div>Trigger:</div>',
+      '<ul><li><code>a</code></li>',
+      '<li>b</li></ul>',
+      '<hr>',
+      '<details>',
+      '<summary>Step by step</summary><ol>',
+      '<li>The route resolves <code>job:&lt;id&gt;</code>.</li>',
+      '<li><strong>The client rejects it.</strong></li>',
+      '</ol>',
+      '<div>Expected</div>',
+      '</details></li>',
+    ].join('\n');
+    expect(reviewProviderText(source, '').full).toBe(
+      'Trigger:\n\n- `a`\n- b\n\nStep by step\n\n1. The route resolves `job:<id>`.\n2. **The client rejects it.**\n\nExpected',
+    );
+  });
+
+  it('leaves the same tags alone in any other text', () => {
+    const source = 'Wrap it in <div>one</div> and <li>two</li>.';
+    expect(reviewProviderText(source, '').full).toBe(source);
+  });
+});

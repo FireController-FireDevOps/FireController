@@ -45,6 +45,9 @@ type ciNotice struct {
 	number                             int64
 	head, base, baseRef, kind, mergeAs string
 	result                             CIResult
+	// before is when the result was announced, set only for a wait that
+	// started after that.
+	before time.Time
 }
 
 // dueCINotice picks the message a settled result still owes for this head, or
@@ -165,6 +168,9 @@ func sendCINotice(ctx context.Context, tx *sql.Tx, scope core.Scope, n ciNotice,
 		body = "CI passed again on " + at + ", after the failure without a code change." + link
 	}
 	if n.kind == ciPassed || n.kind == ciFailed {
+		if !n.before.IsZero() {
+			body += "\nThis result was announced at " + n.before.UTC().Format("2006-01-02 15:04") + " UTC, before your wait started. If CI is running again, another message follows when the outcome changes."
+		}
 		_, err := inbox.PublishControllerMessageOnce(ctx, tx, scope, key, worker, body)
 		return err
 	}
@@ -193,8 +199,10 @@ func ciWaiters(ctx context.Context, tx *sql.Tx, project string, number int64, he
 }
 
 // RememberCIWait records that worker's CI wait on this head ended before CI
-// settled, so the result comes as a message. A result announced while the wait
-// was open is sent at once. Only the current head of a queued open PR counts.
+// settled, so the result comes as a message. A result already announced is sent
+// at once, unless this worker has it; one from before the wait started says so,
+// and the wait stays remembered for a later change. Only the current head of a
+// queued open PR counts.
 func RememberCIWait(ctx context.Context, tx *sql.Tx, scope core.Scope, worker string, number int64, head string, started time.Time) error {
 	body, _, err := retainedTransferPullBody(ctx, tx, scope.ProjectID, number)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -223,7 +231,7 @@ func RememberCIWait(ctx context.Context, tx *sql.Tx, scope core.Scope, worker st
 			break
 		}
 		passed = passed || kind == ciPassed
-		if at, parseErr := time.Parse(time.RFC3339Nano, sent); parseErr == nil && !at.Before(started) && !at.Before(latest) {
+		if at, parseErr := time.Parse(time.RFC3339Nano, sent); parseErr == nil && !at.Before(latest) {
 			latest = at
 			missed = ciNotice{number: number, head: head, base: base, baseRef: body[3].(string), kind: kind, mergeAs: metadataMergeState(body[12], "open")}
 		}
@@ -235,7 +243,11 @@ func RememberCIWait(ctx context.Context, tx *sql.Tx, scope core.Scope, worker st
 		missed.result.NoMachine = []string{"one of its jobs"} // names are not kept
 	}
 	if missed.kind != "" {
-		if err = sendCINotice(ctx, tx, scope, missed, worker); err != nil || missed.kind == ciPassed || missed.kind == ciFailed {
+		old := latest.Before(started)
+		if old {
+			missed.before = latest
+		}
+		if err = sendCINotice(ctx, tx, scope, missed, worker); err != nil || !old && (missed.kind == ciPassed || missed.kind == ciFailed) {
 			return err
 		}
 	}
@@ -250,9 +262,10 @@ func ForgetCIWait(ctx context.Context, tx *sql.Tx, scope core.Scope, worker stri
 	return err
 }
 
-// forgetCI drops a merged or closed PR's waits and announced results.
+// forgetCI drops a merged or closed PR's waits, announced results and the note
+// that only the review gate failed.
 func forgetCI(ctx context.Context, tx *sql.Tx, project string, number int64) error {
-	for _, table := range []string{"review_ci_waits", "review_ci_results"} {
+	for _, table := range []string{"review_ci_waits", "review_ci_results", "review_ci_gate_only_failures"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE project_id=? AND pull_number=?`, project, number); err != nil {
 			return err
 		}

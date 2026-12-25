@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
 import type { ProjectRole } from './types';
+import { DetailGap } from './detail-separator';
 import { RelativeTime } from './relative-time';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
@@ -16,6 +17,23 @@ const stateLabel: Record<ProjectRole['state'], string> = {
   vacant: 'vacant',
   vacant_holder_retired: 'vacant (holder retired)',
 };
+
+// What each built-in role receives, and who does when it is empty.
+const roleReceives: Record<string, string> = {
+  coordinator:
+    'Gets messages to the coordinator, alerts about shared branches, and anything in the project that nobody else owns.',
+  'review-queue-owner':
+    'Gets the review notices for this project’s PRs. When empty, they go to whoever last worked on the PR’s reviews, then the coordinator.',
+};
+
+// The two roles every project should fill are listed even before they are first set.
+export function listedRoles(roles: ProjectRole[]): ProjectRole[] {
+  const unset = ['coordinator', 'review-queue-owner'].filter((name) => !roles.some((role) => role.role === name));
+  return [
+    ...unset.map((role): ProjectRole => ({ role, worker_id: '', state: 'vacant', revision: 0, updated_at: '' })),
+    ...roles,
+  ];
+}
 
 // Project roles: named responsibilities that each point at one worker; see
 // docs/project-roles.md. Shown on a worker's details with a move control.
@@ -43,6 +61,11 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
     },
   );
   const conflict = action.error instanceof ApiError && action.error.code === 'role_revision_conflict';
+  const refetch = roles.refetch;
+  // The change was refused because the role changed, so read it again: the event feed may have missed it.
+  useEffect(() => {
+    if (conflict) void refetch();
+  }, [conflict, action.error, refetch]);
   const actor = session.worker?.id ?? '';
   const move = (role: ProjectRole | undefined, roleName: string, target: string) => {
     if (!editable) return;
@@ -66,13 +89,14 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
       <ReadState error={roles.error} loading={roles.isPending} empty={false}>
         {roles.data && (
           <>
-            {held.length === 0 && <p className="muted">This worker holds no project role.</p>}
+            {held.length === 0 && <p className="empty-line">This worker holds no project role.</p>}
             <ul className="project-role-list">
-              {roles.data.map((role) => (
+              {listedRoles(roles.data).map((role) => (
                 <li key={role.role}>
                   <strong>{role.role}</strong>{' '}
                   {role.state !== 'held' && <span className="badge">{stateLabel[role.state]}</span>}
                   {role.worker_id && <span className="item-meta">{role.worker_id}</span>}
+                  {roleReceives[role.role] && <p className="item-meta">{roleReceives[role.role]}</p>}
                   {editable && role.worker_id !== workerId && (
                     <button type="button" disabled={action.busy} onClick={() => move(role, role.role, workerId)}>
                       Move to this worker
@@ -83,13 +107,15 @@ export function ProjectRolesPanel({ workerId, editable }: { workerId: string; ed
                       Vacate
                     </button>
                   )}
-                  <button
-                    type="button"
-                    aria-expanded={history === role.role}
-                    onClick={() => setHistory(history === role.role ? '' : role.role)}
-                  >
-                    {history === role.role ? 'Hide history' : 'Role history'}
-                  </button>
+                  {role.revision > 0 && (
+                    <button
+                      type="button"
+                      aria-expanded={history === role.role}
+                      onClick={() => setHistory(history === role.role ? '' : role.role)}
+                    >
+                      {history === role.role ? 'Hide history' : 'Role history'}
+                    </button>
+                  )}
                   {history === role.role && <RoleHistory key={role.role} role={role.role} />}
                 </li>
               ))}
@@ -168,7 +194,9 @@ function RoleHistory({ role }: { role: string }) {
             <li key={row.revision}>
               <strong>Revision {row.revision}</strong>: {row.worker_id || 'Vacant'}{' '}
               <span className="item-meta">
-                Changed by {row.actor_worker_id || row.actor_id} · <RelativeTime value={row.created_at} />
+                Changed by {row.actor_worker_id || row.actor_id}
+                <DetailGap />
+                <RelativeTime value={row.created_at} />
               </span>
             </li>
           ))}

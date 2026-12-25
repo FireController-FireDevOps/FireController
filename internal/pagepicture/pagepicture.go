@@ -12,9 +12,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,8 +57,11 @@ func (c Config) Validate() error {
 		return errors.New("The page picture service must be \"socket\", or an http or https origin without a path.")
 	}
 	site, err := url.Parse(c.Origin)
-	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && core.LoopbackHost(site.Hostname())) {
+	if err != nil || site.Host == "" || c.Origin != site.Scheme+"://"+site.Host || site.Scheme != "https" && !(site.Scheme == "http" && (site.Hostname() == "localhost" || site.Hostname() == "127.0.0.1" || site.Hostname() == "::1")) {
 		return errors.New("The page picture origin must be this site's https origin without a path.")
+	}
+	if !canonicalPictureHost(site) {
+		return errors.New("Use the browser's canonical page picture origin host (lowercase ASCII domain or canonical IP address).")
 	}
 	// The browser service compares this exact string with URL.origin, which
 	// strips default/empty ports and serializes other ports in decimal.
@@ -69,6 +75,50 @@ func (c Config) Validate() error {
 		return errors.New("Omit the empty port from the page picture origin.")
 	}
 	return nil
+}
+
+// canonicalPictureHost matches the browser's serialized special-URL host.
+// Require its ASCII spelling up front: callers must configure the same
+// lower-case domain (A-labels for IDNs), dotted-decimal IPv4 or compressed
+// hexadecimal IPv6 that URL.origin uses. Reject aliases, rather than silently
+// changing the origin to which the picture session is bound.
+func canonicalPictureHost(site *url.URL) bool {
+	host := site.Hostname()
+	if host == "" || strings.ToLower(host) != host {
+		return false
+	}
+	if strings.HasPrefix(site.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return false
+		}
+		canonical := ip.String()
+		if ip.Is4In6() {
+			// URL.origin uses hexadecimal pieces even for mapped IPv4.
+			bytes := ip.As16()
+			canonical = fmt.Sprintf("::ffff:%x:%x", uint16(bytes[12])<<8|uint16(bytes[13]), uint16(bytes[14])<<8|uint16(bytes[15]))
+		}
+		return host == canonical
+	}
+	// Special URLs require ASCII at this boundary, and disallow the WHATWG
+	// forbidden domain characters. Go's URL parser does not perform IDNA.
+	for _, r := range host {
+		if r <= ' ' || r >= 127 || strings.ContainsRune("#%/:<>?@[\\]^|", r) {
+			return false
+		}
+	}
+	// A domain ending in a numeric label is interpreted as IPv4 by URL,
+	// including hex, octal, shorthand and a trailing dot. Only its exact
+	// dotted-decimal serialized form is permitted.
+	trimmed := strings.TrimSuffix(host, ".")
+	last := trimmed[strings.LastIndexByte(trimmed, '.')+1:]
+	decimal := last != "" && strings.Trim(last, "0123456789") == ""
+	hex := strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == ""
+	if decimal || hex {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is4() && ip.String() == host
+	}
+	return true
 }
 
 type pictureTurn struct {
@@ -245,7 +295,11 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 		return pagepicturemodel.Picture{}, core.Fail(pagepicturemodel.CodeNoPage, "There is no page at that address.", 404)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, pagepicturemodel.MaxResponseBytes+1))
-	var picture pagepicturemodel.Picture
+	var picture struct {
+		pagepicturemodel.Picture
+		// Address is where the browser was when it took the picture.
+		Address string `json:"address"`
+	}
 	if err != nil || response.StatusCode != http.StatusOK || len(data) > pagepicturemodel.MaxResponseBytes || json.Unmarshal(data, &picture) != nil ||
 		len(picture.Text) > pagepicturemodel.MaxTextBytes {
 		return pagepicturemodel.Picture{}, failed
@@ -253,9 +307,55 @@ func (h *handler) capture(ctx context.Context, scope core.Scope, request pagepic
 	if image, err := base64.StdEncoding.DecodeString(picture.Image); err != nil || len(image) > pagepicturemodel.MaxImageBytes || !bytes.HasPrefix(image, []byte("\x89PNG\r\n\x1a\n")) {
 		return pagepicturemodel.Picture{}, failed
 	}
+	// The website puts the project's handle in its address, so read that here.
+	handle, err := h.store.ProjectHandle(ctx, scope.ProjectID)
+	if err != nil {
+		return pagepicturemodel.Picture{}, err
+	}
+	if !samePage(path, picture.Address, scope.ProjectID, handle) {
+		return pagepicturemodel.Picture{}, core.Fail(pagepicturemodel.CodeMoved, "The website opened a different page than the one asked for.", 409)
+	}
 	picture.Path, picture.Size = path, request.Size
 	if picture.FailedRequests == nil {
 		picture.FailedRequests = []string{}
 	}
-	return picture, nil
+	return picture.Picture, nil
+}
+
+// samePage reports whether the browser is still on the page it was sent to. The
+// website may write the project's handle for its ID, and it forwards former
+// addresses: the project map, the review queue on the project's first page, a
+// worker's inbox, and a conversation, which opens on the page of a worker in it.
+func samePage(asked, reached, project, handle string) bool {
+	page := strings.TrimPrefix(asked, "/projects/"+project)
+	pages := []string{page}
+	if below, ok := strings.CutPrefix(page, "/map"); ok && (below == "" || strings.ContainsRune("/?#", rune(below[0]))) {
+		pages = append(pages, "/project"+below)
+	}
+	if !strings.HasPrefix(page, "/") && strings.Contains(page, "#review-") {
+		pages = append(pages, "/reviews"+page)
+	}
+	inbox, _, _ := strings.Cut(page, "#")
+	if search, ok := strings.CutPrefix(inbox, "/inbox?"); ok {
+		if query, err := url.ParseQuery(search); err == nil && len(query["worker_id"]) == 1 {
+			pages = append(pages, "/workers/"+query.Get("worker_id"))
+		}
+	}
+	inbox, _, _ = strings.Cut(inbox, "?")
+	conversation, isConversation := strings.CutPrefix(inbox, "/inbox/")
+	for _, home := range []string{"/projects/" + project, "/projects/" + handle} {
+		below, ok := strings.CutPrefix(reached, home)
+		if !ok {
+			continue
+		}
+		if slices.Contains(pages, below) {
+			return true
+		}
+		if below, ok = strings.CutPrefix(below, "/workers/"); ok && isConversation {
+			if worker, search, _ := strings.Cut(below, "?"); worker != "" && !strings.ContainsAny(worker, "/#") && search == "conversation="+conversation {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -34,6 +34,10 @@ type gateFixture struct {
 	contentErr   error
 	contentReads int
 	reviewRace   bool
+	// ciPasses holds the coordinator's CI passes; ciErr fails the CI read.
+	ciPasses     map[int64]string
+	ciErr        error
+	ciEndErr     error
 	reruns       []string
 	rerunRunning bool
 }
@@ -72,6 +76,17 @@ func (f *gateFixture) MergeGateReviewReasons(_ context.Context, _ reviewexec.Mer
 		return f.readReview()
 	}
 	return nil, nil
+}
+
+func (f *gateFixture) MergeGateCIPassed(_ context.Context, project string, number int64, head string) (bool, error) {
+	return project == "project_a" && f.ciPasses[number] == head, nil
+}
+
+func (f *gateFixture) MergeGateCIFailed(_ context.Context, _ string, number int64, head string) error {
+	if f.ciEndErr == nil && f.ciPasses[number] == head {
+		delete(f.ciPasses, number)
+	}
+	return f.ciEndErr
 }
 
 func (f *gateFixture) Repository(context.Context, int64) (reviewprovider.Repository, error) {
@@ -113,7 +128,10 @@ func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovi
 	if f.changeCI != nil {
 		f.changeCI(&proof)
 	}
-	return proof, nil
+	if f.ciErr != nil {
+		proof.State = "unproven"
+	}
+	return proof, f.ciErr
 }
 
 func (f *gateFixture) RerunPullCI(_ context.Context, _, workflow string, number int64, head, base string) (bool, error) {
@@ -246,7 +264,7 @@ func TestMergeGatePublishesAcrossBaseAdvance(t *testing.T) {
 	}
 	f.reconcile(t, gate)
 	pending := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge])
-	if pending.State != "pending" || !strings.Contains(pending.Description, "previous base") ||
+	if pending.State != "pending" || !strings.Contains(pending.Description, "an older main") ||
 		len(gate.ledger) != 0 || f.statuses[original].Conclusion != "" || len(f.ciReads) != 1 {
 		t.Fatalf("expected previous-base pending and no CI credit: %+v, statuses %+v, CI reads %v", pending, f.statuses, f.ciReads)
 	}
@@ -319,7 +337,7 @@ func TestMergeGateAcceptsPreviousBaseOnlyWhenConfigured(t *testing.T) {
 	strict.changeCandidate = previous
 	strict.reconcile(t, &Reconciler{})
 	if p := githubStatusPayload(strict.repo.FullName, strict.statuses[staleMerge]); p.State != "pending" ||
-		!strings.Contains(p.Description, "previous base") || len(strict.ciReads) != 0 {
+		!strings.Contains(p.Description, "an older main") || len(strict.ciReads) != 0 {
 		t.Fatalf("default gate accepted a previous base: %+v, CI reads %v", p, strict.ciReads)
 	}
 }
@@ -354,7 +372,7 @@ func TestMergeGateAcceptsProvablyIdenticalPreviousBase(t *testing.T) {
 			change(f)
 			f.reconcile(t, &Reconciler{})
 			if p := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge]); p.State != "pending" ||
-				!strings.Contains(p.Description, "previous base") || len(f.ciReads) != 0 {
+				!strings.Contains(p.Description, "an older main") || len(f.ciReads) != 0 {
 				t.Fatalf("an unproven older test merge was accepted: %+v, CI reads %v", p, f.ciReads)
 			}
 		})
@@ -391,7 +409,7 @@ func TestMergeGatePublishesOneStatusForSharedTestMerge(t *testing.T) {
 	f.badReview, f.badCI = 1, 2
 	f.reconcile(t, gate)
 	if status := f.statuses[sha]; status.ExternalID != approved.ExternalID || status.Conclusion != "failure" ||
-		!strings.Contains(status.Summary, "required native CI failed for #2") {
+		!strings.Contains(status.Summary, "PR #2 — a required CI check failed") {
 		t.Fatalf("pending review masked the shared native CI failure: %+v", status)
 	}
 	f.badReview, f.badCI = 0, 0
@@ -410,15 +428,15 @@ func TestMergeGatePublishesSpecificReviewHold(t *testing.T) {
 		want    string
 		failed  bool
 	}{
-		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — required reviews are still due, a review result still needs to be recorded."},
+		{name: "rounds and evidence", reasons: []string{"review_rounds_pending", "review_evidence_pending"}, want: "Held: PR #1 — required reviews are still due, a finished review still needs its result or findings dealt with."},
 		{name: "running review", reasons: []string{"review_operation_pending"}, want: "Held: PR #1 — a review is running or queued."},
-		{name: "waiting for evidence during recheck", reasons: []string{"review_evidence_pending"}, recheck: true, want: "Held: PR #1 — a review result still needs to be recorded."},
-		{name: "routed findings", reasons: []string{"routed_findings_pending"}, want: "Held: PR #1 — routed findings are waiting.", failed: true},
-		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review obligations are open.", failed: true},
-		{name: "configuration changed during recheck", reasons: []string{"review_configuration_changed"}, recheck: true, want: "Held: PR #1 — review configuration or policy changed during proof.", failed: true},
-		{name: "policy", reasons: []string{"review_policy_unconfigured"}, want: "Held: PR #1 — review policy is missing or incomplete.", failed: true},
-		{name: "read error", readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be read."},
-		{name: "recheck error", recheck: true, readErr: errors.New("private read diagnostic"), want: "Held: FireController review evidence could not be reread during proof."},
+		{name: "waiting for evidence during recheck", reasons: []string{"review_evidence_pending"}, recheck: true, want: "Held: PR #1 — a finished review still needs its result or findings dealt with."},
+		{name: "routed findings", reasons: []string{"routed_findings_pending"}, want: "Held: PR #1 — findings sent here from other PRs still need dealing with.", failed: true},
+		{name: "source obligations", reasons: []string{"source_obligations_pending"}, want: "Held: PR #1 — review work carried over to this PR is unfinished.", failed: true},
+		{name: "configuration changed during recheck", reasons: []string{"review_configuration_changed"}, recheck: true, want: "Held: PR #1 — review settings changed during the check; it will check again.", failed: true},
+		{name: "policy", reasons: []string{"review_policy_unconfigured"}, want: "Held: PR #1 — this project's review settings are missing or incomplete.", failed: true},
+		{name: "read error", readErr: errors.New("private read diagnostic"), want: "Held: PR #1 — FireController could not read its own review records; it will try again."},
+		{name: "recheck error", recheck: true, readErr: errors.New("private read diagnostic"), want: "Held: PR #1 — FireController could not read its own review records; it will try again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateFixture()
@@ -494,17 +512,17 @@ func TestMergeGateNativeCIHoldStatus(t *testing.T) {
 		state   string
 		message string
 	}{
-		{name: "running check", proof: func(proof *reviewprovider.CIObservation) { proof.State = "pending" }, state: "pending", message: "required native CI is still running or queued"},
+		{name: "running check", proof: func(proof *reviewprovider.CIObservation) { proof.State = "pending" }, state: "pending", message: "PR #1 — required CI checks are still running"},
 		{name: "missing check in running workflow", proof: func(proof *reviewprovider.CIObservation) {
 			proof.State, proof.Reason = "unproven", "ci_required_checks_unproven"
 			proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: "unproven", Reason: "ci_required_check_missing"}}
 			proof.Actions = &reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{{Event: "pull_request", Status: "in_progress"}}}
-		}, state: "pending", message: "required native CI is still running or queued"},
-		{name: "unverified result", proof: func(proof *reviewprovider.CIObservation) { proof.State = "unproven" }, state: "pending", message: "native CI is unproven"},
+		}, state: "pending", message: "PR #1 — required CI checks are still running"},
+		{name: "unverified result", proof: func(proof *reviewprovider.CIObservation) { proof.State = "unproven" }, state: "pending", message: "PR #1 — FireController could not read the CI results from GitHub"},
 		{name: "terminal failure alongside unproven check", proof: func(proof *reviewprovider.CIObservation) {
 			proof.State = "unproven"
 			proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: "unproven"}, {State: "failed"}}
-		}, state: "failure", message: "required native CI failed"},
+		}, state: "failure", message: "PR #1 — a required CI check failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGateFixture()
@@ -728,5 +746,99 @@ func TestMergeGateDoesNotRerunWithoutReviewRaceOrWhenCIFailed(t *testing.T) {
 	f.reconcile(t, &Reconciler{})
 	if len(f.reruns) != 0 || f.statuses[gateSHA("d")].Conclusion != "failure" {
 		t.Fatalf("failed CI: %+v, reruns %v", f.statuses[gateSHA("d")], f.reruns)
+	}
+}
+
+// The coordinator's CI pass counts only for its own head while CI cannot be
+// read; CI that was read, and reviews, still decide.
+func TestMergeGateCIPassCoversOnlyUnreadableCI(t *testing.T) {
+	unread := errors.New("the reply was refused")
+	check := func(state, reason string) func(*reviewprovider.CIObservation) {
+		return func(o *reviewprovider.CIObservation) {
+			o.State = "unproven"
+			o.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{State: state, Reason: reason}}
+		}
+	}
+	for name, test := range map[string]struct {
+		change func(*gateFixture)
+		want   string
+	}{
+		"unreadable":       {func(f *gateFixture) { f.ciErr = unread }, "success"},
+		"unproven":         {func(f *gateFixture) { f.changeCI = check("unproven", "ci_check_ambiguous") }, "success"},
+		"another commit":   {func(f *gateFixture) { f.ciErr = unread; f.ciPasses[1] = gateSHA("9") }, ""},
+		"review still due": {func(f *gateFixture) { f.ciErr = unread; f.badReview = 1 }, ""},
+		"failed":           {func(f *gateFixture) { f.badCI = 1 }, "failure"},
+		"one check failed": {func(f *gateFixture) { f.changeCI = check("failed", "ci_check_failed") }, "failure"},
+		"failed, then unreadable": {func(f *gateFixture) {
+			f.ciErr = unread
+			f.changeCI = check("failed", "ci_check_failed")
+		}, ""},
+		"still running":  {func(f *gateFixture) { f.changeCI = check("pending", "ci_check_pending") }, ""},
+		"never reported": {func(f *gateFixture) { f.changeCI = check("unproven", "ci_required_check_missing") }, ""},
+		"moved during the read": {func(f *gateFixture) {
+			f.changeCI = func(o *reviewprovider.CIObservation) { o.State, o.Reason = "unproven", "ci_observation_changed" }
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture()
+			f.ciPasses = map[int64]string{1: gateSHA("a")}
+			test.change(f)
+			gate := &Reconciler{}
+			f.reconcile(t, gate)
+			got := f.statuses[gateSHA("d")]
+			if got.Conclusion != test.want || len(got.Summary) > 140 && test.want == "success" {
+				t.Fatalf("test merge: %+v, want %q", got, test.want)
+			}
+			if test.want != "success" {
+				return
+			}
+			head := f.statuses[gateSHA("a")]
+			if head.Conclusion != "success" || !strings.Contains(got.Summary, "coordinator") || !strings.Contains(head.Summary, "coordinator") {
+				t.Fatalf("the status does not say who passed CI: %+v %+v", got, head)
+			}
+			// CI becomes readable and red: the approval goes.
+			f.ciErr, f.changeCI, f.badCI = nil, nil, 1
+			f.reconcile(t, gate)
+			if f.statuses[gateSHA("d")].Conclusion != "failure" || f.statuses[gateSHA("a")].Conclusion == "success" {
+				t.Fatalf("a red check kept the coordinator's pass: %+v", f.statuses)
+			}
+			// Unreadable again: the old pass doesn't come back.
+			f.ciErr, f.badCI = unread, 0
+			f.reconcile(t, gate)
+			if f.statuses[gateSHA("d")].Conclusion == "success" || f.statuses[gateSHA("a")].Conclusion == "success" {
+				t.Fatalf("the pass came back after a red read: %+v", f.statuses)
+			}
+			// Green after a rerun needs no pass; a new one counts again.
+			f.ciErr = nil
+			f.reconcile(t, gate)
+			if got := f.statuses[gateSHA("d")]; got.Conclusion != "success" || strings.Contains(got.Summary, "coordinator") {
+				t.Fatalf("green CI: %+v", got)
+			}
+			f.ciErr, f.ciPasses[1] = unread, gateSHA("a")
+			f.reconcile(t, gate)
+			if got := f.statuses[gateSHA("d")]; got.Conclusion != "success" || !strings.Contains(got.Summary, "coordinator") {
+				t.Fatalf("passed again: %+v", got)
+			}
+		})
+	}
+}
+
+// A pass that could not be ended in the database still stops counting.
+func TestMergeGateHoldsWhileAFailedPassCannotBeEnded(t *testing.T) {
+	f := newGateFixture()
+	f.ciPasses = map[int64]string{1: gateSHA("a")}
+	f.badCI, f.ciEndErr = 1, errors.New("the database is busy")
+	gate := &Reconciler{}
+	f.reconcile(t, gate)
+	f.badCI, f.ciErr = 0, errors.New("the reply was refused")
+	for range 2 { // The second pass ends it and still holds.
+		f.reconcile(t, gate)
+		if got := f.statuses[gateSHA("d")]; got.Conclusion == "success" {
+			t.Fatalf("approved on an ended pass: %+v", got)
+		}
+		f.ciEndErr = nil
+	}
+	if len(f.ciPasses) != 0 || len(gate.failedCI) != 0 {
+		t.Fatal(f.ciPasses, gate.failedCI)
 	}
 }

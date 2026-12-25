@@ -33,6 +33,8 @@ type ReviewWatchResult struct {
 	TimedOut    bool                `json:"timed_out"`
 	// Only for a single-PR watch whose client opted in; omitted when none are open.
 	IncomingRoutesPending int64 `json:"incoming_routes_pending,omitempty"`
+	// A Hosted review runs on the PR's current head, same opt-in rules.
+	HostedReviewRunning bool `json:"hosted_review_running,omitempty"`
 	// The PR's own accepted findings without a fix, same opt-in rules.
 	OwnPendingFixes    int64           `json:"own_pending_fixes,omitempty"`
 	OwnPendingFixItems []OwnFindingRef `json:"own_pending_fix_items,omitempty"`
@@ -236,6 +238,7 @@ func (e *Engine) reviewWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Add("Vary", "Prefer")
 	w.Header().Add("Vary", incomingRoutesHeader)
+	w.Header().Add("Vary", hostedRunningHeader)
 	w.Header().Add("Vary", ownPendingFixesHeader)
 	w.Header().Add("Vary", ownUndecidedFindingsHeader)
 	out, err := e.WatchReviews(r.Context(), scope, o, seconds)
@@ -245,6 +248,9 @@ func (e *Engine) reviewWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if o.PullNumber != 0 && incomingRoutesRequested(r) {
 		out.IncomingRoutesPending = e.readIncomingRouteAttention(r.Context(), scope, []int64{o.PullNumber})[o.PullNumber]
+	}
+	if o.PullNumber != 0 && hostedRunningRequested(r) {
+		out.HostedReviewRunning = e.readHostedRunning(r.Context(), scope, []int64{o.PullNumber})[o.PullNumber]
 	}
 	if view := ownFindingAttentionRequested(r); o.PullNumber != 0 && (view.fixes || view.undecided) {
 		fixes, undecided := e.readOwnFindingAttention(r.Context(), scope, []int64{o.PullNumber})

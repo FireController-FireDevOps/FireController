@@ -611,6 +611,7 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assert_cleanup_failure(status, report)
         self.assertEqual(len(list(self.work.iterdir())), 1)
 
+    @unittest.skipIf(sys.version_info < (3, 11), "rmtree(dir_fd=) needs Python 3.11; the server has it")
     def test_next_run_clears_an_abandoned_scratch_copy_or_fails(self):
         self.work.mkdir()
         (self.work / "run-abandoned").mkdir()

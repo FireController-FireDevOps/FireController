@@ -33,3 +33,9 @@ func TestCIReadFailuresAlertOncePerCause(t *testing.T) {
 		t.Fatalf("just restarted, so nothing clears yet: %+v", f)
 	}
 }
+
+func TestCIReadStepsFitAndNameTheAction(t *testing.T) {
+	if len(ciReadSteps) > 1400 || !strings.Contains(ciReadSteps, "review_ci_pass") || !strings.Contains(ciReadSteps, "fc reviews ci-pass") {
+		t.Fatalf("%d bytes: %s", len(ciReadSteps), ciReadSteps)
+	}
+}

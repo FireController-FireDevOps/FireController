@@ -926,7 +926,13 @@ func TestOpenJobsCLIUsesBoundListsAndRejectsOpenMutations(t *testing.T) {
 	project := f.project(t, "open-cli")
 	worker := f.worker(t, project, "Builder")
 	for _, status := range []string{"parked", "completed", "blocked", "active"} {
-		f.call(t, http.MethodPost, "/api/v1/projects/"+project+"/jobs", f.admin, "", map[string]string{"title": status, "worker_id": worker, "status": status})
+		jobs := "/api/v1/projects/" + project + "/jobs"
+		if status != "completed" {
+			f.call(t, http.MethodPost, jobs, f.admin, "", map[string]string{"title": status, "worker_id": worker, "status": status})
+			continue
+		}
+		made := f.call(t, http.MethodPost, jobs, f.admin, "", map[string]string{"title": status, "worker_id": worker})
+		f.call(t, http.MethodPatch, jobs+"/"+made["id"].(string), f.admin, "", map[string]any{"expected_revision": 1, "dropped": map[string]string{"reason": "redundant"}})
 	}
 	service := httptest.NewServer(f.handler)
 	defer service.Close()

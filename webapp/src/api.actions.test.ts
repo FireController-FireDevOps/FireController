@@ -120,6 +120,29 @@ describe('verified browser action capabilities', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('sends role and role brief changes for a sign-in that can write but not manage', async () => {
+    const change = (api: Api) => [
+      () => api.replaceWorkerRoleBrief('worker_one', 'worker_two', 0, 'Owns releases.', 'brief-key'),
+      () => api.setProjectRole('release-owner', 'worker_two', 0, 'worker_one', 'role-key'),
+    ];
+    const writer = change(await connected(true, false));
+    const reader = change(await connected(false, false));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+      expect(init.method).toBe('PUT');
+      return String(input).endsWith('/role-brief')
+        ? json({ id: 'worker_one', revision: 1, outcome: 'updated' })
+        : json({ role: 'release-owner', worker_id: 'worker_one', state: 'held', revision: 1 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    for (const send of reader) await expect(send()).rejects.toMatchObject({ code: 'forbidden' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    for (const send of writer) await expect(send()).resolves.toMatchObject({ revision: 1 });
+    expect(fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
+      '/api/v1/projects/project_one/workers/worker_one/role-brief',
+      '/api/v1/projects/project_one/roles/release-owner',
+    ]);
+  });
+
   it.each([
     [false, false],
     [true, false],
@@ -218,7 +241,8 @@ describe('finite explicit cookie actions', () => {
         expect(init.credentials).toBe('same-origin');
         expect(init.redirect).toBe('error');
         expect(init.cache).toBe('no-store');
-        expect(headers.get('x-fc-worker')).toBe('worker_one');
+        // Settings are saved as the user, who has no worker.
+        expect(headers.get('x-fc-worker')).toBe(url.pathname.endsWith('/messages') ? 'worker_one' : null);
         expect(headers.get('x-fc-instance')).toBe('instance_one');
         expect(headers.get('x-fc-browser-session')).toMatch(/^[a-f0-9]{32}$/u);
         expect(headers.has('authorization')).toBe(false);
@@ -245,7 +269,7 @@ describe('finite explicit cookie actions', () => {
     expect((await api.sendMessage('worker_one', 'worker_two', 'Exact\nmessage', 'msg_parent', 'key-1')).outcome).toBe(
       'sent',
     );
-    await api.replacePresentation('worker_one', appearance, 3, 'key-2');
+    await api.replacePresentation(appearance, 3, 'key-2');
     expect(writes).toBe(2);
   });
   it('rejects invalid action arguments before connecting or fetching', async () => {
@@ -259,8 +283,8 @@ describe('finite explicit cookie actions', () => {
       () => api.sendMessage('worker_one', 'worker_two', 'x'.repeat((16 << 10) + 1), '', 'key'),
       () => api.sendMessage('worker_one', 'worker_two', 'body', '', ' key'),
       () => api.sendMessage('worker_one', 'worker_two', 'body', '../message', 'key'),
-      () => api.replacePresentation('worker_one', { ...config, theme: { surface_text: '#f7f6f3' } }, 1, 'key'),
-      () => api.replacePresentation('worker_one', config, -1, 'key'),
+      () => api.replacePresentation({ ...config, theme: { surface_text: '#f7f6f3' } }, 1, 'key'),
+      () => api.replacePresentation(config, -1, 'key'),
     ])
       await expect(invoke()).rejects.toMatchObject({ code: 'invalid_request', outcomeUnknown: false });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -281,7 +305,7 @@ describe('finite explicit cookie actions', () => {
       status: 403,
       outcomeUnknown: false,
     });
-    await expect(api.replacePresentation('worker_one', config, 1, 'presentation-key')).rejects.toMatchObject({
+    await expect(api.replacePresentation(config, 1, 'presentation-key')).rejects.toMatchObject({
       code: 'project_presentation_revision_conflict',
       status: 409,
       outcomeUnknown: false,
@@ -372,7 +396,7 @@ describe('finite explicit cookie actions', () => {
       'fetch',
       vi.fn(async () => json({ project_id: 'foreign', revision: 2, outcome: 'updated' })),
     );
-    await expect(api.replacePresentation('worker_one', config, 1, 'same-key')).rejects.toMatchObject({
+    await expect(api.replacePresentation(config, 1, 'same-key')).rejects.toMatchObject({
       code: 'invalid_response',
       outcomeUnknown: true,
     });
@@ -447,13 +471,13 @@ describe('project queue sorting actions', () => {
     });
     vi.stubGlobal('fetch', fetch);
     expect((await api.queueSorting()).mode).toBe('auto');
-    expect((await api.setQueueSorting('worker_one', 7, 'manual', 'sort-key')).revision).toBe(8);
+    expect((await api.setQueueSorting(7, 'manual', 'sort-key')).revision).toBe(8);
   });
   it('refuses sorting changes from a read-only session', async () => {
     const api = await connected(false, false);
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    await expect(api.setQueueSorting('worker_one', 1, 'manual', 'sort-key')).rejects.toMatchObject({
+    await expect(api.setQueueSorting(1, 'manual', 'sort-key')).rejects.toMatchObject({
       code: 'forbidden',
     });
     expect(fetch).not.toHaveBeenCalled();

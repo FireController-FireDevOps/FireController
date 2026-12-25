@@ -17,6 +17,7 @@ import {
   pull,
   run,
   workerID,
+  type DemoJob,
   type DemoProject,
   type DemoPull,
 } from './build';
@@ -642,6 +643,18 @@ const issues = [
     'WSL on laptop stopped sending readings at 24 Dec 01:05 UTC. It may be frozen, switched off or offline, and agent chats there may not answer. This clears when readings return.',
     { subject: 'wsl-on-laptop' },
   ),
+  issue(
+    'contact_missing',
+    'warning',
+    'Paper Boats has no coordinator, so messages to its coordinator are refused and alerts that nobody else owns reach no one there. Ask a manager of that project to set one on a worker’s page or with project_role_set.',
+    { subject: 'project_boats' },
+  ),
+  issue(
+    'ci_read_passed',
+    'critical',
+    'Moss, coordinator of Demo, passed the CI of #111 at 05:08 UTC because FireController could not read it. Reviews still count, and it ends with a new commit. Reason: Test and Lint passed on GitHub.',
+    { subject: 'project_demo/111@aaaaaaaaaaaa' },
+  ),
   issue('restore_proof', 'warning', 'The weekly restore check is 2 days late.'),
   issue('memory_high', 'warning', 'Memory use has been over 85% for three checks.'),
   issue('overload', 'warning', 'Some reads were refused.'),
@@ -745,27 +758,57 @@ export const gallery: DemoProject = {
         'Waiting for the new machine to arrive, be set up and be tested before any more heavy work is started on it.',
     },
   ],
-  jobs: (['active', 'blocked', 'parked', 'completed'] as const).map((status, index) => ({
-    key: status,
-    title: {
-      active: 'A job in progress',
-      blocked: 'A blocked job',
-      parked: 'A parked job',
-      completed: 'A finished job',
-    }[status],
-    worker: 'keeper',
-    status,
-    brief: 'Shows how this state looks.',
-    summary: 'One line of progress.',
-    ...(status === 'blocked'
-      ? {
-          blocker: 'Waiting for a decision.',
-          blockers: [{ id: 'job_blocker_1', kind: 'text', text: 'Waiting for a decision.' }],
-        }
-      : {}),
-    created: (index + 2) * days,
-    updated: (index + 1) * hours,
-  })),
+  jobs: [
+    ...(['active', 'blocked', 'parked', 'completed'] as const).map((status, index): DemoJob => ({
+      key: status,
+      title: {
+        active: 'A job in progress',
+        blocked: 'A blocked job',
+        parked: 'A parked job',
+        completed: 'A finished job',
+      }[status],
+      worker: 'keeper',
+      status,
+      brief: 'Shows how this state looks.',
+      summary: 'One line of progress.',
+      ...(status === 'blocked'
+        ? {
+            blocker: 'Waiting for a decision.',
+            blockers: [{ id: 'job_blocker_1', kind: 'text', text: 'Waiting for a decision.' }],
+          }
+        : {}),
+      created: (index + 2) * days,
+      updated: (index + 1) * hours,
+    })),
+    ...(
+      [
+        ['nothing-to-see', 'A job with nothing to see', { as: 'done', pick: 'none' }],
+        ['redundant', 'A redundant job', { as: 'dropped', reason: 'redundant' }],
+        ['not-needed', 'A job no longer needed', { as: 'dropped', reason: 'not_needed' }],
+        [
+          'other',
+          'A job dropped for another reason',
+          { as: 'dropped', reason: 'other', note: 'The feed it used shut down.' },
+        ],
+      ] as const
+    ).map(([key, title, closed]): DemoJob => ({
+      key,
+      title,
+      worker: 'keeper',
+      status: 'completed',
+      brief: 'Shows how this state looks.',
+      summary: 'One line of progress.',
+      closed,
+      ...(closed.as === 'done' && {
+        finish: {
+          doneWhen: [],
+          result: { at: 6 * hours, delivered: 'Tidied the build.', howChecked: 'Ran it twice.' },
+        },
+      }),
+      created: 6 * days,
+      updated: 6 * hours,
+    })),
+  ],
   notes: [],
   messages: [],
   map: [],

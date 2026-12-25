@@ -441,6 +441,7 @@ function WorkRow({
           {edited && <span className="work-edited">Changed by you</span>}
         </span>
         <button
+          className="text-button"
           type="button"
           aria-label={`${open ? 'Close' : 'Change'} ${title}`}
           aria-expanded={open}

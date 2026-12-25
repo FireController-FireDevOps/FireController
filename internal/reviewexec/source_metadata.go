@@ -94,6 +94,8 @@ func publishSourceRefreshStatus(ctx context.Context, tx *sql.Tx, scope core.Scop
 	if ci != nil {
 		status.CIState = sourceCIQueueState(ci.State)
 	}
-	_, err := reviews.PublishSourceStatus(ctx, tx, scope, repo, pins, []reviews.SourceStatus{status})
-	return err
+	if _, err := reviews.PublishSourceStatus(ctx, tx, scope, repo, pins, []reviews.SourceStatus{status}); err != nil || ci == nil {
+		return err
+	}
+	return settleMergeCIRead(ctx, tx, scope.ProjectID, status.Pull.Number, status.Pull.HeadSHA, *ci)
 }

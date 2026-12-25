@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -29,9 +29,16 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   );
   const input = action.retained?.input ?? draft;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
+  const newer = input && brief.data?.revision !== input.expectedRevision ? brief.data : undefined;
+  const unread = !newer && Boolean(brief.error) && !brief.isFetching;
+  const refetch = brief.refetch;
+  // The save was refused because the text changed, so read it again: the event feed may have missed it.
+  useEffect(() => {
+    if (conflict) void refetch();
+  }, [conflict, action.error, refetch]);
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!input || !editable) return;
+    if (!input || !editable || (conflict && !action.locked)) return;
     void action.run(action.retained?.input ?? { ...input, actor: session.worker?.id ?? '' });
   }
   return (
@@ -75,7 +82,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
               value={input.body}
               disabled={action.locked}
               onChange={(event) => {
-                action.clearNotice();
+                // A refused save stays refused until the newer text is dealt with.
+                if (!conflict) action.clearNotice();
                 setDraft({ expectedRevision: input.expectedRevision, body: event.target.value });
               }}
             />
@@ -84,8 +92,34 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <p className="notice" role="alert">
               {action.locked
                 ? 'The latest retry was refused because the role brief changed.'
-                : 'The role brief changed since you opened it. Cancel and edit the current text.'}
+                : newer
+                  ? 'The role brief changed since you opened it. Keep your draft to save it over the current text below, or cancel to drop it.'
+                  : unread
+                    ? 'The role brief changed since you opened it, and the current text could not be loaded. Your draft is still here.'
+                    : 'The role brief changed since you opened it. Loading the current text…'}
             </p>
+          )}
+          {conflict && !action.locked && unread && (
+            <button type="button" onClick={() => void refetch()}>
+              Load the current text
+            </button>
+          )}
+          {conflict && newer && (
+            <>
+              <p className="field-note">Current text (revision {newer.revision})</p>
+              <p className="worker-role-brief-body">{newer.body}</p>
+              {editable && !action.locked && !action.busy && !brief.isFetching && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft({ expectedRevision: newer.revision, body: input.body });
+                    action.clearNotice();
+                  }}
+                >
+                  Keep my draft instead
+                </button>
+              )}
+            </>
           )}
           {action.retained?.uncertain && (
             <p className="notice" role="alert">
@@ -97,7 +131,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <button
               className="primary"
               type="submit"
-              disabled={!editable || action.busy || (!action.locked && input.body === brief.data?.body)}
+              disabled={!editable || action.busy || (!action.locked && (conflict || input.body === brief.data?.body))}
             >
               {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save role brief'}
             </button>

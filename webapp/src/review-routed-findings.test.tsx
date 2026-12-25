@@ -161,9 +161,7 @@ function fixture(value?: ReviewRoutedFindingsPage, number?: number, apiOverride?
     renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project_one', ready: true, fail, selectWorker: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail }}>
             {node}
           </WorkspaceContext.Provider>
         </QueryClientProvider>
@@ -440,7 +438,7 @@ describe('current routed findings', () => {
     const fs = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
     const styles = compactCss(fs.readFileSync(new URL('./review-routed-findings.css', import.meta.url), 'utf8'));
     expect(styles).toMatch(/\.review-routed-findings\{[^}]*border-radius:0/);
-    expect(styles).toMatch(/\.review-routed-item\{[^}]*border-radius:7px/);
+    expect(styles).toMatch(/\.review-routed-item\{[^}]*border-radius:8px/);
     expect(styles).toContain('overflow-wrap:anywhere');
     expect(styles).toContain('@media(max-width:650px)');
   });

@@ -9,6 +9,7 @@ import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
 import type { DeliverySnapshot, ReviewQueue } from './types';
 import { ReviewQueueRow, reviewQueueQuery } from './review-workspace';
 import { DeliveryBoardArchive } from './delivery-board';
+import { workerPath } from './record-names';
 import { RelativeTime } from './relative-time';
 import { EditorialMarkdown } from './editorial-markdown';
 import { DeliveryJobCard, WorkerLaneDisplay } from './delivery-display';
@@ -18,7 +19,8 @@ import type { ReviewProgressItem } from './review-progress';
 import { currentNextReviews, type NextReviews } from './next-reviews';
 import { useNextReviews } from './next-reviews-view';
 import { useReviewQueueFrame } from './review-frame-view';
-import { reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
+import { scrollBelowHeader } from './reading-position';
+import { deliveryHash, reviewQueueHeadHash, selectMergeHead } from './review-queue-navigation';
 
 export { selectMergeHead } from './review-queue-navigation';
 
@@ -132,22 +134,6 @@ function JobContextPreview({ job }: { job: DeliveryJob }) {
     </div>
   );
 }
-function LaneInboxLink({ lane, home }: { lane: DeliveryLane; home: string }) {
-  const { session, selectWorker } = useWorkspace();
-  return (
-    <Link
-      to={`${home}/inbox?${new URLSearchParams({ worker_id: lane.id })}`}
-      onClick={(event) => {
-        if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-          event.preventDefault();
-          selectWorker({ id: lane.id, name: lane.name, project_id: session.project.id });
-        }
-      }}
-    >
-      Worker inbox
-    </Link>
-  );
-}
 export function DeliveryLanes({
   value,
   home,
@@ -183,7 +169,7 @@ export function DeliveryLanes({
           links={
             lane.id && (
               <>
-                <LaneInboxLink lane={lane} home={home} />
+                <Link to={workerPath(home, lane.id)}>Worker inbox</Link>
                 <Link to={`${home}/jobs?${new URLSearchParams({ worker_id: lane.id, status: 'all' })}`}>
                   Job history
                 </Link>
@@ -241,7 +227,7 @@ export function DeliveryLanes({
               ))}
             </ul>
           ) : (
-            <p className="delivery-empty">{partialJobs ? 'No jobs in loaded slice.' : 'No open jobs.'}</p>
+            <p className="empty-line delivery-empty">{partialJobs ? 'No jobs in loaded slice.' : 'No open jobs.'}</p>
           )}
         </WorkerLaneDisplay>
       ))}
@@ -372,6 +358,12 @@ export function Delivery() {
     'delivery',
   ]);
   const navigationType = useNavigationType();
+  const heading = useRef<HTMLDivElement>(null);
+  // Each tap on the tab jumps. A reload or Back keeps the reader's own place.
+  useEffect(() => {
+    if (location.hash === deliveryHash && navigationType !== 'POP' && heading.current)
+      scrollBelowHeader(heading.current, 'delivery-title');
+  }, [location.key, location.hash, navigationType]);
   const [retainedDepth, setRetainedDepth, windowSaved] = useReloadWindow(
     scope,
     0,
@@ -419,7 +411,7 @@ export function Delivery() {
       data-browser-busy={board.busy}
       data-browser-window-unsafe={board.depth > 0 && (!windowSaved || !validWindowDepth(board.depth))}
     >
-      <div className="delivery-section-heading tab-heading">
+      <div ref={heading} className="delivery-section-heading tab-heading" data-reading-anchor="delivery-title">
         <h2 id="delivery-title">Delivery</h2>
         <Link className="review-details-link" to={`${home}/jobs`}>
           Manage jobs ↗

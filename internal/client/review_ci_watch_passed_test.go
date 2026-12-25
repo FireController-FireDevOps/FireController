@@ -123,7 +123,7 @@ func TestCIWatchPassedBaselineOldServerRefusalDoesNotFallbackOrRetry(t *testing.
 	_, err := newClient(t, service).WatchCI(t.Context(), []client.CIWatchTarget{pin}, 30)
 	checkError(t, err, "validation_failed")
 	var refusal *client.Error
-	if !errors.As(err, &refusal) || refusal.Status != 400 || refusal.RequestID != "old-watch" || refusal.Message != "The service refused this scoped request." || !strings.Contains(refusal.Action, "target fields") || !strings.Contains(refusal.Action, "matching client and server CI watch capabilities") || !strings.Contains(refusal.Action, "older server can") {
+	if !errors.As(err, &refusal) || refusal.Status != 400 || refusal.RequestID != "old-watch" || refusal.Message != "A value in this request isn't allowed. Nothing was changed." || !strings.Contains(refusal.Action, "target fields") || !strings.Contains(refusal.Action, "matching client and server CI watch capabilities") || !strings.Contains(refusal.Action, "older server can") {
 		t.Fatal("API refusal lost identity or supplied misleading capability guidance", err)
 	}
 	if posts.Load() != 1 {

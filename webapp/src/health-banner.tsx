@@ -17,6 +17,8 @@ const healthLabels: Record<string, string> = {
   overload: 'Server overloaded',
   coderabbit_chat_limit: 'CodeRabbit chat limit',
   computer_quiet: 'Computer gone quiet',
+  contact_missing: 'Project has no coordinator',
+  ci_read_passed: 'CI passed by a coordinator',
   ci_read_failed: 'PR checks can’t be read',
   restore_proof: 'Restore proof',
   wake_failed: 'Worker wake failed',
@@ -56,9 +58,44 @@ export function isIndependentHealthIssue(issue: HealthIssue, related: Set<string
   );
 }
 
+// A bad restart stays open for a day so a repeat is counted with it. After a
+// quiet hour there is nothing left to do, so only the Health page lists it.
+const restartSettles = 3600000;
+function settledRestart(issue: HealthIssue): boolean {
+  return issue.kind === 'unclean_restart' && Date.now() - Date.parse(issue.last_seen_at) >= restartSettles;
+}
+
 function openHealthIssues(list: HealthIssueList): HealthIssue[] {
   const related = relatedReviewFaultIDs(list.stuck_work);
-  return list.issues.filter((issue) => issue.state === 'open' && isIndependentHealthIssue(issue, related));
+  return list.issues.filter(
+    (issue) => issue.state === 'open' && isIndependentHealthIssue(issue, related) && !settledRestart(issue),
+  );
+}
+
+// Names each notice for "seen on this device"; one that turns critical counts as new.
+function noticeKeys(open: HealthIssue[], stuck: StuckWork[]): string[] {
+  return [
+    ...open.map((issue) => `${issue.id} ${issue.severity}`),
+    ...stuck.map((work) =>
+      [work.project_id, work.kind ?? 'pr', work.issue_id ?? work.job_id ?? work.pull_number, work.since].join(' '),
+    ),
+  ];
+}
+const seenNoticesKey = 'fc.notices-seen';
+function readSeenNotices(): string[] {
+  try {
+    const value: unknown = JSON.parse(globalThis.localStorage.getItem(seenNoticesKey) ?? '[]');
+    return Array.isArray(value) ? value.filter((key) => typeof key === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function saveSeenNotices(keys: string[]) {
+  try {
+    globalThis.localStorage.setItem(seenNoticesKey, JSON.stringify(keys.slice(-200)));
+  } catch {
+    // Private browsing: seen lasts until the page closes.
+  }
 }
 
 function openHealthSummary(open: HealthIssue[]): string {
@@ -104,7 +141,7 @@ function subscribePlacement(change: () => void) {
   };
 }
 export function useNoticePlacement(): NoticePlacement {
-  return useSyncExternalStore(subscribePlacement, currentPlacement, () => 'bars');
+  return useSyncExternalStore(subscribePlacement, currentPlacement, currentPlacement);
 }
 
 /** Closes a header overlay on Escape (focus back on its trigger) or an outside click. */
@@ -191,20 +228,41 @@ export function HealthBannerView({
       {stuckWork}
     </>
   );
-  if (placement === 'menu')
-    return <NoticesMenu critical={open.some((issue) => issue.severity === 'critical')}>{notices}</NoticesMenu>;
+  if (placement === 'menu') return <NoticesMenu keys={noticeKeys(open, stuck)}>{notices}</NoticesMenu>;
   return notices;
 }
 
-function NoticesMenu({ critical, children }: { critical: boolean; children: ReactNode }) {
+// The number is every notice in the panel. The fill means one is new to this
+// device, and goes once the panel has been opened.
+function NoticesMenu({ keys, children }: { keys: string[]; children: ReactNode }) {
   const ref = useHeaderPopover();
+  const [seen, setSeen] = useState(readSeenNotices);
+  const fresh = keys.some((key) => !seen.includes(key));
+  const markSeen = () => {
+    if (!ref.current?.open || !fresh) return;
+    const next = [...new Set([...readSeenNotices(), ...keys])];
+    saveSeenNotices(next);
+    setSeen(next);
+  };
+  // A notice that arrives while the panel is open is seen too.
+  useEffect(markSeen);
   return (
     <details
       ref={ref}
       name="header-popover"
-      className={`header-menu mobile-notices${critical ? ' mobile-notices-critical' : ''}`}
+      className={`header-menu mobile-notices${fresh ? ' mobile-notices-new' : ''}`}
+      onToggle={markSeen}
     >
-      <summary className="header-icon-button">Notices</summary>
+      <summary className="header-icon-button">
+        Notices{' '}
+        <span className="count-bubble mobile-notices-count">
+          <span>{keys.length > 99 ? '99+' : keys.length}</span>
+          <span className="visually-hidden">
+            {keys.length === 1 ? ' needs attention' : ' need attention'}
+            {fresh ? ', new' : ''}
+          </span>
+        </span>
+      </summary>
       <div className="header-menu-panel">{children}</div>
     </details>
   );

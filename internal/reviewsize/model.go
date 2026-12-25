@@ -85,12 +85,8 @@ func Message(a Assessment) string {
 			text += " " + countLabel(*a.CompletedReviews, "completed review") + " (historical)."
 		}
 	}
-	if a.AboveSuggested {
-		if a.CompletedReviews != nil && *a.CompletedReviews == 0 && a.RetainedReviews == 0 {
-			text += " Consider splitting before starting review."
-		} else {
-			text += " Leave space for further fixes."
-		}
+	if a.AboveSuggested && a.CompletedReviews != nil && *a.CompletedReviews == 0 && a.RetainedReviews == 0 {
+		text += " Consider splitting before starting review."
 	}
 	return text
 }

@@ -104,8 +104,11 @@ type Monitor struct {
 	checked   bool // the current round recorded its results
 	aliveTold bool
 
-	mu                   sync.Mutex
-	unknownSince         map[string]time.Time
+	mu           sync.Mutex
+	unknownSince map[string]time.Time
+	// noCoordinator holds when each project was first seen without one.
+	// Guarded by stuckCheckMu.
+	noCoordinator        map[string]time.Time
 	memoryHigh           int
 	memoryLow            int
 	cpuLast              cpuSample
@@ -120,7 +123,8 @@ type Monitor struct {
 	lastTestPush         time.Time
 	branchClearanceAfter struct{ at, id string }
 	branchAttempts       map[branchAttempt]reviewprovider.ActionsAttempt // from the last pass
-	normalPushAfter      string                                          // process-local progress past held normal notices
+	branchCooldown       map[BranchCIReader]time.Time
+	normalPushAfter      string // process-local progress past held normal notices
 	reviewIdleCursor     reviewIdleCursor
 	reviewIdleOpenOffset int
 	stuckCheckMu         sync.Mutex
@@ -221,6 +225,14 @@ func (m *Monitor) Check(ctx context.Context) error {
 		return err
 	}
 	findings = append(findings, chat)
+	passed := finding{kind: ciPassedKind}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		passed, err = ciPasses(ctx, tx, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	findings = append(findings, passed)
 	partly := []string{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
 		partly, err = partlyReadReviews(ctx, tx, now)
@@ -259,7 +271,11 @@ func (m *Monitor) Check(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		all := append([]finding{local, stuck, blocked, quiet, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
+		contacts, err := m.missingCoordinators(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		all := append([]finding{local, stuck, blocked, quiet, contacts, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
 		jobAttention, err := m.findJobAttention(ctx, tx, now)
 		if err != nil {
 			return err
@@ -780,7 +796,9 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	// Reported below as an import fault, sooner and whatever its check run says.
 	importBlocked := `o.channel='hosted' AND o.state='uncertain' AND o.reason='hosted_finished_inventory_unproven' AND NOT ` + reviewexec.HostedPullClosedSQL("o")
 	const laneCutoff = `CASE WHEN o.channel='hosted' AND o.state IN ('active','uncertain') THEN ? ELSE ? END`
-	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at`+stuckOperationFrom+`
+	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at,o.project_id,
+ o.reason IN ('capture_invalid','coverage_incomplete','execution_interrupted') AND EXISTS(SELECT 1 FROM review_execution_evidence v WHERE v.attempt_id=o.attempt_id),
+ coalesce((SELECT r.execution_ended_at FROM review_execution_reservations r WHERE r.attempt_id=o.attempt_id AND r.action_class='cli'),'')`+stuckOperationFrom+`
  WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<? AND NOT (`+importBlocked+`)
  AND o.updated_at<(`+laneCutoff+`)
  AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=(`+laneCutoff+`))
@@ -798,14 +816,19 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, channel, state, updated string
+		var id, project, channel, state, updated, projectID, ended string
 		var pull int64
-		if err = rows.Scan(&id, &project, &pull, &channel, &state, &updated); err != nil {
+		var settleable bool
+		if err = rows.Scan(&id, &project, &pull, &channel, &state, &updated, &projectID, &settleable, &ended); err != nil {
 			return f, err
 		}
 		age := duration(now.Sub(parse(updated)))
 		if channel == "hosted" && (state == "active" || state == "uncertain") {
 			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a proven CodeRabbit publication or a confirmed running check. Check the original review on GitHub.", project, pull, state, age)})
+			continue
+		}
+		if channel == "cli" && state == "uncertain" && settleable {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", coordinatorOf: projectID, coordinatorSteps: cliEndSteps(id, ended != ""), detail: fmt.Sprintf("%s PR #%d: a CLI review stopped %s ago with an incomplete result. %s Only this PR's CLI reviews wait.", project, pull, age, cliEnded(now, ended))})
 			continue
 		}
 		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the %s review has been %s with no change for %s and no live observer activity.", project, pull, channelName(channel), state, age)})
@@ -814,7 +837,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		return f, err
 	}
 	rows.Close()
-	unread, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
+	unread, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,o.attempt_id,o.state,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
  WHERE o.state='failed' AND o.updated_at<? AND `+reviewexec.HostedUnreadUndecidedSQL("o")+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
  OR o.updated_at<? AND `+importBlocked+`
  ORDER BY o.created_at,o.id`, candidates, stamp(now.Add(-unreadAfter)), stamp(now.Add(-importBlockedAfter)))
@@ -823,12 +846,17 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	defer unread.Close()
 	for unread.Next() {
-		var id, project, updated string
+		var id, projectID, attempt, state, project, updated string
 		var pull int64
-		if err = unread.Scan(&id, &project, &pull, &updated); err != nil {
+		if err = unread.Scan(&id, &projectID, &attempt, &state, &project, &pull, &updated); err != nil {
 			return f, err
 		}
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s could not be read. This is a FireController import fault: fix the decoder, then recover the capture (review_hosted_recover if the request has ended; otherwise the running observer reads it again by itself). The Hosted lane waits until then.", project, pull, ago(now, updated))})
+		// A review still being reread by its observer cannot be settled yet.
+		coordinatorOf := ""
+		if state == "failed" {
+			coordinatorOf = projectID
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, coordinatorOf: coordinatorOf, coordinatorSteps: unreadSteps(attempt), detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s could not be read. This is a FireController import fault: fix the decoder, then recover the capture (review_hosted_recover if the request has ended; otherwise the running observer reads it again by itself). The Hosted lane waits until then.", project, pull, ago(now, updated))})
 	}
 	if err = unread.Err(); err != nil {
 		return f, err
@@ -838,7 +866,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	if err != nil {
 		return f, err
 	}
-	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
+	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,o.attempt_id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
  WHERE `+reviewexec.HostedPartlyReadSQL+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
  ORDER BY o.created_at,o.id`, string(recent))
 	if err != nil {
@@ -846,12 +874,12 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	defer missing.Close()
 	for missing.Next() {
-		var id, project, updated string
+		var id, projectID, attempt, project, updated string
 		var pull int64
-		if err = missing.Scan(&id, &project, &pull, &updated); err != nil {
+		if err = missing.Scan(&id, &projectID, &attempt, &project, &pull, &updated); err != nil {
 			return f, err
 		}
-		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s was imported, but some of its findings could not be read. This is a FireController import fault: fix the decoder. The PR's merge is held until someone records them by hand and releases it (review_hosted_unread_read, review_hosted_release).", project, pull, ago(now, updated))})
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, coordinatorOf: projectID, coordinatorSteps: unreadSteps(attempt), detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s was imported, but some of its findings could not be read. This is a FireController import fault: fix the decoder. The PR's merge is held until someone records them by hand and releases it (review_hosted_unread_read, review_hosted_release).", project, pull, ago(now, updated))})
 	}
 	if err = missing.Err(); err != nil {
 		return f, err
@@ -882,6 +910,9 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	for _, s := range stops {
 		detail := fmt.Sprintf("%s PR #%d: the %s review stopped %s (%s %s) and nothing newer has run. This is not a normal wait; check the operation, fix the cause and request the review again.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.state, s.reason)
+		if s.reason == reviewexec.HostedRequestLostReason {
+			detail = fmt.Sprintf("%s PR #%d: FireController keeps losing the connection while asking CodeRabbit for a Hosted review, last %s. Its request comment is not on the PR, so nothing was asked and no review was used. Only this PR waits. Check that GitHub accepts a comment on the PR, then request the review again (review_request).", s.project, s.pull, ago(now, s.updated))
+		}
 		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id, severity: "warning", detail: detail})
 		// Automatic retries have run out (or never applied), so the PR's
 		// owner hears too: operators alone left lanes on "Tried this commit"
@@ -947,7 +978,7 @@ func blockedReviews(ctx context.Context, tx *sql.Tx, now time.Time) (finding, er
 		f.problems = append(f.problems, observation{kind: "review_blocked", subject: fmt.Sprintf("%s #%d %s %s", p.ProjectID, p.PullNumber, p.Head[:12], p.Reason), severity: "warning", detail: detail, project: p.ProjectID, recipient: owner})
 
 		if p.Reason == "integration_blocked" && p.Recipient != "" {
-			// The integrator resolves it, but the PR's owner keeps pushing
+			// The coordinator hears about it, and the PR's owner keeps pushing
 			// to the branch, so it hears too (21 Dec 2026: #220's owner never
 			// did and pushed four conflicting heads).
 			prOwner, err := reviews.FollowerNoticeRecipient(ctx, tx, p.ProjectID, p.PullNumber, false)

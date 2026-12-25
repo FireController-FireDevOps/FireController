@@ -27,7 +27,7 @@ Agents connected to a controller that has page pictures turned on can instead ca
 
 ## Keeping it private
 
-Pictures go to `~/.local/state/firecontroller/page-shots`, readable only by you, and the newest 100 are kept. One saved in the last ten minutes is never deleted, so commands running at the same time can't take each other's pictures. The command refuses an output folder inside a Git checkout. Never add a picture of a private page to a commit, a PR or a public page.
+Pictures go to `~/.local/state/firecontroller/page-shots`, readable only by you, and the newest 100 are kept. Files whose modification times are within ten minutes of the current PC clock are also kept, even when that temporarily exceeds 100 pictures. A larger clock correction can remove another newly saved scratch capture before its command reports it; take the picture again if its files are missing. This grace period is not a cross-process reservation. The command refuses an output folder inside a Git checkout. Never add a picture of a private page to a commit, a PR or a public page.
 
 The key stays in its own file. It is sent only to the profile's server, is never given to the page and is never printed.
 

@@ -51,14 +51,14 @@ func TestReviewWatchClientStrictReplayAndNoAutomaticPagination(t *testing.T) {
 func TestReviewWatchClientComposesIncomingRouteAction(t *testing.T) {
 	op := operationListClientItem()
 	ev := "review_evidence_" + strings.Repeat("b", 32)
-	base := client.ReviewWatchResult{ProjectID: "project-one", Changes: []client.ReviewWatchChange{{Sequence: 3, EventType: "review.operation_updated", Revision: 1, Operation: op}}, EventCursor: "signed-next", IncomingRoutesPending: 2, OwnPendingFixes: 1, OwnPendingFixItems: []client.OwnFindingRef{{EvidenceID: ev, Finding: 4}}, OwnUndecidedFindings: 7, OwnUndecidedItems: []client.OwnFindingRef{{EvidenceID: ev, Finding: 5}}}
+	base := client.ReviewWatchResult{ProjectID: "project-one", Changes: []client.ReviewWatchChange{{Sequence: 3, EventType: "review.operation_updated", Revision: 1, Operation: op}}, EventCursor: "signed-next", HostedReviewRunning: true, IncomingRoutesPending: 2, OwnPendingFixes: 1, OwnPendingFixItems: []client.OwnFindingRef{{EvidenceID: ev, Finding: 4}}, OwnUndecidedFindings: 7, OwnUndecidedItems: []client.OwnFindingRef{{EvidenceID: ev, Finding: 5}}}
 	body := mustJSON(t, base)
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/instance" {
 			handshake(w)
 			return
 		}
-		if r.Header.Get("X-FC-Incoming-Routes") != "1" || r.Header.Get("X-FC-Own-Pending-Fixes") != "1" || r.Header.Get("X-FC-Own-Undecided-Findings") != "1" {
+		if r.Header.Get("X-FC-Incoming-Routes") != "1" || r.Header.Get("X-FC-Hosted-Running") != "1" || r.Header.Get("X-FC-Own-Pending-Fixes") != "1" || r.Header.Get("X-FC-Own-Undecided-Findings") != "1" {
 			t.Error("incoming-route or own-fix opt-in not sent")
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -66,7 +66,7 @@ func TestReviewWatchClientComposesIncomingRouteAction(t *testing.T) {
 	}))
 	defer service.Close()
 	v, err := newClient(t, service).WatchReviews(t.Context(), client.ReviewWatchOptions{PullNumber: op.PullNumber, Limit: 1, After: "signed-original"}, 0)
-	if err != nil || v.IncomingRoutesPending != 2 || !strings.Contains(v.IncomingRoutesAction, "2 incoming routed findings are open") || !strings.Contains(v.OwnPendingFixesAction, "1 accepted finding has no fix recorded on PR #"+strconv.FormatInt(op.PullNumber, 10)+": "+ev+" finding 4.") || !strings.Contains(v.OwnUndecidedFindingsAction, "7 of PR #"+strconv.FormatInt(op.PullNumber, 10)+"'s own review findings have no decision yet: "+ev+" finding 5 (first 1 listed).") {
+	if err != nil || v.IncomingRoutesPending != 2 || !strings.Contains(v.HostedReviewAction, "Hold pushes") || !strings.Contains(v.IncomingRoutesAction, "2 incoming routed findings are open") || !strings.Contains(v.OwnPendingFixesAction, "1 accepted finding has no fix recorded on PR #"+strconv.FormatInt(op.PullNumber, 10)+": "+ev+" finding 4.") || !strings.Contains(v.OwnUndecidedFindingsAction, "7 of PR #"+strconv.FormatInt(op.PullNumber, 10)+"'s own review findings have no decision yet: "+ev+" finding 5 (first 1 listed).") {
 		t.Fatal(v, err)
 	}
 }

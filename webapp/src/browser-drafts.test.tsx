@@ -21,12 +21,11 @@ afterEach(() => {
 it('retains the update guard when an unsent message composer is collapsed without storing its content', () => {
   fixture.session = {
     api: { browserCapabilities: { allow_writes: true } },
-    worker: { id: 'worker' },
     actions: new BrowserActionMemory(),
     controller: new AbortController(),
   };
   fixture.states = [false, 'recipient', 'Private unsent draft', ''];
-  const html = renderToStaticMarkup(<MessageComposer />);
+  const html = renderToStaticMarkup(<MessageComposer worker={{ worker_id: 'worker', name: 'Builder' }} />);
   expect(html).toContain('data-browser-dirty="true"');
   expect(html).not.toContain('<form');
   expect(html).not.toContain('Private unsent draft');
@@ -34,20 +33,22 @@ it('retains the update guard when an unsent message composer is collapsed withou
 it('leaves a pristine collapsed composer safe for automatic updates', () => {
   fixture.session = {
     api: { browserCapabilities: { allow_writes: true } },
-    worker: { id: 'worker' },
     actions: new BrowserActionMemory(),
     controller: new AbortController(),
   };
-  expect(renderToStaticMarkup(<MessageComposer />)).toContain('data-browser-dirty="false"');
+  expect(renderToStaticMarkup(<MessageComposer worker={{ worker_id: 'worker', name: 'Builder' }} />)).toContain(
+    'data-browser-dirty="false"',
+  );
 });
 
 it('does not treat a recipient retained after a confirmed send as another unsent message', () => {
   fixture.session = {
     api: { browserCapabilities: { allow_writes: true } },
-    worker: { id: 'worker' },
     actions: new BrowserActionMemory(),
     controller: new AbortController(),
   };
-  fixture.states = [false, 'recipient', '', 'conversation', 'recipient'];
-  expect(renderToStaticMarkup(<MessageComposer />)).toContain('data-browser-dirty="false"');
+  fixture.states = [false, 'recipient', '', 'recipient'];
+  expect(renderToStaticMarkup(<MessageComposer worker={{ worker_id: 'worker', name: 'Builder' }} />)).toContain(
+    'data-browser-dirty="false"',
+  );
 });

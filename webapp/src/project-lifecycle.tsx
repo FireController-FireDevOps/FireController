@@ -34,7 +34,15 @@ export function WorkerCreatePanel() {
         }}
       >
         <label>
-          Name <input value={name} maxLength={200} onChange={(event) => setName(event.target.value)} />
+          Name{' '}
+          <input
+            value={name}
+            maxLength={200}
+            onChange={(event) => {
+              action.clearNotice();
+              setName(event.target.value);
+            }}
+          />
         </label>
         <button type="submit" disabled={action.busy || !trimmed}>
           {action.busy ? 'Adding…' : 'Add worker'}
@@ -123,7 +131,7 @@ function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<st
         <code>{item.id}</code>
       </div>
       <span className={`credential-level credential-level-${level.value}`}>{level.label}</span>
-      <div className="credential-actions">
+      <div className="credential-actions small-buttons">
         <CredentialLabelEditor item={item} />
         {!item.yours && <CredentialAccessEditor item={item} />}
         {!item.yours &&

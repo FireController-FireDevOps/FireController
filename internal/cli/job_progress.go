@@ -17,7 +17,7 @@ func jobProgressOption(operation, option string) bool {
 	switch option {
 	case "--key", "--expect-revision":
 		return true
-	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail", "--expect-summary-revision",
+	case "--title", "--brief", "--brief-file", "--worker", "--status", "--progress", "--progress-file", "--next", "--next-file", "--evidence", "--add-blocker", "--clear-blocker", "--clear-reason", "--quiet-timeout-seconds", "--what-changed", "--what-changed-detail", "--change-size", "--expect-summary-revision", "--drop", "--drop-note", "--replaced-by",
 		"--done-when", "--needs-check", "--check-off-reason", "--approved-work", "--asked-by", "--result", "--how-checked", "--check-matches", "--check-note":
 		return operation == "update"
 	case "--expect-checklist-revision", "--items", "--items-file":
@@ -103,15 +103,16 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 		}
 		title, titled := values["--what-changed"]
 		body, detailed := values["--what-changed-detail"]
-		if titled != detailed {
+		size, sized := values["--change-size"]
+		if detailed && !titled || titled && !detailed && !sized || sized && size == "" {
 			return nil, false
 		}
 		summaryRevision, revisionSet := values["--expect-summary-revision"]
-		if revisionSet && !titled {
+		if revisionSet && !titled && !sized {
 			return nil, false
 		}
-		if titled {
-			call.patch.WhatChanged = &client.WhatChanged{Title: title, Body: body}
+		if titled || sized {
+			call.patch.WhatChanged = &client.WhatChanged{Title: title, Body: body, Size: size}
 			if revisionSet {
 				v, err := strconv.ParseInt(summaryRevision, 10, 64)
 				if err != nil || v < 0 || v == math.MaxInt64 {
@@ -146,7 +147,8 @@ func parseJobProgress(operation string, args []string) (*mutationInvocation, boo
 			call.patch.Progress = progress
 		}
 		if client.ValidateJobPatch(call.patch) != nil {
-			return nil, false
+			call.argumentDiagnostic = dropArgumentDiagnostic(call.patch.Dropped)
+			return call, false
 		}
 		if ok, failure := loadTextFiles(values, files); !ok {
 			call.argumentDiagnostic = failure
@@ -242,6 +244,15 @@ func parseJobFinish(values map[string]string, patch *client.UpdateJobRequest) bo
 	if recorded {
 		patch.Result = &client.JobResultInput{Delivered: delivered, HowChecked: checked}
 	}
+	reason, dropped := values["--drop"]
+	dropNote, explained := values["--drop-note"]
+	replacement, replaced := values["--replaced-by"]
+	if (explained || replaced) && !dropped {
+		return false
+	}
+	if dropped {
+		patch.Dropped = &client.JobDropInput{Reason: reason, Note: dropNote, ReplacedBy: replacement}
+	}
 	matches, valid := flag("--check-matches")
 	note, noted := values["--check-note"]
 	if !valid || (matches != nil) != noted {
@@ -251,4 +262,22 @@ func parseJobFinish(values map[string]string, patch *client.UpdateJobRequest) bo
 		patch.Check = &client.JobCheckInput{Matches: *matches, Note: note}
 	}
 	return true
+}
+
+// dropArgumentDiagnostic names what a drop is missing. It is nil when the
+// mistake is somewhere else.
+func dropArgumentDiagnostic(drop *client.JobDropInput) *diagnostic {
+	if drop == nil {
+		return nil
+	}
+	missing := ""
+	switch {
+	case drop.Reason == "other" && strings.TrimSpace(drop.Note) == "":
+		missing = "Dropping a job with the reason other needs a note. Say why with --drop-note TEXT."
+	case drop.Reason == "replaced" && drop.ReplacedBy == "":
+		missing = "Dropping a job as replaced needs the job that takes over. Name it with --replaced-by JOB_ID."
+	default:
+		return nil
+	}
+	return &diagnostic{Code: "invalid_arguments", Message: missing, Action: "Nothing was sent. Add it and run the same command again."}
 }

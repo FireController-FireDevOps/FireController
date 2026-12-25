@@ -11,7 +11,7 @@ import {
   NoteSummaryRows,
   PauseContent,
   PrimaryContent,
-  WorkerCoordinationView,
+  WorkerDetails,
   noteFilterDraftChanged,
   notesPath,
   parseNoteFilters,
@@ -53,9 +53,7 @@ function render(value: React.ReactNode) {
     return renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session: {} as Session, key, home, ready: true, fail: () => {}, selectWorker: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session: {} as Session, key, home, fail: () => {} }}>
             {value}
           </WorkspaceContext.Provider>
         </QueryClientProvider>
@@ -185,7 +183,6 @@ describe('read-only coordination rendering', () => {
     expect(paused).toContain('Pause revision 4');
     expect(paused).toContain('Focus revision 2');
     expect(paused).toContain('Paused &lt;script&gt;literal&lt;/script&gt;\nwhy');
-    expect(paused).toContain('not agent presence or an execution control');
     expect(paused).toContain('href="/projects/project_one/jobs/job_one"');
     expect(paused).not.toMatch(/<script|brief|<button/u);
     const defaults = render(
@@ -259,15 +256,13 @@ describe('worker pending-note placement', () => {
         api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true } },
       } as Session;
       const router = createMemoryRouter(
-        [{ path: '/projects/:projectId/workers/:workerId', element: <WorkerCoordinationView /> }],
+        [{ path: '/projects/:projectId/workers/:workerId', element: <WorkerDetails workerId={workerId} /> }],
         { initialEntries: [home + '/workers/' + workerId] },
       );
       try {
         const html = renderToStaticMarkup(
           <QueryClientProvider client={client}>
-            <WorkspaceContext.Provider
-              value={{ session, key, home, selectWorker: () => {}, fail: () => {}, ready: false }}
-            >
+            <WorkspaceContext.Provider value={{ session, key, home, fail: () => {} }}>
               <RouterProvider router={router} />
             </WorkspaceContext.Provider>
           </QueryClientProvider>,
@@ -287,7 +282,7 @@ describe('worker pending-note placement', () => {
           expect(html).toContain('Edit role brief</button>');
         }
         expect(html.indexOf('Worker display name')).toBeLessThan(html.indexOf('Pending notes'));
-        expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('Explicit pause'));
+        expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('<h3>Pause</h3>'));
         expect(html).toContain('Preview &lt;img src=x&gt;');
         expect(html).toContain('Primary job');
         expect(html).not.toContain('Notes for this worker');
@@ -377,9 +372,7 @@ describe('note filter reload protection', () => {
                 session: {} as Session,
                 key: ['notes-fixture'],
                 home,
-                selectWorker: () => {},
                 fail: () => {},
-                ready: true,
               }}
             >
               <NotesView />
