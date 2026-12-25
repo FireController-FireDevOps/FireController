@@ -10,11 +10,18 @@ import (
 // The levels. Stall is what freezes a computer, so it counts for the whole
 // computer and for each memory group on its own: on 24 Dec 2026 the group
 // holding every agent chat froze at its limit while gigabytes were still free.
-// In 110 normal builds and tests that night the minute's stall stayed under 5%.
+// Stall alone is not trouble. One job held back at its own small limit, or a
+// burst of reading back from swap, stalls a computer with plenty of memory
+// free, and passes. So it counts at once only where memory is short too, and
+// otherwise when it lasts.
 const (
 	tightStall, worseStall, calmStall = 10, 40, 5 // percent of the last minute
 	tightFree, worseFree, calmFree    = 10, 4, 15 // percent of memory
 	tightDisk, calmDisk               = 5, 7      // percent of disk
+	shortFree, fullGroup              = 25, 90    // where stall counts at once: percent free, percent of its limit
+
+	// lastingFor is how long a stall goes on before it counts anywhere.
+	lastingFor = 5 * time.Minute
 
 	// calmFor is how long it must stay calm before it counts as recovered.
 	calmFor = 3 * time.Minute
@@ -54,10 +61,12 @@ type Record struct {
 	Seen    time.Time `json:"seen"`
 	StepsOn bool      `json:"steps_on"`
 	Reading Reading   `json:"reading"`
-	Episode *episode  `json:"episode,omitempty"`
-	Pending []Ask     `json:"pending,omitempty"`
-	NextAsk int64     `json:"next_ask,omitempty"`
-	Events  []Event   `json:"events,omitempty"`
+	// Stalling is when the stall that is still going on was first seen.
+	Stalling time.Time `json:"stalling,omitzero"`
+	Episode  *episode  `json:"episode,omitempty"`
+	Pending  []Ask     `json:"pending,omitempty"`
+	NextAsk  int64     `json:"next_ask,omitempty"`
+	Events   []Event   `json:"events,omitempty"`
 }
 
 func share(part, whole int64) float64 {
@@ -79,10 +88,30 @@ func (r Reading) stall() float64 {
 	return worst
 }
 
-// Level judges one reading: ok, tight or worse. A low disk is only ever tight,
-// because asking someone to stop a program does not free it.
-func (r Reading) Level() string {
-	stall, free, disk := r.stall(), share(r.MemoryFreeMB, r.MemoryTotalMB), share(r.DiskFreeMB, r.DiskTotalMB)
+// shortStall is the worst stall where memory is short too: of the computer when
+// little is free, and of a group that is at its limit.
+func (r Reading) shortStall() float64 {
+	worst := 0.0
+	if r.StallPercent != nil && share(r.MemoryFreeMB, r.MemoryTotalMB) < shortFree {
+		worst = *r.StallPercent
+	}
+	for _, group := range r.Groups {
+		if share(group.MemoryMB, group.LimitMB) >= fullGroup {
+			worst = max(worst, group.StallPercent)
+		}
+	}
+	return worst
+}
+
+// Level judges one reading: ok, tight or worse. Any stall counts once it is
+// lasting. A low disk is only ever tight, because asking someone to stop a
+// program does not free it.
+func (r Reading) Level(lasting bool) string {
+	stall := r.shortStall()
+	if lasting {
+		stall = r.stall()
+	}
+	free, disk := share(r.MemoryFreeMB, r.MemoryTotalMB), share(r.DiskFreeMB, r.DiskTotalMB)
 	switch {
 	case stall >= worseStall || free < worseFree:
 		return Worse
@@ -201,11 +230,12 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	r.answered(report.Answers)
 	if report.Stopping {
 		r.move(Off, now)
-		r.Episode, r.Pending = nil, nil
+		r.Episode, r.Pending, r.Stalling = nil, nil, time.Time{}
 		return nil
 	}
 	if r.State == Quiet {
 		r.move(OK, now)
+		r.Stalling = time.Time{}
 		if r.Episode != nil {
 			// Those asked before it went quiet still wait to hear that it recovered.
 			r.Episode.Calm = time.Time{}
@@ -225,7 +255,13 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		r.Episode = nil
 		r.move(OK, now)
 	}
-	level := report.Reading.Level()
+	if report.Reading.stall() < tightStall {
+		r.Stalling = time.Time{}
+	} else if r.Stalling.IsZero() {
+		r.Stalling = now
+	}
+	lasting := !r.Stalling.IsZero() && now.Sub(r.Stalling) >= lastingFor
+	level := report.Reading.Level(lasting)
 	if r.Episode == nil {
 		if level == OK {
 			return notices
@@ -238,6 +274,9 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 			r.move(Worse, now)
 			did += " " + r.finish(steps, chats, name)
 			saw = name + " is very short of memory. "
+		}
+		if lasting {
+			saw += fmt.Sprintf("It has kept stalling for %s. ", lasted(now.Sub(r.Stalling)))
 		}
 		tell(saw+report.Reading.Saw(chats), did)
 		return notices

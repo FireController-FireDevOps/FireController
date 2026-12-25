@@ -69,17 +69,56 @@ func TestLevel(t *testing.T) {
 		report Report
 		want   string
 	}{
-		"fine": {reading(9, 1000), OK}, "stalled": {reading(10, 5000), Tight}, "little memory": {reading(0, 999), Tight},
-		"very stalled": {reading(40, 5000), Worse}, "almost none": {reading(0, 399), Worse}, "disk": {disk, Tight},
+		"fine": {reading(9, 1000), OK}, "stalled": {reading(10, 2400), Tight}, "stalled with memory free": {reading(60, 2500), OK}, "little memory": {reading(0, 999), Tight},
+		"very stalled": {reading(40, 2400), Worse}, "almost none": {reading(0, 399), Worse}, "disk": {disk, Tight},
 		"a group at its own limit": {group, Worse}, "stall not measured": {unmeasured, Worse},
 	} {
-		if got := test.report.Reading.Level(); got != test.want {
+		if got := test.report.Reading.Level(false); got != test.want {
 			t.Errorf("%s: %s, want %s", name, got, test.want)
 		}
 	}
 	if saw := group.Reading.Saw(team); !strings.Contains(saw, "chats.service is stalled 45%, using 2.9 GB of its 2.9 GB limit") || !strings.Contains(saw, "java, 2.9 GB, worker Builder") {
 		t.Fatal(saw)
 	}
+}
+
+// The five alerts from BENDESKTOP on 24 to 26 Dec 2026 were jobs held back at
+// their own limits and short bursts, and the chats' group hardly stalled. The first
+// freeze that night and the overloaded PC of 23 Dec were real; their stall and
+// free memory were measured, their group sizes are estimates.
+func TestStallCountsWhereMemoryIsShortOrWhenItLasts(t *testing.T) {
+	pc := func(stall float64, freeMB int64, group string, groupStall float64, memoryMB, limitMB int64) Report {
+		report := reading(stall, freeMB)
+		report.Reading.MemoryTotalMB = 9947
+		report.Reading.Groups = []Group{{Name: group, MemoryMB: memoryMB, LimitMB: limitMB, StallPercent: groupStall, LimitHits: 86593}}
+		return report
+	}
+	for name, report := range map[string]Report{
+		"24 Dec 15:58": pc(14, 3994, "app.slice", 14, 7885, 8960), "25 Dec 05:25": pc(11, 6758, "app.slice", 11, 3789, 8960),
+		"25 Dec 12:21": pc(8, 7782, "app.slice", 11, 7782, 8960), "26 Dec 03:55": pc(11, 7987, "app.slice", 7, 4198, 8960),
+		"26 Dec 04:00": pc(10, 7987, "app.slice", 4, 4198, 8960),
+	} {
+		var r Record
+		for minute := range 4 { // the longest of them lasted under four minutes
+			if notices := step(t, &r, minute, report, true); len(notices) != 0 {
+				t.Errorf("%s: %+v", name, notices)
+			}
+		}
+		silent(t, step(t, &r, 4, reading(0, 5000), true))
+		silent(t, step(t, &r, 5, report, true)) // a new stall starts from nothing
+		silent(t, step(t, &r, 9, report, true))
+	}
+
+	var froze Record
+	want(t, step(t, &froze, 0, pc(13, 5400, "claude-rc.service", 13, 3070, 3072), true), "getting tight", "claude-rc.service is stalled 13%")
+	want(t, step(t, &froze, 1, pc(60, 5400, "claude-rc.service", 60, 3072, 3072), true), "getting worse")
+
+	var overloaded Record
+	report := pc(56, 2795, "app.slice", 40, 6000, 8960)
+	for minute := range 5 {
+		silent(t, step(t, &overloaded, minute, report, true))
+	}
+	want(t, step(t, &overloaded, 5, report, true), "very short of memory. It has kept stalling for 5 minutes. Stalled on memory 56%")
 }
 
 func TestReportOnlySaysWhatItWouldDoAndAsksNobody(t *testing.T) {
