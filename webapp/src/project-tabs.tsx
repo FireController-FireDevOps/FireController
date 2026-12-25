@@ -113,9 +113,9 @@ export function ProjectTabs({
     settings: 'Settings',
   };
   const at = tabAt(home, pathname, reviewsSelected);
-  // The Notices button is always in view on a phone and counts the same issues.
-  const counted = useNoticePlacement() === 'menu';
-  const notice = counted ? '' : openHealthNotice(health);
+  // The header stays in view and shows the same issues, except as bars, which scroll away.
+  const inHeader = useNoticePlacement() !== 'bars';
+  const notice = inHeader ? '' : openHealthNotice(health);
   const mark = notice && (
     <span className="health-mark">
       <span aria-hidden="true">!</span>
