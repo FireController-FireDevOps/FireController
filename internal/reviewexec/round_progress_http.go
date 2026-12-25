@@ -15,7 +15,7 @@ func roundProgressNumbers(r *http.Request) ([]int64, error) {
 	if len(r.URL.RawQuery) > 4096 {
 		return nil, invalid()
 	}
-	query, err := core.QueryKeys(r, "validation_failed", "pull_numbers", "view", "include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable")
+	query, err := core.QueryKeys(r, "validation_failed", "pull_numbers", "view", "include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable", "include_confirmed_start")
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +41,9 @@ func roundProgressNumbers(r *http.Request) ([]int64, error) {
 		return nil, invalid()
 	}
 	if query.Has("include_unreadable") && (query.Get("include_unreadable") != "true" || query.Get("view") != "stages") {
+		return nil, invalid()
+	}
+	if query.Has("include_confirmed_start") && (query.Get("include_confirmed_start") != "true" || query.Get("view") != "stages") {
 		return nil, invalid()
 	}
 	if query.Has("view") && query.Get("view") != "stages" {
@@ -99,6 +102,7 @@ func (e *Engine) readRoundProgressHTTP(w http.ResponseWriter, r *http.Request) {
 		deploymentDraining: stages && query.Get("include_deployment_draining") == "true",
 		hostedCooldown:     stages && query.Get("include_hosted_cooldown") == "true",
 		chatLimit:          stages && query.Get("include_chat_limit") == "true",
+		confirmedStart:     stages && query.Get("include_confirmed_start") == "true",
 		unreadable:         stages && query.Get("include_unreadable") == "true",
 		fixes:              stages && (r.Header.Get(reviewFixStatusHeader) == "v1" || r.Header.Get(reviewFixStatusHeader) == "v2"),
 		incomingRoutes:     stages && r.Header.Get(reviewFixStatusHeader) == "v2",

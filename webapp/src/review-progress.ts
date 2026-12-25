@@ -83,6 +83,8 @@ export interface ReviewRoundProgress {
 export interface HostedLaneHold {
   pull_number: number;
   attempt: ReviewAttemptSummary;
+  /** CodeRabbit has started this review, so the next PR no longer waits for it. */
+  confirmed?: boolean;
 }
 export interface ReviewProgressItem {
   pull_number: number;
@@ -394,6 +396,7 @@ export function validReviewProgress(
       !natural(hold.pull_number) ||
       hold.pull_number < 1 ||
       hold.pull_number > 2_147_483_647 ||
+      (Object.hasOwn(hold, 'confirmed') && hold.confirmed !== true) ||
       !validAttempt(hold.attempt) ||
       hold.attempt.channel !== 'hosted' ||
       !['active', 'uncertain'].includes(hold.attempt.state) ||

@@ -2732,7 +2732,7 @@ function ReviewLane({
                 ? undefined
                 : positionHint
               : candidateBadge;
-  const waitingOnHosted =
+  const waitsInHosted =
     !paused &&
     hostedHold &&
     !holder &&
@@ -2746,6 +2746,9 @@ function ReviewLane({
       ['Queued', 'Up next', 'Not scheduled', 'Ready to request', 'Queue position', 'Source unverified'].includes(
         badge.text,
       ));
+  // A running review holds the lane only until CodeRabbit confirms its start
+  // (Ben, 12 Dec 2026); after that the next PR waits for the limit or its turn.
+  const waitingOnHosted = waitsInHosted && !hostedHold.confirmed;
   const label = badge && laneAttemptLabels[badge.text];
   const notScheduled = badge?.text === 'Not scheduled' ? notScheduledReason(channel, attempt, runs, head) : undefined;
   const waitingOn = badge === candidateBadge || badge === positionHint ? badge?.waitingOn : undefined;
@@ -2754,7 +2757,7 @@ function ReviewLane({
   // the alert colour, apart from amber queue waits; other stack holds keep
   // "Waiting · #N".
   const staleParent = !!stackWaitOn && stackWait?.reason === 'parent_moved';
-  const queueDescription = reviewQueueDescription(progress?.queue);
+  const queueDescription = reviewQueueDescription(progress?.queue, channel);
   const queueDetails = !historical && badge?.text === 'Queued' ? queueDescription : undefined;
   // "Waiting #N" is one state with one colour (parked amber, build spec
   // section 2), whichever path names the PR it waits on: a Hosted hold, a
@@ -2772,10 +2775,8 @@ function ReviewLane({
     hostedCooldownUntil &&
     Date.parse(hostedCooldownUntil) > Date.now() &&
     !waiting &&
-    !waitingOnHosted &&
     !paused &&
-    badge &&
-    ['Queued', 'Up next', 'Queue position'].includes(badge.text)
+    (waitsInHosted || (badge && ['Queued', 'Up next', 'Queue position'].includes(badge.text)))
       ? { paused: false, retry_not_before: hostedCooldownUntil }
       : undefined;
   const laneTone: ReviewLaneTone = paused

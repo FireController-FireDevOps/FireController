@@ -107,7 +107,7 @@ func (e *Engine) ReadRoundProgressStages(ctx context.Context, scope core.Scope, 
 }
 
 type roundProgressView struct {
-	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, hostedCooldown, chatLimit, activity, sourceRetry, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, unreadable bool
+	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, confirmedStart, hostedCooldown, chatLimit, activity, sourceRetry, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, unreadable bool
 }
 
 func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, view roundProgressView) (RoundProgress, error) {
@@ -132,6 +132,9 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 				out.HostedLaneHold = nil
 			} else if err != nil {
 				return err
+			}
+			if out.HostedLaneHold != nil && !view.confirmedStart {
+				out.HostedLaneHold.Confirmed = false
 			}
 		}
 		if capability, ok := e.capabilities[queueConfig.CapabilityID]; ok && view.hostedCooldown {

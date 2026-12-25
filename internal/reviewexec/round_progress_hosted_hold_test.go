@@ -54,6 +54,22 @@ func TestRoundProgressHostedLaneHold(t *testing.T) {
 	if result := read(attemptProject, f.reader, staged, "v2"); result.HostedLaneHold == nil || result.HostedLaneHold.Attempt.State != "active" || result.HostedLaneHold.Attempt.Reason != "" {
 		t.Fatal("active reservation not projected", result)
 	}
+	// Once CodeRabbit has visibly started it, the run no longer keeps the next PR
+	// waiting. Only readers that ask are told.
+	if _, err := f.store.DB().Exec(`INSERT INTO review_activity_evidence(attempt_id,project_id,body_json) VALUES(?,?,?)`, holder.ID, attemptProject,
+		`{"attempt_id":"`+holder.ID+`","kind":"hosted_check_observed","trigger_id":"42","check_run_id":1}`); err != nil {
+		t.Fatal(err)
+	}
+	if result := read(attemptProject, f.reader, staged, "v2"); result.HostedLaneHold == nil || result.HostedLaneHold.Confirmed {
+		t.Fatal("a reader that did not ask was told of the confirmed start", result.HostedLaneHold)
+	}
+	if result := read(attemptProject, f.reader, staged+"&include_confirmed_start=true", "v2"); result.HostedLaneHold == nil || !result.HostedLaneHold.Confirmed {
+		t.Fatal("confirmed start not reported", result.HostedLaneHold)
+	}
+	admissionSQL(t, f, `DELETE FROM review_activity_evidence WHERE attempt_id=?`, holder.ID)
+	if result := read(attemptProject, f.reader, staged+"&include_confirmed_start=true", "v2"); result.HostedLaneHold == nil || result.HostedLaneHold.Confirmed {
+		t.Fatal("an unconfirmed run was reported as confirmed", result.HostedLaneHold)
+	}
 	var err error
 	const reason = "hosted_finished_inventory_unproven"
 	holder, err = f.e.Advance(t.Context(), attemptProject, holder.ID, holder.Revision, "uncertain", reason, holder.ExternalID)

@@ -1442,6 +1442,7 @@ export interface ReviewQueuedPosition {
 export interface HostedLaneHold {
   pull_number: number;
   attempt: ReviewAttemptSummary;
+  confirmed?: boolean;
 }
 
 export interface ReviewRoundProgress {
@@ -1704,7 +1705,7 @@ export const apiShapes = {
   DeliveryProgress: { summary: 's', next: 's', blocker: 's', summary_truncated: 'b', next_truncated: 'b', blocker_truncated: 'b' },
   DeliverySnapshot: { workers: '@DeliveryPage<DeliveryWorker>', jobs: '@DeliveryPage<DeliveryJob>' },
   DeliveryWorker: { id: 's', project_id: 's', name: 's', primary_job_id: 's', paused: 'b', pause_reason: 's', pause_reason_truncated: 'b' },
-  HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary' },
+  HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary', confirmed: '?b' },
   InboxItem: { kind: 's', question_state: '?s', close_reason: '?s', historical_import: '?b', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention', forwarded_on_retirement: '?@RetirementForward' },
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },

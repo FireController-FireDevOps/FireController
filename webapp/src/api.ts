@@ -3506,6 +3506,7 @@ export class Api {
           include_hosted_cooldown: 'true',
           include_chat_limit: 'true',
           include_unreadable: 'true',
+          include_confirmed_start: 'true',
         }),
       ),
       signal,

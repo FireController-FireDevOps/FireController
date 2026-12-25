@@ -983,6 +983,29 @@ it('shows an older Hosted capacity holder and identifies it from another waiting
   expect(markup([], [newer], current)).not.toContain('holds the Hosted lane');
 });
 
+it('names a running Hosted review as the blocker only until CodeRabbit confirms its start', () => {
+  const running = { ...attempt, channel: 'hosted' as const, source_run_id: '', trigger_id: '42' };
+  const current = { ...progress, channel: 'hosted' as const, used: 0 };
+  const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
+  const card = (confirmed: boolean, position?: { text: string; waitingOn?: number }) =>
+    markup(
+      [],
+      [],
+      current,
+      position,
+      { pull_number: 87, attempt: running, ...(confirmed ? { confirmed } : {}) },
+      undefined,
+      until,
+    );
+  // The project's limit shows either way.
+  for (const confirmed of [false, true]) expect(card(confirmed)).toContain('Rate limit · retry in 42m');
+  expect(card(false)).toContain('Waiting for #87 Hosted');
+  expect(card(true)).not.toContain('#87');
+  const next = card(true, { text: 'Queued', waitingOn: 88 });
+  expect(next).toMatch(/Waiting for #88 Hosted[\s\S]*Rate limit · retry in 42m/u);
+  expect(next).not.toContain('#87');
+});
+
 it('shows proven finished Hosted capture without inventing a start or calling trigger-only attempts finished', () => {
   const proven = {
     ...attempt,

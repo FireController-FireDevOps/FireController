@@ -93,6 +93,8 @@ type ReviewProgress struct {
 type ReviewHostedLaneHold struct {
 	PullNumber int64         `json:"pull_number"`
 	Attempt    ReviewAttempt `json:"attempt"`
+	// Confirmed says CodeRabbit has started this review, so the next PR no longer waits for it.
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
 type ReviewProgressItem struct {
@@ -209,7 +211,7 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 		selected[i] = strconv.FormatInt(number, 10)
 	}
 	query := url.Values{"pull_numbers": {strings.Join(selected, ",")}, "view": {"stages"}}
-	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable"} {
+	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable", "include_confirmed_start"} {
 		query.Set(name, "true")
 	}
 	var out ReviewProgress
