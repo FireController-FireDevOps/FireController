@@ -27,7 +27,7 @@ function Contents({ file, url, preview }: { file: JobFile; url: string; preview?
 function Viewer({ file, url }: { file: JobFile; url: string }) {
   const [large, setLarge] = useState(false);
   const area = useRef<HTMLDivElement>(null);
-  const spot = useRef({ x: 0.5, y: 0 });
+  const spot = useRef({ x: 0, y: 0 });
   useLayoutEffect(() => {
     const box = area.current;
     if (!large || !box) return;
@@ -40,7 +40,7 @@ function Viewer({ file, url }: { file: JobFile; url: string }) {
     <>
       <header className="job-file-heading">
         <p>
-          {file.caption}{' '}
+          <strong>{file.caption}</strong>
           <span>
             <RelativeTime value={file.created_at} />
           </span>
@@ -50,7 +50,7 @@ function Viewer({ file, url }: { file: JobFile; url: string }) {
             type="button"
             aria-label={large ? 'Zoom out' : 'Zoom in'}
             onClick={() => {
-              spot.current = { x: 0.5, y: 0 };
+              spot.current = { x: 0, y: 0 };
               setLarge(!large);
             }}
           >

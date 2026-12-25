@@ -64,18 +64,26 @@ export function Popup({
     const details = ref.current;
     const editor = editorRef.current;
     if (!details) return;
+    const beside = (event: MouseEvent) => {
+      const box = editor?.getBoundingClientRect();
+      return (
+        event.target === editor &&
+        !!box &&
+        (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)
+      );
+    };
+    // A press on the dimmed page targets the dialog itself. It closes on the
+    // click, not the press: on a touch screen the click would otherwise land on
+    // whatever the dialog covered, such as a tab.
+    let pressedBeside = false;
     const outside = (event: PointerEvent) => {
       if (!details.open || !(event.target instanceof Node)) return;
-      // A press on the dimmed backdrop targets the dialog itself.
-      if (event.target === editor) {
-        const box = editor.getBoundingClientRect();
-        const inside =
-          event.clientX >= box.left &&
-          event.clientX <= box.right &&
-          event.clientY >= box.top &&
-          event.clientY <= box.bottom;
-        if (!inside) details.open = false;
-      } else if (!details.contains(event.target)) details.open = false;
+      pressedBeside = beside(event);
+      if (event.target !== editor && !details.contains(event.target)) details.open = false;
+    };
+    const released = (event: MouseEvent) => {
+      if (details.open && pressedBeside && beside(event)) details.open = false;
+      pressedBeside = false;
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && details.open) {
@@ -84,9 +92,11 @@ export function Popup({
       }
     };
     document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', released, true);
     document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('click', released, true);
       document.removeEventListener('keydown', escape);
       if (locked.current) {
         locked.current = false;
