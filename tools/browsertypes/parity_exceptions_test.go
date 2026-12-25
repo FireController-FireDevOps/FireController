@@ -256,7 +256,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET history/collections/*":                       "by design: operator set-up and import tools",
 	"GET map/imports/*":                               "by design: operator set-up and import tools",
 	"GET page-picture":                                "by design: gives agents a picture of a page the user already sees",
-	"GET publication":                                 "by design: operator set-up and import tools",
 }
 
 // oneSidedOperations are on only one of the CLI and MCP.
