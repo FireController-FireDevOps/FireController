@@ -33,8 +33,16 @@ const partsOf = (entry: ProjectMapEntry): Part[] =>
 
 const Label = ({ entry }: { entry: ProjectMapEntry }) => (entry.state ? <Chip>{entry.state}</Chip> : null);
 
-const Prose = ({ entry, level }: { entry: ProjectMapEntry; level: 4 | 5 }) =>
-  entry.description ? <EditorialMarkdown headingBase={level}>{entry.description}</EditorialMarkdown> : null;
+/** Visitors get links in the text as plain words, as in the public About text. */
+function Prose({ entry, level }: { entry: ProjectMapEntry; level: 4 | 5 }) {
+  const visitor = useVisitor();
+  if (!entry.description) return null;
+  return (
+    <EditorialMarkdown headingBase={level} passiveLinks={!!visitor}>
+      {entry.description}
+    </EditorialMarkdown>
+  );
+}
 
 function Road({ steps }: { steps: Step[] }) {
   return (

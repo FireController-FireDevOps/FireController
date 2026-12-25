@@ -3,7 +3,10 @@ import type { Project } from './types';
 
 /** Which pages a signed-out visitor can open. Each is off until a manager turns it on. */
 export const visitorSwitches = {
-  project: ['Project page', 'The goal, how far along it is and the big pieces of work.'],
+  project: [
+    'Project page',
+    'The goal, areas and big pieces of work. When an agent edits them, visitors see it straight away.',
+  ],
   reviews: ['Review queue and PR pages', 'Open and recent PRs, with their reviews, CI and scores.'],
   hosted_findings: ['Findings from Hosted reviews', 'These are already on GitHub.'],
   cli_findings: ['Findings from CLI reviews', 'Each one shows once it’s fixed.'],

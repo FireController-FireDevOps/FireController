@@ -133,6 +133,23 @@ it('leaves out numbers it does not have, and jobs a visitor may not see', () => 
   expect(draw(full, { ...parts, jobs: true })).toContain('active jobs');
 });
 
+it('shows visitors the links in the text as plain words', () => {
+  const link = 'https://example.com/plan';
+  const linked = (one: ProjectMapEntry) => ({ ...one, description: `See [the plan](${link}).` });
+  const overview = {
+    ...full,
+    goal: linked(full.goal!),
+    areas: full.areas.map(linked),
+    pieces: full.pieces.map(linked),
+  };
+  expect(draw(overview).split(`href="${link}"`)).toHaveLength(5);
+  const html = draw(overview, { changes: true, jobs: true, reviews: true });
+  expect(html).toContain('See <span>the plan</span>.');
+  expect(html).not.toContain(link);
+  // The project's own links are chosen for the page, so they stay.
+  expect(html).toContain('href="https://example.com/code"');
+});
+
 it('reads a step’s word and its note, and the month of the first merge', () => {
   expect(stepsOf(entry('Goal', [['Walk', 'now: built: being joined up']]))).toEqual([
     { name: 'Walk', state: 'now', note: 'built: being joined up' },
