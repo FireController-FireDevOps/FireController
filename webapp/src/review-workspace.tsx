@@ -2719,9 +2719,10 @@ function ReviewLane({
         ? stackBadge
         : waitingForParent
           ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
-          : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
+          : candidateBadge?.text === 'Fixes pending' && !historical
             ? // The lane's own fixes come before another PR's turn, which moves
-              // to the second line (Ben, 20 Dec 2026).
+              // to the second line (Ben, 20 Dec 2026), and before a closed or
+              // used-up lane, which looks finished only once nothing is owed.
               candidateBadge
             : resultStatus
               ? // Result statuses stay on their cards, but a lane still owing
@@ -2979,6 +2980,7 @@ function ReviewLane({
     tone: currentObligation ? 'waiting' : laneTone,
     history: lastStopDetail,
     fixesDue,
+    earlierFixes,
     adjudication: ownAdjudication,
     after,
   };
