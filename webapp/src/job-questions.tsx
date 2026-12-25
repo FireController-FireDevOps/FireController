@@ -47,7 +47,7 @@ export function QuestionCount() {
   useEffect(() => {
     if (!query.data) return;
     showIconNumber(query.data.needs_answer_count);
-    void clearSettledNotifications(query.data);
+    void clearSettledNotifications(query.data, query.dataUpdatedAt);
   }, [query.data, query.dataUpdatedAt]);
   if (!count) return null;
   return (
@@ -516,9 +516,12 @@ export function UserInbox() {
   const waiting = rest(value?.waiting_for_agent ?? []),
     closed = rest(value?.closed ?? []);
   const linked = useLinkedQuestion({
-    ids: [...needs.rows.map((row) => (isAnswered(row) ? row.question : row)), ...waiting, ...closed].map(
-      (item) => item.id,
-    ),
+    ids: [
+      ...[...needs.rows.map((row) => (isAnswered(row) ? row.question : row)), ...waiting, ...closed].map(
+        (item) => item.id,
+      ),
+      ...(value?.replies ?? []).map((reply) => reply.conversation_id),
+    ],
     updatedAt: query.dataUpdatedAt,
     refetch: query.refetch,
   });
@@ -533,7 +536,9 @@ export function UserInbox() {
           )}
           {linked.missing && (
             <p className="notice" role="status">
-              That question isn’t in your inbox any more.
+              {linked.id.startsWith('conv_')
+                ? 'You’ve already read that reply. It’s still on the page you wrote from.'
+                : 'That question isn’t in your inbox any more.'}
             </p>
           )}
           <QuestionSection title="Needs your answer" items={needs.rows} files={value.files} answered={needs.answered} />

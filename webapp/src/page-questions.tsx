@@ -319,7 +319,7 @@ export function ReplyCard({ value, onSent }: { value: PersonReply; onSent: (noti
   const composing = open || Boolean(session.actions.get(askSlot(target, value.conversation_id)));
   const project = `/projects/${encodeURIComponent(value.project_handle)}`;
   return (
-    <article className="question-card" aria-label="New reply">
+    <article id={value.conversation_id} className="question-card" aria-label="New reply">
       <p className="question-strip question-news">
         <span>New reply</span>{' '}
         {newest && (

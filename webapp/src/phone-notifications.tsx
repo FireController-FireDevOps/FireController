@@ -23,14 +23,18 @@ export function showIconNumber(count: number): void {
   void (count ? badge.setAppBadge?.(count) : badge.clearAppBadge?.())?.catch(() => {});
 }
 
+// A reply waits longer than this before it notifies, so a list this fresh has it.
+const freshMs = 20_000;
+
 /**
- * Takes this phone's notifications for settled questions away, also ones that
- * were settled on another device. Only when the app is open: Apple allows no
+ * Takes this phone's notifications for settled questions and read replies away,
+ * also ones that were dealt with on another device. Only when the app is open: Apple allows no
  * message that shows nothing. Notifications arrive the same whether this works
  * or not.
  */
 export async function clearSettledNotifications(
-  questions: Pick<MyQuestions, 'waiting_for_agent' | 'closed'>,
+  questions: Pick<MyQuestions, 'waiting_for_agent' | 'closed' | 'replies' | 'replies_more'>,
+  updatedAt: number,
 ): Promise<void> {
   try {
     if (!(await pushManager()?.getSubscription())) return;
@@ -40,8 +44,16 @@ export async function clearSettledNotifications(
     });
     // A question that isn't listed may be newer than this list, so it stays.
     const settled = new Set([...questions.waiting_for_agent, ...questions.closed].map((question) => question.id));
-    for (const notification of await registration.getNotifications())
-      if (settled.has(notification.tag)) notification.close();
+    const unread = new Set(
+      questions.replies.flatMap((item) =>
+        item.questions.flatMap((question) => question.replies.filter((reply) => reply.unread).map((reply) => reply.id)),
+      ),
+    );
+    const read = (tag: string) => tag.startsWith('msg_') && !unread.has(tag);
+    const shown = await registration.getNotifications();
+    const complete = !questions.replies_more && Date.now() - updatedAt < freshMs;
+    for (const notification of shown)
+      if (settled.has(notification.tag) || (complete && read(notification.tag))) notification.close();
   } catch {
     // The notification stays until the user clears it.
   }
@@ -61,7 +73,7 @@ export async function forgetDevice(
 }
 
 const refusals: Record<string, string> = {
-  too_many_devices: 'Ten icons already get your questions. Turn one off first.',
+  too_many_devices: 'Ten icons already get your questions and replies. Turn one off first.',
   unsupported_device: 'This browser can’t notify you. On an iPhone, open the site from its Home Screen icon.',
 };
 
@@ -73,7 +85,7 @@ const choices: [Choice, string][] = [
   ['off', 'No notification'],
 ];
 
-/** What this Home Screen icon does about new questions, in the user's own inbox. */
+/** What this Home Screen icon does about new questions and replies, in the user's own inbox. */
 export function PhoneNotifications({ user }: { user: MyQuestions['user'] }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
@@ -104,8 +116,8 @@ export function PhoneNotifications({ user }: { user: MyQuestions['user'] }) {
   if (!manager)
     return isPhone() ? (
       <p className="question-meta">
-        To get agents’ questions on this phone, add this site to your Home Screen and open it from there. This needs iOS
-        26 or later.
+        To get agents’ questions and replies on this phone, add this site to your Home Screen and open it from there.
+        This needs iOS 26 or later.
       </p>
     ) : null;
   const device = query.data?.devices.find((item) => item.endpoint === endpoint);
@@ -149,7 +161,7 @@ export function PhoneNotifications({ user }: { user: MyQuestions['user'] }) {
         {query.data && endpoint !== undefined && (
           <>
             <fieldset disabled={action.locked}>
-              <legend>When an agent asks you something</legend>
+              <legend>When an agent asks you something or replies to you</legend>
               {choices.map(([choice, label]) => (
                 <label key={choice}>
                   <input
@@ -163,8 +175,9 @@ export function PhoneNotifications({ user }: { user: MyQuestions['user'] }) {
               ))}
             </fieldset>
             <p className="question-meta">
-              With either kind of notification, the app’s icon also shows how many questions need your answer. This icon
-              covers all your projects, so you don’t need to turn on another one on this phone.
+              With either kind of notification, the app’s icon also shows how many questions need your answer. Replies
+              don’t count in that number. This icon covers all your projects, so you don’t need to turn on another one
+              on this phone.
             </p>
             {device?.failed_at && <p>The last notification couldn’t be sent here.</p>}
             {retained && !action.busy && (

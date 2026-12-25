@@ -241,6 +241,7 @@ const (
 func upgradeChangeFixture(t *testing.T, a *testAPI, project string) {
 	t.Helper()
 	if _, err := a.store.DB().Exec(oldProjectUsersTableSQL+`;
+	DROP TABLE reply_pushes;
 	DROP TABLE job_files;
 	DROP TABLE job_requesters;
 	`+dropFinishClosing+`;

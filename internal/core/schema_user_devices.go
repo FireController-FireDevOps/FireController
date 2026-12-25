@@ -43,6 +43,28 @@ const (
 	questionPushesDeviceIndexSQL = `CREATE INDEX question_pushes_device ON question_pushes(device_id)`
 )
 
+// A reply notification still to send, one for each conversation and device, so
+// replies that come close together make one. The row goes when it is sent, given
+// up, or the conversation is deleted.
+const replyPushesTableSQL = `CREATE TABLE reply_pushes (
+ project_id TEXT NOT NULL,
+ conversation_id TEXT NOT NULL,
+ device_id TEXT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ due_at INTEGER NOT NULL,
+ created_at INTEGER NOT NULL,
+ PRIMARY KEY(project_id,conversation_id,device_id),
+ FOREIGN KEY(project_id,conversation_id) REFERENCES page_question_people(project_id,conversation_id) ON DELETE CASCADE
+)`
+
+const (
+	replyPushesDueIndexSQL    = `CREATE INDEX reply_pushes_due ON reply_pushes(due_at)`
+	replyPushesDeviceIndexSQL = `CREATE INDEX reply_pushes_device ON reply_pushes(device_id)`
+)
+
+// ReplyPushesStep upgrades jobs v26 to v27. Remove it after it is live.
+var ReplyPushesStep = []string{replyPushesTableSQL, replyPushesDueIndexSQL, replyPushesDeviceIndexSQL}
+
 // PushKey is the key this instance signs browser notifications with. It is
 // derived from the instance's signing key, so it is never stored by itself.
 func (s *Store) PushKey() (*ecdsa.PrivateKey, error) {
