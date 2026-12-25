@@ -5,17 +5,16 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
-
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // Every PR waiting for a review has a place in queue order, requested or not
 // (Ben, 25 Dec 2026). One that cannot take its turn is skipped.
 func TestRoundProgressNumbersEveryWaitingPR(t *testing.T) {
 	f := queueEnrollmentFixture(t)
+	admissionSQL(t, f, `INSERT INTO workers(project_id,id,name) VALUES(?,'selection-worker','Selector')`, attemptProject)
 	configureQueue(t, f, 0, 2, 4, 6, 8)
 	for _, number := range []int64{2, 4, 6, 8} {
-		projectionPublish(t, f, reviews.NativePublication{Pull: projectionPull(number)})
+		publishPRDebtStatus(t, f, number, projectionPull(number).HeadSHA, "Synthetic PR", "success", false)
 	}
 	schedulingEnable(t, f, 0, true)
 	schedulingPause(t, f, 6, 0, true)
