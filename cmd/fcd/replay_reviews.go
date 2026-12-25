@@ -37,7 +37,9 @@ type replaySummary struct {
 	Skipped  int    `json:"skipped"`
 	// SkippedPolls is the part of Skipped that a later capture of the same review covers.
 	SkippedPolls int `json:"skipped_polls"`
-	Unavailable  int `json:"unavailable"`
+	// EndingsSeconds is how long the saved replies and every review's ending took.
+	EndingsSeconds float64 `json:"endings_seconds"`
+	Unavailable    int     `json:"unavailable"`
 	// SavedReplies counts GitHub's own Actions, check and status replies read.
 	SavedReplies int `json:"saved_replies"`
 	reviewruntime.ReplayComparison
@@ -117,6 +119,9 @@ func runReplayReviewsCommand(ctx context.Context, args []string, stdout, stderr 
 		if outcome.Differs {
 			summary.Differs++
 		}
+	}
+	if !report.EndingsRead.IsZero() {
+		summary.EndingsSeconds = report.EndingsRead.Sub(started).Seconds()
 	}
 	summary.RegressionCount = len(summary.Regressions)
 	if summary.RegressionCount > 0 {

@@ -385,7 +385,9 @@ def migration_pause_seconds(rehearsal):
 
 # Results of the last deployed build: identifiers, states and hashes only.
 REPLAY_DIR = Path("/var/lib/firecontroller/predeploy-replay")
-REPLAY_BUDGET_SECONDS = 180
+# Enough for how every review ended (estimated at 100 s here, December 2026) with
+# some to spare. The deploy says so when it isn't.
+REPLAY_BUDGET_SECONDS = 120
 # The replay and the trial start share the host with the live controller, which runs in its own
 # cgroup: nice does not protect it there (21 Dec 2026: a trial at normal weight
 # made it refuse 47 requests). A scope with the lowest weights and a hard cap of
@@ -422,7 +424,13 @@ def replay_reviews(fcd, copy, captures, root, accept=False, custody_fds=()):
         raise DeployError("the new build reads %d retained review captures worse than the deployed build; live service unchanged. %s. "
                           "Fix the reader, or rerun with --accept-review-replay when the change is intended (docs/review-replay.md)."
                           % (result["regression_count"], shown))
-    return {**result, "accepted": result["state"] == "regressed"}
+    fields = {**result, "accepted": result["state"] == "regressed"}
+    unread = result.get("skipped", 0) - result.get("skipped_polls", 0)
+    if unread > 0:
+        # First, so that it shows at the front of the log line.
+        fields = {"incomplete": "NOT EVERYTHING WAS CHECKED: time ran out before the new build read how %d reviews ended. "
+                                "Raise REPLAY_BUDGET_SECONDS (docs/review-replay.md)." % unread, **fields}
+    return fields
 
 
 def keep_replay_results(root):
