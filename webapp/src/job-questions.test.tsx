@@ -408,5 +408,7 @@ it('shows what an agent made with its question, and the rest on the job', () => 
   expect(rest).toContain('Caption of loose');
   expect(rest).toContain('Caption of older');
   expect(rest).not.toContain('Caption of asked');
+  // They open in the one popup the scheduling editors use.
+  expect(rest).toContain('<div class="review-scheduling-editor job-file-popup" popover="manual" role="dialog"');
   expect(render(<JobFiles job={{ ...job, files: [] }} />, mine())).toBe('');
 });

@@ -10,7 +10,7 @@
 .job-files-panel > .job-files {
   padding-top: 18px;
 }
-.job-file {
+.job-files .job-file {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
@@ -58,63 +58,92 @@
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
-.job-file-viewer {
-  box-sizing: border-box;
-  width: 100vw;
-  max-width: 100vw;
-  height: 100dvh;
-  max-height: 100dvh;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: var(--fc-canvas_background, #e8e7e4);
-  color: var(--fc-canvas_text, #252833);
-}
-.job-file-viewer[open] {
+/* The usual popup, sized to what it holds: a rim of the dimmed page always shows. */
+.job-file-popup.review-scheduling-editor[popover]:popover-open {
+  --room-x: calc(100vw - 26px);
+  --room-y: calc(100dvh - 170px);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  width: fit-content;
+  min-width: min(340px, calc(100vw - 24px));
+  max-height: calc(100dvh - 96px);
+  padding: 0;
+  overflow: hidden;
 }
-.job-file-viewer::backdrop {
-  background: var(--fc-canvas_background, #e8e7e4);
-}
-.job-file-viewer header {
+.job-file-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: calc(8px + env(safe-area-inset-top)) 14px 8px;
+  gap: 10px;
+  /* The heading wraps rather than widening the popup. */
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px 8px 14px;
   border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
 }
-.job-file-viewer header p {
-  margin: 0;
+.job-file-popup.review-scheduling-editor .job-file-heading p {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-l);
   font-weight: 650;
   overflow-wrap: anywhere;
 }
-.job-file-viewer header span {
+.job-file-heading span {
   margin-left: 8px;
-  color: var(--fc-canvas_muted, #5d5f6b);
+  color: var(--fc-surface_muted, #666874);
   font-size: 0.87rem;
   font-weight: 400;
   white-space: nowrap;
 }
-.job-file-viewer header button {
+.job-file-heading button {
   flex: none;
+  min-width: 44px;
   min-height: 44px;
 }
-.job-file-viewer > div {
+.job-file-heading svg {
+  display: block;
+  width: 20px;
+  margin: 0 auto;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.job-file-popup > div {
   overflow: auto;
   overscroll-behavior: contain;
 }
-.job-file-viewer img {
+/* The whole picture, unless a long one would become too narrow to read. */
+.job-file-picture {
+  --fit: min(var(--w) * 1px, var(--room-x), max(var(--room-y) * var(--w) / var(--h), min(420px, var(--room-x))));
+}
+.job-file-picture img {
   display: block;
-  max-width: 100%;
+  width: var(--fit);
   height: auto;
   margin: 0 auto;
+  cursor: zoom-in;
 }
-.job-file-viewer iframe {
+.job-file-large {
+  max-width: var(--room-x);
+}
+.job-file-large img {
+  max-width: none;
+  width: max(var(--w) * 1px, var(--fit) * 2);
+  cursor: zoom-out;
+}
+.job-file-popup iframe {
   display: block;
-  width: 100%;
-  height: 100%;
+  width: min(1100px, calc(100vw - 26px));
+  height: calc(100dvh - 170px);
   border: 0;
   background: #fff;
+}
+@media (min-width: 651px) {
+  .job-file-popup.review-scheduling-editor[popover]:popover-open {
+    --room-x: calc(100vw - 98px);
+  }
+  .job-file-popup iframe {
+    width: min(1100px, calc(100vw - 98px));
+  }
 }

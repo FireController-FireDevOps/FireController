@@ -122,10 +122,7 @@ try {
       }
       const frame = card.frameLocator('iframe');
       need((await frame.locator('h1').textContent()) === 'How long saved articles stay', 'page preview');
-      need(
-        await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-        'wider than the screen',
-      );
+      need(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'wider than the screen');
       const called = tab.getByLabel('What should agents call you?');
       if (name === 'inbox' && (await called.isVisible())) {
         await called.fill('Sam');
@@ -137,19 +134,53 @@ try {
     }
 
     step = `${size} open a picture`;
-    const viewer = tab.locator('.job-file-viewer');
-    await tab.locator('.job-file', { hasText: 'Saved articles on a phone' }).click();
-    await viewer.locator('img').evaluate((node) => node.decode());
+    const viewer = tab.locator('.job-file-popup:popover-open');
+    const closed = () => viewer.waitFor({ state: 'detached', timeout: 5000 });
+    const address = tab.url();
+    // The page has to stay visible around the popup, or it looks like another page.
+    const framed = async () => {
+      const box = await viewer.boundingBox();
+      need(
+        box &&
+          box.x >= 12 &&
+          box.x + box.width <= viewport.width - 12 &&
+          box.y >= 40 &&
+          box.height <= viewport.height - 80,
+        'the page around the popup',
+      );
+    };
+    const picture = tab.locator('.job-file', { hasText: 'Saved articles on a phone' });
+    await picture.click();
+    const image = viewer.locator('img');
+    await image.evaluate((node) => node.decode());
+    await framed();
     await shoot('picture');
+    const before = (await image.boundingBox()).width;
+    await viewer.getByRole('button', { name: 'Zoom in' }).click();
+    need((await image.boundingBox()).width >= before * 1.9, 'a larger picture');
+    await framed();
+    await shoot('zoomed');
+    await viewer.getByRole('button', { name: 'Zoom out' }).click();
+    need((await image.boundingBox()).width === before, 'the first size again');
     await viewer.getByRole('button', { name: 'Close' }).click();
-    await viewer.waitFor({ state: 'detached', timeout: 5000 });
+    await closed();
+    step = `${size} press outside`;
+    await picture.click();
+    await image.waitFor();
+    // The bottom edge lies over the phone's tab bar, which must not take the tap too.
+    const [x, y] = [viewport.width / 2, viewport.height - 14];
+    await (size === 'phone' ? tab.touchscreen.tap(x, y) : tab.mouse.click(x, y));
+    await closed();
+    await tab.waitForTimeout(400);
+    need(tab.url() === address, 'the same page after pressing outside');
     step = `${size} open a page`;
     await tab.locator('.job-file', { hasText: 'side by side' }).click();
     const heading = viewer.frameLocator('iframe').locator('h1');
     need((await heading.textContent()) === 'How long saved articles stay', 'the page or its script');
+    await framed();
     await shoot('page');
     await tab.keyboard.press('Escape');
-    await viewer.waitFor({ state: 'detached', timeout: 5000 });
+    await closed();
     await context.close();
   }
   console.log('{"state":"PASS"}');
