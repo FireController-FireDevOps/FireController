@@ -186,6 +186,8 @@ export type ReviewProgressViewProps = {
   tone?: ReviewLaneTone;
   history?: string;
   fixesDue?: number;
+  /** The status names fixes from an earlier commit's review, without a count. */
+  earlierFixes?: boolean;
   adjudication?: string;
   /** Queue and wait details that follow the round allowance on line 2. */
   after?: { text: string; detail: string }[];
@@ -203,6 +205,7 @@ export function ReviewProgressView({
   tone,
   history,
   fixesDue,
+  earlierFixes = false,
   adjudication,
   after = [],
   stale = false,
@@ -217,7 +220,9 @@ export function ReviewProgressView({
   ) : (
     status
   );
-  const summary = value?.configured ? laneSummary(value, queued, started, showingFixes, !!adjudication) : undefined;
+  const summary = value?.configured
+    ? laneSummary(value, queued, started, showingFixes || earlierFixes, !!adjudication)
+    : undefined;
   const promoted = !explicitStatus ? summary?.awaitingResult : undefined;
   const currentStatus = explicitStatus || (promoted && <span>{promoted.text}</span>);
   if (!summary && !currentStatus) return null;
