@@ -250,17 +250,9 @@
 }
 .editorial-catalogue {
   margin-top: 2.5rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--editorial-border, var(--fc-canvas_border, #c8c7c4));
-}
-.editorial-catalogue > summary {
-  color: var(--editorial-muted, var(--fc-canvas_muted, #666874));
-  font-size: var(--text-l);
-  font-weight: 700;
-  cursor: pointer;
 }
 .editorial-catalogue-content {
-  padding-top: 1rem;
+  padding: 0 14px 14px;
 }
 .editorial-more {
   display: flex;

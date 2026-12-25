@@ -38,8 +38,12 @@
   max-width: 100%;
   box-sizing: border-box;
   padding: 3px 10px;
-  border-radius: 5px;
+  border-radius: 14px;
   font-size: 0.87rem;
+}
+/* A reason runs over several lines, so it is a box and not a label. */
+.job-reason {
+  border-radius: 5px;
 }
 .job-flag,
 .job-state-hot {
