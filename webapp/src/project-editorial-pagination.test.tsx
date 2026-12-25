@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { ApiError } from './api';
-import { ProjectMap } from './project-map';
+import { ProjectEditorial } from './project-map';
 import { WorkspaceContext, type WorkspaceValue } from './workspace';
 
 const hooks = vi.hoisted(() => ({ useEffect: vi.fn(), useInfiniteQuery: vi.fn() }));
@@ -52,7 +52,7 @@ function pageWithError(error: ApiError) {
     <MemoryRouter>
       <WorkspaceContext.Provider value={value}>
         <QueryClientProvider client={new QueryClient()}>
-          <ProjectMap />
+          <ProjectEditorial />
         </QueryClientProvider>
       </WorkspaceContext.Provider>
     </MemoryRouter>,

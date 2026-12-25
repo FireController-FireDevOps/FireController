@@ -627,6 +627,29 @@
     "unit": "days"
   },
   {
+    "key": "settings.inbox.project_review_days",
+    "type": "integer",
+    "read_authority": "project_read",
+    "write_authority": {
+      "instance": "operations_manager",
+      "project": "project_admin"
+    },
+    "description": "Days the goal, big pieces of work and areas on the Project page can go without an update before the project coordinator gets an inbox reminder to look them over. The reminder wakes nobody. 0 turns it off.",
+    "default": "14",
+    "values": [],
+    "scopes": [
+      "instance",
+      "project"
+    ],
+    "effect": "live",
+    "effect_boundary": "next_health_check",
+    "instance_off_veto": false,
+    "restart_required": false,
+    "minimum": 0,
+    "maximum": 90,
+    "unit": "days"
+  },
+  {
     "key": "settings.jobs.quiet_timeout_seconds",
     "type": "integer",
     "read_authority": "project_read",

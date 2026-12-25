@@ -169,6 +169,7 @@ async function readEverything(at: DemoProject): Promise<void> {
     for (let past = 1; past <= revision; past++) await keep(api.noteRevision(id, past), 'NoteRevision');
   }
   await api.projectMapEditorial();
+  await keep(api.projectMapOverview(), 'ProjectMapOverview');
   for (const archived of [false, true])
     for (const { id } of await keep(
       api.projectMapEntries({ ...pageOf, archived }).then((page) => page.items),

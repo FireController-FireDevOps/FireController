@@ -518,6 +518,7 @@ describe('owned metadata refresh boundaries', () => {
       expect(filter.mock.calls.map(([value]) => value?.queryKey)).toEqual([
         [...oldKey, 'map-editorial'],
         [...newKey, 'map-editorial'],
+        [...newKey, 'map-overview'],
         [...newKey, 'map'],
         [...newKey, 'map-entry', 'entry_one'],
         [...newKey, 'map-history', 'entry_one'],

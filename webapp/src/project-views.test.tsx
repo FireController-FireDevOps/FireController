@@ -59,6 +59,7 @@ const entry: ProjectMapEntry = {
 };
 function render(path: string, workspace = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData([...key, 'map-overview'], { project_id: 'project_one', areas: [], pieces: [], active_jobs: 0 });
   client.setQueryData([...key, 'map-editorial'], {
     pages: [{ items: [entry], has_more: false }],
     pageParams: [undefined],

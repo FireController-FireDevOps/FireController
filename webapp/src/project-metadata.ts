@@ -153,6 +153,7 @@ export async function refreshProjectMetadata(
     for (const domain of [
       'delivery',
       'map-editorial',
+      'map-overview',
       'map',
       'map-entry',
       'map-history',
@@ -214,6 +215,7 @@ export async function refreshProjectMetadata(
         add(domain);
     } else if (type.startsWith('map.')) {
       add('map-editorial');
+      add('map-overview');
       add('map');
       add('map-entry', id);
       add('map-history', id);
@@ -221,6 +223,7 @@ export async function refreshProjectMetadata(
       add('job-workstream');
     } else if (type === 'job.created' || type === 'job.updated') {
       add('delivery');
+      add('map-overview');
       add('jobs');
       add('job', id);
       add('job-summary', id);

@@ -4,6 +4,8 @@ import { replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@t
 import type { InfiniteData } from '@tanstack/react-query';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import { useProjectHeading } from './presentation-context';
+import { ProjectLanding } from './project-landing';
+import { ProjectNow } from './project-now';
 import { ApiError, projectMapURL } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { DetailGap } from './detail-separator';
@@ -35,38 +37,44 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
         <h2>{label}</h2>
         {headerActions}
       </header>
-      <div className="panel project-map-body">
-        <ProjectEditorial />
-        <details className="fold editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
-          <summary>Browse the entry catalogue and archive</summary>
-          <div className="editorial-catalogue-content">
-            <p className="muted">
-              The Project page above follows editorial order. This catalogue is for locating individual entries and
-              archived history.
-            </p>
-            <div className="filters">
-              <label>
-                Kind
-                <select
-                  aria-label="Map entry kind"
-                  value={kind}
-                  onChange={(event) => setKind(event.target.value as ProjectMapKind | '')}
-                >
-                  <option value="">All kinds</option>
-                  <option value="section">Sections</option>
-                  <option value="workstream">Workstreams</option>
-                  <option value="return_point">Return points</option>
-                </select>
-              </label>
-              <label className="checkbox-label">
-                <input type="checkbox" checked={archived} onChange={(event) => setArchived(event.target.checked)} />
-                Archived entries
-              </label>
-            </div>
-            {catalogueOpen && <MapList key={`${kind}/${archived}`} kind={kind} archived={archived} />}
+      <ProjectLanding
+        plain={
+          <>
+            <ProjectEditorial />
+            <ProjectNow />
+          </>
+        }
+        rest={<ProjectEditorial optional />}
+      />
+      <details className="fold editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
+        <summary>Browse the entry catalogue and archive</summary>
+        <div className="editorial-catalogue-content">
+          <p className="muted">
+            The Project page above follows editorial order. This catalogue is for locating individual entries and
+            archived history.
+          </p>
+          <div className="filters">
+            <label>
+              Kind
+              <select
+                aria-label="Map entry kind"
+                value={kind}
+                onChange={(event) => setKind(event.target.value as ProjectMapKind | '')}
+              >
+                <option value="">All kinds</option>
+                <option value="section">Sections</option>
+                <option value="workstream">Workstreams</option>
+                <option value="return_point">Return points</option>
+              </select>
+            </label>
+            <label className="checkbox-label">
+              <input type="checkbox" checked={archived} onChange={(event) => setArchived(event.target.checked)} />
+              Archived entries
+            </label>
           </div>
-        </details>
-      </div>
+          {catalogueOpen && <MapList key={`${kind}/${archived}`} kind={kind} archived={archived} />}
+        </div>
+      </details>
     </section>
   );
 }
@@ -74,7 +82,8 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
 type EditorialPage = Page<ProjectMapEntry> & { restartCursor?: string };
 type EditorialData = InfiniteData<EditorialPage, string | undefined>;
 
-function ProjectEditorial() {
+/** The project's own words. Below a page's handwritten top they are optional, so nothing says when there are none. */
+export function ProjectEditorial({ optional = false }: { optional?: boolean }) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
   const queryKey = [...key, 'map-editorial'];
@@ -170,8 +179,9 @@ function ProjectEditorial() {
   }, [fail, cachedQueryError, terminalCachedQueryError]);
   if (terminalCachedQueryError) return null;
   const refreshFailed = query.isRefetchError && !query.isFetchNextPageError && !query.isFetching;
+  if (optional && !entries.length && !query.isError) return null;
   return (
-    <>
+    <div className="panel project-map-body">
       {entries.length > 1 && (
         <nav className="project-editorial-nav" aria-label="Project sections">
           {entries.map((entry) => (
@@ -254,7 +264,7 @@ function ProjectEditorial() {
           More Project content could not be loaded. Try again.
         </p>
       )}
-    </>
+    </div>
   );
 }
 
@@ -319,8 +329,8 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
           </section>
         )}
         {entry.links.length > 0 && (
-          <section className="editorial-links">
-            <h4>References</h4>
+          <section className="editorial-links" aria-label="References">
+            {entry.kind !== 'section' && <h4>References</h4>}
             <ul className="editorial-link-list">
               {entry.links.map((link, index) => (
                 <li key={`${index}-${link.url}`}>

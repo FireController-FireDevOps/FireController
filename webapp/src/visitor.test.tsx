@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hideJob, newPublicManifest } from './publication-model';
 import { CompactReviewFinding } from './review-finding-display';
-import type { JobSummary, ReviewFinding, WorkerInboxes } from './types';
+import type { JobSummary, ProjectMapOverview, ReviewFinding, WorkerInboxes } from './types';
 import { visitorTabs } from './project-tabs';
 import { VisitorApi, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
 import { VisitorWorkspace, type Visit } from './visitor';
@@ -14,6 +14,7 @@ import { WorkspaceContext } from './workspace';
 const all: VisitorParts = {
   slug: 'lantern',
   repository: 'demo/lantern',
+  project: true,
   reviews: true,
   hosted_findings: true,
   cli_findings: true,
@@ -105,6 +106,12 @@ function draw(path: string, parts: VisitorParts = all): string {
     days: 14,
     items: [{ job_id: 'job_one', title: 'Faster search', body: 'Results show at once.', at: now }],
   });
+  client.setQueryData([...key, 'map-overview'], {
+    project_id: 'lantern',
+    areas: [],
+    pieces: [],
+    active_jobs: 0,
+  } satisfies ProjectMapOverview);
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -118,21 +125,22 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('the pages a visitor gets', () => {
   const home = '/projects/lantern';
-  it('has only the tabs that are on, and opens the first', () => {
-    const html = draw(`${home}/jobs`);
+  it('opens on the project, with only the tabs that are on', () => {
+    const html = draw(home);
+    for (const text of ['A calm reading list.', 'Guide', 'Faster search', 'Working on now'])
+      expect(html).toContain(text);
     for (const tab of ['Review queue', 'Jobs', 'Workers', 'What changed']) expect(html).toContain(`>${tab}<`);
-    for (const tab of ['Delivery', 'Project', 'Inbox', 'Health', 'Settings', 'Search'])
-      expect(html).not.toContain(`>${tab}<`);
-    const changes = draw(`${home}/changes`, { ...none, changes: true });
-    expect(changes).toContain('Faster search');
+    for (const tab of ['Delivery', 'Inbox', 'Health', 'Settings', 'Search']) expect(html).not.toContain(`>${tab}<`);
+    const changes = draw(home, { ...none, project: true, changes: true });
+    expect(changes).toContain('>What changed<');
     for (const tab of ['Review queue', 'Jobs', 'Workers']) expect(changes).not.toContain(`>${tab}<`);
-    expect(visitorTabs(all)[0]).toBe('reviews');
-    expect(visitorTabs({ ...none, workers: true })[0]).toBe('workers');
-    // Neither address is a page of its own, so nothing asks for a sign-in there.
-    for (const path of [home, `${home}/project`]) expect(draw(path)).not.toContain('Sign in here');
+    expect(changes).not.toContain('Working on now');
+    // Without a Project page, its address opens the first part that is on.
+    expect(visitorTabs({ ...none, workers: true, changes: true })).toEqual(['workers', 'changes']);
+    expect(draw(home, { ...none, changes: true })).not.toContain('Sign in here');
   });
   it('shows jobs and changes without a way into the job', () => {
-    for (const path of [`${home}/jobs`, `${home}/changes`]) expect(draw(path)).not.toContain(`${home}/jobs/`);
+    for (const path of [`${home}/jobs`, `${home}/changes`, home]) expect(draw(path)).not.toContain(`${home}/jobs/`);
     const html = draw(`${home}/jobs`);
     for (const text of ['Add offline reading', 'Move the server', 'Fern']) expect(html).toContain(text);
   });
@@ -190,6 +198,7 @@ describe('what a visitor’s browser asks for', () => {
       api.reviewRun(`review_run_${'a'.repeat(32)}`),
       api.reviewProgress([4]),
       api.changes(),
+      api.projectMapOverview(),
       api.jobs({ status: 'active' }),
       api.workerInboxes(),
       api.worker(worker),
@@ -210,7 +219,7 @@ describe('what a visitor’s browser asks for', () => {
   it('looks round only when a page is on', () => {
     expect(visitorCanLook(none)).toBe(false);
     expect(visitorCanLook({ ...none, cli_findings: true })).toBe(false);
-    expect(visitorCanLook({ ...none, jobs: true })).toBe(true);
+    for (const part of ['project', 'jobs']) expect(visitorCanLook({ ...none, [part]: true })).toBe(true);
   });
 });
 

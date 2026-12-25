@@ -60,6 +60,8 @@ it('keeps every other page from writing its own clock times', () => {
     'changes-page.tsx', // day headings, no clock time
     'changes-page.tsx', // the day an undated change happened by, no clock time
     'oauth.tsx', // hover text only, checked below
+    'project-landing.tsx', // the day a week on the chart starts, no clock time
+    'project-landing.tsx', // the month of the first merge
     'public-reviews.tsx', // hover text and its spoken label
   ]);
   const oauth = readFileSync(new URL('oauth.tsx', folder), 'utf8');

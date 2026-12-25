@@ -70,7 +70,17 @@ The identity side of the joined hero uses the selected project-introduction layo
 
 ## Editorial Project page
 
-Project is the single overview tab: current working entries when authenticated, approved publication when anonymous. A labelled public preview is available without signing out. The authenticated overview contains editorial project content; operational worker lanes and the review queue belong on Delivery. Public review rows reuse the shared presentation components with only approved public fields. The [shared experience](shared-project-experience.md#one-browser-experience) owns audience selection and publication boundaries.
+Project is the single overview tab: current working entries when authenticated, approved publication when anonymous. A labelled public preview is available without signing out. The page introduces the project to people who have never seen it. From top to bottom:
+
+1. The goal, on a dark panel: what it is, the steps there, merged and open PR counts, active jobs, and merges for each of the last twelve weeks.
+2. How far along it is: one card for each area of the project, with one block for each of its parts.
+3. The big pieces of work, with their steps and what comes next.
+4. What changed lately, then what is being worked on: the five active jobs that moved most recently and the first five open PRs in queue order.
+5. When the goals and pieces were last updated, and the project's links.
+
+People write 1 to 3 as [placed entries](project-map.md#top-of-the-project-page), a few times a month. All the numbers and part 4 come from existing records, so nobody writes them. Any part without content is left out. The banner leaves out the next PR to merge here. Entries without a placement follow below, and older and archived ones open from the catalogue at the bottom. A project without placed entries shows its other entries first, then part 4.
+
+`project-landing.tsx` draws parts 1 to 3 from one read of `map/overview`. Its colours come from the project's accent. Operational worker lanes and the full review queue belong on Delivery. Public review rows reuse the shared presentation components with only approved public fields. The [shared experience](shared-project-experience.md#one-browser-experience) owns audience selection and publication boundaries.
 
 Project explains what the project is, its direction and progress as a coherent website. It replaces the record catalogue as the primary map presentation. Content has flexible editorial depth: a substantial Markdown section, a short update, an initiative with subsections, a milestone, or contextual deferred direction are all legitimate. Progress, dates, status labels, phases and links are optional aids, not a mandatory checklist shape.
 
