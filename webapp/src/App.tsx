@@ -93,7 +93,6 @@ import { createAppearanceAcceptor, refreshProjectView } from './appearance-refre
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import { ConnectedApps, OAuthConsent } from './oauth';
-import { BackupHealthIndicator } from './backup-health';
 import { ProjectTabs } from './project-tabs';
 import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
@@ -1067,7 +1066,6 @@ function PrivateApp() {
             FireController
           </a>
         </span>
-        {connected && <BackupHealthIndicator key={session.nonce} session={session} />}
       </footer>
     </PresentationContext.Provider>
   );

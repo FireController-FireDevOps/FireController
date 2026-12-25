@@ -1,42 +1,74 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { BackupHealthView, backupStatusClock, dismissBackupHealth } from './backup-health';
-import { backupHeadline, validBackupHealth, type BackupHealth } from './backup-health-model';
+import { BackupCard, backupStatusClock } from './backup-health';
+import { backupHeadline, validBackupHealth, type BackupHealth, type BackupState } from './backup-health-model';
+
 const now = Date.parse('2026-10-23T10:00:00Z');
 const health: BackupHealth = {
   version: 1,
   checked_at: '2026-10-23T10:00:00Z',
   local: { state: 'healthy', last_success_at: '2026-10-23T09:30:00Z' },
-  offsite: [{ label: 'OneDrive', state: 'healthy', last_success_at: '2026-10-23T09:00:00Z' }],
+  offsite: [
+    {
+      label: 'OneDrive',
+      state: 'healthy',
+      last_success_at: '2026-10-23T09:00:00Z',
+      last_transfer_at: '2026-10-23T09:20:00Z',
+    },
+  ],
+  restore: { state: 'healthy', last_success_at: '2026-10-22T09:00:00Z' },
 };
+const card = (value?: BackupHealth, at = now, loading = false) =>
+  renderToStaticMarkup(
+    <BackupCard health={value} now={at} loading={loading} tile={{ state: 'ok', text: 'TILE' }}>
+      <p>ISSUES</p>
+    </BackupCard>,
+  );
+const copy = (html: string, name: string) => {
+  const at = html.indexOf(`<strong>${name}</strong>`);
+  return html.slice(html.lastIndexOf('<li', at), html.indexOf('</li>', at));
+};
+
 describe('private recorded backup status', () => {
-  it('distinguishes working local and offsite snapshots without claiming a fresh verification', () => {
-    expect(validBackupHealth(health)).toBe(true);
-    const html = renderToStaticMarkup(<BackupHealthView health={health} now={now} />);
-    expect(html).toContain('Backups current');
-    expect(html).toContain('OneDrive');
-    expect(html).toContain('Snapshot');
-    expect(html).not.toContain('verified just now');
-    expect(backupHeadline({ ...health, offsite: [] }, false, now).label).toBe('Local backups current');
+  it('shows every copy and the last restore test, under what is wrong', () => {
+    const html = card(health);
+    expect(html.indexOf('ISSUES')).toBeLessThan(html.indexOf('On the server'));
+    expect(copy(html, 'On the server')).toMatch(/>Current<.*Last run/u);
+    expect(copy(html, 'OneDrive')).toMatch(/>Current<.*Last reached it.*Holds everything up to/u);
+    expect(copy(html, 'Restore test')).toMatch(/>Passed<.*Last passed/u);
+    const bare = card({ ...health, local: { state: 'unconfigured' }, offsite: [], restore: undefined });
+    expect(copy(bare, 'On the server')).toMatch(/>Not set up<.*Hasn’t run yet/u);
+    expect(bare).toContain('No copies away from the server are set up.');
+    expect(bare).not.toContain('Restore test');
   });
-  it('never displays a stale or failed report as healthy', () => {
-    expect(backupHeadline(health, true, now).tone).toBe('unknown');
-    expect(backupHeadline(health, false, now + 121000).tone).toBe('unknown');
-    for (const state of ['failed', 'overdue'] as const)
-      expect(backupHeadline({ ...health, offsite: [{ label: 'S3', state }] }, false, now).label).toBe(
-        'Backups need attention',
-      );
-    expect(backupHeadline({ ...health, local: { state: 'unconfigured' }, offsite: [] }, false, now).label).toBe(
-      'Backups not configured',
-    );
-    const html = renderToStaticMarkup(<BackupHealthView health={health} unavailable now={now} />);
-    expect(html).not.toContain('OneDrive');
-    expect(html).toContain('could not be checked');
+  it('says the worst thing about all the copies together', () => {
+    const offsite = (state: BackupState) => backupHeadline({ ...health, offsite: [{ label: 'S3', state }] }, now);
+    expect(backupHeadline(health, now)).toEqual({ text: 'Current', state: 'ok' });
+    expect(offsite('running')).toEqual({ text: 'Running now', state: 'ok' });
+    expect(offsite('failed')).toEqual({ text: 'Needs attention', state: 'tight' });
+    expect(offsite('overdue')).toEqual({ text: 'Overdue', state: 'tight' });
+    expect(offsite('unknown')).toEqual({ text: 'Partly unknown', state: 'off' });
+    expect(offsite('unconfigured')).toEqual({ text: 'Partly set up', state: 'off' });
+    expect(backupHeadline({ ...health, local: { state: 'unconfigured' }, offsite: [] }, now).text).toBe('Not set up');
+  });
+  it('never displays a stale or missing report as healthy', () => {
+    for (const [value, at] of [
+      [undefined, now],
+      [health, now + 121000],
+      [health, now - 31000],
+    ] as const) {
+      expect(backupHeadline(value, at)).toEqual({ text: 'Can’t be checked', state: 'off' });
+      const html = card(value, at);
+      expect(html).toContain('couldn’t check the backups');
+      expect(html).not.toContain('OneDrive');
+      expect(html).toContain('ISSUES');
+    }
+    expect(card(undefined, now, true)).not.toContain('couldn’t check');
   });
   it('keeps the last known status while a fresh check runs after the app wakes', () => {
     const woke = now + 10 * 60000;
-    expect(backupHeadline(health, false, backupStatusClock(health, true, woke)).label).toBe('Backups current');
-    expect(backupHeadline(health, false, backupStatusClock(health, false, woke)).tone).toBe('unknown');
+    expect(backupHeadline(health, backupStatusClock(health, true, woke)).text).toBe('Current');
+    expect(backupHeadline(health, backupStatusClock(health, false, woke)).state).toBe('off');
     expect(backupStatusClock(undefined, true, woke)).toBe(woke);
   });
   it('rejects invalid states, labels and timestamps but accepts added fields', () => {
@@ -50,79 +82,14 @@ describe('private recorded backup status', () => {
       expect(validBackupHealth(bad)).toBe(false);
     expect(validBackupHealth({ ...health, added_later: 1, local: { ...health.local, added_later: 1 } })).toBe(true);
   });
-  it('dismisses outside interaction and Escape without closing on inside clicks', () => {
-    class TestNode {}
-    vi.stubGlobal('Node', TestNode);
-    const document = new EventTarget();
-    const focus = vi.fn();
-    const summary = new TestNode(),
-      content = new TestNode(),
-      outside = new TestNode();
-    const details = Object.assign(new TestNode(), {
-      ownerDocument: document,
-      open: false,
-      contains: (node: TestNode) => [details, summary, content].includes(node),
-      querySelector: () => ({ focus }),
-    });
-    const cleanup = dismissBackupHealth(details as unknown as HTMLDetailsElement);
-    const dispatch = (type: string, target: TestNode, key?: string) => {
-      const event = new Event(type, { cancelable: true });
-      Object.defineProperties(event, { target: { value: target }, key: { value: key } });
-      document.dispatchEvent(event);
-      return event;
-    };
-    try {
-      details.open = true;
-      dispatch('pointerdown', content);
-      dispatch('click', content);
-      expect(details.open).toBe(true);
-      dispatch('pointerdown', summary);
-      dispatch('click', summary);
-      expect(details.open).toBe(true); // Native summary click retains responsibility for toggling.
-      dispatch('pointerdown', outside);
-      expect(details.open).toBe(false);
-      expect(focus).not.toHaveBeenCalled();
-      details.open = true;
-      dispatch('click', outside); // Keyboard/synthetic clicks also dismiss.
-      expect(details.open).toBe(false);
-      details.open = true;
-      expect(dispatch('keydown', content, 'Enter').defaultPrevented).toBe(false);
-      expect(details.open).toBe(true);
-      expect(dispatch('keydown', content, 'Escape').defaultPrevented).toBe(true);
-      expect(details.open).toBe(false);
-      expect(focus).toHaveBeenCalledOnce();
-      expect(dispatch('keydown', outside, 'Escape').defaultPrevented).toBe(false);
-      cleanup();
-      details.open = true;
-      dispatch('pointerdown', outside);
-      dispatch('click', outside);
-      dispatch('keydown', outside, 'Escape');
-      expect(details.open).toBe(true);
-      expect(focus).toHaveBeenCalledOnce();
-    } finally {
-      cleanup();
-    }
-  });
-  it('identifies the affected copy when recorded older-copy cleanup needs attention', () => {
-    const reported: BackupHealth = {
+  it('says when only the clearing of older copies failed', () => {
+    const html = card({
       ...health,
       local: { ...health.local, state: 'failed', reason: 'retention_failed' },
       offsite: [{ ...health.offsite[0], state: 'failed', reason: 'last_attempt_failed' }],
-    };
-    const html = renderToStaticMarkup(<BackupHealthView health={reported} now={now} />);
-    const local = html.split('<strong>Local</strong>')[1].split('</li>')[0];
-    const offsite = html.split('<strong>OneDrive</strong>')[1].split('</li>')[0];
-    expect(local).toContain('Older-copy cleanup needs attention');
-    expect(offsite).toContain('Needs attention');
-    expect(offsite).not.toContain('Older-copy cleanup');
-    const stale = renderToStaticMarkup(<BackupHealthView health={reported} now={now + 121000} />);
-    expect(stale).toContain('Current status could not be checked.');
-    expect(stale).not.toContain('Older-copy cleanup');
-  });
-  it('gives the popup a semantic heading distinct from copy labels', () => {
-    const html = renderToStaticMarkup(<BackupHealthView health={health} now={now} />);
-    expect(html).toContain('<h3 class="backup-health-heading">Backup status</h3>');
-    expect(html).toContain('<strong>Local</strong>');
+    });
+    expect(copy(html, 'On the server')).toMatch(/>Failed<.*Last worked.*clearing older copies didn’t/u);
+    expect(copy(html, 'OneDrive')).toContain('>Failed<');
+    expect(copy(html, 'OneDrive')).not.toContain('older copies');
   });
 });
-afterEach(() => vi.unstubAllGlobals());
