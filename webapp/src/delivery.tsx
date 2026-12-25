@@ -108,6 +108,11 @@ function DeliveryProsePreview({
 }
 function ProgressPreview({ job }: { job: DeliveryJob }) {
   const parked = job.status === 'parked';
+  const truncated = {
+    summary: job.progress.summary_truncated,
+    next: job.progress.next_truncated,
+    blocker: job.progress.blocker_truncated,
+  };
   return (
     <div className="delivery-checkpoint">
       {(['summary', 'next', 'blocker'] as const).map(
@@ -120,7 +125,7 @@ function ProgressPreview({ job }: { job: DeliveryJob }) {
               <strong className="delivery-checkpoint-label">
                 {field === 'summary' ? 'Progress' : field === 'next' ? 'Next' : parked ? 'Parked reason' : 'Blocker'}:
               </strong>{' '}
-              <DeliveryProsePreview value={job.progress[field]} truncated={job.progress[`${field}_truncated`]} />
+              <DeliveryProsePreview value={job.progress[field]} truncated={truncated[field]} />
             </div>
           ),
       )}

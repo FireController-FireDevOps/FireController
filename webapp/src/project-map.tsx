@@ -24,7 +24,8 @@ import type {
 const pageSize = 20;
 const entryPath = (home: string, id: string) => `${home}/project/entries/${encodeURIComponent(id)}`;
 
-export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
+/** The project's own words, then whatever the page puts below them. */
+export function ProjectMap({ headerActions, children }: { headerActions?: ReactNode; children?: ReactNode }) {
   const label = useProjectHeading('map');
   const [kind, setKind] = useState<ProjectMapKind | ''>('');
   const [archived, setArchived] = useState(false);
@@ -37,36 +38,37 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
       </header>
       <div className="panel project-map-body">
         <ProjectEditorial />
-        <details className="fold editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
-          <summary>Browse the entry catalogue and archive</summary>
-          <div className="editorial-catalogue-content">
-            <p className="muted">
-              The Project page above follows editorial order. This catalogue is for locating individual entries and
-              archived history.
-            </p>
-            <div className="filters">
-              <label>
-                Kind
-                <select
-                  aria-label="Map entry kind"
-                  value={kind}
-                  onChange={(event) => setKind(event.target.value as ProjectMapKind | '')}
-                >
-                  <option value="">All kinds</option>
-                  <option value="section">Sections</option>
-                  <option value="workstream">Workstreams</option>
-                  <option value="return_point">Return points</option>
-                </select>
-              </label>
-              <label className="checkbox-label">
-                <input type="checkbox" checked={archived} onChange={(event) => setArchived(event.target.checked)} />
-                Archived entries
-              </label>
-            </div>
-            {catalogueOpen && <MapList key={`${kind}/${archived}`} kind={kind} archived={archived} />}
-          </div>
-        </details>
       </div>
+      {children}
+      <details className="fold editorial-catalogue" onToggle={(event) => setCatalogueOpen(event.currentTarget.open)}>
+        <summary>Browse the entry catalogue and archive</summary>
+        <div className="editorial-catalogue-content">
+          <p className="muted">
+            The Project page above follows editorial order. This catalogue is for locating individual entries and
+            archived history.
+          </p>
+          <div className="filters">
+            <label>
+              Kind
+              <select
+                aria-label="Map entry kind"
+                value={kind}
+                onChange={(event) => setKind(event.target.value as ProjectMapKind | '')}
+              >
+                <option value="">All kinds</option>
+                <option value="section">Sections</option>
+                <option value="workstream">Workstreams</option>
+                <option value="return_point">Return points</option>
+              </select>
+            </label>
+            <label className="checkbox-label">
+              <input type="checkbox" checked={archived} onChange={(event) => setArchived(event.target.checked)} />
+              Archived entries
+            </label>
+          </div>
+          {catalogueOpen && <MapList key={`${kind}/${archived}`} kind={kind} archived={archived} />}
+        </div>
+      </details>
     </section>
   );
 }
@@ -319,8 +321,8 @@ export function ProjectEditorialEntry({ entry }: { entry: ProjectMapEntry }) {
           </section>
         )}
         {entry.links.length > 0 && (
-          <section className="editorial-links">
-            <h4>References</h4>
+          <section className="editorial-links" aria-label="References">
+            {entry.kind !== 'section' && <h4>References</h4>}
             <ul className="editorial-link-list">
               {entry.links.map((link, index) => (
                 <li key={`${index}-${link.url}`}>

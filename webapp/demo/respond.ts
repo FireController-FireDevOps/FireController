@@ -639,6 +639,19 @@ function workerAnswer(at: DemoProject, [selected, ...rest]: string[], query: URL
         paused: !!found.paused,
         reason: found.paused ?? '',
       });
+    case 'wake-location':
+      return ok(
+        found.retired || found.seen === null
+          ? { worker_id: selected, revision: 0 }
+          : {
+              worker_id: selected,
+              revision: 1,
+              ...(found.role === 'coordinator'
+                ? { kind: 'routine', target: id('trig', found.key) }
+                : { kind: found.role ? 'claude' : 'codex', host: 'workstation', target: id('chat', found.key) }),
+              claimed_at: ago(2 * days),
+            },
+      );
     case 'pause/history':
       return ok(
         paged(

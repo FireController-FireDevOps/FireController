@@ -49,6 +49,7 @@ var roots = []root{
 	{TS: "WorkerPrimary", Pkg: "internal/jobs", Go: "primaryJob"},
 	{TS: "WorkerPrimaryHistoryEntry", Pkg: "internal/jobs", Go: "primaryJobEntry", Fields: map[string]string{"reason": "'selected'|'cleared'|'job_reassigned'"}},
 	{TS: "WorkerPause", Pkg: "internal/jobs", Go: "workerPause"},
+	{TS: "WorkerWakeLocation", Pkg: "internal/jobs", Go: "wakeLocation", Fields: map[string]string{"kind": "?'codex'|'claude'|'routine'"}},
 	{TS: "WorkerPauseHistoryEntry", Pkg: "internal/jobs", Go: "workerPauseEntry"},
 	{TS: "WorkerRoleBrief", Pkg: "internal/jobs", Go: "roleBrief"},
 	{TS: "ProjectRole", Pkg: "internal/inbox", Go: "Role", Fields: map[string]string{"state": "'held'|'vacant'|'vacant_holder_retired'"}},

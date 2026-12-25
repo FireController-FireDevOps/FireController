@@ -43,10 +43,12 @@ import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './
 import { ProjectSettings } from './project-settings';
 import { PublicTextNotice } from './publication-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
+import { ProjectNow } from './project-now';
 import { NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
+import { JobWriters } from './job-writers';
 import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
 import { forgetDevice } from './phone-notifications';
@@ -1108,7 +1110,9 @@ export function ProjectPage() {
       />
     </>
   ) : (
-    <ProjectMap headerActions={actions} />
+    <ProjectMap headerActions={actions}>
+      <ProjectNow />
+    </ProjectMap>
   );
 }
 
@@ -1867,6 +1871,7 @@ export function JobDetail() {
                     <RelativeTime value={job.updated_at} />
                   </dd>
                 </div>
+                <JobWriters job={job} />
               </dl>
             </section>
             <JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} />
