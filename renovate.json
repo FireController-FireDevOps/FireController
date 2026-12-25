@@ -16,7 +16,9 @@
   "branchConcurrentLimit": 5,
   "commitHourlyLimit": 0,
   "automerge": false,
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "dependencyDashboardApproval": false,
   "gitIgnoredAuthors": [
     "41898282+github-actions[bot]@users.noreply.github.com"
