@@ -47,7 +47,10 @@ func SnapshotDatabase(ctx context.Context, source *sql.DB, destination string) (
 			_ = os.Remove(destination)
 		}
 	}()
-	if _, err = source.ExecContext(ctx, "VACUUM INTO ?", destination); err != nil {
+	stopWriteOut := writeOut(file)
+	_, err = source.ExecContext(ctx, "VACUUM INTO ?", destination)
+	stopWriteOut()
+	if err != nil {
 		return snapshotUnavailable()
 	}
 	reserved, err := file.Stat()
