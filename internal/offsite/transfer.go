@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -705,7 +706,7 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 			if ctx.Err() != nil {
 				return result, failure("offsite_cancelled")
 			}
-			result = Result{State: "unchanged", SourceInstanceID: c.InstanceID, Retained: len(s.state.Owned)}
+			result = Result{State: backuphealth.WaitingForBackup, SourceInstanceID: c.InstanceID, Retained: len(s.state.Owned)}
 			if s.state.LastSuccess != nil {
 				result.BackupID = s.state.LastSuccess.ID
 			}
