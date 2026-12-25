@@ -477,7 +477,7 @@ def page_browser_image():
     return p.stdout.strip() if p.returncode == 0 else ""
 
 
-def start_trial(fcd, copy, arguments, accept="", custody_fds=(), browser_image=""):
+def start_trial(fcd, copy, arguments, accept="", custody_fds=(), browser_image="", assets=None):
     """Start the new release on the migrated copy, ask its main pages and API,
     and stop it. A failure stops the deploy before anything live changes,
     unless accept says why it may go on. Returns the log fields."""
@@ -485,7 +485,7 @@ def start_trial(fcd, copy, arguments, accept="", custody_fds=(), browser_image="
     options, withheld = trial_options(arguments)
     try:
         p = subprocess.run([*COPY_SCOPE, *SEALED, sys.executable, "-I", str(HERE / "trial_start.py"), "--fcd", str(fcd),
-                            "--data-dir", str(copy), "--browser-image", browser_image, "--", *options], capture_output=True, text=True,
+                            "--data-dir", str(copy), "--browser-image", browser_image, *(["--assets", str(assets)] if assets else []), "--", *options], capture_output=True, text=True,
                            timeout=TRIAL_SECONDS + 30, pass_fds=custody_fds)
         if p.returncode != 0:
             raise ValueError(p.stderr.strip()[-900:])
@@ -1613,7 +1613,7 @@ def main(argv=None):
                 custody_fds=lock_descriptors))
             log("trial_started", **start_trial(
                 a.fcd, copy, controller_args(before), accept=a.accept_trial_start or ("crash-loop recovery" if a.recover_crashloop else ""),
-                custody_fds=lock_descriptors, browser_image=page_browser_image()))
+                custody_fds=lock_descriptors, browser_image=page_browser_image(), assets=a.assets))
         rehearsal = rehearse_migration(
             a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors,
             domain_timeout=controller_option(before, "schema-migration-timeout") or STARTUP_MIGRATION_TIMEOUT,

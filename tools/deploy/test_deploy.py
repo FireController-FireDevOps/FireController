@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 import deploy
 import deploy_host as h
 import helper_generation as g
+from browser_asset_binding import page_digest
 import trial_start
 
 OLD = "b59eb13e2406075995b037ce594a03c9f760f4af"
@@ -1435,9 +1436,9 @@ if mode == "refuses":
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path
-        body = {"/": '<script src="/assets/app.js"></script>', "/api/v1/instance": '{"instance_id":"instance_1"}',
+        body = {"/": '<title>Tools</title><meta property="og:title" content="Tools" /><script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">', "/api/v1/instance": '{"instance_id":"instance_1"}',
                 "/api/v1/projects": '{"items":[{"id":"project_1"}]}'}.get(path, "{}")
-        known = path in ("/", "/readyz", "/assets/app.js") or self.headers["Authorization"].startswith("Bearer fc_admin_")
+        known = path in ("/", "/readyz", "/assets/app.js", "/assets/app.css") or self.headers["Authorization"].startswith("Bearer fc_admin_")
         if path.endswith("/reviews/queue"):
             body = '{"items":[{"number":7},{"number":9}]}'
         self.send_response(500 if mode == "breaks" and path.endswith("/reviews/queue") else 200 if known else 401)
@@ -1486,7 +1487,7 @@ class TrialStart(unittest.TestCase):
         accepted = self.start(code=1, accept="known slow page")[0]
         self.assertEqual((accepted["state"], accepted["failure_accepted_because"]), ("failed", "known slow page"))
 
-    def trial(self, mode, browser_image=""):
+    def trial(self, mode, browser_image="", binding=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "fcd").write_text(FAKE_SERVICE)
@@ -1494,15 +1495,30 @@ class TrialStart(unittest.TestCase):
             (root / "mode").write_text(mode)
             with contextlib.closing(sqlite3.connect(root / "firecontroller.sqlite")) as db, db:
                 db.execute("CREATE TABLE credentials(id,principal_id,token_sha256,is_admin,revoked)")
-            return trial_start.trial(root / "fcd", root, [], browser_image)
+            return trial_start.trial(root / "fcd", root, [], browser_image, binding)
 
     def test_it_must_start_answer_and_stop(self):
         result = self.trial("works")
-        self.assertEqual((result["projects"], result["reads"]), (1, 5 + len(trial_start.PROJECT_READS)))
+        self.assertEqual((result["projects"], result["reads"]), (1, 6 + len(trial_start.PROJECT_READS)))
         for mode, reason in (("refuses", "while starting: it exited with 1 .*backup_invalid"),
                              ("breaks", "while answering: .*/reviews/queue answered 500"), ("untidy", "while stopping: it exited with 3")):
             with self.subTest(mode=mode), self.assertRaisesRegex(trial_start.TrialError, reason):
                 self.trial(mode)
+
+    def test_the_site_must_be_the_build_before_it_goes_live(self):
+        built = b'<title>FireController</title><script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">'
+        answer = hashlib.sha256(b"{}").hexdigest()
+        binding = {"source": "a" * 40, "index_sha256": page_digest(built), "assets": {"/assets/app.css": answer, "/assets/app.js": answer}}
+        self.assertEqual(self.trial("works", binding=binding)["projects"], 1)
+        for change, reason in (({"index_sha256": page_digest(built + b"<p>")}, "entry HTML differs"),
+                               ({"assets": {**binding["assets"], "/assets/app.js": "0" * 64}}, "served asset bytes differ")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(trial_start.TrialError, "while answering: .*" + reason):
+                self.trial("works", binding={**binding, **change})
+        with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")) as run:
+            h.start_trial("/new/fcd", Path("/copy"), self.LIVE, assets=Path("/stage/assets.json"))
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--assets") + 1], "/stage/assets.json")
+        self.assertLess(command.index("--assets"), command.index("--", len(h.COPY_SCOPE)))
 
     def open_pages(self, answer):
         """The trial with a browser that gives this answer; returns the pages asked for too."""

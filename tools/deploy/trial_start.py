@@ -101,9 +101,14 @@ class Reader:
         return body
 
 
-def use(reader, instance):
+def use(reader, instance, binding=None):
     reader.get("/readyz")
-    page = reader.get("/").decode(errors="replace")
+    front = reader.get("/")
+    if binding:
+        # The deploy asks this again of the live site, after the switch.
+        from browser_asset_binding import verify_live
+        verify_live(binding, binding["source"], front, reader.get)
+    page = front.decode(errors="replace")
     assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', page)
     if not assets:
         raise TrialError("the site's front page names no browser files")
@@ -172,7 +177,7 @@ def open_pages(reader, instance, queues, image, data):
     return {"state": "passed", **{key: result[key] for key in ("opened", "not_opened", "slow")}}
 
 
-def trial(fcd, data, options, browser_image=""):
+def trial(fcd, data, options, browser_image="", binding=None):
     token = add_reader(data / "firecontroller.sqlite")
     started = time.monotonic()
     with tempfile.TemporaryFile() as errors:
@@ -188,7 +193,7 @@ def trial(fcd, data, options, browser_image=""):
             result = {"start_seconds": round(time.monotonic() - started, 2)}
             doing = "answering"
             reader = Reader(event["address"], token)
-            queues = use(reader, event["instance_id"])
+            queues = use(reader, event["instance_id"], binding)
             result["projects"] = len(queues)
             result.update(reads=reader.reads, slowest_read=reader.slowest, slowest_seconds=round(reader.slowest_seconds, 2))
             if browser_image:
@@ -225,13 +230,16 @@ def main():
     p.add_argument("--fcd", required=True, type=Path)
     p.add_argument("--data-dir", required=True, type=Path)
     p.add_argument("--browser-image", default="", help="page picture image that opens real pages on the copy")
+    p.add_argument("--assets", type=Path, help="browser asset binding JSON the site must match")
     p.add_argument("options", nargs="*", help="service options to try, after --")
     a = p.parse_args()
     signal.signal(signal.SIGALRM, out_of_time)
     signal.alarm(LIMIT_SECONDS)
     try:
         require_sealed_network()
-        result = trial(a.fcd, a.data_dir, a.options, a.browser_image)
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        binding = json.loads(a.assets.read_text()) if a.assets else None
+        result = trial(a.fcd, a.data_dir, a.options, a.browser_image, binding)
     except (TrialError, TimeoutError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
         raise SystemExit(str(error))
     print(json.dumps(result))
