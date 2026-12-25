@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/103c5a79b4ae06342cc1c5d34ef21f07deb72b62/internal/computers/record.go). They are starting values from one PC on 24 Dec 2026: stall over a minute stayed under 5% in 110 normal builds and tests, and went from 1% to 13% in 20 seconds and to 98% within 9 minutes when the PC froze, with over 5 GB of memory still free.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/7a81f59fd58cf93b5d41b6859021872c2b0d1ba9/internal/computers/record.go). They are starting values from one PC on 24 Dec 2026: stall over a minute stayed under 5% in 110 normal builds and tests, and went from 1% to 13% in 20 seconds and to 98% within 9 minutes when the PC froze, with over 5 GB of memory still free.
 
 | State | When |
 | --- | --- |
