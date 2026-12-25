@@ -83,7 +83,7 @@ Visitors share one copy of each page for 30 seconds, so many visitors cost one r
 
 **In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
 
-Settings with a `visitors` part can't be read by a version from before it. Turn every switch off before rolling back that far.
+Settings with a `visitors` part can't be read by a version from before it. Turn every switch off and show any hidden jobs again before rolling back that far.
 
 ## Shared links
 
