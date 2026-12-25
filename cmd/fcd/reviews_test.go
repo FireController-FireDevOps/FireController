@@ -53,6 +53,17 @@ func privateTestCatalog(t *testing.T, channels []string) (string, reviewruntime.
 	return path, catalog
 }
 
+// The live service has no token file: its GitHub login is in the review catalog.
+func TestPullCountsUseTheCatalogLogin(t *testing.T) {
+	_, catalog := privateTestCatalog(t, []string{"cli"})
+	if provider, err := pullCountsProvider("", catalog); err != nil || provider == nil {
+		t.Fatal("the Project page has no pull request counts with a catalog login", err)
+	}
+	if provider, err := pullCountsProvider("", reviewruntime.Catalog{}); err != nil || provider != nil {
+		t.Fatal("GitHub would be asked without a login", err)
+	}
+}
+
 func TestReviewExecutionCompositionIsExplicit(t *testing.T) {
 	for _, mode := range []string{"disabled", "cli", "hosted", "dual"} {
 		t.Run(mode, func(t *testing.T) {

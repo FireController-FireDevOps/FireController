@@ -355,13 +355,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnosticError(stderr, err)
 			return 3
 		}
-		// GitHub answers these counts only with a login.
-		if *tokenFile != "" {
-			counts, _, err := server.GitHubHistoryReader(*tokenFile)
-			if err != nil {
-				diagnosticError(stderr, err)
-				return 3
-			}
+		counts, err := pullCountsProvider(*tokenFile, catalog)
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+		if counts != nil {
 			pulls = projectmap.NewPullCounts(pullCounts(counts))
 		}
 		if *historyEnabled {
@@ -838,6 +837,27 @@ func publicRepository(resolver server.RepositoryResolver) publicview.RepositoryP
 		identity, err := resolver(ctx, repository)
 		return identity.ID, identity.Public, err
 	}
+}
+
+// pullCountsProvider picks the login for the Project page's counts, because
+// GitHub answers them only with one: the token file, else the review catalog's
+// first login. It is nil without either.
+func pullCountsProvider(tokenFile string, catalog reviewruntime.Catalog) (*reviewprovider.GitHub, error) {
+	if tokenFile != "" {
+		provider, _, err := server.GitHubHistoryReader(tokenFile)
+		return provider, err
+	}
+	for _, capability := range catalog.Capabilities {
+		if token := capability.GitHubCredential(); token != "" {
+			provider, err := reviewprovider.NewGitHub(token)
+			if err != nil {
+				return nil, err
+			}
+			provider.SetQuotaTelemetry(reviewprovider.NewGitHubQuota())
+			return provider, nil
+		}
+	}
+	return nil, nil
 }
 
 // pullCounts reads the Project page's counts from GitHub.
