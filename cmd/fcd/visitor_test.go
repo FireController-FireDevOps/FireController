@@ -123,7 +123,7 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 			run("cli", finding("PRIVATE-c1", "Fixed CLI finding", "accepted", fix), finding("PRIVATE-c2", "PRIVATE open CLI finding", "accepted", ""), finding("PRIVATE-c3", "PRIVATE rejected CLI finding", "rejected", ""), finding("PRIVATE-c4", "PRIVATE new CLI finding", "unadjudicated", "")),
 			run("subagent", finding("PRIVATE-s1", "PRIVATE subagent finding", "accepted", fix)),
 		},
-		"attempts": []any{map[string]any{"source_attempt_id": "PRIVATE-attempt", "channel": "cli", "head_sha": head, "state": "completed", "started_at": "", "finished_at": "", "duration_seconds": nil, "source_run_id": "PRIVATE-run-cli", "trigger_id": "PRIVATE-trigger", "provider_review_id": "PRIVATE-review"}},
+		"attempts": []any{map[string]any{"source_attempt_id": "PRIVATE-attempt", "channel": "cli", "head_sha": head, "state": "completed", "started_at": "2026-12-20T00:00:00Z", "finished_at": "2026-12-20T01:00:00Z", "duration_seconds": 3600, "source_run_id": "PRIVATE-run-cli", "trigger_id": "PRIVATE-trigger", "provider_review_id": "PRIVATE-review"}},
 	}}})
 	rows, err := store.DB().Query(`SELECT id,channel FROM review_runs WHERE project_id=?`, visitorProject)
 	if err != nil {
@@ -157,7 +157,7 @@ func (f *visitorFixture) call(method, path string, body any) []byte {
 	r.Header.Set("Idempotency-Key", fmt.Sprintf("visitor-%s-%d", strings.ReplaceAll(path, "/", "-"), f.revision))
 	w := httptest.NewRecorder()
 	f.mux.ServeHTTP(w, r)
-	if w.Code != http.StatusOK {
+	if w.Code >= 300 {
 		f.t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
 	}
 	return w.Body.Bytes()
@@ -165,7 +165,10 @@ func (f *visitorFixture) call(method, path string, body any) []byte {
 
 func (f *visitorFixture) publish(enabled bool, visitors map[string]any) {
 	f.t.Helper()
-	input := map[string]any{"expected_revision": f.revision, "enabled": enabled, "manifest": map[string]any{"slug": "public-project", "description": "Open source.", "visitors": visitors}}
+	input := map[string]any{"expected_revision": f.revision, "enabled": enabled, "manifest": map[string]any{"slug": "public-project", "presentation": map[string]any{"name": "Public project"}, "description": "Open source."}}
+	if visitors != nil {
+		input["manifest"].(map[string]any)["visitors"] = visitors
+	}
 	var preview struct {
 		SHA string `json:"preview_sha256"`
 	}
@@ -273,6 +276,7 @@ func TestVisitorPagesFollowTheirSwitches(t *testing.T) {
 	open("jobs", "active", "blocked", "workers")
 	f.publish(true, map[string]any{"workers": true})
 	f.sql(`INSERT INTO jobs(project_id,id,title,brief,status,revision,created_at,updated_at) VALUES(?,?,'Nobody has this','PRIVATE brief','active',1,'2026-12-20T00:00:00Z','2026-12-20T00:00:00Z')`, visitorProject, visitorJob(6))
+	f.sql(`INSERT INTO job_progress(project_id,job_id,job_revision,summary,next,blocker,evidence_json) VALUES(?,?,1,'','','','[]')`, visitorProject, visitorJob(6))
 	open("workers", "active", "blocked", "finished", "workers", "worker", "roles")
 	if _, body := f.visit(pages["active"]); strings.Contains(body, "Nobody has this") || !strings.Contains(body, "Shown active job") {
 		t.Errorf("Workers alone shows only jobs that somebody has: %s", body)
@@ -312,7 +316,8 @@ func TestSignedInRoutesStillRefuseVisitors(t *testing.T) {
 		if route, _ := permissions.HTTP(pattern); !ok || route.Rule.Level == permissions.Public {
 			continue
 		}
-		path = blank.ReplaceAllString(strings.ReplaceAll(path, "{project_id}", visitorProject), "1")
+		path = strings.NewReplacer("{project_id}", visitorProject, "{issue_id}", "health_issue_"+strings.Repeat("a", 32), "workers/presence", "workers/presence?worker_ids="+visitorAgent).Replace(path)
+		path = blank.ReplaceAllString(path, "1")
 		for _, header := range []string{"", "X-FC-Visitor"} {
 			r := httptest.NewRequest(method, path, strings.NewReader("{}"))
 			if header != "" {
@@ -321,7 +326,9 @@ func TestSignedInRoutesStillRefuseVisitors(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			f.mux.ServeHTTP(w, r)
-			if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "PRIVATE") {
+			// Some changes look at the request's form or origin before who sent it.
+			early := method != http.MethodGet && (w.Code == http.StatusBadRequest || w.Code == http.StatusForbidden)
+			if w.Code != http.StatusUnauthorized && !early || strings.Contains(w.Body.String(), "PRIVATE") {
 				t.Errorf("%s answered %d %s", pattern, w.Code, w.Body)
 			}
 		}
