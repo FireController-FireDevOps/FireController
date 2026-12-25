@@ -286,7 +286,7 @@ jobs:
         timeout-minutes: 5
         run: npx --no-install playwright install chromium
       - name: Smoke embedded browser lifecycle
-        # Four independently bounded Go invocations, plus compile/startup headroom.
+        # Independently bounded Go invocations, plus compile/startup headroom.
         timeout-minutes: 6
         env:
           GH_TOKEN: ${{ github.token }}

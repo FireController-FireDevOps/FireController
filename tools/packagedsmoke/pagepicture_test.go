@@ -388,7 +388,7 @@ func pictureHeadlessShell(root, webapp string) (string, error) {
 
 func pictureBrowserWrapperScript(marker, executable string) string {
 	return fmt.Sprintf("#!/bin/sh\nif [ ! -e %s ]; then : > %s; exec /bin/sleep 60; fi\nexec %s \"$@\"\n",
-		runSelectionShellQuote(marker), runSelectionShellQuote(marker), runSelectionShellQuote(executable))
+		shellQuote(marker), shellQuote(marker), shellQuote(executable))
 }
 
 func TestPictureBrowserWrapperQuotesPaths(t *testing.T) {
@@ -725,4 +725,8 @@ func TestPictureHarnessUsesExactPlaywrightRoot(t *testing.T) {
 	if env[len(env)-1] != "PLAYWRIGHT_BROWSERS_PATH="+root {
 		t.Fatalf("child cache root %v", env)
 	}
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
