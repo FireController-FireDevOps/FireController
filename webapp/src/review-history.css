@@ -309,9 +309,6 @@
 .review-finding-compact-title {
   min-width: 0;
 }
-.review-finding-badges .badge {
-  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
-}
 .review-finding-badges .review-severity-low,
 .review-finding-badges .review-severity-medium {
   background: #fff1d6;

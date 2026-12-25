@@ -274,7 +274,6 @@
 .delivery-job-state .delivery-primary {
   background: var(--fc-accent_soft_background, #f0dfd8);
   color: var(--fc-accent_background, #a51e28);
-  border: 1px solid var(--fc-surface_border, #cfccc7);
 }
 .repository a {
   color: inherit;

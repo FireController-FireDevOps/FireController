@@ -382,8 +382,9 @@ ol {
 }
 .badge {
   display: inline-block;
+  border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
   border-radius: 20px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   font-size: 0.64rem;
   font-weight: 750;
   text-transform: uppercase;
