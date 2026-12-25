@@ -25,12 +25,11 @@ import (
 const base = "/api/v1/public/projects/{slug}/view"
 
 const (
-	copyAge       = 30 * time.Second
-	copyLimit     = 512
-	copyBytes     = 32 << 20
-	answerBytes   = 4 << 20
-	uncachedReads = 2
-	readWait      = 8 * time.Second
+	copyAge     = 30 * time.Second
+	copyLimit   = 512
+	copyBytes   = 32 << 20
+	answerBytes = 4 << 20
+	readWait    = 8 * time.Second
 )
 
 // Index says which pages a visitor can open.
@@ -121,8 +120,17 @@ func jobsOn(a access, r *http.Request) bool {
 	return false
 }
 
-func trimJobs(_ context.Context, _ *Service, a access, r *http.Request, in object) error {
+func trimJobs(ctx context.Context, s *Service, a access, r *http.Request, in object) error {
 	status := r.URL.Query().Get("status")
+	if status == "completed" {
+		visible, err := s.visibleWorkers(ctx, a)
+		if err != nil {
+			return err
+		}
+		if !visible[r.URL.Query().Get("worker_id")] {
+			return notFound()
+		}
+	}
 	keep(in, "items", func(job object) bool {
 		// A job nobody has is on no worker's page, so it needs the Jobs switch.
 		return text(job, "status") == status && text(job, "closed_as") != "dropped" && !a.hidden(text(job, "id")) &&
@@ -132,7 +140,12 @@ func trimJobs(_ context.Context, _ *Service, a access, r *http.Request, in objec
 }
 
 func trimChanges(_ context.Context, _ *Service, a access, _ *http.Request, in object) error {
+	sent := len(list(in, "items"))
 	keep(in, "items", func(change object) bool { return !a.hidden(text(change, "job_id")) })
+	if len(list(in, "items")) < sent {
+		// "Older ones are left out" under a short list would say some are hidden.
+		delete(in, "truncated")
+	}
 	return nil
 }
 
@@ -219,13 +232,13 @@ type Service struct {
 	routes       http.Handler
 	repositories *repositories
 	copies       copies
-	slots        chan struct{}
+	turns        turns
 }
 
 // New answers visitors from routes, the same handler that serves signed-in
 // people. Without repository, PR pages stay off.
 func New(store *core.Store, routes http.Handler, repository RepositoryPublic) *Service {
-	return &Service{store: store, routes: routes, slots: make(chan struct{}, uncachedReads),
+	return &Service{store: store, routes: routes, turns: newTurns(),
 		repositories: &repositories{read: repository, now: time.Now, answers: map[string]*repositoryAnswer{}},
 		copies:       copies{now: time.Now, items: map[string]*answer{}}}
 }
@@ -252,6 +265,7 @@ func (s *Service) access(r *http.Request) (access, error) {
 }
 
 func (s *Service) index(w http.ResponseWriter, r *http.Request) {
+	w = core.ForVisitor(w)
 	w.Header().Set("Cache-Control", "no-store")
 	_, err := core.QueryKeys(r, "validation_failed")
 	var allowed access
@@ -266,6 +280,7 @@ func (s *Service) index(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) serve(w http.ResponseWriter, r *http.Request, wanted read) {
+	w = core.ForVisitor(w)
 	w.Header().Set("Cache-Control", "no-store")
 	query, err := core.QueryKeys(r, "validation_failed", wanted.queries...)
 	if err == nil && len(r.URL.RawQuery) > 12<<10 {
@@ -296,6 +311,15 @@ func (s *Service) answer(r *http.Request, wanted read, allowed access, query url
 	if err != nil {
 		return nil, err
 	}
+	var from place
+	if wanted.item != "" {
+		if from, err = s.place(r, wanted); err != nil {
+			return nil, err
+		}
+		query = cloneQuery(query)
+		query.Del("limit")
+		query.Del("cursor")
+	}
 	// The switches are part of the key, so turning one off takes effect at once.
 	state, err := json.Marshal([]any{allowed.ProjectID, allowed.Revision, allowed.Index, path, query.Encode()})
 	if err != nil {
@@ -305,43 +329,67 @@ func (s *Service) answer(r *http.Request, wanted read, allowed access, query url
 	key := hex.EncodeToString(sum[:])
 	kept, mine := s.copies.claim(key)
 	if mine {
+		turn, ok := s.turns.join(visitorOf(r))
+		if !ok {
+			s.copies.finish(key, kept, content{}, unavailable())
+			return nil, unavailable()
+		}
 		// The read outlives a visitor who leaves, because others may be waiting.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readWait)
 		request := r.Clone(ctx)
 		go func() {
 			defer cancel()
-			body, err := s.fill(request, wanted, allowed, path, query)
-			s.copies.finish(key, kept, body, err)
+			defer turn.leave()
+			found, err := content{}, unavailable()
+			if turn.wait(ctx) {
+				found, err = s.fill(request, wanted, allowed, path, query)
+			}
+			s.copies.finish(key, kept, found, err)
 		}()
 	}
 	select {
 	case <-kept.ready:
-		return kept.body, kept.err
+		if kept.err != nil || wanted.item == "" {
+			return kept.page.body, kept.err
+		}
+		return s.part(kept.page.items, from)
 	case <-r.Context().Done():
 		return nil, unavailable()
 	}
 }
 
-func (s *Service) fill(r *http.Request, wanted read, allowed access, path string, query url.Values) (body []byte, err error) {
+func (s *Service) fill(r *http.Request, wanted read, allowed access, path string, query url.Values) (found content, err error) {
 	defer func() {
 		if recover() != nil {
-			body, err = nil, unavailable()
+			found, err = content{}, unavailable()
 		}
 	}()
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	case <-r.Context().Done():
-		return nil, unavailable()
+	if wanted.item != "" {
+		found.items, err = s.whole(r, wanted, allowed, path, query)
+		return found, err
 	}
 	query = cloneQuery(query)
 	if sealed := query.Get("cursor"); sealed != "" {
 		cursor, err := s.store.OpenVisitorCursor(sealed)
 		if err != nil {
-			return nil, err
+			return content{}, err
 		}
 		query.Set("cursor", cursor)
 	}
+	value, err := s.ask(r, wanted, allowed, path, query)
+	if err != nil {
+		return content{}, err
+	}
+	out, err := filter{s.store, allowed.Index.Slug}.object(value, wanted.shape)
+	if err != nil {
+		return content{}, unavailable()
+	}
+	found.body, err = json.Marshal(out)
+	return found, err
+}
+
+// ask reads one signed-in page and drops what visitors may not know about.
+func (s *Service) ask(r *http.Request, wanted read, allowed access, path string, query url.Values) (object, error) {
 	target := "/api/v1/projects/" + url.PathEscape(allowed.ProjectID) + "/" + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -355,7 +403,7 @@ func (s *Service) fill(r *http.Request, wanted read, allowed access, path string
 		inner.Header.Set(name, value)
 	}
 	response := &capture{header: http.Header{}}
-	s.routes.ServeHTTP(response, inner)
+	s.routes.ServeHTTP(core.ForVisitor(response), inner)
 	if response.overflow {
 		return nil, unavailable()
 	}
@@ -371,17 +419,7 @@ func (s *Service) fill(r *http.Request, wanted read, allowed access, path string
 			return nil, err
 		}
 	}
-	clean := filter{s.store, allowed.Index.Slug}
-	var out object
-	if wanted.shape != "" {
-		out, err = clean.object(value, wanted.shape)
-	} else {
-		out, err = clean.list(value, wanted.item)
-	}
-	if err != nil {
-		return nil, unavailable()
-	}
-	return json.Marshal(out)
+	return value, nil
 }
 
 // publicFailure keeps the kind of failure and none of its private wording.

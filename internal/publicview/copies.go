@@ -8,10 +8,24 @@ import (
 // answer is one page as visitors see it. Its fields are set before ready closes.
 type answer struct {
 	ready chan struct{}
-	body  []byte
+	page  content
 	err   error
 	at    time.Time
 	done  bool
+}
+
+// content is an answer ready to send, or a whole list to send parts of.
+type content struct {
+	body  []byte
+	items []listed
+}
+
+func (p content) size() int {
+	size := len(p.body)
+	for _, item := range p.items {
+		size += len(item.id) + len(item.body)
+	}
+	return size
 }
 
 // copies keeps each page for a short while, so that any number of visitors
@@ -37,11 +51,11 @@ func (c *copies) claim(key string) (*answer, bool) {
 	return fresh, true
 }
 
-func (c *copies) finish(key string, kept *answer, body []byte, err error) {
+func (c *copies) finish(key string, kept *answer, found content, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	kept.body, kept.err, kept.at, kept.done = body, err, c.now(), true
-	c.size += len(body)
+	kept.page, kept.err, kept.at, kept.done = found, err, c.now(), true
+	c.size += found.size()
 	if err != nil {
 		c.drop(key) // The next visitor tries again.
 	}
@@ -51,7 +65,7 @@ func (c *copies) finish(key string, kept *answer, body []byte, err error) {
 
 func (c *copies) drop(key string) {
 	if kept := c.items[key]; kept != nil {
-		c.size -= len(kept.body)
+		c.size -= kept.page.size()
 		delete(c.items, key)
 	}
 }

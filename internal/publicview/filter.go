@@ -112,23 +112,6 @@ func (f filter) value(value any, shape string) (any, error) {
 	return nil, errShape
 }
 
-// list filters a plain page of items, which has no shape of its own.
-func (f filter) list(in object, item string) (object, error) {
-	items, err := f.value(in["items"], item)
-	if err != nil {
-		return nil, err
-	}
-	out := object{"items": items}
-	more, _ := in["has_more"].(bool)
-	out["has_more"] = more
-	if cursor := text(in, "cursor"); cursor != "" {
-		if out["cursor"], err = f.store.SealVisitorCursor(cursor); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
 // alias keeps the kind of the identifier, such as job_, because pages check it.
 func (f filter) alias(id string) string {
 	if id == "" {

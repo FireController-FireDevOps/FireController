@@ -77,13 +77,15 @@ A project's address opens on the first tab that is on: Review queue, Jobs, Worke
 
 **Review pages need a public GitHub repository.** The service asks GitHub every 10 minutes. If the repository is private, gone or replaced by another, its pages stop. If GitHub can't answer, the last yes counts for an hour.
 
-**How it works.** `GET /api/v1/public/projects/{slug}/view` says which pages are open. The pages below it answer from `internal/publicview`, which asks the signed-in route in process and builds a new answer from the table in `fields.go`. That table has a rule for every field; a field without one is never sent, and `TestEveryFieldHasARule` fails until someone decides. Before choosing `show`, ask whether a stranger may read anything an agent or a person could put there. Private IDs are replaced by ones that can't be traced back, and paging cursors are sealed. Nothing from the visitor's request goes along except the listed selectors.
+**How it works.** `GET /api/v1/public/projects/{slug}/view` says which pages are open. The pages below it answer from `internal/publicview`, which asks the signed-in route in process and builds a new answer from the table in `fields.go`. That table has a rule for every field; a field without one is never sent, and `TestEveryFieldHasARule` fails until someone decides. Before choosing `show`, ask whether a stranger may read anything an agent or a person could put there. Paging cursors are sealed, and the IDs of jobs, attempts and findings are replaced by ones that can't be traced back. Worker, review run and snapshot IDs are the real ones, so a page has the same address signed in or out. They open nothing without a sign-in. Nothing from the visitor's request goes along except the listed selectors.
 
-Visitors share one copy of each page for 30 seconds, so many visitors cost one read. A changed switch counts at once. Pages already open read the switches again every minute.
+Lists of jobs and workers are read whole, up to 1,000 items, and cut into pages only after what is hidden is gone. A short page or a "more" that leads nowhere would show that something was left out.
+
+Visitors share one copy of each page for 30 seconds, so many visitors cost one read. Three pages are read at a time, at most two of them for one visitor, who can have 64 waiting; everyone together can have 256. Past that a visitor is told the page is busy. Visitors are told apart by the last address in `X-Forwarded-For`, which the proxy must set to the caller's own address, or else they share one allowance. A refusal to a visitor doesn't count as [overload](instance-health.md). A changed switch counts at once. Pages already open read the switches again every minute.
 
 **In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
 
-Settings with a `visitors` part can't be read by a version from before it. Turn every switch off and show any hidden jobs again before rolling back that far.
+**Going back to release 28 or older** takes two steps. Turn every switch off and show any hidden jobs again, because an older version can't read those settings. Then undo the database step too: this version keeps `public_site` at 2, and an older one doesn't start on that.
 
 ## Shared links
 

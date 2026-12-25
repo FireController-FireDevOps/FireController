@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -368,5 +369,61 @@ func TestVisitorCannotOpenAJobFile(t *testing.T) {
 	}
 	if !bytes.Contains(f.call("GET", "jobs/"+visitorJob(2)+"/files/"+f.file, nil), []byte("PRIVATE caption")) {
 		t.Error("the project's own agent can't read the file")
+	}
+}
+
+// Hidden jobs leave no gap: every page but the last is full, and the last one
+// says that nothing follows.
+func TestVisitorCannotCountHiddenJobs(t *testing.T) {
+	f := newVisitorFixture(t)
+	add := func(n int, title, status, worker string) string {
+		id := visitorJob(n)
+		f.sql(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?,?,'PRIVATE brief',?,?,1,'2026-12-20T00:00:00Z','2026-12-20T00:00:00Z')`, visitorProject, id, title, worker, status)
+		f.sql(`INSERT INTO job_progress(project_id,job_id,job_revision,summary,next,blocker,evidence_json) VALUES(?,?,1,'','','','[]')`, visitorProject, id)
+		return id
+	}
+	// Around the shown ones, and last in every order.
+	hidden := []string{visitorJob(5)}
+	for n, status := range map[int]string{10: "active", 11: "active", 13: "active", 20: "completed", 22: "completed", 23: "completed"} {
+		hidden = append(hidden, add(n, "PRIVATE hidden", status, visitorBusy))
+	}
+	add(12, "Another active job", "active", visitorBusy)
+	add(21, "Another finished job", "completed", visitorBusy)
+	on := maps.Clone(everySwitch)
+	on["hidden_jobs"] = hidden
+	f.publish(true, on)
+	for path, want := range map[string]int{
+		"/jobs?status=active": 2, "/jobs?status=active&worker_id=" + visitorBusy: 2, "/jobs?status=blocked": 1,
+		"/jobs?status=completed&worker_id=" + visitorBusy: 1, "/workers?": 2,
+	} {
+		cursor, seen := "", 0
+		for {
+			code, body := f.visit(path + "&limit=1" + cursor)
+			var page struct {
+				Items   []map[string]any `json:"items"`
+				HasMore bool             `json:"has_more"`
+				Cursor  string           `json:"cursor"`
+			}
+			if err := json.Unmarshal([]byte(body), &page); code != http.StatusOK || err != nil || len(page.Items) != 1 || strings.Contains(body, "PRIVATE") {
+				t.Fatalf("%s: %d %s", path, code, body)
+			}
+			seen++
+			if page.HasMore != (seen < want) || page.HasMore != (page.Cursor != "") {
+				t.Fatalf("%s says more=%t after %d of %d", path, page.HasMore, seen, want)
+			}
+			if !page.HasMore {
+				break
+			}
+			cursor = "&cursor=" + page.Cursor
+		}
+	}
+	// This worker has only a hidden job, so it answers like one that doesn't exist.
+	for _, path := range []string{"/workers/%s", "/jobs?status=completed&worker_id=%s", "/jobs?status=active&worker_id=%s"} {
+		code, body := f.visit(fmt.Sprintf(path, visitorIdle))
+		unknown, other := f.visit(fmt.Sprintf(path, "worker_"+strings.Repeat("f", 32)))
+		request := regexp.MustCompile(`request_[0-9a-f]+`)
+		if code != unknown || request.ReplaceAllString(body, "") != request.ReplaceAllString(other, "") {
+			t.Errorf("%s tells a hidden worker from none: %d %s, %d %s", path, code, body, unknown, other)
+		}
 	}
 }

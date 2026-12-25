@@ -13,6 +13,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
+func forVisitor(answer http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { answer(core.ForVisitor(w), r) }
+}
+
 func (s *Service) Register(mux apiroutes.Registrar, shutdown context.Context) {
 	if shutdown == nil {
 		shutdown = context.Background()
@@ -23,11 +27,12 @@ func (s *Service) Register(mux apiroutes.Registrar, shutdown context.Context) {
 	apiroutes.Private(mux).HandleFunc("PUT "+base, s.applyHTTP)
 	apiroutes.Private(mux).HandleFunc("POST "+base+"/unpublish", s.unpublishHTTP)
 	public := "/api/v1/public/projects/{slug}"
-	apiroutes.Public(mux).HandleFunc("GET /api/v1/public/project-locations/{address}", s.locationHTTP)
-	apiroutes.Public(mux).HandleFunc("GET "+public, s.currentHTTP)
-	apiroutes.Public(mux).HandleFunc("GET "+public+"/history", s.historyHTTP)
-	apiroutes.Public(mux).HandleFunc("GET "+public+"/history/{revision}", s.revisionHTTP)
+	apiroutes.Public(mux).HandleFunc("GET /api/v1/public/project-locations/{address}", forVisitor(s.locationHTTP))
+	apiroutes.Public(mux).HandleFunc("GET "+public, forVisitor(s.currentHTTP))
+	apiroutes.Public(mux).HandleFunc("GET "+public+"/history", forVisitor(s.historyHTTP))
+	apiroutes.Public(mux).HandleFunc("GET "+public+"/history/{revision}", forVisitor(s.revisionHTTP))
 	apiroutes.Public(mux).HandleFunc("GET "+public+"/events", func(w http.ResponseWriter, r *http.Request) {
+		w = core.ForVisitor(w)
 		ctx, cancel := context.WithCancel(r.Context())
 		stop := context.AfterFunc(shutdown, cancel)
 		defer func() { stop(); cancel() }()

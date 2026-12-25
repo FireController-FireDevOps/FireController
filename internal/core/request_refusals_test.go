@@ -33,3 +33,16 @@ func TestOverloadedResponsesSkipAbandonedRequests(t *testing.T) {
 		t.Fatal("a refusal its caller received was not counted", n)
 	}
 }
+
+// Anyone can keep the public pages busy, so that must not open the alert.
+func TestOverloadedResponsesSkipVisitors(t *testing.T) {
+	before := OverloadedResponses()
+	handler := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		WriteError(ForVisitor(w), Fail("overloaded", "busy", http.StatusServiceUnavailable))
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/public", nil))
+	if n := OverloadedResponses() - before; w.Code != http.StatusServiceUnavailable || n != 0 {
+		t.Fatal("a visitor's refusal was counted", w.Code, n)
+	}
+}

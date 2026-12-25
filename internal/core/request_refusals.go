@@ -40,6 +40,9 @@ func refusalLogAllowed(now time.Time) bool {
 // ends in the same 503, which nobody receives, so it is logged as abandoned
 // but is no overload.
 func observeOverloadedResponse(w http.ResponseWriter, cause error) {
+	if toVisitor(w) {
+		return
+	}
 	request, started := observedRequest(w)
 	abandoned := request != nil && request.Context().Err() != nil
 	if !abandoned {
@@ -61,6 +64,28 @@ func observeOverloadedResponse(w http.ResponseWriter, cause error) {
 	case mutationOverloadLogs <- string(body):
 	default:
 	}
+}
+
+type visitorWriter struct{ http.ResponseWriter }
+
+func (w visitorWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// ForVisitor marks an answer to a signed-out visitor. Its refusals are neither
+// counted nor logged as overload, or anyone could set off a health alert.
+func ForVisitor(w http.ResponseWriter) http.ResponseWriter { return visitorWriter{w} }
+
+func toVisitor(w http.ResponseWriter) bool {
+	for w != nil {
+		if _, ok := w.(visitorWriter); ok {
+			return true
+		}
+		wrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		w = wrapper.Unwrap()
+	}
+	return false
 }
 
 // observedRequest finds the request CompressJSON holds for this response,
