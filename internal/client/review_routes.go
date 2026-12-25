@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // ReviewFindingRoute is receiver state attached to a stored source finding.

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/inbox"
-	"github.com/benhook1013/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 )
 
 func TestChangedBranchFailureAfterManualCloseHasSingleContactOpening(t *testing.T) {

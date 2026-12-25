@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/retention"
-	"github.com/benhook1013/FireController/internal/reviewexec"
-	"github.com/benhook1013/FireController/internal/reviewruntime"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/retention"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 )
 
 func startRetentionWorker(ctx context.Context, store *core.Store, dataDir string, cfg retention.Config, stderr io.Writer) <-chan struct{} {

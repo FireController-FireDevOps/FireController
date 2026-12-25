@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

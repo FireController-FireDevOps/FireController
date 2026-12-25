@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

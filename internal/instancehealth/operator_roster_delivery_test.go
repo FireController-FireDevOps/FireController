@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/instancehealth"
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func TestHealthRosterDeliversUncleanRestartToEachOperator(t *testing.T) {

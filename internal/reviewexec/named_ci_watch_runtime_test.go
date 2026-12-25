@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/jobs"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 type syntheticNamedCIReader struct {

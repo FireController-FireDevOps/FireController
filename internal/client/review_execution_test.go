@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 const executionOperationID = "review_operation_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

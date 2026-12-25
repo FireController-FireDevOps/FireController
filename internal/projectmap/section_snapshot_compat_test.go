@@ -3,7 +3,7 @@ package projectmap_test
 import (
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
 func TestMapSnapshotKeepsNonUniqueSectionLookupAndRepeatedTitles(t *testing.T) {

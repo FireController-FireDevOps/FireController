@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func TestCoordinationCatalogStartupAndBackupAdmitTextAndOrdinaryMessageLookup(t *testing.T) {

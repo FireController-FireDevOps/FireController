@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/instancehealth"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 type terminalBranchReadFixture struct {

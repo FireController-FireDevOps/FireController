@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 func TestRoleHistoryIncludesLastWritableRevision(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func pendingRecoveryAdvance(t *testing.T, f *attemptFixture, a Attempt, state, reason, external string) Attempt {

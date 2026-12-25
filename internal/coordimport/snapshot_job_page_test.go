@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 )
 
 func TestPreparedSnapshotKeepsOrdinaryJobsAcrossMappingPages(t *testing.T) {

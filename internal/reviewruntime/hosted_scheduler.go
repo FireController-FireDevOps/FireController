@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 const hostedRecoveryInterval = 15 * time.Second

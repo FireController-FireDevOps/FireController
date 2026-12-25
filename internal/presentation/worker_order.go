@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/presentationmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
 )
 
 // WorkerOrderJSON reads the optional presentation module inside the caller's

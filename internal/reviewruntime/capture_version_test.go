@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/reviewprocess"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprocess"
 )
 
 func TestCaptureExitEnvelopeVersions(t *testing.T) {

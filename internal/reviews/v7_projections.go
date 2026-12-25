@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // BuildInstalledV7Projections derives the current review indexes from the

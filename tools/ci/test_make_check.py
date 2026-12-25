@@ -8,7 +8,7 @@ from pathlib import Path
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
 
 DOCS_GO_STEP = "go test -count=1 -run ^TestDocumentedCommandsAndToolsExist$ ./internal/cli"
-BUDGET_PACKAGE = "github.com/benhook1013/FireController/internal/reviewruntime"
+BUDGET_PACKAGE = "github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 BUDGET_TEST = "TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart"
 BUDGET_STEPS = (
     "go list ./...",

@@ -5,8 +5,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/reviewtiers"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewtiers"
 )
 
 type policyHTTPRequest struct {

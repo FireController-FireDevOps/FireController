@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func TestWakeApprovalInventoryCurrentAndPredecessor(t *testing.T) {

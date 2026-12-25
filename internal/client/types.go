@@ -1,7 +1,7 @@
 // Package client provides explicitly bound service calls.
 package client
 
-import "github.com/benhook1013/FireController/internal/jobblocker"
+import "github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 
 type Error struct {
 	Code           string `json:"code"`

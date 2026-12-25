@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func TestChangesListEachNoteOnTheDayItWasWritten(t *testing.T) {

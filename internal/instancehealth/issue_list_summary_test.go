@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 )
 
 func TestHealthIssueListShowsCompleteOpenSummary(t *testing.T) {

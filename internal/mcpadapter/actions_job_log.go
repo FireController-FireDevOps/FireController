@@ -3,7 +3,7 @@ package mcpadapter
 import (
 	"encoding/json"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func actionsJobLogArguments(raw json.RawMessage) (arguments, error) {

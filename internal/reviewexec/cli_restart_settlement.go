@@ -8,7 +8,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // CLIRestartSettlementReason marks a CLI result that a daemon restart cut off.

@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // BuildInstalledV7Policies preserves retained policy revisions and fills the

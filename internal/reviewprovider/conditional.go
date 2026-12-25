@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const conditionalMaxEntries = 256

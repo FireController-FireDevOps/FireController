@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/healthidentity"
+	"github.com/FireController-FireDevOps/FireController/internal/healthidentity"
 )
 
 // StuckWork is an optional read-only projection. Its links never replace or

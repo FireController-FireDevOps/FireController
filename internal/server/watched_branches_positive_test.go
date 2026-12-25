@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func TestWatchedBranchesExplicitZeroReplayAndActiveInventory(t *testing.T) {

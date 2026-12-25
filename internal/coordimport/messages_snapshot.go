@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
 
 func validateMessageSnapshot(ctx context.Context, db SnapshotReader, state map[string]int64, snapshotTx *sql.Tx) error {

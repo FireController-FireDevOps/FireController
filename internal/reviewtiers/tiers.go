@@ -1,7 +1,7 @@
 // Package reviewtiers defines the bounded project sizing contract.
 package reviewtiers
 
-import "github.com/benhook1013/FireController/internal/strictjson"
+import "github.com/FireController-FireDevOps/FireController/internal/strictjson"
 
 type Tier struct {
 	MaxFiles  int64 `json:"max_files"`

@@ -11,7 +11,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 const activityRowLimit = 10000

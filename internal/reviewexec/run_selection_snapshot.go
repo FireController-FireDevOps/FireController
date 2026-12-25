@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/reviews"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // ValidateSelectionSnapshot checks retained finite-run bindings without current

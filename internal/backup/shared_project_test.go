@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 // All accepted data comes through the canonical project/job/summary handlers.

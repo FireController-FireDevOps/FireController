@@ -2,7 +2,7 @@ package search
 
 import (
 	"encoding/json"
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"testing"
 )
 

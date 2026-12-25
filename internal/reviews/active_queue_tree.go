@@ -9,7 +9,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/benhook1013/FireController/internal/reviewqueueprojection"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewqueueprojection"
 )
 
 func projectionNodeReader(ctx context.Context, q HistoryQuery, project string) reviewqueueprojection.SQLTree {
