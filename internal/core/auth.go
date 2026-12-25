@@ -123,6 +123,9 @@ func (s *Store) ScopeWithLifetime(r *http.Request, permission string, lifetime c
 	if permission != "read" && permission != "write" {
 		return Scope{}, Fail("forbidden", "The requested permission is unavailable.", 403)
 	}
+	if scope, visiting, err := s.visitorScope(r, permission); visiting {
+		return scope, err
+	}
 	scope, err := s.authenticate(r)
 	if err != nil {
 		return Scope{}, err
@@ -224,6 +227,9 @@ func (s *Store) checkExpectedInstance(r *http.Request) error {
 }
 
 func (s *Store) authorize(ctx context.Context, q rowsQuerier, scope Scope, permission string) error {
+	if scope.visitor {
+		return checkVisitor(ctx, q, scope, permission)
+	}
 	if scope.sessionProject != "" || scope.readOnly {
 		if scope.expiresAt.IsZero() || !time.Now().Before(scope.expiresAt) {
 			return Fail("unauthorized", "The browser session has expired; connect again.", 401)

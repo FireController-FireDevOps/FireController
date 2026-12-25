@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ const (
 	MaxLinks         = 12 // per selected link collection, matching project maps
 	MaxMilestones    = 20
 	MaxChannelRounds = 100
+	MaxHiddenJobs    = 500
 	// Counts and milliseconds must remain exact in browser JSON numbers.
 	maxJSONInteger = 1<<53 - 1
 )
@@ -101,6 +104,44 @@ type WorkerRef struct {
 	Label    string `json:"label"`
 }
 
+// Visitors picks which pages of the project a signed-out visitor can look at.
+// Everything is off until a manager switches it on. HiddenJobs keeps single
+// jobs out of every one of those pages.
+type Visitors struct {
+	Reviews        bool     `json:"reviews,omitempty"`
+	HostedFindings bool     `json:"hosted_findings,omitempty"`
+	CLIFindings    bool     `json:"cli_findings,omitempty"`
+	Changes        bool     `json:"changes,omitempty"`
+	Jobs           bool     `json:"jobs,omitempty"`
+	Workers        bool     `json:"workers,omitempty"`
+	HiddenJobs     []string `json:"hidden_jobs,omitempty"`
+}
+
+func normalizeVisitors(in *Visitors) (*Visitors, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := *in
+	if len(in.HiddenJobs) > MaxHiddenJobs {
+		return nil, invalidModel()
+	}
+	out.HiddenJobs = slices.Clone(in.HiddenJobs)
+	slices.Sort(out.HiddenJobs)
+	out.HiddenJobs = slices.Compact(out.HiddenJobs)
+	for _, job := range out.HiddenJobs {
+		if !jobIDPattern.MatchString(job) {
+			return nil, invalidModel()
+		}
+	}
+	if len(out.HiddenJobs) == 0 {
+		out.HiddenJobs = nil
+	}
+	if reflect.DeepEqual(out, Visitors{}) {
+		return nil, nil
+	}
+	return &out, nil
+}
+
 // Manifest is a complete approved editorial selection. It carries no private
 // source revision, worker identity, repository binding or publication clock.
 type Manifest struct {
@@ -115,6 +156,7 @@ type Manifest struct {
 	JobRefs      []JobRef                 `json:"job_refs,omitempty"`
 	MapRefs      []MapRef                 `json:"map_refs,omitempty"`
 	WorkerRefs   []WorkerRef              `json:"worker_refs,omitempty"`
+	Visitors     *Visitors                `json:"visitors,omitempty"`
 }
 
 // RoundFacts is a narrow input boundary for retained review summaries. Key is
@@ -244,6 +286,9 @@ func normalizeManifest(in Manifest, retained bool) (Manifest, error) {
 	}
 	out := Manifest{Slug: in.Slug, Presentation: presentation, Description: in.Description, ProjectMap: make([]Card, len(in.ProjectMap)), Progress: make([]Card, len(in.Progress)), WorkerLanes: make([]WorkerLane, len(in.WorkerLanes)), Reviews: make([]EnrolledReview, len(in.Reviews)), JobRefs: make([]JobRef, len(in.JobRefs)), MapRefs: make([]MapRef, len(in.MapRefs)), WorkerRefs: make([]WorkerRef, len(in.WorkerRefs))}
 	if out.Links, err = normalizeLinks(in.Links); err != nil {
+		return Manifest{}, err
+	}
+	if out.Visitors, err = normalizeVisitors(in.Visitors); err != nil {
 		return Manifest{}, err
 	}
 	keys := make(map[string]bool)

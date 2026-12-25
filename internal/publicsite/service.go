@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -301,7 +302,8 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 			return nil, conflict(r.revision)
 		}
 		data, _ := json.Marshal(input.Manifest)
-		if input.Enabled {
+		// Changing only what visitors can look at says nothing about the text.
+		if input.Enabled && !(r.enabled && r.confirmed != "" && onlyVisitorsChanged(r.manifest, input.Manifest)) {
 			r.confirmed = time.Now().UTC().Format(time.RFC3339Nano)
 		}
 		if found && r.manifest == string(data) && r.enabled == input.Enabled {
@@ -356,6 +358,17 @@ func (s *Service) Apply(ctx context.Context, scope core.Scope, key string, input
 		}
 		return Receipt{r.revision, "updated"}, nil
 	})
+}
+
+func onlyVisitorsChanged(stored string, next Manifest) bool {
+	before, err := publicsitemodel.DecodeRetainedManifest([]byte(stored))
+	if err != nil || reflect.DeepEqual(before.Visitors, next.Visitors) {
+		return false
+	}
+	before.Visitors, next.Visitors = nil, nil
+	old, _ := json.Marshal(before)
+	now, _ := json.Marshal(next)
+	return string(old) == string(now)
 }
 
 func (s *Service) Unpublish(ctx context.Context, scope core.Scope, key string, revision int64) (json.RawMessage, error) {

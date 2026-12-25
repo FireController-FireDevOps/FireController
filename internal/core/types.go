@@ -32,6 +32,8 @@ type Scope struct {
 	// allowArchived lets project archive restore and deletion act on an
 	// archived (read-only) project. Nothing else sets it.
 	allowArchived bool
+	// visitor marks a signed-out read of a published project. See WithVisitor.
+	visitor bool
 }
 
 type Mutation struct {
