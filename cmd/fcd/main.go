@@ -355,12 +355,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnosticError(stderr, err)
 			return 3
 		}
-		counts, _, err := server.GitHubHistoryReader(*tokenFile)
-		if err != nil {
-			diagnosticError(stderr, err)
-			return 3
+		// GitHub answers these counts only with a login.
+		if *tokenFile != "" {
+			counts, _, err := server.GitHubHistoryReader(*tokenFile)
+			if err != nil {
+				diagnosticError(stderr, err)
+				return 3
+			}
+			pulls = projectmap.NewPullCounts(pullCounts(counts))
 		}
-		pulls = projectmap.NewPullCounts(pullCounts(counts))
 		if *historyEnabled {
 			historyProvider, historyFingerprint, err = server.GitHubHistoryReader(*tokenFile)
 			if err != nil {
