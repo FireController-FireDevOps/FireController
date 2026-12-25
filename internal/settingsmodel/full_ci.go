@@ -15,10 +15,7 @@ type FullCISet struct {
 	Status   string `json:"status"`
 }
 
-// MaxFullCISets bounds settings.review.full_ci_more.
-const MaxFullCISets = 4
-
-var errFullCISets = errors.New("settings.review.full_ci_more must be a JSON list of up to 4 {workflow,label,status} with distinct labels and statuses")
+var errFullCISets = errors.New("settings.review.full_ci_more must be a JSON list of {workflow,label,status} with distinct labels and statuses")
 
 // ParseFullCISets reads settings.review.full_ci_more; empty means none.
 func ParseFullCISets(value string) ([]FullCISet, error) {
@@ -28,7 +25,7 @@ func ParseFullCISets(value string) ([]FullCISet, error) {
 	dec := json.NewDecoder(bytes.NewReader([]byte(value)))
 	dec.DisallowUnknownFields()
 	var sets []FullCISet
-	if dec.Decode(&sets) != nil || dec.More() || len(sets) == 0 || len(sets) > MaxFullCISets {
+	if dec.Decode(&sets) != nil || dec.More() || len(sets) == 0 {
 		return nil, errFullCISets
 	}
 	labels, statuses := map[string]bool{}, map[string]bool{}

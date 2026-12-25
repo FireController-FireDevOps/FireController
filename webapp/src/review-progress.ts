@@ -310,7 +310,7 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
   )
     return false;
   if (Object.hasOwn(value, 'place') || Object.hasOwn(value, 'place_behind')) {
-    if (!natural(value.place) || value.place < 1 || value.place > 100) return false;
+    if (!natural(value.place) || value.place < 1) return false;
     if (value.place === 1 ? value.place_behind !== undefined : !progressPulls([value.place_behind])) return false;
   }
   if (

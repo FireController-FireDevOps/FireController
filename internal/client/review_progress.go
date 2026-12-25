@@ -240,7 +240,7 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 				plain.QueueAheadPullNumber = 0
 				wait = &plain
 			}
-			if lane.Place < 0 || lane.Place > 100 || (lane.Place > 1) != (lane.PlaceBehind != 0) || lane.PlaceBehind != 0 && !validPullNumber(lane.PlaceBehind) {
+			if lane.Place < 0 || (lane.Place > 1) != (lane.PlaceBehind != 0) || lane.PlaceBehind != 0 && !validPullNumber(lane.PlaceBehind) {
 				return ReviewProgress{}, invalidResponse()
 			}
 			if lane.Channel != []string{"hosted", "cli"}[j] || lane.Used < 0 || lane.Pending < 0 || lane.PendingExecution == nil || lane.PendingAdjudication == nil ||

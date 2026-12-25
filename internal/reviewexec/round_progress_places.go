@@ -72,7 +72,7 @@ func (e *Engine) addWaitingPlaces(ctx context.Context, tx *sql.Tx, project strin
 				return
 			}
 			if err != nil || !waits {
-				continue // An unreadable record cannot start a review either.
+				continue // What stops this read also stops dispatch.
 			}
 			place++
 			if row, asked := rows[number]; asked {
@@ -104,7 +104,8 @@ func laneWaits(ctx context.Context, tx *sql.Tx, project string, repository, numb
 		stamp(), project, number, channel).Scan(&started, &delayed, &queued); err != nil || started || delayed {
 		return false, err
 	}
-	progress, err := channelProgress(ctx, tx, project, repository, number, channel)
+	// Like dispatch, pass over an earlier result that cannot be read.
+	progress, _, err := owedReviewProgress(ctx, tx, project, repository, number, channel)
 	if err != nil || progress.RoundsConfigured && progress.RoundsComplete {
 		return false, err
 	}

@@ -120,7 +120,7 @@
     "write_authority": {
       "project": "project_admin"
     },
-    "description": "More full-CI sets beside the one the three settings above name, as JSON, for example [{\"workflow\":\"smoke.yml\",\"label\":\"run-smoke\",\"status\":\"Smoke\"}]. Each works the same way on its own: when a queued PR's reviews close while the head's status is pending, FireController adds that label and reruns that workflow. Up to 4 sets, with labels and statuses distinct from each other and from the first set. Empty means none.",
+    "description": "More full-CI sets beside the one the three settings above name, as JSON, for example [{\"workflow\":\"smoke.yml\",\"label\":\"run-smoke\",\"status\":\"Smoke\"}]. Each works the same way on its own: when a queued PR's reviews close while the head's status is pending, FireController adds that label and reruns that workflow. As many sets as fit in 240 bytes, usually up to three, with labels and statuses distinct from each other and from the first set. Empty means none.",
     "default": "",
     "values": [],
     "scopes": [
