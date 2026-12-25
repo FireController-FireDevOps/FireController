@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/45dbcb1cbac81d9da8e10179ee6164b9b7123b0a/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/71b57774a28f1e70d3f21e04b8fc6da1be0da0f7/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -82,6 +82,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/map/imports/{source_key}` | private | manager | |
 | `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history` | private | manager | |
 | `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history/{revision}` | private | manager | |
+| `GET /api/v1/projects/{project_id}/map/overview` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events/stream` | client | read | A host query parameter requires a native project-management bearer. |
 | `GET /api/v1/projects/{project_id}/messages/{message_id}` | client | read | |
@@ -181,6 +182,18 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/public/projects/{slug}/events` | public | public | |
 | `GET /api/v1/public/projects/{slug}/history` | public | public | |
 | `GET /api/v1/public/projects/{slug}/history/{revision}` | public | public | |
+| `GET /api/v1/public/projects/{slug}/view` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/changes` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/jobs` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/map/overview` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}/runs` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/queue` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/rounds/progress` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/runs/{run_id}` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/roles` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/workers` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/workers/{worker_id}` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/checklist/items/{item_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` | client | write | |
@@ -410,6 +423,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `map_import_preview` | manager | |
 | `map_import_read` | manager | |
 | `map_import_revision_read` | manager | |
+| `map_overview_read` | read | |
 | `milestone_list` | read | |
 | `milestone_read` | read | |
 | `milestone_update` | write | |

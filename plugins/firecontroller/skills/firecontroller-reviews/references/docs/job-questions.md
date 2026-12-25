@@ -68,17 +68,19 @@ The open project updates live. Questions in other projects are read again once a
 
 ## On a phone
 
-In their inbox a user can turn on notifications for the device they are using. Each new question then sends one notification, with or without a sound, and the app's icon shows how many questions need an answer. Tapping the notification opens the inbox with that question at the top of the screen, also when it has been answered since.
+In their inbox a user can turn on notifications for the device they are using. Each new question and each new [reply to a message they sent](page-questions.md#reading-replies) then sends a notification, with or without a sound, and the app's icon shows how many questions need an answer. Replies don't count in that number. Tapping the notification opens the inbox with that question at the top of the screen, also when it has been answered since. For a reply it opens that conversation.
 
 - It works on an iPhone or iPad with iOS 26 or later, when the site is opened from its Home Screen icon. An older icon may need adding again. Other browsers and ordinary browser windows don't get the switch.
 - One icon covers every project the user can change. Each Home Screen icon and each device is set up on its own, so two icons on one phone notify twice.
 - There is no choice for the number alone, because Apple shows every notification.
-- While the app is open the number is always current. While it is closed only a new question changes it, because Apple allows no update without a notification. So it can stay too high after questions are answered elsewhere, until the app is opened.
-- Opening the app, or coming back to it, also clears this device's notifications for questions that are settled, wherever they were answered. This uses an empty background script, `/notifications.js`, which keeps no pages. If it fails, notifications still arrive and the user clears them by hand.
+- While the app is open the number is always current. While it is closed only a new question or reply updates it, because Apple allows no update without a notification. So it can stay too high after questions are answered elsewhere, until the app is opened.
+- Opening the app, or coming back to it, also clears this device's notifications for questions that are settled and replies that are read, wherever that was done. This uses an empty background script, `/notifications.js`, which keeps no pages. If it fails, notifications still arrive and the user clears them by hand.
 - A follow-up on an existing question changes the number the next time the app opens or a new question arrives, without a notification of its own.
-- A notification is saved with its question and sent straight away. If Apple can't be reached it is tried again for an hour, then dropped, and the inbox says the last one failed. It isn't sent if the question was answered or withdrawn first.
+- Replies wait 30 to 60 seconds, so several close together in one conversation make one notification, with the newest. A reply that is read by then sends none. Questions aren't gathered: each sends its own, straight away.
+- Agents not answering, closed messages, automatic notices and messages between agents don't notify.
+- A notification is saved with its question or reply. If Apple can't be reached it is tried again for an hour, then dropped, and the inbox says the last one failed. It isn't sent if the question was answered or withdrawn first, or the reply was read.
 - Access is checked again right before each notification leaves.
-- The message is encrypted for that one device. It holds the agent's name, the project's name and the start of the question.
+- The message is encrypted for that one device. It holds the agent's name, the project's name and the start of the question or reply.
 - A question for everyone notifies each person on the project. Someone who can no longer change the project gets nothing. Signing out turns the device off. A sign-in that simply runs out leaves it on, so questions still arrive.
 - FireController sends only to Apple's push service (`*.push.apple.com`), so its host needs outbound HTTPS there. The signing key comes from the instance's own key; there is nothing to set up.
 

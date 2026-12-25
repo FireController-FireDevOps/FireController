@@ -32,7 +32,7 @@ The sender is a "Page questions" worker that FireController creates per project 
 
 ## Reading replies
 
-A new reply shows in the person's [inbox](job-questions.md#where-it-shows) under "Replies to you", from every project their login can change. It doesn't notify and isn't in the number on the tab, which counts only questions that need an answer. It stays there until the person presses **Mark as read** or writes back. Both clear exactly the replies that were on the screen, so any other stays new. An unread reply is always shown with the message it answers, however old, on the page and in the inbox.
+A new reply shows in the person's [inbox](job-questions.md#where-it-shows) under "Replies to you", from every project their login can change. It [notifies the person's phone](job-questions.md#on-a-phone) when they turned that on. It isn't in the number on the tab or the app's icon, which counts only questions that need an answer. It stays there until the person presses **Mark as read** or writes back. Both clear exactly the replies that were on the screen, so any other stays new. An unread reply is always shown with the message it answers, however old, on the page and in the inbox.
 
 [Retention](database-retention.md) keeps a conversation with an unread reply, however old, while its person can still change the project.
 
@@ -43,4 +43,4 @@ A new reply shows in the person's [inbox](job-questions.md#where-it-shows) under
 - `POST /api/v1/projects/{project_id}/page-questions/read` (browser session, project write) takes `{project_id, conversation_id, reply_ids}`: the unread replies the person was shown.
 - Unread replies are in `replies` of [`GET …/my-questions`](job-questions.md#api): the newest hundred conversations, each with `to` as above. `replies_more` is true when there are others.
 
-Each message, move, reply, close and read adds a `page_question.changed` event to the project feed. `page_questions` links a message to its page, `page_question_people` a conversation to its person, and `page_replies` a reply to its message with the unread and late marks. Retention removes them with the conversation.
+Each message, move, reply, close and read adds a `page_question.changed` event to the project feed. `reply_pushes` holds the notifications still to send. `page_questions` links a message to its page, `page_question_people` a conversation to its person, and `page_replies` a reply to its message with the unread and late marks. Retention removes them with the conversation.
