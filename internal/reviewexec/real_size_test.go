@@ -172,7 +172,7 @@ func TestRepeatedReviewReadsStaySmallAtRealSize(t *testing.T) {
 			must(err)
 		}},
 		{"round progress with lane status", 3000, func() {
-			_, err := f.e.readRoundProgress(t.Context(), scope, []int64{2}, roundProgressView{stages: true, queueDetails: true, activity: true, sourceRetry: true, replyWait: true, queuedSince: true, fixes: true, incomingRoutes: true})
+			_, err := f.e.readRoundProgress(t.Context(), scope, []int64{2}, roundProgressView{stages: true, queueDetails: true, activity: true, sourceRetry: true, replyWait: true, queuedSince: true, fixes: true, incomingRoutes: true, confirmedStart: true, queuePlace: true})
 			must(err)
 		}},
 		{"queue page", 1000, func() { page("queue?limit=20&view=recent&include_merge_status=true") }},

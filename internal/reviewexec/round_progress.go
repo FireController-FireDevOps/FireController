@@ -20,27 +20,31 @@ type RoundProgressChannel struct {
 	CancelledWait           *CancelledWait      `json:"cancelled_wait,omitempty"`
 	Wait                    *OperationWait      `json:"wait,omitempty"`
 	// WaitChatLimit marks Wait as a wait for CodeRabbit's chat limit.
-	WaitChatLimit               bool                  `json:"wait_chat_limit,omitempty"`
-	Queue                       *QueuedReviewPosition `json:"queue,omitempty"`
-	SourceRetry                 *SourceRetry          `json:"source_retry,omitempty"`
-	ReplyWait                   *HostedReplyWait      `json:"reply_wait,omitempty"`
-	Channel                     string                `json:"channel"`
-	Configured                  bool                  `json:"configured"`
-	Revision                    int64                 `json:"revision"`
-	Epoch                       int64                 `json:"epoch"`
-	Closed                      bool                  `json:"closed"`
-	Minimum                     int64                 `json:"minimum"`
-	Maximum                     int64                 `json:"maximum"`
-	MaximumUnbounded            bool                  `json:"maximum_unbounded,omitempty"`
-	Taper                       int64                 `json:"taper"`
-	Used                        int64                 `json:"used"`
-	Dry                         int64                 `json:"dry"`
-	Tapered                     bool                  `json:"tapered"`
-	Pending                     int64                 `json:"pending"`
-	PendingExecution            *int64                `json:"pending_execution,omitempty"`
-	RetainedAdjudicationPending bool                  `json:"retained_adjudication_pending,omitempty"`
-	FixesPending                bool                  `json:"fixes_pending,omitempty"`
-	PendingAdjudication         *int64                `json:"pending_adjudication,omitempty"`
+	WaitChatLimit bool                  `json:"wait_chat_limit,omitempty"`
+	Queue         *QueuedReviewPosition `json:"queue,omitempty"`
+	// Place is this lane's place among the PRs waiting for a review, requested
+	// or not, and PlaceBehind the PR right before it. Zero when it isn't waiting.
+	Place                       int64            `json:"place,omitempty"`
+	PlaceBehind                 int64            `json:"place_behind,omitempty"`
+	SourceRetry                 *SourceRetry     `json:"source_retry,omitempty"`
+	ReplyWait                   *HostedReplyWait `json:"reply_wait,omitempty"`
+	Channel                     string           `json:"channel"`
+	Configured                  bool             `json:"configured"`
+	Revision                    int64            `json:"revision"`
+	Epoch                       int64            `json:"epoch"`
+	Closed                      bool             `json:"closed"`
+	Minimum                     int64            `json:"minimum"`
+	Maximum                     int64            `json:"maximum"`
+	MaximumUnbounded            bool             `json:"maximum_unbounded,omitempty"`
+	Taper                       int64            `json:"taper"`
+	Used                        int64            `json:"used"`
+	Dry                         int64            `json:"dry"`
+	Tapered                     bool             `json:"tapered"`
+	Pending                     int64            `json:"pending"`
+	PendingExecution            *int64           `json:"pending_execution,omitempty"`
+	RetainedAdjudicationPending bool             `json:"retained_adjudication_pending,omitempty"`
+	FixesPending                bool             `json:"fixes_pending,omitempty"`
+	PendingAdjudication         *int64           `json:"pending_adjudication,omitempty"`
 	// UnreadReviews marks a Hosted lane held by a finished review that could
 	// not be imported and awaits an agent decision (recover or release).
 	UnreadReviews bool `json:"unread_reviews,omitempty"`
@@ -107,7 +111,7 @@ func (e *Engine) ReadRoundProgressStages(ctx context.Context, scope core.Scope, 
 }
 
 type roundProgressView struct {
-	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, confirmedStart, hostedCooldown, chatLimit, activity, sourceRetry, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, unreadable bool
+	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, confirmedStart, queuePlace, hostedCooldown, chatLimit, activity, sourceRetry, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, unreadable bool
 }
 
 func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, view roundProgressView) (RoundProgress, error) {
@@ -120,7 +124,7 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 	err := e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
 		var queueConfig Configuration
 		var queueRevision int64
-		if view.queueDetails || view.hostedCooldown {
+		if view.queueDetails || view.hostedCooldown || view.queuePlace {
 			queueConfig, queueRevision, _ = readConfiguration(ctx, tx, scope.ProjectID)
 		}
 		if view.hostedLaneHold && queueRevision > 0 {
@@ -168,12 +172,17 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 			}
 			out.Items = append(out.Items, item)
 		}
-		if view.queueDetails && queueRevision > 0 {
+		if (view.queueDetails || view.queuePlace) && queueRevision > 0 {
 			// Preserve the actual wait and round status if optional tooltip
 			// details cannot finish within this read's remaining budget.
 			if deadline, ok := ctx.Deadline(); ok {
 				detailsCtx, cancel := context.WithDeadline(ctx, deadline.Add(-100*time.Millisecond))
-				e.addQueuedReviewPositions(detailsCtx, tx, scope.ProjectID, queueConfig, queueRevision, out.Items, view.queueCount)
+				if view.queueDetails {
+					e.addQueuedReviewPositions(detailsCtx, tx, scope.ProjectID, queueConfig, queueRevision, out.Items, view.queueCount)
+				}
+				if view.queuePlace {
+					e.addWaitingPlaces(detailsCtx, tx, scope.ProjectID, queueConfig, out.Items)
+				}
 				cancel()
 			}
 		}

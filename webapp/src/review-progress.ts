@@ -68,6 +68,10 @@ export interface ReviewRoundProgress {
   unread_reviews?: boolean;
   wait?: ReviewOperationWait;
   queue?: ReviewQueueDetails;
+  /** The lane's place among the PRs waiting for a review, requested or not. */
+  place?: number;
+  /** The waiting PR right before it. */
+  place_behind?: number;
   cancelled_wait?: ReviewCancelledWait;
   activity_evidence?: ReviewActivityEvidence;
   abandoned_hosted_activity?: ReviewActivityEvidence[];
@@ -305,6 +309,10 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
     (!validQueueDetails(value.queue) || !natural(value.pending_execution) || value.pending_execution < 1)
   )
     return false;
+  if (Object.hasOwn(value, 'place') || Object.hasOwn(value, 'place_behind')) {
+    if (!natural(value.place) || value.place < 1 || value.place > 100) return false;
+    if (value.place === 1 ? value.place_behind !== undefined : !progressPulls([value.place_behind])) return false;
+  }
   if (
     Object.hasOwn(value, 'cancelled_wait') &&
     (!Object.hasOwn(value, 'pending_execution') || !validCancelledWait(value.cancelled_wait))

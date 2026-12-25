@@ -108,8 +108,14 @@ open('Earlier attempt kept on record', 'cli', 'active', { minutesAgo: 3 * hours 
 }));
 
 add('Waiting in both queues', () => ({
-  hosted: { ...queued, queued_since: ago(12), queue: { ahead: [101], ahead_count: 1 } },
-  cli: { ...queued, queued_since: ago(3), queue: { ahead: [101, 102, 103, 104, 105], more: true, ahead_count: 9 } },
+  hosted: { ...queued, queued_since: ago(12), queue: { ahead: [101], ahead_count: 1 }, place: 2, place_behind: 101 },
+  cli: {
+    ...queued,
+    queued_since: ago(3),
+    queue: { ahead: [101, 102, 103, 104, 105], more: true, ahead_count: 9 },
+    place: 10,
+    place_behind: 109,
+  },
 }));
 add('Queued behind a running review, CLI paused', () => ({
   hosted: { ...queued, queued_since: ago(30), wait: { paused: false, queue_ahead_pull_number: 107 } },
