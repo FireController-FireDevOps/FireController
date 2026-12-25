@@ -5,6 +5,7 @@ package packagedsmoke
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 const (
@@ -58,4 +64,76 @@ func TestPackagedBusyMergedHeadBrowserSmoke(t *testing.T) {
 	if len(lines) == 0 || json.Unmarshal(lines[len(lines)-1], &result) != nil || result.State != "PASS" {
 		t.Fatal("busy repository hid the queue head behind recent merges, or a page made too many reads")
 	}
+}
+
+// seedBrowserQueue stores count PRs: 1..merged merged at mergedAt, the rest
+// open; retained and the last PR carry one finished run.
+func seedBrowserQueue(t *testing.T, in browserSmokeInput, data, instance, project, worker, admin string, count, merged, retained int, mergedAt func(time.Time, int64) time.Time) []int64 {
+	t.Helper()
+	store, err := core.Open(in.ctx, data)
+	if err != nil {
+		t.Fatal("stopped queue fixture unavailable", err)
+	}
+	defer store.Close()
+	const capability = "queue-browser-fixture"
+	engine, err := reviewexec.New(store, []reviewexec.Capability{{ID: capability, Provider: "coderabbit", Account: capability, Channels: []string{"cli"}}}, reviewexec.WithNativeProjection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := server.New(store)
+	reviews.Register(mux, store)
+	engine.Register(mux)
+	call := func(path, key string, value any) {
+		t.Helper()
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+project+"/reviews"+path, bytes.NewReader(raw)).WithContext(in.ctx)
+		r.Header.Set("Authorization", "Bearer "+admin)
+		r.Header.Set("X-FC-Instance", instance)
+		r.Header.Set("X-FC-Worker", worker)
+		r.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("large queue seed %s status %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	var zero int64
+	queue := make([]int64, count)
+	pulls := make([]reviews.PullInput, count)
+	for i := range pulls {
+		number := int64(i + 1)
+		queue[i] = number
+		pull := reviews.PullInput{
+			Number: number, Title: fmt.Sprintf("Synthetic queue PR %d", number), State: "open", Complete: true,
+			HeadSHA: fmt.Sprintf("%040x", number), BaseRef: "main", BaseSHA: strings.Repeat("b", 40),
+			CIState: "unknown", Mergeability: "unknown",
+		}
+		if number <= int64(merged) {
+			pull.State = "merged"
+			pull.MergedAt = mergedAt(at, number).Format(time.RFC3339)
+		}
+		if number == int64(retained) || number == int64(count) {
+			pull.Runs = []reviews.RunInput{{
+				SourceRunID: fmt.Sprintf("retained-run-%d", number), Channel: "cli", HeadSHA: pull.HeadSHA, Reviewer: "Synthetic reviewer",
+				Scope: "full", Outcome: "completed", Attributable: true, Complete: true, Finalized: true,
+				StartedAt: at.Add(-time.Minute).Format(time.RFC3339), FinishedAt: at.Format(time.RFC3339),
+				Found: 1, Accepted: 1, Findings: []reviews.Finding{{
+					SourceFindingID: fmt.Sprintf("synthetic-finding-%d", number), Title: fmt.Sprintf("Retained result for PR %d", number),
+					Detail: "Synthetic review evidence.", Severity: "medium", Disposition: "accepted",
+				}},
+			}}
+		}
+		pulls[i] = pull
+	}
+	call("/observations", "seed-large-queue-observation", reviews.ObservationRequest{
+		ExpectedRevision: &zero, RepositoryID: 991, Source: capability, ObservedAt: at.Format(time.RFC3339), Queue: pulls,
+	})
+	call("/execution/configuration", "seed-large-queue-configuration", reviewexec.Configuration{
+		ExpectedRevision: &zero, CapabilityID: capability, Mode: "independent", Channels: []string{"cli"}, Queue: queue, Paused: true,
+	})
+	return queue
 }

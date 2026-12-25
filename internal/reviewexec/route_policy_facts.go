@@ -59,15 +59,18 @@ func ValidateRoutePolicyFacts(ctx context.Context, q EvidenceQuery) error {
 	}
 	last := ""
 	for {
-		rows, err := q.QueryContext(ctx, `SELECT id,project_id FROM review_finding_routes WHERE id>? ORDER BY id LIMIT 128`, last)
+		rows, err := q.QueryContext(ctx, `SELECT id,project_id,source_pull_number,target_pull_number FROM review_finding_routes WHERE id>? ORDER BY id LIMIT 128`, last)
 		if err != nil {
 			return err
 		}
-		type selected struct{ id, project string }
+		type selected struct {
+			id, project    string
+			source, target int64
+		}
 		var page []selected
 		for rows.Next() {
 			var row selected
-			if err = rows.Scan(&row.id, &row.project); err != nil {
+			if err = rows.Scan(&row.id, &row.project, &row.source, &row.target); err != nil {
 				break
 			}
 			page = append(page, row)
@@ -81,14 +84,15 @@ func ValidateRoutePolicyFacts(ctx context.Context, q EvidenceQuery) error {
 		}
 		for _, row := range page {
 			want, err := deriveRoutePolicyFact(ctx, q, row.project, row.id)
-			if err != nil {
-				return err
+			if err == nil {
+				var got routePolicyFact
+				got, err = readRoutePolicyFact(ctx, q, row.id)
+				if errors.Is(err, sql.ErrNoRows) || err == nil && got != want {
+					err = routeStorageError()
+				}
 			}
-			got, err := readRoutePolicyFact(ctx, q, row.id)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && got != want {
-				return routeStorageError()
-			}
-			if err != nil {
+			err = PassReportedPull(ctx, err, row.project, row.source)
+			if err = PassReportedPull(ctx, err, row.project, row.target); err != nil {
 				return err
 			}
 			last = row.id

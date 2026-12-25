@@ -36,7 +36,7 @@ With `make demo` running, `make demo-walk` opens every page at desktop and phone
 
 ## Compare the whole site
 
-`make site-pack` takes a picture of every demo page, on phone and computer, signed in and signed out, and puts them on one web page. It prints the address of that page when it is done. Use it to look over the whole site at once, or to see everything a change touched.
+`make site-pack` takes a picture of every demo page and each worker's About section, on phone and computer, signed in and signed out, and puts them on one web page. It prints the address of that page when it is done. Use it to look over the whole site at once, or to see everything a change touched.
 
 ```sh
 make site-pack                                              # one version: an overview

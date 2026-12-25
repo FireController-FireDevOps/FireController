@@ -110,7 +110,8 @@ func TestReviewWatchLifecycleEventFailureRollsBack(t *testing.T) {
 			case "recovered":
 				err = f.e.RecoverInterrupted(t.Context())
 			}
-			if err == nil {
+			// Startup leaves a review it can't settle and still starts the service.
+			if (err == nil) != (phase == "recovered") {
 				t.Fatal("event failure committed lifecycle mutation")
 			}
 			if attemptCount(t, f.store, `SELECT count(*) FROM events`) != events {

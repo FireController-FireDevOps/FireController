@@ -208,7 +208,7 @@ func (e *Engine) latestCLICapacityAllowance(ctx context.Context, q EvidenceQuery
 				continue
 			}
 			if storedRecordRefused(err) {
-				e.noteUnreadable(o.ProjectID, o.PullNumber, o.ID, err)
+				e.noteUnreadableOperation(ctx, q, o.ProjectID, o.ID, err)
 				continue
 			}
 			return 0, time.Time{}, err

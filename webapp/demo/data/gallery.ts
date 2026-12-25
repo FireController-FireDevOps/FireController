@@ -1,6 +1,7 @@
 // State gallery: one PR for each state a review lane, CI pill or merge pill can
 // show. Each title names the state, so a page of them reads as a catalogue.
 import type { ReviewRoundProgress } from '../../src/review-progress';
+import type { ReviewRecordHold } from '../../src/review-record-holds';
 import type { PageQuestion } from '../../src/generated/api-types';
 import type { ReviewAttemptItem } from '../../src/types';
 import {
@@ -16,6 +17,7 @@ import {
   project,
   pull,
   run,
+  sha,
   workerID,
   type DemoJob,
   type DemoProject,
@@ -108,8 +110,14 @@ open('Earlier attempt kept on record', 'cli', 'active', { minutesAgo: 3 * hours 
 }));
 
 add('Waiting in both queues', () => ({
-  hosted: { ...queued, queued_since: ago(12), queue: { ahead: [101], ahead_count: 1 } },
-  cli: { ...queued, queued_since: ago(3), queue: { ahead: [101, 102, 103, 104, 105], more: true, ahead_count: 9 } },
+  hosted: { ...queued, queued_since: ago(12), queue: { ahead: [101], ahead_count: 1 }, place: 2, place_behind: 101 },
+  cli: {
+    ...queued,
+    queued_since: ago(3),
+    queue: { ahead: [101, 102, 103, 104, 105], more: true, ahead_count: 9 },
+    place: 10,
+    place_behind: 109,
+  },
 }));
 add('Queued behind a running review, CLI paused', () => ({
   hosted: { ...queued, queued_since: ago(30), wait: { paused: false, queue_ahead_pull_number: 107 } },
@@ -324,6 +332,66 @@ add('Lanes not set up', (n) => {
 });
 add('Incoming findings from other PRs', () => ({ hosted: { closed: true }, cli: { closed: true }, incoming: 2 }));
 add('A saved review record that can’t be read', () => ({ unreadable: true }));
+const hold = (n: number, record: string, problem: string, actions: ReviewRecordHold['actions'], channel = '') => ({
+  project_id: own.id,
+  pull_number: n,
+  record,
+  ...(channel ? { channel } : {}),
+  problem,
+  actions,
+  token: sha(`${at}/${n}/${record}`).padEnd(64, '0'),
+});
+add('Can’t tell if a review still runs', (n) => ({
+  unreadable: true,
+  recordHolds: [
+    hold(
+      n,
+      'running_review',
+      "Can't tell if the last review is still running.",
+      [
+        {
+          action: 'treat_as_ended',
+          label: 'Treat as ended',
+          effect:
+            "Ends this Hosted review here, without a result, and lets the PR's reviews go on. It isn't counted as used. If CodeRabbit is still working on it, the next review may use up one more of its reviews; a result that still comes in is kept as a review from outside FireController.",
+        },
+      ],
+      'hosted',
+    ),
+  ],
+}));
+add('Can’t tell how many reviews are left', (n) => ({
+  unreadable: true,
+  recordHolds: [
+    hold(
+      n,
+      'rounds',
+      "Can't tell how many Hosted reviews are left.",
+      [
+        {
+          action: 'set_reviews_left',
+          label: 'Set reviews left',
+          effect:
+            "Sets how many more Hosted reviews this PR gets, on top of the 2 already done. 0 means no more. Each one uses CodeRabbit's allowance.",
+        },
+      ],
+      'hosted',
+    ),
+  ],
+}));
+add('Can’t tell if the PR is paused', (n) => ({
+  unreadable: true,
+  recordHolds: [
+    hold(n, 'pause', "Can't tell if this PR is paused.", [
+      {
+        action: 'keep_paused',
+        label: 'Keep paused',
+        effect: 'No automatic reviews of this PR until someone resumes it.',
+      },
+      { action: 'resume', label: 'Resume', effect: 'Reviews of this PR go on while it has any left.' },
+    ]),
+  ],
+}));
 add('A review FireController couldn’t read', (n) => ({
   hosted: { unread_reviews: true },
   attempts: [

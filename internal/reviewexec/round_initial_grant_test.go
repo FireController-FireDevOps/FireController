@@ -210,18 +210,15 @@ func TestRoundInitialGrantPreservesLegacyBoundWorkOnReopening(t *testing.T) {
 	roundSnapshotValid(t, f)
 }
 
-func TestRoundInitialGrantRefusesDirtyUnboundCapture(t *testing.T) {
+func TestRoundInitialGrantPassesUnreadableUnboundCapture(t *testing.T) {
 	f := roundFixture(t)
 	_, evidence := roundCapture(t, f, 0, false)
 	if _, err := f.store.DB().Exec(`UPDATE review_execution_evidence SET body_json=body_json WHERE id=?`, evidence); err != nil {
 		t.Fatal(err)
 	}
-	before := roundTables(t, f)
-	revision, minimum, maximum := int64(0), int64(0), int64(1)
-	_, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.writer, false), "dirty", 2, "cli", RoundControlRequest{ExpectedRevision: &revision, Action: "grant", Minimum: &minimum, Maximum: &maximum})
-	attemptCode(t, err, "storage_unavailable")
-	if before != roundTables(t, f) {
-		t.Fatal("dirty comparison authority allowed a grant mutation")
+	roundGrant(t, f, 2, "cli", 0, 0, 1, "dirty")
+	if c := roundRead(t, f, 2, "cli"); c.Used != 0 || c.Maximum != 1 || roundPendingCount(t, f, 2, "cli") != 0 {
+		t.Fatal("unreadable result from before the limit was credited to it", c)
 	}
 }
 

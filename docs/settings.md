@@ -10,6 +10,7 @@ Every operator setting lives in this one registry: review admission, review exec
 | `settings.review.full_ci_workflow` | a workflow file name, or empty | empty | project | With the label and status settings, reruns that workflow's newest completed run on a queued PR head once its reviews close while its full-CI status is pending. See [full CI on review close](review-source.md#full-ci-on-review-close). |
 | `settings.review.full_ci_label` | a label, or empty | empty | project | The label FireController adds before that rerun and removes once the status reports. See [full CI on review close](review-source.md#full-ci-on-review-close). |
 | `settings.review.full_ci_status` | a commit status context, or empty | empty | project | The status the project's CI sets pending after quick checks only. See [full CI on review close](review-source.md#full-ci-on-review-close). |
+| `settings.review.full_ci_more` | a JSON list of up to 4 `{"workflow","label","status"}`, or empty | empty | project | Further full-CI sets, each handled like the first. See [full CI on review close](review-source.md#full-ci-on-review-close). |
 | `settings.review.hosted_dispatch` | `on`, `hold` | `on` | instance, project | `hold` stops new Hosted allowance queries and review posts. Issued queries and reviews can still be observed, recovered and settled. |
 | `settings.review.cli_dispatch` | `on`, `hold` | `on` | instance, project | `hold` stops new CLI provider processes, including allowance checks. Running attempts settle normally. |
 | `settings.review.summary_posts` | `on`, `hold` | `on` | instance, project | `hold` keeps finished review summaries queued instead of posting them to GitHub. Releasing the hold posts them oldest first. |
@@ -84,6 +85,8 @@ CLI commands are `fc settings list`, `get KEY`, `set KEY VALUE`, `reset KEY` and
 
 ## Storage and restore
 
-Settings use the revisioned operator-variable table and a reserved internal namespace with a finite shared key set and a worker-bound routine key family. This keeps the existing 32 opaque variables per scope independent. Opaque variable reads, including `doctor`, omit settings. Writes to the public `settings.` namespace use the typed API. If a legacy opaque key matches a registered key, the typed read and write return `setting_key_collision` for the affected scope. Review controls fail closed until that collision is resolved.
+Settings live in one append-only table, `operator_variable_history`, under a reserved internal namespace with a finite shared key set and a worker-bound routine key family.
 
-Backup validation checks the typed namespace, scope and values as well as the same revision and attribution history used by opaque variables. The storage table and schema stay the same. The [operator configuration inventory](records/operator-config-inventory-2026-12-12.md) records the original source pass and proposed later work.
+The table is named after operator variables: free-form strings an administrator could set for agents to read. They were removed on 24 December 2026 because no project had set one, so agents and the website now show the same settings. Rows they wrote stay in the table and in backups, and nothing reads them. If one matches a registered setting's key, the typed read and write return `setting_key_collision` for the affected scope, and review controls fail closed until an operator resolves it.
+
+Backup validation checks the typed namespace, scope and values as well as the revision and attribution history. The storage table and schema stay the same. The [operator configuration inventory](records/operator-config-inventory-2026-12-12.md) records the original source pass and proposed later work.

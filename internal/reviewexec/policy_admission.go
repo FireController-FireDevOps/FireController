@@ -222,7 +222,7 @@ func (e *Engine) verifyAction(ctx context.Context, tx *sql.Tx, project, attemptI
 	if err := verifyPredecessors(ctx, tx, project, current, *attempt.Anchor, predecessors); err != nil {
 		return err
 	}
-	state, err := channelProgress(ctx, tx, project, current.RepositoryID, operation.PullNumber, operation.Channel)
+	state, err := e.nextReviewProgress(ctx, tx, project, current.RepositoryID, operation.PullNumber, operation.Channel)
 	if err != nil {
 		return err
 	}

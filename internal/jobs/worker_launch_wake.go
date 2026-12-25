@@ -52,6 +52,9 @@ func bindFreshLaunchWake(ctx context.Context, tx *sql.Tx, scope core.Scope, inst
 	if _, err := tx.ExecContext(ctx, `UPDATE worker_launches SET chat_id=? WHERE project_id=? AND id=?`, chatID, scope.ProjectID, launchID); err != nil {
 		return loc, err
 	}
+	if err := core.AppendEvent(ctx, tx, scope, "worker.wake_location_changed", loc.WorkerID, loc.Revision, struct{}{}); err != nil {
+		return loc, err
+	}
 	if err := core.AppendEvent(ctx, tx, scope, "worker.host_wake_claimed", loc.WorkerID, loc.Revision, struct{}{}); err != nil {
 		return loc, err
 	}

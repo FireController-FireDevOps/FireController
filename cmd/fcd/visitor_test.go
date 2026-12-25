@@ -42,6 +42,7 @@ type visitorFixture struct {
 	publicRepo bool
 	revision   int
 	runs       map[string]string
+	file       string
 }
 
 // newVisitorFixture fills a project through the real routes. Everything a
@@ -151,6 +152,14 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 		}
 		f.runs[channel] = id
 	}
+	// A page on a job that visitors can see.
+	var file struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(f.call("POST", "jobs/"+visitorJob(2)+"/files", map[string]any{"caption": "PRIVATE caption", "data": []byte("<!doctype html><html><body><p>PRIVATE page</p></body></html>")}), &file); err != nil || file.ID == "" {
+		t.Fatalf("no file was added: %v", err)
+	}
+	f.file = file.ID
 	return f
 }
 
@@ -196,7 +205,9 @@ func (f *visitorFixture) publish(enabled bool, visitors map[string]any) {
 
 func (f *visitorFixture) visit(path string) (int, string) {
 	w := httptest.NewRecorder()
-	f.mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/public/projects/public-project/view"+path, nil))
+	r := httptest.NewRequest("GET", "/api/v1/public/projects/public-project/view"+path, nil)
+	r.Header.Set("X-FC-Job-Files", "1")
+	f.mux.ServeHTTP(w, r)
 	return w.Code, w.Body.String()
 }
 
@@ -207,7 +218,7 @@ func (f *visitorFixture) pages() map[string]string {
 		"runs":     "/reviews/pulls/7/runs?view=timeline&limit=20",
 		"hosted":   "/reviews/runs/" + f.runs["hosted"] + "?view=display&page=true",
 		"cli":      "/reviews/runs/" + f.runs["cli"] + "?view=display&page=true",
-		"progress": "/reviews/rounds/progress?pull_numbers=7&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true&include_unreadable=true",
+		"progress": "/reviews/rounds/progress?pull_numbers=7&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true&include_unreadable=true&include_confirmed_start=true&include_queue_place=true",
 		"overview": "/map/overview", "changes": "/changes", "active": "/jobs?status=active", "blocked": "/jobs?status=blocked",
 		"finished": "/jobs?status=completed&worker_id=" + visitorAgent, "workers": "/workers?limit=20", "worker": "/workers/" + visitorAgent, "roles": "/roles",
 	}
@@ -224,7 +235,7 @@ func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("%s: %d %s", name, code, body)
 		}
-		for _, private := range []string{"PRIVATE", visitorProject, visitorIdle, visitorJob(1), "project_id\":\"project"} {
+		for _, private := range []string{"PRIVATE", f.file, visitorProject, visitorIdle, visitorJob(1), "project_id\":\"project"} {
 			if strings.Contains(body, private) {
 				t.Errorf("%s shows %q: %s", name, private, body)
 			}
@@ -246,6 +257,7 @@ func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 	for _, path := range []string{
 		"/jobs", "/jobs?status=parked", "/jobs?status=open", "/jobs?status=completed", "/workers?include_retired=true", "/workers/" + visitorIdle, "/workers/" + visitorAgent + "/role-brief",
 		"/reviews/runs/" + f.runs["subagent"] + "?view=display&page=true", "/reviews/pulls/7/attempts", "/reviews/next", "/reviews/deferred", "/jobs/" + visitorJob(1), "/changes?days=30", "/inbox/" + visitorAgent, "/health/issues", "/map/entries", "/map/editorial",
+		"/jobs/" + visitorJob(2) + "/files/" + f.file, "/jobs/" + visitorJob(2) + "/files/" + f.file + "/view", "/reviews/record-holds", "/vars",
 		"/reviews/pulls/7%2Fattempts", "/reviews/pulls/..%2F..%2Fjobs", "/reviews/queue?cursor=bm9wZQ", "/reviews/queue?worker_id=" + visitorAgent,
 	} {
 		if code, body := f.visit(path); code < 400 || code >= 500 || strings.Contains(body, "PRIVATE") {
@@ -351,6 +363,8 @@ func TestSignedInRoutesStillRefuseVisitors(t *testing.T) {
 			f.mux.ServeHTTP(w, r)
 			// Some changes look at the request's form or origin before who sent it.
 			early := method != http.MethodGet && (w.Code == http.StatusBadRequest || w.Code == http.StatusForbidden)
+			// A job file's own address takes only the website's cookie, never a key.
+			early = early || strings.HasSuffix(pattern, "/files/{file_id}/view") && header != "" && w.Code == http.StatusForbidden
 			if w.Code != http.StatusUnauthorized && !early || strings.Contains(w.Body.String(), "PRIVATE") {
 				t.Errorf("%s answered %d %s", pattern, w.Code, w.Body)
 			}
@@ -359,5 +373,23 @@ func TestSignedInRoutesStillRefuseVisitors(t *testing.T) {
 	}
 	if checked < 200 {
 		t.Fatalf("only %d routes checked", checked)
+	}
+}
+
+// A picture's own address signs in with a cookie, so it is the one a visitor
+// could be sent. It opens nothing without that sign-in.
+func TestVisitorCannotOpenAJobFile(t *testing.T) {
+	f := newVisitorFixture(t)
+	f.publish(true, everySwitch)
+	path := "/api/v1/projects/" + visitorProject + "/jobs/" + visitorJob(2) + "/files/" + f.file
+	for _, address := range []string{path, path + "/view", path + "/view?session=browser_" + strings.Repeat("a", 32), path + "/view?session=browser_" + strings.Repeat("a", 32) + "&project=" + visitorProject} {
+		w := httptest.NewRecorder()
+		f.mux.ServeHTTP(w, httptest.NewRequest("GET", address, nil))
+		if w.Code < 400 || w.Code >= 500 || strings.Contains(w.Body.String(), "PRIVATE") {
+			t.Errorf("%s answered %d %s", address, w.Code, w.Body)
+		}
+	}
+	if !bytes.Contains(f.call("GET", "jobs/"+visitorJob(2)+"/files/"+f.file, nil), []byte("PRIVATE caption")) {
+		t.Error("the project's own agent can't read the file")
 	}
 }

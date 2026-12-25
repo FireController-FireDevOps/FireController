@@ -161,29 +161,35 @@ type Engine struct {
 	draftProbePermit         atomic.Bool
 	// dispatchStarts counts attempts the supervisor started; an unchanged
 	// count after a pass means the pass found nothing to run.
-	dispatchStarts             atomic.Int64
-	draftProbeMu               sync.Mutex
-	draftProbeNext             map[string]time.Time
-	cliExhaustionRecovery      CLIExhaustionRecoverySource
-	automaticCursor            string
-	automaticCLICursor         string
-	automaticMu                sync.Mutex
-	automaticNext              time.Time
-	planNow                    atomic.Bool
-	reviewLanes                reviewLanes
-	schedulingBasis            schedulingBasisCache
-	hostedObserverMu           sync.Mutex
-	hostedObservers            map[hostedObserverKey]*hostedObserverEntry
-	hostedAccountNext          map[hostedAccountKey]time.Time
-	hostedLostReadings         map[string]time.Time
-	schedulingNow              func() time.Time
-	configurationFailureMu     sync.Mutex
-	retainedCLIMu              sync.Mutex
-	retainedCLICursor          map[string]string
-	configurationFailureNext   map[string]time.Time
-	unreadableMu               sync.Mutex
-	unreadableNext             map[string]time.Time
-	unreadablePending          map[string]unreadableRecord
+	dispatchStarts           atomic.Int64
+	draftProbeMu             sync.Mutex
+	draftProbeNext           map[string]time.Time
+	cliExhaustionRecovery    CLIExhaustionRecoverySource
+	automaticCursor          string
+	automaticCLICursor       string
+	automaticMu              sync.Mutex
+	automaticNext            time.Time
+	planNow                  atomic.Bool
+	reviewLanes              reviewLanes
+	schedulingBasis          schedulingBasisCache
+	hostedObserverMu         sync.Mutex
+	hostedObservers          map[hostedObserverKey]*hostedObserverEntry
+	hostedAccountNext        map[hostedAccountKey]time.Time
+	hostedLostReadings       map[string]time.Time
+	schedulingNow            func() time.Time
+	configurationFailureMu   sync.Mutex
+	retainedCLIMu            sync.Mutex
+	retainedCLICursor        map[string]string
+	configurationFailureNext map[string]time.Time
+	unreadableMu             sync.Mutex
+	unreadableNext           map[string]time.Time
+	unreadablePending        map[string]unreadableRecord
+	unreadableSeen           map[UnreadableReview]time.Time
+	sweepStarted             time.Time
+	// driving holds the requests that a driver of this process works on now,
+	// and unreadableRunning the running reviews whose records it had to skip.
+	driving                    map[string]bool
+	unreadableRunning          map[string]bool
 	reportRecordFault          func(ctx context.Context, subject, detail string) error
 	deploymentMu               sync.Mutex
 	deploymentDrainUntil       time.Time // zero: not draining

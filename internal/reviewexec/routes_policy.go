@@ -7,17 +7,16 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// The indexed owner refuses dirty route authority. Valid open routes only
-// stop a review start when the project's policy opts into that hold.
+// Valid open routes only stop a review start when the project's policy opts
+// into that hold. Routes that cannot be read hold only the merge.
 func checkIncomingRoutesForReview(ctx context.Context, tx *sql.Tx, project string, pull int64, policy Policy) error {
 	return checkIncomingRoutesForExecution(ctx, tx, project, pull, policy, false)
 }
 
-// Negative allowance retention cannot authorize another review. It still
-// requires readable, current route facts; only the verified admission hold
+// Negative allowance retention cannot authorize another review, so the hold
 // is irrelevant to storing an observation already made by this attempt.
 func checkIncomingRoutesForExecution(ctx context.Context, tx *sql.Tx, project string, pull int64, policy Policy, retainCooldown bool) error {
-	pending, err := pendingIncomingRoutes(ctx, tx, project, pull)
+	pending, err := readableIncomingRoutes(ctx, tx, project, pull)
 	if err != nil {
 		return err
 	}
@@ -32,7 +31,20 @@ func checkIncomingRoutesForExecution(ctx context.Context, tx *sql.Tx, project st
 // zero obligations. The boolean preserves the policy response shape.
 func incomingRoutePolicyFacts(ctx context.Context, tx *sql.Tx, project string, pull int64) (int64, bool, error) {
 	pending, err := pendingIncomingRoutes(ctx, tx, project, pull)
-	return pending, false, err
+	if err != nil {
+		found, err := checkedFindings(ctx, tx, project, pull, err)
+		return found.routes, false, err
+	}
+	return pending, false, nil
+}
+
+// readableIncomingRoutes is for starting reviews: damage counts as none.
+func readableIncomingRoutes(ctx context.Context, tx *sql.Tx, project string, pull int64) (int64, error) {
+	pending, err := pendingIncomingRoutes(ctx, tx, project, pull)
+	if lost, err := damagedRecord(ctx, err); err != nil || lost {
+		return 0, err
+	}
+	return pending, nil
 }
 
 // An unassigned route is not a review-admission hold, but must never disappear

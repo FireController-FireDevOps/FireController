@@ -12,7 +12,7 @@ import { DeliveryBoardArchive } from './delivery-board';
 import { workerPath } from './record-names';
 import { RelativeTime } from './relative-time';
 import { EditorialMarkdown } from './editorial-markdown';
-import { DeliveryJobCard, WorkerLaneDisplay } from './delivery-display';
+import { DeliveryJobCard, titleWords, WorkerLaneDisplay } from './delivery-display';
 import { MergeHeadSkeleton } from './loading';
 import { useReviewProgress } from './review-progress-view';
 import type { ReviewProgressItem } from './review-progress';
@@ -201,7 +201,7 @@ export function DeliveryLanes({
                 <DeliveryJobCard
                   key={job.id}
                   readingAnchor={`delivery-job-${job.id}`}
-                  title={<Link to={`${home}/jobs/${encodeURIComponent(job.id)}`}>{job.title}</Link>}
+                  title={<Link to={`${home}/jobs/${encodeURIComponent(job.id)}`}>{titleWords(job.title)}</Link>}
                   status={
                     <>
                       <span className={`badge status-${job.status}`}>

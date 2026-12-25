@@ -224,9 +224,8 @@ func TestCLICoverageCorruptHistoryAndCancellation(t *testing.T) {
 	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json='{}' WHERE id=?`, id)
 	before := adjudicationState(t, f, a)
 	got, err := f.e.Coverage(t.Context(), attemptProject, current, "cli")
-	attemptCode(t, err, "storage_unavailable")
-	if got || adjudicationState(t, f, a) != before {
-		t.Fatal("corrupt history changed state or yielded coverage")
+	if err != nil || got || adjudicationState(t, f, a) != before {
+		t.Fatal("corrupt history changed state, yielded coverage or refused the next review", got, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -280,8 +279,7 @@ func TestCLICoverageCompletedOperationAttemptMismatch(t *testing.T) {
 	admissionSQL(t, f, `UPDATE review_operations SET attempt_id='different-attempt' WHERE id=?`, a.OperationID)
 	before := adjudicationState(t, f, a)
 	got, err := f.e.Coverage(t.Context(), attemptProject, current, "cli")
-	attemptCode(t, err, "storage_unavailable")
-	if got || adjudicationState(t, f, a) != before {
+	if err != nil || got || adjudicationState(t, f, a) != before {
 		t.Fatal("mismatched retained attempt gave credit or changed state", got, err)
 	}
 }
@@ -362,9 +360,8 @@ func TestCLIComparisonReadyRunCannotMaskPendingRun(t *testing.T) {
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true, Pending: true})
 	adjudicationDecide(t, f, receipt.ID, "close-second", 0, 0, "rejected")
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true})
-	// A completed intent with no retained capture also dominates ready credit.
 	comparisonCompleteMissingCapture(t, f, "missing-after-ready", "cli", current.Pull.HeadSHA)
-	coverageComparison(t, f, a, current, ComparisonState{Covered: true, Pending: true})
+	missingResultHoldsOnlyTheMerge(t, f, "cli")
 }
 
 func TestComparisonGrowthUsesStateAndAnchorIndexes(t *testing.T) {
@@ -373,7 +370,8 @@ func TestComparisonGrowthUsesStateAndAnchorIndexes(t *testing.T) {
 	coverageSeedOperations(t, f, a, 1536, "failed")
 	comparisonCompleteMissingCapture(t, f, "indexed-hosted-missing", "hosted", current.Pull.HeadSHA)
 	coverageRead(t, f, a, current, true)
-	hostedComparisonRead(t, f, a, current, ComparisonState{Pending: true})
+	hostedComparisonRead(t, f, a, current, ComparisonState{})
+	missingResultHoldsOnlyTheMerge(t, f, "hosted")
 	assertComparisonGrowthQueryPlans(t, f, current)
 	var obsolete int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='review_operations_cli_admission'`).Scan(&obsolete); err != nil || obsolete != 0 {

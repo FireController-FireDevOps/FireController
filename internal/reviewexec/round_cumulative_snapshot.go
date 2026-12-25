@@ -120,8 +120,16 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 	}
 	var previous roundRecord
 	var activeGrant RoundControl
+	fixed, err := fixedRoundRevision(ctx, q, project, pull, channel)
+	if err != nil {
+		return err
+	}
 	var revision int64
+	if fixed > 0 {
+		revision = fixed - 1
+	}
 	cumulativeSeen := false
+	first := true
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT revision,epoch,action,body_json,worker_id FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND revision>? ORDER BY revision LIMIT 64`, project, pull, channel, revision)
 		if err != nil {
@@ -152,9 +160,21 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 				return roundUnavailable()
 			}
 			record := roundRecord{RoundControl: c, cumulative: cumulative, grantRevision: previous.grantRevision, taperSet: previous.taperSet, external: version >= 6}
-			first := revision == 0
 			newEpoch := !first && c.Epoch != previous.Epoch
-			if first || newEpoch {
+			if first && fixed > 0 {
+				// The rule starts again here, with every counted review as used.
+				var counted int64
+				if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM review_round_completions WHERE project_id=?1 AND pull_number=?2 AND channel=?3 AND epoch=?4 AND ordinal<=?5)+(SELECT count(*) FROM review_round_external_credits WHERE project_id=?1 AND pull_number=?2 AND channel=?3 AND epoch=?4 AND ordinal<=?5)`, project, pull, channel, c.Epoch, c.Used).Scan(&counted); err != nil {
+					return err
+				}
+				if v.action != "grant" || !cumulative || c.Closed || counted != c.Used {
+					return roundUnavailable()
+				}
+				if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND epoch=? AND action='taper' AND revision<?)`, project, pull, channel, c.Epoch, fixed).Scan(&record.taperSet); err != nil {
+					return err
+				}
+				record.grantRevision, activeGrant = c.Revision, c
+			} else if first || newEpoch {
 				if first && c.Epoch != 1 || newEpoch && (c.Epoch != previous.Epoch+1 || c.CreatedAt != previous.CreatedAt || cumulative || cumulativeSeen) {
 					return roundUnavailable()
 				}
@@ -219,13 +239,13 @@ func validateCumulativeRoundHistory(ctx context.Context, q EvidenceQuery, projec
 			}
 			cumulativeSeen = cumulativeSeen || cumulative
 			previous = record
-			revision = c.Revision
+			revision, first = c.Revision, false
 		}
 		if len(page) < 64 {
 			break
 		}
 	}
-	if revision == 0 {
+	if first {
 		return roundUnavailable()
 	}
 	if err = advanceRoundReplayMode(ctx, q, &previous, -1, true); err != nil {

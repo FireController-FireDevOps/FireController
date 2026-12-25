@@ -199,10 +199,10 @@ const rows: Row[] = [
     progress: both(),
   },
   {
-    // review-workspace.tsx:2360 "Waiting for #N Hosted" while another PR holds the Hosted lane.
-    name: 'Waiting for #N Hosted',
+    // review-workspace.tsx: place first, then "after #N" (Hosted: the PR whose review has not started yet).
+    name: 'Waiting in both queues, not requested yet',
     pull: pull(9),
-    progress: both(),
+    progress: [lane('hosted', { place: 1 }), lane('cli', { place: 3, place_behind: 4 })],
     hold,
   },
   {

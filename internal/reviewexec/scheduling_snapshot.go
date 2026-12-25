@@ -26,8 +26,9 @@ func ValidateSchedulingSnapshot(ctx context.Context, tx *sql.Tx) error {
 		}
 		enabled = enabled || cliEnabled
 		if !identifier.MatchString(project) || revision < 1 || !identifier.MatchString(actor) || !roundTime(at) || worker != "" && !identifier.MatchString(worker) || enabled && (!identifier.MatchString(worker) || !identifier.MatchString(credential)) || !enabled && credential != "" {
-			err = schedulingUnavailable()
-			break
+			if err = PassReportedPull(ctx, schedulingUnavailable(), project, 0); err != nil {
+				break
+			}
 		}
 	}
 	if err == nil {
@@ -50,8 +51,9 @@ func ValidateSchedulingSnapshot(ctx context.Context, tx *sql.Tx) error {
 			break
 		}
 		if !identifier.MatchString(s.ProjectID) || s.PullNumber < 1 || s.PullNumber > 2147483647 || s.Revision < 1 || !identifier.MatchString(s.ActorID) || !roundTime(s.UpdatedAt) || !validSchedulingReason(s.Reason) || !s.Paused && s.Reason != "" {
-			err = schedulingUnavailable()
-			break
+			if err = PassReportedPull(ctx, schedulingUnavailable(), s.ProjectID, s.PullNumber); err != nil {
+				break
+			}
 		}
 	}
 	if err == nil {

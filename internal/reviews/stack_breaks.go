@@ -120,7 +120,12 @@ func nextStackBreaks(ctx context.Context, tx *sql.Tx, project string) (stored, n
 	}
 	nodes = savedQueueNodes(nodes, configured)
 	markPriorityNodes(nodes, priority)
-	breaks = findStackBreaks(orderedStack(nodes, repository, mode))
+	longLived, err := readLongLivedBranches(ctx, tx, project)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ordered, parents := orderedStack(nodes, repository, mode)
+	breaks = findStackBreaks(ordered, stackParents(ordered, parents, longLived))
 
 	var raw string
 	err = tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key=?`, stackBreaksPrefix+project).Scan(&raw)

@@ -305,14 +305,21 @@ func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery) error {
 		for _, owner := range owners {
 			a, err := readAttempt(ctx, q, owner[0], owner[1])
 			if err != nil {
-				return err
+				if err = PassReportedAttempt(ctx, q, err, owner[1]); err != nil {
+					return err
+				}
+				continue
 			}
 			// All allowances for this operation share one immutable snapshot
 			// of the wait and its latest retained cooldown attempt.
 			if o.ID != a.OperationID || o.ProjectID != owner[0] {
 				o, err = readOperationBase(ctx, q, owner[0], a.OperationID)
 				if err != nil {
-					return err
+					o = Operation{}
+					if err = PassReportedOperation(ctx, q, err, a.OperationID); err != nil {
+						return err
+					}
+					continue
 				}
 			}
 			if table == "review_cli_preflight" {
@@ -320,7 +327,7 @@ func ValidateAllowanceSnapshot(ctx context.Context, q EvidenceQuery) error {
 			} else {
 				err = validateHostedAllowanceSnapshotRecord(ctx, q, o, a)
 			}
-			if err != nil {
+			if err = PassReportedOperation(ctx, q, err, a.OperationID); err != nil {
 				return err
 			}
 		}

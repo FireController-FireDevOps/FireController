@@ -61,6 +61,8 @@ type myQuestionList struct {
 	NeedsAnswer     []myQuestion `json:"needs_answer"`
 	WaitingForAgent []myQuestion `json:"waiting_for_agent"`
 	Closed          []myQuestion `json:"closed"`
+	// Files are the pictures and pages of all these questions.
+	Files []jobFile `json:"files,omitempty"`
 	// AgentProblems are not questions, so no count includes them.
 	AgentProblems []agentProblem `json:"agent_problems"`
 	// Replies are the conversations with a reply the person has not read.
@@ -189,6 +191,9 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 				if *list.into, err = readMyQuestions(ctx, tx, user, projects, only, list.where, list.limit); err != nil {
 					return err
 				}
+			}
+			if out.Files, err = readQuestionFiles(ctx, tx, out.NeedsAnswer, out.WaitingForAgent, out.Closed); err != nil {
+				return err
 			}
 			if only == "" {
 				if out.AgentProblems, err = readAgentProblems(ctx, tx, user, projects); err != nil {

@@ -144,7 +144,7 @@ func TestNextReviewPendingFixesScopeAndMixedEvidence(t *testing.T) {
 	}
 }
 
-func TestNextReviewPendingFixesDirtyRemainsHeld(t *testing.T) {
+func TestNextReviewPassesUnreadableResult(t *testing.T) {
 	for _, statement := range []string{
 		`UPDATE review_comparison_proofs SET state='dirty'`,
 		`UPDATE review_adjudication_state SET body_json='{}'`,
@@ -157,9 +157,10 @@ func TestNextReviewPendingFixesDirtyRemainsHeld(t *testing.T) {
 			pendingSourceFrame(t, f, plan)
 			admissionSQL(t, f, statement)
 			got := pendingNextReviewRead(t, f)
-			if got.State != "held" || got.Reason == "review_fixes_pending" {
-				t.Fatal("dirty source relabeled as fixes", got)
+			if got.Reason == "review_evidence_pending" || got.Reason == "review_fixes_pending" || got.State == "complete" {
+				t.Fatal("unreadable result held or ended the lane", got)
 			}
+			requireStrictProgressRefusal(t, f, "cli")
 		})
 	}
 }
@@ -202,12 +203,6 @@ func TestNextReviewPendingFixesRequiresBooleanFinalization(t *testing.T) {
 			// dirty-proof fence covered above. Production source mutations stay dirty.
 			admissionSQL(t, f, `UPDATE review_comparison_proofs SET state='pending'`)
 			got, err := pendingReviewFixes(t.Context(), f.store.DB(), attemptProject, 2, "cli")
-			if body == `{broken` {
-				if err == nil {
-					t.Fatal("malformed JSON silently classified")
-				}
-				return
-			}
 			if err != nil || got {
 				t.Fatal("non-boolean finalization supplied fixes-only proof", got, err)
 			}

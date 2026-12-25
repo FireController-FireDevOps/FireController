@@ -240,8 +240,8 @@ func TestPendingHostedRecoveryRejectsDuplicateAndMalformedRetainedCandidates(t *
 			}
 			before := hostedObservationState(t, f, a)
 			got, err := singleHostedRecovery(t, f.e, t.Context(), "test-capability")
-			attemptCode(t, err, "storage_unavailable")
-			if got != nil || hostedObservationState(t, f, a) != before {
+			// One damaged attempt must not stop the recovery of the others.
+			if err != nil || got != nil || hostedObservationState(t, f, a) != before {
 				t.Fatal("ambiguous/corrupt recovery selected or repaired", got)
 			}
 		})

@@ -212,11 +212,11 @@ func ValidateComparisonProofs(ctx context.Context, q EvidenceQuery) error {
 		}
 		for _, stored := range page {
 			actual, err := deriveComparisonProof(ctx, q, stored.project, stored.operation)
-			if err != nil {
-				return err
+			if err == nil && stored != actual {
+				err = adjudicationStorageError()
 			}
-			if stored != actual {
-				return adjudicationStorageError()
+			if err = PassReportedOperation(ctx, q, err, stored.operation); err != nil {
+				return err
 			}
 			last = stored.operation
 		}

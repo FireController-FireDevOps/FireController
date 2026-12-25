@@ -194,6 +194,10 @@ func claimWakeLocation(store *core.Store) http.HandlerFunc {
 			if err != nil {
 				return nil, err
 			}
+			// Before the host claim's own event, whose sequence is the generation.
+			if err = core.AppendEvent(ctx, tx, scope, "worker.wake_location_changed", worker, value.Revision, struct{}{}); err != nil {
+				return nil, err
+			}
 			if !enroll {
 				if current.HostWake {
 					_, err = tx.ExecContext(ctx, `DELETE FROM worker_host_wake_claims WHERE project_id=? AND worker_id=?`, scope.ProjectID, worker)
@@ -251,6 +255,9 @@ func clearWakeLocation(store *core.Store) http.HandlerFunc {
 				return receipt{ID: worker, Outcome: "unchanged"}, nil
 			}
 			if _, err = tx.ExecContext(ctx, `DELETE FROM worker_wake_locations WHERE project_id=? AND worker_id=?`, scope.ProjectID, worker); err != nil {
+				return nil, err
+			}
+			if err = core.AppendEvent(ctx, tx, scope, "worker.wake_location_changed", worker, current.Revision, struct{}{}); err != nil {
 				return nil, err
 			}
 			return receipt{ID: worker, Revision: current.Revision, Outcome: "cleared"}, nil

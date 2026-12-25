@@ -89,8 +89,14 @@ func (e *Engine) configure(ctx context.Context, scope core.Scope, key string, c 
 		if revision > 0 {
 			var err error
 			previous, _, err = readConfiguration(ctx, tx, scope.ProjectID)
-			if err != nil {
-				return nil, err
+			if damaged, failure := damagedRecord(ctx, err); failure != nil {
+				return nil, failure
+			} else if damaged {
+				// Set up again from the last settings that can be read, if any.
+				if previous, _, _, err = e.lastReadableConfiguration(ctx, tx, scope.ProjectID); err != nil {
+					return nil, err
+				}
+				settingsFixed = settingsFixed && previous.CapabilityID != ""
 			}
 		}
 		if c.QueueSortMode != "" && !e.queueSortingWrites {
@@ -386,6 +392,9 @@ func (e *Engine) enqueueRequestTx(ctx context.Context, tx *sql.Tx, scope core.Sc
 
 func readOperation(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	o, err := readOperationBase(ctx, tx, project, id)
+	if err != nil || unreadableWithdrawn(o) {
+		return o, err
+	}
 	if err == nil {
 		o.Allowance, err = readHeldAllowance(ctx, tx, o)
 	}
@@ -439,7 +448,7 @@ func isRetainedOperationDecodeError(err error) bool {
 
 func readOperationBase(ctx context.Context, tx EvidenceQuery, project, id string) (Operation, error) {
 	o, err := readOperationIdentity(ctx, tx, project, id)
-	if err == nil {
+	if err == nil && !unreadableWithdrawn(o) {
 		o.Wait, err = readOperationWait(ctx, tx, o)
 		if err == nil && o.State == "queued" && o.Reason == sourceRetryReason && (o.Wait == nil || o.Wait.SourceRetry == nil) {
 			err = waitUnavailable()

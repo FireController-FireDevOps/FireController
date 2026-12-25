@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"crypto/sha256"
@@ -292,17 +293,15 @@ func TestPriorityConfigurationHistoryIsolation(t *testing.T) {
 					} else {
 						admissionSQL(t, f, `UPDATE review_execution_config SET body_json='private-corrupt-history' WHERE project_id=? AND revision=2`, attemptProject)
 					}
-					before, err := readOperationSnapshot(t.Context(), f.store.DB(), attemptProject, bad.ID)
-					if err != nil {
-						t.Fatal(err)
-					}
 					var output bytes.Buffer
 					previous := slog.Default()
 					slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
 					defer slog.SetDefault(previous)
 					seen := map[string]int{}
+					var order []string
 					driver := &controlledDriver{prepare: func(_ context.Context, o Operation, _ Configuration, _ Attempt) (Preparation, error) {
 						seen[o.ID]++
+						order = append(order, o.ID)
 						return Preparation{}, core.Fail("review_evidence_pending", "synthetic hold", 409)
 					}}
 					for range 3 {
@@ -310,15 +309,12 @@ func TestPriorityConfigurationHistoryIsolation(t *testing.T) {
 							t.Fatal("candidate history stopped shared scheduling", err)
 						}
 					}
-					after, err := readOperationSnapshot(t.Context(), f.store.DB(), attemptProject, bad.ID)
-					if err != nil || encoded(after) != encoded(before) {
-						t.Fatal("damaged request mutated", before, after, err)
-					}
+					replacement := withdrawnAndFiledAgain(t, f, bad.ID)
 					if seen[bad.ID] != 0 || seen[healthy.ID] != 1 || driver.calls.Load() != 0 {
 						t.Fatal("provider work or healthy-project isolation", seen, driver.calls.Load())
 					}
-					if damaged == "predecessor" && seen[same.ID] != 0 {
-						t.Fatal("unproven predecessor allowed queue jump", seen)
+					if at := slices.Index(order, same.ID); damaged == "predecessor" && at >= 0 && !slices.Contains(order[:at], replacement) {
+						t.Fatal("the request filed again lost its place in the queue", order)
 					}
 					if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
 						t.Fatal("history failure retained capacity")

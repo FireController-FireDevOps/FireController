@@ -158,7 +158,7 @@ func TestExplicitOrderFinalGuardBypassesOnlyProgressionBothChannels(t *testing.T
 
 func TestExplicitOrderFinalGuardRetainsTargetGuardsBothChannels(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
-		for _, mode := range []string{"configuration", "policy", "actor", "source-hold", "pending-evidence", "round-closed", "reservation", "wrong-anchor"} {
+		for _, mode := range []string{"configuration", "policy", "actor", "source-hold", "missing-evidence", "round-closed", "reservation", "wrong-anchor"} {
 			t.Run(channel+"/"+mode, func(t *testing.T) {
 				hostedAdmissionNoHTTP(t)
 				f := newAttemptFixture(t)
@@ -178,9 +178,10 @@ func TestExplicitOrderFinalGuardRetainsTargetGuardsBothChannels(t *testing.T) {
 					integrationImportHold(t, f, 4)
 					code = "review_held"
 					reason = "source_obligations_pending"
-				case "pending-evidence":
+				case "missing-evidence":
+					// Its result was never saved, which holds only the merge.
 					coverageSeedOperations(t, f, a, 1, "completed")
-					code = "review_evidence_pending"
+					code = ""
 				case "round-closed":
 					one := int64(1)
 					_, err := f.e.ConfigureRoundControl(t.Context(), f.scope(t, attemptProject, f.admin, true), "late-close", 4, channel, RoundControlRequest{ExpectedRevision: &one, Action: "close"})
@@ -250,7 +251,10 @@ func TestExplicitOrderIncomingRoutesGuardEveryDirectBoundary(t *testing.T) {
 									err = f.e.VerifyAction(t.Context(), attemptProject, a.ID, a.Revision)
 								}
 								if phase == "dirty" {
-									attemptCode(t, err, "storage_unavailable")
+									// Findings nobody can read hold only the merge.
+									if err != nil {
+										t.Fatal("unreadable findings held the review", err)
+									}
 								} else if blockIncoming {
 									attemptCode(t, err, "review_held")
 									var failure *core.Error

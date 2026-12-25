@@ -26,6 +26,18 @@ func comparisonCompleteMissingCapture(t *testing.T, f *attemptFixture, key, chan
 	return completed
 }
 
+// missingResultHoldsOnlyTheMerge proves that a finished review whose result was
+// never saved lets the next review run, but not the merge.
+func missingResultHoldsOnlyTheMerge(t *testing.T, f *attemptFixture, channel string) {
+	t.Helper()
+	if state, err := unreadableProgress(t, f, channel, false); err != nil || state.Pending {
+		t.Fatal("a missing result held the next review", state, err)
+	}
+	if state, err := unreadableProgress(t, f, channel, true); err != nil || !state.Pending {
+		t.Fatal("the merge check passed over a missing result", state, err)
+	}
+}
+
 func TestComparisonGrowthOlderPendingAndExactReadyCoexist(t *testing.T) {
 	for _, channel := range []string{"cli", "hosted"} {
 		t.Run(channel, func(t *testing.T) {
@@ -50,22 +62,23 @@ func TestComparisonGrowthOlderPendingAndExactReadyCoexist(t *testing.T) {
 				t.Fatal(err)
 			}
 			// One authentic finalized capture plus 102 completed older intents
-			// exceeds the removed all-head ceiling. Missing older captures still hold.
+			// exceeds the removed all-head ceiling. Missing older captures hold only the merge.
 			olderHead := strings.Repeat("9", 40)
 			for i := range 102 {
 				if channel == "cli" && i == 100 {
-					coverageComparison(t, f, a, current, ComparisonState{Covered: true, Pending: true})
+					coverageComparison(t, f, a, current, ComparisonState{Covered: true})
 				}
 				comparisonCompleteMissingCapture(t, f, fmt.Sprintf("growth-%s-missing-%d", channel, i), channel, olderHead)
 			}
 			before := adjudicationState(t, f, a)
 			state, err := f.e.Comparison(t.Context(), attemptProject, current, channel)
-			if err != nil || state != (ComparisonState{Covered: true, Pending: true}) {
+			missingResultHoldsOnlyTheMerge(t, f, channel)
+			if err != nil || state != (ComparisonState{Covered: true}) {
 				t.Fatal("old pending history lost ready current comparison", state, err)
 			}
 			usable, err := f.e.Coverage(t.Context(), attemptProject, current, channel)
-			if err != nil || usable {
-				t.Fatal("pending history became usable coverage", usable, err)
+			if err != nil || !usable {
+				t.Fatal("a missing older result spent the ready one", usable, err)
 			}
 			var count int
 			if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations WHERE project_id=? AND pull_number=2 AND channel=? AND state='completed'`, attemptProject, channel).Scan(&count); err != nil || count != 103 {
@@ -81,7 +94,7 @@ func TestComparisonGrowthOlderPendingAndExactReadyCoexist(t *testing.T) {
 					plan := current
 					change(&plan)
 					got, err := f.e.Comparison(t.Context(), attemptProject, plan, channel)
-					if err != nil || got != (ComparisonState{Covered: true, Pending: true}) {
+					if err != nil || got != (ComparisonState{Covered: true}) {
 						t.Fatal("comparison movement lost earned completion or pending obligations", got, err)
 					}
 				})

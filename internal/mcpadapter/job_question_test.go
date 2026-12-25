@@ -2,11 +2,16 @@ package mcpadapter_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -27,7 +32,7 @@ func TestJobQuestionToolsReachTheService(t *testing.T) {
 	decodeResult(t, call(t, session, "jobs_create", map[string]any{"idempotency_key": "setup", "title": "Job", "brief": "Brief", "status": "active"}), &job)
 
 	step := map[string]any{"job_id": job.ID, "idempotency_key": "step", "question": "Which colour?", "detail": "Both are ready.",
-		"options": []string{"Red", "Blue"}, "recommended": "Blue", "held_step": "Paint the door", "for_user": "Sam"}
+		"options": []string{"Red", "Blue"}, "recommended": "Blue", "held_step": "Paint the door", "for_user": "Sam", "files": []string{""}}
 	whole := map[string]any{"job_id": job.ID, "idempotency_key": "whole", "question": "Carry on at all?", "whole_job": true}
 	settle := map[string]any{"job_id": job.ID, "question_id": "", "idempotency_key": "settle", "expected_revision": 1, "action": "withdraw", "text": "Found out."}
 	move := map[string]any{"job_id": job.ID, "question_id": "", "idempotency_key": "move", "expected_revision": 1, "action": "send_to", "for_user": "Sam"}
@@ -51,6 +56,56 @@ func TestJobQuestionToolsReachTheService(t *testing.T) {
 		t.Fatalf("tools not listed: %v", sent)
 	}
 
+	// The page goes on the job first, then with the question, and reads back.
+	page := "<!doctype html><title>Colours</title>"
+	add := map[string]any{"job_id": job.ID, "idempotency_key": "page", "caption": "Both colours", "html": page}
+	var added, picture client.JobFileReceipt
+	decodeResult(t, call(t, session, "job_file_add", add), &added)
+	add["image_base64"] = "AAAA"
+	errorResult(t, call(t, session, "job_file_add", add), "invalid_arguments")
+	delete(add, "html")
+	add["idempotency_key"] = "bad-picture"
+	errorResult(t, call(t, session, "job_file_add", add), "invalid_file")
+	dot := filepath.Join(t.TempDir(), "dot.png")
+	pixels, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+	if err := os.WriteFile(dot, pixels, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runCLI := func(into any, args ...string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		if code := cli.Run(append([]string{"--profiles-file", path, "--profile", "chosen", "jobs"}, args...), nil, &out, &stderr); code != cli.ExitSuccess || json.Unmarshal(out.Bytes(), into) != nil {
+			t.Fatalf("CLI %v: %d %s %s", args, code, &out, &stderr)
+		}
+	}
+	runCLI(&picture, "file-add", job.ID, "--file", dot, "--caption", "A dot", "--key", "dot")
+	readFile := func(id string) *mcp.CallToolResult {
+		t.Helper()
+		read, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "job_file_read", Arguments: map[string]any{"job_id": job.ID, "file_id": id}})
+		if err != nil || len(read.Content) == 0 {
+			t.Fatal(read, err)
+		}
+		return read
+	}
+	shown := readFile(picture.ID)
+	if image, ok := shown.Content[len(shown.Content)-1].(*mcp.ImageContent); shown.IsError || !ok || !bytes.Equal(image.Data, pixels) || image.MIMEType != "image/png" {
+		t.Fatalf("picture result: %+v", shown)
+	}
+	shown = readFile(added.ID)
+	if text, ok := shown.Content[len(shown.Content)-1].(*mcp.TextContent); shown.IsError || !ok || text.Text != page {
+		t.Fatalf("page result: %+v", shown)
+	}
+	var saved map[string]any
+	runCLI(&saved, "file-read", job.ID, picture.ID, "--out", dot+".copy")
+	if copied, err := os.ReadFile(dot + ".copy"); err != nil || !bytes.Equal(copied, pixels) {
+		t.Fatalf("saved picture: %v", err)
+	}
+	var out0, err0 bytes.Buffer
+	if code := cli.Run([]string{"--profiles-file", path, "--profile", "chosen", "jobs", "file-read", job.ID, picture.ID, "--out", dot}, nil, &out0, &err0); code == cli.ExitSuccess {
+		t.Fatal("an existing file was replaced")
+	}
+	step["files"] = []string{added.ID}
+
 	errorResult(t, call(t, session, "job_question_ask", step), "person_not_on_project")
 	const at = "2026-12-23T00:00:00Z"
 	for _, statement := range []string{
@@ -72,13 +127,23 @@ func TestJobQuestionToolsReachTheService(t *testing.T) {
 		t.Fatalf("receipts: %+v %+v %+v", first, second, settled)
 	}
 	var out, stderr bytes.Buffer
-	code := cli.Run([]string{"--profiles-file", path, "--profile", "chosen", "jobs", "ask", job.ID, "--question", "Which handle?", "--held-step", "Fit the handle", "--key", "cli"}, nil, &out, &stderr)
+	code := cli.Run([]string{"--profiles-file", path, "--profile", "chosen", "jobs", "ask", job.ID, "--question", "Which handle?", "--attach", picture.ID, "--held-step", "Fit the handle", "--key", "cli"}, nil, &out, &stderr)
 	var fromCLI client.JobQuestionReceipt
 	if code != cli.ExitSuccess || json.Unmarshal(out.Bytes(), &fromCLI) != nil || fromCLI.State != "open" {
 		t.Fatalf("CLI ask: %d %s %s", code, &out, &stderr)
 	}
 	var read client.Job
 	decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": job.ID}), &read)
+	if len(read.Files) != 2 || read.Files[0].QuestionID != first.ID || read.Files[1].QuestionID != fromCLI.ID {
+		t.Fatalf("files on the job: %+v", read.Files)
+	}
+	errorResult(t, call(t, session, "job_file_remove", map[string]any{"job_id": job.ID, "file_id": added.ID, "idempotency_key": "early"}), "file_in_question")
+	runCLI(&settled, "question", job.ID, fromCLI.ID, "--expect-revision", "1", "--withdraw", "Found out.", "--key", "cli-withdraw")
+	var removed client.JobFileReceipt
+	runCLI(&removed, "file-remove", job.ID, picture.ID, "--key", "remove")
+	if removed.Outcome != "removed" {
+		t.Fatalf("removal: %+v", removed)
+	}
 	index := slices.IndexFunc(read.Questions, func(q client.JobQuestion) bool { return q.ID == first.ID })
 	if len(read.Questions) != 3 || index < 0 {
 		t.Fatalf("questions on the job: %+v", read.Questions)

@@ -137,7 +137,7 @@ func (e *Engine) cliAccountRetryDeadline(ctx context.Context, q EvidenceQuery, c
 	err := q.QueryRowContext(ctx, `SELECT o.project_id,o.id,w.retry_not_before FROM review_operation_waits w INDEXED BY review_waits_live_retry
 		CROSS JOIN review_operations o ON o.id=w.operation_id
 		CROSS JOIN review_execution_attempts a ON a.id=w.baseline_attempt_id
-		WHERE o.channel='cli' AND a.provider=? AND a.account=? AND w.retry_not_before<>''
+		WHERE o.channel='cli' AND o.reason<>'`+unreadableWithdrawnReason+`' AND a.provider=? AND a.account=? AND w.retry_not_before<>''
 		AND rtrim(w.retry_not_before,'Z')>rtrim(?,'Z')
 		ORDER BY rtrim(w.retry_not_before,'Z') DESC LIMIT 1`, capability.Provider, capability.Account, now.UTC().Format(time.RFC3339Nano)).Scan(&project, &id, &retryAt)
 	if err == nil {
@@ -173,7 +173,7 @@ func (e *Engine) cliExhaustionFloor(ctx context.Context, q EvidenceQuery, capabi
 		CROSS JOIN review_execution_attempts a ON a.id=t.attempt_id AND a.revision=t.revision
 		CROSS JOIN review_operations o ON o.id=a.operation_id
 		CROSS JOIN review_operation_waits w ON w.operation_id=o.id
-		WHERE o.channel='cli' AND a.provider=? AND a.account=? AND a.id<>o.attempt_id
+		WHERE o.channel='cli' AND o.reason<>'`+unreadableWithdrawnReason+`' AND a.provider=? AND a.account=? AND a.id<>o.attempt_id
 		AND t.state='held' AND t.reason='allowance_exhausted'
 		AND rtrim(t.created_at,'Z')>rtrim(?,'Z')
 		ORDER BY rtrim(t.created_at,'Z') DESC,a.id DESC LIMIT 1`, capability.Provider, capability.Account, now.Add(-maxCLIRollingWindow).UTC().Format(time.RFC3339Nano)).Scan(&project, &id, &attemptID, &recordedAt)

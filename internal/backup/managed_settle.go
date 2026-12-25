@@ -109,7 +109,7 @@ func (m *Manager) settlePublished(ctx context.Context, id, destination string) e
 	if err != nil {
 		return err
 	}
-	completed, err := summary(manifest, path, "complete")
+	completed, err := checkedSummary(ctx, manifest, path, path, "complete")
 	if err != nil {
 		return err
 	}

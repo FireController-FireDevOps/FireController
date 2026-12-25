@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -19,11 +18,16 @@ import { signalFor, useWorkspace } from './workspace';
 import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
 import type { ReviewPullSummary } from './types';
-import { roundProgressStop, roundProgressStopReason, type ReviewRoundProgress } from './review-progress';
+import {
+  roundProgressHasMore,
+  roundProgressStop,
+  roundProgressStopReason,
+  type ReviewRoundProgress,
+} from './review-progress';
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { DetailGap } from './detail-separator';
 import { NumberField } from './number-field';
-import './review-scheduling.css';
+import { Popup, type PopupProps } from './popup';
 
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
 export const reviewQueuePriorityKey = (key: readonly string[]) => [...key, 'review-queue-priority'];
@@ -102,126 +106,9 @@ function ReviewPullPriorityEditor({ number }: { number: number }) {
 // row heading names it.
 const DialogPull = createContext<string | undefined>(undefined);
 
-// Scrollbar locking is shared: only one dialog is normally open, but a quick
-// switch between two must not unlock the page under the second.
-let pageLocks = 0;
-function lockPage() {
-  const root = document.documentElement;
-  if (pageLocks++ === 0) {
-    const gutter = window.innerWidth - root.clientWidth;
-    root.classList.add('review-dialog-open');
-    if (gutter > 0) root.style.paddingRight = `${gutter}px`;
-  }
-}
-function unlockPage() {
-  if (pageLocks === 0) return;
-  if (--pageLocks === 0) {
-    document.documentElement.classList.remove('review-dialog-open');
-    document.documentElement.style.paddingRight = '';
-  }
-}
-
-/**
- * A summary button whose editor opens as a centered dialog over a dimmed,
- * locked page, so it looks and opens the same wherever the button sits.
- */
-function SchedulingDetails({
-  label,
-  accessibleLabel,
-  help,
-  children,
-  onOpen,
-  onClose,
-}: {
-  label: string;
-  accessibleLabel?: string;
-  help?: string;
-  children: ReactNode;
-  onOpen?(): void;
-  onClose?(): void;
-}) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  const editorRef = useRef<HTMLDivElement>(null);
-  const locked = useRef(false);
-  const pull = useContext(DialogPull);
-  useEffect(() => {
-    const details = ref.current;
-    const editor = editorRef.current;
-    if (!details) return;
-    const outside = (event: PointerEvent) => {
-      if (!details.open || !(event.target instanceof Node)) return;
-      // A press on the dimmed backdrop targets the dialog itself.
-      if (event.target === editor) {
-        const box = editor.getBoundingClientRect();
-        const inside =
-          event.clientX >= box.left &&
-          event.clientX <= box.right &&
-          event.clientY >= box.top &&
-          event.clientY <= box.bottom;
-        if (!inside) details.open = false;
-      } else if (!details.contains(event.target)) details.open = false;
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && details.open) {
-        details.open = false;
-        details.querySelector('summary')?.focus();
-      }
-    };
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('keydown', escape);
-      if (locked.current) {
-        locked.current = false;
-        unlockPage();
-      }
-    };
-  }, []);
-  // A live refresh can move the row, and the browser hides a dialog whose
-  // element moves. Show it again rather than drop what was being entered.
-  useLayoutEffect(() => {
-    const editor = editorRef.current;
-    if (ref.current?.open && editor?.showPopover && !editor.matches(':popover-open')) editor.showPopover();
-  });
-  return (
-    <details
-      className="review-scheduling-menu"
-      ref={ref}
-      onToggle={(event) => {
-        const editor = editorRef.current;
-        if (event.currentTarget.open) {
-          if (editor?.showPopover && !editor.matches(':popover-open')) editor.showPopover();
-          if (!locked.current) {
-            locked.current = true;
-            lockPage();
-          }
-          onOpen?.();
-        } else {
-          if (editor?.hidePopover && editor.matches(':popover-open')) editor.hidePopover();
-          if (locked.current) {
-            locked.current = false;
-            unlockPage();
-          }
-          onClose?.();
-        }
-      }}
-    >
-      <summary aria-label={accessibleLabel} title={help}>
-        {label}
-      </summary>
-      <div
-        className="review-scheduling-editor"
-        ref={editorRef}
-        popover="manual"
-        role="dialog"
-        aria-label={pull ? `${accessibleLabel ?? label}: ${pull}` : (accessibleLabel ?? label)}
-      >
-        {pull && <header className="review-dialog-pull">{pull}</header>}
-        {children}
-      </div>
-    </details>
-  );
+/** The usual popup, with the PR it belongs to in its header. */
+function SchedulingDetails(props: Omit<PopupProps, 'heading' | 'className' | 'buttonClassName'>) {
+  return <Popup heading={useContext(DialogPull)} {...props} />;
 }
 
 export function useReviewScheduling(enabled: boolean) {
@@ -659,6 +546,21 @@ export function agreedGrant({ maximum, minimum, edited }: GrantDraft) {
 }
 
 /**
+ * What the lane still allows beyond the rounds done or pending: the numbers
+ * the boxes open with. A lane that takes no more opens at the smallest grant.
+ */
+export function remainingGrant(progress?: ReviewRoundProgress) {
+  const smallest = { maximum: '1', minimum: '0' };
+  if (!progress?.configured || progress.maximum_unbounded || !roundProgressHasMore(progress)) return smallest;
+  const taken = progress.used + progress.pending;
+  const maximum = Math.min(progress.maximum - taken, 1000);
+  return {
+    maximum: String(maximum),
+    minimum: String(Math.min(Math.max(progress.minimum - taken, 0), maximum)),
+  };
+}
+
+/**
  * How a round change is going, on the PR's own row: the dialog may be closed,
  * or gone, before the save ends.
  */
@@ -709,21 +611,29 @@ export function ReviewRoundsControl({
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const name = channel === 'cli' ? 'CLI' : 'Hosted';
-  const [grant, setGrant] = useState<GrantDraft>({ maximum: '1', minimum: '0', edited: 'maximum' });
+  const current = remainingGrant(progress);
+  // Until a number is changed, the boxes follow the lane's own limit.
+  const [edit, setEdit] = useState<GrantDraft>();
+  const grant: GrantDraft = edit ?? { ...current, edited: 'maximum' };
   const { maximum, minimum } = agreedGrant(grant);
   const [taper, setTaper] = useState('');
   const [editEpoch, setEditEpoch] = useState(0);
   const [savedRevision, setSavedRevision] = useState(0);
   const [open, setOpen] = useState(false);
-  const draft = [maximum, minimum, taper].join();
-  const [savedDraft, setSavedDraft] = useState(draft);
+  const saving = useRef<ReviewRoundChange['action']>(undefined);
+  const unsaved =
+    (edit && (maximum !== current.maximum || minimum !== current.minimum)) ||
+    (taper !== '' && taper !== String(progress?.taper));
   const action = useBrowserAction<RoundInput, ReviewRoundReceipt>(
     `review-rounds-${number}-${channel}`,
     (input, actionKey, signal) =>
       session.api.configureReviewRounds(number, channel, input.revision, input.change, actionKey, signal),
     async (receipt) => {
       setSavedRevision(receipt.revision);
-      setSavedDraft(draft);
+      // What was saved follows the lane again. A number for the other button,
+      // or changed again while this was saving, stays.
+      if (saving.current !== 'taper') setEdit((latest) => (latest === edit ? undefined : latest));
+      if (saving.current !== 'grant') setTaper((latest) => (latest === taper ? '' : latest));
       await client.invalidateQueries({ queryKey: [...key, 'reviews'] });
     },
     // A redrawn queue must not cancel a save that is on its way.
@@ -733,6 +643,7 @@ export function ReviewRoundsControl({
   const revision = progress?.revision;
   const stop = progress ? roundProgressStop(progress) : undefined;
   const run = (change: ReviewRoundChange) => {
+    saving.current = change.action;
     if (retained) void action.run(retained);
     else if (revision !== undefined) void action.run({ revision, change });
   };
@@ -793,7 +704,7 @@ export function ReviewRoundsControl({
                   min={1}
                   max={1000}
                   value={maximum}
-                  onChange={(value) => setGrant({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
+                  onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
                   shown={editEpoch > 0}
                 />
                 <NumberField
@@ -803,7 +714,7 @@ export function ReviewRoundsControl({
                   min={0}
                   max={1000}
                   value={minimum}
-                  onChange={(value) => setGrant({ maximum: grant.maximum, minimum: value, edited: 'minimum' })}
+                  onChange={(value) => setEdit({ maximum: grant.maximum, minimum: value, edited: 'minimum' })}
                   shown={editEpoch > 0}
                 />
                 <button type="submit" disabled={blocked || !grantValid}>
@@ -859,7 +770,7 @@ export function ReviewRoundsControl({
         error={action.error}
         // The row still shows the old limit until its next read arrives.
         saved={revision !== undefined && revision < savedRevision}
-        dropped={!open && draft !== savedDraft}
+        dropped={!open && Boolean(unsaved)}
       />
     </>
   );

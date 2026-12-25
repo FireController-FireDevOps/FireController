@@ -10,7 +10,7 @@ var discoveryGroups = map[string]string{
 	"workers":                   "create rename spawn startup-receipt retirement retire restore wake-location wake-claim wake-clear wake-report list inboxes pause-state pause resume pause-history role role-set",
 	"credentials":               "list grant add label update revoke",
 	"projects":                  "list create watched-branches repository-set work-style work-style-set archive restore delete",
-	"jobs":                      "create list assigned status read revision log history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
+	"jobs":                      "create list assigned status read revision log history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question file-add file-read file-remove primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",
 	"map":                       "overview list read history revision create replace update import-preview import-apply import-read import-history import-revision",
@@ -18,7 +18,6 @@ var discoveryGroups = map[string]string{
 	"milestones":                "list read history revision create set",
 	"presentation":              "read history revision replace",
 	"publication":               "read preview prepare apply unpublish",
-	"vars":                      "list get set unset history",
 	"settings":                  "list get set reset history",
 	"roles":                     "list people set history",
 	"health":                    "list read stuck backups computers phone-alerts resolve settings test-push report",
@@ -26,7 +25,7 @@ var discoveryGroups = map[string]string{
 	"search":                    "all jobs notes findings",
 	"history":                   "collect collection pages export-page resume cancel",
 	"import":                    "state preview apply",
-	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release ci-pass hosted-unread settle-hosted next progress queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
+	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release ci-pass record-holds record-fix hosted-unread settle-hosted next progress queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
 	"reviews rounds":            "read grant close taper adopt",
 	"reviews rounds adopt":      "preview apply",
 	"reviews obligations":       "list read retarget resolve adopt",
@@ -96,7 +95,7 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 	case "context":
 		semantics = "Read the selected local profile's identity and executable source metadata, not credentials. Does not authenticate or contact the service."
 	case "doctor":
-		semantics = "Verify the bound instance/project/worker and read current worker pause and effective operator variables. No provider requests or PR scan."
+		semantics = "Verify the bound instance/project/worker and read current worker pause. No provider requests or PR scan."
 	case "version":
 		semantics = "Read executable version and source metadata locally, without configuration or service access."
 	case "profile create":
@@ -242,20 +241,6 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "history":
 			args = "SETTING_KEY [--project] [--limit N] [--cursor CURSOR]"
 		}
-	case "vars list", "vars get", "vars set", "vars unset", "vars history":
-		out.Documentation = "docs/operator-variables.md"
-		semantics = "Opaque operator strings: project overrides replace instance values; reads use the bound project. Set/unset require administration. Keys are 1-64 lowercase letters/digits/_.- starting with a letter or digit; values are 1-240 UTF-8 bytes."
-		switch strings.TrimPrefix(operation, "vars ") {
-		case "get":
-			args = "KEY"
-		case "set":
-			args = "KEY VALUE [--project] [--expect-revision N] [--key KEY]"
-		case "unset":
-			args = "KEY [--project] [--expect-revision N] [--key KEY]"
-		case "history":
-			args = "KEY [--project] [--limit N] [--cursor CURSOR]"
-		}
-		semantics += " Set/unset generate a key when omitted; --project selects the bound project's override for writes/history."
 	case "roles list", "roles people", "roles set", "roles history":
 		out.Documentation = "docs/project-roles.md"
 		semantics = "Project roles: named responsibilities (coordinator, review-queue-owner or any lowercase slug) each pointing at one worker. Message a role as role:NAME (coordinator = role:coordinator) or a job as job:JOB_ID with inbox send. Set needs write access and generates a key when omitted."

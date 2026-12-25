@@ -33,10 +33,12 @@ export interface ReviewQueueDetails {
   ahead_count?: number;
 }
 
-export function reviewQueueDescription(details?: ReviewQueueDetails): string | undefined {
+export function reviewQueueDescription(details?: ReviewQueueDetails, channel?: string): string | undefined {
   if (!details) return undefined;
   const list = (pulls: number[]) => pulls.map((pull) => `#${pull}`).join(', ');
-  const holding = details.holding?.length ? `Holding a slot: ${list(details.holding)}.` : '';
+  const holding = details.holding?.length
+    ? `${channel === 'hosted' ? 'In review' : 'Holding a slot'}: ${list(details.holding)}.`
+    : '';
   const ahead = details.ahead?.length
     ? `Ahead in queue: ${list(details.ahead)}${details.more ? ', and more' : ''}.`
     : '';
@@ -229,7 +231,7 @@ export function ReviewOperationWaitBadge({
   const allowance = channel === 'cli' ? wait.cli_allowance : undefined;
   const estimate = allowance ? Date.parse(allowance.observed_at) + allowance.full_capacity_in_ms : undefined;
   const tone = !wait.paused && wait.retry_not_before ? 'timed' : undefined;
-  const position = reviewQueueDescription(queue);
+  const position = reviewQueueDescription(queue, channel);
   const explanation = [description, position].filter(Boolean).join(' ') || undefined;
   if (channel !== 'cli' || !wait.retry_not_before) {
     if (explanation)

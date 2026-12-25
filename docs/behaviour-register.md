@@ -153,10 +153,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B20 Health has its own tab
 
-- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController and one for each computer its agents run on, coloured by how it is doing. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
+- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController, one for its backups and one for each computer its agents run on, coloured by how it is doing. Backup status shows nowhere else, apart from the notice a backup problem raises. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
-- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to".
-- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, visibility in any project, URL filters, details, handoff and writer controls.
+- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to". Backups: the user, 25 Dec 2026, from before and after pictures, instead of a line at the bottom of every page.
+- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, backups among them, visibility in any project, URL filters, details, handoff and writer controls.
 
 ### B21 Retiring a worker hands pending messages to the retirer
 
@@ -353,6 +353,13 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin:** the user, 23 Dec 2026.
 - **Pinned by:** `tools/wake/pause_message_test.go`: `TestAskToPauseTellsAWorkingChatOnce`, `TestDeliverIfWorkingNeverStartsAChat`; `internal/jobs/host_wake_test.go`: `TestPauseAndResumeReachTheWakeFeed`.
 
+### B44 Every row of the desktop review queue starts with a status
+
+- **Rule:** in a window at least 1200 CSS pixels wide, each strip in the [review queue](next-reviews.md) starts with a status of one width: **Review queue** on an ordinary open PR, or what replaces it, such as **Review closed** or **Merged** with its age. Narrower windows and phones leave the ordinary one out.
+- **Why:** the words repeat what the lanes say, but the strips line up down the page.
+- **Origin:** the user, 25 Dec 2026.
+- **Pinned by:** `webapp/scripts/fact-strip-align.mjs`, run by `make browser-smoke`: measures the first segment, Diff, CI and Merge after every status; `webapp/src/review-queue-presentation.test.tsx`.
+
 ### Back from PR review history resumes the queue's reading position
 
 - **Rule.** A fresh load, reload or explicit link follows the [review queue fragment](browser-experience.md#refresh-and-reading-position). Back and Forward keep the position saved for that history entry.
@@ -400,6 +407,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause Reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it.
 - **Origin.** The user, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
+
+### Pictures and agents' pages open in the same popup
+
+- **Rule.** A picture or page on a job or question opens in the popup the Scheduling editors use, never over the whole screen: the dimmed page stays visible on every side. It closes with its Close button, Escape or a tap on the dimmed page. A picture opens as large as fits, and a tap on it or on the zoom button enlarges it for small text.
+- **Origin.** The user, 25 Dec 2026 (a full-screen viewer looked like being taken somewhere else).
+- **Pinned by.** The markup check in `job-questions.test.tsx` and the real-browser check `TestPackagedJobFilesBrowser`, at phone and computer size.
 
 ### Single PRs sit above every stack without Priority
 
@@ -571,9 +584,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A PR that isn't based on the one before it shows its base in red
 
-- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more.
-- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice.
-- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack".
+- **Rule.** In the review queue, the "Based on PR" text turns red when an open PR isn't based on the PR just before it in its own stack. A stack is either lined up or it isn't: there is no in-between state, and the row says nothing more. A PR into one of the project's watched branches, such as develop, keeps its "Based on PR" text but is never in a stack on that branch's own PR, so it doesn't turn red when it follows another PR or the branch moves on.
+- **Origin.** The user, 23 Dec 2026 (had to ask an agent whether #45 was stacked properly). They picked plain red text over longer text, because that hid other details in the strip. Naming the PR before it in the hover text was our choice. Watched branches: the user, 25 Dec 2026 ("sounds good"), after Renovate's PRs into develop showed as a broken stack.
+- **Pinned by.** `webapp/src/review-queue-presentation.test.tsx`: "finds open PRs that are not based on the PR just before them in their own stack", "never counts PRs into a long-lived branch as a stack on that branch’s own PR"; `internal/reviews`: `TestPullsIntoWatchedBranchAreNotStackedOnItsOwnPull`, `TestPullsIntoWatchedBranchAreNotStackBreaks`.
 
 ### A PR out of line in its stack messages its owner once
 
@@ -661,3 +674,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** The [Project page](browser-experience.md#editorial-project-page) is a project's landing page, fit for visitors: a dark panel with the goal, the steps there and live numbers, then light cards that show how far along each area is, then the big pieces of work, and only then the latest changes and current work. The goal, areas and pieces are written by hand and say when they were last updated. The project's coordinator is asked for a look when none has changed for two weeks, or the time set for the project. Everything else on the page is live.
 - **Origin.** The user, 25 Dec 2026 ("something that is useful but I think entirely suitable to be public atleast for public repo", "the impressive landing page for a repo", and "allowed to get stale"), who picked the look from pictures: one option's dark panel with another's light area cards. The words for steps and parts, the twelve weeks and the two weeks were our choices.
 - **Pinned by.** `internal/projectmap/overview_test.go`; `internal/instancehealth/quiet_reviews_test.go`: `TestProjectReviewReminder`; `cmd/fcd/visitor_test.go`; `webapp/src/project-landing.test.tsx`.
+
+### Every PR waiting for a review shows its place, then what it waits for
+
+- **Rule.** A waiting Hosted or CLI lane shows its place in that lane's queue first ("2nd in Hosted queue"), whether or not its review has been requested yet, then the one thing it waits for: the CodeRabbit limit with the time left, or else the PR before it ("after #N Hosted"). A running Hosted review is named as what a PR waits for only until CodeRabbit confirms its start (B14). PRs that are paused, held, owing work or finished have no place and keep their own label. See [review scheduling](review-scheduling.md).
+- **Origin.** The user, 25 Dec 2026 ("1st in queue" and "Waiting for #N" read like two systems mixed together). Which PRs are skipped was our choice.
+- **Pinned by.** `internal/reviewexec/round_progress_places_test.go`: `TestRoundProgressNumbersEveryWaitingPR`; `webapp/src/review-three-line-pill.test.tsx`: "every waiting lane shows its place, then what it waits for".

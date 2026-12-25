@@ -204,6 +204,20 @@ describe('truthful stored review presentation', () => {
     ]);
   });
 
+  it('never counts PRs into a long-lived branch as a stack on that branch’s own PR', () => {
+    const on = (number: number, parent?: number, longLived?: true) => ({
+      ...pull(number),
+      ...(parent ? { parent_pull_number: parent } : {}),
+      ...(longLived ? { long_lived_base: longLived } : {}),
+    });
+    // #45 merges develop into main; the others are separate PRs into develop.
+    expect([...stackBreaks([on(45), on(233, 45, true), on(232, 45, true), on(231, 45, true)])]).toEqual([]);
+    // A real stack that starts from one of them is still judged.
+    expect([...stackBreaks([on(45), on(232, 45, true), on(300, 232), on(231, 45, true), on(301, 232)])]).toEqual([
+      [301, 300],
+    ]);
+  });
+
   it('turns only the base text red when the stack breaks, and says why on hover', () => {
     const value = { ...pull(45), parent_pull_number: 226, diff: { files: 1, additions: 2, deletions: 3 } };
     const html = markup(<ReviewPullFacts pull={value} stackBreak={{ before: 230 }} />);
@@ -649,7 +663,23 @@ describe('truthful stored review presentation', () => {
     expect(html).not.toContain('>Up next</span>');
   });
 
-  it('gives open rows no status of their own when channel priorities differ', () => {
+  it('starts a queue row with a blank while its rounds load, and says so when they do not', () => {
+    const row = (failed: boolean) =>
+      markup(
+        <ReviewQueueRow
+          pull={pull(3)}
+          snapshot="snapshot"
+          order={{ index: 0 }}
+          awaitProgress
+          progressFailed={failed}
+        />,
+      );
+    expect(row(false)).toContain('review-pull-facts"><span class="badge review-position-empty" aria-hidden="true">');
+    expect(row(true)).toMatch(
+      /review-pull-facts"><span class="badge review-position-unknown"[^>]*>Review status unknown</u,
+    );
+  });
+  it('starts every open row with the same status when channel priorities differ', () => {
     const v = nextReviews();
     v.channels = [2, 3].map((number, index) => ({
       channel: index === 0 ? 'hosted' : 'cli',
@@ -667,7 +697,8 @@ describe('truthful stored review presentation', () => {
     });
     for (const number of [2, 3]) {
       const row = html.match(new RegExp(`<li id="review-pr-${number}"[\\s\\S]*?<\\/li>`, 'u'))![0];
-      expect(row).not.toContain('class="badge review-position-');
+      expect(row).toMatch(/review-pull-facts"><span class="badge review-position-queued"[^>]*>Review queue<\/span>/u);
+      expect(row).not.toContain('review-status-');
       expect(row).toContain('>Checking PR</span>');
       expect(row).not.toMatch(/Hosted review priority|CLI review priority|>Queue priority</u);
     }

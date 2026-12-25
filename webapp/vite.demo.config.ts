@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react-swc';
@@ -12,6 +12,9 @@ const headers = `/*
   Referrer-Policy: no-referrer
   X-Content-Type-Options: nosniff
   X-Robots-Tag: noindex
+/demo-files/*
+  ! Content-Security-Policy
+  Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'
 `;
 const demo = (): Plugin => ({
   name: 'firecontroller-demo',
@@ -28,6 +31,9 @@ const demo = (): Plugin => ({
   },
   generateBundle() {
     this.emitFile({ type: 'asset', fileName: '_headers', source: headers });
+    const files = resolve(import.meta.dirname, 'demo/files');
+    for (const name of readdirSync(files))
+      this.emitFile({ type: 'asset', fileName: `demo-files/${name}`, source: readFileSync(resolve(files, name)) });
   },
 });
 

@@ -93,6 +93,8 @@ type ReviewProgress struct {
 type ReviewHostedLaneHold struct {
 	PullNumber int64         `json:"pull_number"`
 	Attempt    ReviewAttempt `json:"attempt"`
+	// Confirmed says CodeRabbit has started this review, so the next PR no longer waits for it.
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
 type ReviewProgressItem struct {
@@ -104,35 +106,39 @@ type ReviewProgressItem struct {
 }
 
 type ReviewProgressChannel struct {
-	SubmissionEvidence          *ReviewSubmissionEvidence `json:"submission_evidence,omitempty"`
-	ActivityEvidence            *ReviewActivityEvidence   `json:"activity_evidence,omitempty"`
-	AbandonedHostedActivity     []ReviewActivityEvidence  `json:"abandoned_hosted_activity,omitempty"`
-	CancelledWait               *ReviewCancelledWait      `json:"cancelled_wait,omitempty"`
-	Wait                        *ReviewOperationWait      `json:"wait,omitempty"`
-	WaitChatLimit               bool                      `json:"wait_chat_limit,omitempty"`
-	Queue                       *ReviewQueuedPosition     `json:"queue,omitempty"`
-	SourceRetry                 *ReviewSourceRetry        `json:"source_retry,omitempty"`
-	ReplyWait                   *ReviewReplyWait          `json:"reply_wait,omitempty"`
-	Channel                     string                    `json:"channel"`
-	Configured                  bool                      `json:"configured"`
-	Revision                    int64                     `json:"revision"`
-	Epoch                       int64                     `json:"epoch"`
-	Closed                      bool                      `json:"closed"`
-	Minimum                     int64                     `json:"minimum"`
-	Maximum                     int64                     `json:"maximum"`
-	MaximumUnbounded            bool                      `json:"maximum_unbounded,omitempty"`
-	Taper                       int64                     `json:"taper"`
-	Used                        int64                     `json:"used"`
-	Dry                         int64                     `json:"dry"`
-	Tapered                     bool                      `json:"tapered"`
-	Pending                     int64                     `json:"pending"`
-	PendingExecution            *int64                    `json:"pending_execution,omitempty"`
-	RetainedAdjudicationPending bool                      `json:"retained_adjudication_pending,omitempty"`
-	FixesPending                bool                      `json:"fixes_pending,omitempty"`
-	PendingAdjudication         *int64                    `json:"pending_adjudication,omitempty"`
-	UnreadReviews               bool                      `json:"unread_reviews,omitempty"`
-	QueuedSince                 string                    `json:"queued_since,omitempty"`
-	DeploymentDraining          bool                      `json:"deployment_draining,omitempty"`
+	SubmissionEvidence      *ReviewSubmissionEvidence `json:"submission_evidence,omitempty"`
+	ActivityEvidence        *ReviewActivityEvidence   `json:"activity_evidence,omitempty"`
+	AbandonedHostedActivity []ReviewActivityEvidence  `json:"abandoned_hosted_activity,omitempty"`
+	CancelledWait           *ReviewCancelledWait      `json:"cancelled_wait,omitempty"`
+	Wait                    *ReviewOperationWait      `json:"wait,omitempty"`
+	WaitChatLimit           bool                      `json:"wait_chat_limit,omitempty"`
+	Queue                   *ReviewQueuedPosition     `json:"queue,omitempty"`
+	// Place is this lane's place among the PRs waiting for a review, requested
+	// or not, and PlaceBehind the PR right before it.
+	Place                       int64              `json:"place,omitempty"`
+	PlaceBehind                 int64              `json:"place_behind,omitempty"`
+	SourceRetry                 *ReviewSourceRetry `json:"source_retry,omitempty"`
+	ReplyWait                   *ReviewReplyWait   `json:"reply_wait,omitempty"`
+	Channel                     string             `json:"channel"`
+	Configured                  bool               `json:"configured"`
+	Revision                    int64              `json:"revision"`
+	Epoch                       int64              `json:"epoch"`
+	Closed                      bool               `json:"closed"`
+	Minimum                     int64              `json:"minimum"`
+	Maximum                     int64              `json:"maximum"`
+	MaximumUnbounded            bool               `json:"maximum_unbounded,omitempty"`
+	Taper                       int64              `json:"taper"`
+	Used                        int64              `json:"used"`
+	Dry                         int64              `json:"dry"`
+	Tapered                     bool               `json:"tapered"`
+	Pending                     int64              `json:"pending"`
+	PendingExecution            *int64             `json:"pending_execution,omitempty"`
+	RetainedAdjudicationPending bool               `json:"retained_adjudication_pending,omitempty"`
+	FixesPending                bool               `json:"fixes_pending,omitempty"`
+	PendingAdjudication         *int64             `json:"pending_adjudication,omitempty"`
+	UnreadReviews               bool               `json:"unread_reviews,omitempty"`
+	QueuedSince                 string             `json:"queued_since,omitempty"`
+	DeploymentDraining          bool               `json:"deployment_draining,omitempty"`
 }
 
 type ReviewSubmissionEvidence struct {
@@ -209,7 +215,7 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 		selected[i] = strconv.FormatInt(number, 10)
 	}
 	query := url.Values{"pull_numbers": {strings.Join(selected, ",")}, "view": {"stages"}}
-	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable"} {
+	for _, name := range []string{"include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable", "include_confirmed_start", "include_queue_place"} {
 		query.Set(name, "true")
 	}
 	var out ReviewProgress
@@ -233,6 +239,9 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 				plain := *wait
 				plain.QueueAheadPullNumber = 0
 				wait = &plain
+			}
+			if lane.Place < 0 || lane.Place > 100 || (lane.Place > 1) != (lane.PlaceBehind != 0) || lane.PlaceBehind != 0 && !validPullNumber(lane.PlaceBehind) {
+				return ReviewProgress{}, invalidResponse()
 			}
 			if lane.Channel != []string{"hosted", "cli"}[j] || lane.Used < 0 || lane.Pending < 0 || lane.PendingExecution == nil || lane.PendingAdjudication == nil ||
 				*lane.PendingExecution+*lane.PendingAdjudication != lane.Pending || !validReviewOperationWait(wait, lane.Channel, "queued", "") {

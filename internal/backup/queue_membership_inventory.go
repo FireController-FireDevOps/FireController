@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 func validateLegacyQueuePositions(ctx context.Context, db sqlReader) error {
@@ -19,7 +20,10 @@ func validateLegacyQueuePositions(ctx context.Context, db sqlReader) error {
 }
 
 func validateQueueMembershipContent(ctx context.Context, db sqlReader) error {
-	var err error
+	reported, err := json.Marshal(reviewexec.ReportedProjects(ctx))
+	if err != nil {
+		return err
+	}
 	if err = validateQueueVersionBodies(ctx, db); err != nil {
 		return err
 	}
@@ -29,11 +33,11 @@ func validateQueueMembershipContent(ctx context.Context, db sqlReader) error {
 		return err
 	}
 	if err = checkQueueMembershipInvariant(ctx, db, `SELECT EXISTS(
- SELECT 1 FROM review_execution_config c WHERE CASE WHEN typeof(c.body_json)='text' AND json_valid(c.body_json) THEN
+ SELECT 1 FROM review_execution_config c WHERE c.project_id NOT IN (SELECT value FROM json_each(?)) AND CASE WHEN typeof(c.body_json)='text' AND json_valid(c.body_json) THEN
  json_type(c.body_json) IS NOT 'object' OR json_type(c.body_json,'$.queue') IS NOT 'text'
  OR (SELECT count(*) FROM json_each(c.body_json) WHERE key='queue')<>1
  OR NOT EXISTS(SELECT 1 FROM review_queue_versions q WHERE q.project_id=c.project_id AND q.id=json_extract(c.body_json,'$.queue'))
- ELSE 1 END)`); err != nil {
+ ELSE 1 END)`, string(reported)); err != nil {
 		return err
 	}
 	if err = checkQueueMembershipInvariant(ctx, db, `SELECT EXISTS(
@@ -41,15 +45,15 @@ func validateQueueMembershipContent(ctx context.Context, db sqlReader) error {
  JOIN review_execution_config c ON c.project_id=w.project_id
   AND c.revision=(SELECT max(latest.revision) FROM review_execution_config latest WHERE latest.project_id=w.project_id)
  JOIN review_queue_snapshots q ON q.project_id=w.project_id AND q.snapshot_id=w.snapshot_id
- WHERE q.queue_version<>json_extract(c.body_json,'$.queue'))`); err != nil {
+ WHERE q.queue_version<>CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.queue') END)`); err != nil {
 		return err
 	}
 	return checkQueueMembershipInvariant(ctx, db, invalidHistoricalQueueMember)
 }
 
-func checkQueueMembershipInvariant(ctx context.Context, db sqlReader, query string) error {
+func checkQueueMembershipInvariant(ctx context.Context, db sqlReader, query string, args ...any) error {
 	var invalidRow bool
-	if err := db.QueryRowContext(ctx, query).Scan(&invalidRow); err != nil {
+	if err := db.QueryRowContext(ctx, query, args...).Scan(&invalidRow); err != nil {
 		return err
 	}
 	if invalidRow {

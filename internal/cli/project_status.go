@@ -110,7 +110,7 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 	case "reviews progress":
 		out.Usage += " PR [PR...]"
 		out.Required = []string{"PR (1 to 100 different pull request numbers)"}
-		out.Semantics = []string{"Where each PR stands on both review lanes: rounds used and allowed, what is running, and what a queued review waits for (wait, wait_chat_limit, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_cooldown_chat_limit, hosted_lane_hold), as the website shows it.", "One retained read; no provider work."}
+		out.Semantics = []string{"Where each PR stands on both review lanes: rounds used and allowed, what is running, and what a waiting review waits for (place in the queue, requested or not, and place_behind, the PR before it; wait, wait_chat_limit, queue, source_retry, reply_wait, deployment_draining, hosted_cooldown_until, hosted_cooldown_chat_limit, hosted_lane_hold), as the website shows it.", "One retained read; no provider work."}
 		out.Example += " 41 42"
 		out.Documentation = "docs/review-round-controls.md"
 	case "health stuck":
@@ -133,7 +133,7 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 	case "workers wake-location":
 		out.Usage += " [WORKER_ID]"
 		out.Optional = []string{"WORKER_ID (default: the bound worker)"}
-		out.Semantics = []string{"Whether the worker can be woken, and where: where it last said its agent lives. Revision 0 means no claim. Set it with workers wake-claim.", "contact says whether an agent is connected now (attached) and when FireController last heard from it; a null last_seen_at means not lately."}
+		out.Semantics = []string{"Whether the worker can be woken, and where: where it last said its agent lives. Revision 0 means no claim. Set it with workers wake-claim.", "contact says whether an agent is connected now (attached) and when FireController last heard from it; a null last_seen_at means not lately. If that couldn't be checked, contact_error says so instead and the address still stands."}
 		out.Documentation = "docs/worker-wake.md"
 	default:
 		return operationHelpResponse{}, false

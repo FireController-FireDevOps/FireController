@@ -1,0 +1,151 @@
+.job-files {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 100%), 1fr));
+  gap: 14px;
+  padding: 4px 18px 18px;
+}
+.job-files-panel {
+  margin-bottom: 22px;
+}
+.job-files-panel > .job-files {
+  padding-top: 18px;
+}
+.job-files .job-file {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.job-file-preview {
+  display: block;
+  height: 170px;
+  overflow: hidden;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-radius: 6px;
+  background: #fff;
+}
+@media (hover: hover) {
+  .job-file:hover .job-file-preview {
+    border-color: var(--fc-accent_background, #a51e28);
+  }
+}
+.job-file-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+/* A third of its size, so a preview shows the page's layout. */
+.job-file-preview iframe {
+  width: 300%;
+  height: 300%;
+  border: 0;
+  transform: scale(0.33334);
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.job-file-caption {
+  color: var(--fc-accent_background, #a51e28);
+  font-size: 0.87rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+/* The usual popup, sized to what it holds: a rim of the dimmed page always shows. */
+.job-file-popup.review-scheduling-editor[popover]:popover-open {
+  --room-x: calc(100vw - 26px);
+  --room-y: calc(100dvh - 170px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: fit-content;
+  min-width: min(340px, calc(100vw - 24px));
+  max-height: calc(100dvh - 96px);
+  padding: 0;
+  overflow: hidden;
+}
+.job-file-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  /* The heading wraps rather than widening the popup. */
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.job-file-popup.review-scheduling-editor .job-file-heading p {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  min-width: 0;
+  font-size: var(--text-l);
+  overflow-wrap: anywhere;
+}
+.job-file-heading span {
+  color: var(--fc-surface_muted, #666874);
+  font-size: 0.87rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.job-file-heading button {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+}
+.job-file-heading svg {
+  display: block;
+  width: 20px;
+  margin: 0 auto;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.job-file-popup > div {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+/* The whole picture, unless a long one would become too narrow to read. */
+.job-file-picture {
+  --fit: min(var(--w) * 1px, var(--room-x), max(var(--room-y) * var(--w) / var(--h), min(420px, var(--room-x))));
+}
+.job-file-picture img {
+  display: block;
+  width: var(--fit);
+  height: auto;
+  margin: 0 auto;
+  cursor: zoom-in;
+}
+.job-file-large {
+  max-width: var(--room-x);
+}
+.job-file-large img {
+  max-width: none;
+  width: max(var(--w) * 1px, var(--fit) * 2);
+  cursor: zoom-out;
+}
+.job-file-popup iframe {
+  display: block;
+  width: min(1100px, calc(100vw - 26px));
+  height: calc(100dvh - 170px);
+  border: 0;
+  background: #fff;
+}
+@media (min-width: 651px) {
+  .job-file-popup.review-scheduling-editor[popover]:popover-open {
+    --room-x: calc(100vw - 98px);
+  }
+  .job-file-popup iframe {
+    width: min(1100px, calc(100vw - 98px));
+  }
+}

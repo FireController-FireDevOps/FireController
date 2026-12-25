@@ -395,7 +395,7 @@ func Inspect(ctx context.Context, bundleDir string) (Summary, error) {
 		return Summary{}, err
 	}
 	absolute, _ := filepath.Abs(bundleDir)
-	return summary(m, absolute, "verified")
+	return checkedSummary(ctx, m, absolute, absolute, "verified")
 }
 
 // InspectTransferSource gives the offsite batch a no-new-source outcome when
@@ -425,7 +425,7 @@ func InspectTransferSource(ctx context.Context, bundleDir, instance string) (s S
 	if err = validateSnapshot(ctx, absolute, m); err != nil {
 		return s, false, err
 	}
-	s, err = summary(m, absolute, "verified")
+	s, err = checkedSummary(ctx, m, absolute, absolute, "verified")
 	return s, false, err
 }
 
@@ -698,7 +698,7 @@ func createBundleWithID(ctx context.Context, sourceDB *sql.DB, identity, id, dat
 	if checkContext(ctx) != nil {
 		return out, unavailable()
 	}
-	completed, err := summary(m, final, "complete")
+	completed, err := checkedSummary(ctx, m, stage, final, "complete")
 	if err != nil {
 		return out, err
 	}

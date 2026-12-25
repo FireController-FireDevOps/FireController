@@ -1,5 +1,5 @@
 import type { PublicLane } from './public-site-api';
-import { DeliveryJobCard, WorkerLaneDisplay } from './delivery-display';
+import { DeliveryJobCard, titleWords, WorkerLaneDisplay } from './delivery-display';
 
 function ApprovedLaneStatus({ value }: { value: string }) {
   const status = value.trim(),
@@ -37,7 +37,7 @@ export function PublicWorkerLanes({ lanes }: { lanes: PublicLane[] }) {
           >
             {hasContent ? (
               <ul className="delivery-job-list">
-                <DeliveryJobCard title={headline} status={status}>
+                <DeliveryJobCard title={headline && titleWords(headline)} status={status}>
                   {milestones.length > 0 && (
                     <div className="delivery-job-context">
                       <ul className="public-milestones">

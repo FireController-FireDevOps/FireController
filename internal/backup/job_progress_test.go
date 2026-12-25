@@ -36,6 +36,7 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 		{`INSERT INTO job_requesters(project_id,job_id,user_id,worker_id,actor_id,set_at) VALUES(?,?,'user_kept',?,?,?)`, []any{f.project, jobID, f.worker, f.principal, at}},
 		{`INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,question,detail,options_json,recommended,held_step,blocker_id,state,revision,created_at,updated_at)
 			VALUES(?,'question_kept',?,?,?,'user_kept','Which <look>?','','["A","B"]','A','Pick it','','answered',2,?,?)`, []any{f.project, jobID, f.worker, f.principal, at, at}},
+		{`INSERT INTO job_files VALUES(?,?,'file_kept','question_kept',?,?,'picture','image/png','The <look>',1,1,3,?,x'00ff0a')`, []any{f.project, jobID, f.worker, f.principal, at}},
 		{`INSERT INTO job_question_replies(project_id,question_id,writer,user_id,worker_id,actor_id,body,message_id,created_at) VALUES(?,'question_kept','user','user_kept','',?,'A','',?)`, []any{f.project, f.principal, at}},
 		{`INSERT INTO user_devices(id,user_id,principal_id,endpoint,public_key,auth_secret,origin,silent,created_at) VALUES('device_kept','user_kept',?,'https://web.push.apple.com/kept','key','secret','https://controller.example',0,?)`, []any{f.principal, at}},
 		{`INSERT INTO question_pushes(project_id,question_id,device_id,due_at,created_at) VALUES(?,'question_kept','device_kept',1,1)`, []any{f.project}},
@@ -46,7 +47,7 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tables := []string{"users", "user_devices", "question_pushes", "user_logins", "job_requesters", "job_questions", "job_question_replies", "job_finish", "job_log", "jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
+	tables := []string{"users", "user_devices", "question_pushes", "user_logins", "job_requesters", "job_questions", "job_files", "job_question_replies", "job_finish", "job_log", "jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
 	original := map[string][][]any{}
 	for _, name := range tables {
 		original[name] = restoreRows(t, f.store.DB(), `SELECT * FROM `+name)

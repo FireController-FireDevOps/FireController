@@ -83,7 +83,7 @@ func TestFullCIOnReviewClose(t *testing.T) {
 	failure = fmt.Errorf("provider_unauthorized")
 	pass()
 	restacks.mu.Lock()
-	key := fullCIKey(attemptProject, 4, pulls[4].HeadSHA)
+	key := fullCIKey(attemptProject, 4, pulls[4].HeadSHA, "Full CI")
 	record := fullCI.last[key]
 	record.eligibleSince = time.Now().Add(-3 * time.Hour)
 	fullCI.last[key] = record
@@ -120,6 +120,57 @@ func TestFullCIOnReviewClose(t *testing.T) {
 	}
 	if len(fullCIBlocked(time.Now())) != 0 {
 		t.Fatal("a reported head is still blocked")
+	}
+
+	// A further set is looked at on its own, keyed by its status: the first
+	// set's finished head does not stop it, and it gets its own rerun.
+	setFullCISetting(t, f, settingsmodel.FullCIMore, `[{"workflow":"smoke.yml","label":"run-smoke","status":"PR Smoke"},{"workflow":"other.yml","label":"full-ci","status":"Other"}]`)
+	outcome = FullCIOutcome{Outcome: "started", State: "pending"}
+	forget()
+	got = pass()
+	if len(got) != 1 || got[0].PullNumber != 4 || got[0].Workflow != "smoke.yml" || got[0].Label != "run-smoke" ||
+		got[0].Status != "PR Smoke" || !got[0].Rerun || got[0].Labelled {
+		t.Fatalf("further set (the one repeating the first set's label is left out): %+v", got)
+	}
+	outcome = FullCIOutcome{Outcome: "waiting", State: "pending"}
+	forget()
+	if got := pass(); len(got) != 1 || got[0].Status != "PR Smoke" || got[0].Rerun || !got[0].Labelled {
+		t.Fatalf("further set after its start: %+v", got)
+	}
+	// Overdue sets on one head make one entry for the PR's owner.
+	restacks.mu.Lock()
+	for _, status := range []string{"Full CI", "PR Smoke"} {
+		k := fullCIKey(attemptProject, 4, pulls[4].HeadSHA, status)
+		r := fullCI.last[k]
+		r.outcome, r.startedAt = "waiting", time.Now().Add(-5*time.Hour)
+		fullCI.last[k] = r
+	}
+	restacks.mu.Unlock()
+	blocked = fullCIBlocked(time.Now())
+	if len(blocked) != 1 || !strings.Contains(blocked[0].RestackConflict, "(Full CI)") || !strings.Contains(blocked[0].RestackConflict, "(PR Smoke)") {
+		t.Fatalf("overdue sets: %+v", blocked)
+	}
+}
+
+func TestFullCIMoreValidates(t *testing.T) {
+	d, ok := settingsmodel.Lookup(settingsmodel.FullCIMore)
+	if !ok {
+		t.Fatal("full_ci_more is not registered")
+	}
+	for value, want := range map[string]bool{
+		"": true,
+		`[{"workflow":"smoke.yml","label":"run-smoke","status":"PR Smoke"}]`: true,
+		`[]`: false,
+		`[{"workflow":"../smoke.yml","label":"run-smoke","status":"PR Smoke"}]`:                         false,
+		`[{"workflow":"smoke.yml","label":"","status":"PR Smoke"}]`:                                     false,
+		`[{"workflow":"smoke.yml","label":"run-smoke","status":"PR Smoke","extra":1}]`:                  false,
+		`[{"workflow":"a.yml","label":"x","status":"A"},{"workflow":"b.yml","label":"x","status":"B"}]`: false,
+		`[{"workflow":"a.yml","label":"x","status":"A"},{"workflow":"b.yml","label":"y","status":"A"}]`: false,
+		`[{"workflow":"smoke.yml","label":"run-smoke","status":"PR Smoke"}] []`:                         false,
+	} {
+		if got := d.ValidValue(value); got != want {
+			t.Errorf("%q valid=%v, want %v", value, got, want)
+		}
 	}
 }
 

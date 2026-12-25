@@ -131,7 +131,11 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 					return err
 				}
 				parents = displayParents(nodes, repository)
-				movedBases = parentBaseMovedFromParents(nodes, repository, parents)
+				longLived, err := readLongLivedBranches(ctx, tx, scope.ProjectID)
+				if err != nil {
+					return err
+				}
+				movedBases = parentBaseMovedFromParents(nodes, repository, stackParents(nodes, parents, longLived))
 				if stackWaits, err = readStackWaits(ctx, tx, scope.ProjectID); err != nil {
 					return err
 				}
@@ -296,7 +300,11 @@ func pull(store *core.Store, lines ChangedLinesReader) http.HandlerFunc {
 				response.Pull.Priority, response.Pull.PriorityPromoted = priority.of(number)
 			}
 			if query.Get("include_merge_status") == "true" {
-				response.Pull.ParentBaseMoved = parentBaseMovedFromParents(nodes, repository, parents)[number]
+				longLived, err := readLongLivedBranches(ctx, tx, scope.ProjectID)
+				if err != nil {
+					return err
+				}
+				response.Pull.ParentBaseMoved = parentBaseMovedFromParents(nodes, repository, stackParents(nodes, parents, longLived))[number]
 				if response.Pull.State == "open" {
 					waits, err := readStackWaits(ctx, tx, scope.ProjectID)
 					if err != nil {
