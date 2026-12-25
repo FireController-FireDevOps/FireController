@@ -46,6 +46,10 @@ func MergeGateHoldText(reasons []string) (text string, failed bool) {
 			message, failed = "review settings changed during the check; it will check again", true
 		case "author_commits_unchecked":
 			message = "its commits are being checked to be only from the account that opened it"
+			if len(messages) > 0 {
+				// The only reason that can follow another. GitHub shows 140 characters.
+				message = "its commits are still being checked"
+			}
 		case "review_policy_unconfigured":
 			message, failed = "this project's review settings are missing or incomplete", true
 		default:
