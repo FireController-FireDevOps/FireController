@@ -44,7 +44,7 @@ func OwnPendingFixesAction(number, pending int64, items []OwnFindingRef) string 
 	if int64(len(items)) < pending {
 		more = fmt.Sprintf(" (first %d listed)", len(items))
 	}
-	return fmt.Sprintf("%d accepted %s no fix recorded on PR #%d: %s%s. This PR is not done until each is fixed. Read each with reviews adjudication EVIDENCE_ID (MCP review_adjudication_read), then record the fix with reviews fix (review_finding_fix) or reviews operational-fix (review_finding_operational_fix); reviews operations --pr %d (review_operations_list) lists completed results still needing fixes.", pending, noun, number, strings.Join(named, ", "), more, number)
+	return fmt.Sprintf("%d accepted %s no fix recorded on PR #%d: %s%s. This PR is not done until each is fixed. Read each with reviews adjudication EVIDENCE_ID (MCP review_adjudication_read), then record the fix, once it's pushed, with reviews fix (review_finding_fix) or reviews operational-fix (review_finding_operational_fix); reviews operations --pr %d (review_operations_list) lists completed results still needing fixes.", pending, noun, number, strings.Join(named, ", "), more, number)
 }
 
 // OwnUndecidedFindingsAction tells the PR's worker that its own review
