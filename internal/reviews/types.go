@@ -238,6 +238,8 @@ type PullSummary struct {
 	LatestAttempts []AttemptSummary `json:"latest_attempts"`
 
 	unavailableMergeAction string
+	mergeRequest           *MergeRequest
+	mergeRechecking        bool
 }
 
 type QueueResponse struct {

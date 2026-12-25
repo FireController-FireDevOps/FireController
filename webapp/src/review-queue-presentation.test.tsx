@@ -967,6 +967,17 @@ describe('truthful stored review presentation', () => {
     expect(label(held)).toBe('Merge: After reviews');
     const auto_merge = { method: 'merge' as const, enabled_by: 'fixture' };
     expect(label({ ...held, merge_status: { ...held.merge_status, auto_merge } })).toBe('Auto-Merge: After Reviews');
+    // While the merge gate is redone the PR isn't Ready, and a Merge press waits.
+    const rechecking = { ...optional, merge_status: { state: 'pending' as const, reason: 'gate_rechecking' } };
+    expect(label(rechecking, true)).toBe('Merge: Rechecking');
+    const merge_request = {
+      state: 'waiting' as const,
+      requested_at: '2026-12-26T00:00:00Z',
+      expires_at: '2026-12-26T00:30:00Z',
+    };
+    expect(label({ ...rechecking, merge_status: { ...rechecking.merge_status, merge_request } }, true)).toBe(
+      'Merge: Waiting',
+    );
     // Anything else holding it keeps its own label.
     expect(label({ ...held, observation: { ...observation, ci_review_check: 'required' } })).toBe('Merge: Blocked');
     expect(label({ ...held, observation })).toBe('Merge: Blocked');

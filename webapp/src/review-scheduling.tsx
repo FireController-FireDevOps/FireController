@@ -27,6 +27,7 @@ import {
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { DetailGap } from './detail-separator';
 import { NumberField } from './number-field';
+import { exactTime } from './relative-time';
 import { Popup, type PopupProps } from './popup';
 
 export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
@@ -878,10 +879,13 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
     refresh,
   );
   const armed = Boolean(pull.merge_status?.auto_merge);
-  const mergeableNow = githubMergeableNow(pull.merge_status);
-  const intent = armed ? 'disable' : mergeableNow ? 'merge' : 'enable';
+  const request = pull.merge_status?.merge_request;
+  const pressed = request && `Merge pressed ${exactTime(Date.parse(request.requested_at)) ?? 'earlier'}.`;
+  const rechecking = pull.merge_status?.reason === 'gate_rechecking';
+  const mergeableNow = githubMergeableNow(pull.merge_status) || rechecking;
+  const intent = request?.state === 'waiting' ? 'cancel' : armed ? 'disable' : mergeableNow ? 'merge' : 'enable';
   const unavailableReason =
-    !action.retained && pull.merge_status?.unavailable_action === intent
+    !action.retained && intent !== 'cancel' && pull.merge_status?.unavailable_action === intent
       ? {
           enable: 'GitHub does not allow the configured credential to turn on auto-merge for this PR.',
           disable: 'GitHub does not allow the configured credential to turn off auto-merge for this PR.',
@@ -898,20 +902,21 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
           : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
             ? 'The current PR head or base is unavailable.'
             : unavailableReason;
-  const label = armed ? 'Auto-Merge On' : intent === 'merge' ? 'Merge' : 'Auto-Merge';
+  const label = { cancel: 'Cancel Merge', disable: 'Auto-Merge On', merge: 'Merge', enable: 'Auto-Merge' }[intent];
   const helpID = useId();
   const help = {
     enable: reviewClosed
       ? 'Let GitHub merge this PR when its requirements are met.'
       : 'Let GitHub merge this PR once reviews finish and its other requirements are met.',
     disable: 'Turn off GitHub auto-merge for this PR.',
-    merge: 'Merge this PR on GitHub now.',
+    merge: rechecking ? 'Merge this PR once the recheck passes.' : 'Merge this PR on GitHub now.',
+    cancel: 'Don’t merge this PR when the recheck passes.',
   }[intent];
   const button = (
     <button
       type="button"
       className="review-priority-toggle review-merge-toggle"
-      aria-pressed={intent !== 'merge' ? armed : undefined}
+      aria-pressed={intent === 'enable' || intent === 'disable' ? armed : undefined}
       aria-describedby={reason ? helpID : undefined}
       title={reason ? undefined : help}
       disabled={Boolean(reason) || action.busy}
@@ -940,6 +945,16 @@ function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
         </span>
       ) : (
         button
+      )}
+      {request?.state === 'waiting' && (
+        <p className="review-merge-note" role="status" title={pressed}>
+          Merge is waiting for the recheck, then happens by itself.
+        </p>
+      )}
+      {request?.state === 'dropped' && !action.error && !action.busy && (
+        <p className="review-merge-note" role="status" title={pressed}>
+          {request.message}
+        </p>
       )}
       {action.error instanceof ApiError &&
       !action.error.outcomeUnknown &&

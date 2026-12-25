@@ -372,6 +372,13 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 13 Dec 2026; drafts 22 Dec 2026; turning off at any time and unreadable counts 23 Dec 2026; turning it on early and the "After reviews" label 24 Dec 2026; the capitals 24 Dec 2026 ("I prefer upcase such as Reviews and -Merge On").
 - **Pinned by.** `TestPullMergeRouteRequiresWriteAndClosedReviews`, `TestPullMergeTurnsAutoMergeOffWhileReviewsAreOpen`, `TestPullMergeTurnsAutoMergeOnWhileReviewsAreOpen`, `TestCIReviewCheckHoldsOnlyWhenEveryOtherRequiredCheckPassed`, `TestPullMergeReviewClosedNeedsReadableIncomingCount`, `TestPullMergePersistsSourceAndFallsBackOnlyWhenClean`, `TestMetadataPairReportsOnlyKnownMergeActionRefusals` and `webapp/src/review-scheduling.test.tsx`.
 
+### A Merge press waits out the merge gate's recheck
+
+- **Rule.** When Merge is pressed while the merge gate is being redone, such as just after another PR merged, FireController [waits and then merges by itself](review-workspace.md#a-merge-press-waits-out-a-recheck). It drops the merge and says why if the PR's head or target branch changes, a check fails or reviews reopen, and gives up after 30 minutes. Several presses in a row all go through, in order. The row says "Rechecking" instead of "Ready" meanwhile, shows that a merge is waiting, and lets anyone who can merge cancel it. A refused merge gives the real reason.
+- **Why.** Pressing Merge on the next PR right after the first was refused with "The PR changed", although nothing in it had.
+- **Origin.** The user, 26 Dec 2026, after FireMUD #3643.
+- **Pinned by.** `internal/reviewexec/merge_wait_test.go`, `TestMergeGateReportsWhatEachPassDecidedAndWithdrew`, `webapp/src/review-scheduling.test.tsx` and `webapp/src/review-queue-presentation.test.tsx`.
+
 ### A running Hosted review survives source movement
 
 - **Rule.** A confirmed running review stays visible on its original head through parent movement, head movement and restart. After local abandonment it is shown as Abandoned, distinct from a pending review or a verified provider stop. A readable result or proven provider stop replaces its pill. If a later CodeRabbit check on the same PR succeeds and its review is imported, the still-running older check is shown as No result and releases its lane. A later result can still replace the ended pill and earn its original round. A running check with a late result is informational. A validated late result earns its granted round and contributes to taper even after restacking, with one credit for an original request and its replacement.

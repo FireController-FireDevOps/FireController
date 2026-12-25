@@ -730,6 +730,16 @@
 .review-split.review-queue-controls > :is(.review-merge-toggle, .review-merge-help-anchor) {
   grid-column: 3;
 }
+/* The note takes the buttons' width and never widens their columns. */
+.review-queue-controls > .review-merge-note {
+  grid-column: 1 / -1;
+  width: 0;
+  min-width: 100%;
+  margin: 2px 0 0;
+  color: var(--fc-parked_text, #685637);
+  font-size: var(--text-s);
+  overflow-wrap: anywhere;
+}
 .review-merge-help-anchor {
   position: relative;
   display: grid;

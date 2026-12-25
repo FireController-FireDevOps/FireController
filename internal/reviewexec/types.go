@@ -134,6 +134,7 @@ type Engine struct {
 	namedCIWatches           *namedCIWatchRuntime
 	pullMergeProviders       map[string]pullMergeProvider
 	pullMergeActive          sync.Map
+	mergeGates               mergeGates
 	pullBlockerObserver      pullBlockerObserver
 	actionsDiagnosticMu      sync.Mutex
 	actionsDiagnosticQueue   chan *actionsDiagnosticRequest

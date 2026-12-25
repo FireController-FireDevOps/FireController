@@ -555,6 +555,26 @@ merge('Behind its base', { merge_status: { state: 'blocked', reason: 'github_beh
 merge('Has conflicts', { mergeability: 'conflicting', merge_status: { state: 'blocked', reason: 'github_dirty' } });
 merge('Draft', { is_draft: true, merge_status: { state: 'blocked', reason: 'github_draft' } });
 merge('Waiting for merge hooks', { merge_status: { state: 'pending', reason: 'github_has_hooks' } });
+merge('Being rechecked after another merge', { merge_status: { state: 'pending', reason: 'gate_rechecking' } });
+merge('Merge waiting for the recheck', {
+  merge_status: {
+    state: 'pending',
+    reason: 'gate_rechecking',
+    merge_request: { state: 'waiting', requested_at: ago(1), expires_at: ago(-29) },
+  },
+});
+merge('Merge dropped after a failed check', {
+  merge_status: {
+    state: 'blocked',
+    reason: 'github_blocked',
+    merge_request: {
+      state: 'dropped',
+      message: 'Not merged. "Test" failed.',
+      requested_at: ago(6),
+      expires_at: ago(-24),
+    },
+  },
+});
 merge('Auto-merge by merge commit', {
   merge_status: {
     state: 'blocked',

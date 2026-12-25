@@ -97,6 +97,16 @@ type ReviewMergeStatus struct {
 	Reason            string           `json:"reason"`
 	AutoMerge         *ReviewAutoMerge `json:"auto_merge,omitempty"`
 	UnavailableAction string           `json:"unavailable_action,omitempty"`
+	// MergeRequest is a Merge press that waits for the merge gate, or why it
+	// was dropped.
+	MergeRequest *ReviewMergeRequest `json:"merge_request,omitempty"`
+}
+
+type ReviewMergeRequest struct {
+	State       string `json:"state"`
+	Message     string `json:"message,omitempty"`
+	RequestedAt string `json:"requested_at"`
+	ExpiresAt   string `json:"expires_at"`
 }
 
 type ReviewAutoMerge struct {
@@ -434,7 +444,8 @@ func (c *Client) validReviewPull(value ReviewPullSummary) bool {
 		return false
 	}
 	if m := value.MergeStatus; m != nil && (!oneReviewOf(m.State, "ready", "blocked", "pending", "unknown") || m.Reason == "" ||
-		m.AutoMerge != nil && !oneReviewOf(m.AutoMerge.Method, "merge", "squash", "rebase")) || value.ClosedAt != "" && !validTimestamp(value.ClosedAt) {
+		m.AutoMerge != nil && !oneReviewOf(m.AutoMerge.Method, "merge", "squash", "rebase") ||
+		m.MergeRequest != nil && (!oneReviewOf(m.MergeRequest.State, "waiting", "dropped") || !validTimestamp(m.MergeRequest.RequestedAt) || !validTimestamp(m.MergeRequest.ExpiresAt))) || value.ClosedAt != "" && !validTimestamp(value.ClosedAt) {
 		return false
 	}
 	if !validPullNumber(value.Number) || !cleanReviewText(value.Title, 500, true) || !oneReviewOf(value.State, "open", "merged", "closed", "unknown") ||

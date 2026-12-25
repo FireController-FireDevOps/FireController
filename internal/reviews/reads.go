@@ -201,6 +201,11 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 				return err
 			}
 			attachReviewSizes(ctx, tx, scope.ProjectID, response.Items)
+			if query.Get("include_merge_status") == "true" {
+				if err := attachMergeRecord(ctx, tx, scope.ProjectID, response.Items); err != nil {
+					return err
+				}
+			}
 			if response.HasMore && lastPosition >= 0 {
 				response.Cursor = store.Cursor(scope, filter, encodePosition(meta.SnapshotID, lastPosition))
 			}
@@ -312,6 +317,11 @@ func pull(store *core.Store, lines ChangedLinesReader) http.HandlerFunc {
 					}
 					response.Pull.StackWaits = stackWaitsFor(waits, number, response.Pull.HeadSHA)
 				}
+				one := []PullSummary{response.Pull}
+				if err := attachMergeRecord(ctx, tx, scope.ProjectID, one); err != nil {
+					return err
+				}
+				response.Pull = one[0]
 				quiet, err = readLevelledOff(ctx, tx, scope.ProjectID, meta.SnapshotID, number)
 				if err != nil {
 					return err

@@ -1252,8 +1252,9 @@ function validReviewPull(value: unknown): value is ReviewPullSummary {
         (value.merge_status.auto_merge === undefined ||
           (value.state === 'open' && ['merge', 'squash', 'rebase'].includes(value.merge_status.auto_merge.method))) &&
         (value.merge_status.unavailable_action === undefined ||
-          (value.state === 'open' &&
-            ['enable', 'disable', 'merge'].includes(value.merge_status.unavailable_action))))) &&
+          (value.state === 'open' && ['enable', 'disable', 'merge'].includes(value.merge_status.unavailable_action))) &&
+        (value.merge_status.merge_request === undefined ||
+          (value.state === 'open' && ['waiting', 'dropped'].includes(value.merge_status.merge_request.state))))) &&
     value.recent_runs.every((item) => validReviewRun(item, value.number)) &&
     value.latest_attempts.every(validReviewAttempt)
   );
@@ -2409,7 +2410,7 @@ export class Api {
   ): Promise<PullMergeReceipt> {
     if (
       !pullNumber(number) ||
-      !['enable', 'disable', 'merge'].includes(input.action) ||
+      !['enable', 'disable', 'merge', 'cancel'].includes(input.action) ||
       !/^[0-9a-f]{40}$/u.test(input.head_sha) ||
       !boundedText(input.base_ref, 256) ||
       !mutationKey(key)
@@ -2427,7 +2428,7 @@ export class Api {
         record(v) &&
         keys(v, ['pull_number', 'state']) &&
         v.pull_number === number &&
-        (v.state === 'armed' || v.state === 'disarmed' || v.state === 'merged'),
+        ['armed', 'disarmed', 'merged', 'waiting', 'cancelled'].includes(v.state as string),
       signal,
       false,
       { budgetMs: 35_000, showRefusalMessage: true },
@@ -4673,8 +4674,15 @@ function validObligationDetail(value: unknown, project: string, selected: string
   );
 }
 
-export type PullMergeInput = { action: 'enable' | 'disable' | 'merge'; head_sha: string; base_ref: string };
-type PullMergeReceipt = { pull_number: number; state: 'armed' | 'disarmed' | 'merged' };
+export type PullMergeInput = {
+  action: 'enable' | 'disable' | 'merge' | 'cancel';
+  head_sha: string;
+  base_ref: string;
+};
+type PullMergeReceipt = {
+  pull_number: number;
+  state: 'armed' | 'disarmed' | 'merged' | 'waiting' | 'cancelled';
+};
 
 export type ReviewRoundChange =
   { action: 'grant'; minimum: number; maximum: number } | { action: 'close' } | { action: 'taper'; taper: number };

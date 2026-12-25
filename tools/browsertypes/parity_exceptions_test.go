@@ -117,6 +117,7 @@ var agentTypes = map[string]string{
 	"ReviewLevelledOff":             "ReviewLevelledOff",
 	"ReviewLevelledOffChannels":     "ReviewLevelledOffChannels",
 	"ReviewMergeStatus":             "ReviewMergeStatus",
+	"ReviewMergeRequest":            "ReviewMergeRequest",
 	"ReviewAcceptedSeverity":        "ReviewAcceptedSeverity",
 	"ReviewPullStackWait":           "ReviewPullStackWait",
 	"NextReviews":                   "NextReviews",

@@ -305,6 +305,8 @@ export async function refreshProjectMetadata(
     } else if (type === 'review.queue_priority_changed') {
       add('review-queue-priority');
       add('reviews', 'current');
+    } else if (type === 'review.merge_updated') {
+      add('reviews', 'current');
     } else if (type === 'review.requested' || type === 'review.operation_updated') {
       add('reviews', 'current', 'round-progress');
       add('reviews', 'current', 'next');

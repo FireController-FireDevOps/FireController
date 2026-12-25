@@ -173,6 +173,7 @@ var roots = []root{
 		"state":              "'ready'|'blocked'|'pending'|'unknown'",
 		"unavailable_action": "?'enable'|'disable'|'merge'",
 	}},
+	{TS: "ReviewMergeRequest", Pkg: "internal/reviews", Go: "MergeRequest", Fields: map[string]string{"state": "'waiting'|'dropped'"}},
 	{TS: "ReviewPullStackWait", Pkg: "internal/reviews", Go: "PullStackWait", Fields: map[string]string{"channel": "ReviewChannel"}},
 	{TS: "ReviewLevelledOff", Pkg: "internal/reviews", Go: "LevelledOff"},
 	{TS: "ReviewLevelledOffChannels", Pkg: "internal/reviews", Go: "LevelledOffChannels"},

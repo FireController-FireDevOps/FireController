@@ -85,7 +85,7 @@ var fields = map[string]map[string]string{
 		"pull_number": show, "suggested_max_pr_files": show, "max_review_files": show, "files": show, "remaining_files": show,
 		"excess_files": show, "completed_reviews": show, "retained_reviews": show, "above_suggested": show, "unavailable": show, "message": show,
 	},
-	"ReviewMergeStatus": {"state": show, "reason": show, "auto_merge": inside("ReviewAutoMerge"), "unavailable_action": omit},
+	"ReviewMergeStatus": {"state": show, "reason": show, "auto_merge": inside("ReviewAutoMerge"), "unavailable_action": omit, "merge_request": omit},
 	"ReviewAutoMerge":   {"method": show, "enabled_at": show, "enabled_by": blank},
 	"ReviewPullObservationHealth": {
 		"state": show, "checked_at": show, "last_success_at": show, "ci_checked_at": show, "ci_gate_state": show, "ci_gate_ref": show,

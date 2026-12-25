@@ -357,6 +357,9 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 		}
 		attachReviewSizes(ctx, tx, scope.ProjectID, response.Items)
 		if mergeProjection {
+			if err := attachMergeRecord(ctx, tx, scope.ProjectID, response.Items); err != nil {
+				return err
+			}
 			includeMergeStatus(response.Items)
 		}
 		if response.HasMore {

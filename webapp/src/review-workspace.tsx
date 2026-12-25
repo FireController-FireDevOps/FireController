@@ -630,7 +630,9 @@ export function autoMergeSummary(autoMerge: ReviewAutoMerge, now = Date.now()): 
  * rather than Ready, because FireController's merge control is still off. So
  * does a PR GitHub blocks when only FireController's review check holds it.
  * While that fact is still loading, or failed to load, the pill says so
- * instead of showing the merge as Ready.
+ * instead of showing the merge as Ready. While FireController's merge gate
+ * proves the PR again after its base branch moved, it says Rechecking, and once
+ * Merge was pressed, Waiting.
  */
 export function ReviewMergeStatus({
   pull,
@@ -645,6 +647,16 @@ export function ReviewMergeStatus({
   const status = pull.merge_status ?? { state: 'unknown' as const, reason: 'merge_state_unknown' };
   // Merge now is the same test the queue merge control uses to offer Merge.
   const mergeableNow = githubMergeableNow(status);
+  if (status.merge_request?.state === 'waiting')
+    return (
+      <span
+        title="Merge: Waiting. Merge was pressed. It happens by itself once the recheck passes."
+        data-tone="waiting"
+        className="badge review-fact-pill review-mergeability review-fact-pending"
+      >
+        Merge: Waiting
+      </span>
+    );
   if (pull.parent_base_moved && mergeableNow)
     return (
       <span
@@ -660,6 +672,7 @@ export function ReviewMergeStatus({
     github_dirty: 'Conflicts',
     github_draft: 'Draft',
     draft: 'Draft',
+    gate_rechecking: 'Rechecking',
   };
   const states = { ready: 'Ready', blocked: 'Blocked', pending: 'Waiting', unknown: 'Unknown' };
   const colours = { ready: 'mergeable', blocked: 'conflicting', pending: 'pending', unknown: 'unknown' };
@@ -713,6 +726,7 @@ export function ReviewMergeStatus({
     github_behind: 'This PR needs changes from its base branch.',
     github_unstable: 'GitHub allows the merge. A check that isn’t required is pending or failing.',
     github_has_hooks: 'GitHub allows the merge. Its merge hooks are still running.',
+    gate_rechecking: 'The base branch moved, so this PR is being checked again. This usually takes about a minute.',
     merge_state_unknown: 'GitHub hasn’t reported whether this PR can merge yet.',
   };
   return (

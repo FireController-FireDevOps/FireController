@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -86,6 +87,64 @@ type Reconciler struct {
 	failedCI map[string]bool
 	// reruns counts review-race reruns per test merge in this process.
 	reruns map[string]int
+	// states is what the last full pass decided per front PR; nil once a pass
+	// fails.
+	states map[int64]reviewexec.MergeGateState
+	// withdrawn hears which PRs lost their approval because their comparison
+	// moved, before the pass that decides on them again.
+	withdrawn func(context.Context, []int64)
+}
+
+// OnWithdrawn is configured before the first pass.
+func (r *Reconciler) OnWithdrawn(hear func(context.Context, []int64)) { r.withdrawn = hear }
+
+// States returns what the last full pass decided for each front PR, or nil when
+// it did not finish.
+func (r *Reconciler) States() map[int64]reviewexec.MergeGateState { return r.states }
+
+func gateStates(inv inventory, decisions []pullDecision, statuses map[string]comparisonStatus) map[int64]reviewexec.MergeGateState {
+	states := make(map[int64]reviewexec.MergeGateState, len(decisions))
+	for _, d := range decisions {
+		state := reviewexec.MergeGateState{Head: d.head, Base: inv.repo.DefaultBranch}
+		text := strings.TrimPrefix(d.hold.message, holdText(d.number, ""))
+		status, ok := statuses[d.check.SHA]
+		switch {
+		case d.hold.message != "" && d.hold.final:
+			state.Refused = text
+		case d.hold.message != "":
+			state.Holding = text
+		case ok && status.hold.message == "":
+			state.Approved = true
+		default:
+			// Another PR on the same test merge holds it.
+			state.Holding = status.hold.message
+		}
+		states[d.number] = state
+	}
+	return states
+}
+
+// withdraw revokes approvals whose comparison moved and reports the front PRs
+// that lost one.
+func (r *Reconciler) withdraw(ctx context.Context, publisher Publisher, inv inventory) ([]int64, error) {
+	keep := r.current(inv)
+	var lost []int64
+	for _, pull := range inv.fronts {
+		state, judged := r.states[pull.Number]
+		if !judged || !state.Approved || state.Head != pull.HeadSHA {
+			continue
+		}
+		basis := inv.bases[pull.Number]
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(r.ledger)), func(sha string) bool {
+			return keep[sha] && slices.Contains(strings.Split(r.bases[sha], ","), basis)
+		}) {
+			lost = append(lost, pull.Number)
+		}
+	}
+	if len(lost) > 0 && r.withdrawn != nil {
+		r.withdrawn(ctx, lost)
+	}
+	return lost, r.revoke(ctx, publisher, inv.repo.FullName, keep)
 }
 
 type reviewedPull struct{ head, hold string }
@@ -149,6 +208,9 @@ type gateHold struct {
 	failed  bool
 	// settled: the hold is about CI only; every review obligation is settled.
 	settled bool
+	// final: something is wrong or open on the PR, so passing again needs
+	// somebody to act. Any other hold can clear by itself.
+	final bool
 }
 
 func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprovider.MergeGatePull) string {
@@ -176,7 +238,11 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 	}
 
 	text, failed := reviewexec.MergeGateHoldText(reasons)
-	return gateHold{message: holdText(number, text), failed: failed}
+	// These two clear by themselves on a later pass.
+	final := slices.ContainsFunc(reasons, func(reason string) bool {
+		return reason != "review_configuration_changed" && reason != "author_commits_unchecked"
+	})
+	return gateHold{message: holdText(number, text), failed: failed, final: final}
 }
 
 // mergeContentProver is optional: a source without it keeps the strict hold.
@@ -223,7 +289,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 			d.hold = gateHold{message: holdText(pull.Number, "GitHub last tested merging it into an older "+pull.BaseRef+"; a new push updates that")}
 			return d
 		}
-		d.hold = gateHold{message: holdText(pull.Number, mergeText(candidate, matches, pull.BaseRef))}
+		d.hold = gateHold{message: holdText(pull.Number, mergeText(candidate, matches, pull.BaseRef)), final: matches && candidate.MergeState == "conflicting"}
 		// A bare inventory hint can only revoke a status we already own.
 		if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
 			d.check = comparisonCheck(inv.repo.ID, pull.MergeHint)
@@ -254,7 +320,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	switch {
 	case proof.State == "satisfied":
 	case d.ciFailed:
-		d.hold = gateHold{message: holdText(pull.Number, ciFailedText(proof)), failed: true}
+		d.hold = gateHold{message: holdText(pull.Number, ciFailedText(proof)), failed: true, final: true}
 	case proof.State == "pending" || reviewexec.CIWaitingForRequiredWorkflow(proof):
 		d.hold = gateHold{message: holdText(pull.Number, ciWaitingText(proof))}
 	case unreadCI(proof) && ciPassed(ctx, store, inv.project, pull):
@@ -285,7 +351,7 @@ func (r *Reconciler) endFailedPass(ctx context.Context, store ReviewStore, proje
 		return
 	}
 	if d.ciPassed {
-		d.ciPassed, d.hold = false, gateHold{message: holdText(d.number, ciPassEnded)}
+		d.ciPassed, d.hold = false, gateHold{message: holdText(d.number, ciPassEnded), final: true}
 	}
 	if err := store.MergeGateCIFailed(ctx, project, d.number, d.head); err != nil {
 		if r.failedCI == nil {
@@ -322,6 +388,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	// Use the live caller's budget for revocation after a bounded read pass.
 	defer func() {
 		if err != nil {
+			r.states = nil
 			err = errors.Join(err, r.revoke(ctx, publisher, config.Repository, nil))
 		}
 	}()
@@ -331,7 +398,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	if err != nil {
 		return err
 	}
-	if err := r.revoke(ctx, publisher, inv.repo.FullName, r.current(inv)); err != nil {
+	if _, err := r.withdraw(ctx, publisher, inv); err != nil {
 		return err
 	}
 	r.recovered = false
@@ -437,6 +504,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 			return err
 		}
 	}
+	r.states = gateStates(inv, decisions, statuses)
 	return nil
 }
 
@@ -591,7 +659,8 @@ func (r *Reconciler) current(inv inventory) map[string]bool {
 //
 // refresh reports that GitHub regenerated the test merge of an approved,
 // otherwise unchanged front PR: the success sits on the old merge commit and
-// GitHub refuses the merge until a full pass publishes on the new one, so the
+// GitHub refuses the merge until a full pass publishes on the new one. It also
+// reports a front PR that lost its approval because its base branch moved. The
 // caller should run that pass now instead of at its next scheduled time.
 func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(string) Source, publisher Publisher, config Project) (refresh bool, err error) {
 	if len(r.ledger) == 0 || r.recovered {
@@ -603,10 +672,11 @@ func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(
 	if err != nil {
 		return false, errors.Join(err, r.revoke(ctx, publisher, config.Repository, nil))
 	}
-	if err := r.revoke(ctx, publisher, inv.repo.FullName, r.current(inv)); err != nil {
+	lost, err := r.withdraw(ctx, publisher, inv)
+	if err != nil {
 		return false, err
 	}
-	return r.mergeMoved(inv), nil
+	return len(lost) > 0 || r.mergeMoved(inv), nil
 }
 
 // ReviewChanged reports whether a front PR's review hold differs from the last

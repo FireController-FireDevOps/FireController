@@ -170,6 +170,15 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 		reader, _ := provider.SourceReader().(mergegate.Source)
 		return reader
 	}
+	for _, p := range config.projects {
+		id := p.project.ID
+		execution.WatchMergeGate(id, p.project.Branch)
+		p.gate.OnWithdrawn(func(ctx context.Context, numbers []int64) {
+			if err := execution.MergeGateWithdrawn(ctx, id, numbers); err != nil {
+				diagnostic(stderr, "merge_gate_label_failed", "A PR whose merge gate is being rechecked could not be marked so.")
+			}
+		})
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -178,7 +187,9 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 		// A full proof pass runs every few minutes. Between passes a cheap
 		// inventory sweep revokes approvals whose group changed, so a lower
 		// slice does not keep a success for long after its stack top moves.
-		const fullEvery, sweepEvery = 3 * time.Minute, 30 * time.Second
+		// While a merge waits or an approval is being proved again, every
+		// wake-up is a full pass and they come sooner.
+		const fullEvery, sweepEvery, busyEvery = 3 * time.Minute, 30 * time.Second, 20 * time.Second
 		var nextFull time.Time
 		for {
 			woken := false
@@ -190,19 +201,22 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 				woken = true
 			}
 			full := !woken && !time.Now().Before(nextFull)
+			busy := false
 			for _, p := range config.projects {
 				if ctx.Err() != nil {
 					return
 				}
 				var err error
-				refresh := full
-				if woken {
+				refresh := full || execution.MergeGateBusy(p.project.ID)
+				switch {
+				case refresh: // The full pass below also withdraws what moved.
+				case woken:
 					// A finding was routed or settled. Only a changed hold on a
 					// front PR is worth a full pass.
 					pass, cancel := context.WithTimeout(ctx, 10*time.Second)
 					refresh = p.gate.ReviewChanged(pass, execution)
 					cancel()
-				} else if !full {
+				default:
 					pass, cancel := context.WithTimeout(ctx, time.Minute)
 					refresh, err = p.gate.Sweep(pass, execution, lookup, config.publisher, p.project)
 					cancel()
@@ -210,10 +224,16 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 				// A regenerated test merge needs its success republished now:
 				// until then GitHub refuses the merge for the missing status.
 				if refresh && err == nil {
+					started := time.Now()
 					pass, cancel := context.WithTimeout(ctx, 2*time.Minute)
 					err = p.gate.Reconcile(pass, execution, lookup, config.publisher, p.project)
 					cancel()
+					// Merges that were waiting for this pass go ahead or are dropped.
+					if failed := execution.MergeGateChecked(ctx, p.project.ID, started, p.gate.States()); failed != nil && ctx.Err() == nil {
+						diagnostic(stderr, "merge_wait_unavailable", "Waiting merges could not be checked; the next merge gate pass tries again.")
+					}
 				}
+				busy = busy || execution.MergeGateBusy(p.project.ID)
 				if err != nil && ctx.Err() == nil {
 					diagnostic(stderr, "merge_gate_unavailable", "GitHub merge gate reconciliation was incomplete. Check configured project, provider access and GitHub signal state.")
 				}
@@ -222,7 +242,10 @@ func startMergeGate(ctx context.Context, config mergeGateConfig, execution *revi
 				nextFull = time.Now().Add(fullEvery)
 			}
 			// The timer keeps running after a wake, so wakes can't delay the sweep.
-			if !woken {
+			// A busy gate moves it closer.
+			if busy {
+				timer.Reset(busyEvery)
+			} else if !woken {
 				timer.Reset(sweepEvery)
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -71,7 +72,7 @@ func (e *Engine) pullMergeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !sha.MatchString(input.HeadSHA) || input.BaseRef == "" || len(input.BaseRef) > 256 ||
-		(input.Action != "enable" && input.Action != "disable" && input.Action != "merge") {
+		!slices.Contains([]string{"enable", "disable", "merge", "cancel"}, input.Action) {
 		core.WriteError(w, invalid())
 		return
 	}
@@ -82,8 +83,18 @@ func (e *Engine) pullMergeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	state, err := e.changePullMerge(ctx, scope, number, input, key)
+	var state string
+	if input.Action == "cancel" {
+		state, err = e.cancelMerge(ctx, scope, number, input, key)
+	} else {
+		state, err = e.changePullMerge(ctx, scope, number, input, key)
+	}
 	if err != nil {
+		code := ""
+		if failure, ok := errors.AsType[*core.Error](err); ok {
+			code = failure.Code
+		}
+		slog.WarnContext(ctx, "merge action refused", "project_id", scope.ProjectID, "pull", number, "action", input.Action, "head", input.HeadSHA, "code", code, "reason", err.Error())
 		core.WriteError(w, err)
 		return
 	}
@@ -114,7 +125,7 @@ func (e *Engine) readPullMergeBinding(ctx context.Context, scope core.Scope, num
 		}
 		b.pins, err = reviews.PinSourceMetadata(ctx, tx, scope.ProjectID, []int64{number})
 		if err == nil && len(b.pins) == 0 {
-			return pullMergeChanged()
+			return core.Fail("github_merge_changed", "FireController has no current GitHub details for this PR yet. Try again shortly.", http.StatusConflict)
 		}
 		return err
 	})
@@ -268,8 +279,18 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		}
 	}()
 	if !pullMatchesMergeRequest(pull, input) {
-		return "", pullMergeChanged()
+		return "", pullMergeMoved(pull, input)
 	}
+	defer func() {
+		// The press is over: nothing of an earlier one should run later.
+		switch state {
+		case "merged":
+			e.forgetMerge(context.WithoutCancel(ctx), scope.ProjectID, number)
+			e.mergeLanded(context.WithoutCancel(ctx), scope.ProjectID, number, input.BaseRef)
+		case "armed":
+			e.forgetMerge(context.WithoutCancel(ctx), scope.ProjectID, number)
+		}
+	}()
 	if pull.Merged {
 		return "merged", nil
 	}
@@ -285,10 +306,31 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		return "armed", nil
 	case action == "enable" && pull.IsDraft != nil && *pull.IsDraft:
 		return "", core.Fail("github_merge_draft", "Draft PRs can’t auto-merge. Mark the PR ready for review first.", http.StatusConflict)
+	case !first && action == "merge":
+		if request, found, err := e.mergeRequest(ctx, scope.ProjectID, number); err == nil && found && request.Head == input.HeadSHA && request.Base == input.BaseRef {
+			if request.State == reviews.MergeWaiting {
+				return "waiting", nil
+			}
+			return "", core.Fail("github_merge_dropped", request.Message, http.StatusConflict)
+		}
+		return "", pullMergeUnconfirmed()
 	case !first:
-		return "", core.Fail("github_merge_unconfirmed", "GitHub’s current state leaves the earlier action unconfirmed. Check this PR before starting a new action.", http.StatusConflict)
-	case action == "merge" && (pull.AutoMerge != nil || !pullMergeClean(pull)):
-		return "", pullMergeChanged()
+		return "", pullMergeUnconfirmed()
+	case action == "merge" && pull.AutoMerge != nil:
+		return "", core.Fail("github_merge_armed", "Auto-merge is on, so GitHub merges this PR when its requirements pass.", http.StatusConflict)
+	case action == "merge" && !pullMergeClean(pull):
+		if err := pullMergeBlocked(pull); err != nil {
+			return "", err
+		}
+		if e.mergeGateCovers(scope.ProjectID, pull.BaseRef) {
+			// Another merge moved the branch, or GitHub made a new test merge:
+			// the merge gate has to pass again before GitHub allows this one.
+			return "waiting", e.holdMerge(ctx, scope, number, input)
+		}
+		if pull.MergeStateStatus == "BLOCKED" {
+			return "", core.Fail("github_merge_blocked", "GitHub is blocking this merge. Open the PR on GitHub to see which check or approval it needs.", http.StatusConflict)
+		}
+		return "", core.Fail("github_merge_undecided", "GitHub is still working out whether this PR can merge. Try again in a moment.", http.StatusConflict)
 	}
 
 	apply := func(target reviewprovider.PullMergeTarget, action string) (reviewprovider.Pull, error) {
@@ -297,7 +339,7 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 			return reviewprovider.Pull{}, err
 		}
 		if binding.repositoryID != check.repositoryID || binding.repository != check.repository || binding.capability != check.capability {
-			return reviewprovider.Pull{}, pullMergeChanged()
+			return reviewprovider.Pull{}, core.Fail("github_merge_changed", "This project’s GitHub settings changed while the merge was being prepared. Try again.", http.StatusConflict)
 		}
 		switch action {
 		case "merge":
@@ -323,7 +365,7 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		}
 		pull = fresh.Pull
 		if !pullMatchesMergeRequest(pull, input) {
-			return "", pullMergeChanged()
+			return "", pullMergeMoved(pull, input)
 		}
 		switch {
 		case pull.Merged:
@@ -346,6 +388,9 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 			if fresh, readErr := provider.ReadPullMergeTarget(ctx, binding.repository, binding.repositoryID, number); readErr == nil {
 				pull = fresh.Pull
 			}
+		}
+		if input.Action == "merge" && mergeRefusedByRecheck(err) && pullMatchesMergeRequest(pull, input) && e.mergeGateCovers(scope.ProjectID, pull.BaseRef) {
+			return "waiting", e.holdMerge(ctx, scope, number, input)
 		}
 		return "", pullMergeProviderError(err, true)
 	}
@@ -377,8 +422,31 @@ func pullMatchesMergeRequest(pull reviewprovider.Pull, input pullMergeRequest) b
 	return pull.HeadSHA == input.HeadSHA && pull.BaseRef == input.BaseRef
 }
 
-func pullMergeChanged() error {
-	return core.Fail("github_merge_changed", "The PR changed. Review its current status before trying again.", http.StatusConflict)
+// pullMergeMoved says what changed since the page the person pressed on.
+func pullMergeMoved(pull reviewprovider.Pull, input pullMergeRequest) error {
+	message := "This PR got new commits. Look at them, then try again."
+	if pull.HeadSHA == input.HeadSHA {
+		message = "This PR’s target branch changed from " + input.BaseRef + " to " + pull.BaseRef + ". Check that, then try again."
+	}
+	return core.Fail("github_merge_changed", message, http.StatusConflict)
+}
+
+// pullMergeBlocked names a problem that somebody has to fix on the PR itself.
+// Any other block can be the merge gate's recheck, so it gives none.
+func pullMergeBlocked(pull reviewprovider.Pull) error {
+	switch {
+	case pull.IsDraft != nil && *pull.IsDraft || pull.MergeStateStatus == "DRAFT":
+		return core.Fail("github_merge_draft", "This PR is a draft. Mark it ready for review first.", http.StatusConflict)
+	case pull.Mergeability == "conflicting" || pull.MergeStateStatus == "DIRTY":
+		return core.Fail("github_merge_conflicts", "This PR has merge conflicts with "+pull.BaseRef+". Resolve them first.", http.StatusConflict)
+	case pull.MergeStateStatus == "BEHIND":
+		return core.Fail("github_merge_behind", "GitHub needs this PR brought up to date with "+pull.BaseRef+" first.", http.StatusConflict)
+	}
+	return nil
+}
+
+func pullMergeUnconfirmed() error {
+	return core.Fail("github_merge_unconfirmed", "GitHub’s current state leaves the earlier action unconfirmed. Check this PR before starting a new action.", http.StatusConflict)
 }
 
 func pullMergeUnknown() error {

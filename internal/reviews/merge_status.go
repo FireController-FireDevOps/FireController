@@ -8,6 +8,9 @@ type MergeStatus struct {
 	// AutoMerge is present while GitHub's auto-merge is enabled.
 	AutoMerge         *PullAutoMerge `json:"auto_merge,omitempty"`
 	UnavailableAction string         `json:"unavailable_action,omitempty"`
+	// MergeRequest is a Merge press waiting for the merge gate, or why the
+	// last one was dropped.
+	MergeRequest *MergeRequest `json:"merge_request,omitempty"`
 }
 
 func mergeStatus(p PullSummary) *MergeStatus {
@@ -15,6 +18,15 @@ func mergeStatus(p PullSummary) *MergeStatus {
 	if status != nil && p.State == "open" {
 		status.AutoMerge = p.autoMerge
 		status.UnavailableAction = p.unavailableMergeAction
+		status.MergeRequest = p.mergeRequest
+		// GitHub's stored state is from before the recheck, or only says that
+		// the gate's own check is missing. A known problem keeps its label.
+		switch status.Reason {
+		case "github_clean", "github_blocked", "github_unstable", "github_has_hooks", "merge_state_unknown":
+			if p.mergeRechecking {
+				status.State, status.Reason = "pending", "gate_rechecking"
+			}
+		}
 	}
 	return status
 }

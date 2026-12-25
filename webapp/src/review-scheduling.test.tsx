@@ -283,6 +283,27 @@ describe('per-card Scheduling block', () => {
     });
     expect(armedWhileOpen).toContain('title="Turn off GitHub auto-merge for this PR.">Auto-Merge On</button>');
     expect(armedWhileOpen).not.toContain('review-merge-help-anchor');
+    // While the merge gate is redone, Merge still works: the press waits.
+    const rechecking = { state: 'pending' as const, reason: 'gate_rechecking' };
+    expect(render(true, { ...pull, merge_status: rechecking })).toContain(
+      'title="Merge this PR once the recheck passes.">Merge</button>',
+    );
+    const request = { requested_at: '2026-12-26T00:00:00Z', expires_at: '2026-12-26T00:30:00Z' };
+    const waiting = render(true, {
+      ...pull,
+      merge_status: { ...rechecking, merge_request: { state: 'waiting', ...request } },
+    });
+    expect(waiting).toContain('>Cancel Merge</button>');
+    expect(waiting).toContain('Merge is waiting for the recheck, then happens by itself.');
+    const dropped = render(true, {
+      ...pull,
+      merge_status: {
+        ...rechecking,
+        merge_request: { state: 'dropped', message: 'Not merged. CI failed.', ...request },
+      },
+    });
+    expect(dropped).toContain('>Merge</button>');
+    expect(dropped).toContain('Not merged. CI failed.</p>');
     expect(render(true, { ...pull, state: 'merged' })).toBe('');
     expect(render(true, { ...pull, state: 'merged' }, false)).toBe('');
     expect(render(true, pull, false)).not.toContain('review-merge-toggle');

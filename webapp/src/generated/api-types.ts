@@ -1012,6 +1012,14 @@ export interface ReviewMergeStatus {
   reason: string;
   auto_merge?: ReviewAutoMerge;
   unavailable_action?: 'enable'|'disable'|'merge';
+  merge_request?: ReviewMergeRequest;
+}
+
+export interface ReviewMergeRequest {
+  state: 'waiting'|'dropped';
+  message?: string;
+  requested_at: string;
+  expires_at: string;
 }
 
 export interface ReviewPullStackWait {
@@ -1846,7 +1854,8 @@ export const apiShapes = {
   ReviewGroup: { title: 's', pull_numbers: '[]i' },
   ReviewLevelledOff: { rounds: 'i', average_score: 'n' },
   ReviewLevelledOffChannels: { hosted: '?@ReviewLevelledOff', cli: '?@ReviewLevelledOff' },
-  ReviewMergeStatus: { state: 's', reason: 's', auto_merge: '?@ReviewAutoMerge', unavailable_action: '?s' },
+  ReviewMergeRequest: { state: 's', message: '?s', requested_at: 's', expires_at: 's' },
+  ReviewMergeStatus: { state: 's', reason: 's', auto_merge: '?@ReviewAutoMerge', unavailable_action: '?s', merge_request: '?@ReviewMergeRequest' },
   ReviewObserverHealth: { state: 's', started_at: '?s' },
   ReviewOperationWait: { queue_ahead_pull_number: '?i', source_retry: '?@ReviewSourceRetry', cli_allowance: '?@ReviewAllowanceObservation', baseline_attempt_id: '?s', retry_not_before: '?s', paused: 'b' },
   ReviewOperationalProof: { digest: 's', note: 's', actor_id: 's', recorded_at: 's' },
@@ -2024,6 +2033,7 @@ export interface ApiShapeTypes {
   ReviewGroup: ReviewGroup;
   ReviewLevelledOff: ReviewLevelledOff;
   ReviewLevelledOffChannels: ReviewLevelledOffChannels;
+  ReviewMergeRequest: ReviewMergeRequest;
   ReviewMergeStatus: ReviewMergeStatus;
   ReviewObserverHealth: ReviewObserverHealth;
   ReviewOperationWait: ReviewOperationWait;

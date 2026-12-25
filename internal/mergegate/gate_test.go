@@ -842,3 +842,55 @@ func TestMergeGateHoldsWhileAFailedPassCannotBeEnded(t *testing.T) {
 		t.Fatal(f.ciPasses, gate.failedCI)
 	}
 }
+
+// Engine tests cover what a waiting merge does with these states.
+func TestMergeGateReportsWhatEachPassDecidedAndWithdrew(t *testing.T) {
+	f := newGateFixture()
+	gate, err := NewReconciler(filepath.Join(t.TempDir(), "gate.json"), f.repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withdrawn []int64
+	gate.OnWithdrawn(func(_ context.Context, numbers []int64) { withdrawn = append(withdrawn, numbers...) })
+	config := Project{ID: "project_a", Repository: f.repo.FullName, RepositoryID: f.repo.ID, Branch: "main",
+		NativeChecks: []reviewprovider.RequiredCheck{{Context: "Test", AppID: 1}}}
+	expect := func(why string, want reviewexec.MergeGateState) {
+		t.Helper()
+		f.reconcile(t, gate)
+		want.Head, want.Base = f.pulls[0].HeadSHA, "main"
+		if got := gate.States(); len(got) != 1 || got[1] != want {
+			t.Fatalf("%s: got %+v, want %+v", why, got, want)
+		}
+	}
+	expect("first pass", reviewexec.MergeGateState{Approved: true})
+	if len(withdrawn) != 0 {
+		t.Fatal("nothing had moved", withdrawn)
+	}
+	// Another merge moved the branch: the sweep says so and asks for a pass.
+	f.pulls[0].BaseSHA = gateSHA("7")
+	refresh, err := gate.Sweep(t.Context(), f, func(string) Source { return f }, f, config)
+	if err != nil || !refresh || !slices.Equal(withdrawn, []int64{1}) {
+		t.Fatalf("refresh %v, withdrawn %v, %v", refresh, withdrawn, err)
+	}
+	f.changeCandidate = func(c *reviewprovider.CICandidate) { c.State, c.MergeState, c.MergeSHA = "unproven", "pending", "" }
+	expect("GitHub has no new test merge yet", reviewexec.MergeGateState{Holding: "GitHub is still working out whether it merges cleanly into main"})
+	f.changeCandidate = func(c *reviewprovider.CICandidate) {
+		c.State, c.MergeState, c.MergeSHA = "unproven", "conflicting", ""
+	}
+	expect("conflicts", reviewexec.MergeGateState{Refused: "it has merge conflicts with main"})
+	f.changeCandidate = nil
+	f.badCI = 1
+	expect("failed check", reviewexec.MergeGateState{Refused: "a required CI check failed"})
+	f.badCI, f.badReview = 0, 1
+	expect("reviews reopened", reviewexec.MergeGateState{Refused: "required reviews are still due"})
+	f.badReview = 0
+	f.readReview = func() ([]string, error) { return []string{"review_configuration_changed"}, nil }
+	expect("settings moved during the pass", reviewexec.MergeGateState{Holding: "review settings changed during the check; it will check again"})
+	f.readReview = nil
+	expect("passes again", reviewexec.MergeGateState{Approved: true})
+	f.pulls = nil
+	f.project.RepositoryID = 2
+	if err := gate.Reconcile(t.Context(), f, func(string) Source { return f }, f, config); err == nil || gate.States() != nil {
+		t.Fatal("a failed pass still reports states")
+	}
+}
