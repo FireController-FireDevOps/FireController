@@ -234,6 +234,10 @@ class SchedulingTests(unittest.TestCase):
         budgets = re.search(r'(?m)^ORDINARY_BUDGET_TESTS := (.*)$', makefile)[1].split('|')
         self.assertIn('$(SEARCH_REAL_SIZE_TEST)', budgets)
         self.assertIn("/internal/search) budget_tests='$(SEARCH_REAL_SIZE_TEST)'", makefile)
+        # Activating a restore with a full history hit its two-second write
+        # limit twice on slow race runners (25 Dec 2026).
+        self.assertIn('$(RECOVERY_HISTORY_BUDGET_TEST)', budgets)
+        self.assertIn("/internal/backup) budget_tests='$(RECOVERY_HISTORY_BUDGET_TEST)'", makefile)
         self.assertIn("--skip '$(ORDINARY_BUDGET_TESTS)'", makefile)
         qualification = re.search(r'(?ms)^  qualification:\n(.*?)(?=^  [\w-]+:\n)', self.text)[1]
         self.assertIn('make test-budgets', qualification)
