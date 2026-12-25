@@ -147,6 +147,27 @@ func TestPublicationClientActualPreviewReplayAndLostReceipt(t *testing.T) {
 	}
 }
 
+// The switches for visitors are settings, so the public page never repeats them.
+func TestPublicationClientAcceptsVisitorSwitches(t *testing.T) {
+	f := publicationClientFixture(t)
+	srv := httptest.NewServer(f.handler)
+	defer srv.Close()
+	c := f.newClient(t, f.admin, f.sender, srv.URL)
+	input := publicationInput(t)
+	input.Manifest.Visitors = &publicsitemodel.Visitors{Changes: true, HiddenJobs: []string{"job_" + strings.Repeat("a", 32)}}
+	preview, err := c.PreviewPublication(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.ApplyPublication(t.Context(), "visitors", preview.SHA256, input); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := c.Publication(t.Context())
+	if err != nil || !reflect.DeepEqual(saved.Manifest.Visitors, input.Manifest.Visitors) {
+		t.Fatal(saved, err)
+	}
+}
+
 func TestPublicationClientStrictAdmissionAndSafeResponses(t *testing.T) {
 	in := publicationInput(t)
 	for _, raw := range []string{`{}`, `{"expected_revision":null,"enabled":true,"manifest":{}}`, `{"expected_revision":0,"enabled":null,"manifest":{}}`, `{"expected_revision":0,"enabled":true,"manifest":{"slug":"demo","presentation":{"name":"Public"}},"preview_sha256":"unexpected"}`, `{"expected_revision":0,"expected_revision":1,"enabled":true,"manifest":{}}`, strings.Repeat(" ", client.MaxPublicationDocumentBytes) + `{}`} {
