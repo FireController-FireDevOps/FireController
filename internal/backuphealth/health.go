@@ -60,6 +60,10 @@ type Mirror struct {
 	RetentionWarning      bool   `json:"retention_warning,omitempty"`
 }
 
+// WaitingForBackup is an offsite attempt that copied nothing, because the newest
+// local backup is from before a database upgrade. The next one can be copied.
+const WaitingForBackup = "waiting_for_backup"
+
 func ValidLabel(label string) bool {
 	return label != "" && strings.TrimSpace(label) == label && utf8.ValidString(label) && len(label) <= 80 && strings.IndexFunc(label, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }
@@ -88,7 +92,7 @@ func (m Mirror) Valid() bool {
 		if m.LastAttemptAt != "" || m.AttemptReason != "" {
 			return false
 		}
-	case "running", "complete", "unchanged", "failed", "interrupted", "cancelled_by_deploy":
+	case "running", "complete", "unchanged", "failed", "interrupted", "cancelled_by_deploy", WaitingForBackup:
 		if m.LastAttemptAt == "" {
 			return false
 		}
