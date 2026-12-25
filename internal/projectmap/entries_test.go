@@ -80,7 +80,7 @@ func (f *fixture) mount() {
 		return server.RepositoryIdentity{ID: id, FullName: name}, nil
 	})))
 	jobs.Register(mux, f.store)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	f.mux = mux
 }
 func (f *fixture) call(method, path, token, key string, body any) *httptest.ResponseRecorder {

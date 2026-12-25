@@ -13,7 +13,7 @@ var discoveryGroups = map[string]string{
 	"jobs":                      "create list assigned status read revision log history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",
-	"map":                       "list read history revision create replace update import-preview import-apply import-read import-history import-revision",
+	"map":                       "overview list read history revision create replace update import-preview import-apply import-read import-history import-revision",
 	"items":                     "list read history revision create set link unlink upsert",
 	"milestones":                "list read history revision create set",
 	"presentation":              "read history revision replace",
@@ -161,6 +161,9 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		args = "--cursor EVENT_CURSOR [--limit N] [--wait-ms N]"
 		semantics = "Replay one incoming-event page, optionally waiting 0-4000 ms. Use inbox snapshot event_cursor, not its pagination cursor. Does not read full bodies, acknowledge messages or automatically paginate."
 		out.Documentation = "docs/message-events.md"
+	case "map overview":
+		semantics = "Read the top of the Project page: its goal, big pieces of work, areas, active jobs and merged pull request counts. Counts are missing until GitHub has answered."
+		out.Documentation = "docs/project-map.md"
 	case "map list":
 		args, semantics = "[--kind workstream|return_point|section] [--archived true|false] [--limit N] [--cursor CURSOR]", "Read one compact Project map page without expanding every entry's history or changing state."
 		out.Documentation = "docs/project-map.md"

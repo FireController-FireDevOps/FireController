@@ -209,7 +209,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			for _, name := range []string{"milestone_list", "milestone_read", "milestone_upsert", "milestone_update", "item_list", "item_read", "item_upsert", "item_update", "item_links_change", "tracking_batch", "tracking_history", "tracking_revision_read"} {
 				expected[name] = true
 			}
-			for _, name := range []string{"map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history"} {
+			for _, name := range []string{"map_overview_read", "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history"} {
 				expected[name] = true
 			}
 			expected["note_create"], expected["note_update"], expected["note_read"], expected["note_list"], expected["note_history"], expected["note_revision_read"] = true, true, true, true, true, true

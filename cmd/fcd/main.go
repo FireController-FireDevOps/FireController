@@ -43,6 +43,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/publicview"
 	"github.com/FireController-FireDevOps/FireController/internal/retention"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/search"
@@ -329,6 +330,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	var webhookSecret []byte
 	var catalog reviewruntime.Catalog
 	var resolver server.RepositoryResolver
+	var pulls projectmap.PullCounts
 	var historyProvider historycollect.Provider
 	var historyFingerprint string
 	var mergeGate mergeGateConfig
@@ -353,6 +355,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnosticError(stderr, err)
 			return 3
 		}
+		counts, _, err := server.GitHubHistoryReader(*tokenFile)
+		if err != nil {
+			diagnosticError(stderr, err)
+			return 3
+		}
+		pulls = projectmap.NewPullCounts(pullCounts(counts))
 		if *historyEnabled {
 			historyProvider, historyFingerprint, err = server.GitHubHistoryReader(*tokenFile)
 			if err != nil {
@@ -487,7 +495,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if warning := pagePictures.Warning(); warning != "" {
 		diagnostic(stderr, pagepicturemodel.CodeUnprotected, warning)
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, publicRepository(resolver), server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(publicsite.New(store, nil).PageText)), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, pulls, publicRepository(resolver), server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(publicsite.New(store, nil).PageText)), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
 			return instancehealth.ObserveWake(ctx, store, project, worker, detail)
@@ -784,12 +792,12 @@ func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string)
 
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, questions *jobs.QuestionPusher, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, repository publicview.RepositoryPublic, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, questions *jobs.QuestionPusher, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, pulls projectmap.PullCounts, repository publicview.RepositoryPublic, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
 	jobs.Register(mux, store, jobs.WithPublicProjection(refreshJobPublication), jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker), jobs.WithQuestionPusher(questions))
-	projectmap.Register(mux, store)
+	projectmap.Register(mux, store, pulls)
 	tracking.Register(mux, store)
 	presentation.Register(mux, store)
 	settingStores := append(execution.SettingStores(), instancehealth.SettingStores()...)
@@ -826,6 +834,24 @@ func publicRepository(resolver server.RepositoryResolver) publicview.RepositoryP
 	return func(ctx context.Context, repository string) (int64, bool, error) {
 		identity, err := resolver(ctx, repository)
 		return identity.ID, identity.Public, err
+	}
+}
+
+// pullCounts reads the Project page's counts from GitHub.
+func pullCounts(provider *reviewprovider.GitHub) projectmap.ReadPulls {
+	return func(ctx context.Context, repository string, now time.Time) (int64, projectmap.Pulls, error) {
+		found, err := provider.PullCounts(ctx, repository, now)
+		if err != nil {
+			return 0, projectmap.Pulls{}, err
+		}
+		out := projectmap.Pulls{Open: found.Open, Merged: found.Merged, MergedMonth: found.Month, Weeks: make([]projectmap.PullWeek, len(found.Weeks))}
+		if !found.FirstMergeAt.IsZero() {
+			out.FirstMergeAt = found.FirstMergeAt.Format(time.RFC3339)
+		}
+		for i, week := range found.Weeks {
+			out.Weeks[i] = projectmap.PullWeek{Monday: week.Monday.Format(time.DateOnly), Merged: week.Merged}
+		}
+		return found.RepositoryID, out, nil
 	}
 }
 

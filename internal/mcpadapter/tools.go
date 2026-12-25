@@ -379,7 +379,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					value, err = service.ReviewRoundControl(ctx, args.pullNumber, args.roundChannel)
 				case "review_rounds_configure":
 					value, err = service.ConfigureReviewRoundControl(ctx, args.pullNumber, args.roundChannel, args.key, args.roundControl)
-				case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+				case "map_overview_read", "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 					value, err = executeProjectMapTool(ctx, service, args.projectMap)
 				case "wait_for_messages":
 					value, err = service.WaitForMessages(ctx, args.cursor, args.limit, args.messageWaitSeconds)

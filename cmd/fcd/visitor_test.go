@@ -19,6 +19,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/search"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
@@ -72,7 +73,9 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 	resolver := publicRepository(func(context.Context, string) (server.RepositoryIdentity, error) {
 		return server.RepositoryIdentity{ID: 41, FullName: "open/source", Public: f.publicRepo}, nil
 	})
-	f.mux = newDaemonRoutes(ctx, store, execution, collection, nil, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, resolver)
+	f.mux = newDaemonRoutes(ctx, store, execution, collection, nil, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, func(string, int64) *projectmap.Pulls {
+		return &projectmap.Pulls{Open: 6, Merged: 3310, MergedMonth: 131, Weeks: []projectmap.PullWeek{{Monday: "2026-12-21", Merged: 54}}, CountedAt: "2026-12-25T00:00:00Z"}
+	}, resolver)
 	f.sql(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,'PRIVATE project name',41,'open/source')`, visitorProject)
 	for id, name := range map[string]string{visitorAgent: "Dot", visitorIdle: "PRIVATE idle worker", visitorBusy: "Busy"} {
 		f.sql(`INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, visitorProject, id, name)
@@ -95,6 +98,17 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 			f.sql(`INSERT INTO job_change_entries(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start,size) VALUES(?,?,?,?,1,1,strftime('%Y-%m-%dT%H:%M:%SZ','now'),0,'big')`, visitorProject, id, job.title, body)
 		}
 	}
+	for i, entry := range []map[string]any{
+		{"kind": "workstream", "placement": "goal", "title": "Shown goal", "description": "Shown aim", "state": "Draft", "where": "PRIVATE where", "phases": []any{
+			map[string]any{"id": "one", "name": "Shown step", "state": "now: shown remark"}, map[string]any{"id": "two", "name": "PRIVATE old step", "state": "later", "archived": true}}},
+		{"kind": "workstream", "placement": "area", "title": "Shown area", "phases": []any{map[string]any{"id": "one", "name": "Shown part", "state": "proven"}}},
+		{"kind": "section", "title": "PRIVATE section"},
+		{"kind": "workstream", "placement": "piece", "title": "PRIVATE archived piece", "archived": true},
+	} {
+		f.revision = -i
+		f.call("POST", "map/entries", entry)
+	}
+	f.revision = 0
 	head, fix := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	finding := func(id, title, disposition, sha string) map[string]any {
 		out := map[string]any{"source_finding_id": id, "title": title, "detail": title + " detail", "severity": "high", "disposition": disposition, "decision_reason": "", "actor": "", "decided_at": "", "fix_sha": "", "proof_note": "", "resolved_at": ""}
@@ -194,12 +208,12 @@ func (f *visitorFixture) pages() map[string]string {
 		"hosted":   "/reviews/runs/" + f.runs["hosted"] + "?view=display&page=true",
 		"cli":      "/reviews/runs/" + f.runs["cli"] + "?view=display&page=true",
 		"progress": "/reviews/rounds/progress?pull_numbers=7&view=stages&include_activity_evidence=true&include_source_retry=true&include_reply_wait=true&include_queued_since=true&include_deployment_draining=true&include_hosted_cooldown=true&include_chat_limit=true&include_unreadable=true",
-		"changes":  "/changes", "active": "/jobs?status=active", "blocked": "/jobs?status=blocked",
+		"overview": "/map/overview", "changes": "/changes", "active": "/jobs?status=active", "blocked": "/jobs?status=blocked",
 		"finished": "/jobs?status=completed&worker_id=" + visitorAgent, "workers": "/workers?limit=20", "worker": "/workers/" + visitorAgent, "roles": "/roles",
 	}
 }
 
-var everySwitch = map[string]any{"reviews": true, "hosted_findings": true, "cli_findings": true, "changes": true, "jobs": true, "workers": true, "hidden_jobs": []string{visitorJob(5)}}
+var everySwitch = map[string]any{"project": true, "reviews": true, "hosted_findings": true, "cli_findings": true, "changes": true, "jobs": true, "workers": true, "hidden_jobs": []string{visitorJob(5)}}
 
 func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 	f := newVisitorFixture(t)
@@ -218,7 +232,8 @@ func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 		answers[name] = body
 	}
 	for name, wanted := range map[string][]string{
-		"queue": {"A public pull request"}, "pull": {"A public pull request"}, "runs": {f.runs["hosted"], f.runs["subagent"]},
+		"overview": {"Shown goal", "Shown aim", "Draft", "Shown step", "now: shown remark", "Shown area", "Shown part", `"merged":3310`, `"active_jobs":1`},
+		"queue":    {"A public pull request"}, "pull": {"A public pull request"}, "runs": {f.runs["hosted"], f.runs["subagent"]},
 		"hosted": {"Hosted finding detail"}, "cli": {"Fixed CLI finding detail", strings.Repeat("c", 40)}, "changes": {"Shown note"},
 		"active": {"Shown active job", visitorBusy}, "blocked": {"Shown blocked job"}, "finished": {"Finished job"}, "workers": {"Dot", "Busy"}, "worker": {"Dot"}, "roles": {"coordinator"},
 	} {
@@ -230,7 +245,7 @@ func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/jobs", "/jobs?status=parked", "/jobs?status=open", "/jobs?status=completed", "/workers?include_retired=true", "/workers/" + visitorIdle, "/workers/" + visitorAgent + "/role-brief",
-		"/reviews/runs/" + f.runs["subagent"] + "?view=display&page=true", "/reviews/pulls/7/attempts", "/reviews/next", "/reviews/deferred", "/jobs/" + visitorJob(1), "/changes?days=30", "/inbox/" + visitorAgent, "/health/issues",
+		"/reviews/runs/" + f.runs["subagent"] + "?view=display&page=true", "/reviews/pulls/7/attempts", "/reviews/next", "/reviews/deferred", "/jobs/" + visitorJob(1), "/changes?days=30", "/inbox/" + visitorAgent, "/health/issues", "/map/entries", "/map/editorial",
 		"/reviews/pulls/7%2Fattempts", "/reviews/pulls/..%2F..%2Fjobs", "/reviews/queue?cursor=bm9wZQ", "/reviews/queue?worker_id=" + visitorAgent,
 	} {
 		if code, body := f.visit(path); code < 400 || code >= 500 || strings.Contains(body, "PRIVATE") {
@@ -263,6 +278,11 @@ func TestVisitorPagesFollowTheirSwitches(t *testing.T) {
 	open("everything is off at first")
 	if code, body := f.visit(""); code != http.StatusOK || strings.Contains(body, "true") || strings.Contains(body, "open/source") {
 		t.Fatalf("%d %s", code, body)
+	}
+	f.publish(true, map[string]any{"project": true})
+	open("project", "overview")
+	if _, body := f.visit(pages["overview"]); !strings.Contains(body, `"active_jobs":0`) {
+		t.Errorf("the Project page counts jobs that visitors can't open: %s", body)
 	}
 	f.publish(true, map[string]any{"reviews": true})
 	open("reviews", "queue", "pull", "runs", "progress")
@@ -299,6 +319,9 @@ func TestVisitorNeedsAPublicRepository(t *testing.T) {
 		if private := strings.HasPrefix(path, "/reviews/"); private != (code == http.StatusNotFound) {
 			t.Errorf("%s answered %d", name, code)
 		}
+	}
+	if _, body := f.visit("/map/overview"); strings.Contains(body, "pulls") || !strings.Contains(body, "Shown goal") {
+		t.Errorf("the Project page of a private repository: %s", body)
 	}
 	if _, body := f.visit(""); strings.Contains(body, "open/source") || !strings.Contains(body, `"reviews":false`) || !strings.Contains(body, `"jobs":true`) {
 		t.Fatal(body)

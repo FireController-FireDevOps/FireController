@@ -97,6 +97,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_checklist_read` | Required job_id; current ordered checklist, its independent checklist revision and current job revision. |
 | `job_checklist_history` | Required job_id and optional limit/cursor; one newest-first full checklist revision page. |
 | `job_checklist_item_update` | Required job_id/item_id/expected_revision/done/idempotency_key; set one existing item's completion guarded only by checklist revision, preserving other items and job text. Compact checklist receipt. |
+| `map_overview_read` | No arguments; the [top of the Project page](project-map.md#top-of-the-project-page) and its counts. |
 | `map_entry_list` | Optional kind/archived/limit/cursor; one compact map page, no phases or descriptions. |
 | `map_entry_read` | Required entry_id; one complete current workstream or return point. |
 | `map_entry_history` | Required entry_id and optional limit/cursor; compact newest-first revision summaries. |

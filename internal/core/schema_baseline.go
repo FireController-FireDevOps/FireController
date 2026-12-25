@@ -15,15 +15,15 @@ const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messa
 const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  project_id TEXT NOT NULL,
  message_id TEXT NOT NULL,
- kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged','friction_review')),
- branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB))<=200 AND (branch='')=(kind='friction_review')),
+ kind TEXT NOT NULL CHECK(kind IN ('branch_red','queued_merge','ci_unchanged','friction_review','project_review')),
+ branch TEXT NOT NULL CHECK(length(CAST(branch AS BLOB))<=200 AND (branch='')=(kind IN ('friction_review','project_review'))),
  pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 0 AND 2147483647),
  checks TEXT NOT NULL CHECK(length(CAST(checks AS BLOB))<=420),
  quiet INTEGER NOT NULL CHECK(quiet IN (0,1)),
  inactive INTEGER NOT NULL DEFAULT 0 CHECK(inactive IN (0,1)),
  PRIMARY KEY(project_id,message_id),
  FOREIGN KEY(project_id,message_id) REFERENCES inbox_messages(project_id,id) ON DELETE CASCADE,
- CHECK((kind='branch_red' AND pull_number=0) OR (kind='friction_review' AND pull_number=0 AND checks='' AND quiet=1) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
+ CHECK((kind='branch_red' AND pull_number=0) OR (kind IN ('friction_review','project_review') AND pull_number=0 AND checks='' AND quiet=1) OR (kind IN ('queued_merge','ci_unchanged') AND pull_number>0 AND checks='' AND inactive=0))
  )`
 
 // A page question links an inbox question to the PR, job or worker page it
@@ -1374,7 +1374,7 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               3,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             15,
+	"inbox":                             16,
 	"inbox_attention":                   4,
 	"instance_health":                   14,
 	"job_progress_retention":            1,
@@ -1537,6 +1537,17 @@ var InboxWorkerPageStep = []string{
 	`INSERT INTO main.page_replies(project_id,message_id,question_id,read,late) SELECT project_id,message_id,question_id,read,late FROM temp.page_replies_old`,
 	`DROP TABLE temp.page_replies_old`,
 	`DROP TABLE temp.page_questions_old`,
+}
+
+// InboxProjectReviewStep upgrades inbox v15 to v16: a notice can ask for a look
+// at the Project page. SQLite can't change a CHECK, so the table is rebuilt.
+// Remove it after it is live.
+var InboxProjectReviewStep = []string{
+	`CREATE TEMP TABLE inbox_branch_notices_old AS SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM main.inbox_branch_notices`,
+	`DROP TABLE main.inbox_branch_notices`,
+	InboxBranchNoticeTableSQL, InboxBranchNoticeRedIndexSQL,
+	`INSERT INTO main.inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) SELECT project_id,message_id,kind,branch,pull_number,checks,quiet,inactive FROM temp.inbox_branch_notices_old`,
+	`DROP TABLE temp.inbox_branch_notices_old`,
 }
 
 // A worker whose CI wait ended before CI settled gets the result as a message.

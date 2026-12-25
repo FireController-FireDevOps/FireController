@@ -355,7 +355,7 @@ func TestProjectMapClientPublicAPICommittedReplayHistoryAndIndependentJobReferen
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	var lose atomic.Bool
 	var posts atomic.Int64
 	lose.Store(true)
@@ -546,7 +546,7 @@ func TestProjectMapSectionClientActualAPIAndPositionHistory(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	s := httptest.NewServer(mux)
 	defer s.Close()
 	c := f.newClient(t, f.admin, f.sender, s.URL)
@@ -590,7 +590,7 @@ func TestProjectMapClientSectionPositionAtMaximum(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	s := httptest.NewServer(mux)
 	defer s.Close()
 	c := f.newClient(t, f.admin, f.sender, s.URL)

@@ -22,7 +22,7 @@ func TestProjectMapPartialClientActualAPILostReceiptReplayAndPreservation(t *tes
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	var lose atomic.Bool
 	lose.Store(true)
 	var reads, writes atomic.Int64

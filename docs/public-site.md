@@ -66,6 +66,7 @@ With one of these switches on, a signed-out visitor gets the real pages, read-on
 
 | Switch | A visitor sees | Never sent |
 | --- | --- | --- |
+| Project page | The goal, big pieces of work, areas and links; merged and open PR counts of a public repository; the number of active jobs when Jobs is on | `where`, archived steps, hidden jobs in the count, every other entry |
 | Review queue and PR pages | Order, title, reviews, CI, scores, size, merge state, history | Limits, waits, buttons, routed findings, attempt details, who reviewed |
 | Findings from Hosted reviews | The finding, how serious it is, the commit that fixed it | Agents' reasons and proof notes |
 | Findings from CLI reviews | The same, once a commit fixed it. Until then the page only says it isn't fixed | The text of a finding that isn't fixed |
@@ -73,7 +74,7 @@ With one of these switches on, a signed-out visitor gets the real pages, read-on
 | Jobs | Title, status, who has it, when it last moved; active and blocked jobs only | Brief, progress, checklist, questions, who made it, parked jobs |
 | Workers | Name, role, current and finished jobs; only workers with a role or a current job | About text, instructions, computer, wake details, inbox |
 
-A project's address opens on the first tab that is on: Review queue, Jobs, Workers, then What changed. There is no Project page for visitors yet, so the About text and links show only on the short page. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
+A project's address opens on the first tab that is on: Project, Review queue, Jobs, Workers, then What changed. The [Project page](browser-experience.md#editorial-project-page) shows visitors its What changed, jobs and PR lists only when those switches are on too. While a project has no goal, areas or big pieces of work, the page opens with the About text and links instead. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
 
 **Review pages need a public GitHub repository.** The service asks GitHub every 10 minutes. If the repository is private, gone or replaced by another, its pages stop. If GitHub can't answer, the last yes counts for an hour.
 
@@ -83,7 +84,7 @@ Visitors share one copy of each page for 30 seconds, so many visitors cost one r
 
 **In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
 
-Settings with a `visitors` part can't be read by a version from before it. Turn every switch off and show any hidden jobs again before rolling back that far.
+Settings with a `visitors` part can't be read by a version from before it, nor one with the Project page switch by a version from before that switch. Turn every switch off and show any hidden jobs again before rolling back that far.
 
 ## Shared links
 

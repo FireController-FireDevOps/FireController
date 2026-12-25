@@ -320,7 +320,7 @@ func TestMapImportClientActualServiceReplayHistoryAndManualConflict(t *testing.T
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	s := httptest.NewServer(mux)
 	defer s.Close()
 	c := f.newClient(t, f.admin, f.sender, s.URL)
@@ -380,7 +380,7 @@ func TestMapImportClientLargePlanRefusalRemainsKnown(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	var conflictBytes atomic.Int64
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/map/import") {
@@ -464,7 +464,7 @@ func TestMapImportClientPositiveRevisionDocumentRetryAndStaleRefusals(t *testing
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	projectmap.Register(mux, f.store)
+	projectmap.Register(mux, f.store, nil)
 	s := httptest.NewServer(mux)
 	defer s.Close()
 	c := f.newClient(t, f.admin, f.sender, s.URL)

@@ -24,6 +24,7 @@ type ProjectMapChanges struct {
 	Links       *[]ProjectMapLink  `json:"links,omitempty"`
 	Archived    *bool              `json:"archived,omitempty"`
 	Position    *int64             `json:"position,omitempty"`
+	Placement   *string            `json:"placement,omitempty"`
 }
 
 type UpdateProjectMapEntryRequest struct {
