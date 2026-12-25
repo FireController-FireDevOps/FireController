@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/7a81f59fd58cf93b5d41b6859021872c2b0d1ba9/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 

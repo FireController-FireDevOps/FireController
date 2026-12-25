@@ -1,6 +1,6 @@
 # Embedded Browser Guide
 
-**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](https://github.com/FireController-FireDevOps/FireController/blob/7a81f59fd58cf93b5d41b6859021872c2b0d1ba9/CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in. The rest of this page is the detailed reference.
+**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in. The rest of this page is the detailed reference.
 
 ## Implemented boundary
 
@@ -57,7 +57,7 @@ Every worker's name on the website opens its page: its roles, its active jobs an
 
 - **Inbox** has a box to [message the worker](page-questions.md), then what waits for it: questions, then other messages, each newest first. FireController's own notices are one line with a count until opened. Below is what the worker has handled, newest first.
 - **Jobs** lists its unfinished jobs.
-- **About** has its standing instructions, notes, roles, focus, pause and retirement, and writing [as the worker](#explicit-changes-and-uncertain-results).
+- **About** has its standing instructions, pending notes, roles, and its name, primary job and pause. What is rarely needed is folded below: its history and ID, writing [as the worker](#explicit-changes-and-uncertain-results), and retiring it.
 
 The way to the next worker is always on the page: the list stays open beside it on a computer, and the worker's name opens it on a phone. Switching keeps the section, and a message being written is kept until it is sent. The list is ordered by who needs a look first: open questions by the longest wait, then other messages by the longest wait, then by name. Notices don't move a worker up. The order stays still while the list is open. Typing matches any part of a name or role, best match first, and Enter opens the first.
 
@@ -109,9 +109,9 @@ npm --prefix webapp ci --ignore-scripts --no-audit --no-fund
 make check build
 ```
 
-Use Node.js 22.22 or newer for development. `make check` type-checks the app and runs focused API/SSE tests alongside Go race/vet and documentation checks. `make build` (or `make browser-build`) writes the browser build to `internal/webui/assets`, which `fcd` embeds. That output is generated, not committed: only a `.gitkeep` placeholder is tracked, and the build restores it. The [Dockerfile](https://github.com/FireController-FireDevOps/FireController/blob/7a81f59fd58cf93b5d41b6859021872c2b0d1ba9/Dockerfile) builds the browser from the locked `webapp` sources in a Node stage, so images and deployments never depend on a local build, and CI builds it before checks and native packaging that need it. Renovate webapp updates therefore need no asset regeneration. Source maps and package manifests are not served. Bundled notices are available at `/third-party-licenses.txt`.
+Use Node.js 22.22 or newer for development. `make check` type-checks the app and runs focused API/SSE tests alongside Go race/vet and documentation checks. `make build` (or `make browser-build`) writes the browser build to `internal/webui/assets`, which `fcd` embeds. That output is generated, not committed: only a `.gitkeep` placeholder is tracked, and the build restores it. The [Dockerfile](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/Dockerfile) builds the browser from the locked `webapp` sources in a Node stage, so images and deployments never depend on a local build, and CI builds it before checks and native packaging that need it. Renovate webapp updates therefore need no asset regeneration. Source maps and package manifests are not served. Bundled notices are available at `/third-party-licenses.txt`.
 
-A direct `go build ./cmd/fcd` or `go install` without a browser build still compiles; that `fcd` answers browser routes with `503 browser_unavailable` until it is rebuilt after `make browser-build`. `npm --prefix webapp run dev` starts the Vite development server, whose proxy targets `127.0.0.1:8080` and keeps the browser's host so sign-in passes the same-origin check; [CONTRIBUTING](https://github.com/FireController-FireDevOps/FireController/blob/7a81f59fd58cf93b5d41b6859021872c2b0d1ba9/CONTRIBUTING.md#run-the-web-app-locally) has the full local setup. Vite results do not substitute for embedded-service browser proof.
+A direct `go build ./cmd/fcd` or `go install` without a browser build still compiles; that `fcd` answers browser routes with `503 browser_unavailable` until it is rebuilt after `make browser-build`. `npm --prefix webapp run dev` starts the Vite development server, whose proxy targets `127.0.0.1:8080` and keeps the browser's host so sign-in passes the same-origin check; [CONTRIBUTING](https://github.com/FireController-FireDevOps/FireController/blob/b9b9960cdeaee8155bdad97ac10d760eb91559db/CONTRIBUTING.md#run-the-web-app-locally) has the full local setup. Vite results do not substitute for embedded-service browser proof.
 
 ## Browser coordination views
 
