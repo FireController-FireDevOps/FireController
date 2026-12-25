@@ -228,7 +228,7 @@ func TestClosingUpgradeLeavesClosedJobsAlone(t *testing.T) {
 	f := newQuestionFixture(t)
 	job := f.job(f.builder, "active")
 	f.edit(job, f.builder, 200, "", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Built"}, "what_changed": map[string]any{"title": "Faster", "size": "small"}})
-	for _, statement := range []string{`DROP TABLE job_files`, `DROP INDEX job_change_entries_recent`, dropFinishClosing, dropChangeSize, `UPDATE metadata SET value='23' WHERE key='schema:jobs'`} {
+	for _, statement := range []string{`DROP TABLE reply_pushes`, `DROP TABLE job_files`, `DROP INDEX job_change_entries_recent`, dropFinishClosing, dropChangeSize, `UPDATE metadata SET value='23' WHERE key='schema:jobs'`} {
 		if _, err := f.store.DB().Exec(statement); err != nil {
 			t.Fatal(err)
 		}

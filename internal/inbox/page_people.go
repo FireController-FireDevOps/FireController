@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -176,6 +177,9 @@ func recordPageReply(ctx context.Context, tx *sql.Tx, scope core.Scope, reply, a
  WHERE project_id=?1 AND resource_id=?3 AND `+core.InboxForwardingEvent+` AND json_extract(payload_json,'$.forwarded_from_worker_id')=?4)`, scope.ProjectID, reply, question, scope.WorkerID, recipient); err != nil {
 		return err
 	}
+	if err := queueReplyPushes(ctx, tx, scope.ProjectID, question); err != nil {
+		return err
+	}
 	if state != questionOpen || recipient != scope.WorkerID {
 		return nil
 	}
@@ -184,6 +188,26 @@ func recordPageReply(ctx context.Context, tx *sql.Tx, scope core.Scope, reply, a
 		return err
 	}
 	return delivery.resolveQuestion(ctx, tx, scope, question, answered, "")
+}
+
+// replyGather is how long a reply waits for others in the same conversation, in
+// seconds, so that several close together make one notification.
+const replyGather = 30
+
+// queueReplyPushes saves a notification for each device of the person whose
+// conversation this is. Later replies join one that hasn't left yet, without
+// making it wait longer. created_at always changes, so the result of a send that
+// is under way can't settle it. The jobs package sends them with the question
+// notifications and checks access again first.
+func queueReplyPushes(ctx context.Context, tx *sql.Tx, project, question string) error {
+	now := time.Now().Unix()
+	_, err := tx.ExecContext(ctx, `INSERT INTO reply_pushes(project_id,conversation_id,device_id,due_at,created_at)
+ SELECT o.project_id,o.conversation_id,d.id,?3+?4,?3 FROM page_questions q JOIN page_question_people o ON o.project_id=q.project_id AND o.conversation_id=q.conversation_id
+ JOIN user_devices d ON d.user_id=o.user_id
+ WHERE q.project_id=?1 AND q.message_id=?2 AND `+core.WritableByLoginSQL("d.principal_id", "?1")+`
+ ON CONFLICT(project_id,conversation_id,device_id) DO UPDATE SET attempts=0,due_at=CASE WHEN due_at>?3 THEN due_at ELSE excluded.due_at END,created_at=max(excluded.created_at,created_at+1)`,
+		project, question, now, replyGather)
+	return err
 }
 
 // readReplies marks exactly the replies its person was shown as read. Any other

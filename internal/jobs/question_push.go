@@ -8,10 +8,12 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/plaintext"
 )
 
 const (
@@ -24,7 +26,7 @@ const (
 // awayLook is how often questions are checked for a person who lost access.
 const awayLook = time.Minute
 
-// QuestionPusher tells people's devices about new questions, and agents about
+// QuestionPusher tells people's devices about new questions and replies, and agents about
 // questions whose person can no longer answer. The notifications
 // to send are saved with the question, so a restart loses none.
 type QuestionPusher struct {
@@ -110,12 +112,28 @@ type pushDevice struct {
 	silent                                      bool
 }
 
+// pushQueue is where a kind of notification waits, and the column that says what
+// each one is about.
+type pushQueue struct{ table, subject string }
+
+var (
+	questionPushes = pushQueue{"question_pushes", "question_id"}
+	replyPushes    = pushQueue{"reply_pushes", "conversation_id"}
+)
+
+// where matches one row, as it was when it was read.
+func (q pushQueue) where() string {
+	return ` WHERE project_id=? AND ` + q.subject + `=? AND device_id=? AND created_at=?`
+}
+
 type waitingPush struct {
-	project, question, handle, projectName, worker, text string
-	device                                               pushDevice
-	attempts                                             int
-	created                                              int64
-	wanted                                               bool
+	// queue holds this push, and subject is what it is about there.
+	queue                                                    pushQueue
+	project, subject, handle, projectName, worker, text, tag string
+	device                                                   pushDevice
+	attempts                                                 int
+	created                                                  int64
+	wanted                                                   bool
 	// count is how many questions need the user's answer now.
 	count int
 }
@@ -135,7 +153,7 @@ func (p *QuestionPusher) SendDue(ctx context.Context) (time.Time, error) {
 			if push, err = readDuePush(ctx, tx, p.now().Unix()); err != nil {
 				return err
 			}
-			return tx.QueryRowContext(ctx, `SELECT min(due_at) FROM question_pushes`).Scan(&next)
+			return tx.QueryRowContext(ctx, `SELECT min(due_at) FROM (SELECT due_at FROM question_pushes UNION ALL SELECT due_at FROM reply_pushes)`).Scan(&next)
 		}); err != nil {
 			return time.Time{}, err
 		}
@@ -178,10 +196,10 @@ func (p *QuestionPusher) settle(ctx context.Context, push waitingPush, sendErr e
 		}
 		if sendErr != nil && !errors.Is(sendErr, errPushRejected) {
 			due := p.now().Add(pushRetry << min(push.attempts, 4)).Unix()
-			_, err := tx.ExecContext(ctx, `UPDATE question_pushes SET attempts=attempts+1,due_at=? WHERE project_id=? AND question_id=? AND device_id=? AND created_at=?`, due, push.project, push.question, push.device.id, push.created)
+			_, err := tx.ExecContext(ctx, `UPDATE `+push.queue.table+` SET attempts=attempts+1,due_at=?`+push.queue.where(), due, push.project, push.subject, push.device.id, push.created)
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM question_pushes WHERE project_id=? AND question_id=? AND device_id=? AND created_at=?`, push.project, push.question, push.device.id, push.created); err != nil || !push.wanted {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+push.queue.table+push.queue.where(), push.project, push.subject, push.device.id, push.created); err != nil || !push.wanted {
 			return err
 		}
 		failed := ""
@@ -198,20 +216,44 @@ func (p *QuestionPusher) settle(ctx context.Context, push waitingPush, sendErr e
 var openQuestionsFor = `(SELECT count(*) FROM job_questions o WHERE o.state='open' AND ` + questionIsForSQL("o", "d.user_id") + ` AND ` + core.WritableByLoginSQL("d.principal_id", "o.project_id") + `
 		 AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=o.project_id))`
 
+// deviceMayReadSQL is true while the login that added device d is still its
+// person's and can change the project, which must not be archived.
+func deviceMayReadSQL(project string) string {
+	return `NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=` + project + `)
+		 AND EXISTS(SELECT 1 FROM user_logins l WHERE l.principal_id=d.principal_id AND l.user_id=d.user_id) AND ` + core.WritableByLoginSQL("d.principal_id", project)
+}
+
+// pushColumns are read for either kind, from push p, device d and project j.
+var pushColumns = `COALESCE(h.handle,j.id),j.name,d.id,d.endpoint,d.public_key,d.auth_secret,d.origin,d.silent,p.attempts,p.created_at,` + openQuestionsFor
+
+const pushTables = ` p JOIN user_devices d ON d.id=p.device_id JOIN projects j ON j.id=p.project_id LEFT JOIN project_handles h ON h.project_id=j.id`
+
+// readDuePush reads the next notification to send: questions first, then replies.
 func readDuePush(ctx context.Context, tx *sql.Tx, now int64) (*waitingPush, error) {
-	var push waitingPush
-	// A push is only wanted while the question needs this person's answer and the
-	// login that added the device can still change the project.
-	err := tx.QueryRowContext(ctx, `SELECT p.project_id,p.question_id,COALESCE(h.handle,j.id),j.name,w.name,q.question,
-		d.id,d.endpoint,d.public_key,d.auth_secret,d.origin,d.silent,p.attempts,p.created_at,
-		q.state='open' AND `+questionIsForSQL("q", "d.user_id")+` AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.project_id)
-		 AND EXISTS(SELECT 1 FROM user_logins l WHERE l.principal_id=d.principal_id AND l.user_id=d.user_id) AND `+core.WritableByLoginSQL("d.principal_id", "p.project_id")+`,
-		`+openQuestionsFor+`
-		FROM question_pushes p JOIN user_devices d ON d.id=p.device_id JOIN job_questions q ON q.project_id=p.project_id AND q.id=p.question_id
-		JOIN workers w ON w.project_id=q.project_id AND w.id=q.worker_id JOIN projects j ON j.id=p.project_id LEFT JOIN project_handles h ON h.project_id=j.id
-		WHERE p.due_at<=? ORDER BY p.due_at,p.created_at LIMIT 1`, now).Scan(&push.project, &push.question, &push.handle, &push.projectName, &push.worker, &push.text,
+	// A question is only wanted while it needs this person's answer.
+	push, err := scanDuePush(ctx, tx, questionPushes, `SELECT p.project_id,p.question_id,p.question_id,w.name,q.question,
+		q.state='open' AND `+questionIsForSQL("q", "d.user_id")+` AND `+deviceMayReadSQL("p.project_id")+`,`+pushColumns+`
+		FROM question_pushes`+pushTables+` JOIN job_questions q ON q.project_id=p.project_id AND q.id=p.question_id
+		JOIN workers w ON w.project_id=q.project_id AND w.id=q.worker_id
+		WHERE p.due_at<=? ORDER BY p.due_at,p.created_at LIMIT 1`, now)
+	if push != nil || err != nil {
+		return push, err
+	}
+	// The newest reply its person hasn't read. Without one there is no news.
+	return scanDuePush(ctx, tx, replyPushes, `SELECT p.project_id,p.conversation_id,coalesce(m.id,''),coalesce(w.name,''),coalesce(m.body,''),
+		m.id IS NOT NULL AND o.user_id=d.user_id AND `+deviceMayReadSQL("p.project_id")+`,`+pushColumns+`
+		FROM reply_pushes`+pushTables+` JOIN page_question_people o ON o.project_id=p.project_id AND o.conversation_id=p.conversation_id
+		LEFT JOIN inbox_messages m ON m.project_id=p.project_id AND m.id=(SELECT n.id FROM page_questions q JOIN page_replies r ON r.project_id=q.project_id AND r.question_id=q.message_id AND r.read=0
+		 JOIN inbox_messages n ON n.project_id=r.project_id AND n.id=r.message_id WHERE q.project_id=p.project_id AND q.conversation_id=p.conversation_id ORDER BY n.sequence DESC LIMIT 1)
+		LEFT JOIN workers w ON w.project_id=m.project_id AND w.id=m.sender_worker_id
+		WHERE p.due_at<=? ORDER BY p.due_at,p.created_at LIMIT 1`, now)
+}
+
+func scanDuePush(ctx context.Context, tx *sql.Tx, queue pushQueue, query string, now int64) (*waitingPush, error) {
+	push := waitingPush{queue: queue}
+	err := tx.QueryRowContext(ctx, query, now).Scan(&push.project, &push.subject, &push.tag, &push.worker, &push.text, &push.wanted, &push.handle, &push.projectName,
 		&push.device.id, &push.device.endpoint, &push.device.publicKey, &push.device.authSecret, &push.device.origin, &push.device.silent,
-		&push.attempts, &push.created, &push.wanted, &push.count)
+		&push.attempts, &push.created, &push.count)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -222,18 +264,24 @@ func readDuePush(ctx context.Context, tx *sql.Tx, now int64) (*waitingPush, erro
 }
 
 // pushMessage is a declarative message: Safari shows it by itself, sets the
-// number on the app's icon and opens the question in the inbox when it is tapped.
+// number on the app's icon and opens the question or conversation in the inbox
+// when it is tapped. A reply doesn't count in the number.
 func pushMessage(push waitingPush) ([]byte, error) {
 	count := strconv.Itoa(push.count)
+	did, text := " asks (", push.text
+	if push.queue == replyPushes {
+		did, text = " replied (", strings.TrimSpace(plaintext.Strip(push.text, true))
+	}
 	return json.Marshal(map[string]any{
 		"web_push": 8030,
 		"notification": map[string]any{
-			"title":    push.worker + " asks (" + push.projectName + ")",
-			"body":     shortText(push.text, 300),
-			"navigate": push.device.origin + "/projects/" + url.PathEscape(push.handle) + "/inbox#" + url.PathEscape(push.question),
+			"title":    push.worker + did + push.projectName + ")",
+			"body":     shortText(text, 300),
+			"navigate": push.device.origin + "/projects/" + url.PathEscape(push.handle) + "/inbox#" + url.PathEscape(push.subject),
 			"silent":   push.device.silent,
-			// The website finds the notification by this once the question is settled.
-			"tag":       push.question,
+			// The website finds the notification by this once the question is
+			// settled or the reply is read.
+			"tag":       push.tag,
 			"app_badge": count,
 		},
 		"app_badge": count,

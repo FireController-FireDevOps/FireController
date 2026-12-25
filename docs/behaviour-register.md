@@ -464,7 +464,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A message from a job page goes to the agent that has the job
 
-- **Rule.** [Message the agent](page-questions.md) on a job page goes to whoever has the job, wakes them, and says beforehand who gets it and who can see it. An unanswered message moves with the job, and waits when nobody has it. The reply shows on the job page and as unread in the sender's inbox, without a notification, until they mark it as read or write back. A conversation belongs to the person who started it. A PR page still goes to the coordinator.
+- **Rule.** [Message the agent](page-questions.md) on a job page goes to whoever has the job, wakes them, and says beforehand who gets it and who can see it. An unanswered message moves with the job, and waits when nobody has it. The reply shows on the job page and as unread in the sender's inbox until they mark it as read or write back. A conversation belongs to the person who started it. A PR page still goes to the coordinator.
 - **Origin.** The user, 23 Dec 2026 (approved the plan). Sending a message about a finished job without an agent to the coordinator, and the "Mark as read" button, were our choices.
 - **Pinned by.** `internal/jobs/page_message_test.go`; `webapp/src/page-questions.test.tsx`; `webapp/src/job-questions.test.tsx`: `lists a new reply under its job, with a way to answer and a way to clear it`.
 
@@ -522,10 +522,10 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (never asked for encryption that could lock the backups, and preferred this to a mix of plain and encrypted copies).
 - **Pinned by.** `tools/recovery/test_backup_key.py`.
 
-### A new question can reach the user's phone
+### A new question or reply can reach the user's phone
 
-- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The choices are a notification with a sound, one without, or off, with the current one marked. Each new question notifies once, and the app's icon shows how many questions need an answer. One icon covers every project. Answers, follow-ups and reminders don't notify.
-- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon); 24 Dec 2026 (asked for a clear choice). The number without a notification is not offered, because Apple shows every notification.
+- **Rule.** A user can turn on [notifications on a phone](job-questions.md#on-a-phone). The choices are a notification with a sound, one without, or off, with the current one marked. Each new question notifies once. So does an agent's reply to a message the user sent, but several close together in one conversation make one notification. The app's icon shows how many questions need an answer; replies don't count. One icon covers every project. Follow-ups, reminders, automatic notices and messages between agents don't notify.
+- **Origin.** The user, 23 Dec 2026 (wanted the red number on the app's icon); 24 Dec 2026 (asked for a clear choice); 25 Dec 2026 (wanted replies to notify too, because they were easy to miss). The number without a notification is not offered, because Apple shows every notification.
 - **Pinned by.** `internal/jobs/question_push_test.go`; `webapp/src/phone-notifications.test.tsx`.
 
 ### One question sets a project up, and nothing changes until it is saved

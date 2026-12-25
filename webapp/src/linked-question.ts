@@ -25,19 +25,19 @@ function bringToTop(element: HTMLElement): () => void {
   return stop;
 }
 
-/** The question a tapped notification opened, from the address: /inbox#question_… */
+/** The question or conversation a tapped notification opened, from the address: /inbox#question_… or #conv_… */
 export function useLinkedQuestion({
   ids,
   updatedAt,
   refetch,
 }: {
-  /** Every question the inbox holds now. */
+  /** Every question and conversation the inbox holds now. */
   ids: string[];
   updatedAt: number;
   refetch: () => Promise<unknown>;
 }): { id: string; missing: boolean } {
   const location = useLocation();
-  const id = /^#question_[A-Za-z0-9_-]{1,120}$/.test(location.hash) ? location.hash.slice(1) : '';
+  const id = /^#(?:question|conv)_[A-Za-z0-9_-]{1,120}$/.test(location.hash) ? location.hash.slice(1) : '';
   const found = ids.includes(id);
   const loaded = updatedAt > 0;
   const shown = useRef<unknown>(undefined);
