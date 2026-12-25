@@ -14,6 +14,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 )
 
 func publicSiteRestoreFixture(t *testing.T, enabled bool) (*restoreFixture, *publicsite.Service) {
@@ -162,6 +163,39 @@ func TestPublicSiteBundlePreservesApprovedHistoryAndInactiveBoundary(t *testing.
 				t.Fatal("activation silently published disabled settings", w.Code, w.Body.String())
 			}
 		})
+	}
+}
+
+// The switches for visitors are settings, not part of the public page, so a
+// backup holds them and a restore brings them back as they were.
+func TestPublicSiteBundleKeepsVisitorSwitches(t *testing.T) {
+	f, service := publicSiteRestoreFixture(t, true)
+	current, err := service.Current(t.Context(), "restore-showcase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := publicsitemodel.Visitors{Project: true, Reviews: true, HostedFindings: true, CLIFindings: true, Changes: true, Jobs: true, Workers: true, HiddenJobs: []string{"job_" + strings.Repeat("b", 32)}}
+	m := publicsite.Manifest{Slug: "restore-showcase", Presentation: current.Content.Presentation, Description: current.Content.Description, Visitors: &want}
+	publicSiteApply(t, f, m, 2, true)
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "restored")
+	restored, err := Restore(t.Context(), bundle.Path, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenFile := filepath.Join(t.TempDir(), "fresh-admin.token")
+	if err = os.WriteFile(tokenFile, []byte("synthetic-public-recovery-admin-token-123456789"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Activate(t.Context(), target, ActivationRequest{ExpectedInstanceID: restored.InstanceID, FencedPredecessorID: restored.SourceInstanceID, AdminTokenFile: tokenFile}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := publicsite.ReadVisitorAccess(t.Context(), activationOpen(t, target), "restore-showcase")
+	if err != nil || !reflect.DeepEqual(got.Visitors, want) {
+		t.Fatalf("restored switches are %+v, want %+v: %v", got.Visitors, want, err)
 	}
 }
 

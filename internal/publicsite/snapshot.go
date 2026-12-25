@@ -129,6 +129,8 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 			return unavailable()
 		}
 	}
+	// Which pages visitors may open is a setting; the public page never says it.
+	expected.Visitors = nil
 	expectedJSON, err := json.Marshal(expected)
 	if err != nil {
 		return unavailable()
