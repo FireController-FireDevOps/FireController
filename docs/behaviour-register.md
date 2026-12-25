@@ -376,7 +376,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 - **Rule.** When Merge is pressed while the merge gate is being redone, such as just after another PR merged, FireController [waits and then merges by itself](review-workspace.md#a-merge-press-waits-out-a-recheck). It drops the merge and says why if the PR's head or target branch changes, a check fails or reviews reopen, and gives up after 30 minutes. Several presses in a row all go through, in order. The row says "Rechecking" instead of "Ready" meanwhile, shows that a merge is waiting, and lets anyone who can merge cancel it. A refused merge gives the real reason.
 - **Why.** Pressing Merge on the next PR right after the first was refused with "The PR changed", although nothing in it had.
-- **Origin.** The user, 26 Dec 2026, after FireMUD #3643.
+- **Origin.** The user, 26 Dec 2026, after FireMUD #3643. The user agreed that Merge waits out the recheck and then merges by itself, if the PR's own code hasn't changed and its checks still pass. The 30 minute limit was our choice.
 - **Pinned by.** `internal/reviewexec/merge_wait_test.go`, `TestMergeGateReportsWhatEachPassDecidedAndWithdrew`, `webapp/src/review-scheduling.test.tsx` and `webapp/src/review-queue-presentation.test.tsx`.
 
 ### A running Hosted review survives source movement
