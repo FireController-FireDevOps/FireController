@@ -66,7 +66,8 @@ function PendingNotes({ scope, initialPage }: { scope: NoteScope; initialPage?: 
   const pending = !page && query.isPending;
   const error = paging.cursor === '' && initialPage ? null : query.error;
   if (!pending && !error && page && page.items.length === 0 && !page.has_more && paging.number === 1)
-    return (
+    // A worker's page links to its notes under History.
+    return 'worker_id' in scope ? null : (
       <p className="contextual-notes-history">
         <Link to={allNotesPath(home, scope)}>Notes history</Link>
       </p>
@@ -86,7 +87,7 @@ function PendingNotes({ scope, initialPage }: { scope: NoteScope; initialPage?: 
           <p className="empty-line">No pending notes on this page.</p>
         )}
       </ReadState>
-      {(paging.number > 1 || (page && (page.items.length > 0 || page.has_more))) && (
+      {(paging.number > 1 || page?.has_more) && (
         <Pager paging={paging} page={page} label="pending notes" busy={query.isFetching} />
       )}
     </section>

@@ -14,7 +14,7 @@ export function workerInboxesQuery({ session, key }: Pick<WorkspaceValue, 'sessi
 export const useWorkerInboxes = () => useQuery(workerInboxesQuery(useWorkspace()));
 
 /** A role's name as words: review-queue-owner is "review queue owner". */
-const roleWords = (role: string) => role.replaceAll('-', ' ');
+export const roleWords = (role: string) => role.replaceAll('-', ' ');
 
 /** A worker's roles on one line, without one that only repeats its name. */
 export const rolesLine = (worker: WorkerInbox) =>

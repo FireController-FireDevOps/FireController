@@ -218,7 +218,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B28 Schema changes make a fresh managed backup due at startup
 
-- **Rule.** A schema version mismatch in the newest retained managed bundle advances the [local schedule](backups.md#managed-scheduling-and-retention) to startup. The [offsite batch](offsite-backups.md#coordinated-destinations) reports `unchanged` when version mismatch prevents it from selecting a new source.
+- **Rule.** A schema version mismatch in the newest retained managed bundle advances the [local schedule](backups.md#managed-scheduling-and-retention) to startup. The [offsite batch](offsite-backups.md#coordinated-destinations) reports `waiting_for_backup` when version mismatch prevents it from selecting a new source.
 - **Why.** A schema-changing deploy can leave the newest local bundle incompatible until the next scheduled snapshot.
 - **Pinned by.** `TestManagedRestartAdvancesDueTimeForRetainedSchemaChange` and `TestBatchSkipsStaleSchemaUntilFreshBackupArrives`.
 

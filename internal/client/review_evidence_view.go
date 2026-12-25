@@ -59,7 +59,18 @@ func unwrapHTMLItem(detail string) string {
 	}
 	var out strings.Builder
 	from := 0
-	list, item := "", 0 // the open list's tag, and how many items it has so far
+	type htmlList struct {
+		ordered bool
+		items   int
+	}
+	var lists []htmlList // the open lists, outermost first
+	innerEnd := -1       // where the last list inside another one ended
+	marker := func(list htmlList) string {
+		if list.ordered {
+			return fmt.Sprintf("%d. ", list.items)
+		}
+		return "- "
+	}
 	for _, m := range htmlItemParts.FindAllStringSubmatchIndex(detail, -1) {
 		out.WriteString(detail[from:m[0]])
 		from = m[1]
@@ -84,21 +95,33 @@ func unwrapHTMLItem(detail string) string {
 			part = strings.TrimSpace(part)
 			switch tag := strings.Trim(part, "</>"); tag {
 			case "ol", "ul":
-				if list, item = tag, 0; part[1] == '/' {
-					list = ""
+				switch {
+				case part[1] != '/':
+					if lists = append(lists, htmlList{ordered: tag == "ol"}); len(lists) > 1 {
+						out.WriteString("\n")
+						continue
+					}
+				case len(lists) > 1:
+					lists, innerEnd = lists[:len(lists)-1], m[1]
+					continue
+				default:
+					lists = nil
 				}
 				out.WriteString("\n\n")
 			case "li":
 				switch {
-				case list == "":
+				case len(lists) == 0:
 					out.WriteString("\n\n")
 				case part[1] == '/':
-					out.WriteString("\n")
-				case list == "ol":
-					item++
-					fmt.Fprintf(&out, "%d. ", item)
+					if m[0] != innerEnd {
+						out.WriteString("\n")
+					}
 				default:
-					out.WriteString("- ")
+					for _, outer := range lists[:len(lists)-1] {
+						out.WriteString(strings.Repeat(" ", len(marker(outer))))
+					}
+					lists[len(lists)-1].items++
+					out.WriteString(marker(lists[len(lists)-1]))
 				}
 			case "strong":
 				out.WriteString("**")

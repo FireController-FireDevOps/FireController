@@ -303,7 +303,7 @@ try {
   await expect.poll(() => {
     const url = new URL(current.page.url());
     return url.pathname + url.hash;
-  }).toBe(reviewPath + '#review-queue-head'); // on a phone the tab opens at the queue's head
+  }).toBe(reviewPath);
   const queue = current.page.locator('#review-queue');
   await expect(current.page.locator('.delivery-lanes')).toHaveCount(0);
   await expect(queue.locator('.review-queue-row')).toHaveCount(5);

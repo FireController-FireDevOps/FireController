@@ -57,7 +57,7 @@ Every worker's name on the website opens its page: its roles, its active jobs an
 
 - **Inbox** has a box to [message the worker](page-questions.md), then what waits for it: questions, then other messages, each newest first. FireController's own notices are one line with a count until opened. Below is what the worker has handled, newest first.
 - **Jobs** lists its unfinished jobs.
-- **About** has its standing instructions, notes, roles, focus, pause and retirement, and writing [as the worker](#explicit-changes-and-uncertain-results).
+- **About** has its standing instructions, pending notes, roles, and its name, primary job and pause. What is rarely needed is folded below: its history and ID, writing [as the worker](#explicit-changes-and-uncertain-results), and retiring it.
 
 The way to the next worker is always on the page: the list stays open beside it on a computer, and the worker's name opens it on a phone. Switching keeps the section, and a message being written is kept until it is sent. The list is ordered by who needs a look first: open questions by the longest wait, then other messages by the longest wait, then by name. Notices don't move a worker up. The order stays still while the list is open. Typing matches any part of a name or role, best match first, and Enter opens the first.
 

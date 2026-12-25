@@ -81,7 +81,7 @@ it('saves a refused draft over the newer text only after that text was shown and
 
   view.revision = 2;
   part('button', 'Keep my draft instead')?.onClick?.();
-  expect(part('button', 'Save role brief')?.disabled).toBe(false);
+  expect(part('button', 'Save instructions')?.disabled).toBe(false);
   submit();
   expect(view.run).toHaveBeenCalledExactlyOnceWith({
     actor: 'worker_one',

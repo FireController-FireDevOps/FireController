@@ -180,11 +180,10 @@ describe('read-only coordination rendering', () => {
         <PrimaryContent value={{ worker_id: 'worker_one', revision: 2, job_id: 'job_one' }} home={home} />
       </>,
     );
-    expect(paused).toContain('Pause revision 4');
-    expect(paused).toContain('Focus revision 2');
+    expect(paused).toContain('<p>Paused</p>');
     expect(paused).toContain('Paused &lt;script&gt;literal&lt;/script&gt;\nwhy');
     expect(paused).toContain('href="/projects/project_one/jobs/job_one"');
-    expect(paused).not.toMatch(/<script|brief|<button/u);
+    expect(paused).not.toMatch(/<script|brief|<button|revision/iu);
     const defaults = render(
       <>
         <PauseContent value={{ worker_id: 'worker_one', revision: 0, paused: false, reason: '' }} />
@@ -192,9 +191,14 @@ describe('read-only coordination rendering', () => {
       </>,
     );
     expect(defaults).toContain('Not paused');
-    expect(defaults).toContain('No pause reason recorded.');
-    expect(defaults).toContain('No primary job selected.');
-    expect(defaults).toContain('Focus revision 0');
+    expect(defaults).toContain('None');
+    expect(defaults).not.toMatch(/reason|revision/iu);
+    const taken = (reason: string) =>
+      renderToStaticMarkup(
+        <PrimaryContent value={{ worker_id: 'worker_one', revision: 3, job_id: '', reason }} home={home} />,
+      );
+    expect(taken('job_reassigned')).toContain('the job was given to someone else');
+    expect(taken('cleared')).toBe('<p>None</p>');
     expect(defaults).not.toContain('href=');
   });
   it('builds explicit worker/job query presets without assignment expansion or cursor inheritance', () => {
@@ -274,15 +278,15 @@ describe('worker pending-note placement', () => {
         }
         expect(html).toContain('Current role brief');
         if (stale) {
-          expect(html).not.toContain('Rename worker</button>');
-          expect(html).not.toContain('Edit role brief</button>');
+          expect(html).not.toContain('Rename</button>');
+          expect(html).not.toContain('Edit</button>');
           expect(html).toContain('Saving is unavailable');
         } else {
-          expect(html).toContain('Rename worker</button>');
-          expect(html).toContain('Edit role brief</button>');
+          expect(html).toContain('Rename</button>');
+          expect(html).toContain('Edit</button>');
         }
-        expect(html.indexOf('Worker display name')).toBeLessThan(html.indexOf('Pending notes'));
-        expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('<h3>Pause</h3>'));
+        expect(html.indexOf('Current role brief')).toBeLessThan(html.indexOf('Pending notes'));
+        expect(html.indexOf('Pending notes')).toBeLessThan(html.indexOf('<h3>Settings</h3>'));
         expect(html).toContain('Preview &lt;img src=x&gt;');
         expect(html).toContain('Primary job');
         expect(html).not.toContain('Notes for this worker');
