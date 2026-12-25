@@ -33,7 +33,7 @@ export function ProjectMap({ headerActions }: { headerActions?: ReactNode }) {
   const [catalogueOpen, setCatalogueOpen] = useState(false);
   return (
     <section className="project-editorial">
-      <header className="project-editorial-heading tab-heading">
+      <header className="page-heading tab-heading">
         <h2>{label}</h2>
         {headerActions}
       </header>

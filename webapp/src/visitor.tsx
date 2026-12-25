@@ -181,15 +181,17 @@ function Heading({ children }: { children: ReactNode }) {
 function VisitorProject({ content }: { content: PublicContent }) {
   const heading = useProjectHeading('map');
   return (
-    <ProjectLanding
-      plain={
-        <>
-          <Heading>{heading}</Heading>
-          <PublicAbout content={content} />
-          <ProjectNow />
-        </>
-      }
-    />
+    <>
+      <Heading>{heading}</Heading>
+      <ProjectLanding
+        plain={
+          <>
+            <PublicAbout content={content} />
+            <ProjectNow />
+          </>
+        }
+      />
+    </>
   );
 }
 

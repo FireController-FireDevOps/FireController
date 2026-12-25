@@ -269,10 +269,6 @@
 }
 
 @media (max-width: 720px) {
-  .project-editorial-heading {
-    align-items: flex-start;
-    flex-direction: column;
-  }
   .project-editorial-entry {
     padding: 1.65rem 0;
   }
@@ -300,20 +296,11 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px 16px;
+  gap: 10px;
+  white-space: nowrap;
 }
 .project-view-actions .review-details-link {
   margin: 0;
-}
-@media (max-width: 650px) {
-  .project-editorial-heading {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-  .project-view-actions {
-    justify-content: flex-start;
-  }
 }
 
 .job-progress-field {

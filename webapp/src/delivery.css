@@ -567,9 +567,9 @@
 .project-identity-arrow {
   font-size: 0.6em;
 }
-/* Leaves room for the arrow beside an ordinary one-word name. */
+/* Leaves room for the arrow beside an ordinary one-word name. Visitors get the same size, without the arrow. */
 @media (max-width: 360px) {
-  .hero.project-identity h1:has(.project-identity-link) {
+  .hero.project-identity h1 {
     font-size: 8.5vw;
   }
 }

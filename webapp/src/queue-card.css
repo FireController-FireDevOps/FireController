@@ -93,6 +93,12 @@
   gap: 6px;
   width: auto;
 }
+/* As tall as the buttons a signed-in person has here, so the page starts at the same height. */
+.mast-meta > button {
+  box-sizing: border-box;
+  height: 36px;
+  padding-block: 0;
+}
 .header-utilities .header-icon-button {
   position: relative;
   display: grid;

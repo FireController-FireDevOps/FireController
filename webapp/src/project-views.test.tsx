@@ -87,8 +87,7 @@ describe('one Project view with separate publication authority', () => {
   it('shows current entries without duplicating Delivery and Reviews', () => {
     const html = render(`${home}/project`);
     expect(html).toContain('PRIVATE_WORKING_CONTENT');
-    expect(html).toContain('Private version');
-    expect(html).toContain('View public version');
+    expect(html).toMatch(/>Private<.*>Public version ↗</u);
     expect(html).toContain('href="/projects/example/project?view=public"');
     expect(html).not.toContain('data-shared-work');
     expect(html).not.toContain('data-shared-reviews');
@@ -108,8 +107,7 @@ describe('one Project view with separate publication authority', () => {
   it('selects approved content for preview without rendering current private entries or work', () => {
     const html = render(`${home}/project?view=public`, true);
     expect(html).toContain('APPROVED_PUBLIC_CONTENT');
-    expect(html).toContain('Public version');
-    expect(html).toContain('Back to private site');
+    expect(html).toMatch(/>Public<.*>Private version ↗</u);
     expect(html).not.toContain('PRIVATE_WORKING_CONTENT');
     expect(html).not.toContain('data-private-hero');
     expect(html).not.toContain('data-shared-work');

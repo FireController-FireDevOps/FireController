@@ -129,6 +129,7 @@ describe('the pages a visitor gets', () => {
     const html = draw(home);
     for (const text of ['A calm reading list.', 'Guide', 'Faster search', 'Working on now'])
       expect(html).toContain(text);
+    expect(html).toContain('<h2>Project</h2>');
     for (const tab of ['Review queue', 'Jobs', 'Workers', 'What changed']) expect(html).toContain(`>${tab}<`);
     for (const tab of ['Delivery', 'Inbox', 'Health', 'Settings', 'Search']) expect(html).not.toContain(`>${tab}<`);
     const changes = draw(home, { ...none, project: true, changes: true });
