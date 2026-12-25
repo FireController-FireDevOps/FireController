@@ -673,6 +673,24 @@ describe('live private project views', () => {
     }
   });
 
+  it('refreshes only the worker whose wake address changed', async () => {
+    const f = fixture();
+    const changed = f.add(['worker-wake', 'worker_one']);
+    const other = f.add(['worker-wake', 'worker_two']);
+    try {
+      await refreshProjectMetadata(
+        f.client,
+        key,
+        page([{ event_type: 'worker.wake_location_changed', resource_id: 'worker_one' }]),
+        new AbortController().signal,
+      );
+      expect(changed.reads()).toBe(1);
+      expect(other.reads()).toBe(0);
+    } finally {
+      f.close();
+    }
+  });
+
   it('accepts only the bounded explicit change vocabulary without messages or payloads', () => {
     const complete = page(
       projectEventTypes.map((event_type) => ({

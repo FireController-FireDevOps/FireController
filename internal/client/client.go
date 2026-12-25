@@ -498,6 +498,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	if method == http.MethodGet && jobReadPath(segments) {
 		r.Header.Set("X-FC-Job-Writers", "2")
 		r.Header.Set("X-FC-Job-Questions", "1")
+		r.Header.Set("X-FC-Job-Files", "1")
 		r.Header.Set("X-FC-Job-People", "1")
 		r.Header.Set("X-FC-Job-Finish", "1")
 		r.Header.Set("X-FC-Job-Summary-Revision", "1")
@@ -801,6 +802,10 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	if result.Code == "review_busy" && status != http.StatusConflict {
 		result.Details = nil
 	}
+	if status == http.StatusBadRequest && result.Code == "invalid_file" {
+		result.Message = "The file is not a picture or page a job takes. Nothing was added."
+		result.Action = "Use a PNG or JPEG with sides of at most 20000 pixels, or one UTF-8 HTML page that starts with <!doctype html>, of at most 1.5 MiB."
+	}
 	if status == http.StatusConflict && result.Code == "review_conflict" {
 		reviewConflictDiagnostic(result)
 	}
@@ -927,6 +932,21 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "question_unsettled":
 			result.Message = "This job has a question to the user that isn't settled, so it can't finish. Nothing was changed."
 			result.Action = "Read the job's questions (job_read, CLI: jobs read). With job_question_update, accept the answer, or withdraw the question with a reason."
+		case "job_completed":
+			result.Message = "This job is finished, so nothing was changed."
+			result.Action = "Reopen the job with status active first, if it isn't done after all."
+		case "file_unavailable":
+			result.Message = "A file in files is not on this job, or belongs to another question. Nothing was asked."
+			result.Action = "Read the job's files (job_read, CLI: jobs read), or add the file to this job again with job_file_add (CLI: jobs file-add)."
+		case "file_in_question":
+			result.Message = "This file belongs to a question that isn't settled, so it stays."
+			result.Action = "Settle or withdraw the question first with job_question_update (CLI: jobs question)."
+		case "too_many_files":
+			result.Message = "This job already has twelve files. Nothing was added."
+			result.Action = "Remove one nobody needs with job_file_remove (CLI: jobs file-remove)."
+		case "project_files_full":
+			result.Message = "This project's files already take 64 MiB. Nothing was added."
+			result.Action = "Remove files nobody needs from its jobs with job_file_remove (CLI: jobs file-remove). Files of finished jobs go by themselves after thirty days."
 		case "last_operator":
 			result.Message = "This worker is the only one that receives instance health alerts."
 			result.Action = "Ask a manager of the operations home project to set another operator (settings.health.operators) before retiring it."
@@ -948,6 +968,18 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 		case "ci_pass_head_changed":
 			result.Message = "The PR has a different commit now, so nothing was passed."
 			result.Action = "Check the required checks of the PR's current commit on GitHub, then pass that head_sha with a new idempotency key."
+		case "record_fix_forbidden":
+			result.Message = "Only this project's coordinator or someone who manages the project can put an unreadable review record right. Nothing was changed."
+			result.Action = "The coordinator gets a message about it by itself. You don't need to do anything."
+		case "record_hold_changed":
+			result.Message = "The record has changed or was already put right, so nothing was done."
+			result.Action = "Read review_record_holds again. If it still lists the problem, use its new token with a new idempotency key."
+		case "review_still_running":
+			result.Message = "This review is still running, so it can't be treated as ended."
+			result.Action = "Wait: it ends by itself."
+		case "review_settings_lost":
+			result.Message = "No earlier review settings of this project can be read, so nothing was changed."
+			result.Action = "Set reviews up again with review_execution_configure, and the required channels with setting_set."
 		case "ci_pass_ended":
 			result.Message = "This pass has ended: FireController has read this commit's CI as failed since. Nothing was passed."
 			result.Action = "Check the required checks on GitHub again. If they all pass now and the CI still can't be read, pass the commit with a new idempotency key."

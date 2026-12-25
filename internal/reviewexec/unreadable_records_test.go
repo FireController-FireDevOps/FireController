@@ -26,7 +26,8 @@ func (f *turnFixture) recordFaults() recordFaults {
 func (r recordFaults) only(t *testing.T, e *Engine, pull string) {
 	t.Helper()
 	e.reportUnreadable(t.Context())
-	if len(r) != 1 || !strings.Contains(r["review_record_unreadable/"+attemptProject+"/"+pull], "PR #"+pull+". Only that PR is held") {
+	detail := r["review_record_unreadable/"+attemptProject+"/"+pull]
+	if len(r) != 1 || !strings.Contains(detail, "PR #"+pull+". Only that PR is held") || !strings.Contains(detail, "Project: ") {
 		t.Fatal("the unreadable row was not reported for its PR alone", r)
 	}
 }
@@ -58,7 +59,10 @@ func TestUnreadableAllowanceHoldsOnlyItsOwnRequest(t *testing.T) {
 			if b := f.claim(t, moved); b.ID == "" {
 				t.Fatal("another PR did not start")
 			}
-			faults.only(t, f.e, "2")
+			f.e.reportUnreadable(t.Context())
+			if len(faults) != 1 || !strings.Contains(faults[refiledSubject], "filed it again") {
+				t.Fatal("the unreadable row was not reported for its PR alone", faults)
+			}
 		})
 	}
 }

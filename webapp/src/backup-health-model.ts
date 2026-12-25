@@ -42,25 +42,23 @@ export function validBackupHealth(value: unknown): value is BackupHealth {
   );
 }
 
+/** Whether a report is too old, or missing, to say anything about now. */
+export function backupStatusStale(health: BackupHealth | undefined, now: number): health is undefined {
+  return !health || now - Date.parse(health.checked_at) > 120000 || Date.parse(health.checked_at) > now + 30000;
+}
+
+/** One word or two for every copy together, worst first. */
 export function backupHeadline(
   health: BackupHealth | undefined,
-  unavailable: boolean,
   now = Date.now(),
-): { label: string; tone: string } {
-  if (
-    !health ||
-    unavailable ||
-    now - Date.parse(health.checked_at) > 120000 ||
-    Date.parse(health.checked_at) > now + 30000
-  )
-    return { label: 'Backup status unavailable', tone: 'unknown' };
+): { text: string; state: 'ok' | 'tight' | 'off' } {
+  if (backupStatusStale(health, now)) return { text: 'Can’t be checked', state: 'off' };
   const rows = [health.local, ...health.offsite];
-  if (rows.some((row) => row.state === 'failed' || row.state === 'overdue'))
-    return { label: 'Backups need attention', tone: 'failed' };
-  if (rows.some((row) => row.state === 'unknown')) return { label: 'Backup status incomplete', tone: 'unknown' };
-  if (rows.some((row) => row.state === 'running')) return { label: 'Backup in progress', tone: 'running' };
-  if (health.local.state === 'unconfigured' && health.offsite.length === 0)
-    return { label: 'Backups not configured', tone: 'unknown' };
-  if (rows.some((row) => row.state === 'unconfigured')) return { label: 'Backup setup incomplete', tone: 'unknown' };
-  return { label: health.offsite.length ? 'Backups current' : 'Local backups current', tone: 'healthy' };
+  const some = (...wanted: BackupState[]) => rows.some(({ state }) => wanted.includes(state));
+  if (some('failed')) return { text: 'Needs attention', state: 'tight' };
+  if (some('overdue')) return { text: 'Overdue', state: 'tight' };
+  if (some('unknown')) return { text: 'Partly unknown', state: 'off' };
+  if (rows.every(({ state }) => state === 'unconfigured')) return { text: 'Not set up', state: 'off' };
+  if (some('unconfigured')) return { text: 'Partly set up', state: 'off' };
+  return { text: some('running') ? 'Running now' : 'Current', state: 'ok' };
 }

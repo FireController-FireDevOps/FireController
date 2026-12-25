@@ -2,6 +2,8 @@ package reviews
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func setTopologyBranches(t *testing.T, f *apiFixture, branches map[int64]PullBranches) {
@@ -268,6 +272,78 @@ func TestParentBaseMovedProjectionUsesFullSnapshotAndPreservesOtherFacts(t *test
 	legacy := f.call(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews/queue?view=recent&limit=1", f.readToken, "", nil)
 	if legacy.Code != http.StatusOK || bytes.Contains(legacy.Body.Bytes(), []byte(`"parent_base_moved"`)) || bytes.Contains(legacy.Body.Bytes(), []byte(`"merge_status"`)) {
 		t.Fatalf("unopted response changed its native field set: %d %s", legacy.Code, legacy.Body.String())
+	}
+}
+
+// develop has an open PR of its own into main. PRs into develop name it as
+// their base, but develop moving on doesn't hold them; a real stack still does.
+func TestPullsIntoWatchedBranchAreNotStackedOnItsOwnPull(t *testing.T) {
+	f := newAPIFixture(t)
+	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
+	var pulls []PullInput
+	branches := map[int64]PullBranches{}
+	add := func(number int64, head, base string, headSHA, baseSHA byte) {
+		p := samplePull(number, head)
+		p.State, p.HeadSHA, p.BaseRef, p.BaseSHA = "open", sha(headSHA), base, sha(baseSHA)
+		pulls = append(pulls, p)
+		branches[number] = PullBranches{HeadRepositoryID: 701, HeadRef: head, DeliveryRef: "main"}
+	}
+	add(45, "develop", "main", 'a', 'f')
+	add(233, "ubuntu", "develop", 'b', 'e')
+	add(232, "npm", "develop", 'c', 'e')
+	add(300, "npm-follow-up", "npm", 'd', 'e')
+	f.observe(t, reviewRequest(0, pulls), "watched-base")
+	setTopologyBranches(t, f, branches)
+
+	check := func(watched bool) {
+		t.Helper()
+		for _, topology := range []bool{false, true} {
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews/queue?view=recent&limit=10&include_merge_status=true", nil)
+			r.Header.Set("Authorization", "Bearer "+f.readToken)
+			if topology {
+				r.Header.Set("X-FC-Queue-Topology", "v1")
+			}
+			w := httptest.NewRecorder()
+			f.mux.ServeHTTP(w, r)
+			var page QueueResponse
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 4 {
+				t.Fatalf("queue: %d %s", w.Code, w.Body.String())
+			}
+			for _, item := range page.Items {
+				intoDevelop := item.BaseRef == "develop"
+				if want := item.Number == 300 || intoDevelop && !watched; item.ParentBaseMoved != want {
+					t.Errorf("watched=%t topology=%t PR #%d parent_base_moved = %t", watched, topology, item.Number, item.ParentBaseMoved)
+				}
+				if want := intoDevelop && watched && topology; item.LongLivedBase != want {
+					t.Errorf("watched=%t topology=%t PR #%d long_lived_base = %t", watched, topology, item.Number, item.LongLivedBase)
+				}
+				if topology && intoDevelop && item.ParentPullNumber != 45 {
+					t.Errorf("PR #%d lost the PR it is based on: %d", item.Number, item.ParentPullNumber)
+				}
+			}
+		}
+		for number, stacked := range map[int64]bool{232: false, 300: true} {
+			w := f.call(http.MethodGet, fmt.Sprintf("/api/v1/projects/%s/reviews/pulls/%d?include_merge_status=true", f.project, number), f.readToken, "", nil)
+			var one struct {
+				Pull PullSummary `json:"pull"`
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &one) != nil || one.Pull.ParentBaseMoved != (stacked || !watched) {
+				t.Errorf("watched=%t PR #%d page: %d %s", watched, number, w.Code, w.Body.String())
+			}
+		}
+	}
+	check(false)
+	watchBranches(t, f, "main", "develop")
+	check(true)
+}
+
+func watchBranches(t *testing.T, f *apiFixture, branches ...string) {
+	t.Helper()
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := core.ReplaceWatchedBranches(ctx, tx, f.project, "owner", 0, branches, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

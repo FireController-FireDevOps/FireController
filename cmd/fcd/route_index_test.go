@@ -139,7 +139,6 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{Method: "GET", Path: "/api/v1"}, {Method: "GET", Path: "/api/v1/instance"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/jobs"}, {Method: "POST", Path: "/api/v1/projects/{project_id}/jobs"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/search"}, {Method: "GET", Path: "/api/v1/projects/{project_id}/changes"},
-				{Method: "GET", Path: "/api/v1/projects/{project_id}/vars"}, {Method: "GET", Path: "/api/v1/projects/{project_id}/vars/{key}/history"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings/{key}"},
 				{Method: "GET", Path: "/api/v1/projects/{project_id}/settings/{key}/history"},
@@ -172,7 +171,6 @@ func TestDaemonRouteIndex(t *testing.T) {
 			}
 			for _, route := range []apiroutes.Route{
 				{Method: "GET", Path: "/api/v1/projects"}, {Method: "POST", Path: "/api/v1/projects"},
-				{Method: "PUT", Path: "/api/v1/projects/{project_id}/vars/{key}"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/settings/{key}"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/work-style"},
 				{Method: "PUT", Path: "/api/v1/projects/{project_id}/presentation"},

@@ -38,6 +38,7 @@ import type {
   JobSummary,
   JobPublicSummary,
   JobLogEntry,
+  JobFile,
   JobUpdate,
   JobChecklist,
   ChecklistHistoryEntry,
@@ -110,6 +111,7 @@ import type { WorkStyleReceipt, WorkStyleView } from './types';
 import type { AskInput, QuestionPage, ReadRepliesInput } from './page-questions';
 import type { ReviewDeferredOptions, ReviewDeferredPage } from './review-deferred-findings';
 import type { HostedUnreadComments } from './review-hosted-unread';
+import type { ReviewRecordFix, ReviewRecordHolds } from './review-record-holds';
 
 // The service owns response sizes: list pages stop at their item and byte
 // budgets and every JSON response is capped at 16 MiB (core.MaxResponseBytes).
@@ -120,6 +122,10 @@ const maxItems = 100;
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const jobStatuses = new Set(['active', 'parked', 'blocked', 'completed']);
 const serverErrorCodes = new Set([
+  'record_fix_forbidden',
+  'record_hold_changed',
+  'review_still_running',
+  'review_settings_lost',
   'work_style_changed',
   'work_style_reviews_unavailable',
   'bootstrap_failed',
@@ -1904,6 +1910,14 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned invalid questions.');
     return value;
   }
+  /** Where the browser itself loads a job's picture or page. The session's cookie signs it in. */
+  jobFileUrl(projectId: string, file: JobFile): string | undefined {
+    if (!this.browserSessionID) return undefined;
+    const query = new URLSearchParams({ session: this.browserSessionID });
+    if (projectId !== this.projectId) query.set('project', projectId);
+    const path = this.projectRoute(`jobs/${encodeURIComponent(file.job_id)}/files/${encodeURIComponent(file.id)}/view`);
+    return urlFor(`${path}?${query}`);
+  }
   async answerQuestion(input: AnswerInput, key: string, signal?: AbortSignal): Promise<QuestionReceipt> {
     const reply = input.reply ?? '';
     if (
@@ -3572,6 +3586,8 @@ export class Api {
           include_hosted_cooldown: 'true',
           include_chat_limit: 'true',
           include_unreadable: 'true',
+          include_confirmed_start: 'true',
+          include_queue_place: 'true',
         }),
       ),
       signal,
@@ -3721,6 +3737,58 @@ export class Api {
     )
       throw new ApiError('invalid_response', 'The service returned invalid unread review comments.');
     return value as unknown as HostedUnreadComments;
+  }
+  /** What unreadable review records hold back in this project, with the choices. */
+  async reviewRecordHolds(signal?: AbortSignal): Promise<ReviewRecordHolds> {
+    const value = await this.finiteGet(this.projectRoute('reviews/record-holds'), signal);
+    if (
+      !record(value) ||
+      typeof value.coordinator_asked !== 'boolean' ||
+      typeof value.can_fix !== 'boolean' ||
+      !Array.isArray(value.items) ||
+      !value.items.every(
+        (item) =>
+          record(item) &&
+          typeof item.problem === 'string' &&
+          typeof item.token === 'string' &&
+          Number.isSafeInteger(item.pull_number) &&
+          Array.isArray(item.actions) &&
+          item.actions.every(
+            (option) =>
+              record(option) &&
+              typeof option.action === 'string' &&
+              typeof option.label === 'string' &&
+              typeof option.effect === 'string',
+          ),
+      )
+    )
+      throw new ApiError('invalid_response', 'The service returned an invalid list of unreadable review records.');
+    return value as unknown as ReviewRecordHolds;
+  }
+  /** Takes one of the choices that a hold offers. */
+  async fixReviewRecord(fix: ReviewRecordFix, key: string, signal?: AbortSignal): Promise<{ check?: string[] }> {
+    if ((fix.worker !== '' && !id(fix.worker)) || !fix.reason.trim() || fix.reason.length > 1024 || !mutationKey(key))
+      throw new ApiError('invalid_request', 'Give a reason, in at most 1,024 characters.');
+    return this.browserMutation(
+      this.projectRoute('reviews/record-holds/fix'),
+      'POST',
+      fix.worker,
+      key,
+      {
+        pull_number: fix.hold.pull_number,
+        token: fix.hold.token,
+        action: fix.action,
+        reason: fix.reason,
+        ...(fix.reviewsLeft === undefined ? {} : { reviews_left: fix.reviewsLeft }),
+      },
+      200,
+      (value): value is { check?: string[] } =>
+        record(value) &&
+        value.action === fix.action &&
+        (value.check === undefined ||
+          (Array.isArray(value.check) && value.check.every((item) => typeof item === 'string'))),
+      signal,
+    );
   }
   /** Lets the PR's Hosted lane and merge go on after its unread findings were recorded by hand. */
   async releaseHostedUnread(
@@ -4336,6 +4404,7 @@ export class Api {
     if (path.startsWith(this.projectRoute('jobs/'))) {
       headers.set('X-FC-Job-Writers', '2');
       headers.set('X-FC-Job-Questions', '1');
+      headers.set('X-FC-Job-Files', '1');
       headers.set('X-FC-Job-People', '1');
       headers.set('X-FC-Job-Finish', '1');
       headers.set('X-FC-Job-Closing', '1');

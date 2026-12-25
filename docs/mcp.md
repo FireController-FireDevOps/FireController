@@ -46,8 +46,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_following_update` | Required pull_number, expected_revision, following and idempotency_key; own worker follow/mute, with persistent explicit opt-out and no ownership or queue change. |
 | `context` | No fields; configured local identity plus running client source revision/state, without service verification. |
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
-| `doctor` | No fields; verified instance/project/worker identity, current worker pause, effective [operator variables](operator-variables.md) as `operator_variables` and running client source revision/state. |
-| `var_read` | Optional key; without it every effective [operator variable](operator-variables.md), with it one key's effective value and its instance and project entries. Read-only. |
+| `doctor` | No fields; verified instance/project/worker identity, current worker pause and running client source revision/state. |
 | `setting_list` | Discovers every registered operator setting and its descriptor, including `store` for settings kept in their own record. |
 | `setting_read` | Required `key`; optional `target_project`. Reads a typed setting, its effective value and both scope revisions. |
 | `setting_history` | Required `key` and `scope`. Reads one audit page with optional `limit` and `cursor`; settings with a `store` refuse with `setting_history_unavailable`. |
@@ -76,7 +75,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `project_roles_list` | No arguments; lists the project's roles with holder and state. See [project roles](project-roles.md). |
 | `project_role_set` | role, worker_id (empty vacates), idempotency_key and expected_revision; moves a role. |
 | `project_role_history` | role plus optional limit and cursor; the role's changes, newest first. |
-| `worker_wake_location_read` | Optional same-project worker_id; the worker's current wake location, revision 0 when unclaimed, and `contact`: whether an agent is connected now and when FireController last heard from it ([worker presence](worker-presence.md)). |
+| `worker_wake_location_read` | Optional same-project worker_id; the worker's current wake location, revision 0 when unclaimed, and `contact`: whether an agent is connected now and when FireController last heard from it ([worker presence](worker-presence.md)). If only that check fails, `contact_error` replaces `contact`. |
 | `fleet_wake_report` | Requires read access on the bound project. Optional worker_id, hours (1–168/default 24) and limit (1–100/default 50); one [fleet wake report](worker-wake.md#fleet-wake-report), ranked by retained attention-cause count. Project readers see job-ready and worker-state summaries; managers also see source, peer attention relationships and current claimed target; attempted/delivered counts and next fire remain unknown. Scan limits and omitted rows are explicit; no provider work, runtime contact or writes. |
 | `worker_wake_location_claim` | Optional same-project worker_id plus idempotency_key, kind, host and target; says which chat the worker's agent lives in so a local wake helper can wake it. Newest claim wins. See [worker wake-ups](worker-wake.md). |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
@@ -90,7 +89,10 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `job_log_read` | Required job_id and optional limit/cursor; one page of [what happened on the job](job-history.md), newest first. |
 | `job_progress_history` | Required job_id and optional limit/cursor; one explicit unified progress archive page. |
 | `job_update` | Required job_id, expected_revision and idempotency_key; at least one selected title, brief, worker_id, status, progress, add_blocker, clear_blocker, quiet_timeout_seconds, what_changed, [done_when, needs_check, result, check, dropped](job-finish.md), [approved_work](job-state.md#approved-work) or [asked_by](job-state.md#who-asked-for-it) field. Progress contains summary, next and evidence. One atomic update and compact receipt. |
-| `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options, recommended and for_user. [Asks a person](job-questions.md) and returns a compact receipt. |
+| `job_file_add` | Required job_id, idempotency_key, caption and either html or image_base64. Puts a [picture or page](job-files.md) on the job and returns its ID. |
+| `job_file_read` | Required job_id and file_id, which `job_read` lists in files. A picture comes back as an image and a page as its HTML. |
+| `job_file_remove` | Required job_id, file_id and idempotency_key. Removes it for good. |
+| `job_question_ask` | Required job_id, idempotency_key and question, with exactly one of held_step or whole_job; optional detail, options, recommended, for_user and files (IDs from `job_file_add`). [Asks a person](job-questions.md) and returns a compact receipt. |
 | `job_question_update` | Required job_id, question_id, expected_revision, idempotency_key and action (accept, follow_up, withdraw or send_to); text to follow up or withdraw, for_user to send it to someone else. |
 | `job_primary_read` | Optional same-project worker_id, defaulting to the acting worker; selected worker’s primary job and independent focus revision. |
 | `job_primary_history` | Optional same-project worker_id/limit/cursor; one page of the selected worker’s focus history, without switching actor identity. |
@@ -249,6 +251,8 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `review_attempt_settle` | Project writer: settle an eligible original attempt after verifying its stop or explicitly abandon a confirmed issued pending Hosted request. The action releases local capacity and awards no review credit. Read the operation for the exact attempt guard and retain the same key and input after an uncertain response. |
 | `review_hosted_recover` | Project writer: restore the original result from an unchanged, audited incomplete Hosted capture. Uses exact retained identity and starts no provider work. |
 | `review_hosted_release` | Project writer: release the Hosted lane hold of a finished Hosted review that could not be imported, without recovering it, with a kept reason. Prefer `review_hosted_recover` when the capture decodes. No provider work. |
+| `review_record_holds` | What is held because a [saved review record can't be read](review-scheduling.md#when-a-saved-record-cannot-be-read), for one PR or the project, with each choice and what it does and may cost. Provider-free. |
+| `review_record_fix` | Project coordinator or manager only: take one of those choices, with a kept reason. Refused when the record has changed since it was read. |
 | `review_ci_pass` | Project coordinator only: let the [merge gate](github-merge-gate.md#when-ci-cannot-be-read) pass one PR at one exact commit while FireController cannot read its CI, with a kept reason. Never passes a failed, running or missing check and never skips reviews. |
 | `worker_spawn` | Project writer. Atomically create a worker, set its role and assign an existing or new active job. Queue its first Codex or Claude Code chat on a [configured host](worker-wake.md#spawn-a-worker). `model` and `effort` are required. Replay the same request and key for the current launch state, chat ID and the model and effort Codex reported. |
 | `worker_startup_receipt` | Confirm a launch as the spawned worker after a matching self-claim. Supply launch_id and idempotency_key. |

@@ -1,6 +1,6 @@
-// Package opvars owns operator variables: short opaque key/value strings set
-// by an administrator and read by any project credential. The service stores,
-// resolves and returns them. It also stores typed settings in a separate key namespace.
+// Package opvars owns the typed settings and their append-only history. The
+// table is named after the free-form operator variables it also held; those are
+// gone, but a key one of them wrote may remain and is kept.
 package opvars
 
 import (
@@ -8,9 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,30 +18,14 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
-	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // EnsureSchema creates the single append-only history table. The current
-// value of a variable is its highest retained revision; a NULL value records
+// value of a setting is its highest retained revision; a NULL value records
 // an unset. Instance-wide rows use the empty project identity.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
 	return store.EnsureSchema(ctx, "operator_variables")
-}
-
-// Variable is one effective value after resolving a project override over the
-// instance value.
-type Variable struct {
-	Key       string `json:"key"`
-	Value     string `json:"value"`
-	Scope     string `json:"scope"`
-	Revision  int64  `json:"revision"`
-	UpdatedAt string `json:"updated_at"`
-}
-
-// List is the complete effective variable set visible to one project.
-type List struct {
-	Variables []Variable `json:"variables"`
 }
 
 // Entry is one scope's current state for a key. Set is false after an unset,
@@ -54,17 +36,6 @@ type Entry struct {
 	Revision  int64  `json:"revision"`
 	ActorID   string `json:"actor_id"`
 	UpdatedAt string `json:"updated_at"`
-}
-
-// Detail reports the effective value of one key and both scopes behind it. A
-// scope that has never written the key is omitted.
-type Detail struct {
-	Key      string `json:"key"`
-	Set      bool   `json:"set"`
-	Value    string `json:"value,omitempty"`
-	Scope    string `json:"scope,omitempty"`
-	Instance *Entry `json:"instance,omitempty"`
-	Project  *Entry `json:"project,omitempty"`
 }
 
 // Receipt reports one write.
@@ -93,19 +64,10 @@ type Page struct {
 }
 
 func invalid() error {
-	return core.Fail("validation_failed", "Use a lowercase variable key of at most 64 bytes, scope instance or project, and a value of 1-240 UTF-8 bytes without control characters or surrounding whitespace (null unsets).", 400)
+	return core.Fail("validation_failed", "Use a supported scope for this setting, and a cursor returned by this history.", 400)
 }
 func unavailable() error {
-	return core.Fail("storage_unavailable", "Stored operator variables are unavailable.", 503)
-}
-func conflict(rev int64) error {
-	return &core.Error{Code: "operator_variable_revision_conflict", Message: "Reload the variable before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
-}
-func tooMany() error {
-	return core.Fail("operator_variable_limit", "A scope holds at most 32 set variables; unset one first.", 409)
-}
-func instanceAdminRequired() error {
-	return core.Fail("forbidden", "Instance-wide variables require an instance administrator credential.", 403)
+	return core.Fail("storage_unavailable", "Stored settings are unavailable.", 503)
 }
 
 func validActor(s string) bool {
@@ -123,16 +85,8 @@ func storageProject(scope, project string) string {
 	return project
 }
 
-// Register mounts the project-scoped routes. Reads use ordinary project read
-// permission; writes use administrative scope, and instance-wide writes also
-// require an instance administrator.
-// Setting stores serve the registry settings kept in their own records.
+// Register mounts the project-scoped settings routes. Setting stores serve the registry settings kept in their own records.
 func Register(mux apiroutes.Registrar, store *core.Store, settingStores ...Store) {
-	base := "/api/v1/projects/{project_id}/vars"
-	apiroutes.Client(mux).HandleFunc("GET "+base, list(store))
-	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}", read(store))
-	apiroutes.Private(mux).HandleFunc("PUT "+base+"/{key}", write(store))
-	apiroutes.Client(mux).HandleFunc("GET "+base+"/{key}/history", history(store, false))
 	registerSettings(mux, store, byName(settingStores))
 }
 
@@ -183,152 +137,42 @@ func scanEntry(value sql.NullString, rev int64, actor, at string) (Entry, error)
 
 var storedValue = `CASE WHEN typeof(value)='text' AND length(CAST(value AS BLOB))<=` + strconv.Itoa(opvarsmodel.MaxValueBytes) + ` THEN value END, value IS NULL`
 
-// Seek past every retained revision for the previous key. This uses the
-// existing (project_id,key,revision) primary key without changing history or
-// its backup format. Work still grows with the number of distinct past keys.
-const currentScopes = `WITH RECURSIVE scopes(project_id) AS (SELECT ?1 UNION SELECT ?2),`
-const currentKeys = `
- keys(project_id,key) AS (
-   SELECT s.project_id,(SELECT k.key FROM operator_variable_history k WHERE k.project_id=s.project_id ORDER BY k.key LIMIT 1)
-   FROM scopes s
-   UNION ALL
-   SELECT p.project_id,(SELECT k.key FROM operator_variable_history k WHERE k.project_id=p.project_id AND k.key>p.key ORDER BY k.key LIMIT 1)
-   FROM keys p WHERE p.key IS NOT NULL
- )`
-const currentKey = ` keys(project_id,key) AS (SELECT project_id,?3 FROM scopes)`
-const currentRows = ` FROM keys k CROSS JOIN operator_variable_history h
- ON h.project_id=k.project_id AND h.key=k.key
- AND h.revision=(SELECT m.revision FROM operator_variable_history m WHERE m.project_id=k.project_id AND m.key=k.key ORDER BY m.revision DESC LIMIT 1)
- WHERE k.key IS NOT NULL`
+// currentQuery seeks straight to each scope's newest revision of one key.
+var currentQuery = `SELECT h.project_id,h.revision,` + storedValue + `,h.actor_id,h.created_at
+ FROM (SELECT ?1 AS project_id UNION SELECT ?2) s CROSS JOIN operator_variable_history h
+ ON h.project_id=s.project_id AND h.key=?3
+ AND h.revision=(SELECT m.revision FROM operator_variable_history m WHERE m.project_id=s.project_id AND m.key=?3 ORDER BY m.revision DESC LIMIT 1)`
 
-var currentColumns = ` SELECT h.project_id,h.key,h.revision,` + storedValue + `,h.actor_id,h.created_at`
-
-const currentCountQuery = currentScopes + currentKeys + ` SELECT count(*)` + currentRows + ` AND h.key NOT GLOB 'settings.:*' AND h.value IS NOT NULL`
-
-// current returns the latest entry per key for the instance and the project.
-func current(ctx context.Context, tx *sql.Tx, project, key string, setOnly bool) (instance, overrides map[string]Entry, err error) {
-	q, args := currentScopes+currentKeys+currentColumns+currentRows+` AND h.key NOT GLOB 'settings.*'`, []any{"", project}
-	if key != "" {
-		q = currentScopes + currentKey + currentColumns + currentRows
-		args = append(args, key)
-	}
-	if setOnly {
-		q += ` AND h.value IS NOT NULL`
-	}
-	rows, err := tx.QueryContext(ctx, q+` ORDER BY h.key,h.project_id`, args...)
+// current returns the newest entry of one stored key for the instance and the
+// project. A scope that has never written the key has revision 0.
+func current(ctx context.Context, tx *sql.Tx, project, key string) (instance, override Entry, err error) {
+	rows, err := tx.QueryContext(ctx, currentQuery, "", project, key)
 	if err != nil {
-		return nil, nil, err
+		return Entry{}, Entry{}, err
 	}
 	defer rows.Close()
-	instance, overrides = map[string]Entry{}, map[string]Entry{}
 	for rows.Next() {
-		var p, k, actor, at string
+		var p, actor, at string
 		var rev int64
 		var value sql.NullString
 		var unset bool
-		if err = rows.Scan(&p, &k, &rev, &value, &unset, &actor, &at); err != nil {
-			return nil, nil, err
+		if err = rows.Scan(&p, &rev, &value, &unset, &actor, &at); err != nil {
+			return Entry{}, Entry{}, err
 		}
-		if !validStoredKey(k) || !value.Valid && !unset {
-			return nil, nil, unavailable()
+		if !value.Valid && !unset {
+			return Entry{}, Entry{}, unavailable()
 		}
 		e, err := scanEntry(value, rev, actor, at)
 		if err != nil {
-			return nil, nil, err
+			return Entry{}, Entry{}, err
 		}
 		if p == "" {
-			instance[k] = e
+			instance = e
 		} else {
-			overrides[k] = e
+			override = e
 		}
 	}
-	return instance, overrides, rows.Err()
-}
-
-// Effective resolves the complete variable set for a project inside the
-// caller's read transaction.
-func Effective(ctx context.Context, tx *sql.Tx, project string) ([]Variable, error) {
-	instance, overrides, err := current(ctx, tx, project, "", true)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Variable, 0, len(instance)+len(overrides))
-	pick := func(k string) {
-		if e, ok := overrides[k]; ok && e.Set {
-			out = append(out, Variable{k, e.Value, opvarsmodel.ScopeProject, e.Revision, e.UpdatedAt})
-		} else if e, ok := instance[k]; ok && e.Set {
-			out = append(out, Variable{k, e.Value, opvarsmodel.ScopeInstance, e.Revision, e.UpdatedAt})
-		}
-	}
-	seen := map[string]bool{}
-	for _, m := range []map[string]Entry{overrides, instance} {
-		for k := range m {
-			if !seen[k] {
-				seen[k] = true
-				pick(k)
-			}
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
-	return out, nil
-}
-
-func list(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, _, ok := readScope(store, w, r)
-		if !ok {
-			return
-		}
-		var out List
-		err := store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			out.Variables, err = Effective(ctx, tx, scope.ProjectID)
-			return err
-		})
-		respond(w, out, err)
-	}
-}
-
-func readDetail(ctx context.Context, tx *sql.Tx, project, key string) (Detail, error) {
-	instance, overrides, err := current(ctx, tx, project, key, false)
-	if err != nil {
-		return Detail{}, err
-	}
-	out := Detail{Key: key}
-	if e, ok := instance[key]; ok {
-		out.Instance = &e
-		if e.Set {
-			out.Set, out.Value, out.Scope = true, e.Value, opvarsmodel.ScopeInstance
-		}
-	}
-	if e, ok := overrides[key]; ok {
-		out.Project = &e
-		if e.Set {
-			out.Set, out.Value, out.Scope = true, e.Value, opvarsmodel.ScopeProject
-		}
-	}
-	return out, nil
-}
-
-func read(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, _, ok := readScope(store, w, r)
-		if !ok {
-			return
-		}
-		key := r.PathValue("key")
-		if !opvarsmodel.ValidOpaqueKey(key) {
-			core.WriteError(w, invalid())
-			return
-		}
-		var out Detail
-		err := store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			out, err = readDetail(ctx, tx, scope.ProjectID, key)
-			return err
-		})
-		respond(w, out, err)
-	}
+	return instance, override, rows.Err()
 }
 
 // writeBody requires value to be present: a string sets, an explicit null
@@ -346,62 +190,6 @@ type writeRequest struct {
 	ExpectedRevision *int64  `json:"expected_revision,omitempty"`
 }
 
-func write(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err == nil {
-			_, err = core.QueryKeys(r, "invalid_query")
-		}
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		var body writeBody
-		if err = core.ReadJSONLimit(w, r, &body, 4<<10); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		key := r.PathValue("key")
-		var value *string
-		if len(body.Value) == 0 {
-			core.WriteError(w, invalid())
-			return
-		}
-		if string(body.Value) != "null" {
-			var v string
-			if json.Unmarshal(body.Value, &v) != nil {
-				core.WriteError(w, invalid())
-				return
-			}
-			value = &v
-		}
-		if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(body.Scope) || value != nil && !opvarsmodel.ValidValue(*value) || body.ExpectedRevision != nil && (*body.ExpectedRevision < 0 || *body.ExpectedRevision == math.MaxInt64) {
-			core.WriteError(w, invalid())
-			return
-		}
-		idempotency, err := core.IdempotencyKey(r, "idempotency_key_required")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		req := writeRequest{key, body.Scope, value, body.ExpectedRevision}
-		target := storageProject(body.Scope, scope.ProjectID)
-		result, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "operator.variable.write", Target: body.Scope + ":" + key, Key: idempotency, Request: req}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-			if body.Scope == opvarsmodel.ScopeInstance {
-				admin, err := apiroutes.InstanceCondition(ctx, tx, scope, permissions.InstanceVariable)
-				if err != nil {
-					return nil, err
-				}
-				if !admin {
-					return nil, instanceAdminRequired()
-				}
-			}
-			return writeValue(ctx, tx, target, key, scope.PrincipalID, req)
-		})
-		respond(w, json.RawMessage(result), err)
-	}
-}
-
 func writeValue(ctx context.Context, tx *sql.Tx, target, storageKey, actor string, req writeRequest) (Receipt, error) {
 	var rev int64
 	var value sql.NullString
@@ -417,22 +205,10 @@ func writeValue(ctx context.Context, tx *sql.Tx, target, storageKey, actor strin
 		return Receipt{}, unavailable()
 	}
 	if req.ExpectedRevision != nil && *req.ExpectedRevision != rev {
-		if storageKey != req.Key {
-			return Receipt{}, &core.Error{Code: "setting_revision_conflict", Message: "Reload the setting before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
-		}
-		return Receipt{}, conflict(rev)
+		return Receipt{}, &core.Error{Code: "setting_revision_conflict", Message: "Reload the setting before replacing it.", Status: 409, Details: map[string]int64{"current_revision": rev}}
 	}
 	if req.Value == nil && !value.Valid || req.Value != nil && value.Valid && value.String == *req.Value {
 		return Receipt{req.Key, req.Scope, rev, "unchanged"}, nil
-	}
-	if req.Value != nil && !value.Valid && storageKey == req.Key {
-		var set int
-		if err = tx.QueryRowContext(ctx, currentCountQuery, target, target).Scan(&set); err != nil {
-			return Receipt{}, err
-		}
-		if set >= opvarsmodel.MaxKeys {
-			return Receipt{}, tooMany()
-		}
 	}
 	at := core.ReceiptTimestamp(time.Now())
 	var stored any
@@ -453,7 +229,7 @@ func selectedRevision(v string) (int64, error) {
 	return n, nil
 }
 
-func history(store *core.Store, typed bool) http.HandlerFunc {
+func history(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, q, ok := readScope(store, w, r, "scope", "limit", "cursor")
 		if !ok {
@@ -464,28 +240,20 @@ func history(store *core.Store, typed bool) http.HandlerFunc {
 		if !present {
 			selected = opvarsmodel.ScopeInstance
 		}
-		stored := key
-		var descriptor settingsmodel.Descriptor
-		if typed {
-			var registered bool
-			descriptor, registered = settingsmodel.Lookup(key)
-			if !registered {
-				core.WriteError(w, core.Fail("unknown_setting", "No setting is registered for this key.", 400))
-				return
-			}
-			if !descriptor.ValidScope(selected) {
-				core.WriteError(w, invalid())
-				return
-			}
-			if descriptor.Store != "" {
-				core.WriteError(w, core.Fail("setting_history_unavailable", "This setting is kept in its own revisioned record; read that record's history instead.", 409))
-				return
-			}
-			stored = descriptor.StorageKey()
-		} else if !opvarsmodel.ValidOpaqueKey(key) || !opvarsmodel.ValidScope(selected) {
+		descriptor, registered := settingsmodel.Lookup(key)
+		if !registered {
+			core.WriteError(w, core.Fail("unknown_setting", "No setting is registered for this key.", 400))
+			return
+		}
+		if !descriptor.ValidScope(selected) {
 			core.WriteError(w, invalid())
 			return
 		}
+		if descriptor.Store != "" {
+			core.WriteError(w, core.Fail("setting_history_unavailable", "This setting is kept in its own revisioned record; read that record's history instead.", 409))
+			return
+		}
+		stored := descriptor.StorageKey()
 		limit := 25
 		var err error
 		if _, ok := q.values["limit"]; ok {
@@ -509,14 +277,12 @@ func history(store *core.Store, typed bool) http.HandlerFunc {
 		target := storageProject(selected, scope.ProjectID)
 		out := Page{Items: make([]HistoryItem, 0, limit)}
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if typed {
-				if err := settingCollision(ctx, tx, scope.ProjectID, key); err != nil {
+			if err := settingCollision(ctx, tx, scope.ProjectID, key); err != nil {
+				return err
+			}
+			if descriptor.WorkerID != "" {
+				if err := core.CheckWorker(ctx, tx, scope.ProjectID, descriptor.WorkerID); err != nil {
 					return err
-				}
-				if descriptor.WorkerID != "" {
-					if err := core.CheckWorker(ctx, tx, scope.ProjectID, descriptor.WorkerID); err != nil {
-						return err
-					}
 				}
 			}
 			query, args := `SELECT revision,`+storedValue+`,actor_id,created_at FROM operator_variable_history WHERE project_id=? AND key=?`, []any{target, stored}
@@ -537,7 +303,7 @@ func history(store *core.Store, typed bool) http.HandlerFunc {
 				if err = rows.Scan(&rev, &value, &unset, &actor, &at); err != nil {
 					return err
 				}
-				if !value.Valid && !unset || typed && value.Valid && !descriptor.ValidValue(value.String) {
+				if !value.Valid && !unset || value.Valid && !descriptor.ValidValue(value.String) {
 					return unavailable()
 				}
 				e, err := scanEntry(value, rev, actor, at)

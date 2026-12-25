@@ -203,7 +203,10 @@ describe('merge-head recent review rounds', () => {
       value
         .slice(value.indexOf('<div class="review-pull-facts">'), value.lastIndexOf('</section>') + 10)
         .replace(/ data-reading-anchor="[^"]*"/gu, '');
-    expect(body(hero)).toBe(body(normal));
+    // Only the queue's own list needs the segment that lines its rows up.
+    const slot = '<span class="badge review-position-empty" aria-hidden="true"></span>';
+    expect(body(normal)).toContain(slot);
+    expect(body(hero)).toBe(body(normal).replace(slot, ''));
     expect(links(hero)).toEqual(['h3', 'h4', 'h5', 'h6', 'h7', 'h8']);
     expect(hero).toContain('27 runs</span>');
     expect(hero).toContain('Manual reviews');

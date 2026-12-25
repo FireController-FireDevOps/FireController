@@ -34,8 +34,13 @@ const maxCountedQueuePredecessors = 100
 type HostedLaneHold struct {
 	PullNumber int64                  `json:"pull_number"`
 	Attempt    reviews.AttemptSummary `json:"attempt"`
+	// Confirmed says CodeRabbit has visibly started this review, so it no longer
+	// keeps the next PR waiting (hostedConfirmedRunningSQL).
+	Confirmed bool `json:"confirmed,omitempty"`
 }
 
+// readHostedLaneHold returns a run that still keeps the next PR waiting before
+// one CodeRabbit has confirmed.
 func (e *Engine) readHostedLaneHold(ctx context.Context, tx *sql.Tx, project, capabilityID string) (*HostedLaneHold, error) {
 	capability, ok := e.capabilities[capabilityID]
 	if !ok || !slices.Contains(capability.Channels, "hosted") {
@@ -49,7 +54,7 @@ func (e *Engine) readHostedLaneHold(ctx context.Context, tx *sql.Tx, project, ca
 	// Compare with the admitted head, which may differ from the current PR head.
 	err := tx.QueryRowContext(ctx, `SELECT r.pull_number,r.repository_id,a.id,o.channel,o.head_sha,a.state,
 		first.created_at,current.created_at,o.reason,a.external_id,
-		CASE WHEN length(CAST(a.anchor_json AS BLOB))<=4096 THEN a.anchor_json ELSE '' END
+		CASE WHEN length(CAST(a.anchor_json AS BLOB))<=4096 THEN a.anchor_json ELSE '' END,`+hostedConfirmedRunningSQL("a.id")+` AS confirmed
 	FROM projects p
 	JOIN review_execution_reservations r ON r.repository_id=p.github_repository_id
 	JOIN review_execution_attempts a ON a.id=r.attempt_id AND a.project_id=p.id AND a.provider=r.provider AND a.account=r.account
@@ -59,9 +64,10 @@ func (e *Engine) readHostedLaneHold(ctx context.Context, tx *sql.Tx, project, ca
 	JOIN review_execution_transitions current ON current.attempt_id=a.id AND current.revision=a.revision
 		AND current.state=a.state AND current.reason=o.reason AND current.external_id=a.external_id
 	WHERE p.id=? AND r.provider=? AND r.account=? AND r.action_class='hosted' AND r.execution_ended_at=''
-		AND o.capability_fingerprint=? AND a.state IN ('active','uncertain')`, project, capability.Provider, capability.Account, capability.Fingerprint).
+		AND o.capability_fingerprint=? AND a.state IN ('active','uncertain')
+	ORDER BY confirmed,a.id LIMIT 1`, project, capability.Provider, capability.Account, capability.Fingerprint).
 		Scan(&hold.PullNumber, &repositoryID, &attempt.SourceAttemptID, &attempt.Channel, &attempt.HeadSHA, &attempt.State,
-			&attempt.StartedAt, &transitionedAt, &reason, &attempt.TriggerID, &anchorJSON)
+			&attempt.StartedAt, &transitionedAt, &reason, &attempt.TriggerID, &anchorJSON, &hold.Confirmed)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

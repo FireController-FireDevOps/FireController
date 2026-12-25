@@ -58,7 +58,7 @@ func (e *Engine) Comparison(ctx context.Context, project string, current SourceP
 			return sourceHold("repository_changed")
 		}
 		var err error
-		result, err = channelProgress(ctx, tx, project, repositoryID, current.Pull.Number, channel)
+		result, err = e.nextReviewProgress(ctx, tx, project, repositoryID, current.Pull.Number, channel)
 		return err
 	})
 	if err != nil {
@@ -67,41 +67,56 @@ func (e *Engine) Comparison(ctx context.Context, project string, current SourceP
 	return result, nil
 }
 
+// Queries read saved results as an empty object when their JSON is damaged, so
+// one such row cannot fail the query for its whole PR.
+const (
+	evidenceJSON     = `CASE WHEN json_valid(e.body_json) THEN e.body_json ELSE '{}' END`
+	adjudicationJSON = `CASE WHEN json_valid(s.body_json) THEN s.body_json ELSE '{}' END`
+)
+
 // Retained partial findings are obligations even after execution releases its
 // reservation. Use existing operation/evidence indexes, independently of the
 // completed-round proof ledger and the currently published browser snapshot.
 const partialCLIResults = ` FROM review_operations o
  CROSS JOIN review_execution_evidence e ON e.project_id=o.project_id AND e.attempt_id=o.attempt_id AND e.operation_id=o.id
  WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND o.state='failed'
- AND json_extract(e.body_json,'$.capture.review.Complete')=0`
+ AND json_extract(` + evidenceJSON + `,'$.capture.review.Complete')=0`
 
 // Findings survive every known terminal CLI process outcome. Keep the narrower
 // failed-only comparison suppression separate from these durable obligations.
 const retainedCLIResults = ` FROM review_operations o
  CROSS JOIN review_execution_evidence e ON e.project_id=o.project_id AND e.attempt_id=o.attempt_id AND e.operation_id=o.id
  WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND o.state IN ('failed','cancelled','rate_limited')
- AND json_extract(e.body_json,'$.capture.review.Complete')=0`
+ AND json_extract(` + evidenceJSON + `,'$.capture.review.Complete')=0`
 
 const partialAcceptedFixPending = `json_extract(f.value,'$.disposition')='accepted'
  AND json_extract(f.value,'$.fix_sha')='' AND json_type(f.value,'$.operational_proof') IS NOT 'object'`
 
-const partialCLIPending = ` AND json_array_length(e.body_json,'$.capture.review.Findings')>0
+const partialCLIPending = ` AND json_array_length(` + evidenceJSON + `,'$.capture.review.Findings')>0
  AND (NOT EXISTS(SELECT 1 FROM review_adjudication_state s WHERE s.project_id=e.project_id AND s.evidence_id=e.id)
- OR EXISTS(SELECT 1 FROM review_adjudication_state s, json_each(s.body_json,'$.findings') f
+ OR EXISTS(SELECT 1 FROM review_adjudication_state s, json_each(` + adjudicationJSON + `,'$.findings') f
  WHERE s.project_id=e.project_id AND s.evidence_id=e.id
  AND (json_extract(f.value,'$.disposition')='unadjudicated' OR (` + partialAcceptedFixPending + `))))`
+
+// unreadablePartialCLI finds what the empty object above stands for.
+const unreadablePartialCLI = ` FROM review_operations o
+ CROSS JOIN review_execution_evidence e ON e.project_id=o.project_id AND e.attempt_id=o.attempt_id AND e.operation_id=o.id
+ LEFT JOIN review_adjudication_state s ON s.project_id=e.project_id AND s.evidence_id=e.id
+ WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND o.state IN ('failed','cancelled','rate_limited')
+ AND (CASE WHEN json_valid(e.body_json) THEN json_type(e.body_json,'$.capture.review') IS NOT 'object' ELSE 1 END
+ OR s.evidence_id IS NOT NULL AND CASE WHEN json_valid(s.body_json) THEN json_type(s.body_json,'$.findings') IS NULL ELSE 1 END)`
 
 // Compare the admitted Git identities. A change in scheduling or adjudication
 // alone must not spend another automatic CLI run on the same partial input.
 func partialCLIComparisonExists(ctx context.Context, q EvidenceQuery, project string, repo, number int64, head, base, ref, parent string, parentNumber int64) (bool, error) {
 	var exists bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+partialCLIResults+`
- AND (o.reason IN('coverage_incomplete','coverage_partial','cli_partial_settled') OR json_array_length(e.body_json,'$.capture.review.Findings')>0
- OR (o.reason='capture_retained' AND json_extract(e.body_json,'$.capture.review.Outcome')='failed'
- AND json_extract(e.body_json,'$.capture.review.coverage_limits[0]') IN (?,?)))
- AND o.head_sha=? AND json_extract(e.body_json,'$.anchor.repository_id')=?
- AND json_extract(e.body_json,'$.anchor.base_sha')=? AND json_extract(e.body_json,'$.anchor.base_ref')=?
- AND json_extract(e.body_json,'$.anchor.parent_sha')=? AND json_extract(e.body_json,'$.anchor.parent_pull_number')=?)`,
+ AND (o.reason IN('coverage_incomplete','coverage_partial','cli_partial_settled') OR json_array_length(`+evidenceJSON+`,'$.capture.review.Findings')>0
+ OR (o.reason='capture_retained' AND json_extract(`+evidenceJSON+`,'$.capture.review.Outcome')='failed'
+ AND json_extract(`+evidenceJSON+`,'$.capture.review.coverage_limits[0]') IN (?,?)))
+ AND o.head_sha=? AND json_extract(`+evidenceJSON+`,'$.anchor.repository_id')=?
+ AND json_extract(`+evidenceJSON+`,'$.anchor.base_sha')=? AND json_extract(`+evidenceJSON+`,'$.anchor.base_ref')=?
+ AND json_extract(`+evidenceJSON+`,'$.anchor.parent_sha')=? AND json_extract(`+evidenceJSON+`,'$.anchor.parent_pull_number')=?)`,
 		project, number, reviewprovider.CLIUnreviewedFilesLimit, reviewprovider.CLIUnverifiedFindingsLimit, head, repo, base, ref, parent, parentNumber).Scan(&exists)
 	return exists, err
 }
@@ -114,34 +129,171 @@ const (
 
 // channelProgress reads completed native PR/channel outcomes. Captured anchors
 // remain evidence provenance; later commits cannot reopen earned progress.
-// Pending and dirty obligations still apply across every retained head.
+// Pending obligations still apply across every retained head. An earlier result
+// that cannot be read refuses the lane until a newer full review replaces it.
 func channelProgress(ctx context.Context, tx *sql.Tx, project string, repositoryID, number int64, channel string) (ComparisonState, error) {
-	if channel != "cli" && channel != "hosted" {
-		return ComparisonState{}, invalid()
-	}
-	var dirty bool
-	var result ComparisonState
-	err := tx.QueryRowContext(ctx, "SELECT "+comparisonDirtyExists+", "+comparisonPendingExists+", "+comparisonReadyExists,
-		project, number, channel, project, number, channel, project, number, channel, repositoryID).Scan(&dirty, &result.Pending, &result.Covered)
+	result, lost, err := owedReviewProgress(ctx, tx, project, repositoryID, number, channel)
 	if err != nil {
 		return ComparisonState{}, err
 	}
-	if dirty {
-		return ComparisonState{}, &automaticProjectStateError{adjudicationStorageError()}
-	}
-	if channel == "cli" && !result.Pending {
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+retainedCLIResults+partialCLIPending+")", project, number).Scan(&result.Pending); err != nil {
+	for _, operation := range lost {
+		replaced, err := lostResultReplaced(ctx, tx, project, repositoryID, operation)
+		if err != nil {
 			return ComparisonState{}, err
 		}
+		if replaced {
+			continue
+		}
+		// A finished review whose result was never saved is owed, not damaged.
+		if proof, err := deriveComparisonProof(ctx, tx, project, operation); err == nil && proof.evidence == "" {
+			result.Pending = true
+			continue
+		} else if err != nil && !storedRecordRefused(err) {
+			return ComparisonState{}, err
+		}
+		return ComparisonState{}, &automaticProjectStateError{adjudicationStorageError()}
+	}
+	return result, nil
+}
+
+// lostResultReplaced reports whether a newer review of the same lane found
+// again whatever an unreadable one had found. FireController always asks for
+// the whole PR ("full review", or the CLI's comparison with the base), so any
+// newer finished review with decided findings qualifies, unless it says that it
+// left something out.
+func lostResultReplaced(ctx context.Context, q EvidenceQuery, project string, repositoryID int64, operation string) (bool, error) {
+	var replaced bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations lost
+ JOIN review_comparison_proofs p ON p.project_id=lost.project_id AND p.pull_number=lost.pull_number AND p.channel=lost.channel
+ JOIN review_operations newer ON newer.id=p.operation_id
+ JOIN review_execution_evidence e ON e.id=p.evidence_id
+ WHERE lost.project_id=? AND lost.id=? AND p.state='ready' AND p.repository_id=? AND newer.id<>lost.id
+ AND julianday(lost.created_at) IS NOT NULL AND rtrim(newer.created_at,'Z')>rtrim(lost.created_at,'Z')
+ AND COALESCE(json_array_length(`+evidenceJSON+`,'$.capture.review.coverage_limits'),0)=0)`, project, operation, repositoryID).Scan(&replaced)
+	return replaced, err
+}
+
+// nextReviewProgress is channelProgress for starting another review, and
+// reports what it could not read.
+func (e *Engine) nextReviewProgress(ctx context.Context, tx *sql.Tx, project string, repositoryID, number int64, channel string) (ComparisonState, error) {
+	result, lost, err := owedReviewProgress(ctx, tx, project, repositoryID, number, channel)
+	if len(lost) > 0 {
+		e.noteUnreadable(project, number, lost[0], &unreadableResult{adjudicationStorageError()})
+	}
+	return result, err
+}
+
+// owedReviewProgress reads whether a lane still owes its PR a review. Earlier
+// results that cannot be read, returned as lost requests, never stop the next
+// one: at worst one comparison is reviewed twice, and each counts as a used
+// round. Whatever decides that a PR has passed uses channelProgress.
+func owedReviewProgress(ctx context.Context, tx *sql.Tx, project string, repositoryID, number int64, channel string) (result ComparisonState, lost []string, err error) {
+	result, retained, err := retainedChannelProgress(ctx, tx, project, repositoryID, number, channel)
+	if err != nil {
+		return ComparisonState{}, nil, err
+	}
+	if !retained.unreadable && !retained.pending {
+		return result, nil, nil
+	}
+	lost, readable, err := unreadableResults(ctx, tx, project, number, channel)
+	if err != nil {
+		return ComparisonState{}, nil, err
+	}
+	if !readable {
+		result.Pending = result.ExternalPending || result.CaptureAttention || retained.partial
+	}
+	if len(lost) == 0 || !result.RoundsConfigured || result.RoundsComplete {
+		return result, lost, nil
+	}
+	c, err := readRoundRecord(ctx, tx, project, number, channel)
+	if err != nil {
+		return ComparisonState{}, nil, err
+	}
+	_, used, err := roundUnfinalizedResults(ctx, tx, c, "")
+	if err != nil {
+		return ComparisonState{}, nil, err
+	}
+	result.RoundsComplete = !c.MaximumUnbounded && c.Used+used >= c.Maximum
+	return result, lost, nil
+}
+
+// unreadableResults lists the lane's requests whose result is missing or
+// cannot be read, and reports whether an unfinished one can still be decided.
+func unreadableResults(ctx context.Context, tx *sql.Tx, project string, number int64, channel string) (lost []string, readable bool, err error) {
+	query, args := `SELECT operation_id,state FROM review_comparison_proofs WHERE project_id=? AND pull_number=? AND channel=? AND state IN ('dirty','pending')`, []any{project, number, channel}
+	if channel == "cli" {
+		query += " UNION SELECT o.id,'dirty'" + unreadablePartialCLI
+		args = append(args, project, number)
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY operation_id DESC", args...)
+	if err != nil {
+		return nil, false, err
+	}
+	var pending []string
+	for rows.Next() {
+		var id, state string
+		if err = rows.Scan(&id, &state); err != nil {
+			break
+		}
+		if state == "dirty" {
+			lost = append(lost, id)
+		} else {
+			pending = append(pending, id)
+		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	for _, id := range pending {
+		proof, err := deriveComparisonProof(ctx, tx, project, id)
+		if err != nil && !storedRecordRefused(err) {
+			return nil, false, err
+		}
+		if err != nil || proof.evidence == "" {
+			lost = append(lost, id)
+		} else {
+			readable = true
+		}
+	}
+	return lost, readable, nil
+}
+
+// retainedResults says why a lane is pending: a result nobody can read, an
+// unfinished proof, or the findings of a partial CLI review.
+type retainedResults struct{ unreadable, pending, partial bool }
+
+func retainedChannelProgress(ctx context.Context, tx *sql.Tx, project string, repositoryID, number int64, channel string) (ComparisonState, retainedResults, error) {
+	if channel != "cli" && channel != "hosted" {
+		return ComparisonState{}, retainedResults{}, invalid()
+	}
+	var retained retainedResults
+	var result ComparisonState
+	err := tx.QueryRowContext(ctx, "SELECT "+comparisonDirtyExists+", "+comparisonPendingExists+", "+comparisonReadyExists,
+		project, number, channel, project, number, channel, project, number, channel, repositoryID).Scan(&retained.unreadable, &retained.pending, &result.Covered)
+	if err != nil {
+		return ComparisonState{}, retainedResults{}, err
+	}
+	result.Pending = retained.pending
+	if channel == "cli" {
+		var damaged bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1"+retainedCLIResults+partialCLIPending+"), EXISTS(SELECT 1"+unreadablePartialCLI+")", project, number, project, number).Scan(&retained.partial, &damaged); err != nil {
+			return ComparisonState{}, retainedResults{}, err
+		}
+		retained.unreadable = retained.unreadable || damaged
+		result.Pending = result.Pending || retained.partial
 	}
 	if channel == "hosted" {
 		ids, err := reviews.PendingExternalHosted(ctx, tx, project, repositoryID, number, 1)
 		if err != nil {
-			return ComparisonState{}, err
+			return ComparisonState{}, retainedResults{}, err
 		}
 		result.ExternalPending = len(ids) > 0
 		if result.CaptureAttention, err = hostedUnreadImportExists(ctx, tx, project, number); err != nil {
-			return ComparisonState{}, err
+			return ComparisonState{}, retainedResults{}, err
 		}
 		result.Pending = result.Pending || result.ExternalPending || result.CaptureAttention
 		if !result.Covered {
@@ -154,17 +306,17 @@ func channelProgress(ctx context.Context, tx *sql.Tx, project string, repository
  JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
  WHERE credit.project_id=? AND credit.pull_number=? AND s.repository_id=?)`, project, number, repositoryID).Scan(&result.Covered)
 			if err != nil {
-				return ComparisonState{}, err
+				return ComparisonState{}, retainedResults{}, err
 			}
 		}
 	}
 	rounds, err := readRoundControl(ctx, tx, project, number, channel)
 	if err != nil {
-		return ComparisonState{}, err
+		return ComparisonState{}, retainedResults{}, err
 	}
 	result.RoundsConfigured = rounds.Configured
 	result.RoundsComplete = rounds.Configured && (rounds.Closed || roundDone(rounds))
-	return result, nil
+	return result, retained, nil
 }
 
 func coverageProof(ctx context.Context, tx EvidenceQuery, evidence ReviewEvidence, state ReviewAdjudication, channel string, allowUsablePartial bool) (bool, error) {

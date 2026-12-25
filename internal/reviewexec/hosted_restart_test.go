@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -99,7 +100,11 @@ func TestHostedRestartUnconfirmedAndCorruptProofStayFailClosed(t *testing.T) {
 					t.Fatal("refusal partly changed journal", err)
 				}
 			} else if state != "uncertain" {
-				t.Fatal("unproven trigger survived restart", state)
+				// A review whose history can't be read is left for the coordinator.
+				holds, err := f.e.RecordHolds(t.Context(), attemptProject)
+				if err != nil || before != hostedObservationState(t, f, a) || !slices.ContainsFunc(holds, func(h RecordHold) bool { return h.Record == recordRunning }) {
+					t.Fatal("unproven trigger survived restart", state, holds, err)
+				}
 			}
 			if attemptCount(t, f.store, `SELECT count(*) FROM review_execution_transitions WHERE attempt_id=? AND reason='supervisor_resumed'`, a.ID) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_evidence`) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_round_completions`) != 0 {
 				t.Fatal("unproven restart gained handoff or review credit")

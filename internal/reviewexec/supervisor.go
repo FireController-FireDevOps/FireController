@@ -121,7 +121,7 @@ func (e *Engine) supervise(ctx context.Context, owned map[string]Driver, skipped
 					return
 				}
 				started := e.dispatchStarts.Load()
-				if err := e.processNext(workCtx, owned); err != nil {
+				if err := e.unlessUnreadable(workCtx, e.processNext(workCtx, owned), ""); err != nil {
 					select {
 					case failures <- err:
 					default:
@@ -277,7 +277,7 @@ func (e *Engine) pendingSchedulingCandidatesWithQuotaBudget(ctx context.Context,
 	}
 	cancelQuota()
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	args = append(args, stamp, stamp, stamp, stamp, stamp)
+	args = append(args, stamp, stamp, stamp, stamp, stamp, stamp)
 	// Only matching retained bindings can be skipped as busy. Missing/changed
 	// capabilities remain candidates for StartAttempt's normal hold handling.
 	// Every CLI request of a login-list capability uses its pool row,
@@ -294,6 +294,7 @@ AND NOT (o.channel='cli' AND COALESCE(i.cli_quota_held,0)=1)
 AND NOT EXISTS (SELECT 1 FROM review_pull_scheduling s WHERE s.project_id=o.project_id AND s.pull_number=o.pull_number AND s.paused=1)
 AND NOT EXISTS (SELECT 1 FROM review_operation_waits w WHERE w.operation_id=o.id AND (w.paused=1 OR (o.channel='hosted' AND w.retry_not_before<>'' AND julianday(w.retry_not_before)>julianday(?))))
 AND NOT (o.channel='hosted' AND EXISTS (` + hostedSharedCooldownSQL("o.project_id", "i.provider", "i.account", "?") + `))
+AND NOT (o.channel='hosted' AND EXISTS (` + refiledHostedWaitSQL("o.project_id", "?") + `))
 AND NOT EXISTS (SELECT 1 FROM source_limited WHERE source_group=i.source_group)
 AND NOT EXISTS (SELECT 1 FROM review_source_retries sr WHERE sr.operation_id=o.id AND julianday(sr.retry_not_before)>julianday(?))
 AND (li.not_before IS NULL OR li.not_before='' OR julianday(li.not_before) IS NULL OR julianday(li.not_before)<=julianday(?))
@@ -643,6 +644,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			continue
 		}
 		e.dispatchStarts.Add(1)
+		defer e.driveReview(o.ID)() // This pass ends with the one it started.
 		// The operation retained its exact configuration revision; StartAttempt
 		// has checked that any intervening queue changes are strictly after this target.
 		c, err := e.configurationRevision(ctx, o.ProjectID, o.ConfigurationRevision)
@@ -688,7 +690,7 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 			}
 			var recoverable *PreparationRecoveryError
 			if errors.As(err, &recoverable) {
-				return err
+				return e.unlessUnreadable(ctx, err, o.ID)
 			}
 			var issuedGate *IssuedHostedAllowanceGateError
 			if errors.As(err, &issuedGate) {
@@ -760,11 +762,6 @@ func (e *Engine) processNext(ctx context.Context, drivers map[string]Driver) err
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
-			}
-			var unavailable *routeAuthorityUnavailable
-			if errors.As(err, &unavailable) {
-				// Admission rolled back without recording external intent.
-				return e.finishPreparation(ctx, a, "held", "routed_findings_unavailable")
 			}
 			var refusal *core.Error
 			if errors.As(err, &refusal) && refusal.Code == ReviewOrderChangedReason {

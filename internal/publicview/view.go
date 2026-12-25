@@ -78,7 +78,7 @@ var reads = []read{
 		headers: map[string]string{"X-FC-Review-Start": "v2"}, allowed: reviewsOn},
 	{path: "reviews/runs/{run_id}", shape: "ReviewRunDetail", queries: []string{"cursor", "view", "page", "snapshot"},
 		headers: map[string]string{"X-FC-Review-Start": "v2"}, allowed: func(a access, _ *http.Request) bool { return a.Index.HostedFindings || a.Index.CLIFindings }, trim: trimFindings},
-	{path: "reviews/rounds/progress", shape: "ReviewProgress", queries: []string{"pull_numbers", "view", "include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable"},
+	{path: "reviews/rounds/progress", shape: "ReviewProgress", queries: []string{"pull_numbers", "view", "include_activity_evidence", "include_source_retry", "include_reply_wait", "include_queued_since", "include_deployment_draining", "include_hosted_cooldown", "include_chat_limit", "include_unreadable", "include_confirmed_start", "include_queue_place"},
 		headers: map[string]string{"X-FC-Review-Start": "v2", "X-FC-Review-Fix-Status": "v2", "X-FC-Operation-Wait": "5", "X-FC-Review-Queue-Details": "v3"}, allowed: reviewsOn},
 	{path: "changes", shape: "JobChanges", headers: map[string]string{"X-FC-Job-Closing": "1"},
 		allowed: func(a access, _ *http.Request) bool { return a.Index.Changes }, trim: trimChanges},

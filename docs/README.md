@@ -27,7 +27,6 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Review scheduling](review-scheduling.md): optional automatic Hosted/CLI requests and per-PR pauses over ordinary admission and execution.
 - [Public project website](public-site.md): shareable project showcase, publication selection and the public/private field boundary.
 - [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
-- [Operator variables](operator-variables.md): opaque administrator-set key/value strings, instance-wide with optional project overrides, read by agents and shown by `doctor`.
 - [Operator settings](settings.md): every live project and instance setting, scoped overrides and guarded audit history. [Which settings can an operator change?](design/operations/settings.md) lists every setting, where it lives and why.
 - [Ways of working](work-styles.md): "How do you want to work?", the presets that fill in a project's settings, and the suggestion from its repository.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
@@ -61,6 +60,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
 - [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
 - [Messages from a page](page-questions.md): messaging a job's agent from its page, or the coordinator from a PR page, with the replies in the person's inbox.
+- [Pictures and pages on a job](job-files.md): what an agent can show people on a job or with a question, who can open it, its limits and clean-up.
 - [Job questions](job-questions.md): questions agents ask the user on a job, the user's inbox, and how users differ from workers.
 - [How a job finishes](job-finish.md): "Done when", the result, and the optional check by another worker.
 - [A job's history](job-history.md): everything that happened on a job, newest first, in one list.

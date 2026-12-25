@@ -9,10 +9,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/opvarsmodel"
 )
 
-// ValidateSnapshot checks every retained operator-variable revision in the
+// ValidateSnapshot checks every retained setting revision in the
 // caller's read transaction: valid keys and values, contiguous revisions from
-// one, no repeated consecutive state, a set first revision, known projects and
-// the per-scope set-variable bound.
+// one, no repeated consecutive state, a set first revision and known projects.
+// It also accepts what a free-form operator variable wrote before those went.
 func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	rows, err := tx.QueryContext(ctx, `SELECT project_id,key,revision,`+storedValue+`,actor_id,created_at
         FROM operator_variable_history ORDER BY project_id,key,revision`)
@@ -24,12 +24,6 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	var last int64
 	var previous sql.NullString
 	started := false
-	set := map[string]int{}
-	finish := func() {
-		if started && previous.Valid && opvarsmodel.ValidKey(key) {
-			set[project]++
-		}
-	}
 	for rows.Next() {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -57,7 +51,6 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		if !started || p != project || k != key {
-			finish()
 			if rev != 1 || !value.Valid {
 				return unavailable()
 			}
@@ -72,12 +65,6 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	}
 	if err = rows.Close(); err != nil {
 		return err
-	}
-	finish()
-	for _, n := range set {
-		if n > opvarsmodel.MaxKeys {
-			return unavailable()
-		}
 	}
 	var orphans int
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM operator_variable_history h LEFT JOIN projects p ON p.id=h.project_id WHERE h.project_id<>'' AND p.id IS NULL`).Scan(&orphans); err != nil {

@@ -38,7 +38,6 @@ const (
 	SelectableCapability
 	HealthVisible
 	HealthSettings
-	InstanceVariable
 	InstanceSetting
 )
 
@@ -54,7 +53,6 @@ var conditionRules = []conditionRule{
 	{SelectableCapability, Manager, "For an installed capability marked manager-selectable, project management can authorize a new binding."},
 	{HealthVisible, InstanceAdmin, "Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project."},
 	{HealthSettings, InstanceAdmin, "Instance administration is checked inside the mutation after project write admission."},
-	{InstanceVariable, InstanceAdmin, "An instance-wide operator variable requires instance administration inside the mutation."},
 	{InstanceSetting, InstanceAdmin, "An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself."},
 }
 

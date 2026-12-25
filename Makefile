@@ -234,8 +234,11 @@ browser-smoke-steps:
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPublicBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedSessionFailureBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedBusyMergedHeadBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^(TestPackagedProjectSwitchBrowserSmoke|TestPackagedRefreshBrowserSmoke|TestPackagedMultiProjectBrowserSmoke|TestProjectSwitchBrowserDriverSyntax)$$' -count=1 -timeout=180s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^(TestBrowser.*Diagnostic.*|TestEditorial.*|TestPackagedShutdownDiagnostic.*|TestPackagedStartupPhase.*|TestSubagentProxyCanceledDialCleanup)$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedSubagentReportsSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedReviewArchiveSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^(TestPictureFixtureServesHTML|TestPictureHarnessUsesExactPlaywrightRoot|TestPictureBrowserWrapperQuotesPaths|TestPictureBrowserGroupSignalPreflight)$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPageShot$$' -count=1 -timeout=60s ./tools/packagedsmoke
+	$(GO) test -tags=packaged_smoke -run '^TestPackagedJobFilesBrowser$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^(TestPackagedPagePictures|TestPagePictureServiceIsolation|TestPagePictureServiceRecoversFromAStuckBrowser)$$' -count=1 -timeout=180s ./tools/packagedsmoke

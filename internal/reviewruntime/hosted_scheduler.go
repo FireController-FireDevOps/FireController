@@ -25,6 +25,7 @@ func (d *HostedDriver) StartRecovery(ctx context.Context) (<-chan error, error) 
 	}
 	done := make(chan error, 1)
 	go d.replyWaitLoop(ctx)
+	go d.unreadableLoop(ctx)
 	go func() {
 		err := d.recoveryLoop(ctx)
 		d.recovering.Store(false)

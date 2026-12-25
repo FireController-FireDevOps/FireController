@@ -285,7 +285,7 @@ func activityAfterBoundary(v ActivityEvidence, boundary string) bool {
 
 // ValidateActivityEvidenceSnapshot verifies optional diagnostic rows on restore.
 func ValidateActivityEvidenceSnapshot(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN length(CAST(e.body_json AS BLOB))<=2048 THEN e.body_json ELSE NULL END,e.attempt_id,e.project_id,a.project_id,o.head_sha,o.channel,a.external_id, (SELECT t.created_at FROM review_execution_transitions t WHERE t.attempt_id=a.id AND t.state=CASE o.channel WHEN 'hosted' THEN 'posting' ELSE 'active' END ORDER BY t.revision LIMIT 1) FROM review_activity_evidence e JOIN review_execution_attempts a ON a.id=e.attempt_id JOIN review_operations o ON o.id=a.operation_id`)
+	rows, err := tx.QueryContext(ctx, `SELECT CASE WHEN length(CAST(e.body_json AS BLOB))<=2048 THEN e.body_json ELSE '' END,e.attempt_id,e.project_id,a.project_id,o.head_sha,o.channel,a.external_id, (SELECT t.created_at FROM review_execution_transitions t WHERE t.attempt_id=a.id AND t.state=CASE o.channel WHEN 'hosted' THEN 'posting' ELSE 'active' END ORDER BY t.revision LIMIT 1) FROM review_activity_evidence e JOIN review_execution_attempts a ON a.id=e.attempt_id JOIN review_operations o ON o.id=a.operation_id`)
 	if err != nil {
 		return err
 	}
@@ -298,7 +298,9 @@ func ValidateActivityEvidenceSnapshot(ctx context.Context, tx *sql.Tx) error {
 		}
 		var v ActivityEvidence
 		if len(body) > 2048 || !decodeActivityEvidence(body, &v) || !validActivityEvidence(v) || !boundary.Valid || !activityAfterBoundary(v, boundary.String) || v.AttemptID != id || project != owner || v.HeadSHA != head || channel == "cli" && v.Kind != "cli_process_spawned" || channel == "hosted" && (!HostedActivityKind(v.Kind) || v.TriggerID != external) {
-			return hostedObservationUnavailable()
+			if err := PassReportedAttempt(ctx, tx, hostedObservationUnavailable(), id); err != nil {
+				return err
+			}
 		}
 	}
 	return rows.Err()
@@ -402,7 +404,9 @@ func ValidateHostedSubmissionEvidenceSnapshot(ctx context.Context, tx *sql.Tx) e
 		if !validSubmissionEvidence(v) || project != attemptProject || project != operationProject ||
 			v.AttemptID != operationAttempt || v.HeadSHA != head || v.TriggerID != trigger ||
 			channel != "hosted" || !validHostedSubmissionWindow(v.SubmittedAt, observed, admitted) {
-			return hostedObservationUnavailable()
+			if err := PassReportedAttempt(ctx, tx, hostedObservationUnavailable(), v.AttemptID); err != nil {
+				return err
+			}
 		}
 	}
 	return rows.Err()

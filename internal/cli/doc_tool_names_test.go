@@ -176,7 +176,7 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"parseCoordinationImport":       {{"import", "call.subcommand", token.EQL}, {"import", "call.subcommand", token.NEQ}},
 		"parseMapImport":                {{"map", "operation", token.ILLEGAL}},
 		"parseTracking":                 {{"", `command + " " + operation`, token.ILLEGAL}},
-		"parseVars":                     {{"vars", "operation", token.ILLEGAL}},
+		"parseSettings":                 {{"settings", "operation", token.ILLEGAL}},
 		"parseRoles":                    {{"roles", "operation", token.ILLEGAL}},
 		"parseSearch":                   {{"search", "operation", token.ILLEGAL}},
 		"parseClients":                  {{"clients", "operation", token.ILLEGAL}, {"clients auto-update", "choice", token.NEQ}},

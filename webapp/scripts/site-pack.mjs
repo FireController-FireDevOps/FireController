@@ -190,6 +190,9 @@ try {
       ),
     );
     if (links.length < 50) throw new Error(`The demo index lists only ${links.length} pages.`);
+    for (const link of [...links])
+      if (/\/workers\/worker_\w+$/u.test(link.address))
+        links.push({ ...link, title: `${link.title}, About`, address: `${link.address}?section=about` });
     const published = links.find((link) => link.address.startsWith('/public/'))?.address;
     for (const link of [...links, ...signedOutPages(published)]) {
       const key = `${link.signedOut ? 'out' : 'in'} ${link.address}`;

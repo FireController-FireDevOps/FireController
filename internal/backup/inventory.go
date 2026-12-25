@@ -455,6 +455,38 @@ func validateSnapshot(ctx context.Context, dataDir string, m Manifest) error {
 	return validateSnapshotContent(ctx, dataDir, m, false)
 }
 
+// unreadableReviews names the PRs whose damaged review records a checked copy
+// still holds, as project/pull. A project's own records have pull 0. It names
+// as many as fits accepts, then counts the rest.
+func unreadableReviews(ctx context.Context, dataDir string, fits func(string) bool) (string, error) {
+	db, err := openSnapshot(ctx, filepath.Join(dataDir, "firecontroller.sqlite"))
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	_, reviews, err := reviewexec.WithReportedUnreadable(ctx, db)
+	if err != nil {
+		return "", classifySnapshotCheck(ctx)
+	}
+	if len(reviews) == 0 {
+		return "", nil
+	}
+	const shown = 10
+	for n := min(len(reviews), shown); n > 0; n-- {
+		var names []string
+		for _, review := range reviews[:n] {
+			names = append(names, review.ProjectID+"/"+strconv.FormatInt(review.PullNumber, 10))
+		}
+		if rest := len(reviews) - n; rest > 0 {
+			names = append(names, "and "+strconv.Itoa(rest)+" more")
+		}
+		if list := strings.Join(names, ", "); fits(list) {
+			return list, nil
+		}
+	}
+	return strconv.Itoa(len(reviews)), nil
+}
+
 // allowInactive is solely for Restore's post-transaction validation after its
 // own exact inactive-marker/new-identity/revocation verification.
 func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, allowInactive bool) (resultErr error) {
@@ -470,6 +502,12 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		return unavailable()
 	}
 	defer tx.Rollback()
+	// One review record already reported as unreadable must not stop every
+	// backup of the installation. The summary lists such records.
+	ctx, _, err = reviewexec.WithReportedUnreadable(ctx, tx)
+	if err != nil {
+		return classifySnapshotCheck(ctx)
+	}
 	diagnostics.next(validationSchema)
 	versions, err := validateSchema(ctx, tx, allowInactive)
 	if err != nil {
@@ -902,36 +940,45 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 		}
 		var id, project, attempt, operation, fingerprint string
 		var body sql.NullString
-		if rows.Scan(&id, &project, &attempt, &operation, &body, &fingerprint) != nil || !body.Valid {
+		if rows.Scan(&id, &project, &attempt, &operation, &body, &fingerprint) != nil {
 			return invalid()
 		}
-		var evidence reviewexec.ReviewEvidence
-		if strictjson.Decode([]byte(body.String), &evidence) != nil {
-			return invalid()
-		}
-		encoded, e := json.Marshal(evidence)
-		if e != nil || string(encoded) != body.String || evidence.ID != id || evidence.ProjectID != project || evidence.AttemptID != attempt || evidence.OperationID != operation {
-			return invalid()
-		}
-		capture := evidence.Capture
-		if reviewexec.ValidateRetainedReviewCapture(capture) != nil {
-			return invalid()
-		}
-		owned, e := json.Marshal(capture)
-		if e != nil {
-			return invalid()
-		}
-		hash := sha256.Sum256(owned)
-		if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint {
-			return invalid()
-		}
-		hosted := capture.Hosted != nil
-		if err := validateCaptureReference(ctx, refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, hosted, func() (bool, error) {
-			if hosted {
-				return released.hosted(attempt, capture.CaptureSHA256)
+		err := func() error {
+			if !body.Valid {
+				return invalid()
 			}
-			return released.cli(attempt)
-		}); err != nil {
+			var evidence reviewexec.ReviewEvidence
+			if strictjson.Decode([]byte(body.String), &evidence) != nil {
+				return invalid()
+			}
+			encoded, e := json.Marshal(evidence)
+			if e != nil || string(encoded) != body.String || evidence.ID != id || evidence.ProjectID != project || evidence.AttemptID != attempt || evidence.OperationID != operation {
+				return invalid()
+			}
+			capture := evidence.Capture
+			if reviewexec.ValidateRetainedReviewCapture(capture) != nil {
+				return invalid()
+			}
+			owned, e := json.Marshal(capture)
+			if e != nil {
+				return invalid()
+			}
+			hash := sha256.Sum256(owned)
+			if !digest.MatchString(fingerprint) || hex.EncodeToString(hash[:]) != fingerprint {
+				return invalid()
+			}
+			hosted := capture.Hosted != nil
+			if err := validateCaptureReference(ctx, refs, attempt, capture.CaptureID, capture.CaptureSHA256, capture.CaptureBytes, hosted, func() (bool, error) {
+				if hosted {
+					return released.hosted(attempt, capture.CaptureSHA256)
+				}
+				return released.cli(attempt)
+			}); err != nil {
+				return err
+			}
+			return nil
+		}()
+		if err = reviewexec.PassReportedOperation(ctx, db, err, operation); err != nil {
 			return err
 		}
 	}
@@ -1063,20 +1110,29 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 		var id, project, attempt, operation, hash string
 		var position, size int64
 		var body sql.NullString
-		if rows.Scan(&id, &project, &attempt, &operation, &position, &hash, &size, &body) != nil || !body.Valid {
+		if rows.Scan(&id, &project, &attempt, &operation, &position, &hash, &size, &body) != nil {
 			return invalid()
 		}
-		var observation reviewexec.HostedObservation
-		if strictjson.Decode([]byte(body.String), &observation) != nil {
-			return invalid()
-		}
-		encoded, e := json.Marshal(observation)
-		if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size {
-			return invalid()
-		}
-		if err := validateCaptureReference(ctx, refs, attempt, observation.Input.CaptureID, hash, size, true, func() (bool, error) {
-			return released.hosted(attempt, hash)
-		}); err != nil {
+		err := func() error {
+			if !body.Valid {
+				return invalid()
+			}
+			var observation reviewexec.HostedObservation
+			if strictjson.Decode([]byte(body.String), &observation) != nil {
+				return invalid()
+			}
+			encoded, e := json.Marshal(observation)
+			if e != nil || string(encoded) != body.String || observation.ID != id || observation.ProjectID != project || observation.AttemptID != attempt || observation.OperationID != operation || observation.Position != position || position < 1 || position > 200 || observation.Input.CaptureSHA256 != hash || observation.Input.CaptureBytes != size {
+				return invalid()
+			}
+			if err := validateCaptureReference(ctx, refs, attempt, observation.Input.CaptureID, hash, size, true, func() (bool, error) {
+				return released.hosted(attempt, hash)
+			}); err != nil {
+				return err
+			}
+			return nil
+		}()
+		if err = reviewexec.PassReportedOperation(ctx, db, err, operation); err != nil {
 			return err
 		}
 	}

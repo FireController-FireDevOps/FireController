@@ -107,27 +107,43 @@ WHERE p.project_id=? AND p.pull_number=? AND p.channel=? AND p.state=?
 AND b.project_id=p.project_id AND b.pull_number=p.pull_number AND b.channel=p.channel AND b.epoch=?
 AND p.operation_id!=? AND p.operation_id>? AND o.state='completed'
 AND NOT EXISTS(SELECT 1 FROM review_round_completions done WHERE done.operation_id=p.operation_id)
-AND (p.state='dirty' OR (json_extract(e.body_json,'$.capture.review.Complete')=1 AND json_extract(e.body_json,'$.capture.review.Outcome')='completed' AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0))
+AND (p.state='dirty' OR NOT json_valid(e.body_json) OR (json_extract(` + evidenceJSON + `,'$.capture.review.Complete')=1 AND json_extract(` + evidenceJSON + `,'$.capture.review.Outcome')='completed' AND COALESCE(json_extract(` + adjudicationJSON + `,'$.finalized'),0)=0))
 ORDER BY p.operation_id LIMIT 64`
+
+const roundMissingSQL = `SELECT count(*) FROM review_comparison_proofs p
+JOIN review_round_operation_bindings b ON b.operation_id=p.operation_id
+WHERE p.project_id=? AND p.pull_number=? AND p.channel=? AND p.state='pending' AND p.evidence_id=''
+AND b.project_id=p.project_id AND b.pull_number=p.pull_number AND b.channel=p.channel AND b.epoch=? AND p.operation_id<>?`
 
 // Preserve full capture validation for terminal-but-unfinalized reservations.
 // No raw provider or review text is returned by this local read.
 func roundUnfinalizedOccupancy(ctx context.Context, tx *sql.Tx, c roundRecord, excluding string) (int64, error) {
+	pending, lost, err := roundUnfinalizedResults(ctx, tx, c, excluding)
+	return pending + lost, err
+}
+
+// roundUnfinalizedResults counts the lane's results that still wait for a
+// decision, and those that are missing or cannot be read. The latter count as
+// used rounds, because nothing can finalize them.
+func roundUnfinalizedResults(ctx context.Context, tx *sql.Tx, c roundRecord, excluding string) (count, lost int64, err error) {
 	q := newOccupancyQueries(tx)
 	defer q.close()
-	var count int64
+	err = tx.QueryRowContext(ctx, roundMissingSQL, c.ProjectID, c.PullNumber, c.Channel, c.Epoch, excluding).Scan(&lost)
+	if err != nil {
+		return 0, 0, err
+	}
 	if c.Channel == "cli" {
 		// The terminal transition validates the original positive subset before
 		// this reason is committed. Keep its bound slot until adjudication.
-		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM review_round_operation_bindings b
+		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM review_round_operation_bindings b
 JOIN review_operations o ON o.id=b.operation_id AND o.project_id=b.project_id
 JOIN review_execution_evidence e ON e.attempt_id=o.attempt_id AND e.operation_id=o.id AND e.project_id=o.project_id
 LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
 WHERE b.project_id=? AND b.pull_number=? AND b.channel=? AND b.epoch=? AND b.operation_id<>?
-AND o.state='failed' AND o.reason=? AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0`,
+AND o.state='failed' AND o.reason=? AND COALESCE(json_extract(`+adjudicationJSON+`,'$.finalized'),0)=0`,
 			c.ProjectID, c.PullNumber, c.Channel, c.Epoch, excluding, CLIUsablePartialReason).Scan(&count)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	}
 	// Separate state ranges retain index ordering without sorting retained history.
@@ -136,7 +152,7 @@ AND o.state='failed' AND o.reason=? AND COALESCE(json_extract(s.body_json,'$.fin
 		for {
 			rows, err := tx.QueryContext(ctx, roundUnfinalizedSQL, c.ProjectID, c.PullNumber, c.Channel, state, c.Epoch, excluding, after)
 			if err != nil {
-				return 0, err
+				return 0, 0, err
 			}
 			ids := []string{}
 			for rows.Next() {
@@ -151,28 +167,32 @@ AND o.state='failed' AND o.reason=? AND COALESCE(json_extract(s.body_json,'$.fin
 			}
 			rows.Close()
 			if err != nil {
-				return 0, err
-			}
-			if state == "dirty" && len(ids) != 0 {
-				return 0, roundUnavailable()
+				return 0, 0, err
 			}
 			for _, id := range ids {
+				after = id
+				if state == "dirty" {
+					lost++
+					continue
+				}
 				var occupied bool
-				if _, err := deriveComparisonProofWithOccupancy(ctx, q, c.ProjectID, id, &occupied); err != nil {
-					return 0, err
+				if _, err := deriveComparisonProofWithOccupancy(ctx, q, c.ProjectID, id, &occupied); storedRecordRefused(err) {
+					lost++
+					continue
+				} else if err != nil {
+					return 0, 0, err
 				}
 				if !occupied {
-					return 0, roundUnavailable()
+					return 0, 0, roundUnavailable()
 				}
 				count++
-				after = id
 			}
 			if len(ids) < 64 {
 				break
 			}
 		}
 	}
-	return count, nil
+	return count, lost, nil
 }
 
 // Original adoption carries earned progress; only a later explicit grant asks

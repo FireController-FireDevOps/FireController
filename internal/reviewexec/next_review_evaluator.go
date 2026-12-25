@@ -60,8 +60,6 @@ func (e *Engine) evaluateReadablePlan(ctx context.Context, q *sql.Tx, r Run, rep
 					return evaluatedReview{state: "held", reason: "repository_changed", plan: plan}, nil
 				}
 				return evaluatedReview{state: "held", reason: "source_obligations_pending", plan: plan}, nil
-			case "storage_unavailable":
-				return evaluatedReview{state: "held", reason: "source_obligations_unavailable", plan: plan}, nil
 			}
 		}
 		return evaluatedReview{}, err
@@ -69,19 +67,14 @@ func (e *Engine) evaluateReadablePlan(ctx context.Context, q *sql.Tx, r Run, rep
 	if plan.Pull.Merged {
 		return evaluatedReview{state: "complete", plan: plan}, nil
 	}
-	pending, err := pendingIncomingRoutes(ctx, q, r.ProjectID, plan.Pull.Number)
+	pending, err := readableIncomingRoutes(ctx, q, r.ProjectID, plan.Pull.Number)
 	if err != nil {
-		var failure *core.Error
-		if errors.As(err, &failure) && failure.Code == "storage_unavailable" {
-			e.noteUnreadable(r.ProjectID, plan.Pull.Number, "", err)
-			return evaluatedReview{state: "held", reason: "routed_findings_unavailable", plan: plan}, nil
-		}
 		return evaluatedReview{}, err
 	}
 	if policy.BlockReviewsOnIncomingFindings && pending > 0 {
 		return evaluatedReview{state: "held", reason: "routed_findings_pending", plan: plan}, nil
 	}
-	state, err := channelProgress(ctx, q, r.ProjectID, repo, plan.Pull.Number, r.Channel)
+	state, err := e.nextReviewProgress(ctx, q, r.ProjectID, repo, plan.Pull.Number, r.Channel)
 	if err != nil {
 		return evaluatedReview{}, err
 	}
@@ -226,11 +219,7 @@ func (e *Engine) evaluateNextReview(ctx context.Context, q *sql.Tx, r Run, repo 
 }
 
 func globalSourceHold(reason string) bool {
-	switch reason {
-	case "repository_changed", "source_obligations_unavailable":
-		return true
-	}
-	return false
+	return reason == "repository_changed"
 }
 
 // runNextReview preserves existing admission semantics and its zero-on-hold result.

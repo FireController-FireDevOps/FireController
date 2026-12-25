@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,8 +23,9 @@ import (
 // checks. It does this once per exact head; a new head whose reviews close
 // again gets its own run. The label comes off once the head's status is no
 // longer pending, so later pushes start quick again. A run that cannot be
-// started reaches the PR's review owner. See
-// docs/review-source.md#full-ci-on-review-close.
+// started reaches the PR's review owner. settings.review.full_ci_more adds
+// further workflow, label and status sets; each is handled on its own, keyed
+// by its status. See docs/review-source.md#full-ci-on-review-close.
 
 // FullCITarget is one queued PR head to look at.
 type FullCITarget struct {
@@ -80,8 +83,8 @@ type fullCIRecord struct {
 	lastError                string
 }
 
-// fullCI remembers each head's latest look, and which PRs carry the label
-// because of this process (project#pull -> head).
+// fullCI remembers each head's latest look per status, and which PRs carry
+// a label because of this process (project#pull|label -> head).
 var fullCI = struct {
 	last     map[string]fullCIRecord
 	labelled map[string]string
@@ -97,24 +100,46 @@ const (
 	fullCIReportOverdue = 4 * time.Hour
 )
 
-func fullCIKey(project string, pull int64, head string) string {
-	return restackKey(project, pull, head)
+// fullCIKey is project#pull@head|status: one look per head and full-CI set.
+func fullCIKey(project string, pull int64, head, status string) string {
+	return restackKey(project, pull, head) + "|" + status
 }
 
-func fullCIPullKey(project string, pull int64) string {
-	return fmt.Sprintf("%s#%d", project, pull)
+func fullCIPullKey(project string, pull int64, label string) string {
+	return fmt.Sprintf("%s#%d|%s", project, pull, label)
 }
 
 type fullCISettings struct{ workflow, label, status string }
 
-func readFullCISettings(ctx context.Context, tx *sql.Tx, project string) (fullCISettings, error) {
-	var out fullCISettings
-	for key, dst := range map[string]*string{settingsmodel.FullCIWorkflow: &out.workflow, settingsmodel.FullCILabel: &out.label, settingsmodel.FullCIStatus: &out.status} {
+// readFullCISets returns the project's full-CI sets: the one the three
+// settings name, when all are set, then each of settings.review.full_ci_more.
+// A further set that repeats an earlier label or status is left out.
+func readFullCISets(ctx context.Context, tx *sql.Tx, project string) ([]fullCISettings, error) {
+	var first fullCISettings
+	for key, dst := range map[string]*string{settingsmodel.FullCIWorkflow: &first.workflow, settingsmodel.FullCILabel: &first.label, settingsmodel.FullCIStatus: &first.status} {
 		setting, err := opvars.ReadSetting(ctx, tx, project, key)
 		if err != nil {
-			return fullCISettings{}, err
+			return nil, err
 		}
 		*dst = setting.Value
+	}
+	var out []fullCISettings
+	if first.enabled() {
+		out = append(out, first)
+	}
+	more, err := opvars.ReadSetting(ctx, tx, project, settingsmodel.FullCIMore)
+	if err != nil {
+		return nil, err
+	}
+	sets, err := settingsmodel.ParseFullCISets(more.Value)
+	if err != nil {
+		return nil, err
+	}
+	for _, set := range sets {
+		s := fullCISettings{workflow: set.Workflow, label: set.Label, status: set.Status}
+		if !slices.ContainsFunc(out, func(o fullCISettings) bool { return o.label == s.label || o.status == s.status }) {
+			out = append(out, s)
+		}
 	}
 	return out, nil
 }
@@ -130,8 +155,8 @@ type fullCICandidate struct {
 // fullCICandidates lists the heads due a look in one project: queued open
 // PRs whose reviews are closed, and PRs this process labelled.
 func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project string, repository int64, now time.Time) ([]fullCICandidate, error) {
-	settings, err := readFullCISettings(ctx, tx, project)
-	if err != nil || !settings.enabled() {
+	sets, err := readFullCISets(ctx, tx, project)
+	if err != nil || len(sets) == 0 {
 		return nil, err
 	}
 	config, _, err := readConfiguration(ctx, tx, project)
@@ -176,35 +201,41 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 	var due []fullCICandidate
 	for _, number := range numbers {
 		head := heads[number]
-		restacks.mu.Lock()
-		record, seen := fullCI.last[fullCIKey(project, number, head)]
-		_, labelled := fullCI.labelled[fullCIPullKey(project, number)]
-		restacks.mu.Unlock()
-		target := FullCITarget{ProjectID: project, RepositoryID: repository, PullNumber: number, Head: head,
-			Workflow: settings.workflow, Label: settings.label, Status: settings.status, Labelled: labelled}
-		if seen {
-			wait := fullCIRecheck
-			if record.outcome == "waiting" || record.outcome == "started" || record.outcome == "failed" {
-				wait = fullCIPendingRecheck
+		closed, read := false, false
+		for _, set := range sets {
+			restacks.mu.Lock()
+			record, seen := fullCI.last[fullCIKey(project, number, head, set.status)]
+			_, labelled := fullCI.labelled[fullCIPullKey(project, number, set.label)]
+			restacks.mu.Unlock()
+			target := FullCITarget{ProjectID: project, RepositoryID: repository, PullNumber: number, Head: head,
+				Workflow: set.workflow, Label: set.label, Status: set.status, Labelled: labelled}
+			if seen {
+				wait := fullCIRecheck
+				if record.outcome == "waiting" || record.outcome == "started" || record.outcome == "failed" {
+					wait = fullCIPendingRecheck
+				}
+				if record.outcome == "not_pending" && !labelled || now.Sub(record.at) < wait {
+					continue
+				}
 			}
-			if record.outcome == "not_pending" && !labelled || now.Sub(record.at) < wait {
+			if !read {
+				item, err := e.readRoundProgressItem(ctx, tx, project, number, roundProgressView{fixes: true}, false, incoming[number])
+				if storedRecordRefused(err) {
+					// Its own row can't be read; the other PRs still get their look.
+					e.noteUnreadable(project, number, "", err)
+					break
+				} else if err != nil {
+					return nil, err
+				}
+				closed, read = pullMergeReviewClosed(item, config.Channels), true
+			}
+			target.ReviewsClosed = closed
+			target.Rerun = target.ReviewsClosed && record.startedAt.IsZero()
+			if !target.ReviewsClosed && !labelled {
 				continue
 			}
+			due = append(due, fullCICandidate{target: target, capability: config.CapabilityID, projectName: name})
 		}
-		item, err := e.readRoundProgressItem(ctx, tx, project, number, roundProgressView{fixes: true}, false, incoming[number])
-		if storedRecordRefused(err) {
-			// Its own row can't be read; the other PRs still get their look.
-			e.noteUnreadable(project, number, "", err)
-			continue
-		} else if err != nil {
-			return nil, err
-		}
-		target.ReviewsClosed = pullMergeReviewClosed(item, config.Channels)
-		target.Rerun = target.ReviewsClosed && record.startedAt.IsZero()
-		if !target.ReviewsClosed && !labelled {
-			continue
-		}
-		due = append(due, fullCICandidate{target: target, capability: config.CapabilityID, projectName: name})
 	}
 	return due, nil
 }
@@ -284,7 +315,7 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 	if len(fullCI.last) > 4096 {
 		clear(fullCI.last)
 	}
-	key := fullCIKey(t.ProjectID, t.PullNumber, t.Head)
+	key := fullCIKey(t.ProjectID, t.PullNumber, t.Head, t.Status)
 	record := fullCI.last[key]
 	record.projectName, record.at = c.projectName, now
 	if err != nil {
@@ -297,7 +328,7 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 		return
 	}
 	record.outcome, record.lastError = outcome.Outcome, ""
-	pull := fullCIPullKey(t.ProjectID, t.PullNumber)
+	pull := fullCIPullKey(t.ProjectID, t.PullNumber, t.Label)
 	switch outcome.Outcome {
 	case "started":
 		record.startedAt = now
@@ -324,9 +355,13 @@ func fullCIBlocked(now time.Time) []BlockedPull {
 	restacks.mu.Lock()
 	defer restacks.mu.Unlock()
 	var out []BlockedPull
-	for key, record := range fullCI.last {
+	// One entry per head: a second overdue set adds its text to the first.
+	index := map[string]int{}
+	for _, key := range slices.Sorted(maps.Keys(fullCI.last)) {
+		record := fullCI.last[key]
 		project, rest, _ := strings.Cut(key, "#")
-		number, head, _ := strings.Cut(rest, "@")
+		number, rest, _ := strings.Cut(rest, "@")
+		head, status, _ := strings.Cut(rest, "|")
 		var pull int64
 		if _, err := fmt.Sscan(number, &pull); err != nil {
 			continue
@@ -340,14 +375,20 @@ func fullCIBlocked(now time.Time) []BlockedPull {
 			if record.lastError != "" {
 				why = "GitHub refused: " + record.lastError
 			}
-			text = fmt.Sprintf("Full CI not started: this PR's reviews closed %s ago but FireController could not start its full checks (%s). It keeps retrying. To start them yourself, add the full-CI label and rerun the PR's CI.", now.Sub(record.eligibleSince).Round(time.Minute), why)
+			text = fmt.Sprintf("Full CI not started (%s): this PR's reviews closed %s ago but FireController could not start its full checks (%s). It keeps retrying. To start them yourself, add the full-CI label and rerun the PR's CI.", status, now.Sub(record.eligibleSince).Round(time.Minute), why)
 		case record.outcome == "stale_merge":
-			text = "Full CI is for an older merge: this PR's base moved after its full checks ran, so they do not cover its current test merge, and rerunning that run would only repeat the old merge. Push to the PR, or retarget it to another branch and straight back, to run them on the current merge."
+			text = "Full CI is for an older merge (" + status + "): this PR's base moved after its full checks ran, so they do not cover its current test merge, and rerunning that run would only repeat the old merge. Push to the PR, or retarget it to another branch and straight back, to run them on the current merge."
 		case !record.startedAt.IsZero() && now.Sub(record.startedAt) >= fullCIReportOverdue:
-			text = fmt.Sprintf("Full CI not reported: FireController started this PR's full checks %s ago and the head's full-CI status is still pending. Check the PR's CI run.", now.Sub(record.startedAt).Round(time.Minute))
+			text = fmt.Sprintf("Full CI not reported (%s): FireController started this PR's full checks %s ago and the head's full-CI status is still pending. Check the PR's CI run.", status, now.Sub(record.startedAt).Round(time.Minute))
 		default:
 			continue
 		}
+		headKey := restackKey(project, pull, head)
+		if i, ok := index[headKey]; ok {
+			out[i].RestackConflict += " " + text
+			continue
+		}
+		index[headKey] = len(out)
 		out = append(out, BlockedPull{ProjectID: project, ProjectName: record.projectName, PullNumber: pull, Head: head, Reason: "full_ci_not_started", RestackConflict: text})
 	}
 	return out

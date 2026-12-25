@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type HealthIssue, type HealthIssueDetail, type HealthIssueList } from './api';
+import type { BackupHealth } from './backup-health-model';
 import { BrowserActionMemory } from './browser-actions';
 import { healthQueryKey } from './health-banner';
 import { applyConfirmedHealthResolution, HealthBrowsePanel, HealthPage } from './health-page';
@@ -46,6 +47,7 @@ function render(
   optionalFailed = false,
   baseVisible = true,
   computers?: Computer[],
+  backups: Partial<BackupHealth> = {},
 ) {
   const client = new QueryClient();
   const session = {
@@ -96,6 +98,13 @@ function render(
         status: 'error',
         error: new ApiError('storage_unavailable', 'Try again.', 503),
       });
+  client.setQueryData(['fc', undefined, undefined, project, 'backup-health'], {
+    version: 1,
+    checked_at: new Date().toISOString(),
+    local: { state: 'healthy' },
+    offsite: [],
+    ...backups,
+  });
   if (computers)
     client.setQueryData(['fc', undefined, undefined, project, 'computers'], { project_id: project, items: computers });
   try {
@@ -410,7 +419,13 @@ describe('Health tiles', () => {
     severity: 'warning',
     detail: '9% free.',
   };
-  const page = (issues: HealthIssue[], computers: Computer[], path = '', visible = true) =>
+  const page = (
+    issues: HealthIssue[],
+    computers: Computer[],
+    path = '',
+    visible = true,
+    backups?: Partial<BackupHealth>,
+  ) =>
     render(
       path,
       true,
@@ -424,6 +439,7 @@ describe('Health tiles', () => {
       false,
       visible,
       computers,
+      backups,
     );
   const tiles = (html: string) =>
     [
@@ -435,7 +451,12 @@ describe('Health tiles', () => {
   it('opens on the worst place and shows only that one', () => {
     const desk = place('desk', 'quiet', 'It went quiet. More about it.');
     const html = page([quiet, warning], [place('spare', 'ok'), desk]);
-    expect(tiles(html)).toEqual(['FireController: 1 warning', 'PC desk: Gone quiet *', 'PC spare: Fine']);
+    expect(tiles(html)).toEqual([
+      'FireController: 1 warning',
+      'Backups: Current',
+      'PC desk: Gone quiet *',
+      'PC spare: Fine',
+    ]);
     expect(html).toContain('<strong>It went quiet.</strong>');
     expect(html).toContain('<p>It may be off.</p>');
     expect(html).toMatch(new RegExp(`health/${quiet.id}"[^>]*>Open this issue`, 'u'));
@@ -446,13 +467,14 @@ describe('Health tiles', () => {
   it('puts FireController first when it has a critical issue, or is what the address asks about', () => {
     const critical = { ...open, subject: 'project_one main' };
     const html = page([critical, warning], [place('desk', 'worse')]);
-    expect(tiles(html)).toEqual(['FireController: 1 critical, 1 warning *', 'PC desk: Very tight']);
+    expect(tiles(html)).toEqual(['FireController: 1 critical, 1 warning *', 'Backups: Current', 'PC desk: Very tight']);
     expect(html).toContain('<h4>GitHub</h4>');
     expect(html).toContain('<h4>FireController’s server</h4>');
     expect(html).toContain('<strong>Branch CI is red (main)</strong>');
     expect(html).not.toContain('project_one');
     expect(tiles(page([warning], [place('desk', 'worse')], '?status=resolved'))).toEqual([
       'FireController: 1 warning *',
+      'Backups: Current',
       'PC desk: Very tight',
     ]);
     expect(tiles(page([warning], [place('desk', 'tight')]))[0]).toBe('FireController: 1 warning *');
@@ -461,15 +483,30 @@ describe('Health tiles', () => {
 
   it('shows an issue about a computer that is not listed', () => {
     const gone = page([quiet], [place('spare', 'ok')]);
-    expect(tiles(gone)).toEqual(['FireController: Fine *', 'PC spare: Fine']);
+    expect(tiles(gone)).toEqual(['FireController: Fine *', 'Backups: Current', 'PC spare: Fine']);
     expect(gone).toContain(quiet.detail);
     expect(gone).toContain('Nothing is wrong with FireController or its server.');
   });
 
   it('still shows the computers to someone who may not see the issues', () => {
     const html = page([open], [place('spare', 'ok'), place('desk', 'tight')], '', false);
-    expect(tiles(html)).toEqual(['PC desk: Tight *', 'PC spare: Fine']);
+    expect(tiles(html)).toEqual(['Backups: Current', 'PC desk: Tight *', 'PC spare: Fine']);
     expect(html).toContain('Health issues are unavailable in this project.');
     expect(html).not.toContain(open.detail);
+  });
+
+  it('keeps backup problems on the backups tile', () => {
+    const failed: HealthIssue = { ...warning, kind: 'backup_offsite', subject: 'b2', detail: 'The copy to B2 failed.' };
+    const html = page([failed], [place('desk', 'tight')]);
+    expect(tiles(html)).toEqual(['FireController: Fine', 'Backups: Needs attention *', 'PC desk: Tight']);
+    expect(html).toContain(failed.detail);
+    expect(html).toContain('On the server');
+    expect(tiles(page([failed, warning], []))[0]).toBe('FireController: 1 warning *');
+    expect(tiles(page([failed], [place('desk', 'worse')]))[2]).toBe('PC desk: Very tight *');
+    expect(tiles(page([{ ...failed, severity: 'critical' }, warning], [place('desk', 'worse')]))[1]).toBe(
+      'Backups: Needs attention *',
+    );
+    // A copy can be late before anything raises an issue.
+    expect(tiles(page([], [], '', true, { local: { state: 'overdue' } }))[1]).toBe('Backups: Overdue *');
   });
 });

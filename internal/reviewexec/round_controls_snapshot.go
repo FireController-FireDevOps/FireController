@@ -59,7 +59,7 @@ func ValidateRoundSnapshot(ctx context.Context, q EvidenceQuery) error {
 			return err
 		}
 		for _, v := range page {
-			if err := validateCumulativeRoundHistory(ctx, q, v.project, v.pull, v.channel, version); err != nil {
+			if err := PassReportedPull(ctx, validateCumulativeRoundHistory(ctx, q, v.project, v.pull, v.channel, version), v.project, v.pull); err != nil {
 				return err
 			}
 			project, pull, channel = v.project, v.pull, v.channel
@@ -122,13 +122,9 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, version int) er
 		if err != nil {
 			return err
 		}
-		type binding struct {
-			id, project, channel string
-			pull, epoch, grant   int64
-		}
-		page := []binding{}
+		page := []roundBinding{}
 		for rows.Next() {
-			var b binding
+			var b roundBinding
 			if err = rows.Scan(&b.id, &b.project, &b.pull, &b.channel, &b.epoch, &b.grant); err != nil {
 				break
 			}
@@ -142,55 +138,70 @@ func validateRoundBindings(ctx context.Context, q EvidenceQuery, version int) er
 			return err
 		}
 		for _, b := range page {
-			if !identifier.MatchString(b.id) || !roundScope(b.project, b.pull, b.channel) {
-				return roundUnavailable()
-			}
-			original, err := readRoundGrant(ctx, q, b.project, b.pull, b.channel, b.grant, b.epoch)
-			if err != nil {
+			if err := PassReportedPull(ctx, validateRoundBinding(ctx, q, b, version), b.project, b.pull); err != nil {
 				return err
-			}
-			expected, _, err := roundCompletionAuthority(ctx, q, b.project, b.id, version >= 6)
-			if err != nil {
-				return err
-			}
-			var actual string
-			var ordinal int64
-			err = q.QueryRowContext(ctx, `SELECT evidence_id,ordinal FROM review_round_completions WHERE operation_id=?`, b.id).Scan(&actual, &ordinal)
-			if expected == "" {
-				if !errors.Is(err, sql.ErrNoRows) {
-					if err != nil {
-						return err
-					}
-					return roundUnavailable()
-				}
-			} else if errors.Is(err, sql.ErrNoRows) {
-				// A recovered Hosted review finalizes without credit when its
-				// rounds had no room left (completeRoundControl), so it has no
-				// completion row. Any other finalized binding must have one.
-				operation, err := readOperation(ctx, q, b.project, b.id)
-				if err != nil {
-					return err
-				}
-				if operation.Reason != hostedRecoveredReason {
-					replaced, err := lateHostedCreditCoversReplacement(ctx, q, b.project, b.pull, b.epoch, b.id)
-					if err != nil {
-						return err
-					}
-					if !replaced {
-						return roundUnavailable()
-					}
-				}
-			} else if err != nil || actual != expected || ordinal <= original.Used {
-				if err != nil {
-					return err
-				}
-				return roundUnavailable()
 			}
 			last = b.id
 		}
 		if len(page) < 64 {
 			break
 		}
+	}
+	return nil
+}
+
+type roundBinding struct {
+	id, project, channel string
+	pull, epoch, grant   int64
+}
+
+func validateRoundBinding(ctx context.Context, q EvidenceQuery, b roundBinding, version int) error {
+	if !identifier.MatchString(b.id) || !roundScope(b.project, b.pull, b.channel) {
+		return roundUnavailable()
+	}
+	if fixed, err := fixedRoundRevision(ctx, q, b.project, b.pull, b.channel); err != nil || b.grant < fixed {
+		return err // Kept as it was found when the lane's rule started again.
+	}
+	original, err := readRoundGrant(ctx, q, b.project, b.pull, b.channel, b.grant, b.epoch)
+	if err != nil {
+		return err
+	}
+	expected, _, err := roundCompletionAuthority(ctx, q, b.project, b.id, version >= 6)
+	if err != nil {
+		return err
+	}
+	var actual string
+	var ordinal int64
+	err = q.QueryRowContext(ctx, `SELECT evidence_id,ordinal FROM review_round_completions WHERE operation_id=?`, b.id).Scan(&actual, &ordinal)
+	if expected == "" {
+		if !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				return err
+			}
+			return roundUnavailable()
+		}
+	} else if errors.Is(err, sql.ErrNoRows) {
+		// A recovered Hosted review finalizes without credit when its
+		// rounds had no room left (completeRoundControl), so it has no
+		// completion row. Any other finalized binding must have one.
+		operation, err := readOperation(ctx, q, b.project, b.id)
+		if err != nil {
+			return err
+		}
+		if operation.Reason != hostedRecoveredReason {
+			replaced, err := lateHostedCreditCoversReplacement(ctx, q, b.project, b.pull, b.epoch, b.id)
+			if err != nil {
+				return err
+			}
+			if !replaced {
+				return roundUnavailable()
+			}
+		}
+	} else if err != nil || actual != expected || ordinal <= original.Used {
+		if err != nil {
+			return err
+		}
+		return roundUnavailable()
 	}
 	return nil
 }

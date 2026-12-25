@@ -6,8 +6,9 @@ import { expect, it, vi } from 'vitest';
 import { AnswerSent, withAnswered } from './answered-questions';
 import { ApiError } from './api';
 import { BrowserActionMemory } from './browser-actions';
+import { JobFiles } from './job-files';
 import { JobQuestions, QuestionCount, UserInbox } from './job-questions';
-import type { MyQuestion, MyQuestions } from './types';
+import type { JobFile, MyQuestion, MyQuestions } from './types';
 import { WorkspaceContext } from './workspace';
 
 const question = (extra: Partial<MyQuestion> = {}): MyQuestion => ({
@@ -57,7 +58,10 @@ function render(
   const client = new QueryClient();
   if (value) client.setQueryData(['k', 'my-questions'], value);
   const session = {
-    api: { browserCapabilities: { allow_writes: writes } },
+    api: {
+      browserCapabilities: { allow_writes: writes },
+      jobFileUrl: (project: string, file: JobFile) => `/view/${project}/${file.id}`,
+    },
     project: { id: 'p' },
     actions,
     controller: new AbortController(),
@@ -372,4 +376,39 @@ it('lists a new reply under its job, with a way to answer and a way to clear it'
   const readOnly = render(<UserInbox />, mine({ replies }), { writes: false });
   expect(readOnly).toContain('New reply');
   expect(readOnly).not.toContain('>Mark as read</button>');
+});
+
+it('shows what an agent made with its question, and the rest on the job', () => {
+  const file = (id: string, extra: Partial<JobFile> = {}): JobFile => ({
+    id,
+    job_id: 'job_one',
+    question_id: '',
+    kind: 'picture',
+    caption: `Caption of ${id}`,
+    width: 390,
+    height: 844,
+    size: 9,
+    created_at: '2026-12-22T01:00:00Z',
+    ...extra,
+  });
+  const files = [
+    file('asked', { question_id: 'question_one' }),
+    file('page', { question_id: 'question_one', kind: 'page' }),
+    file('loose'),
+    file('older', { question_id: 'question_gone' }),
+  ];
+  const inbox = render(<UserInbox />, mine({ needs_answer: [question({ project_id: 'q' })], files }));
+  expect(inbox).toContain('src="/view/q/asked"');
+  expect(inbox).toMatch(/<iframe src="\/view\/q\/page"[^>]* sandbox=""/u);
+  expect(inbox.indexOf('Caption of page')).toBeLessThan(inbox.indexOf('>Blue</button>'));
+  expect(inbox).not.toContain('loose');
+  const job = { id: 'job_one', questions: [question()], files };
+  expect(render(<JobQuestions job={job} />, mine())).toContain('Caption of asked');
+  const rest = render(<JobFiles job={job} />, mine());
+  expect(rest).toContain('Caption of loose');
+  expect(rest).toContain('Caption of older');
+  expect(rest).not.toContain('Caption of asked');
+  // They open in the one popup the scheduling editors use.
+  expect(rest).toContain('<div class="review-scheduling-editor job-file-popup" popover="manual" role="dialog"');
+  expect(render(<JobFiles job={{ ...job, files: [] }} />, mine())).toBe('');
 });

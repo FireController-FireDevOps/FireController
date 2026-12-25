@@ -201,6 +201,9 @@ type PullSummary struct {
 	PriorityPromoted bool  `json:"priority_promoted,omitempty"`
 	ParentPullNumber int64 `json:"parent_pull_number,omitempty"`
 	ParentBaseMoved  bool  `json:"parent_base_moved,omitempty"`
+	// LongLivedBase is only in the website's queue topology: the base is one of
+	// the project's watched branches, so ParentPullNumber isn't a stack.
+	LongLivedBase bool `json:"long_lived_base,omitempty"`
 	// StackWaits is opt-in with merge status: the lanes held behind an
 	// earlier PR in the stack, from the scheduler's latest walk.
 	StackWaits []PullStackWait `json:"stack_waits,omitempty"`

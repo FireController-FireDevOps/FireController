@@ -28,15 +28,15 @@ Initial public-address resolution and snapshot loading use the same dimensionall
 
 This is the boundary of the short page and its published history. [Looking round](#looking-round-as-a-visitor) has its own table.
 
-| Area | Public when explicitly selected | Authenticated workspace only |
-| --- | --- | --- |
-| Project identity | Approved display name, tagline, description, headings, theme and external project links | Instance/project connection identifiers, private repository bindings, access and provider configuration |
-| Project map | Published workstream/return-point titles, descriptions, phases, status and approved links | Draft entries, unpublished revisions, internal triggers, import/source provenance and private links |
-| Progress and worker lanes | Approved public lane labels, assignment headlines, broad status and milestones | Worker/principal/session IDs, pause reasons, focus context, inbox counts, job briefs, full updates, checkpoints and private checklist/evidence content |
-| Review queue | Selected PR number, approved title, lifecycle, public GitHub link and stored observation time | Private repository destinations, executor settings, account quota, reservations and recovery diagnostics |
-| Review progression | Hosted and CLI rounds grouped separately, observed times, known duration, finalized found/accepted/routed counts and honest completeness labels | Raw captures, finding bodies, adjudication reasons/actors, routed fix details and private artifacts |
-| History | Explicitly published map/progress revisions and selected review-summary history | Prior private edits, drafts and author attribution |
-| Controls | Public navigation, stored-data refresh/reconnect and sign-in | Messages, seen/acknowledge, edits/settings, review requests, provider refresh, import, backup and access management |
+| Area                      | Public when explicitly selected                                                                                                                 | Authenticated workspace only                                                                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Project identity          | Approved display name, tagline, description, headings, theme and external project links                                                         | Instance/project connection identifiers, private repository bindings, access and provider configuration                                                |
+| Project map               | Published workstream/return-point titles, descriptions, phases, status and approved links                                                       | Draft entries, unpublished revisions, internal triggers, import/source provenance and private links                                                    |
+| Progress and worker lanes | Approved public lane labels, assignment headlines, broad status and milestones                                                                  | Worker/principal/session IDs, pause reasons, focus context, inbox counts, job briefs, full updates, checkpoints and private checklist/evidence content |
+| Review queue              | Selected PR number, approved title, lifecycle, public GitHub link and stored observation time                                                   | Private repository destinations, executor settings, account quota, reservations and recovery diagnostics                                               |
+| Review progression        | Hosted and CLI rounds grouped separately, observed times, known duration, finalized found/accepted/routed counts and honest completeness labels | Raw captures, finding bodies, adjudication reasons/actors, routed fix details and private artifacts                                                    |
+| History                   | Explicitly published map/progress revisions and selected review-summary history                                                                 | Prior private edits, drafts and author attribution                                                                                                     |
+| Controls                  | Public navigation, stored-data refresh/reconnect and sign-in                                                                                    | Messages, seen/acknowledge, edits/settings, review requests, provider refresh, import, backup and access management                                    |
 
 A familiar field name does not make its contents safe. PR titles, descriptions, worker labels and URLs may contain private information. The public DTO contains only approved public values; it never serializes the authenticated response and removes a few fields afterward. A shared project-read credential is not public access: it also grants access to private coordination.
 
@@ -64,14 +64,14 @@ A manager sets up the public page under **Settings > Public page**, signed in, w
 
 With one of these switches on, a signed-out visitor gets the real pages, read-only, in place of the short page. Each switch is off until a manager turns it on under **Settings > Public page**.
 
-| Switch | A visitor sees | Never sent |
-| --- | --- | --- |
-| Review queue and PR pages | Order, title, reviews, CI, scores, size, merge state, history | Limits, waits, buttons, routed findings, attempt details, who reviewed |
-| Findings from Hosted reviews | The finding, how serious it is, the commit that fixed it | Agents' reasons and proof notes |
-| Findings from CLI reviews | The same, once a commit fixed it. Until then the page only says it isn't fixed | The text of a finding that isn't fixed |
-| What changed | The note and when | The link to the job |
-| Jobs | Title, status, who has it, when it last moved; active and blocked jobs only | Brief, progress, checklist, questions, who made it, parked jobs |
-| Workers | Name, role, current and finished jobs; only workers with a role or a current job | About text, instructions, computer, wake details, inbox |
+| Switch                       | A visitor sees                                                                     | Never sent                                                                          |
+| ---------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Review queue and PR pages    | Order, place in each queue, title, reviews, CI, scores, size, merge state, history | Limits, waits, buttons, routed findings, attempt details, who reviewed              |
+| Findings from Hosted reviews | The finding, how serious it is, the commit that fixed it                           | Agents' reasons and proof notes                                                     |
+| Findings from CLI reviews    | The same, once a commit fixed it. Until then the page only says it isn't fixed     | The text of a finding that isn't fixed                                              |
+| What changed                 | The note and when                                                                  | The link to the job                                                                 |
+| Jobs                         | Title, status, who has it, when it last moved; active and blocked jobs only        | Brief, progress, checklist, questions, pictures and pages, who made it, parked jobs |
+| Workers                      | Name, role, current and finished jobs; only workers with a role or a current job   | About text, instructions, computer, wake details, inbox                             |
 
 A project's address opens on the first tab that is on: Review queue, Jobs, Workers, then What changed. There is no Project page for visitors yet, so the About text and links show only on the short page. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
 
@@ -138,7 +138,13 @@ For example, select one existing summary without repeating any unrelated public 
 {
   "expected_revision": 7,
   "job_refs": {
-    "upsert": [{ "key": "current-work", "job_id": "job_0123456789abcdef0123456789abcdef", "summary_revision": 2 }]
+    "upsert": [
+      {
+        "key": "current-work",
+        "job_id": "job_0123456789abcdef0123456789abcdef",
+        "summary_revision": 2
+      }
+    ]
   }
 }
 ```

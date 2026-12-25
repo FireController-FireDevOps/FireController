@@ -47,6 +47,7 @@ import { NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
+import { JobFiles } from './job-files';
 import { JobWriters } from './job-writers';
 import { JobFinish } from './job-finish';
 import { JobQuestions, UserInbox, useProjectQuestions } from './job-questions';
@@ -93,7 +94,6 @@ import { createAppearanceAcceptor, refreshProjectView } from './appearance-refre
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import { ConnectedApps, OAuthConsent } from './oauth';
-import { BackupHealthIndicator } from './backup-health';
 import { ProjectTabs } from './project-tabs';
 import { bannerFolded, FoldedHero, ProjectIdentityHero } from './project-hero';
 import { PublicSite, useVisit, VisitorOpening, visitorPath, VisitorWorkspace } from './visitor';
@@ -1090,7 +1090,6 @@ function PrivateApp() {
             FireController
           </a>
         </span>
-        {connected && <BackupHealthIndicator key={session.nonce} session={session} />}
       </footer>
     </PresentationContext.Provider>
   );
@@ -1812,6 +1811,7 @@ export function JobDetail() {
               <ApprovedWork job={job} />
             </div>
             <JobQuestions key={`questions-${jobId}`} job={job} />
+            <JobFiles job={job} />
             <JobFinish job={job} />
             <AskAboutThis key={`ask-${jobId}`} page="job" pageId={jobId} />
             <ContextualNotes key={`notes-${jobId}`} jobId={jobId} initialPage={job.notes} />

@@ -1,100 +1,112 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Session } from './workspace';
-import { backupHeadline, type BackupHealth, type BackupHealthRow } from './backup-health-model';
-import { RelativeTime } from './relative-time';
+import { DetailJoin } from './detail-separator';
+import { backupStatusStale, type BackupHealth, type BackupHealthRow, type BackupState } from './backup-health-model';
 import { refreshEvery, retryOverloaded } from './read-retry';
+import { RelativeTime } from './relative-time';
+import { useWorkspace } from './workspace';
 
-const stateLabels = {
-  healthy: 'Current',
-  running: 'In progress',
-  failed: 'Needs attention',
-  overdue: 'Overdue',
-  unconfigured: 'Not configured',
-  unknown: 'Status unavailable',
+const copyStates: Record<BackupState, [label: string, place: string]> = {
+  healthy: ['Current', 'ok'],
+  running: ['Running now', 'ok'],
+  failed: ['Failed', 'tight'],
+  overdue: ['Overdue', 'tight'],
+  unconfigured: ['Not set up', 'off'],
+  unknown: ['Unknown', 'off'],
 };
-function CopyStatus({ label, row }: { label: string; row: BackupHealthRow }) {
+
+function Copy({
+  name,
+  row,
+  healthy,
+  children,
+}: {
+  name: string;
+  row: BackupHealthRow;
+  healthy?: string;
+  children: ReactNode;
+}) {
+  const [label, place] = copyStates[row.state];
   return (
-    <li>
-      <strong>{label}</strong>
-      <span>{stateLabels[row.state]}</span>
-      {row.last_success_at && (
-        <span>
-          Snapshot <RelativeTime value={row.last_success_at} />
-        </span>
-      )}
-      {row.state === 'failed' && row.reason?.includes('retention') && <span>Older-copy cleanup needs attention</span>}
+    <li className={`backup-copy place-${place}`}>
+      <span className="health-pill">{(row.state === 'healthy' && healthy) || label}</span>
+      <span className="health-what">
+        <strong>{name}</strong>
+        <span>{children}</span>
+        {row.state === 'failed' && row.reason?.includes('retention') && (
+          <span>The backup worked, but clearing older copies didn’t.</span>
+        )}
+      </span>
     </li>
   );
 }
-export function dismissBackupHealth(details: HTMLDetailsElement) {
-  const document = details.ownerDocument;
-  const capture = { capture: true };
-  const outside = (event: Event) => {
-    if (details.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
-  };
-  const escape = (event: KeyboardEvent) => {
-    if (event.key !== 'Escape' || !details.open) return;
-    details.open = false;
-    details.querySelector('summary')?.focus();
-    event.preventDefault();
-  };
-  document.addEventListener('pointerdown', outside, capture);
-  document.addEventListener('click', outside, capture);
-  document.addEventListener('keydown', escape);
-  return () => {
-    document.removeEventListener('pointerdown', outside, capture);
-    document.removeEventListener('click', outside, capture);
-    document.removeEventListener('keydown', escape);
-  };
-}
-export function BackupHealthView({
+
+const when = (words: string, value?: string) =>
+  value && (
+    <>
+      {words} <RelativeTime value={value} />
+    </>
+  );
+
+/** Every backup copy and the last restore test, under whatever is wrong with them. */
+export function BackupCard({
   health,
-  unavailable = false,
-  now = Date.now(),
+  now,
+  loading,
+  tile,
+  children,
 }: {
   health?: BackupHealth;
-  unavailable?: boolean;
-  now?: number;
+  now: number;
+  loading: boolean;
+  tile: { state: string; text: string };
+  children?: ReactNode;
 }) {
-  const details = useRef<HTMLDetailsElement>(null);
-  useEffect(() => (details.current ? dismissBackupHealth(details.current) : undefined), []);
-  const headline = backupHeadline(health, unavailable, now);
-  const stale =
-    !health ||
-    unavailable ||
-    now - Date.parse(health.checked_at) > 120000 ||
-    Date.parse(health.checked_at) > now + 30000;
   return (
-    <details ref={details} className={`backup-health backup-health-${headline.tone}`}>
-      <summary>
-        <span className="backup-health-dot" aria-hidden="true" />
-        {headline.label}
-      </summary>
-      <div className="backup-health-details">
-        <h3 className="backup-health-heading">Backup status</h3>
-        {stale ? (
-          <p>Current status could not be checked.</p>
-        ) : (
-          <>
-            <ul>
-              <CopyStatus label="Local" row={health.local} />
-              {health.offsite.map((row, index) => (
-                <CopyStatus key={index} label={row.label} row={row} />
-              ))}
-            </ul>
-            {health.offsite.length === 0 && <p>Offsite status reporting is not configured.</p>}
-          </>
-        )}
-      </div>
-    </details>
+    <section className={`panel computer-card place-${tile.state}`} aria-label="Backups">
+      <header>
+        <h3>Backups</h3>
+        <span className="health-pill">{tile.text}</span>
+      </header>
+      {children}
+      {backupStatusStale(health, now) ? (
+        !loading && <p>FireController couldn’t check the backups just now.</p>
+      ) : (
+        <ul className="health-rows">
+          <Copy name="On the server" row={health.local}>
+            {when(health.local.state === 'failed' ? 'Last worked' : 'Last run', health.local.last_success_at) ??
+              'Hasn’t run yet'}
+          </Copy>
+          {health.offsite.map((row, index) => (
+            <Copy key={index} name={row.label} row={row}>
+              <DetailJoin
+                parts={[
+                  when('Last reached it', row.last_transfer_at),
+                  when('Holds everything up to', row.last_success_at) ?? 'No copy there yet',
+                ]}
+              />
+            </Copy>
+          ))}
+          {health.restore && (
+            <Copy name="Restore test" row={health.restore} healthy="Passed">
+              {when('Last passed', health.restore.last_success_at) ?? 'Hasn’t passed yet'}
+            </Copy>
+          )}
+        </ul>
+      )}
+      {health?.offsite.length === 0 && <p className="computer-line">No copies away from the server are set up.</p>}
+    </section>
   );
 }
+
 /** While a check is in flight the last known status keeps its age, so only a check that fails reads as unavailable. */
 export function backupStatusClock(health: BackupHealth | undefined, checking: boolean, now: number): number {
   return checking && health ? Math.min(now, Date.parse(health.checked_at)) : now;
 }
-export function BackupHealthIndicator({ session }: { session: Session }) {
+
+/** The recorded backup status. Any reader of the project sees it. */
+export function useBackups(): { health?: BackupHealth; now: number; loading: boolean } {
+  const { session } = useWorkspace();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000);
@@ -118,11 +130,9 @@ export function BackupHealthIndicator({ session }: { session: Session }) {
     document.addEventListener('visibilitychange', visible);
     return () => document.removeEventListener('visibilitychange', visible);
   }, [refetch]);
-  return (
-    <BackupHealthView
-      health={query.data}
-      unavailable={query.isError}
-      now={backupStatusClock(query.data, query.isFetching, now)}
-    />
-  );
+  return {
+    health: query.isError ? undefined : query.data,
+    now: backupStatusClock(query.data, query.isFetching, now),
+    loading: query.isPending,
+  };
 }

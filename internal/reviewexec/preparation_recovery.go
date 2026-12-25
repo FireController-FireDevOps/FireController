@@ -54,26 +54,14 @@ func (e *Engine) reconcilePreparingDrivers(ctx context.Context, drivers map[stri
 		return nil, err
 	}
 	for _, id := range ids {
-		a, err := readAttempt(ctx, e.store.DB(), id.project, id.attempt)
+		replayed, err := e.replayPreparation(ctx, drivers, id.project, id.attempt, id.operation)
 		if err != nil {
-			return nil, err
-		}
-		o, err := readOperationBase(ctx, e.store.DB(), id.project, id.operation)
-		if err != nil {
-			return nil, err
-		}
-		var replayed bool
-		for key, capability := range e.capabilities {
-			if capability.Fingerprint != o.CapabilityFingerprint || capability.Provider != a.Provider || capability.Account != a.Account {
-				continue
+			// A review with damaged records is left to the interruption pass,
+			// which reports it, so the service still starts.
+			if err = e.unlessUnreadable(ctx, err, id.operation); err != nil {
+				return nil, err
 			}
-			if driver, ok := drivers[key].(preparationRecoveryDriver); ok {
-				replayed = true
-				if err := driver.RecoverPreparation(ctx, o, a); err != nil {
-					return nil, err
-				}
-			}
-			break
+			continue
 		}
 		if !replayed && id.hasRecoveryEvidence {
 			// The ordinary interruption pass would cancel this undispatched
@@ -83,4 +71,25 @@ func (e *Engine) reconcilePreparingDrivers(ctx context.Context, drivers map[stri
 		}
 	}
 	return skipped, nil
+}
+
+func (e *Engine) replayPreparation(ctx context.Context, drivers map[string]Driver, project, attempt, operation string) (bool, error) {
+	a, err := readAttempt(ctx, e.store.DB(), project, attempt)
+	if err != nil {
+		return false, err
+	}
+	o, err := readOperationBase(ctx, e.store.DB(), project, operation)
+	if err != nil {
+		return false, err
+	}
+	for key, capability := range e.capabilities {
+		if capability.Fingerprint != o.CapabilityFingerprint || capability.Provider != a.Provider || capability.Account != a.Account {
+			continue
+		}
+		if driver, ok := drivers[key].(preparationRecoveryDriver); ok {
+			return true, driver.RecoverPreparation(ctx, o, a)
+		}
+		break
+	}
+	return false, nil
 }

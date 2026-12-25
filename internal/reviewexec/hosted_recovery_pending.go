@@ -17,7 +17,7 @@ JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id AN
 JOIN review_execution_config c ON c.project_id=o.project_id AND c.revision=o.configuration_revision
 WHERE o.state IN ('uncertain','active') AND o.channel='hosted'
 AND a.provider=? AND a.account=? AND o.capability_fingerprint=?
-AND json_extract(c.body_json,'$.capability_id')=?
+AND CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capability_id') END=?
 AND (a.state='uncertain' OR EXISTS(
  SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=a.id AND t.revision=a.revision AND t.state='active' AND t.reason IN ('trigger_recovered','supervisor_resumed') AND t.external_id=a.external_id
 )) LIMIT 257`
@@ -78,27 +78,23 @@ func (e *Engine) PendingHostedRecoveries(ctx context.Context, capabilityID strin
 		type target struct{ repository, pull int64 }
 		targets := map[target]bool{}
 		for _, candidate := range candidates {
-			a, err := readAttempt(ctx, tx, candidate.ProjectID, candidate.AttemptID)
-			if err != nil {
+			// A damaged review is reported and left out; the others are observed.
+			a, o, err := checkHostedRecovery(ctx, tx, candidate.HostedRecoveryCandidate, candidate.configuration, capabilityID)
+			if damaged, err := damagedRecord(ctx, err); err != nil {
 				return err
+			} else if damaged {
+				var operation string
+				if err := tx.QueryRowContext(ctx, `SELECT operation_id FROM review_execution_attempts WHERE id=?`, candidate.AttemptID).Scan(&operation); err != nil {
+					return err
+				}
+				e.skippedRunning(operation, true)
+				e.noteUnreadableOperation(ctx, tx, candidate.ProjectID, operation, errHostedRecordUnreadable)
+				continue
 			}
-			o, err := readOperation(ctx, tx, candidate.ProjectID, a.OperationID)
-			if err != nil {
-				return err
-			}
-			candidate.configuration, err = reviews.ResolveQueueConfiguration(ctx, tx, candidate.ProjectID, candidate.configuration)
-			if err != nil {
-				return err
-			}
-			var configuration Configuration
-			if !identifier.MatchString(candidate.ProjectID) || !hostedObservationID(candidate.AttemptID, "review_attempt_") || a.Revision < 2 || o.Revision < 1 || o.ConfigurationRevision < 1 || json.Unmarshal([]byte(candidate.configuration), &configuration) != nil || validateConfigurationShape(configuration) != nil || encoded(configuration) != candidate.configuration || *configuration.ExpectedRevision != o.ConfigurationRevision-1 || configuration.CapabilityID != capabilityID || configuration.Paused || !slices.Contains(configuration.Channels, "hosted") || !slices.Contains(configuration.Queue, o.PullNumber) {
+			if targets[target{a.Anchor.RepositoryID, a.Anchor.PullNumber}] {
 				return hostedRecoveryUnavailable()
 			}
-			// Full anchor, intent and final-evidence checks remain owned by the
-			// subsequent ReadHostedRecovery call, using this exact target identity.
-			if a.Anchor == nil || !validEvidenceAnchor(*a.Anchor) || a.Anchor.PullNumber != o.PullNumber || a.Anchor.CandidateSHA != o.HeadSHA || targets[target{a.Anchor.RepositoryID, a.Anchor.PullNumber}] {
-				return hostedRecoveryUnavailable()
-			}
+			e.skippedRunning(o.ID, false)
 			targets[target{a.Anchor.RepositoryID, a.Anchor.PullNumber}] = true
 			result = append(result, HostedRecoveryCandidate{ProjectID: candidate.ProjectID, OperationID: o.ID, AttemptID: candidate.AttemptID})
 		}
@@ -138,6 +134,32 @@ func (e *Engine) PendingHostedRecoveries(ctx context.Context, capabilityID strin
 		return nil, err
 	}
 	return result, nil
+}
+
+// checkHostedRecovery refuses a candidate whose own records are damaged.
+func checkHostedRecovery(ctx context.Context, tx *sql.Tx, candidate HostedRecoveryCandidate, stored, capabilityID string) (Attempt, Operation, error) {
+	a, err := readAttempt(ctx, tx, candidate.ProjectID, candidate.AttemptID)
+	if err != nil {
+		return Attempt{}, Operation{}, err
+	}
+	o, err := readOperation(ctx, tx, candidate.ProjectID, a.OperationID)
+	if err != nil {
+		return Attempt{}, Operation{}, err
+	}
+	resolved, err := reviews.ResolveQueueConfiguration(ctx, tx, candidate.ProjectID, stored)
+	if err != nil {
+		return Attempt{}, Operation{}, err
+	}
+	var configuration Configuration
+	if !identifier.MatchString(candidate.ProjectID) || !hostedObservationID(candidate.AttemptID, "review_attempt_") || a.Revision < 2 || o.Revision < 1 || o.ConfigurationRevision < 1 || json.Unmarshal([]byte(resolved), &configuration) != nil || validateConfigurationShape(configuration) != nil || encoded(configuration) != resolved || *configuration.ExpectedRevision != o.ConfigurationRevision-1 || configuration.CapabilityID != capabilityID || configuration.Paused || !slices.Contains(configuration.Channels, "hosted") || !slices.Contains(configuration.Queue, o.PullNumber) {
+		return Attempt{}, Operation{}, hostedRecoveryUnavailable()
+	}
+	// Full anchor, intent and final-evidence checks remain owned by the
+	// subsequent ReadHostedRecovery call, using this exact target identity.
+	if a.Anchor == nil || !validEvidenceAnchor(*a.Anchor) || a.Anchor.PullNumber != o.PullNumber || a.Anchor.CandidateSHA != o.HeadSHA {
+		return Attempt{}, Operation{}, hostedRecoveryUnavailable()
+	}
+	return a, o, nil
 }
 
 // AbandonedHostedCheck reads the original check binding after local settlement.

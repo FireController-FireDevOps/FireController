@@ -123,7 +123,7 @@ func executeRoles(ctx, parent context.Context, c *client.Client, in *rolesInvoca
 	case "set":
 		key := in.key
 		if key == "" {
-			if key, err = client.NewOperatorVariableKey(); err != nil {
+			if key, err = client.NewWriteKey(); err != nil {
 				return report(stderr, ExitConfig, "key_unavailable", "A fresh idempotency key could not be generated.", "Retry, or pass --key KEY.")
 			}
 		}

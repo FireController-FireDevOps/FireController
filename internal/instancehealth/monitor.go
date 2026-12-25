@@ -81,6 +81,9 @@ type Config struct {
 	// BranchCI returns the CI reader for a project's watched branches, or
 	// nil when the project has none; nil disables the branch CI check.
 	BranchCI func(context.Context, string) BranchCIReader
+	// UnreadableRecords diagnoses damaged review records, and which of the
+	// open issues' subjects are clean again; nil leaves them alone.
+	UnreadableRecords func(context.Context, []string) (reviewexec.UnreadableReport, error)
 	// RefusedWebhooks is the number of GitHub deliveries refused for good
 	// since start; nil when no webhook is configured.
 	RefusedWebhooks func() uint64
@@ -225,6 +228,13 @@ func (m *Monitor) Check(ctx context.Context) error {
 		return err
 	}
 	findings = append(findings, chat)
+	if m.config.UnreadableRecords != nil {
+		damaged, err := m.unreadableRecords(ctx)
+		if err != nil {
+			return err
+		}
+		findings = append(findings, damaged)
+	}
 	passed := finding{kind: ciPassedKind}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
 		passed, err = ciPasses(ctx, tx, now)

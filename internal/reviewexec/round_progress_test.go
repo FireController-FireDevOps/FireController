@@ -501,8 +501,8 @@ func TestRoundProgressLedgerOnlyStartupRecoveryInvalidatesAtomically(t *testing.
 	}
 	admissionSQL(t, f, `CREATE TRIGGER progress_recovery_event_failure BEFORE INSERT ON events WHEN NEW.event_type='review.operation_updated' BEGIN SELECT RAISE(ABORT,'fixture event failure'); END`)
 	before := roundTables(t, f) + policyState(t, f) + attemptState(t, f, preparing) + attemptState(t, f, posting)
-	if err := f.e.RecoverInterrupted(t.Context()); err == nil {
-		t.Fatal("failed invalidation allowed startup cancellation")
+	if err := f.e.RecoverInterrupted(t.Context()); err != nil {
+		t.Fatal("one review that can't be settled stopped the start", err)
 	}
 	if before != roundTables(t, f)+policyState(t, f)+attemptState(t, f, preparing)+attemptState(t, f, posting) {
 		t.Fatal("failed startup invalidation partially changed attempts or capacity")

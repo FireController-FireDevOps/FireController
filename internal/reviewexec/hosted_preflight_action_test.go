@@ -153,13 +153,18 @@ func TestHostedAllowanceFinalGuardRejectsInvalidCurrentBinding(t *testing.T) {
 		"authorization": {func(t *testing.T, f *attemptFixture, _ *Attempt) {
 			admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-writer-cred'`)
 		}, "forbidden"},
-		"pending completed evidence": {func(t *testing.T, f *attemptFixture, a *Attempt) { coverageSeedOperations(t, f, *a, 1, "completed") }, "review_evidence_pending"},
+		"missing completed evidence": {func(t *testing.T, f *attemptFixture, a *Attempt) { coverageSeedOperations(t, f, *a, 1, "completed") }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, a, _ := hostedActionFixture(t)
 			test.change(t, f, &a)
 			before := hostedAllowanceState(t, f, a)
-			attemptCode(t, f.e.VerifyHostedAction(t.Context(), attemptProject, a.ID, a.Revision, hostedActionSource(a)), test.code)
+			err := f.e.VerifyHostedAction(t.Context(), attemptProject, a.ID, a.Revision, hostedActionSource(a))
+			if test.code != "" {
+				attemptCode(t, err, test.code)
+			} else if err != nil {
+				t.Fatal("a result that was never saved held another review", err)
+			}
 			if hostedAllowanceState(t, f, a) != before {
 				t.Fatal("failed final guard changed state")
 			}

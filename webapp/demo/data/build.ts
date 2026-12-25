@@ -18,6 +18,7 @@ import type {
 } from '../../src/types';
 import type { NextReviewChannel } from '../../src/next-reviews';
 import type { ReviewRoundProgress } from '../../src/review-progress';
+import type { ReviewRecordHold } from '../../src/review-record-holds';
 
 export const demoNow = '2026-12-15T02:30:00Z';
 const nowMillis = Date.parse(demoNow);
@@ -117,6 +118,8 @@ export type DemoPull = {
   incoming?: number;
   /** A saved review record of this PR can’t be read. */
   unreadable?: true;
+  /** What such a record holds back, and the choices. */
+  recordHolds?: ReviewRecordHold[];
   runs: DemoRun[];
   attempts: ReviewAttemptItem[];
 };
@@ -193,6 +196,7 @@ type PullInput = {
   incoming?: number;
   /** A saved review record of this PR can’t be read. */
   unreadable?: true;
+  recordHolds?: ReviewRecordHold[];
   runs?: DemoRun[];
   attempts?: ReviewAttemptItem[];
 };
@@ -236,6 +240,7 @@ export function pull(at: string, input: PullInput): DemoPull {
     cli: lane('cli', input.cli),
     ...(input.incoming === undefined ? {} : { incoming: input.incoming }),
     ...(input.unreadable ? { unreadable: input.unreadable } : {}),
+    ...(input.recordHolds ? { recordHolds: input.recordHolds } : {}),
     runs,
     attempts,
   };

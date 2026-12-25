@@ -26,6 +26,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `DELETE /api/v1/projects/{project_id}` | private | manager | May act on an archived project. An exact receipt replay uses the credential and deleted project ID without a current project grant. |
 | `DELETE /api/v1/projects/{project_id}/browser-session` | private | public | Expires cookies using session selection and origin rules. A current grant is not required. |
 | `DELETE /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
+| `DELETE /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}` | client | write | |
 | `DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location` | client | write | |
 | `GET /api/v1` | client | read | A current credential suffices. No project grant is required. |
 | `GET /api/v1/client-bundles` | client | read | A current credential suffices. No project grant is required. |
@@ -60,6 +61,8 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checklist/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/checkpoints/latest` | client | read | |
+| `GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}` | client | read | |
+| `GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}/view` | private | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/jobs/{job_id}/log` | client | read | |
@@ -125,6 +128,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/reviews/queue-priority` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/queue-sorting` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/queue/active` | client | read | |
+| `GET /api/v1/projects/{project_id}/reviews/record-holds` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/rounds/progress` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/rounds/{pull_number}/{channel}` | client | read | |
 | `GET /api/v1/projects/{project_id}/reviews/routed-findings` | client | read | |
@@ -153,9 +157,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/milestones/{key}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/tracking/milestones/{key}/history/{revision}` | client | read | |
-| `GET /api/v1/projects/{project_id}/vars` | client | read | |
-| `GET /api/v1/projects/{project_id}/vars/{key}` | client | read | |
-| `GET /api/v1/projects/{project_id}/vars/{key}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/wake/attention` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
@@ -220,6 +221,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/cancel` | private | write | |
 | `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/resume` | private | write | |
 | `POST /api/v1/projects/{project_id}/jobs` | client | write | |
+| `POST /api/v1/projects/{project_id}/jobs/{job_id}/files` | client | write | |
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/entries` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/import` | private | manager | |
@@ -278,6 +280,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/scheduling` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue-priority` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/queue/edits` | client | write | |
+| `POST /api/v1/projects/{project_id}/reviews/record-holds/fix` | client | write | Only the worker that holds the project's coordinator role, or someone who manages the project. |
 | `POST /api/v1/projects/{project_id}/reviews/requests` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/rounds/adoption/apply` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/rounds/adoption/preview` | client | write | |
@@ -322,7 +325,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
 | `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
-| `PUT /api/v1/projects/{project_id}/vars/{key}` | private | manager | An instance-wide operator variable requires instance administration inside the mutation. |
 | `PUT /api/v1/projects/{project_id}/work-style` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/pause` | client | write | |
@@ -384,6 +386,9 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `job_checklist_item_update` | write | |
 | `job_checklist_read` | read | |
 | `job_checklist_replace` | write | |
+| `job_file_add` | write | |
+| `job_file_read` | read | |
+| `job_file_remove` | write | |
 | `job_history` | read | |
 | `job_log_read` | read | |
 | `job_primary_history` | read | |
@@ -508,6 +513,8 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `review_queue_remove` | write | |
 | `review_queue_reorder` | write | |
 | `review_queue_restore` | write | |
+| `review_record_fix` | write | Only the worker that holds the project's coordinator role, or someone who manages the project. |
+| `review_record_holds` | read | |
 | `review_request` | write | |
 | `review_round_adoption_apply` | write | |
 | `review_round_adoption_preview` | write | |
@@ -543,7 +550,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `tracking_batch` | write | |
 | `tracking_history` | read | |
 | `tracking_revision_read` | read | |
-| `var_read` | read | |
 | `wait_for_ci` | read | |
 | `wait_for_messages` | read | |
 | `wait_for_reviews` | read | |

@@ -17,6 +17,9 @@ func (e *Engine) RecordCLIProcessExit(ctx context.Context, project, attemptID st
 		return invalid()
 	}
 	return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if damaged, err := e.recordUnreadableProcessExit(ctx, tx, project, attemptID, ended); err != nil || damaged {
+			return err
+		}
 		a, err := readAttempt(ctx, tx, project, attemptID)
 		if err != nil {
 			return err

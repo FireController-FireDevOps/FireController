@@ -76,8 +76,11 @@ func TestCLIDraftProbeDamagedWaitDoesNotStarveOtherProject(t *testing.T) {
 				return reviewprovider.Repository{}, errors.New("source unavailable")
 			}}
 			driver := &draftWaitDriver{reader: reader}
+			driver.prepare = func(context.Context, Operation, Configuration, Attempt) (Preparation, error) {
+				return Preparation{}, sourceHold("synthetic_isolation_hold")
+			}
 			drivers := map[string]Driver{"test-capability": driver}
-			tables := []string{"review_operations", "review_execution_config", "review_execution_attempts", "review_operation_waits", "review_execution_transitions", "review_execution_reservations", "events", "receipts"}
+			tables := []string{"review_execution_config", "receipts"}
 			before := make(map[string]string)
 			for _, table := range tables {
 				before[table] = snapshotTable(t, f, table)
@@ -94,9 +97,11 @@ func TestCLIDraftProbeDamagedWaitDoesNotStarveOtherProject(t *testing.T) {
 			if reader.calls.Load() != 1 || !draftProbeClaimed(f.e, healthyID) || draftProbeClaimed(f.e, badID) {
 				t.Fatal("pre-claim damage starved another project's Draft probe", reader.calls.Load())
 			}
-			if driver.prepares.Load() != 0 || driver.calls.Load() != 0 {
-				t.Fatal("Draft selection authorized preparation or dispatch")
+			// The damaged request is filed again, and the new one is checked afresh.
+			if driver.calls.Load() != 0 || supervisorOperationState(t, f, healthyID) != "queued" {
+				t.Fatal("Draft selection authorized dispatch")
 			}
+			withdrawnAndFiledAgain(t, f, badID)
 			for _, table := range tables {
 				if before[table] != snapshotTable(t, f, table) {
 					t.Fatal("probe rotation changed retained history", table)

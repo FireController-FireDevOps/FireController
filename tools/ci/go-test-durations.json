@@ -830,7 +830,6 @@
     "TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive": 1.88,
     "TestUnknownReviewSubgroupPointsToOfflineSiblingHelp": 0.0,
     "TestUsageAndSelectionErrorsKeepStdoutClean": 0.0,
-    "TestVarsCLISetGetOverrideUnsetHistoryAndDoctor": 1.6,
     "TestVersionDoesNotNeedOrReadConfiguration": 0.0,
     "TestWakeClaimReadsTheChatItRunsIn": 0.0,
     "TestWorkStyleCommands": 0.0,
@@ -2556,20 +2555,15 @@
   "internal/opvars": {
    "seconds": 21.16,
    "tests": {
-    "TestAutoRestackSettingScopesValidationAndReplay": 1.32,
-    "TestCurrentVariableAndHistoryCursorRemainIndependentAfterAppend": 1.31,
-    "TestCurrentVariableSeekPreservesLatestAndAdmission": 1.83,
-    "TestDispatchSettingsCatalogResetAndHistory": 1.48,
-    "TestEffectiveIgnoresRetiredLatestRevisions": 1.89,
-    "TestExactVariableRetryReturnsOldReceiptAfterLaterUpdate": 1.28,
-    "TestInstanceValueOverrideAndUnset": 1.34,
-    "TestIntegerSettingsKeepTheirBoundsAndScopes": 1.28,
+    "TestAutoRestackSettingScopesValidationAndReplay": 1.46,
+    "TestCurrentSeeksTheLatestRevisionOfEachScope": 2.09,
+    "TestDispatchSettingsCatalogResetAndHistory": 1.67,
+    "TestIntegerSettingsKeepTheirBoundsAndScopes": 1.52,
     "TestOperationsHomeManagersChangeSiteWideSettings": 1.29,
-    "TestRoutineWakeIntervalIsBoundToAnActiveWorker": 1.32,
-    "TestSnapshotSeparatesTypedSettingsFromOpaqueCapacity": 1.57,
-    "TestSnapshotSeparatesUnsetFromInvalidStoredVariable": 1.27,
-    "TestValidationGuardAndBound": 1.63,
-    "TestWriteAuthorization": 1.28
+    "TestRoutineWakeIntervalIsBoundToAnActiveWorker": 1.56,
+    "TestSettingAndHistoryCursorRemainIndependentAfterAppend": 1.44,
+    "TestSnapshotKeepsSettingsAndFormerVariables": 1.91,
+    "TestSnapshotSeparatesResetFromInvalidStoredValue": 1.46
    }
   },
   "internal/opvarsmodel": {

@@ -63,6 +63,9 @@ func startReviewWorkers(ctx context.Context, execution *reviewexec.Engine, drive
 	// retained captures, so a decoder repair clears their lane holds without
 	// an agent. Best effort: a review that still cannot be read stays held.
 	go execution.RecoverUnreadHosted(workerCtx, diagnostics)
+	// Saved review records that cannot be read settle by themselves where
+	// FireController can tell what they held.
+	go execution.RunUnreadableSweep(workerCtx)
 	// Stacked PRs held on a moved or merged parent are restacked for
 	// projects where settings.review.auto_restack is effectively on.
 	go execution.RunRestacks(workerCtx, diagnostics)

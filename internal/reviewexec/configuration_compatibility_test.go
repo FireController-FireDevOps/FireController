@@ -200,9 +200,10 @@ func TestWaitingReviewRejectsDamagedConfigurationHistory(t *testing.T) {
 					t.Fatal("candidate history stopped the supervisor", err)
 				}
 				op, err := f.e.ReadOperation(t.Context(), f.scope(t, attemptProject, f.writer, false), request.ID)
-				if err != nil || op.State != "queued" || op.Reason != "" || op.Revision != request.Revision || op.ConfigurationRevision != 1 || op.AttemptID != "" {
+				if err != nil || op.Revision != request.Revision+1 || op.ConfigurationRevision != 1 || op.AttemptID != "" {
 					t.Fatal("storage damage became a normal configuration hold or changed original request", op, err)
 				}
+				withdrawnAndFiledAgain(t, f, request.ID)
 				if driver.prepares.Load() != 0 || driver.calls.Load() != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_attempts`) != 0 || attemptCount(t, f.store, `SELECT count(*) FROM review_execution_reservations`) != 0 {
 					t.Fatal("damaged history acquired capacity or invoked the provider")
 				}

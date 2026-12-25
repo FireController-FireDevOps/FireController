@@ -133,6 +133,15 @@ func TestPublicationClientActualPreviewReplayAndLostReceipt(t *testing.T) {
 	if replay, err := c.Unpublish(t.Context(), "disable-key", 2); err != nil || replay != unpublished || !reflect.DeepEqual(before, publicationClientCounts(t, f)) {
 		t.Fatal("unpublish recovery changed state", replay, err)
 	}
+	// An old approval replayed after withdrawal returns its receipt and stays private.
+	if replay, err := c.ApplyPublication(t.Context(), "first-key", preview.SHA256, input); err != nil || replay != receipt || !reflect.DeepEqual(before, publicationClientCounts(t, f)) {
+		t.Fatal("withdrawal changed exact replay", replay, err)
+	}
+	withdrawn := httptest.NewRecorder()
+	f.handler.ServeHTTP(withdrawn, httptest.NewRequest("GET", "/api/v1/public/projects/published-demo", nil))
+	if withdrawn.Code != 404 {
+		t.Fatal("replay republished a withdrawn project")
+	}
 	if f.providerCalls.Load() != providers {
 		t.Fatal("publication invoked provider work")
 	}

@@ -32,7 +32,7 @@ import {
 } from './data/build';
 import settings from './data/settings.json';
 import workStyles from './data/work-style.json';
-import { myQuestions, questionsOn } from './data/questions';
+import { filesOn, myQuestions, questionsOn } from './data/questions';
 import { gallery } from './data/gallery';
 import { publicProject, publicSnapshot } from './data/public';
 import { projects, switcherProjects } from './data/world';
@@ -241,6 +241,7 @@ function jobDetail(at: DemoProject, job: DemoJob): Job {
     notes: { items: notes.slice(0, 5), has_more: false },
     blockers: job.blockers ?? [],
     questions: questionsOn(jobID(at, job.key)),
+    files: filesOn(jobID(at, job.key)),
     ...(questionsOn(jobID(at, job.key)).length ? { asked_by: myQuestions.user! } : {}),
     finish: finishOf(at, job),
     ...(workOf(at, job) && { work: workOf(at, job) }),
@@ -762,6 +763,13 @@ function progressAnswer(at: DemoProject, query: URLSearchParams): DemoAnswer {
     ...(at.hostedCooldownUntil ? { hosted_cooldown_until: at.hostedCooldownUntil } : {}),
   });
 }
+function recordHoldsAnswer(at: DemoProject): DemoAnswer {
+  return ok({
+    items: at.pulls.flatMap((item) => item.recordHolds ?? []),
+    coordinator_asked: true,
+    can_fix: true,
+  });
+}
 const pausedPull = (at: DemoProject, number: number) => {
   const reason = at.pausedPulls?.[number];
   return {
@@ -1098,6 +1106,8 @@ function reviewAnswer(at: DemoProject, path: string[], query: URLSearchParams): 
       return ok(nextOf(at));
     case 'rounds':
       return progressAnswer(at, query);
+    case 'record-holds':
+      return recordHoldsAnswer(at);
     case 'scheduling':
       return ok({
         paused_pulls: Object.keys(at.pausedPulls ?? {}).map((number) => pausedPull(at, Number(number))),

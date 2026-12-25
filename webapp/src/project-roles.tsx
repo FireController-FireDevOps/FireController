@@ -94,7 +94,8 @@ export function ProjectRolesPanel({
       <div className="project-role">
         <div>
           <strong>{roleWords(role.role)}</strong>
-          {!mine && (
+          {/* A retired worker keeps its name on a role that nobody covers now. */}
+          {(!mine || role.state !== 'held') && (
             <p className="item-meta">
               {role.state === 'held' ? (
                 <span>

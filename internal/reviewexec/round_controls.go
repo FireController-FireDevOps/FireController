@@ -94,12 +94,12 @@ const roundSafeInteger int64 = 9007199254740991
 const roundPendingStates = `('queued','preparing','posting','active','uncertain')`
 
 const roundUnboundExecutionSQL = `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND o.state IN ` + roundPendingStates + ` AND NOT EXISTS(SELECT 1 FROM review_round_operation_bindings b WHERE b.operation_id=o.id))`
-const roundUnboundCaptureSQL = `SELECT p.operation_id,p.state FROM review_comparison_proofs p
+const roundUnboundCaptureSQL = `SELECT p.operation_id FROM review_comparison_proofs p
 LEFT JOIN review_execution_evidence e ON e.id=p.evidence_id AND e.project_id=p.project_id AND e.operation_id=p.operation_id
 LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
-WHERE p.project_id=? AND p.pull_number=? AND p.channel=? AND p.state IN ('dirty','pending')
+WHERE p.project_id=? AND p.pull_number=? AND p.channel=? AND p.state='pending'
 AND NOT EXISTS(SELECT 1 FROM review_round_operation_bindings b WHERE b.operation_id=p.operation_id)
-AND (p.state='dirty' OR (json_extract(e.body_json,'$.capture.review.Complete')=1 AND json_extract(e.body_json,'$.capture.review.Outcome')='completed' AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0)) LIMIT 1`
+AND json_extract(` + evidenceJSON + `,'$.capture.review.Complete')=1 AND json_extract(` + evidenceJSON + `,'$.capture.review.Outcome')='completed' AND COALESCE(json_extract(` + adjudicationJSON + `,'$.finalized'),0)=0`
 
 func roundUnavailable() error {
 	return core.Fail("storage_unavailable", "Stored review round controls are unavailable.", 500)
@@ -506,41 +506,51 @@ func roundUnboundOccupied(ctx context.Context, tx *sql.Tx, c roundRecord) (bool,
 JOIN review_execution_evidence e ON e.attempt_id=o.attempt_id AND e.operation_id=o.id AND e.project_id=o.project_id
 LEFT JOIN review_adjudication_state s ON s.evidence_id=e.id AND s.project_id=e.project_id
 WHERE o.project_id=? AND o.pull_number=? AND o.channel='cli' AND o.state='failed' AND o.reason=?
-AND COALESCE(json_extract(s.body_json,'$.finalized'),0)=0
+AND COALESCE(json_extract(`+adjudicationJSON+`,'$.finalized'),0)=0
 AND NOT EXISTS(SELECT 1 FROM review_round_operation_bindings b WHERE b.operation_id=o.id))`,
 			c.ProjectID, c.PullNumber, CLIUsablePartialReason).Scan(&pending)
 		if err != nil || pending {
 			return pending, err
 		}
 	}
-	var operation, state string
-	err := tx.QueryRowContext(ctx, roundUnboundCaptureSQL, c.ProjectID, c.PullNumber, c.Channel).Scan(&operation, &state)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	rows, err := tx.QueryContext(ctx, roundUnboundCaptureSQL, c.ProjectID, c.PullNumber, c.Channel)
 	if err != nil {
 		return false, err
 	}
-	if state == "dirty" {
-		return false, roundUnavailable()
+	var operations []string
+	for rows.Next() {
+		var operation string
+		if err = rows.Scan(&operation); err != nil {
+			break
+		}
+		operations = append(operations, operation)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		return false, err
 	}
 	// The derived ledger narrows the candidates; original authority still
-	// validates the complete capture and its pending finalization.
-	proof, err := deriveComparisonProof(ctx, tx, c.ProjectID, operation)
-	if err != nil {
-		return false, err
+	// validates the complete capture and its pending finalization. A result
+	// that cannot be read has ended and nothing can finalize it, so it does
+	// not refuse a new grant.
+	for _, operation := range operations {
+		var occupied bool
+		_, err := deriveComparisonProofWithOccupancy(ctx, tx, c.ProjectID, operation, &occupied)
+		if storedRecordRefused(err) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if !occupied {
+			return false, roundUnavailable()
+		}
+		return true, nil
 	}
-	if proof.evidence == "" {
-		return false, roundUnavailable()
-	}
-	evidence, adjudication, err := loadReviewAdjudication(ctx, tx, c.ProjectID, proof.evidence)
-	if err != nil {
-		return false, err
-	}
-	if adjudication.Finalized || !evidence.Capture.Review.Complete || evidence.Capture.Review.Outcome != "completed" {
-		return false, roundUnavailable()
-	}
-	return true, nil
+	return false, nil
 }
 
 func roundOccupied(ctx context.Context, tx *sql.Tx, c roundRecord, excluding string) (int64, error) {

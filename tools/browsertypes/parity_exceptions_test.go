@@ -25,6 +25,7 @@ var agentTypes = map[string]string{
 	"JobWriter":                     "JobWriter",
 	"JobQuestionReply":              "JobQuestionReply",
 	"JobQuestion":                   "JobQuestion",
+	"JobFile":                       "JobFile",
 	"QuestionReceipt":               "JobQuestionReceipt",
 	"JobLogEntry":                   "JobLogEntry",
 	"JobWork":                       "JobWork",
@@ -182,8 +183,9 @@ var handWrittenPairs = []struct{ name, pkg, goType, agent string }{
 
 // fieldExceptions are keyed "<side that lacks it> <website type>.<field>".
 var fieldExceptions = map[string]string{
-	"agents ReviewPullSummary.queue_position": "by design: page position; agents read the queue in order",
-	"agents ReviewQueue.head_position":        "by design: page position; agents read the queue in order",
+	"agents ReviewPullSummary.long_lived_base": "by design: tells the page which rows are not a stack; agents read base_ref and the watched branches",
+	"agents ReviewPullSummary.queue_position":  "by design: page position; agents read the queue in order",
+	"agents ReviewQueue.head_position":         "by design: page position; agents read the queue in order",
 }
 
 var websiteOnlyRoutes = map[string]string{
@@ -196,6 +198,7 @@ var websiteOnlyRoutes = map[string]string{
 	"POST page-questions/read":                               "by design: agents use the inbox (docs/page-questions.md)",
 	"GET my-questions":                                       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST my-questions/{question_id}/answers":                "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"GET jobs/{job_id}/files/{file_id}/view":                 "by design: what the website's pictures and frames load; agents read the file itself (docs/job-files.md)",
 	"POST my-profile":                                        "by design: only the signed-in user has these; agents read names with people_list (docs/job-questions.md)",
 	"GET question-devices":                                   "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices":                                  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
@@ -210,6 +213,7 @@ var websiteOnlyRoutes = map[string]string{
 
 // agentOnlyRoutes cover reads only: doing agent work through the website is not a goal.
 var agentOnlyRoutes = map[string]string{
+	"GET jobs/{job_id}/files/{file_id}":               "by design: the website opens the same file through its view address (docs/job-files.md)",
 	"GET people":                                      "by design: agents look names up to address a question; the website shows them where they matter",
 	"GET outbox/{worker_id}":                          "by design: each message shows in the recipient's inbox and its conversation",
 	"GET messages/{message_id}/delivery":              "by design: each message shows in the recipient's inbox and its conversation",
@@ -220,9 +224,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET tracking/*":                                  "gap: milestones and tracked items wait for the new project page (docs/tracking.md)",
 	"GET wake/report":                                 "by design: a count of wake causes for tuning noisy wakes; the worker page shows whether it can be woken (docs/worker-wake.md)",
 	"GET reviews/lanes/*":                             "by design: diagnostics behind the queue's next review and its reason",
-	"GET vars":                                        "gap: operator variables, which nobody has set; removing them waits for the user",
-	"GET vars/{key}":                                  "gap: operator variables, which nobody has set; removing them waits for the user",
-	"GET vars/{key}/history":                          "gap: operator variables, which nobody has set; removing them waits for the user",
 	"GET reviews/activity":                            "gap: review counts per hour",
 	"GET reviews/pulls/{pull_number}/following":       "by design: audit detail behind pages that show the current state",
 	"GET jobs/{job_id}/summary/history":               "by design: audit detail behind pages that show the current state",
@@ -261,8 +262,6 @@ var agentOnlyRoutes = map[string]string{
 // oneSidedOperations are on only one of the CLI and MCP.
 var oneSidedOperations = map[string]string{
 	"PagePicture":             "by design: on a computer with the repository, tools/pageshot takes the picture itself",
-	"SetOperatorVariable":     "by design: MCP has no variable write (docs/operator-variables.md)",
-	"OperatorVariableHistory": "by design: MCP has no variable write (docs/operator-variables.md)",
 	"EnrollCISuccessNotices":  "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
 	"WatchCIWithFailedTests":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
 	"PreviewMapImport":        "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
@@ -279,7 +278,6 @@ var dynamicAgentPaths = map[string][]string{
 	"ChangeHistoryCollection": {"POST history/collections/{}/cancel", "POST history/collections/{}/resume"},
 	"transition":              {"POST messages/{}/ack", "POST messages/{}/seen"},
 	"MarkMessages":            {"POST messages/ack", "POST messages/seen"},
-	"variableHistory":         {"GET vars/{}/history", "GET settings/{}/history"},
 	"setArchived":             {"POST archive", "POST restore"},
 	"reviewBatchControl":      {"POST reviews/evidence/{}/decisions/batch", "POST reviews/evidence/{}/fixes/batch"},
 	"reviewControl":           {"POST reviews/evidence/{}/decisions", "POST reviews/evidence/{}/fixes", "POST reviews/evidence/{}/corrections", "POST reviews/evidence/{}/operational-fixes", "POST reviews/evidence/{}/finalization"},
@@ -309,6 +307,5 @@ var unshownFields = map[string]string{
 	"ReviewSourceCISummary.selected_commit_sha":     "by design: the exact inputs of the CI verdict the page shows",
 	"ReviewSourceCISummary.merge_state":             "by design: the exact inputs of the CI verdict the page shows",
 	"ReviewSourceCISummary.satisfied":               "by design: the exact inputs of the CI verdict the page shows",
-	"BackupHealthRow.last_transfer_at":              "gap: when an offsite backup was copied",
 	"WorkerInbox.waiting_since":                     "by design: the list is already in this order",
 }
