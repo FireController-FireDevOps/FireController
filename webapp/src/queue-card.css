@@ -588,6 +588,10 @@
 .review-queue > .review-queue-schedule[aria-hidden="true"] {
   display: none;
 }
+/* Visitors have no scheduling, so the cards take the whole width. */
+.review-queue-group > .review-queue.review-queue-alone {
+  grid-column: 1/-1;
+}
 @media (min-width: 901px) {
   .review-queue-group {
     grid-template-columns: minmax(220px, 0.36fr) minmax(0, 1.64fr);
