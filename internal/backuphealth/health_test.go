@@ -35,7 +35,7 @@ func TestOffsiteHealthRunningUsesConfiguredTimeoutWhateverTheReportAge(t *testin
 			}
 		})
 	}
-	for _, state := range []string{"complete", "unchanged", "failed", "interrupted"} {
+	for _, state := range []string{"complete", "unchanged", WaitingForBackup, "failed", "interrupted"} {
 		m := base
 		m.AttemptState = state
 		before := Offsite(m, m.InstanceID, now)

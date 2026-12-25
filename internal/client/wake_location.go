@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
@@ -59,6 +60,61 @@ func ValidateWakeLocationClaim(c WakeLocationClaim) error {
 		}
 	}
 	return mutationValidation()
+}
+
+// WorkerContact says whether a worker has an agent connected now, and when
+// FireController last heard from it. The service remembers this for a short
+// time only, so a missing LastSeenAt means not heard from lately.
+type WorkerContact struct {
+	WorkerID   string  `json:"worker_id"`
+	Attached   bool    `json:"attached"`
+	LastSeenAt *string `json:"last_seen_at"`
+}
+
+// WorkerPresence carries the contact facts of the workers asked for.
+type WorkerPresence struct {
+	ProjectID     string          `json:"project_id"`
+	EvaluatedAt   string          `json:"evaluated_at"`
+	ObservedSince string          `json:"observed_since"`
+	Complete      bool            `json:"complete"`
+	Items         []WorkerContact `json:"items"`
+}
+
+// WorkerReach answers whether a worker can be woken and whether its agent is
+// connected now.
+type WorkerReach struct {
+	WakeLocation
+	Contact WorkerContact `json:"contact"`
+}
+
+// WorkerReach reads the wake location and the contact facts the website shows.
+func (c *Client) WorkerReach(ctx context.Context, selectedWorker ...string) (WorkerReach, error) {
+	location, err := c.WakeLocation(ctx, selectedWorker...)
+	if err != nil {
+		return WorkerReach{}, err
+	}
+	presence, err := c.WorkerPresence(ctx, location.WorkerID)
+	if err != nil {
+		return WorkerReach{}, err
+	}
+	return WorkerReach{WakeLocation: location, Contact: presence.Items[0]}, nil
+}
+
+func (c *Client) WorkerPresence(ctx context.Context, worker string) (WorkerPresence, error) {
+	if !validID(worker) {
+		return WorkerPresence{}, validation()
+	}
+	var value WorkerPresence
+	// last_seen_at is null for a worker not heard from, which the shared
+	// decoder refuses; the checks below cover the shape.
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("workers", "presence"), url.Values{"worker_ids": {worker}}, true, "", nil, http.StatusOK, false, &value, 4<<10, strictjson.Decode); err != nil {
+		return WorkerPresence{}, err
+	}
+	if value.ProjectID != c.identity.ProjectID || !controlTime(value.EvaluatedAt) || !controlTime(value.ObservedSince) ||
+		len(value.Items) != 1 || value.Items[0].WorkerID != worker || value.Items[0].LastSeenAt != nil && !controlTime(*value.Items[0].LastSeenAt) {
+		return WorkerPresence{}, invalidResponse()
+	}
+	return value, nil
 }
 
 func (c *Client) wakeLocationPath(worker string) []string {

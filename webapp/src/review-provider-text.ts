@@ -266,8 +266,9 @@ const htmlItemParts =
 function unwrapHTMLItem(text: string): string {
   if (!htmlItem.test(text)) return text;
   const references = new Map<string, string>();
-  let list = ''; // the open list's tag
-  let item = 0; // how many items it has so far
+  const lists: { ordered: boolean; items: number }[] = []; // the open lists, outermost first
+  let innerEnd = -1; // where the last list inside another one ended
+  const marker = (list: { ordered: boolean; items: number }) => (list.ordered ? `${list.items}. ` : '- ');
   return text
     .replace(/^\s*<li>/u, '')
     .replace(/<\/li>\s*$/u, '')
@@ -281,16 +282,24 @@ function unwrapHTMLItem(text: string): string {
         label: string,
         closing: string | undefined,
         tag: string | undefined,
+        at: number,
       ) => {
         if (part.startsWith('```')) return part;
         if (href !== undefined) return `[${label}](<${href}>)`;
-        if (tag === 'li' && list) {
-          if (closing) return '\n';
-          return list === 'ol' ? `${++item}. ` : '- ';
+        const open = lists.at(-1);
+        if (tag === 'li' && open) {
+          if (closing) return at === innerEnd ? '' : '\n';
+          open.items++;
+          const indent = lists.slice(0, -1).reduce((width, list) => width + marker(list).length, 0);
+          return ' '.repeat(indent) + marker(open);
         }
         if (tag === 'ol' || tag === 'ul') {
-          list = closing ? '' : tag;
-          item = 0;
+          if (!closing) return lists.push({ ordered: tag === 'ol', items: 0 }) > 1 ? '\n' : '\n\n';
+          lists.pop();
+          if (lists.length) {
+            innerEnd = at + part.length;
+            return '';
+          }
         }
         if (code === undefined) return '\n\n';
         const body = decodeReferences(code, references).replace(/\n$/u, '');

@@ -639,6 +639,19 @@ function workerAnswer(at: DemoProject, [selected, ...rest]: string[], query: URL
         paused: !!found.paused,
         reason: found.paused ?? '',
       });
+    case 'wake-location':
+      return ok(
+        found.retired || found.seen === null
+          ? { worker_id: selected, revision: 0 }
+          : {
+              worker_id: selected,
+              revision: 1,
+              ...(found.role === 'coordinator'
+                ? { kind: 'routine', target: id('trig', found.key) }
+                : { kind: found.role ? 'claude' : 'codex', host: 'workstation', target: id('chat', found.key) }),
+              claimed_at: ago(2 * days),
+            },
+      );
     case 'pause/history':
       return ok(
         paged(
@@ -1358,6 +1371,25 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
     case 'settings':
       return settingAnswer(at, rest, query);
     case 'roles':
+      if (rest[1] === 'history') {
+        const holder = at.workers.find((item) => item.role === rest[0]);
+        return ok({
+          role: rest[0],
+          items: holder
+            ? [
+                {
+                  revision: 1,
+                  worker_id: workerRef(at, holder.key),
+                  actor_id: actor,
+                  actor_worker_id: '',
+                  created_at: ago(9 * days),
+                },
+              ]
+            : [],
+          cursor: '',
+          has_more: false,
+        });
+      }
       return ok({
         items:
           at.reads.roles ??

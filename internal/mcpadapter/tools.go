@@ -551,7 +551,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				case "worker_pause_history":
 					value, err = service.WorkerPauseHistory(ctx, options, args.worker)
 				case "worker_wake_location_read":
-					value, err = service.WakeLocation(ctx, args.worker)
+					value, err = service.WorkerReach(ctx, args.worker)
 				case "worker_wake_location_claim":
 					value, err = service.ClaimWakeLocation(ctx, args.key, args.wakeLocation, args.worker)
 				case "worker_role_read":

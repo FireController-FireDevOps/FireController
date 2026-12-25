@@ -78,7 +78,8 @@ it('keeps four tabs in the phone bar and the others behind More', () => {
 it('opens Delivery and the review queue below the banner on a phone', () => {
   const { html } = tabs('', { phone: true });
   expect(html).toContain('href="/projects/lantern#delivery-title"');
-  expect(html).toContain('href="/projects/lantern/reviews#review-queue-head"');
+  // The queue's jump rides on the tap, so a reload of this address keeps the reader's place.
+  expect(html).toContain('href="/projects/lantern/reviews"');
 });
 
 it('says which tab is open, also when it is behind More', () => {

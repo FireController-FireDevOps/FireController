@@ -106,6 +106,12 @@ func TestGateUnsettled(t *testing.T) {
 			t.Errorf("%s/%s: %v", test.context, test.state, got)
 		}
 	}
+	for _, reason := range []string{"review_rounds_pending", "review_evidence_pending", HostedFindingsMissingReason, "review_operation_pending", "routed_findings_pending", "source_obligations_pending"} {
+		text, _ := MergeGateHoldText([]string{reason, "author_commits_unchecked"})
+		if status := "Held: PR #99999 — " + text + "."; len(status) > 140 || !strings.HasSuffix(text, ", its commits are still being checked") {
+			t.Errorf("%s: the status is %d long: %q", reason, len(status), status)
+		}
+	}
 	if text, failed := MergeGateHoldText([]string{"review_rounds_pending", "routed_findings_pending"}); text != "required reviews are still due, findings sent here from other PRs still need dealing with" || !failed {
 		t.Fatalf("%q %v", text, failed)
 	}
