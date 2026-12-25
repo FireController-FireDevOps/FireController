@@ -1,6 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { healthVisible, openHealthNotice, useHeaderPopover } from './health-banner';
+import { healthVisible, openHealthNotice, useHeaderPopover, useNoticePlacement } from './health-banner';
 import type { HealthIssueList } from './api';
 import { QuestionCount } from './job-questions';
 import { useProjectHeading } from './presentation-context';
@@ -113,7 +113,9 @@ export function ProjectTabs({
     settings: 'Settings',
   };
   const at = tabAt(home, pathname, reviewsSelected);
-  const notice = openHealthNotice(health);
+  // The Notices button is always in view on a phone and counts the same issues.
+  const counted = useNoticePlacement() === 'menu';
+  const notice = counted ? '' : openHealthNotice(health);
   const mark = notice && (
     <span className="health-mark">
       <span aria-hidden="true">!</span>

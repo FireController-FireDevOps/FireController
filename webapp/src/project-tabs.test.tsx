@@ -25,9 +25,12 @@ const unwell = {
   issues: [{ id: 'issue', kind: 'backup_offsite', severity: 'warning', state: 'open' }],
 } as unknown as HealthIssueList;
 
-function tabs(page: string, { phone = false, health = healthy, questions = 0 } = {}) {
+function tabs(page: string, { phone = false, notices = false, health = healthy, questions = 0 } = {}) {
   vi.stubGlobal('window', {
-    matchMedia: (query: string) => ({ matches: phone && query === '(max-width: 650px)' }),
+    matchMedia: (query: string) => ({
+      matches:
+        (phone && query === '(max-width: 650px)') || (notices && query === '(min-width: 375px) and (max-width: 650px)'),
+    }),
   });
   const client = new QueryClient();
   client.setQueryData(['k', 'my-questions'], { needs_answer_count: questions });
@@ -104,6 +107,12 @@ it('shows the Inbox number and an open Health issue without opening anything', (
   expect(summary).toContain('1 instance health issue is open');
   expect(tabs('', { health: unwell }).html).toContain('1 instance health issue is open');
   expect(tabs('', { phone: true }).html).not.toContain('health-mark');
+});
+
+it('leaves the Health mark to the Notices button where a phone has one', () => {
+  const { html, behind } = tabs('', { phone: true, notices: true, health: unwell });
+  expect(behind).toContain('Health');
+  expect(html).not.toContain('health-mark');
 });
 
 it('leaves Health out for people who may not see it', () => {

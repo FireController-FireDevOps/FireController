@@ -141,7 +141,7 @@ function subscribePlacement(change: () => void) {
   };
 }
 export function useNoticePlacement(): NoticePlacement {
-  return useSyncExternalStore(subscribePlacement, currentPlacement, () => 'bars');
+  return useSyncExternalStore(subscribePlacement, currentPlacement, currentPlacement);
 }
 
 /** Closes a header overlay on Escape (focus back on its trigger) or an outside click. */
