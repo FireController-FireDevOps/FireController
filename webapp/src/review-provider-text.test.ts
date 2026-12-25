@@ -1187,6 +1187,12 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
     expect(value.rationale).toBe('Render `<div>` &lt;script&gt; here, see [the guide](<guide.md#x>).\n\nAfter.');
   });
 
+  it('keeps a list inside a list, and the outer list after it', () => {
+    const source =
+      '<li><div>Steps:</div>\n<ol>\n<li>One\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</li>\n<li>Two</li>\n</ol>\n<div>End</div></li>';
+    expect(reviewProviderText(source, '').full).toBe('Steps:\n\n1. One\n   - a\n   - b\n2. Two\n\nEnd');
+  });
+
   it('shows HTML lists as lists', () => {
     // The shape of Hosted finding 4 on #237, 24 Dec 2026, shortened.
     const source = [
