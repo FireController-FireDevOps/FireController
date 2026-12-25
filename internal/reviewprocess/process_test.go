@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewworkspace"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewworkspace"
 )
 
 type processFixture struct {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // Actions selectors use JSON Schema integers (e.g. 2.0 or 2e0).

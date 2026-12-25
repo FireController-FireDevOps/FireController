@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/projectmap"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
 func TestMapSectionReadOrderAndEmptyLinksWire(t *testing.T) {

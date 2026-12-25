@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 const maxExternalRoundMembers = 10

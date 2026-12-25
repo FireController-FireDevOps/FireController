@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // Three admitted summaries, including escaped coverage limits, fit below 512 KiB.

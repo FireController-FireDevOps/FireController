@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/reviewtiers"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewtiers"
 )
 
 func TestConfigurePolicyTierExtensionIsAtomicAndLegacyReplacementClearsIt(t *testing.T) {

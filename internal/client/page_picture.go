@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"net/url"
 
-	"github.com/benhook1013/FireController/internal/pagepicturemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
 )
 
 func ValidatePagePicture(r pagepicturemodel.Request) error {

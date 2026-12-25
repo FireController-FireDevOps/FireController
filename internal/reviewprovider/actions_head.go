@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/gitref"
+	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 )
 
 // namedRunPull records a single explicit Actions association. Missing, malformed,

@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/privateartifact"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/privateartifact"
 )
 
 type publicationPreparedReceipt struct {

@@ -18,11 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/backup"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/historycollect"
-	"github.com/benhook1013/FireController/internal/presentation"
-	"github.com/benhook1013/FireController/internal/server"
+	"github.com/FireController-FireDevOps/FireController/internal/backup"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
+	"github.com/FireController-FireDevOps/FireController/internal/presentation"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func historyCollectionDaemonSource(t *testing.T) activationCommandFixture {

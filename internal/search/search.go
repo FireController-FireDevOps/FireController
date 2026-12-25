@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Kinds are the record kinds a search covers, in the order results list them.

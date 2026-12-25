@@ -3,7 +3,7 @@ package cli
 import (
 	"os"
 
-	"github.com/benhook1013/FireController/internal/privateartifact"
+	"github.com/FireController-FireDevOps/FireController/internal/privateartifact"
 )
 
 func createHistoryExportFile(dir string) (*os.File, error) {

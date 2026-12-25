@@ -1,6 +1,6 @@
 package reviewruntime
 
-import "github.com/benhook1013/FireController/internal/reviewexec"
+import "github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 
 // Retained waits retry the same comparison, not newly discovered source.
 func sameHostedRetryComparison(baseline, current reviewexec.Anchor) bool {

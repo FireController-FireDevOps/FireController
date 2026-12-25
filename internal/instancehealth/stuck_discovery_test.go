@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 )
 
 func TestStuckDiscoveryDoesNotStarveLaterOperation(t *testing.T) {

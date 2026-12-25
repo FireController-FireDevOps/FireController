@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 

@@ -13,9 +13,9 @@ import (
 
 	"modernc.org/sqlite"
 
-	"github.com/benhook1013/FireController/internal/coordimport"
-	"github.com/benhook1013/FireController/internal/coordimportmodel"
-	"github.com/benhook1013/FireController/internal/fixturestore"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 )
 
 // Hiding concrete transaction identity intentionally selects the unchanged path.

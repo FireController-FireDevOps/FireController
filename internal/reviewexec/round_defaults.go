@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 
-	"github.com/benhook1013/FireController/internal/reviewtiers"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewtiers"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type RoundBounds struct {

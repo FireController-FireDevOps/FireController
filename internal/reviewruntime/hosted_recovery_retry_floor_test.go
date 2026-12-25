@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestHostedRecoveryRetryPreservesProvenFloor(t *testing.T) {

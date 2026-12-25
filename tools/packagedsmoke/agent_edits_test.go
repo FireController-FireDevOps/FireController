@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

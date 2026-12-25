@@ -12,7 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/benhook1013/FireController/internal/healthidentity"
+	"github.com/FireController-FireDevOps/FireController/internal/healthidentity"
 )
 
 var healthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)

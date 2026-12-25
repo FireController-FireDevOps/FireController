@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // RecoverRetainedCLI finishes only the local publication and settlement of an

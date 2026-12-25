@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"net/url"
 
-	"github.com/benhook1013/FireController/internal/jobblocker"
-	"github.com/benhook1013/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // JobWaitView includes the current job and its typed live waits in one read.

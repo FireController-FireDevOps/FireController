@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 func TestExistingManagementOfficialSDKNativePublicationAndCurrentAuthority(t *testing.T) {

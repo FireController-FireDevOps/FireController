@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // namedWaitObservations keeps both independent reads within a single CI budget.

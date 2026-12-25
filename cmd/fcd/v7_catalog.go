@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"strings"
 
-	"github.com/benhook1013/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 func applyV7Catalog(ctx context.Context, tx *sql.Tx, template catalogReader, source, target []catalogObject) error {

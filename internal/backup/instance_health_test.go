@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 )
 
 func TestInstanceHealthStorageSurvivesBackupAndRestore(t *testing.T) {

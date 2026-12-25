@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 

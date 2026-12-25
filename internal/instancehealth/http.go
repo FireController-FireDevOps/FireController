@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/healthidentity"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/healthidentity"
 )
 
 var issueIDPattern = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)

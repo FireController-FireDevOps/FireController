@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // NamedCIWatchReaderPin is the server-selected exact reader binding. It is

@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/opvars"
-	"github.com/benhook1013/FireController/internal/tracking"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 )
 
 func TestPresentOperatorAndTrackingInventoryRoundTrip(t *testing.T) {

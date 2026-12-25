@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
-	"github.com/benhook1013/FireController/internal/core"
-	"github.com/benhook1013/FireController/internal/presentationmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
 )
 
 // octet_length measures stored bytes in SQLite's database encoding. Use a

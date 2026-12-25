@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	h "github.com/benhook1013/FireController/internal/adoptionholds"
-	m "github.com/benhook1013/FireController/internal/adoptionholdsmodel"
+	h "github.com/FireController-FireDevOps/FireController/internal/adoptionholds"
+	m "github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
 )
 
 func retargetRoute(t *testing.T, f *fixture, targets []int64, evidence []string) string {

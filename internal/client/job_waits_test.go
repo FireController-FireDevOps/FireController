@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
 func TestJobWithBlockersPreservesStrictUnderlyingRead(t *testing.T) {

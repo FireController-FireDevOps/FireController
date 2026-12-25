@@ -1,6 +1,6 @@
 package backuphealth
 
-import "github.com/benhook1013/FireController/internal/strictjson"
+import "github.com/FireController-FireDevOps/FireController/internal/strictjson"
 
 // ReadRestoreProof reads one explicitly selected bounded private report.
 // It never discovers reports or reads archive members.

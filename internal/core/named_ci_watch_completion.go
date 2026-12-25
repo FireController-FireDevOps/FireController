@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 // NamedCIWatchCompletion describes the message to publish in the same

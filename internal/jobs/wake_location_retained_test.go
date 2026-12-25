@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestWorkerCanMaintainRetainedCodexLocation(t *testing.T) {

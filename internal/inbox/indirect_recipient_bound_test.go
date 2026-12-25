@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func TestIndirectJobRecipientMustFitStoredInboxIdentity(t *testing.T) {

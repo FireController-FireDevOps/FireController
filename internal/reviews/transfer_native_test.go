@@ -7,7 +7,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/benhook1013/FireController/internal/apiroutes"
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"testing"
 )
 

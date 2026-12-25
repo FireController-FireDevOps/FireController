@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/pagepicturemodel"
+	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
 )
 
 func TestRemoteProviderWaitAdmissionExcludesSetupAllowance(t *testing.T) {

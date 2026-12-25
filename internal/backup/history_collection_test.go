@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/historycollect"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
@@ -293,7 +293,7 @@ func TestHistoryCollectionBundleCancellationIsUnavailable(t *testing.T) {
 	bundle := restoreBundle(t, f)
 	base, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	ctx := &historyScanCancellation{Context: base, cancel: cancel, phase: "github.com/benhook1013/FireController/internal/historycollect.ValidateSnapshot"}
+	ctx := &historyScanCancellation{Context: base, cancel: cancel, phase: "github.com/FireController-FireDevOps/FireController/internal/historycollect.ValidateSnapshot"}
 	_, err := Inspect(ctx, bundle.Path)
 	if !ctx.fired.Load() {
 		t.Fatal("collection validator was not interrupted", err)

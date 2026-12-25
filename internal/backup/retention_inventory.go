@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 func validateRetentionMetadata(ctx context.Context, db sqlReader, reviewsVersion int) error {

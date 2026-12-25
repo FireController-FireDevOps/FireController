@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/presentation"
+	"github.com/FireController-FireDevOps/FireController/internal/presentation"
 )
 
 func TestWorkerCursorValidationPrecedesAppearanceRead(t *testing.T) {

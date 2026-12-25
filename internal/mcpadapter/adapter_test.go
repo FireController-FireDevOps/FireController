@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/mcpadapter"
-	"github.com/benhook1013/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

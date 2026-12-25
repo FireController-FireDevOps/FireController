@@ -7,8 +7,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cimodel"
-	"github.com/benhook1013/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 type NamedCIWatchCandidate struct {

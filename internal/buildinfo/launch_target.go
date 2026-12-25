@@ -44,7 +44,7 @@ func launchTarget(path string, read func(io.ReaderAt) (*debug.BuildInfo, error))
 		return Source{}, false
 	}
 	info, err := read(io.NewSectionReader(file, 0, stat.Size()))
-	if err != nil || info == nil || info.Path != "github.com/benhook1013/FireController/cmd/"+name {
+	if err != nil || info == nil || info.Path != "github.com/FireController-FireDevOps/FireController/cmd/"+name {
 		return Source{}, false
 	}
 	revision, state := source(info.Settings)

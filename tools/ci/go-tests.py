@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DURATIONS = Path(__file__).with_name("go-test-durations.json")
-MODULE = "github.com/benhook1013/FireController"
+MODULE = "github.com/FireController-FireDevOps/FireController"
 SHARDS = 12
 BACKUP = MODULE + "/internal/backup"
 # Only packages already sharded on main are eligible for test-level splitting.

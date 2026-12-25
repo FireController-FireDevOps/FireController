@@ -19,7 +19,7 @@ func TestLaunchTargetReadsOnlyBoundedExecutableProvenance(t *testing.T) {
 	}
 	commit := strings.Repeat("a", 40)
 	validMetadata := func() *debug.BuildInfo {
-		return &debug.BuildInfo{Path: "github.com/benhook1013/FireController/cmd/fcmcp", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: commit}, {Key: "vcs.modified", Value: "false"}}}
+		return &debug.BuildInfo{Path: "github.com/FireController-FireDevOps/FireController/cmd/fcmcp", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: commit}, {Key: "vcs.modified", Value: "false"}}}
 	}
 	metadata := validMetadata()
 	reads := 0
@@ -122,7 +122,7 @@ func TestLaunchTargetPreservesStableDirectoryLink(t *testing.T) {
 		if string(body) == "two" {
 			rev = strings.Repeat("b", 40)
 		}
-		return &debug.BuildInfo{Path: "github.com/benhook1013/FireController/cmd/fc", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: rev}, {Key: "vcs.modified", Value: "false"}}}, nil
+		return &debug.BuildInfo{Path: "github.com/FireController-FireDevOps/FireController/cmd/fc", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: rev}, {Key: "vcs.modified", Value: "false"}}}, nil
 	}
 	first, ok := launchTarget(path, read)
 	if !ok {
@@ -147,7 +147,7 @@ func TestLaunchTargetPreservesStableDirectoryLink(t *testing.T) {
 		if body, err := io.ReadAll(io.NewSectionReader(selected, 0, 1<<20)); err != nil || string(body) != "two" {
 			t.Fatal("selected another binary link target")
 		}
-		return &debug.BuildInfo{Path: "github.com/benhook1013/FireController/cmd/fc", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: second.Revision}, {Key: "vcs.modified", Value: "false"}}}, nil
+		return &debug.BuildInfo{Path: "github.com/FireController-FireDevOps/FireController/cmd/fc", Settings: []debug.BuildSetting{{Key: "vcs.revision", Value: second.Revision}, {Key: "vcs.modified", Value: "false"}}}, nil
 	})
 	if !ok || got != second {
 		t.Fatal("stable final binary link unavailable", got, ok)

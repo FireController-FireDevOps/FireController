@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/benhook1013/FireController/internal/cli"
-	"github.com/benhook1013/FireController/internal/client"
-	"github.com/benhook1013/FireController/internal/privateartifact"
-	"github.com/benhook1013/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/cli"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/privateartifact"
+	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 )
 
 const publicationCLIInput = `{"expected_revision":0,"enabled":true,"manifest":{"slug":"public-cli","presentation":{"name":"Approved CLI <literal>"},"description":"Approved project description"}}`

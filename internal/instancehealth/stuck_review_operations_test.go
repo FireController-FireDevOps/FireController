@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/benhook1013/FireController/internal/healthidentity"
+	"github.com/FireController-FireDevOps/FireController/internal/healthidentity"
 )
 
 func TestTypedStuckFaultUsesRetainedIdentity(t *testing.T) {
