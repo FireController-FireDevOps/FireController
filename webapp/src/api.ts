@@ -4251,6 +4251,7 @@ export class Api {
     if (path === this.projectRoute('')) headers.set('X-FC-Project-Published', '1');
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');
     if (path.startsWith(this.projectRoute('jobs/'))) {
+      headers.set('X-FC-Job-Writers', '2');
       headers.set('X-FC-Job-Questions', '1');
       headers.set('X-FC-Job-People', '1');
       headers.set('X-FC-Job-Finish', '1');

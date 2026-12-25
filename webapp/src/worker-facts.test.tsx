@@ -1,0 +1,31 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
+import { expect, it, vi } from 'vitest';
+import { JobWriters } from './job-writers';
+import type { Job } from './types';
+
+vi.mock('./workspace', () => ({ useWorkspace: () => ({ home: '/projects/one' }) }));
+vi.mock('./record-names', () => ({ WorkerName: ({ id }: { id: string }) => <>{`Name of ${id}`}</> }));
+
+const text = (markup: string) => markup.replace(/<[^>]+>/gu, ' ').replace(/\s+/gu, ' ');
+const writers = (job: Partial<Job>) =>
+  renderToStaticMarkup(
+    <MemoryRouter>
+      <JobWriters job={job as Job} />
+    </MemoryRouter>,
+  );
+
+it('names who created a job, and who changed its brief when that was someone else', () => {
+  const creator = { writer: 'coordinator', worker_id: 'worker_one' } as const;
+  const html = writers({ created_by: creator, instructions_by: { writer: 'other_worker', worker_id: 'worker_two' } });
+  expect(text(html)).toMatch(/Created by Name of worker_one.*Brief last changed by Name of worker_two/u);
+  expect(html).toContain('href="/projects/one/workers/worker_two"');
+  // The same worker, even if it wasn't the coordinator yet when it made the job.
+  const own = text(writers({ created_by: { ...creator, writer: 'other_worker' }, instructions_by: creator }));
+  expect(own).toContain('Created by Name of worker_one');
+  expect(own).not.toContain('Brief');
+});
+
+it('says nothing about an unknown writer', () => {
+  expect(writers({ created_by: { writer: 'unknown' } })).toBe('');
+});

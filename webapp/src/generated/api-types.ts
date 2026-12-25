@@ -1518,7 +1518,6 @@ export interface ReviewSourceRetry {
   observed_at: string;
   retry_not_before: string;
   sequence: number;
-  timing_state?: string;
 }
 
 export interface ReviewReplyWait {
@@ -1819,7 +1818,7 @@ export const apiShapes = {
   ReviewSourceCISummary: { state: 's', reason: 's', selection: 's', selected_commit_sha: 's', merge_state: 's', observed_at: 's', required: 'i', satisfied: 'i', failed: 'i', pending: 'i', unproven: 'i' },
   ReviewSourceObservation: { repository_id: 'i', repository_name: 's', pull_number: 'i', head_sha: 's', base_sha: 's', base_ref: 's', parent_pull_number: 'i', parent_sha: 's', observed_at: 's' },
   ReviewSourceReadiness: { unassigned_routes_pending: '?i', source_obligations_pending: '?i', project_id: 's', refresh_id: 's', source: 's', configuration_revision: 'i', policy_revision: 'i', source_observed_at: 's', evaluated_at: 's', target: '@ReviewSourceObservation', state: 's', reasons: '[]s', channels: '[]@ReviewPolicyAssessmentChannel', ci: '@ReviewSourceCISummary', review_state: '@ReviewSourceReviewState', incoming_routes_pending: '?i', incoming_routes_capacity: '?b', merge_gate_hold: '?s' },
-  ReviewSourceRetry: { attempt_id: 's', observed_at: 's', retry_not_before: 's', sequence: 'i', timing_state: '?s' },
+  ReviewSourceRetry: { attempt_id: 's', observed_at: 's', retry_not_before: 's', sequence: 'i' },
   ReviewSourceReviewState: { state: 's', reason: 's', observed_at: 's', pull_state: 's', draft: 'b', mergeable: 's', merge_state_status: 's', review_decision: '~s', total_threads: 'i', unresolved_current: 'i', unresolved_outdated: 'i' },
   ReviewSubmissionEvidence: { attempt_id: 's', head_sha: 's', trigger_id: 's', submitted_at: 's' },
   SearchCounts: { job: 'i', note: 'i', finding: 'i' },
