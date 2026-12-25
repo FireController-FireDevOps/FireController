@@ -11,8 +11,13 @@ import {
   RoundSaveStatus,
   agreedGrant,
   remainingGrant,
+  earlyStopText,
+  roundsOutcomeText,
+  roundsStatusText,
+  sendRoundChanges,
   reviewSchedulingKey,
 } from './review-scheduling';
+import { ApiError, type ReviewRoundChange } from './api';
 import type { ReviewRoundProgress } from './review-progress';
 
 function fixture(writes: boolean, manager: boolean) {
@@ -196,20 +201,22 @@ describe('per-card Scheduling block', () => {
     for (const help of [
       'Promote this PR’s stack in Auto order.',
       'Close both review lanes. Reviews already running can finish.',
-      'Manage Hosted round limits and the clean-streak target.',
-      'Manage CLI round limits and the clean-streak target.',
+      'Set how many more Hosted reviews this PR can get.',
+      'Set how many more CLI reviews this PR can get.',
     ])
       expect(html).toContain(`title="${help}"`);
-    // Each menu offers more rounds, the clean-streak target and closing the lane.
-    for (const text of ['Set remaining rounds', 'Clean-streak target', 'Close Hosted Lane', 'Close CLI Lane'])
+    // Each menu offers more reviews, the early stop and closing the lane.
+    for (const text of [
+      'More reviews',
+      'Stops early after 2 clean in a row',
+      'Close Hosted Reviews',
+      'Close CLI Reviews',
+    ])
       expect(html).toContain(text);
-    expect(html).toContain(
-      '4 of 4 rounds taken: 4 decided, 0 awaiting adjudication · Rounds used up. Clean-streak target 2.',
-    );
-    expect(html).not.toContain('not counted');
-    // The input counts rounds from now; the live line shows the resulting total.
-    expect(html).toContain('New limit: 5 total, so 1 new review can start.');
-    expect(html).toContain('1 more beyond 4 done: cap 5 total, minimum 4 total');
+    expect(html).toContain('<p>Rounds used up. 4 done.</p>');
+    // Nothing was changed, so nothing is said about what saving would do.
+    expect(html).not.toContain('in total');
+    expect(html).toMatch(/type="submit" disabled="">Save</u);
   });
   it('shows one merge control after priority and pause, using review closure and GitHub state', () => {
     const pull = { number: 7, state: 'open' as const, head_sha: 'a'.repeat(40), base_ref: 'parent/topic' };
@@ -307,7 +314,7 @@ describe('per-card Scheduling block', () => {
       render(true, { ...pull, merge_status: { state: 'ready', reason: 'github_clean', unavailable_action: 'enable' } }),
     ).toContain('title="Merge this PR on GitHub now.">Merge</button>');
   });
-  it('breaks rounds taken into decided, awaiting and running work and names uncounted runs', () => {
+  it('names only the unfinished and uncounted reviews there are', () => {
     const busy = {
       ...lane('hosted'),
       maximum: 33,
@@ -316,35 +323,34 @@ describe('per-card Scheduling block', () => {
       pending_execution: 1,
       pending_adjudication: 2,
     };
-    const html = block(true, ['hosted'], [busy], { hosted: 33 });
-    expect(html).toContain(
-      '32 of 33 rounds taken: 29 decided, 2 awaiting adjudication, 1 queued or running. Clean-streak target 2.',
+    expect(roundsStatusText(busy, 33)).toBe(
+      '29 done, 2 waiting for decisions, 1 queued or running, 2 earlier not counted.',
     );
-    // A request held behind a retry wait is queued, not running, and the new
-    // limit says it keeps its round rather than that nothing can start.
-    const waiting = {
-      ...lane('hosted'),
-      maximum: 32,
-      used: 27,
-      pending: 1,
-      pending_execution: 1,
-      pending_adjudication: 0,
-      wait: { paused: false, retry_not_before: '2026-12-06T07:30:00Z' },
-    };
-    const queued = block(true, ['hosted'], [waiting]);
-    expect(queued).toContain('28 of 32 rounds taken: 27 decided, 0 awaiting adjudication, 1 queued.');
-    expect(queued).toContain(
-      'New limit: 32 total: the 1 review already holding a round keeps it, and 4 more reviews can start after it.',
+    expect(roundsStatusText(busy, 31)).toBe('29 done, 2 waiting for decisions, 1 queued or running.');
+    // The number counts beyond the reviews already holding a round, and says so.
+    const html = block(true, ['hosted'], [busy]);
+    expect(html).toMatch(/More reviews after that<input[^>]*value="1"/u);
+    // A request held behind a retry wait is queued, not running.
+    const wait = { paused: false, retry_not_before: '2026-12-06T07:30:00Z' };
+    expect(roundsStatusText({ ...busy, pending: 1, pending_adjudication: 0, wait })).toBe('29 done, 1 queued.');
+    expect(roundsStatusText({ ...busy, used: 0, pending: 0, pending_execution: 0, pending_adjudication: 0 })).toBe(
+      '0 done.',
     );
-    expect(queued).toContain('More rounds beyond the 27 done and 1 pending, up to');
-    expect(html).toContain('<p>2 runs not counted</p>');
-    // One more is a round beyond the three reviews already holding one.
-    expect(html).toContain('1 more beyond 29 done and 3 pending: cap 33 total');
-    expect(html).toContain(
-      'New limit: 33 total: the 3 reviews already holding a round keep them, and 1 more review can start after them.',
+  });
+  it('says what saving would lead to in one total', () => {
+    const open = { ...lane('cli'), used: 3, maximum: 5 };
+    expect(roundsOutcomeText(open, { maximum: 4 })).toBe('Up to 7 reviews in total.');
+    expect(roundsOutcomeText({ ...open, pending: 1 }, { maximum: 4 })).toBe('Up to 8 reviews in total.');
+    expect(roundsOutcomeText({ ...open, closed: true }, { maximum: 1 })).toBe(
+      'Reviews can start again, up to 4 reviews in total.',
     );
-    // Matching counts add no line.
-    expect(block(true, ['hosted'], [busy], { hosted: 31 })).not.toContain('not counted');
+    expect(roundsOutcomeText(open, { streak: 3 })).toBeUndefined();
+    // A longer streak restarts a lane that stopped early, but never a closed one.
+    const early = { ...open, dry: 2, tapered: true };
+    expect(roundsOutcomeText(early, { streak: 3 })).toBe('Reviews can start again, up to 5 reviews in total.');
+    expect(roundsOutcomeText({ ...early, closed: true }, { streak: 3 })).toBeUndefined();
+    expect(earlyStopText(2, 0)).toBe('Stops early after 2 clean in a row');
+    expect(earlyStopText(1, 3)).toBe('Stops early after 1 clean review, but not before 3 more');
   });
   it('opens the rounds dialog with what the lane still allows', () => {
     const open = { ...lane('cli'), configured: true, closed: false, tapered: false, dry: 0, taper: 2 };
@@ -357,17 +363,17 @@ describe('per-card Scheduling block', () => {
       maximum: '3',
       minimum: '0',
     });
-    // Nothing more is allowed, so the smallest grant that reopens the lane.
-    const smallest = { maximum: '1', minimum: '0' };
+    // Nothing more is allowed.
+    const none = { maximum: '0', minimum: '0' };
     const unused = { ...open, minimum: 2, maximum: 6, used: 0, pending: 0 };
-    expect(remainingGrant({ ...unused, closed: true })).toEqual(smallest);
-    expect(remainingGrant({ ...unused, used: 6 })).toEqual(smallest);
-    expect(remainingGrant({ ...unused, used: 5, pending: 1 })).toEqual(smallest);
-    expect(remainingGrant({ ...unused, configured: false })).toEqual(smallest);
-    expect(remainingGrant()).toEqual(smallest);
+    expect(remainingGrant({ ...unused, closed: true })).toEqual(none);
+    expect(remainingGrant({ ...unused, used: 6 })).toEqual(none);
+    expect(remainingGrant({ ...unused, used: 5, pending: 1 })).toEqual(none);
+    expect(remainingGrant({ ...unused, configured: false })).toEqual(none);
+    expect(remainingGrant()).toEqual(none);
     const html = block(true, ['cli'], [{ ...unused, used: 1 }]);
-    expect(html).toMatch(/up to<input[^>]*value="5"/u);
-    expect(html).toMatch(/At least this many more<input[^>]*value="1"/u);
+    expect(html).toMatch(/More reviews<input[^>]*value="5"/u);
+    expect(html).toMatch(/at least this many more<input[^>]*value="1"/u);
     expect(html).not.toContain('Not saved');
   });
   it('hides a lane button the PR does not have and all controls for read-only viewers', () => {
@@ -400,4 +406,40 @@ it('keeps "at least" and "up to" from contradicting each other', () => {
   expect(agreedGrant({ maximum: '1', minimum: '3', edited: 'maximum' })).toEqual({ maximum: '1', minimum: '1' });
   expect(agreedGrant({ maximum: '15', minimum: '3', edited: 'maximum' })).toEqual({ maximum: '15', minimum: '3' });
   expect(agreedGrant({ maximum: '', minimum: '3', edited: 'maximum' })).toEqual({ maximum: '', minimum: '3' });
+});
+
+describe('one Save for a limit and an early stop', () => {
+  const changes: ReviewRoundChange[] = [
+    { action: 'grant', minimum: 0, maximum: 4 },
+    { action: 'taper', taper: 3 },
+  ];
+  const receipt = (revision: number) => ({
+    pull_number: 7,
+    channel: 'cli' as const,
+    revision,
+    epoch: 1,
+    outcome: 'granted' as const,
+  });
+  it('sends each change on the revision the last one made, under its own steady key', async () => {
+    const send = vi.fn(async (revision: number) => receipt(revision + 1));
+    expect(await sendRoundChanges({ revision: 5, changes }, 'key', send)).toEqual({
+      revision: 7,
+      sent: ['grant', 'taper'],
+    });
+    expect(send.mock.calls).toEqual([
+      [5, changes[0], 'key'],
+      [6, changes[1], 'key_taper'],
+    ]);
+  });
+  it('reports what was saved when the second change is refused, and retries both when its outcome is unknown', async () => {
+    const fail = (error: unknown) => vi.fn().mockResolvedValueOnce(receipt(6)).mockRejectedValueOnce(error);
+    const refused = new ApiError('review_round_revision_conflict', 'changed', 409);
+    expect(await sendRoundChanges({ revision: 5, changes }, 'key', fail(refused))).toEqual({
+      revision: 6,
+      sent: ['grant'],
+      refused,
+    });
+    const lost = new ApiError('connection_failed', 'lost', 0, true);
+    await expect(sendRoundChanges({ revision: 5, changes }, 'key', fail(lost))).rejects.toBe(lost);
+  });
 });
