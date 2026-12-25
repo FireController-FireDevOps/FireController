@@ -98,7 +98,7 @@
   max-width: 65%;
 }
 .delivery-lane-heading {
-  padding: 9px 18px;
+  padding: 16px 18px 14px;
   border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
 }
 .delivery-lane-heading h3 {
@@ -232,10 +232,6 @@
 .delivery-lane-heading .delivery-primary-link {
   color: inherit;
 }
-.delivery-lane-heading {
-  display: grid;
-  grid-template-rows: auto minmax(calc(1.125rem + 4px), auto);
-}
 .delivery-worker-links {
   display: flex;
   flex-wrap: wrap;
@@ -243,7 +239,7 @@
   font-size: 0.75rem;
   line-height: 1.5;
   font-weight: 650;
-  margin-bottom: 4px;
+  margin-top: 6px;
 }
 .delivery-lane-heading .delivery-page-note {
   color: inherit;
@@ -278,7 +274,6 @@
 .delivery-job-state .delivery-primary {
   background: var(--fc-accent_soft_background, #f0dfd8);
   color: var(--fc-accent_background, #a51e28);
-  border: 1px solid var(--fc-surface_border, #cfccc7);
 }
 .repository a {
   color: inherit;
@@ -506,12 +501,13 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 0.5rem;
-  margin-bottom: 24px;
 }
 .delivery-worker-heading > h3 {
   flex: 1;
   min-width: 0;
   margin: 0;
+  /* As tall as the label beside it, so they share a middle line. */
+  line-height: 1.33;
 }
 .delivery-worker-heading > .badge {
   flex: none;

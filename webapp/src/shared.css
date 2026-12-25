@@ -4,6 +4,7 @@
 /* Text sizes. The review queue's dense tiles, page titles and the public pages
    keep their own. */
 :root {
+  --text-section: 1.35rem;
   --text-title: 1.1rem;
   --text-xl: 1rem;
   --text-l: 0.92rem;
@@ -45,9 +46,9 @@
   flex: none;
   align-items: baseline;
   gap: 4px;
-  padding: 3px 7px;
+  padding: 3px 9px;
   border: 1px solid var(--tone-line);
-  border-radius: 5px;
+  border-radius: 20px;
   background: var(--tone-fill);
   color: var(--tone-ink);
   font-size: var(--text-xs);
@@ -56,7 +57,7 @@
   white-space: nowrap;
 }
 .chip-large {
-  padding: 4px 9px;
+  padding: 4px 11px;
   font-size: var(--text-m);
 }
 

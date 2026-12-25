@@ -351,9 +351,11 @@ try {
   await projectTabs.getByRole('link', {name:'Delivery',exact:true}).click();
   await expect(current.page.locator('.delivery-lane-heading')).toHaveCount(3);
   await expect(queue).toHaveCount(0);
-  const workerHeads = await current.page.locator('.delivery-lane-heading').evaluateAll(heads=>heads.slice(0,3).map(head=>({height:head.getBoundingClientRect().height,nameTop:head.querySelector('h3').getBoundingClientRect().top-head.getBoundingClientRect().top,paused:!!head.querySelector('.worker-presence-paused > summary')})));
+  const workerHeads = await current.page.locator('.delivery-lane-heading').evaluateAll(heads=>heads.slice(0,3).map(head=>({height:head.getBoundingClientRect().height,nameTop:head.querySelector('h3').getBoundingClientRect().top-head.getBoundingClientRect().top,paused:!!head.querySelector('.worker-presence-paused > summary'),links:!!head.querySelector('.delivery-worker-links')})));
   need(workerHeads.length===3 && workerHeads[0].paused);
-  need(workerHeads.every(head=>Math.abs(head.height-workerHeads[0].height)<1 && Math.abs(head.nameTop-workerHeads[0].nameTop)<1));
+  // Unassigned has no links, so its head is shorter.
+  need(workerHeads.filter(head=>head.links).length===2);
+  need(workerHeads.every(head=>(head.links ? Math.abs(head.height-workerHeads[0].height)<1 : head.height<workerHeads[0].height) && Math.abs(head.nameTop-workerHeads[0].nameTop)<1));
   await projectTabs.getByRole('link', {name:'Review queue',exact:true}).click();
   await expect(queue.locator('.review-queue-row')).toHaveCount(5);
   if (config.proof_directory) for (const width of [1440,390]) {

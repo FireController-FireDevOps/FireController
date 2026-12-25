@@ -383,7 +383,7 @@ function NotesBrowser({ params, change }: { params: URLSearchParams; change: (va
   }
   return (
     <div className="coordination">
-      <div className="page-heading">
+      <div className="page-heading tab-heading">
         <p className="eyebrow">Project coordination</p>
         <h2>{label}</h2>
         <p>Project reminders and source notes. Reading leaves their status unchanged.</p>

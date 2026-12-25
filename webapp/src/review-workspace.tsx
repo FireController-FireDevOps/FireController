@@ -1774,7 +1774,7 @@ export function ReviewAttempts({
   const expected = archive.expected;
   return (
     <section className="panel review-attempts" aria-label={`PR #${number} attempts`}>
-      <details>
+      <details className="fold">
         <summary>Attempts ({expected})</summary>
         {!!archive.error && (
           <ReadState error={archive.error} loading={false} empty={false}>
@@ -1954,7 +1954,7 @@ export function ReviewPullView() {
               }
             />
             <footer className="review-detail-technical">
-              <details className="review-comparison-details">
+              <details className="fold review-comparison-details">
                 <summary>Comparison and source details</summary>
                 <dl className="review-ref-grid">
                   <div>
@@ -4004,16 +4004,12 @@ function ReviewRunHeading({
         <ReviewRunFacts run={run} />
       </p>
       {run.found > 0 && (
-        <div className="review-run-counts">
-          <Chip large>
-            Found: <strong>{run.found}</strong>
-          </Chip>
-          {[...severities].map(([name, count]) => (
-            <Chip key={name} large tone={name.startsWith('Major') ? 'bad' : name.startsWith('Minor') ? 'due' : 'plain'}>
-              {name}: <strong>{count}</strong>
-            </Chip>
-          ))}
-          <p className="review-run-decided">
+        <>
+          <p className="review-run-tally">
+            <span>
+              Found: <strong>{run.found}</strong>
+            </span>
+            <DetailGap />
             <span title={changed}>
               Accepted: <strong>{accepted}</strong>
               {changed && ` (was ${run.accepted})`}
@@ -4027,7 +4023,18 @@ function ReviewRunHeading({
               Routed: <strong>{routed}</strong>
             </span>
           </p>
-        </div>
+          <div className="review-run-severities">
+            {[...severities].map(([name, count]) => (
+              <Chip
+                key={name}
+                large
+                tone={name.startsWith('Major') ? 'bad' : name.startsWith('Minor') ? 'due' : 'plain'}
+              >
+                {name}: <strong>{count}</strong>
+              </Chip>
+            ))}
+          </div>
+        </>
       )}
     </header>
   );
