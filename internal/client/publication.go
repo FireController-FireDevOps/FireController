@@ -272,6 +272,7 @@ func publicationContentMatchesManifest(content PublicationContent, selected Publ
 	editorial.JobRefs = selected.JobRefs
 	editorial.MapRefs = selected.MapRefs
 	editorial.WorkerRefs = selected.WorkerRefs
+	editorial.Visitors = selected.Visitors
 	return reflect.DeepEqual(editorial, selected)
 }
 
