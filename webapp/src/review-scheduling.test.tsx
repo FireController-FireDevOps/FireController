@@ -10,6 +10,7 @@ import {
   ReviewPullScheduleBlock,
   RoundSaveStatus,
   agreedGrant,
+  remainingGrant,
   reviewSchedulingKey,
 } from './review-scheduling';
 import type { ReviewRoundProgress } from './review-progress';
@@ -333,7 +334,7 @@ describe('per-card Scheduling block', () => {
     const queued = block(true, ['hosted'], [waiting]);
     expect(queued).toContain('28 of 32 rounds taken: 27 decided, 0 awaiting adjudication, 1 queued.');
     expect(queued).toContain(
-      'New limit: 29 total: the 1 review already holding a round keeps it, and 1 more review can start after it.',
+      'New limit: 32 total: the 1 review already holding a round keeps it, and 4 more reviews can start after it.',
     );
     expect(queued).toContain('More rounds beyond the 27 done and 1 pending, up to');
     expect(html).toContain('<p>2 runs not counted</p>');
@@ -344,6 +345,30 @@ describe('per-card Scheduling block', () => {
     );
     // Matching counts add no line.
     expect(block(true, ['hosted'], [busy], { hosted: 31 })).not.toContain('not counted');
+  });
+  it('opens the rounds dialog with what the lane still allows', () => {
+    const open = { ...lane('cli'), configured: true, closed: false, tapered: false, dry: 0, taper: 2 };
+    expect(remainingGrant({ ...open, minimum: 3, maximum: 6, used: 1, pending: 1 })).toEqual({
+      maximum: '4',
+      minimum: '1',
+    });
+    // The minimum is already met.
+    expect(remainingGrant({ ...open, minimum: 2, maximum: 6, used: 3, pending: 0 })).toEqual({
+      maximum: '3',
+      minimum: '0',
+    });
+    // Nothing more is allowed, so the smallest grant that reopens the lane.
+    const smallest = { maximum: '1', minimum: '0' };
+    const unused = { ...open, minimum: 2, maximum: 6, used: 0, pending: 0 };
+    expect(remainingGrant({ ...unused, closed: true })).toEqual(smallest);
+    expect(remainingGrant({ ...unused, used: 6 })).toEqual(smallest);
+    expect(remainingGrant({ ...unused, used: 5, pending: 1 })).toEqual(smallest);
+    expect(remainingGrant({ ...unused, configured: false })).toEqual(smallest);
+    expect(remainingGrant()).toEqual(smallest);
+    const html = block(true, ['cli'], [{ ...unused, used: 1 }]);
+    expect(html).toMatch(/up to<input[^>]*value="5"/u);
+    expect(html).toMatch(/At least this many more<input[^>]*value="1"/u);
+    expect(html).not.toContain('Not saved');
   });
   it('hides a lane button the PR does not have and all controls for read-only viewers', () => {
     const hostedOnly = block(true, ['hosted']);
