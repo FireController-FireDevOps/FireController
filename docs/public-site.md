@@ -74,7 +74,7 @@ With one of these switches on, a signed-out visitor gets the real pages, read-on
 | Jobs                         | Title, status, who has it, when it last moved; active and blocked jobs only                                                                | Brief, progress, checklist, questions, pictures and pages, who made it, parked jobs |
 | Workers                      | Name, role, current and finished jobs; only workers with a role or a current job                                                           | About text, instructions, computer, wake details, inbox                             |
 
-A project's address opens on the first tab that is on: Project, Review queue, Jobs, Workers, then What changed. The [Project page](browser-experience.md#editorial-project-page) shows visitors its What changed, jobs and PR lists only when those switches are on too. While a project has no goal, areas or big pieces of work, the page opens with the About text and links instead. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
+A project's address opens on the first tab that is on: Project, Review queue, Jobs, Workers, then What changed. Changes to the goal, areas and pieces go public as soon as an agent saves them, and links inside their text show as plain words. The [Project page](browser-experience.md#editorial-project-page) shows visitors its What changed, jobs and PR lists only when those switches are on too. While a project has no goal, areas or big pieces of work, the page opens with the About text and links instead. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
 
 **Review pages need a public GitHub repository.** The service asks GitHub every 10 minutes. If the repository is private, gone or replaced by another, its pages stop. If GitHub can't answer, the last yes counts for an hour.
 
@@ -88,7 +88,7 @@ Visitors share one copy of each page for 30 seconds, so many visitors cost one r
 
 **In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
 
-**Going back to release 29** needs the Project page switch turned off first, because it can't read that setting. Its database step must be undone too: this version keeps `inbox` at 16.
+**Going back to release 29** needs the Project page switch turned off first, because it can't read that setting. Its database steps must be undone too: this version keeps `inbox` at 16 and `jobs` at 27. Entries on the Project page need the [undo script](project-map.md#top-of-the-project-page) as well.
 
 **Going back to release 28 or older** takes two steps. Turn every switch off and show any hidden jobs again, because an older version can't read those settings. Then undo the database step too: this version keeps `public_site` at 2, and an older one doesn't start on that.
 

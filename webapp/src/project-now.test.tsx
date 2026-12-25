@@ -56,6 +56,8 @@ function render({
   pulls = [] as ReviewPullSummary[],
   configured = true,
   changes = [] as object[],
+  lanes = [] as object[],
+  visitor = undefined as object | undefined,
 } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData([...key, 'changes'], { project_id: 'project_1', days: 14, items: changes });
@@ -72,13 +74,15 @@ function render({
     recorded_at: '2026-12-24T00:00:00Z',
   });
   client.setQueryData(reviewProgressQuery(session, key, pulls).queryKey, {
-    items: pulls.map(({ number }) => ({ pull_number: number, channels: [] })),
+    items: pulls.map(({ number }) => ({ pull_number: number, channels: lanes })),
   });
   try {
     return renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider value={{ session, key, home: '/projects/example', fail: () => {} }}>
+          <WorkspaceContext.Provider
+            value={{ session: { ...session, visitor } as Session, key, home: '/projects/example', fail: () => {} }}
+          >
             <ProjectNow />
           </WorkspaceContext.Provider>
         </QueryClientProvider>
@@ -139,4 +143,19 @@ it('lists the first open PRs in queue order and says how each stands', () => {
 
 it('has no pull request part in a project without a review queue', () => {
   expect(render({ configured: false })).not.toContain('Pull requests');
+});
+
+it('tells visitors that a PR waits for its reviews, though they are not sent the queue', () => {
+  const lane = { channel: 'cli', configured: true, minimum: 1, maximum: 2, taper: 2, used: 1, dry: 0, pending: 0 };
+  const unused = { ...lane, channel: 'hosted', configured: false };
+  const merge = (used: number, configured = true) => {
+    const lanes = [{ ...lane, used, configured }, unused];
+    const pulls = [pull(1, { merge_status: { state: 'ready', reason: 'github_clean' } })];
+    const html = render({ pulls, lanes, visitor: { changes: true, jobs: true, reviews: true } });
+    return />(Merge: [^<]+)</u.exec(html)?.[1];
+  };
+  expect(merge(1)).toBe('Merge: After reviews');
+  expect(merge(2)).toBe('Merge: Ready');
+  // A PR without review rounds has nothing to wait for.
+  expect(merge(0, false)).toBe('Merge: Ready');
 });

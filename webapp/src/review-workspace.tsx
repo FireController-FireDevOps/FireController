@@ -102,12 +102,14 @@ import {
   type ReviewSourceRetry,
 } from './review-progress';
 import {
+  awaitsReviews,
   currentNextReviews,
   formatReviewReason,
   parentBaseMovedDescription,
   stackWaitDescription,
   reviewQueueBadge,
   reviewChannelPosition,
+  reviewedChannels,
   type ReviewChannelPosition,
   type NextReviews,
   type ReviewQueueBadge,
@@ -1111,12 +1113,16 @@ export function ReviewQueueRow({
   const position =
     order &&
     (order.distance === undefined ? String(order.index + 1).padStart(2, '0') : formatQueueDistance(order.distance));
-  const badge = awaitProgress && !progress ? undefined : reviewQueueBadge(pull, progress, channels);
-  const queued =
-    (!awaitProgress || !!progress) &&
-    !!nextReviews?.configured &&
-    nextReviews.snapshot_id === snapshot &&
-    nextReviews.queue.includes(pull.number);
+  const badge =
+    awaitProgress && !progress
+      ? undefined
+      : reviewQueueBadge(pull, progress, visitor ? reviewedChannels(progress) : channels);
+  const queued = visitor
+    ? awaitsReviews(progress)
+    : (!awaitProgress || !!progress) &&
+      !!nextReviews?.configured &&
+      nextReviews.snapshot_id === snapshot &&
+      nextReviews.queue.includes(pull.number);
   const reviewClosed = badge ? badge.kind === 'closed' : queued ? false : undefined;
   // The incoming badge replaces the closed badge only when all selected lanes are closed.
   const incomingClosedRail = badge?.kind === 'incoming' ? 'review-rail-incoming-closed ' : '';

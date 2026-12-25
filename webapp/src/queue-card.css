@@ -35,10 +35,16 @@
   height: 20px;
   transform: none;
 }
-.workspace-mast .mast-name {
+/* The project's name, alone or on the project switcher. The header font has only this weight. */
+.workspace-mast :is(.mast-name, .project-switcher-name) {
+  min-width: 0;
+  overflow: hidden;
+  font-family: "FireController Header", ui-sans-serif, system-ui, sans-serif;
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 600;
   line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .workspace-mast .project-switcher {
   position: relative;
@@ -50,15 +56,6 @@
   min-width: 0;
   max-width: 100%;
   color: var(--fc-header_text, #fff);
-}
-.project-switcher-name {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 18px;
-  font-weight: 800;
-  line-height: 1.1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .project-switcher-chevron {
   flex: none;

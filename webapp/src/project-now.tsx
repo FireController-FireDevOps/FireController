@@ -4,7 +4,7 @@ import { ChangeAge, useChanges } from './changes-page';
 import { DetailJoin } from './detail-separator';
 import { jobFilterSearch } from './job-navigation';
 import { JobWorkLine, workRefresh } from './job-work';
-import { reviewQueueBadge, type NextReviews } from './next-reviews';
+import { awaitsReviews, reviewedChannels, reviewQueueBadge, type NextReviews } from './next-reviews';
 import { useNextReviews } from './next-reviews-view';
 import { JobLink, WorkerLink } from './record-names';
 import { useMinuteRefresh } from './relative-time';
@@ -123,10 +123,15 @@ function PullLine({
   progressFailed: boolean;
   nextReviews?: NextReviews;
 }) {
+  const visitor = useVisitor();
   if (pull.is_draft) return <>Draft</>;
-  const channels = nextReviews?.configured ? nextReviews.channels.map(({ channel }) => channel) : undefined;
+  const channels = nextReviews?.configured
+    ? nextReviews.channels.map(({ channel }) => channel)
+    : visitor && reviewedChannels(progress);
   const badge = progress && reviewQueueBadge(pull, progress, channels);
-  const queued = !!progress && !!nextReviews?.configured && nextReviews.queue.includes(pull.number);
+  const queued = visitor
+    ? awaitsReviews(progress)
+    : !!progress && !!nextReviews?.configured && nextReviews.queue.includes(pull.number);
   return (
     <DetailJoin
       parts={[

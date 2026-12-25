@@ -373,6 +373,14 @@ export function currentNextReviews(
 
 // The PR's own status in the queue. An ordinary open PR has none: its lanes say
 // what each review is waiting for.
+/** The channels one PR has rounds for. Visitors aren't sent the project's own list of channels. */
+export const reviewedChannels = (progress?: ReviewProgressItem) =>
+  progress?.channels.filter((item) => item.configured).map((item) => item.channel);
+
+/** Whether a PR has reviews to wait for, for visitors, who aren't sent the queue behind that answer. */
+export const awaitsReviews = (progress?: ReviewProgressItem): boolean =>
+  !!progress && (progress.unreadable === true || !!reviewedChannels(progress)?.length);
+
 export function reviewQueueBadge(
   pull: ReviewPullSummary,
   progress?: ReviewProgressItem,
