@@ -42,6 +42,21 @@ export function WorkerLaneDisplay({
   );
 }
 
+/** Titles break between words. Only a word that could be wider than the whole card may break inside. */
+export function titleWords(text: string): ReactNode {
+  const parts = text.split(/(\S{13,})/u);
+  if (parts.length < 2) return text;
+  return parts.map((part, index) =>
+    index % 2 ? (
+      <span key={index} className="long-word">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 export function DeliveryJobCard({
   title,
   status,
