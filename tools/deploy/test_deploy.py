@@ -1401,6 +1401,12 @@ class ReviewReplay(unittest.TestCase):
             self.assertEqual(self.replay(summary, accept=True, code=code)["state"], "failed")
             self.assertFalse((self.root / "candidate.json").exists())
 
+    def test_running_out_of_time_before_every_ending_is_said_plainly(self):
+        fields = self.replay({"state": "passed", "skipped": 9, "skipped_polls": 6})
+        self.assertIn("NOT EVERYTHING WAS CHECKED", fields["incomplete"])
+        self.assertIn("how 3 reviews ended", fields["incomplete"])
+        self.assertNotIn("incomplete", self.replay({"state": "passed", "skipped": 6, "skipped_polls": 6}))
+
     def test_the_replay_cannot_compete_with_the_live_controller(self):
         self.replay({"state": "passed"})
         command = self.calls[0]

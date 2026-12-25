@@ -75,6 +75,8 @@ type ReplayReport struct {
 	// Skipped captures did not fit the time budget. SkippedPolls counts those
 	// that only show a review on its way to a later capture.
 	Skipped, SkippedPolls int
+	// EndingsRead is when the last capture that isn't a poll was read.
+	EndingsRead time.Time
 	// Unavailable captures hit a local storage limit, not their own content.
 	Unavailable int
 	// Unreached holds the ReplayOutcome.Key of every skipped or unavailable capture.
@@ -119,6 +121,9 @@ func ReplayRetained(ctx context.Context, db *sql.DB, engine *reviewexec.Engine, 
 			for item := range queue {
 				outcome, err := replayOne(ctx, engine, hosted, cli, item)
 				mu.Lock()
+				if !item.poll {
+					report.EndingsRead = time.Now()
+				}
 				switch {
 				case err == nil:
 					report.Outcomes = append(report.Outcomes, outcome)
