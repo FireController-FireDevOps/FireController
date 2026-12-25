@@ -49,6 +49,10 @@ func TestCompactFindingDetailUnwrapsHTMLListItem(t *testing.T) {
 	if got := CompactFindingDetail(quoted); got != "Render `<div>` here.\n\n```diff\n-<li>old</li>\n+ a && b\n```" {
 		t.Fatalf("quoted HTML = %q", got)
 	}
+	list := "<li><div>Trigger:</div>\n<ul><li><code>a</code></li>\n<li>b</li></ul>\n<hr>\n<details>\n<summary>Step by step</summary><ol>\n<li>Resolve <code>job:&lt;id&gt;</code>.</li>\n<li><strong>Reject.</strong></li>\n</ol>\n<div>Expected</div>\n</details></li>"
+	if got := CompactFindingDetail(list); got != "Trigger:\n\n- `a`\n- b\n\nStep by step\n\n1. Resolve `job:<id>`.\n2. **Reject.**\n\nExpected" {
+		t.Fatalf("HTML lists = %q", got)
+	}
 	if plain := "Wrap it in <div>one</div> &amp; <li>two</li>."; CompactFindingDetail(plain) != plain {
 		t.Fatal("ordinary text changed")
 	}
