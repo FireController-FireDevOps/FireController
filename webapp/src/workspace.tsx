@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { ApiError } from './api';
 import { PageSkeleton } from './loading';
 import type { Api } from './api';
+import type { VisitorParts } from './visitor-api';
 import type { BrowserSessionBinding } from './browser-session';
 import { terminalBrowserSession } from './browser-session';
 import type { BrowserActionMemory } from './browser-actions';
@@ -20,6 +21,8 @@ export type Session = {
   binding: BrowserSessionBinding;
   actions: BrowserActionMemory;
   renewalAttemptAt?: number;
+  /** Set for someone who looks round without signing in: what the project shows them. */
+  visitor?: VisitorParts;
 };
 export type WorkspaceValue = {
   session: Session;
@@ -33,6 +36,9 @@ export function useWorkspace(): WorkspaceValue {
   if (!value) throw new Error('Workspace unavailable');
   return value;
 }
+
+/** What a signed-out visitor may see, or undefined for someone signed in. */
+export const useVisitor = (): VisitorParts | undefined => useWorkspace().session.visitor;
 
 export function signalFor(session: Session, signal: AbortSignal): AbortSignal {
   return AbortSignal.any([session.controller.signal, signal]);

@@ -31,7 +31,7 @@
 .project-card li + li {
   border-top: 1px solid var(--fc-surface_border, #cfccc7);
 }
-.project-card li > a {
+.project-card li > :is(a, .job-name) {
   display: block;
   color: inherit;
   font-weight: 700;
@@ -69,7 +69,10 @@
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
     align-items: start;
   }
-  .project-card:first-child {
+  .project-now > .project-card:first-child:not(:last-child) {
     grid-area: 1 / 2;
+  }
+  .project-now:has(> :only-child) {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

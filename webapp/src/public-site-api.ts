@@ -384,7 +384,7 @@ function failure(status: number): ApiError {
     status,
   );
 }
-async function publicRead(path: string, signal: AbortSignal): Promise<unknown> {
+export async function publicRead(path: string, signal: AbortSignal): Promise<unknown> {
   const controller = new AbortController(),
     timer = setTimeout(() => controller.abort(), 5000),
     combined = AbortSignal.any([signal, controller.signal]);

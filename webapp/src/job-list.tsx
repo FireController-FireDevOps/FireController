@@ -1,12 +1,11 @@
 import type { ReactNode } from 'react';
-import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { EditorialMarkdown } from './editorial-markdown';
 import { dropReasons } from './job-finish';
 import { jobFilterSearch, type JobFilters } from './job-navigation';
 import { useProjectQuestions } from './job-questions';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
-import { WorkerLink } from './record-names';
+import { JobLink, WorkerLink } from './record-names';
 import type { JobSummary } from './types';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 import './job-list.css';
@@ -15,7 +14,7 @@ const pageSize = 20;
 
 /** Jobs grouped by status, on the Jobs tab and on a worker's page. */
 export function JobList({ filters }: { filters: JobFilters }) {
-  const { session, key, home } = useWorkspace();
+  const { session, key } = useWorkspace();
   const { status, workerID } = filters;
   const search = jobFilterSearch(filters);
   const paging = usePaging();
@@ -41,7 +40,6 @@ export function JobList({ filters }: { filters: JobFilters }) {
     (question, index) => leading.findIndex((other) => other.job_id === question.job_id) === index,
   );
   const jobs = query.data?.items.filter((job) => !leading.some((question) => question.job_id === job.id)) ?? [];
-  const href = (id: string) => `${home}/jobs/${encodeURIComponent(id)}${search}`;
   return (
     <>
       <ReadState
@@ -53,9 +51,9 @@ export function JobList({ filters }: { filters: JobFilters }) {
           <JobGroup title="Needs you" hot>
             {waiting.map((question) => (
               <li key={question.job_id}>
-                <Link className="job-title" to={href(question.job_id)}>
+                <JobLink className="job-title" id={question.job_id} search={search}>
                   {question.job_title}
-                </Link>
+                </JobLink>
                 {leading
                   .filter((other) => other.job_id === question.job_id)
                   .map((other) => (
@@ -78,7 +76,7 @@ export function JobList({ filters }: { filters: JobFilters }) {
                 <JobRow
                   key={job.id}
                   job={job}
-                  href={href(job.id)}
+                  search={search}
                   questions={questions.filter((question) => question.job_id === job.id).length}
                 />
               ))}
@@ -106,7 +104,7 @@ function jobGroups(jobs: JobSummary[]) {
   const groups = [...new Set(jobs.map(jobStateLabel))];
   return [...groups.filter((group) => !closed.includes(group)), ...closed.filter((group) => groups.includes(group))];
 }
-function JobGroup({ title, hot = false, children }: { title: string; hot?: boolean; children: ReactNode }) {
+export function JobGroup({ title, hot = false, children }: { title: string; hot?: boolean; children: ReactNode }) {
   return (
     <section className={`job-group${hot ? ' job-group-hot' : ''}`} aria-label={title}>
       <h3>{title}</h3>
@@ -114,13 +112,13 @@ function JobGroup({ title, hot = false, children }: { title: string; hot?: boole
     </section>
   );
 }
-function JobRow({ job, href, questions }: { job: JobSummary; href: string; questions: number }) {
+export function JobRow({ job, search = '', questions = 0 }: { job: JobSummary; search?: string; questions?: number }) {
   const reason = job.status === 'parked' ? 'Parked reason' : 'Blocker';
   return (
     <li>
-      <Link className="job-title" to={href}>
+      <JobLink className="job-title" id={job.id} search={search}>
         {job.title}
-      </Link>
+      </JobLink>
       {questions > 0 && (
         <p className="job-flag">
           {questions === 1 ? '1 question' : `${questions} questions`} for you

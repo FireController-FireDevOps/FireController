@@ -112,12 +112,11 @@ func reviewsOn(a access, _ *http.Request) bool { return a.Index.Reviews }
 // one worker finished. Parked and dropped jobs stay private.
 func jobsOn(a access, r *http.Request) bool {
 	query := r.URL.Query()
-	worker := a.Index.Workers && query.Get("worker_id") != ""
 	switch query.Get("status") {
 	case "active", "blocked":
-		return a.Index.Jobs || worker
+		return a.Index.Jobs || a.Index.Workers
 	case "completed":
-		return worker
+		return a.Index.Workers && query.Get("worker_id") != ""
 	}
 	return false
 }
@@ -125,7 +124,9 @@ func jobsOn(a access, r *http.Request) bool {
 func trimJobs(_ context.Context, _ *Service, a access, r *http.Request, in object) error {
 	status := r.URL.Query().Get("status")
 	keep(in, "items", func(job object) bool {
-		return text(job, "status") == status && text(job, "closed_as") != "dropped" && !a.hidden(text(job, "id"))
+		// A job nobody has is on no worker's page, so it needs the Jobs switch.
+		return text(job, "status") == status && text(job, "closed_as") != "dropped" && !a.hidden(text(job, "id")) &&
+			(a.Index.Jobs || text(job, "worker_id") != "")
 	})
 	return nil
 }

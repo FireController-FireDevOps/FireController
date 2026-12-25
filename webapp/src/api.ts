@@ -1337,7 +1337,7 @@ export class Api {
   private token: string;
   private readonly session = new AbortController();
   private closed = false;
-  private verifiedInstanceId?: string;
+  protected verifiedInstanceId?: string;
   private activeWatch?: AbortController;
   private activeMetadataWatch?: AbortController;
   private browserSessionID?: string;
@@ -3608,7 +3608,6 @@ export class Api {
       value.project_id !== this.projectId ||
       value.days !== 14 ||
       value.items.length > 300 ||
-      (value.truncated === true && value.items.length !== 300) ||
       !value.items.every(
         (item, index) =>
           retainedJobID(item.job_id) &&
@@ -4274,7 +4273,7 @@ export class Api {
     }
   }
 
-  private projectRoute(suffix: string): string {
+  protected projectRoute(suffix: string): string {
     return `/api/v1/projects/${encodeURIComponent(this.projectId)}${suffix ? `/${suffix}` : ''}`;
   }
   private async finiteGet(
@@ -4330,7 +4329,7 @@ export class Api {
     if (!response.ok) throw await readFailure(response, signal);
     return readJson(response, signal, responseMaxBytes, decode);
   }
-  private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
+  protected readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
     if (path === this.projectRoute('')) headers.set('X-FC-Project-Published', '1');
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');

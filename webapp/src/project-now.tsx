@@ -6,13 +6,13 @@ import { jobFilterSearch } from './job-navigation';
 import { JobWorkLine, workRefresh } from './job-work';
 import { reviewQueueBadge, type NextReviews } from './next-reviews';
 import { useNextReviews } from './next-reviews-view';
-import { WorkerLink } from './record-names';
+import { JobLink, WorkerLink } from './record-names';
 import { useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
 import { useReviewProgress } from './review-progress-view';
 import { reviewCIDisplay, ReviewMergeStatus, reviewQueueQuery } from './review-workspace';
 import type { JobSummary, ReviewProgressItem, ReviewPullSummary } from './types';
-import { ReadState, signalFor, useWorkspace } from './workspace';
+import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
 import './project-now.css';
 
 const shownChanges = 3;
@@ -40,7 +40,7 @@ function LatestChanges() {
           <ul>
             {items.map((item) => (
               <li key={`${item.job_id}:${item.title}`}>
-                <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>{item.title}</Link>
+                <JobLink id={item.job_id}>{item.title}</JobLink>
                 <p>
                   <ChangeAge item={item} />
                 </p>
@@ -86,7 +86,7 @@ function ActiveJobs() {
           <ul>
             {jobs.map((job) => (
               <li key={job.id}>
-                <Link to={`${home}/jobs/${encodeURIComponent(job.id)}`}>{job.title}</Link>
+                <JobLink id={job.id}>{job.title}</JobLink>
                 <p>
                   <JobWorkLine job={job} name={<WorkerLink id={job.worker_id} />} />
                 </p>
@@ -144,7 +144,8 @@ function PullLine({
 function OpenPulls() {
   const { session, key, home } = useWorkspace();
   const query = useQuery(reviewQueueQuery(session, key, 'recent'));
-  const nextReviews = useNextReviews(!!query.data?.configured).data;
+  const visitor = useVisitor();
+  const nextReviews = useNextReviews(!visitor && !!query.data?.configured).data;
   const progress = useReviewProgress(query.data?.items ?? []);
   if (query.data && !query.data.configured) return null;
   const open = query.data?.items.filter((pull) => pull.state === 'open') ?? [];
@@ -189,16 +190,19 @@ function OpenPulls() {
 /** What was finished lately and what is under way, read from the project's own records. */
 export function ProjectNow() {
   useMinuteRefresh(true);
+  const { changes, jobs, reviews } = useVisitor() ?? { changes: true, jobs: true, reviews: true };
   return (
     <div className="project-now">
-      <LatestChanges />
-      <section className="panel project-card" aria-labelledby="project-working">
-        <header>
-          <h3 id="project-working">Working on now</h3>
-        </header>
-        <ActiveJobs />
-        <OpenPulls />
-      </section>
+      {changes && <LatestChanges />}
+      {(jobs || reviews) && (
+        <section className="panel project-card" aria-labelledby="project-working">
+          <header>
+            <h3 id="project-working">Working on now</h3>
+          </header>
+          {jobs && <ActiveJobs />}
+          {reviews && <OpenPulls />}
+        </section>
+      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { WorkerDetails } from './coordination';
 import { JobList } from './job-list';
@@ -38,7 +38,7 @@ function useWide(): boolean {
 }
 
 /** On a phone, the worker's name opens the list of workers over the whole screen. */
-function WorkerSwitch({ worker, search }: { worker: WorkerInbox; search: string }) {
+export function WorkerSwitch({ worker, search }: { worker: WorkerInbox; search: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -146,7 +146,7 @@ function Page({ worker, wide }: { worker: WorkerInbox; wide: boolean }) {
 }
 
 /** One worker: its inbox, its jobs and who it is, with a quick way to the next worker. */
-export function WorkerPage() {
+export function WorkerPage({ render }: { render?: (worker: WorkerInbox, wide: boolean) => ReactNode }) {
   const { workerId = '' } = useParams();
   const { key } = useWorkspace();
   const [params] = useSearchParams();
@@ -174,7 +174,7 @@ export function WorkerPage() {
       <div className="worker-page-main">
         <ReadState error={query.error} loading={query.isPending} empty={false} retained>
           {worker ? (
-            <Page key={JSON.stringify([key, workerId])} worker={worker} wide={wide} />
+            (render?.(worker, wide) ?? <Page key={JSON.stringify([key, workerId])} worker={worker} wide={wide} />)
           ) : (
             <p className="empty">This worker isn’t in this project</p>
           )}

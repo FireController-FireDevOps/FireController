@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router';
 import { workerPath } from './record-names';
 import type { WorkerInbox } from './types';
 import { findWorkers, inOrder, rolesLine, useWorkerInboxes } from './worker-inboxes';
-import { ReadState, useWorkspace } from './workspace';
+import { ReadState, useVisitor, useWorkspace } from './workspace';
 import './worker-page.css';
 
 const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
@@ -31,6 +31,7 @@ function Rows({
   selected?: string;
   onPick?: () => void;
 }) {
+  const visitor = useVisitor();
   return (
     <ul>
       {workers.map((worker) => (
@@ -44,7 +45,13 @@ function Rows({
               <strong>{worker.name}</strong>
               {rolesLine(worker) && <small>{rolesLine(worker)}</small>}
             </span>
-            <WaitingCounts worker={worker} />
+            {visitor ? (
+              worker.active_jobs > 0 && (
+                <span className="worker-counts">{counted(worker.active_jobs, 'active job')}</span>
+              )
+            ) : (
+              <WaitingCounts worker={worker} />
+            )}
           </Link>
         </li>
       ))}

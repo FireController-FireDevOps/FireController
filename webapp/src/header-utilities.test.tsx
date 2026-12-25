@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ProjectHeaderUtilities, ProjectIdentityHero } from './App';
+import { ProjectHeaderUtilities } from './App';
+import { ProjectIdentityHero } from './project-hero';
 
 describe('project header utilities', () => {
   it('exposes one attributed status with compact explicit refresh and sign-out controls', () => {

@@ -1,4 +1,4 @@
-import { finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } from './review-merged-order';
+import { finished, finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } from './review-merged-order';
 import { validSubmissionEvidence } from './review-progress';
 import {
   hostedImportIncomplete,
@@ -57,7 +57,8 @@ import { Link, useLocation, useNavigationType, useParams, useSearchParams } from
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, validPullNumber } from './api';
 import { terminalBrowserSession } from './browser-session';
-import { errorText, Pager, ReadState, signalFor, usePaging, useWorkspace, type Session } from './workspace';
+import { errorText, Pager, ReadState, signalFor, usePaging, useVisitor, useWorkspace, type Session } from './workspace';
+import type { VisitorParts } from './visitor-api';
 import { usePresentation, useProjectHeading } from './presentation-context';
 import { ReviewArchive, type ReviewArchivePage } from './review-archive';
 import { PageSkeleton, ReviewRoundPlaceholders, ReviewRoundsSkeleton } from './loading';
@@ -154,11 +155,18 @@ export function reviewSnapshotKey(
 }
 function useReviewSnapshot(): string | undefined {
   const [params] = useSearchParams();
+  // Visitors always read the latest, so a shared link never shows an old page.
+  if (useVisitor()) return undefined;
   const values = params.getAll('snapshot');
   return values.length === 0 ? undefined : values.length === 1 ? values[0] : '';
 }
 function reviewLink(home: string, kind: 'pulls' | 'runs', id: string | number, snapshot: string): string {
   return `${home}/reviews/${kind}/${encodeURIComponent(String(id))}?${new URLSearchParams({ snapshot })}`;
+}
+/** Whether this person can open what a review found. Visitors can when that review's switch is on. */
+function opensRun(visitor: VisitorParts | undefined, run: ReviewRunSummary): boolean {
+  if (!visitor) return true;
+  return run.channel === 'hosted' ? visitor.hosted_findings : run.channel === 'cli' && visitor.cli_findings;
 }
 function githubLink(project: Project, path: string): string | undefined {
   const repository = githubRepositoryURL(project.repository);
@@ -818,8 +826,11 @@ export function ReviewPullFacts({
   reviewClosed = status && status.kind === 'closed',
   reviewsMissing,
   stackBreak,
+  health = true,
 }: {
   pull: ReviewPullSummary;
+  /** Whether to say when FireController couldn’t check this PR. */
+  health?: boolean;
   status?: ReviewQueueBadge;
   /** False for a PR known to be in the review queue; undefined while that is not known. */
   reviewClosed?: boolean;
@@ -957,7 +968,7 @@ export function ReviewPullFacts({
         </span>
       )}
       <ReviewMergeStatus pull={pull} reviewClosed={reviewClosed} reviewsMissing={reviewsMissing} />
-      <ReviewObservationBadge value={pull.observation} />
+      {health && <ReviewObservationBadge value={pull.observation} />}
       {missing.length > 0 && (
         <details className="review-missing-facts">
           <summary>Missing PR details</summary>
@@ -1069,6 +1080,7 @@ export function ReviewQueueRow({
   stackBreak?: { before?: number };
 }) {
   const { session, home } = useWorkspace();
+  const { visitor } = session;
   const highlight = useSemanticHighlight(pullDisplayFingerprint(pull));
   const external = githubLink(session.project, `pull/${pull.number}`);
   const position =
@@ -1095,7 +1107,7 @@ export function ReviewQueueRow({
   // Above 900px the Scheduling block sits in a column left of the card. At
   // 900px or less the same grouped controls move inside the card.
   const inCard = useInCardSchedule();
-  const schedule = scheduling && pull.state === 'open' && (
+  const schedule = scheduling && !visitor && pull.state === 'open' && (
     <ReviewPullScheduleBlock
       number={pull.number}
       title={pull.title}
@@ -1115,7 +1127,7 @@ export function ReviewQueueRow({
   );
   return (
     <>
-      {!inCard && (scheduling || groupTitle) && (
+      {!inCard && !visitor && (scheduling || groupTitle) && (
         <li className="review-queue-schedule" aria-hidden={schedule || groupTitle ? undefined : true}>
           {groupTitle && (
             <p className="review-queue-group-title review-schedule-group-title" aria-hidden="true">
@@ -1151,6 +1163,7 @@ export function ReviewQueueRow({
             reviewClosed={reviewClosed}
             reviewsMissing={awaitProgress && !progress ? (progressFailed ? 'failed' : 'loading') : undefined}
             stackBreak={stackBreak}
+            health={!visitor}
           />
         }
         footer={
@@ -1165,7 +1178,7 @@ export function ReviewQueueRow({
         }
       >
         {inCard && schedule}
-        {progress?.unreadable && <UnreadableReviewNotice number={pull.number} />}
+        {progress?.unreadable && !visitor && <UnreadableReviewNotice number={pull.number} />}
         <ReviewRunsView
           summaryPreview={deferPreview ? 'nearby' : 'eager'}
           readingPrefix={anchor ? `review-pr-${pull.number}` : undefined}
@@ -1297,6 +1310,7 @@ function ReviewQueueWindow({
   const restoringPosition = useContext(RestoringReadingPosition);
   const groups = usePresentation()?.review_groups ?? [];
   const { session, key, home } = useWorkspace();
+  const { visitor } = session;
   const scope = JSON.stringify([
     session.instanceId,
     session.project.id,
@@ -1335,7 +1349,7 @@ function ReviewQueueWindow({
       jumpToHead && paging.number === 1,
     ),
   );
-  const nextReviews = useNextReviews(!history && !!query.data?.configured);
+  const nextReviews = useNextReviews(!history && !visitor && !!query.data?.configured);
   // A pinned cursor cannot converge to current nextReviews. Render its latest health
   // overlays without retaining a coherent frame or scheduling futile repairs.
   const frame = useReviewQueueFrame(
@@ -1343,6 +1357,7 @@ function ReviewQueueWindow({
     query,
     nextReviews,
     !history && !paging.cursor,
+    !visitor,
   );
   const page = history ? query.data : frame?.queue;
   const progress = useReviewProgress(history ? [] : (page?.items ?? []));
@@ -1353,9 +1368,19 @@ function ReviewQueueWindow({
     !history && frame?.nextReviews?.configured
       ? frame.nextReviews.channels.map((channel) => channel.channel)
       : undefined;
-  const displayItems = page ? (history ? page.items : recentMergedDisplayOrder(page.items)) : [];
-  const storedDistances = page ? reviewQueueDistances(displayItems, paging.number === 1, page.head_position) : [];
-  const distances = history ? storedDistances : recentMergedDisplayDistances(displayItems, storedDistances);
+  const storedItems = page ? (history ? page.items : recentMergedDisplayOrder(page.items)) : [];
+  const storedDistances = page ? reviewQueueDistances(storedItems, paging.number === 1, page.head_position) : [];
+  const placed = storedItems.map((pull, index) => ({
+    pull,
+    distance: (history ? storedDistances : recentMergedDisplayDistances(storedItems, storedDistances))[index],
+  }));
+  // Visitors start at the open PRs, with the latest finished ones after them.
+  const rows =
+    visitor && !history
+      ? [...placed.filter(({ pull }) => !finished(pull)), ...placed.filter(({ pull }) => finished(pull)).reverse()]
+      : placed;
+  const displayItems = rows.map(({ pull }) => pull);
+  const distances = rows.map(({ distance }) => distance);
   const breaks = useMemo(() => stackBreaks(history ? [] : (page?.items ?? [])), [history, page?.items]);
   const sections = page ? groupReviewQueue(displayItems, groups) : [];
   // A cached or retained frame can still name yesterday's head. Explicit
@@ -1430,7 +1455,7 @@ function ReviewQueueWindow({
           {view === 'finished' ? 'Finished PR history' : history ? 'Queue history' : label}
         </h2>
         <div className="review-queue-tools">
-          {!history && <ReviewSchedulingBar />}
+          {!history && !visitor && <ReviewSchedulingBar />}
           {history ? (
             <Link className="review-details-link review-queue-history-link" to={`${home}/reviews`}>
               Back to review queue ↗
@@ -1461,7 +1486,7 @@ function ReviewQueueWindow({
               {view === 'active' ? 'Recent queue' : 'Active PRs only'}
             </Link>
           )}
-          {page?.configured && <ReviewQueueTechnicalDetails value={page} />}
+          {page?.configured && !visitor && <ReviewQueueTechnicalDetails value={page} />}
         </div>
       </div>
       <div className="panel review-page-body">
@@ -1471,7 +1496,7 @@ function ReviewQueueWindow({
               {windowNotice}
             </p>
           )}
-          {!history && (
+          {!history && !visitor && (
             <>
               <ReviewRoutedFindings
                 ready={!!query.error || (!!page && (!page.items.length || !!progress.data || !!progress.error))}
@@ -1482,7 +1507,7 @@ function ReviewQueueWindow({
             {page &&
               (page.configured ? (
                 <>
-                  <ReviewNotice history={history} />
+                  {!visitor && <ReviewNotice history={history} />}
                   {!history && nextReviews.error && <p className="notice">Review position could not be loaded.</p>}
                   {!history && <ReviewProgressReadback progress={progress} />}
                   <section
@@ -1501,7 +1526,7 @@ function ReviewQueueWindow({
                             {section.title}
                           </h3>
                         )}
-                        <ul className="review-queue">
+                        <ul className={`review-queue${visitor ? ' review-queue-alone' : ''}`}>
                           {section.rows.map(({ pull, index }, rowIndex) => (
                             <ReviewQueueRow
                               key={pull.number}
@@ -1873,6 +1898,7 @@ export function ReviewPullView() {
   const validNumber = validPullNumber(number) && String(number) === rawNumber;
   const snapshot = useReviewSnapshot();
   const { session, key, home } = useWorkspace();
+  const { visitor } = session;
   const query = useQuery({
     queryKey: reviewSnapshotKey(key, snapshot, 'pull', validNumber ? number : 'invalid'),
     queryFn: ({ signal }) => session.api.reviewPull(number, snapshot, signalFor(session, signal)),
@@ -1880,8 +1906,8 @@ export function ReviewPullView() {
     staleTime: Infinity,
   });
   const value = query.data;
-  useReviewScheduling(value?.pull.state === 'open');
-  const nextReviews = useNextReviews(!!value);
+  useReviewScheduling(!visitor && value?.pull.state === 'open');
+  const nextReviews = useNextReviews(!visitor && !!value);
   const currentPull = snapshot === undefined && value?.pull.state === 'open' ? value.pull : undefined;
   const progress = useReviewProgress(currentPull ? [currentPull] : []);
   const currentProgress = progress.data?.items.find((item) => item.pull_number === number);
@@ -1909,7 +1935,7 @@ export function ReviewPullView() {
   }
   return (
     <article className="review-detail-page">
-      {snapshot === undefined ? (
+      {visitor ? null : snapshot === undefined ? (
         <Fragment key={number}>
           <ReviewRoutedFindings number={number} />
           <ReviewObligations number={number} excludeRoutes />
@@ -1924,7 +1950,10 @@ export function ReviewPullView() {
           <>
             {currentPull && <ReviewProgressReadback progress={progress} />}
             <div className="review-queue-group review-detail-group">
-              <ul className="review-queue review-detail-overview" aria-label={`PR #${value.pull.number} overview`}>
+              <ul
+                className={`review-queue review-detail-overview${visitor ? ' review-queue-alone' : ''}`}
+                aria-label={`PR #${value.pull.number} overview`}
+              >
                 <ReviewQueueRow
                   pull={value.pull}
                   snapshot={value.snapshot_id}
@@ -1940,7 +1969,9 @@ export function ReviewPullView() {
                 />
               </ul>
             </div>
-            {snapshot === undefined && <AskAboutThis key={`ask-${number}`} page="pull" pageId={String(number)} />}
+            {snapshot === undefined && !visitor && (
+              <AskAboutThis key={`ask-${number}`} page="pull" pageId={String(number)} />
+            )}
             <ReviewRoundHistory
               key={number}
               number={number}
@@ -1950,64 +1981,68 @@ export function ReviewPullView() {
               channelTotals={value.pull.run_counts}
               levelledOff={value.pull.levelled_off}
               context={
-                <ReviewGitHubThreads pull={value.pull} snapshot={value.snapshot_id} nextReviews={nextReviews.data} />
+                !visitor && (
+                  <ReviewGitHubThreads pull={value.pull} snapshot={value.snapshot_id} nextReviews={nextReviews.data} />
+                )
               }
             />
-            <footer className="review-detail-technical">
-              <details className="fold review-comparison-details">
-                <summary>Comparison and source details</summary>
-                <dl className="review-ref-grid">
-                  <div>
-                    <dt>Observed head</dt>
-                    <dd>
-                      <code>{value.pull.head_sha || 'Unknown'}</code>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Base</dt>
-                    <dd>
-                      {value.pull.base_ref || 'Unknown'}
-                      <code>{value.pull.base_sha}</code>
-                    </dd>
-                  </div>
-                  {value.pull.state === 'open' && value.pull.merge_status?.auto_merge && (
+            {!visitor && (
+              <footer className="review-detail-technical">
+                <details className="fold review-comparison-details">
+                  <summary>Comparison and source details</summary>
+                  <dl className="review-ref-grid">
                     <div>
-                      <dt>Auto-Merge</dt>
+                      <dt>Observed head</dt>
                       <dd>
-                        <ReviewAutoMergeDetail value={value.pull.merge_status.auto_merge} />
+                        <code>{value.pull.head_sha || 'Unknown'}</code>
                       </dd>
                     </div>
-                  )}
-                  <div>
-                    <dt>Source</dt>
-                    <dd>{value.source}</dd>
-                  </div>
-                  <div>
-                    <dt>Snapshot origin timestamp</dt>
-                    <dd>{time(value.observed_at)}</dd>
-                  </div>
-                  <div>
-                    <dt>Recorded</dt>
-                    <dd>{time(value.recorded_at)}</dd>
-                  </div>
-                  <div>
-                    <dt>Snapshot</dt>
-                    <dd>
-                      <code>{value.snapshot_id}</code>
-                      <DetailGap />
-                      revision {value.revision}
-                    </dd>
-                  </div>
-                </dl>
-              </details>
-              <ReviewAttempts
-                key={`attempts:${number}`}
-                number={number}
-                snapshot={value.snapshot_id}
-                expected={value.pull.attempt_count}
-                sourceRetries={sourceRetries}
-              />
-            </footer>
+                    <div>
+                      <dt>Base</dt>
+                      <dd>
+                        {value.pull.base_ref || 'Unknown'}
+                        <code>{value.pull.base_sha}</code>
+                      </dd>
+                    </div>
+                    {value.pull.state === 'open' && value.pull.merge_status?.auto_merge && (
+                      <div>
+                        <dt>Auto-Merge</dt>
+                        <dd>
+                          <ReviewAutoMergeDetail value={value.pull.merge_status.auto_merge} />
+                        </dd>
+                      </div>
+                    )}
+                    <div>
+                      <dt>Source</dt>
+                      <dd>{value.source}</dd>
+                    </div>
+                    <div>
+                      <dt>Snapshot origin timestamp</dt>
+                      <dd>{time(value.observed_at)}</dd>
+                    </div>
+                    <div>
+                      <dt>Recorded</dt>
+                      <dd>{time(value.recorded_at)}</dd>
+                    </div>
+                    <div>
+                      <dt>Snapshot</dt>
+                      <dd>
+                        <code>{value.snapshot_id}</code>
+                        <DetailGap />
+                        revision {value.revision}
+                      </dd>
+                    </div>
+                  </dl>
+                </details>
+                <ReviewAttempts
+                  key={`attempts:${number}`}
+                  number={number}
+                  snapshot={value.snapshot_id}
+                  expected={value.pull.attempt_count}
+                  sourceRetries={sourceRetries}
+                />
+              </footer>
+            )}
           </>
         )}
       </ReadState>
@@ -2132,6 +2167,7 @@ function CompactRunPill({
   closedPull: boolean;
 }) {
   const { home } = useWorkspace();
+  const opens = opensRun(useVisitor(), run);
   const start = reviewStart(run);
   const endLabel = reviewEndLabel(run);
   const age = reviewAge(run, start);
@@ -2183,8 +2219,8 @@ function CompactRunPill({
         run.current_pending_fixes === 0
       }
       title={description}
-      label={`Open ${run.channel} run ${run.source_run_id}: ${description}`}
-      wrap={(content) => <Link {...content} to={reviewLink(home, 'runs', run.id, snapshot)} />}
+      label={opens ? `Open ${run.channel} run ${run.source_run_id}: ${description}` : description}
+      wrap={opens ? (content) => <Link {...content} to={reviewLink(home, 'runs', run.id, snapshot)} /> : undefined}
     >
       {age ? (
         <RelativeTime value={age.value} label={age.label} />
@@ -3489,48 +3525,60 @@ export function ReviewHistoryRow({
   ordinal?: number;
 }) {
   const { home } = useWorkspace();
+  const opens = opensRun(useVisitor(), run);
   const [open, setOpen] = useState(false);
   const round = reviewRoundName(run, ordinal);
   const partial = partialCLIResult(run);
   const findingsID = useId();
+  const summary = (
+    <>
+      <span className={`review-history-kind review-history-kind-${run.channel}`}>{round}</span>
+      <span className="review-history-age" id={`${findingsID}-summary`}>
+        <span title={currentFixInventoryText(run)}>{reviewRunPillStatus(run)}</span>
+        <DetailGap />
+        <ReviewRunFacts run={run} />
+      </span>
+      <span className="review-history-counts" id={`${findingsID}-counts`}>
+        <Chip className="review-count-found">
+          Found: <strong>{run.found}</strong>
+        </Chip>
+        <ReviewAcceptedCounts run={run} />
+        <Chip tone="due" className="review-count-routed">
+          Routed: <strong>{visibleReviewCounts(run).routed}</strong>
+        </Chip>
+      </span>
+    </>
+  );
   return (
     <li className={`review-history-row review-history-row-${run.channel}`} data-run-id={run.id}>
       <div className="review-history-row-heading">
-        <button
-          className="review-history-toggle"
-          type="button"
-          aria-expanded={open}
-          aria-controls={findingsID}
-          aria-describedby={`${findingsID}-summary ${findingsID}-counts`}
-          aria-label={`${open ? 'Hide' : 'Show'} findings for ${round}`}
-          onClick={() => setOpen((value) => !value)}
-        >
-          <span className="review-history-disclosure" aria-hidden="true">
-            {open ? '▾' : '▸'}
-          </span>
-          <span className={`review-history-kind review-history-kind-${run.channel}`}>{round}</span>
-          <span className="review-history-age" id={`${findingsID}-summary`}>
-            <span title={currentFixInventoryText(run)}>{reviewRunPillStatus(run)}</span>
-            <DetailGap />
-            <ReviewRunFacts run={run} />
-          </span>
-          <span className="review-history-counts" id={`${findingsID}-counts`}>
-            <Chip className="review-count-found">
-              Found: <strong>{run.found}</strong>
-            </Chip>
-            <ReviewAcceptedCounts run={run} />
-            <Chip tone="due" className="review-count-routed">
-              Routed: <strong>{visibleReviewCounts(run).routed}</strong>
-            </Chip>
-          </span>
-        </button>
-        <Link
-          className="review-history-details-link"
-          to={reviewLink(home, 'runs', run.id, snapshot)}
-          aria-label={`Open ${round} run details`}
-        >
-          Run details ↗
-        </Link>
+        {opens ? (
+          <button
+            className="review-history-toggle"
+            type="button"
+            aria-expanded={open}
+            aria-controls={findingsID}
+            aria-describedby={`${findingsID}-summary ${findingsID}-counts`}
+            aria-label={`${open ? 'Hide' : 'Show'} findings for ${round}`}
+            onClick={() => setOpen((value) => !value)}
+          >
+            <span className="review-history-disclosure" aria-hidden="true">
+              {open ? '▾' : '▸'}
+            </span>
+            {summary}
+          </button>
+        ) : (
+          <div className="review-history-toggle">{summary}</div>
+        )}
+        {opens && (
+          <Link
+            className="review-history-details-link"
+            to={reviewLink(home, 'runs', run.id, snapshot)}
+            aria-label={`Open ${round} run details`}
+          >
+            Run details ↗
+          </Link>
+        )}
       </div>
       <div className="review-history-flags">
         {partial ? (
@@ -3680,6 +3728,7 @@ export function ReviewRoundHistory({
   context?: ReactNode;
 }) {
   const { key, fail } = useWorkspace();
+  const visitor = useVisitor();
   const archive = useReviewArchive<ReviewRunSummary>(
     'runs',
     number,
@@ -3724,7 +3773,9 @@ export function ReviewRoundHistory({
           channelTotals={channelTotals}
           partial={archive.hasMore}
           levelledOff={levelledOff}
-          findings={(run) => <InlineReviewFindings number={number} run={run} snapshot={archive.snapshot} />}
+          findings={(run) =>
+            opensRun(visitor, run) && <InlineReviewFindings number={number} run={run} snapshot={archive.snapshot} />
+          }
         />
       )}
       <div className="review-timeline-continuation">
@@ -4153,7 +4204,7 @@ export function ReviewRunView() {
                 </p>
               )}
             </section>
-            <ReviewRunRecord value={value} head={pull.data?.pull.head_sha} />
+            {!session.visitor && <ReviewRunRecord value={value} head={pull.data?.pull.head_sha} />}
           </>
         )}
       </ReadState>

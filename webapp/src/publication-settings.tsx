@@ -4,13 +4,15 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ActionNotice, actionErrorText, useBrowserAction } from './browser-actions';
 import {
+  hideJob,
   newPublicManifest,
   publicTextDue,
   validPublication,
   validPublicationPreview,
   validPublicationReceipt,
+  visitorSwitches,
 } from './publication-model';
-import type { Publication, PublicationInput, PublicationPreview, PublicText } from './publication-model';
+import type { Publication, PublicationInput, PublicationPreview, PublicText, VisitorSwitch } from './publication-model';
 import { PublicSnapshotView } from './public-site';
 import { RelativeTime } from './relative-time';
 import { ReadState, signalFor, useWorkspace } from './workspace';
@@ -98,6 +100,9 @@ function PublicationEditor({ current }: { current: Publication }) {
     const checked = await check(input);
     if (checked) await publish.run({ input, sha: checked.preview_sha256 });
   };
+  const opened = (Object.keys(visitorSwitches) as VisitorSwitch[])
+    .filter((name) => preview?.manifest.visitors?.[name] && !name.endsWith('_findings'))
+    .map((name) => visitorSwitches[name][0]);
   const link = (index: number, next: Partial<PublicText['links'][number]>) =>
     change({ links: text.links.map((item, at) => (at === index ? { ...item, ...next } : item)) });
   return (
@@ -192,6 +197,35 @@ function PublicationEditor({ current }: { current: Publication }) {
               </button>
             )}
           </fieldset>
+          <fieldset className="visitor-switches" disabled={locked}>
+            <legend>What visitors can look at</legend>
+            {(Object.keys(visitorSwitches) as VisitorSwitch[]).map((name) => {
+              // Findings are read on the PR pages, so they need those.
+              const waits = name.endsWith('_findings') && !text.visitors.includes('reviews');
+              return (
+                <label key={name}>
+                  <input
+                    type="checkbox"
+                    checked={text.visitors.includes(name) && !waits}
+                    disabled={waits}
+                    onChange={(event) =>
+                      change({
+                        visitors: event.target.checked
+                          ? [...text.visitors, name]
+                          : text.visitors.filter(
+                              (other) => other !== name && !(name === 'reviews' && other.endsWith('_findings')),
+                            ),
+                      })
+                    }
+                  />
+                  <span>
+                    {visitorSwitches[name][0]}
+                    <small>{visitorSwitches[name][1]}</small>
+                  </span>
+                </label>
+              );
+            })}
+          </fieldset>
           {start.leavesOut && (
             <p className="field-note">
               Publishing from here also removes the old review list, progress and worker lanes from the public page.
@@ -234,6 +268,7 @@ function PublicationEditor({ current }: { current: Publication }) {
       {preview && (
         <section className="panel panel-padded" aria-label="Preview">
           <h3>What visitors will see</h3>
+          {opened.length > 0 && <p>They can also open: {opened.join(', ')}.</p>}
           <div className="publication-preview">
             <PublicSnapshotView
               embedded
@@ -263,6 +298,39 @@ function PublicationEditor({ current }: { current: Publication }) {
           </button>
         </section>
       )}
+    </div>
+  );
+}
+
+/** On a job's page, whether visitors can see it, for someone who can change that. */
+export function JobVisitors({ jobId }: { jobId: string }) {
+  const { session, key } = useWorkspace();
+  const cache = useQueryClient();
+  const manager = session.api.browserCapabilities?.can_edit_presentation === true;
+  const worker = session.worker && !session.worker.retired ? session.worker.id : '';
+  const { data } = useQuery({ ...publicationQuery(session, key), enabled: manager });
+  const save = useBrowserAction<{ input: PublicationInput }, unknown>(
+    `job-visitors-${jobId}`,
+    async ({ input }, actionKey, signal) => {
+      const { preview_sha256 } = await session.api.previewPublication(worker, input, validPublicationPreview, signal);
+      return session.api.applyPublication(worker, input, preview_sha256, actionKey, validPublicationReceipt, signal);
+    },
+    () => cache.invalidateQueries({ queryKey: [...key, 'publication'] }),
+  );
+  const visitors = data?.enabled ? data.manifest?.visitors : undefined;
+  if (!manager || !data?.manifest || !visitors || !(visitors.jobs || visitors.workers || visitors.changes)) return null;
+  const hidden = visitors.hidden_jobs?.includes(jobId) === true;
+  const input = { expected_revision: data.revision, enabled: true, manifest: hideJob(data.manifest, jobId, !hidden) };
+  return (
+    <div>
+      <dt>Visitors</dt>
+      <dd className="job-visitors">
+        {hidden ? 'Can’t see this job' : 'Can see its title'}
+        <button type="button" disabled={save.busy} onClick={() => void save.run({ input })}>
+          {save.busy ? 'Saving…' : hidden ? 'Show to visitors' : 'Hide from visitors'}
+        </button>
+        {save.error !== undefined && <span role="alert">{actionErrorText(save.error)}</span>}
+      </dd>
     </div>
   );
 }

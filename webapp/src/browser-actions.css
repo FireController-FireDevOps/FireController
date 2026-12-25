@@ -510,6 +510,40 @@ h3 + .operator-setting {
 .public-link-editor > button {
   justify-self: start;
 }
+.visitor-switches {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.visitor-switches > legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-weight: 650;
+}
+.browser-action-form .visitor-switches label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: start;
+  font-weight: 650;
+}
+.browser-action-form .visitor-switches input {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--fc-accent_background, #a51e28);
+}
+.visitor-switches small {
+  display: block;
+  color: var(--fc-surface_muted, #666874);
+  font-size: var(--text-s);
+  font-weight: 400;
+}
+.job-visitors > button {
+  margin-left: 12px;
+}
 .publication-preview {
   margin: 14px 0 18px;
   border: 1px solid var(--fc-canvas_border, #c8c7c4);

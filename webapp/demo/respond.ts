@@ -1510,6 +1510,19 @@ function publicAnswer([area, address, section, revision]: string[]): DemoAnswer 
   if (address !== publicProject) return missing;
   if (area === 'project-locations') return ok({ slug: publicProject });
   if (section === 'events') return { status: 200, stream: true };
+  // The demo opens signed in, so its public side stays the short page.
+  if (section === 'view') {
+    if (revision) return missing;
+    const off = {
+      reviews: false,
+      hosted_findings: false,
+      cli_findings: false,
+      changes: false,
+      jobs: false,
+      workers: false,
+    };
+    return ok({ slug: publicProject, repository: '', ...off });
+  }
   const latest = publicSnapshot(2);
   if (!section) return ok(latest);
   if (revision) return Number(revision) <= 2 ? ok(publicSnapshot(Number(revision))) : missing;

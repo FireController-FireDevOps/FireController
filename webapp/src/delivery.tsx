@@ -306,8 +306,14 @@ export function MergeHeadContent({
 export function DeliveryHero({ children }: { children: ReactNode }) {
   const { session, key, home } = useWorkspace();
   const query = useQuery(deliveryReviewQuery(session, key));
-  const nextReviews = useNextReviews(!!query.data?.configured);
-  const frame = useReviewQueueFrame(JSON.stringify([...key, 'delivery-head']), query, nextReviews);
+  const nextReviews = useNextReviews(!session.visitor && !!query.data?.configured);
+  const frame = useReviewQueueFrame(
+    JSON.stringify([...key, 'delivery-head']),
+    query,
+    nextReviews,
+    true,
+    !session.visitor,
+  );
   const queue = frame?.queue;
   const progress = useReviewProgress(queue?.items ?? []);
   const head = queue && selectMergeHead(queue);

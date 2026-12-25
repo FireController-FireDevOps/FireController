@@ -31,10 +31,12 @@
   box-shadow: none;
   text-align: left;
   font: inherit;
+}
+button.review-history-toggle {
   cursor: pointer;
 }
 @media (hover: hover) {
-  .review-history-toggle:hover {
+  button.review-history-toggle:hover {
     background: var(--fc-accent_soft_background, #f0dfd8);
   }
 }
@@ -870,4 +872,12 @@
   .review-run-title h2 {
     font-size: var(--text-title);
   }
+}
+.badge.review-finding-fixed {
+  background: var(--fc-completed_background, #e1e7db);
+  color: var(--fc-completed_text, #597048);
+}
+.review-finding-later {
+  margin: 8px 0 0;
+  font-size: var(--text-s);
 }

@@ -30,7 +30,7 @@ import { WorkspaceContext, useWorkspace, signalFor, usePaging, Pager, ReadState,
 import type { Session } from './workspace';
 import { canonicalProjectLocation, projectAddress, projectHome, projectMatches } from './project-address';
 import { validPublicAddress, validPublicGeneration } from './public-site-api';
-import { PublicSiteRouter, PublicProjectAddress } from './public-site';
+import { PublicProjectAddress } from './public-site';
 import {
   ActionRecoveryDetails,
   BrowserActionMemory,
@@ -41,7 +41,7 @@ import {
 } from './browser-actions';
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import { ProjectSettings } from './project-settings';
-import { PublicTextNotice } from './publication-settings';
+import { JobVisitors, PublicTextNotice } from './publication-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { ProjectNow } from './project-now';
 import { NotesView, NoteView, NoteRevisionView } from './coordination';
@@ -96,6 +96,8 @@ import flameEmber from './flame-ember.svg?no-inline';
 import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
 import { ProjectTabs } from './project-tabs';
+import { bannerFolded, FoldedHero, ProjectIdentityHero } from './project-hero';
+import { PublicSite, useVisit, VisitorOpening, VisitorWorkspace } from './visitor';
 import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
@@ -213,7 +215,7 @@ export default function App() {
       ) : location.pathname === '/oauth/apps' ? (
         <ConnectedApps />
       ) : location.pathname === '/public' || location.pathname.startsWith('/public/') ? (
-        <PublicSiteRouter />
+        <PublicSite />
       ) : (
         <PrivateApp />
       )}
@@ -926,9 +928,15 @@ function PrivateApp() {
   const connected = session && projectMatches(session.project, routeProject);
   const projectOptions = connected ? session.api.browserSession?.projects : undefined;
   const showProjectSwitcher = connected && canSwitchProject(session.project.id, projectOptions);
-  const visibleAppearance = connected ? appearance : undefined;
+  const visiting =
+    !session && !restoring && !resumable && !publishedHistory && validPublicAddress(routeProject)
+      ? routeProject
+      : undefined;
+  const visit = useVisit(visiting);
+  const visitor = visiting !== undefined && visit.status === 'open' ? visit.visit.session : undefined;
+  const visibleAppearance = connected ? appearance : visitor?.presentationSnapshot.presentation;
   const brandName = visibleAppearance?.brand_name ?? 'FireController';
-  const projectName = connected ? (visibleAppearance?.name ?? session.project.name) : undefined;
+  const projectName = connected ? (visibleAppearance?.name ?? session.project.name) : visitor?.project.name;
   const headerHome = connected
     ? projectHome(session.project)
     : routeProject && !restoring && !resumable
@@ -1042,6 +1050,16 @@ function PrivateApp() {
           retry={() => setReconnect((value) => value + 1)}
           cancel={() => clear('Connection cancelled.')}
         />
+      ) : visiting !== undefined && visit.status === 'open' ? (
+        <>
+          {signIn && login}
+          <VisitorWorkspace key={visit.visit.session.nonce} visit={visit.visit} signIn={!signIn && login} />
+        </>
+      ) : visiting !== undefined && visit.status !== 'none' ? (
+        <>
+          {signIn && login}
+          <VisitorOpening state={visit} folded={bannerFolded(location.pathname)} />
+        </>
       ) : publicRoute && routeProject && validPublicAddress(routeProject) && validHistory ? (
         <>
           {signIn && login}
@@ -1088,6 +1106,10 @@ export function ProjectPage() {
   const [search] = useSearchParams();
   const published = search.get('view') === 'public';
   const label = useProjectHeading('map');
+  const visit = useVisit(published ? projectAddress(session.project) : undefined);
+  // Visitors get the real pages, so this opens what they see.
+  if (published && visit.status === 'open')
+    return <Navigate replace to={`/public/${visit.visit.session.visitor.slug}`} />;
   const actions = (
     <div className="project-view-actions">
       <span className="badge neutral">{published ? 'Public version' : 'Private version'}</span>
@@ -1464,65 +1486,6 @@ export function ProjectHeaderUtilities({
   );
 }
 
-export function ProjectIdentityHero({
-  name,
-  repository,
-  category,
-  introduction,
-  publicHref,
-}: {
-  name: string;
-  repository: string;
-  category?: string;
-  introduction?: string;
-  /** Where the public page opens, when the project is published. */
-  publicHref?: string;
-}) {
-  const href = githubRepositoryURL(repository);
-  return (
-    <section className="hero project-identity project-introduction">
-      <div className="hero-project">
-        {category && <p className="project-introduction-category">{category}</p>}
-        {/* The heading stays just the name; the link inside says where it goes. */}
-        <h1 aria-label={publicHref ? name : undefined}>
-          {publicHref ? (
-            <Link className="project-identity-link" to={publicHref} aria-label={`${name}, public page`}>
-              {name}
-              <span className="project-identity-arrow">{'\u00a0'}↗</span>
-            </Link>
-          ) : (
-            name
-          )}
-        </h1>
-        <p className="repository">
-          {href ? (
-            <a href={href} target="_blank" rel="noreferrer noopener">
-              {repository}
-            </a>
-          ) : (
-            repository
-          )}
-        </p>
-        {introduction && <p className="project-introduction-text">{introduction}</p>}
-      </div>
-    </section>
-  );
-}
-
-/** Keeps the banner one tap away where the page's own content has to come first. */
-export function FoldedHero({ name, label, children }: { name: string; label: string; children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      {!open && <h1 className="visually-hidden">{name}</h1>}
-      <details className="folded-hero" onToggle={(event) => setOpen(event.currentTarget.open)}>
-        <summary>{label}</summary>
-        {open && children}
-      </details>
-    </>
-  );
-}
-
 export function ProjectUpdateNotice({ status, reconnect }: { status: LiveStatus; reconnect(): void }) {
   if (status !== 'closed') return null;
   return (
@@ -1872,6 +1835,7 @@ export function JobDetail() {
                   </dd>
                 </div>
                 <JobWriters job={job} />
+                <JobVisitors jobId={jobId} />
               </dl>
             </section>
             <JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} />
@@ -2198,11 +2162,6 @@ export function inboxWorkerSelector(params: URLSearchParams): string | undefined
   if (!values.length) return '';
   return values.length === 1 && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(values[0]) ? values[0] : undefined;
 }
-/** The person's own inbox, the workers and each worker's page start with what waits, so the banner is folded there. */
-const bannerFolded = (pathname: string) =>
-  ['/projects/:projectId/inbox', '/projects/:projectId/workers', '/projects/:projectId/workers/:workerId'].some(
-    (path) => matchPath(path, pathname),
-  );
 export function Inbox() {
   const [params] = useSearchParams();
   const label = useProjectHeading('inbox');

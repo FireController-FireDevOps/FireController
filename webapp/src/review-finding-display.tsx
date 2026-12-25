@@ -2,7 +2,7 @@ import { Link } from 'react-router';
 import { DetailGap } from './detail-separator';
 import { EditorialMarkdown } from './editorial-markdown';
 import { reviewMarkdownNeedsLiteral, reviewProviderText, reviewTextExcerpt } from './review-provider-text';
-import { useWorkspace } from './workspace';
+import { useVisitor, useWorkspace } from './workspace';
 import { githubRepositoryURL } from './github-links';
 import { RelativeTime } from './relative-time';
 import type { ReviewFinding } from './types';
@@ -84,6 +84,60 @@ function FindingMarkdown({ children, literal, className }: { children: string; l
   );
 }
 
+/** What a visitor sees: the finding, how serious it is and its fix. The service leaves out what is private. */
+function VisitorFinding({ finding, id, repository }: { finding: ReviewFinding; id?: string; repository?: string }) {
+  const severity = finding.display_severity ?? finding.severity;
+  const text = reviewProviderText(finding.detail, finding.title);
+  const rationale = reviewTextExcerpt(text.rationale, 600);
+  const commit = finding.fix_sha;
+  const rejected = finding.disposition === 'rejected';
+  const open = finding.disposition === 'unadjudicated' || finding.disposition === 'accepted';
+  return (
+    <li className="review-finding-compact" id={id}>
+      <div className="review-finding-compact-header">
+        <h4 className="review-finding-compact-title">
+          {finding.title || (rejected ? 'Not a real problem' : 'Not fixed yet')}
+        </h4>
+        <span className="review-finding-badges">
+          <span className={`badge review-severity-${severity}`}>{severityLabels[severity]}</span>
+          <span className={`badge ${commit ? 'review-finding-fixed' : 'neutral'}`}>
+            {commit ? 'Fixed' : open ? 'Open' : label(finding.disposition)}
+          </span>
+        </span>
+      </div>
+      {finding.title ? (
+        rationale.text && (
+          <FindingMarkdown literal={text.literal} className="review-finding-compact-rationale">
+            {rationale.text}
+          </FindingMarkdown>
+        )
+      ) : (
+        <p className="review-finding-later">
+          {rejected ? 'An agent checked this finding and rejected it.' : 'This finding shows here once it’s fixed.'}
+        </p>
+      )}
+      {!!finding.detail && !!text.full && (
+        <details className="review-finding-disclosure">
+          <summary>Full finding detail{rationale.truncated ? ' (continued)' : ''}</summary>
+          <FindingMarkdown literal={text.literal}>{text.full}</FindingMarkdown>
+        </details>
+      )}
+      {commit && (
+        <p className="review-finding-later">
+          Fixed in{' '}
+          {repository ? (
+            <a href={`${repository}/commit/${commit}`} target="_blank" rel="noopener noreferrer">
+              {commit.slice(0, 9)} ↗
+            </a>
+          ) : (
+            commit.slice(0, 9)
+          )}
+        </p>
+      )}
+    </li>
+  );
+}
+
 export function CompactReviewFinding({
   finding,
   originalSource,
@@ -93,6 +147,7 @@ export function CompactReviewFinding({
   originalSource?: object;
   id?: string;
 }) {
+  const visitor = useVisitor();
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session, home } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
@@ -107,6 +162,7 @@ export function CompactReviewFinding({
   const commit = route?.fix_sha ?? finding.fix_sha;
   const proof = route?.proof_note ?? finding.proof_note;
   const resolved = route?.fixed_at ?? finding.resolved_at;
+  if (visitor) return <VisitorFinding finding={finding} id={id} repository={repository} />;
   return (
     <li className="review-finding-compact" id={id}>
       <div className="review-finding-compact-header">

@@ -592,7 +592,7 @@
   .review-queue-group {
     grid-template-columns: minmax(220px, 0.36fr) minmax(0, 1.64fr);
   }
-  .review-queue-group > .review-queue {
+  .review-queue-group > .review-queue:not(.review-queue-alone) {
     display: grid;
     grid-column: 1/-1;
     grid-template-columns: subgrid;
