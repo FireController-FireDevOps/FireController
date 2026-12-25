@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   firstReviewProgressByPull,
+  queueHeadTap,
+  reviewQueueEntryHash,
   reviewQueueHeadCursor,
   reviewQueueHeadHash,
   reviewQueueHeadTarget,
@@ -26,6 +28,19 @@ afterEach(() => {
   vi.restoreAllMocks();
   hooks.ref.current = '';
   hooks.effect = undefined;
+});
+
+it("opens at the head on each tap of the phone's tab, but never again on a reload, Back or Forward", () => {
+  const tapped = { hash: '', state: queueHeadTap };
+  expect(reviewQueueEntryHash(tapped, 'PUSH', true)).toBe(reviewQueueHeadHash);
+  // A second tap replaces the entry it is on.
+  expect(reviewQueueEntryHash(tapped, 'REPLACE', true)).toBe(reviewQueueHeadHash);
+  // The browser keeps the state, and a reload is still followed for fragments.
+  expect(reviewQueueEntryHash(tapped, 'POP', true)).toBe('');
+  expect(reviewQueueEntryHash({ hash: '', state: null }, 'PUSH', true)).toBe('');
+  const banner = { hash: reviewQueueHeadHash, state: null };
+  expect(reviewQueueEntryHash(banner, 'POP', true)).toBe(reviewQueueHeadHash);
+  expect(reviewQueueEntryHash(banner, 'POP', false)).toBe('');
 });
 
 function fixture(desktop: boolean, merged = true, previousTop = 500, headerBottom = 68, targetTop = previousTop + 180) {

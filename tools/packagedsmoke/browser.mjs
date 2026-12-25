@@ -71,8 +71,6 @@ try {
   const handle = 'packaged-smoke';
   const home = '/projects/' + handle;
   const reviewsPath = home + '/reviews';
-  // On a phone the Review queue tab opens at the queue's head, below the banner.
-  const queueTabPath = () => reviewsPath + (page.viewportSize().width <= 650 ? '#review-queue-head' : '');
   const bindingKey = 'firecontroller.browser-session.v1';
   const loginAuthority = async (loginResponse, allowWrites, canEditPresentation) => {
     const posted = loginResponse.request().postDataJSON();
@@ -965,7 +963,7 @@ try {
   beginPhase('live-reviews');
   checkpoint = 'reviews-open';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
-  await expect(page).toHaveURL(config.origin + queueTabPath());
+  await expect(page).toHaveURL(config.origin + reviewsPath);
   await expect(page.locator('.delivery-lanes')).toHaveCount(0);
   checkpoint = 'unconfigured';
   await page.locator('#review-queue').getByRole('heading', {name:'No review queue yet', exact:true}).waitFor();
@@ -1178,7 +1176,7 @@ try {
   await expect(page.locator('.delivery-lanes')).toBeVisible();
   await expect(page.locator('#review-queue')).toHaveCount(0);
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
-  await expect(page).toHaveURL(config.origin + queueTabPath());
+  await expect(page).toHaveURL(config.origin + reviewsPath);
   await expect(page.locator('.delivery-lanes')).toHaveCount(0);
   checkpoint = 'queue-heading';
   const deliveryQueue = page.locator('#review-queue');
@@ -1488,7 +1486,7 @@ try {
   await expect.poll(() => {
     const url = new URL(page.url());
     return url.pathname + url.hash;
-  }).toBe(queueTabPath());
+  }).toBe(reviewsPath);
   checkpoint = 'reload-head-spa';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Delivery', exact:true}).click();
   await jump.click();
