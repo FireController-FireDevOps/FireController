@@ -42,7 +42,7 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	}
 	for name := range fields {
 		switch name {
-		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by", "dropped":
+		case "expected_revision", "title", "brief", "worker_id", "status", "progress", "add_blocker", "clear_blocker", "quiet_timeout_seconds", "what_changed", "done_when", "needs_check", "result", "check", "approved_work", "check_off_reason", "asked_by", "show_visitors", "dropped":
 		case "summary", "next", "evidence":
 			return jobUpdateDiagnostic("progress."+name, "Put this member inside the progress object, not at the top level.")
 		default:
@@ -133,6 +133,7 @@ func invalidJobUpdatePatch(fields map[string]json.RawMessage) *Diagnostic {
 	for name, requirement := range map[string]string{
 		"done_when":     "Use plain text of at most 2000 UTF-8 bytes.",
 		"needs_check":   "Use true or false.",
+		"show_visitors": "Use true or false.",
 		"asked_by":      "Use one person's name from people_list, at most 128 bytes, or an empty string.",
 		"approved_work": "Use plain text of at most 1000 UTF-8 bytes.",
 		"result":        "Use an object with delivered (at most 4096 bytes) and optional how_checked (at most 2000).",

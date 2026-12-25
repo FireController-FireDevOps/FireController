@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ActionNotice, actionErrorText, useBrowserAction } from './browser-actions';
 import {
-  hideJob,
   newPublicManifest,
   publicTextDue,
   validPublication,
@@ -303,41 +302,30 @@ function PublicationEditor({ current }: { current: Publication }) {
 }
 
 /** On a job's page, whether visitors can see it, for someone who can change that. */
-export function JobVisitors({ jobId }: { jobId: string }) {
+export function JobVisitors({ jobId, shown }: { jobId: string; shown: boolean }) {
   const { session, key } = useWorkspace();
   const manager = session.api.browserCapabilities?.can_edit_presentation === true;
   const { data } = useQuery({ ...publicationQuery(session, key), enabled: manager });
   const visitors = data?.enabled ? data.manifest?.visitors : undefined;
   if (!manager || !visitors || !(visitors.jobs || visitors.workers || visitors.changes)) return null;
-  return <JobVisibility jobId={jobId} publication={data!} />;
+  return <JobVisibility jobId={jobId} shown={shown} />;
 }
 
-function JobVisibility({ jobId, publication }: { jobId: string; publication: Publication }) {
+function JobVisibility({ jobId, shown }: { jobId: string; shown: boolean }) {
   const { session, key } = useWorkspace();
   const cache = useQueryClient();
-  const worker = session.worker && !session.worker.retired ? session.worker.id : '';
-  const save = useBrowserAction<{ input: PublicationInput }, unknown>(
+  const save = useBrowserAction<{ show: boolean }, unknown>(
     `job-visitors-${jobId}`,
-    async ({ input }, actionKey, signal) => {
-      const { preview_sha256 } = await session.api.previewPublication(worker, input, validPublicationPreview, signal);
-      return session.api.applyPublication(worker, input, preview_sha256, actionKey, validPublicationReceipt, signal);
-    },
-    () => cache.invalidateQueries({ queryKey: [...key, 'publication'] }),
+    ({ show }, actionKey, signal) => session.api.showJobToVisitors(jobId, show, actionKey, signal),
+    () => cache.invalidateQueries({ queryKey: [...key, 'job', jobId] }),
   );
-  const manifest = publication.manifest!;
-  const hidden = manifest.visitors?.hidden_jobs?.includes(jobId) === true;
-  const input = {
-    expected_revision: publication.revision,
-    enabled: true,
-    manifest: hideJob(manifest, jobId, !hidden),
-  };
   return (
     <div>
       <dt>Visitors</dt>
       <dd className="job-visitors">
-        {hidden ? 'Can’t see this job' : 'Can see its title'}
-        <button type="button" disabled={save.busy} onClick={() => void save.run({ input })}>
-          {save.busy ? 'Saving…' : hidden ? 'Show to visitors' : 'Hide from visitors'}
+        {shown ? 'Can see its title' : 'Can’t see this job'}
+        <button type="button" disabled={save.busy} onClick={() => void save.run({ show: !shown })}>
+          {save.busy ? 'Saving…' : shown ? 'Hide from visitors' : 'Show to visitors'}
         </button>
         {save.error !== undefined && <span role="alert">{actionErrorText(save.error)}</span>}
       </dd>

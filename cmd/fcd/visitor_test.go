@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -90,6 +89,9 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 	} {
 		id := visitorJob(i + 1)
 		f.sql(`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?,?,'PRIVATE brief',?,?,1,'2026-12-20T00:00:00Z','2026-12-20T00:00:00Z')`, visitorProject, id, job.title, job.worker, job.status)
+		if i != 4 {
+			f.show(id)
+		}
 		f.sql(`INSERT INTO job_progress(project_id,job_id,job_revision,summary,next,blocker,evidence_json) VALUES(?,?,1,'PRIVATE progress','PRIVATE next','PRIVATE blocker','[]')`, visitorProject, id)
 		if i == 0 || i == 4 {
 			body := "Shown note"
@@ -212,6 +214,12 @@ func (f *visitorFixture) visit(path string) (int, string) {
 	return w.Code, w.Body.String()
 }
 
+// show lets visitors see a job, as its agent's choice does.
+func (f *visitorFixture) show(job string) {
+	f.t.Helper()
+	f.sql(`INSERT INTO job_visitors(project_id,job_id) VALUES(?,?)`, visitorProject, job)
+}
+
 // alias is the ID that visitors get instead of a worker's own.
 func (f *visitorFixture) alias(worker string) string {
 	return "worker_" + f.store.VisitorAlias(worker)
@@ -230,7 +238,7 @@ func (f *visitorFixture) pages() map[string]string {
 	}
 }
 
-var everySwitch = map[string]any{"project": true, "reviews": true, "hosted_findings": true, "cli_findings": true, "changes": true, "jobs": true, "workers": true, "hidden_jobs": []string{visitorJob(5)}}
+var everySwitch = map[string]any{"project": true, "reviews": true, "hosted_findings": true, "cli_findings": true, "changes": true, "jobs": true, "workers": true}
 
 func TestVisitorSeesOnlyPublicParts(t *testing.T) {
 	f := newVisitorFixture(t)
@@ -411,15 +419,12 @@ func TestVisitorCannotCountHiddenJobs(t *testing.T) {
 		return id
 	}
 	// Around the shown ones, and last in every order.
-	hidden := []string{visitorJob(5)}
 	for n, status := range map[int]string{10: "active", 11: "active", 13: "active", 20: "completed", 22: "completed", 23: "completed"} {
-		hidden = append(hidden, add(n, "PRIVATE hidden", status, visitorBusy))
+		add(n, "PRIVATE hidden", status, visitorBusy)
 	}
-	add(12, "Another active job", "active", visitorBusy)
-	add(21, "Another finished job", "completed", visitorBusy)
-	on := maps.Clone(everySwitch)
-	on["hidden_jobs"] = hidden
-	f.publish(true, on)
+	f.show(add(12, "Another active job", "active", visitorBusy))
+	f.show(add(21, "Another finished job", "completed", visitorBusy))
+	f.publish(true, everySwitch)
 	for path, want := range map[string]int{
 		"/jobs?status=active": 2, "/jobs?status=active&worker_id=" + f.alias(visitorBusy): 2, "/jobs?status=blocked": 1,
 		"/jobs?status=completed&worker_id=" + f.alias(visitorBusy): 1, "/workers?": 2,
@@ -453,5 +458,35 @@ func TestVisitorCannotCountHiddenJobs(t *testing.T) {
 		if code != unknown || request.ReplaceAllString(body, "") != request.ReplaceAllString(other, "") {
 			t.Errorf("%s tells a hidden worker from none: %d %s, %d %s", path, code, body, unknown, other)
 		}
+	}
+}
+
+// Whoever has a job decides whether visitors see it, and a change counts at
+// once, although visitors share a kept copy of each page.
+func TestVisitorSeesAJobOnlyWhileItsAgentAllowsIt(t *testing.T) {
+	f := newVisitorFixture(t)
+	f.publish(true, everySwitch)
+	sees := func(title string) bool {
+		t.Helper()
+		_, list := f.visit("/jobs?status=active")
+		_, overview := f.visit("/map/overview")
+		if want := fmt.Sprintf(`"active_jobs":%d`, strings.Count(list, `"title"`)); !strings.Contains(overview, want) {
+			t.Fatalf("the count differs from the list: want %s in %s", want, overview)
+		}
+		return strings.Contains(list, title)
+	}
+	if !sees("Shown active job") {
+		t.Fatal("the job doesn't show")
+	}
+	f.call("POST", "jobs", map[string]any{"title": "Nobody decided", "status": "active"})
+	if sees("Nobody decided") {
+		t.Fatal("a job shows although its creator said nothing")
+	}
+	f.call("PATCH", "jobs/"+visitorJob(1), map[string]any{"expected_revision": 1, "show_visitors": false})
+	if sees("Shown active job") {
+		t.Fatal("a job still shows after it was hidden")
+	}
+	if _, changes := f.visit("/changes"); strings.Contains(changes, "Shown note") {
+		t.Fatal("a hidden job's note still shows")
 	}
 }

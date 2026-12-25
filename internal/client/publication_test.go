@@ -154,7 +154,7 @@ func TestPublicationClientAcceptsVisitorSwitches(t *testing.T) {
 	defer srv.Close()
 	c := f.newClient(t, f.admin, f.sender, srv.URL)
 	input := publicationInput(t)
-	input.Manifest.Visitors = &publicsitemodel.Visitors{Changes: true, HiddenJobs: []string{"job_" + strings.Repeat("a", 32)}}
+	input.Manifest.Visitors = &publicsitemodel.Visitors{Changes: true}
 	preview, err := c.PreviewPublication(t.Context(), input)
 	if err != nil {
 		t.Fatal(err)

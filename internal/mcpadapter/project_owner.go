@@ -404,7 +404,7 @@ func ownerManagementDefinitions() []definition {
 		"idempotency_key": key, "name": text(200), "role_brief": text(workerspawn.MaxRoleBrief),
 		"job_id": text(128), "expected_revision": integer(1, math.MaxInt64-1), "title": text(240), "brief": text(workerspawn.MaxJobBrief),
 		"host": text(253), "kind": strEnum("codex", "claude"), "model": spawnModel, "effort": spawnEffort,
-		"permission_mode": strEnum("default", "acceptEdits", "plan", "dontAsk", "auto"), "extra_instructions": text(workerspawn.MaxExtraInstructions),
+		"permission_mode": strEnum("default", "acceptEdits", "plan", "dontAsk", "auto"), "extra_instructions": text(workerspawn.MaxExtraInstructions), "show_visitors": showVisitorsSchema(),
 	}, "idempotency_key", "name", "role_brief", "host", "kind", "model", "effort")
 
 	add("worker_create", "Project writer: create one named worker in this bound project. Returns its ID; does not switch the acting worker, create credentials or start an agent.", map[string]any{"idempotency_key": key, "name": text(200)}, "idempotency_key", "name")

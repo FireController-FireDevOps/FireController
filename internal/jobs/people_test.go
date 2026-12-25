@@ -391,7 +391,7 @@ func TestPeopleUpgradeKeepsQuestionsAndSplitsLogins(t *testing.T) {
 	if err := rows.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"reply_pushes", "job_files", "question_pushes", "job_question_replies", "job_questions", "job_requesters"} {
+	for _, table := range []string{"job_visitors", "reply_pushes", "job_files", "question_pushes", "job_question_replies", "job_questions", "job_requesters"} {
 		exec(`DROP TABLE ` + table)
 	}
 	for _, statement := range old {

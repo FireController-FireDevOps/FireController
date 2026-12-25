@@ -575,6 +575,32 @@ func TestOpenJobFiltersThroughMCP(t *testing.T) {
 	}
 }
 
+func TestAgentDecidesWhetherVisitorsSeeAJob(t *testing.T) {
+	f := mutationFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	session := connect(t, f.adapter(t, service.URL, f.sender), "")
+	for name, want := range map[string]bool{"said": true, "unsaid": false} {
+		args := map[string]any{"idempotency_key": "visitors-" + name, "title": "Job"}
+		if want {
+			args["show_visitors"] = true
+		}
+		var receipt client.JobReceipt
+		decodeResult(t, call(t, session, "jobs_create", args), &receipt)
+		for revision := 1; revision <= 2; revision++ {
+			var job client.Job
+			decodeResult(t, call(t, session, "job_read", map[string]any{"job_id": receipt.ID}), &job)
+			if job.ShowVisitors == nil || *job.ShowVisitors != want {
+				t.Fatalf("%s, revision %d: shown to visitors is %v, want %t", name, revision, job.ShowVisitors, want)
+			}
+			if revision == 1 {
+				want = !want
+				decodeResult(t, call(t, session, "job_update", map[string]any{"idempotency_key": "visitors-change-" + name, "job_id": receipt.ID, "expected_revision": 1, "show_visitors": want}), &receipt)
+			}
+		}
+	}
+}
+
 func TestOpenJobFilterDiscoveryAndMutationRefusal(t *testing.T) {
 	c := localContext()
 	var requests atomic.Int64

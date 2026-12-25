@@ -405,6 +405,8 @@ type currentJob struct {
 	// is none), for what_changed.expected_revision. Sent only on request.
 	SummaryRevision *int64        `json:"summary_revision,omitempty"`
 	AskedBy         *questionUser `json:"asked_by,omitempty"`
+	// ShowVisitors is whether signed-out visitors may see it. Sent only on request.
+	ShowVisitors *bool `json:"show_visitors,omitempty"`
 }
 
 func readCurrentJob(ctx context.Context, tx *sql.Tx, store *core.Store, scope core.Scope, id string) (currentJob, error) {

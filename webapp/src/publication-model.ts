@@ -16,7 +16,7 @@ export const visitorSwitches = {
 } as const;
 export type VisitorSwitch = keyof typeof visitorSwitches;
 const switchNames = Object.keys(visitorSwitches) as VisitorSwitch[];
-export type PublicVisitors = Partial<Record<VisitorSwitch, boolean>> & { hidden_jobs?: string[] };
+export type PublicVisitors = Partial<Record<VisitorSwitch, boolean>>;
 
 /** The approved public text the server stores; private references stay as they are. */
 export type PublicManifest = Omit<PublicContent, 'reviews'> & {
@@ -44,10 +44,8 @@ const revision = (value: unknown): value is number => Number.isSafeInteger(value
 const validVisitors = (value: unknown): value is PublicVisitors | undefined =>
   value === undefined ||
   (object(value) &&
-    Object.entries(value).every(([name, on]) =>
-      name === 'hidden_jobs'
-        ? Array.isArray(on) && on.every((job) => typeof job === 'string')
-        : switchNames.includes(name as VisitorSwitch) && typeof on === 'boolean',
+    Object.entries(value).every(
+      ([name, on]) => switchNames.includes(name as VisitorSwitch) && typeof on === 'boolean',
     ));
 
 function validManifest(value: unknown): value is PublicManifest {
@@ -98,28 +96,8 @@ export type PublicText = {
 };
 
 /** Leaves out what is off, as the service stores it. */
-function withVisitors(on: VisitorSwitch[], hidden: string[] = []): Pick<PublicManifest, 'visitors'> {
-  if (!on.length && !hidden.length) return {};
-  return {
-    visitors: {
-      ...Object.fromEntries(on.map((name) => [name, true])),
-      ...(hidden.length ? { hidden_jobs: hidden } : {}),
-    },
-  };
-}
-
-/** The same page with one job hidden from visitors, or shown to them again. */
-export function hideJob(manifest: PublicManifest, job: string, hide: boolean): PublicManifest {
-  const { visitors, ...rest } = manifest;
-  const others = (visitors?.hidden_jobs ?? []).filter((id) => id !== job);
-  return {
-    ...rest,
-    ...withVisitors(
-      switchNames.filter((name) => visitors?.[name]),
-      hide ? [...others, job] : others,
-    ),
-  };
-}
+const withVisitors = (on: VisitorSwitch[]): Pick<PublicManifest, 'visitors'> =>
+  on.length ? { visitors: Object.fromEntries(on.map((name) => [name, true])) } : {};
 
 /** Starts the form from what is published, or from the project itself the first time. */
 export function newPublicManifest(current: PublicManifest | null, project: Pick<Project, 'id' | 'name' | 'handle'>) {
@@ -164,7 +142,7 @@ export function newPublicManifest(current: PublicManifest | null, project: Pick<
       progress: [],
       worker_lanes: [],
       reviews: [],
-      ...withVisitors(edited.visitors, current?.visitors?.hidden_jobs),
+      ...withVisitors(edited.visitors),
     }),
   };
 }

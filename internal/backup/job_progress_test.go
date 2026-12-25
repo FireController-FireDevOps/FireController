@@ -33,6 +33,7 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 	}{
 		{`INSERT INTO users(id,name,created_at,actor_id) VALUES('user_kept','Sam',?,?)`, []any{at, f.principal}},
 		{`INSERT INTO user_logins(principal_id,user_id,linked_at) VALUES(?,'user_kept',?)`, []any{f.principal, at}},
+		{`INSERT INTO job_visitors(project_id,job_id) VALUES(?,?)`, []any{f.project, jobID}},
 		{`INSERT INTO job_requesters(project_id,job_id,user_id,worker_id,actor_id,set_at) VALUES(?,?,'user_kept',?,?,?)`, []any{f.project, jobID, f.worker, f.principal, at}},
 		{`INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,question,detail,options_json,recommended,held_step,blocker_id,state,revision,created_at,updated_at)
 			VALUES(?,'question_kept',?,?,?,'user_kept','Which <look>?','','["A","B"]','A','Pick it','','answered',2,?,?)`, []any{f.project, jobID, f.worker, f.principal, at, at}},
@@ -47,7 +48,7 @@ func TestJobProgressBackupRoundTripPreservesIndependentHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tables := []string{"users", "user_devices", "question_pushes", "user_logins", "job_requesters", "job_questions", "job_files", "job_question_replies", "job_finish", "job_log", "jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
+	tables := []string{"users", "user_devices", "question_pushes", "user_logins", "job_requesters", "job_visitors", "job_questions", "job_files", "job_question_replies", "job_finish", "job_log", "jobs", "job_typed_blockers", "job_history", "job_progress", "job_progress_history", "job_checkpoints", "job_updates", "job_checklists", "job_checklist_history", "events", "receipts"}
 	original := map[string][][]any{}
 	for _, name := range tables {
 		original[name] = restoreRows(t, f.store.DB(), `SELECT * FROM `+name)

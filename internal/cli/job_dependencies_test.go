@@ -50,6 +50,7 @@ func TestJobDependenciesCLITransport(t *testing.T) {
 		{"done", []string{"--status", "completed", "--result", "Built", "--change-size", "small", "--what-changed", "Faster"}, `{"expected_revision":7,"status":"completed","what_changed":{"title":"Faster","body":"","size":"small"},"result":{"delivered":"Built"}}`},
 		{"dropped", []string{"--drop", "replaced", "--replaced-by", "job-next", "--drop-note", "It does both"}, `{"expected_revision":7,"dropped":{"reason":"replaced","note":"It does both","replaced_by":"job-next"}}`},
 		{"approved work", []string{"--approved-work", ""}, `{"expected_revision":7,"approved_work":""}`},
+		{"hide from visitors", []string{"--show-visitors", "false"}, `{"expected_revision":7,"show_visitors":false}`},
 		{"check off", []string{"--needs-check", "false", "--check-off-reason", "Obsolete"}, `{"expected_revision":7,"needs_check":false,"check_off_reason":"Obsolete"}`},
 		{"check", []string{"--check-matches", "false", "--check-note", "A part is missing"}, `{"expected_revision":7,"check":{"matches":false,"note":"A part is missing"}}`},
 	} {
@@ -92,6 +93,7 @@ func TestJobDependenciesCLIInvalidBeforeCredentials(t *testing.T) {
 		{"--clear-reason", "Reason"},
 		{"--quiet-timeout-seconds", "-1"},
 		{"--needs-check", "yes"},
+		{"--show-visitors", "yes"},
 		{"--how-checked", "Ran it"},
 		{"--check-off-reason", "Obsolete"},
 		{"--check-matches", "true"},

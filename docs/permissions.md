@@ -318,6 +318,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/checklist` | client | write | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary` | client | write | |
+| `PUT /api/v1/projects/{project_id}/jobs/{job_id}/visitors` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/workstream` | client | write | |
 | `PUT /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/presentation` | private | manager | |

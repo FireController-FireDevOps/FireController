@@ -9,7 +9,7 @@ import (
 func parseWorkerSpawn(in *ownerManagementInvocation, args []string) (*ownerManagementInvocation, bool) {
 	allowed := map[string]bool{
 		"--name": true, "--job": true, "--expect-revision": true, "--title": true, "--key": true,
-		"--host": true, "--kind": true, "--model": true, "--effort": true, "--permission-mode": true,
+		"--host": true, "--kind": true, "--model": true, "--effort": true, "--permission-mode": true, "--show-visitors": true,
 	}
 	files := map[string]int{"--role-brief": workerspawn.MaxRoleBrief, "--brief": workerspawn.MaxJobBrief, "--extra-instructions": workerspawn.MaxExtraInstructions}
 	for flag := range files {
@@ -35,6 +35,9 @@ func parseWorkerSpawn(in *ownerManagementInvocation, args []string) (*ownerManag
 	if ok, _ := loadTextFiles(values, files); !ok {
 		return nil, false
 	}
+	if raw, present := values["--show-visitors"]; present && raw != "true" && raw != "false" {
+		return nil, false
+	}
 	var revision int64
 	if raw := values["--expect-revision"]; raw != "" {
 		var err error
@@ -49,6 +52,7 @@ func parseWorkerSpawn(in *ownerManagementInvocation, args []string) (*ownerManag
 		Title: values["--title"], Brief: values["--brief"], RoleBrief: values["--role-brief"],
 		Host: values["--host"], Kind: values["--kind"], Model: values["--model"], Effort: values["--effort"],
 		PermissionMode: values["--permission-mode"], ExtraInstructions: values["--extra-instructions"],
+		ShowVisitors: values["--show-visitors"] == "true",
 	}
 	return in, in.spawn.Valid()
 }

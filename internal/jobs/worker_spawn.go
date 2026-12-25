@@ -119,7 +119,7 @@ func provisionWorkerLaunch(ctx context.Context, tx *sql.Tx, instance string, sco
 	}
 	var assigned receipt
 	if req.JobID == "" {
-		assigned, err = insertJob(ctx, tx, scope, createRequest{Title: req.Title, Brief: req.Brief, WorkerID: worker, Status: "active"})
+		assigned, err = insertJob(ctx, tx, scope, createRequest{Title: req.Title, Brief: req.Brief, WorkerID: worker, Status: "active", ShowVisitors: req.ShowVisitors})
 	} else {
 		assigned, err = applyJobEdit(ctx, tx, scope, req.JobID, editRequest{ExpectedRevision: req.ExpectedRevision, WorkerID: &worker}, config)
 	}

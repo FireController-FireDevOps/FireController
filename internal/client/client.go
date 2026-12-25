@@ -500,6 +500,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		r.Header.Set("X-FC-Job-Questions", "1")
 		r.Header.Set("X-FC-Job-Files", "1")
 		r.Header.Set("X-FC-Job-People", "1")
+		r.Header.Set("X-FC-Job-Visitors", "1")
 		r.Header.Set("X-FC-Job-Finish", "1")
 		r.Header.Set("X-FC-Job-Summary-Revision", "1")
 		r.Header.Set("X-FC-Job-Closing", "1")

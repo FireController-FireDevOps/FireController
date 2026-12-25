@@ -75,6 +75,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history", summaryHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/summary/history/{revision}", getSummaryRevision(store))
 	apiroutes.Client(mux).HandleFunc("PATCH /api/v1/projects/{project_id}/jobs/{job_id}", editJob(store, config))
+	apiroutes.Private(mux).HandleFunc("PUT /api/v1/projects/{project_id}/jobs/{job_id}/visitors", editJobVisitors(store, config))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history", jobHistory(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/history/{revision}", getJobRevision(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/progress/history", currentProgressHistory(store))
@@ -150,6 +151,8 @@ type createRequest struct {
 	ApprovedWork string `json:"approved_work,omitempty"`
 	// AskedBy is the person who asked for the job, by name or ID.
 	AskedBy string `json:"asked_by,omitempty"`
+	// ShowVisitors lets signed-out visitors see the job. Left out, it is hidden.
+	ShowVisitors bool `json:"show_visitors,omitempty"`
 }
 
 type editRequest struct {
@@ -170,6 +173,7 @@ type editRequest struct {
 	ApprovedWork        *string           `json:"approved_work,omitempty"`
 	CheckOffReason      *string           `json:"check_off_reason,omitempty"`
 	AskedBy             *string           `json:"asked_by,omitempty"`
+	ShowVisitors        *bool             `json:"show_visitors,omitempty"`
 	Dropped             *dropInput        `json:"dropped,omitempty"`
 	// question is set only by the job question code, never by a request.
 	question *questionWait
@@ -279,6 +283,11 @@ func insertJob(ctx context.Context, tx *sql.Tx, scope core.Scope, req createRequ
 	}
 	if req.AskedBy != "" {
 		if _, err := setRequester(ctx, tx, scope, created.ID, req.AskedBy, now); err != nil {
+			return receipt{}, err
+		}
+	}
+	if req.ShowVisitors {
+		if _, err := setShownToVisitors(ctx, tx, scope.ProjectID, created.ID, true); err != nil {
 			return receipt{}, err
 		}
 	}
@@ -531,6 +540,11 @@ func getJob(store *core.Store) http.HandlerFunc {
 			if err == nil && wantsJobPeople(r) {
 				item.AskedBy, err = readRequester(ctx, tx, scope.ProjectID, item.ID)
 			}
+			if err == nil && wantsJobVisitors(r) {
+				var shown bool
+				shown, err = shownToVisitors(ctx, tx, scope.ProjectID, item.ID)
+				item.ShowVisitors = &shown
+			}
 			if err == nil && wantsJobFinish(r) {
 				item.Finish, err = readJobFinish(ctx, tx, scope.ProjectID, item.ID, wantsJobClosing(r))
 			}
@@ -724,7 +738,13 @@ func applyJobChange(ctx context.Context, tx *sql.Tx, scope core.Scope, jobID str
 			return receipt{}, err
 		}
 	}
-	if next == current && !requesterChanged && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !change.write && !change.resize && len(logged) == 0 && reflect.DeepEqual(previousFinish, finish) {
+	visitorsChanged := false
+	if req.ShowVisitors != nil {
+		if visitorsChanged, err = setShownToVisitors(ctx, tx, scope.ProjectID, jobID, *req.ShowVisitors); err != nil {
+			return receipt{}, err
+		}
+	}
+	if next == current && !requesterChanged && !visitorsChanged && len(before) == len(entries) && !progressChanged && timeout == previousTimeout && !change.write && !change.resize && len(logged) == 0 && reflect.DeepEqual(previousFinish, finish) {
 		return receipt{ID: current.ID, Revision: current.Revision, Outcome: "unchanged"}, nil
 	}
 	if current.Revision == math.MaxInt64 {
@@ -1032,7 +1052,7 @@ func validateEdit(req editRequest) error {
 		return core.Fail("invalid_revision", "expected_revision must be at least 1", http.StatusBadRequest)
 	}
 	if req.Title == nil && req.Brief == nil && req.WorkerID == nil && req.Status == nil && req.Progress == nil && req.AddBlocker == nil && req.ClearBlocker == nil && req.QuietTimeoutSeconds == nil && req.WhatChanged == nil &&
-		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil && req.CheckOffReason == nil && req.AskedBy == nil && req.Dropped == nil {
+		req.DoneWhen == nil && req.NeedsCheck == nil && req.Result == nil && req.Check == nil && req.ApprovedWork == nil && req.CheckOffReason == nil && req.AskedBy == nil && req.ShowVisitors == nil && req.Dropped == nil {
 		return core.Fail("empty_edit", "at least one editable field is required", http.StatusBadRequest)
 	}
 	if req.Title != nil && (*req.Title == "" || len(*req.Title) > maxTitle) {

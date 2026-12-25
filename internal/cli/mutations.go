@@ -113,7 +113,7 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 	case "inbox seen":
 		allowed["--through"] = true
 	case "jobs create":
-		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status", "--done-when", "--needs-check", "--approved-work", "--asked-by"} {
+		for _, flag := range []string{"--title", "--brief", "--brief-file", "--worker", "--status", "--done-when", "--needs-check", "--approved-work", "--asked-by", "--show-visitors"} {
 			allowed[flag] = true
 		}
 	case "inbox send":
@@ -234,6 +234,12 @@ func parseMutation(command, operation string, args []string) (*mutationInvocatio
 				return nil, false
 			}
 			call.create.NeedsCheck = raw == "true"
+		}
+		if raw, present := values["--show-visitors"]; present {
+			if raw != "true" && raw != "false" {
+				return nil, false
+			}
+			call.create.ShowVisitors = raw == "true"
 		}
 	case "inbox send":
 		if !validResourceID(values["--to"]) || strings.TrimSpace(values["--body"]) == "" || len(values["--body"]) > 16<<10 {

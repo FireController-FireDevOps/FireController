@@ -1853,7 +1853,7 @@ export function JobDetail() {
                   </dd>
                 </div>
                 <JobWriters job={job} />
-                <JobVisitors jobId={jobId} />
+                <JobVisitors jobId={jobId} shown={job.show_visitors === true} />
               </dl>
             </section>
             <JobWorkstreamPanel key={`workstream-${jobId}`} jobId={jobId} />
