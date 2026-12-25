@@ -476,13 +476,15 @@ func TestFirstVisitDownloadStaysSmall(t *testing.T) {
 
 func TestPublicProjectRoutesRemainExactAndServeNoProjectData(t *testing.T) {
 	handler := browserFixture()
-	for _, path := range []string{"/public/a", "/public/project-1", "/public/" + strings.Repeat("a", 64), "/public/project-1/history/1?generation=public_generation_fixture", "/public/project-1/history/9223372036854775807"} {
+	for _, path := range []string{"/public/a", "/public/project-1", "/public/" + strings.Repeat("a", 64), "/public/project-1/history/1?generation=public_generation_fixture", "/public/project-1/history/9223372036854775807",
+		"/public/a/project", "/public/a/changes", "/public/a/jobs", "/public/a/workers", "/public/a/workers/worker_1", "/public/a/reviews", "/public/a/reviews/history", "/public/a/reviews/pulls/7", "/public/a/reviews/runs/review_run_1"} {
 		w := request(t, handler, http.MethodGet, path)
 		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "Embedded browser fixture") {
 			t.Fatalf("public SPA route unavailable: %s %d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/public", "/public/", "/public/UPPER", "/public/-bad", "/public/bad-", "/public/under_score", "/public/" + strings.Repeat("a", 65), "/public/a/private", "/public/a/history", "/public/a/history/0", "/public/a/history/01", "/public/a/history/-1", "/public/a/history/9223372036854775808", "/public/a/history/1/extra", "/public/a%2fhistory%2f1"} {
+	for _, path := range []string{"/public", "/public/", "/public/UPPER", "/public/-bad", "/public/bad-", "/public/under_score", "/public/" + strings.Repeat("a", 65), "/public/a/private", "/public/a/history", "/public/a/history/0", "/public/a/history/01", "/public/a/history/-1", "/public/a/history/9223372036854775808", "/public/a/history/1/extra", "/public/a%2fhistory%2f1",
+		"/public/a/inbox", "/public/a/health", "/public/a/settings", "/public/a/notes", "/public/a/search", "/public/a/jobs/job_1", "/public/a/workers/worker_1/about", "/public/a/reviews/pulls/x"} {
 		assertJSONError(t, request(t, handler, http.MethodGet, path), 404, "not_found")
 	}
 }

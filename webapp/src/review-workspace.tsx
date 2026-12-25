@@ -2614,7 +2614,9 @@ function ReviewLane({
     attempt?.state === 'failed'
       ? { ...attempt, reason: 'cli_partial_settled' }
       : attempt;
-  const attemptStatus = reviewAttemptStatus(statusAttempt, progress, positionHint, historical, head);
+  // How an old attempt ended says nothing to a visitor.
+  const shownAttempt = useVisitor() && historical ? undefined : statusAttempt;
+  const attemptStatus = reviewAttemptStatus(shownAttempt, progress, positionHint, historical, head);
   // While the current progress is still loading, the lane claims nothing yet.
   const status = attemptStatus?.text === 'Status unavailable' && !progressFailed ? undefined : attemptStatus;
   useMinuteRefresh(!!queuedSince || !!status?.refreshOnMinute);

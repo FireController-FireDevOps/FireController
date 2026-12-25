@@ -260,6 +260,15 @@ func uiRoute(path string) bool {
 			revision, err := strconv.ParseInt(parts[3], 10, 64)
 			return err == nil && revision > 0 && strconv.FormatInt(revision, 10) == parts[3]
 		}
+		// The pages a visitor can have. The rest need a sign-in, at /projects/.
+		switch parts[2] {
+		case "project", "changes", "jobs":
+			return len(parts) == 3
+		case "workers":
+			return len(parts) == 3 || len(parts) == 4 && validID(parts[3])
+		case "reviews":
+			return uiRoute("/projects/" + strings.Join(parts[1:], "/"))
+		}
 		return false
 	}
 	if len(parts) < 2 || parts[0] != "projects" || !validID(parts[1]) {
