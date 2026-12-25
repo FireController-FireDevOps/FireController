@@ -123,7 +123,10 @@ describe('approved public worker lanes', () => {
     );
     expect(html).toContain('class="badge">Awaiting &lt;approval&gt;</span>');
     expect(html).toContain('&lt;script&gt;label&lt;/script&gt;');
-    expect(html).toContain('&lt;img src=&quot;https://example.com/tracker&quot;&gt;');
+    // A very long word has a wrapper, so it can break inside.
+    expect(html.replace(/<span class="long-word">(.*?)<\/span>/gu, '$1')).toContain(
+      '&lt;img src=&quot;https://example.com/tracker&quot;&gt;',
+    );
     expect(html).toContain('[Guide](javascript:alert(1))');
     expect(html).not.toMatch(/<script|<img|<a\b|status-Awaiting/u);
   });
