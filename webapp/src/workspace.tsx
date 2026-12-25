@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { ApiError } from './api';
 import type { Api } from './api';
 import type { BrowserSessionBinding } from './browser-session';
@@ -7,11 +8,28 @@ import type { BrowserActionMemory } from './browser-actions';
 import type { Page, PresentationSnapshot, Project, Worker } from './types';
 
 export type Session = { api: Api; project: Project; instanceId: string; nonce: string; controller: AbortController; projectController: AbortController; presentationSnapshot: PresentationSnapshot; worker: Worker | null; binding: BrowserSessionBinding; actions: BrowserActionMemory };
-export type WorkspaceValue = { session: Session; key: readonly string[]; home: string; selectWorker(worker: Worker): void; fail(error: unknown): void; ready: boolean };
+export type WorkspaceValue = { session: Session; key: readonly string[]; home: string; selectWorker(worker: Worker): void; selectedWorkerName?: string; fail(error: unknown): void; ready: boolean };
 export const WorkspaceContext = createContext<WorkspaceValue | null>(null);
 export function useWorkspace(): WorkspaceValue { const value = useContext(WorkspaceContext); if (!value) throw new Error('Workspace unavailable'); return value; }
 
 export function signalFor(session: Session, signal: AbortSignal): AbortSignal { return AbortSignal.any([session.controller.signal, signal]); }
+
+// Display metadata shares the exact worker detail cache, so rename or metadata
+// replay updates the selected label without replacing the binding, session,
+// inbox lifetime, selected identity, or BrowserActionMemory.
+export function useSelectedWorkerName(session: Session, key: readonly string[]): string | undefined {
+  const selected = session.worker;
+  const detail = useQuery({
+    queryKey: [...key, 'worker', selected?.id ?? ''],
+    queryFn: ({signal}) => session.api.worker(selected!.id, signalFor(session, signal)),
+    enabled: selected !== null,
+    staleTime: Infinity,
+  });
+  if (!selected) return undefined;
+  return !session.controller.signal.aborted && !session.projectController.signal.aborted &&
+    !detail.isPlaceholderData && detail.data?.id === selected.id && detail.data.project_id === session.project.id
+    ? detail.data.name : selected.name;
+}
 
 export function errorText(error: unknown): string {
   if (error instanceof ApiError) {

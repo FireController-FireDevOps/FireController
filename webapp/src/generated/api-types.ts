@@ -118,6 +118,41 @@ export interface WorkerPrimaryHistoryEntry {
   created_at: string;
 }
 
+export interface WorkerRoleBrief {
+  worker_id: string;
+  revision: number;
+  body: string;
+  updated_at?: string;
+}
+
+export interface ProjectRole {
+  role: string;
+  worker_id: string;
+  state: string;
+  revision: number;
+  updated_at?: string;
+}
+
+export interface ProjectRoles {
+  project_id: string;
+  items: ProjectRole[];
+}
+
+export interface ProjectRoleChange {
+  revision: number;
+  worker_id: string;
+  actor_id: string;
+  actor_worker_id: string;
+  created_at: string;
+}
+
+export interface ProjectRoleHistory {
+  role: string;
+  items: ProjectRoleChange[];
+  cursor: string;
+  has_more: boolean;
+}
+
 export interface WorkerPause {
   worker_id: string;
   revision: number;
@@ -1213,6 +1248,10 @@ export const apiShapes = {
   ProjectMapSummary: { id: 's', kind: 's', title: 's', state: 's', archived: 'b', revision: 'i' },
   ProjectMetadataEvent: { event_type: 's', resource_id: 's', revision: 'i', event_cursor: 's' },
   ProjectMetadataPage: { items: '[]@ProjectMetadataEvent', event_cursor: 's', has_more: 'b' },
+  ProjectRole: { role: 's', worker_id: 's', state: 's', revision: 'i', updated_at: '?s' },
+  ProjectRoleChange: { revision: 'i', worker_id: 's', actor_id: 's', actor_worker_id: 's', created_at: 's' },
+  ProjectRoleHistory: { role: 's', items: '[]@ProjectRoleChange', cursor: 's', has_more: 'b' },
+  ProjectRoles: { project_id: 's', items: '[]@ProjectRole' },
   PublicCard: { key: 's', title: 's', description: 's', phase: 's', status: 's', links: '[]@PublicLink' },
   PublicChange: { revision: 'i', published_at: 's', cursor: 's' },
   PublicContent: { slug: 's', presentation: '@PresentationModelConfig', description: 's', links: '[]@PublicLink', project_map: '[]@PublicCard', progress: '[]@PublicCard', worker_lanes: '[]@PublicLane', reviews: '[]@PublicReview' },
@@ -1277,6 +1316,7 @@ export const apiShapes = {
   WorkerRetirement: { worker_id: 's', retired: 'b', can_retire: 'b', blockers: '@WorkerRetirementBlockerGroups' },
   WorkerRetirementBlockerGroups: { jobs: '@WorkerRetirementBlockers', notes: '@WorkerRetirementBlockers', messages: '@WorkerRetirementBlockers' },
   WorkerRetirementBlockers: { count: 'i', ids: '[]s' },
+  WorkerRoleBrief: { worker_id: 's', revision: 'i', body: 's', updated_at: '?s' },
 } as const;
 
 export interface ApiShapeTypes {
@@ -1332,6 +1372,10 @@ export interface ApiShapeTypes {
   ProjectMapSummary: ProjectMapSummary;
   ProjectMetadataEvent: ProjectMetadataEvent;
   ProjectMetadataPage: ProjectMetadataPage;
+  ProjectRole: ProjectRole;
+  ProjectRoleChange: ProjectRoleChange;
+  ProjectRoleHistory: ProjectRoleHistory;
+  ProjectRoles: ProjectRoles;
   PublicCard: PublicCard;
   PublicChange: PublicChange;
   PublicContent: PublicContent;
@@ -1396,4 +1440,5 @@ export interface ApiShapeTypes {
   WorkerRetirement: WorkerRetirement;
   WorkerRetirementBlockerGroups: WorkerRetirementBlockerGroups;
   WorkerRetirementBlockers: WorkerRetirementBlockers;
+  WorkerRoleBrief: WorkerRoleBrief;
 }

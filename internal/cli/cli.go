@@ -47,6 +47,8 @@ type options struct {
 }
 
 type invocation struct {
+	roles                  *rolesInvocation
+	roleRead               *string
 	search                 *client.SearchOptions
 	changesDays            int
 	reviewDeferred         client.ReviewDeferredOptions
@@ -328,6 +330,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		}
 		return emit(stdout, stderr, value)
 	}
+	if call.roles != nil {
+		return executeRoles(requestCtx, ctx, service, call.roles, stdout, stderr)
+	}
 	if call.ownerManagement != nil {
 		return executeOwnerManagement(requestCtx, ctx, service, call.ownerManagement, stdout, stderr)
 	}
@@ -350,6 +355,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			Verified bool `json:"verified"`
 			buildinfo.Connection
 		}{identity, true, buildinfo.ConnectionInfo(Version)}
+	case call.roleRead != nil:
+		value, err = service.RoleBrief(requestCtx, *call.roleRead)
 	case call.search != nil:
 		value, err = service.Search(requestCtx, *call.search)
 	case call.command == "jobs" && call.subcommand == "changes":
@@ -474,6 +481,13 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 // the next option. Assigned forms and note booleans take no following token.
 func privateTextMutationOption(command, operation, argument string) bool {
 	switch command + " " + operation {
+	case "roles set":
+		return argument == "--key" || argument == "--expect-revision" || argument == "--holder"
+	case "workers role":
+		return argument == "--worker"
+	case "workers role-set":
+		return argument == "--key" || argument == "--expect-revision" || argument == "--body" ||
+			argument == "--body-file" || argument == "--worker"
 	case "jobs create":
 		return argument == "--key" || argument == "--title" || argument == "--brief" ||
 			argument == "--brief-file" || argument == "--worker" || argument == "--status"
@@ -615,11 +629,27 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" && call.command != "import" && call.command != "search" || len(remaining) < 2 {
+	if call.command != "roles" && call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" && call.command != "import" && call.command != "search" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
 	operationArgs := remaining[2:]
+	if call.command == "roles" {
+		var ok bool
+		call.roles, ok = parseRoles(call.subcommand, operationArgs)
+		return call, ok
+	}
+	if call.command == "workers" && call.subcommand == "role" {
+		worker := ""
+		if len(operationArgs) > 0 {
+			if len(operationArgs) != 2 || operationArgs[0] != "--worker" || !validResourceID(operationArgs[1]) {
+				return call, false
+			}
+			worker = operationArgs[1]
+		}
+		call.roleRead = &worker
+		return call, true
+	}
 	if call.command == "import" {
 		return parseCoordinationImport(call, operationArgs)
 	}

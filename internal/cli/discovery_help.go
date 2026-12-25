@@ -3,9 +3,14 @@ package cli
 import "strings"
 
 var selectedOperationHelp = map[string]string{
+	"workers role":        "[--worker ID]",
+	"workers role-set":    "--expect-revision N (--body TEXT | --body-file PATH) --key KEY [--worker ID]",
+	"roles list":          "",
+	"roles history":       "NAME [--limit N] [--cursor CURSOR]",
+	"roles set":           "NAME (WORKER_ID | --holder WORKER_ID | --vacate) --expect-revision N --key KEY",
 	"jobs create":         "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
 	"jobs update":         "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL [--expect-summary-revision N]]",
-	"inbox send":          "--to WORKER_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
+	"inbox send":          "--to WORKER_ID|role:NAME|job:JOB_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
 	"inbox list":          "[--worker ID] [--attention] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
 	"inbox snapshot":      "[--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
 	"inbox wait":          "--cursor EVENT_CURSOR [--limit N] [--wait-seconds N]",
@@ -25,6 +30,7 @@ var selectedOperationHelp = map[string]string{
 }
 
 var selectedHelpGroups = map[string][]string{
+	"roles":  {"list", "set", "history"},
 	"jobs":   {"create", "update", "read", "history", "checklist-item", "summary", "summary-set", "changes"},
 	"inbox":  {"send", "list", "snapshot", "wait", "thread", "delivery"},
 	"notes":  {"list", "read", "add", "update"},
@@ -82,6 +88,14 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 		return operationHelpResponse{}, false
 	}
 	out := operationHelpResponse{Usage: strings.TrimSpace("<bound launcher> " + operation + " " + args), Required: []string{}, Semantics: []string{"Local syntax only; execution uses the selected bound project and worker."}, Documentation: "docs/agent-client.md"}
+	if operation == "inbox send" {
+		out.Semantics = append(out.Semantics, "--reply-to retains the parent and conversation, not an implied recipient. A fresh role:NAME or job:JOB_ID address chooses the current holder or assignee at commit, including on replies. To reply to the same counterpart, use its exact, unambiguous retained worker ID. An exact-key replay preserves the original resolved delivery.")
+		out.Documentation = "docs/local-api.md"
+	}
+	if operation == "roles set" {
+		out.Semantics = append(out.Semantics, "Use --holder=WORKER_ID or --holder WORKER_ID for an option-looking retained holder (for example --holder=--vacate). The separate --vacate option clears the role; holder forms and vacancy are mutually exclusive.")
+		out.Documentation = "docs/project-roles.md"
+	}
 	if operation == "jobs update" {
 		out.Semantics = append(out.Semantics, "What changed requires both --what-changed and --what-changed-detail. Include --expect-summary-revision to guard against a newer summary; omission retains legacy last-write-wins summary replacement under the required job revision. Explicit empty values clear the current entry.")
 	}

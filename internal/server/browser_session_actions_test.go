@@ -340,7 +340,6 @@ func TestBrowserSessionActionsCSRFRouteAllowlistAndReadPreservation(t *testing.T
 		})
 	}
 	for _, route := range []struct{ method, path, body string }{
-		{"POST", base + "/workers", `{"name":"blocked"}`},
 		{"POST", base + "/credentials", `{}`},
 		{"DELETE", base + "/credentials/synthetic", `{}`},
 		{"POST", "/api/v1/projects", `{}`},

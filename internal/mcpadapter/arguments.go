@@ -75,6 +75,8 @@ const maxJobEditArguments = client.JobPatchMaxEncodedBytes + 1024
 
 func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	switch name {
+	case pagePictureTool:
+		return pagePictureArguments(data)
 	case "actions_liveness_read":
 		return actionsDiagnosticArguments(data)
 	case "actions_run_read":
@@ -323,7 +325,7 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 			Body      string `json:"body"`
 			Reply     string `json:"reply_to_message_id,omitempty"`
 		}
-		if strictjson.Decode(data, &input) != nil || !validID(input.Recipient) || input.Reply != "" && !validID(input.Reply) || !utf8.ValidString(input.Body) || strings.TrimSpace(input.Body) == "" || len(input.Body) > 16<<10 {
+		if strictjson.Decode(data, &input) != nil || !client.ValidMessageRecipient(input.Recipient) || input.Reply != "" && !validID(input.Reply) || !utf8.ValidString(input.Body) || strings.TrimSpace(input.Body) == "" || len(input.Body) > 16<<10 {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
@@ -411,7 +413,7 @@ func toolDefinitions() []definition {
 		{"inbox_events", "Read one bounded incoming-message event page after an explicit cursor, optionally waiting up to 4000 ms. No cursor is saved, no automatic polling or subscription occurs, messages are never marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "Required explicit cursor from a scoped snapshot or replay page."}, "limit": limit, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 4000, "description": "One bounded wait; omission returns immediately."}}, "cursor")},
 		{"inbox_thread", "Read one explicit conversation page with full immutable bodies; no receipt-state change. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
 		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status}, "idempotency_key", "title")},
-		{"inbox_send", "Send an immutable message as the bound worker with an explicit key, optionally replying to a message; return a compact receipt.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": id, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id}, "idempotency_key", "recipient_worker_id", "body")},
+		{"inbox_send", "Send an immutable message as the bound worker with an explicit key. reply_to_message_id retains the parent and conversation, not an implied recipient. A fresh role:NAME or job:JOB_ID address chooses the current holder or assignee at commit, including on replies. Use the exact, unambiguous retained worker ID for the same counterpart. Indirect receipts name the resolved worker; exact-key replay preserves the original delivery.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 132, "description": "Exact worker ID, or current role:NAME / job:JOB_ID holder at commit; job identity is at most 128 UTF-8 bytes. For the same counterpart on a reply, use its exact, unambiguous retained worker ID."}, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id}, "idempotency_key", "recipient_worker_id", "body")},
 		{"inbox_seen", "Explicitly mark a message seen as its bound recipient worker using the supplied key.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
 		{"inbox_ack", "Explicitly acknowledge a message, also establishing seen, using the supplied key. Defaults to the bound recipient; an explicit worker_id for another recipient requires project management and keeps the acting identity unchanged.", schema(map[string]any{"worker_id": id, "idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
 	}, reviewDefinitions()...)

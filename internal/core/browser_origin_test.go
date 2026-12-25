@@ -58,7 +58,7 @@ func TestBrowserSessionMutationAllowlistDoesNotGrowWithOtherHandlers(t *testing.
 		allowed      bool
 	}{
 		{"POST", "messages", true}, {"POST", "messages/msg_123/seen", true}, {"POST", "messages/msg_123/ack", true}, {"PUT", "presentation", true},
-		{"POST", "jobs", false}, {"PUT", "jobs/job_123", false}, {"POST", "workers", false},
+		{"POST", "jobs", false}, {"PUT", "jobs/job_123", false}, {"POST", "workers", true}, {"POST", "workers/spawn", false}, {"PUT", "workers/worker_123/role-brief", true}, {"PUT", "workers/retained%20worker/role-brief", false}, {"PUT", "roles/contact", true}, {"PUT", "roles/Contact", false}, {"PUT", "roles/contact/history", false},
 		{"POST", "workers/worker_123/retire", true}, {"POST", "workers/retained%20worker/retire", true},
 		{"POST", "workers/team%231/retire", true},
 		{"POST", "workers/worker_123/rename", true}, {"POST", "workers/retained%20worker/rename", false},

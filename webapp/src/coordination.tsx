@@ -7,7 +7,9 @@ import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspac
 import type { Note, NoteHistorySummary, NoteOptions, NoteRevision, NoteSummary, WorkerPause, WorkerPrimary } from './types';
 import { useProjectHeading } from './presentation-context';
 import { WorkerDeliveryConsole } from './worker-delivery-console';
-import { workerIdentity } from './browser-session';
+import { WorkerManagement } from './worker-management';
+import { ApiError } from './api';
+import { terminalBrowserSession, workerIdentity } from './browser-session';
 import './coordination.css';
 
 const pageSize = 20;
@@ -30,7 +32,8 @@ export function PrimaryContent({ value, home }: { value: WorkerPrimary; home: st
 }
 export function WorkerCoordinationView() {
   const { projectId = '', workerId = '' } = useParams();
-  return <WorkerDetails key={workerId} projectId={projectId} workerId={workerId} />;
+  const { key } = useWorkspace();
+  return <WorkerDetails key={JSON.stringify([key, projectId, workerId])} projectId={projectId} workerId={workerId} />;
 }
 function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: string }) {
   const { session, key, home } = useWorkspace();
@@ -39,12 +42,19 @@ function WorkerDetails({ projectId, workerId }: { projectId: string; workerId: s
   const worker = useQuery({ queryKey: [...key, 'worker', workerId], queryFn: ({ signal }) => session.api.worker(workerId, signalFor(session, signal)), staleTime: Infinity });
   const pause = useQuery({ queryKey: [...key, 'worker-pause', workerId], queryFn: ({ signal }) => session.api.workerPause(workerId, signalFor(session, signal)), staleTime: Infinity });
   const primary = useQuery({ queryKey: [...key, 'worker-primary', workerId], queryFn: ({ signal }) => session.api.workerPrimary(workerId, signalFor(session, signal)), staleTime: Infinity });
-  // Delivery is a scoped worker read, independent of the selected inbox feed.
-  const exactWorker = projectId === session.project.id && !session.controller.signal.aborted && !session.projectController.signal.aborted &&
-    worker.isSuccess && !worker.isStale && !worker.isPlaceholderData && worker.data.id === workerId && worker.data.project_id === projectId && !worker.data.retired
+  // A retained same-scope worker survives a transient invalidation so local
+  // editor drafts do not unmount. It is not fresh authority for any write.
+  const unavailable = worker.error instanceof ApiError &&
+    (terminalBrowserSession(worker.error) || worker.error.status === 404 || worker.error.status === 410);
+  const retainedWorker = projectId === session.project.id && !session.controller.signal.aborted && !session.projectController.signal.aborted &&
+    !unavailable && !worker.isPlaceholderData && worker.data?.id === workerId && worker.data.project_id === projectId && !worker.data.retired
     ? worker.data : undefined;
+  // Delivery retains its stricter current read gate.
+  const exactWorker = worker.isSuccess && !worker.isStale ? retainedWorker : undefined;
+  const canManage = Boolean(exactWorker && !worker.isFetching);
   return <div className="coordination"><section className="panel"><ReadState error={worker.error} loading={worker.isPending} empty={false}>{worker.data && <><p className="eyebrow">Worker details</p><h2>{worker.data.name}</h2><p className="item-meta">{worker.data.id}</p><Link to={notesPath(home, { worker_id: workerId })}>Notes for this worker</Link></>}</ReadState></section>
     {exactWorker && <div className="panel"><WorkerDeliveryConsole workerId={exactWorker.id} /></div>}
+    {retainedWorker && <WorkerManagement worker={retainedWorker} current={canManage}/>}
     <section className="panel"><ReadState error={pause.error} loading={pause.isPending} empty={false}>{pause.data && <PauseContent value={pause.data} />}</ReadState><button type="button" aria-expanded={pauseHistory} onClick={() => setPauseHistory(value => !value)}>{pauseHistory ? 'Hide pause history' : 'Show pause history'}</button>{pauseHistory && <PauseHistory workerId={workerId} />}</section>
     <section className="panel"><ReadState error={primary.error} loading={primary.isPending} empty={false}>{primary.data && <PrimaryContent value={primary.data} home={home} />}</ReadState><button type="button" aria-expanded={primaryHistory} onClick={() => setPrimaryHistory(value => !value)}>{primaryHistory ? 'Hide focus history' : 'Show focus history'}</button>{primaryHistory && <PrimaryHistory workerId={workerId} />}</section>
   </div>;

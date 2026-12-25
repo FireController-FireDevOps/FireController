@@ -293,7 +293,7 @@ func (s *Store) authorize(ctx context.Context, q querier, scope Scope, permissio
 		return Fail("forbidden", "The project automation authorization is no longer current.", 403)
 	}
 	if credential.connector {
-		if scope.sessionProject != "" || scope.WorkerID == "" {
+		if scope.sessionProject != "" && !scope.picture || scope.WorkerID == "" {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
 		var matches bool

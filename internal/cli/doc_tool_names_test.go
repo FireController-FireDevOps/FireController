@@ -179,6 +179,7 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"parsePresentation":             {{"presentation", "operation", token.ILLEGAL}},
 		"parseNotes":                    {{"notes", "operation", token.ILLEGAL}},
 		"parseSearch":                   {{"search", "operation", token.ILLEGAL}},
+		"parseRoles":                    {{"roles", "operation", token.ILLEGAL}},
 		"parseReview":                   {{"reviews", "call.subcommand", token.EQL}},
 		"isReviewQueueChangeCommand":    {{"reviews", "command", token.ILLEGAL}},
 		"parseReviewRounds":             {{"reviews rounds", "in.operation", token.ILLEGAL}},

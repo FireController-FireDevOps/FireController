@@ -68,6 +68,11 @@ Startup validates configuration without opening the credential or contacting the
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
 | `doctor` | No fields; verified instance/project/worker identity. |
 | `workers_list` | Optional limit/cursor/include_retired; one compact active or explicitly historical worker page. |
+| `worker_role_read` | Optional worker_id; read exact revision and role brief. |
+| `worker_role_replace` | Expected revision, body, explicit idempotency key and optional worker_id. Context only, never authorization. |
+| `project_roles_list` | Current bounded project role roster. |
+| `project_role_set` | Role, expected revision, exact active worker ID or empty vacancy, explicit key. |
+| `project_role_history` | Role and optional limit/cursor; one retained newest-first page. |
 | `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
 | `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
 | `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |
@@ -94,6 +99,7 @@ Startup validates configuration without opening the credential or contacting the
 | `note_list` | Optional worker_id/all_workers/direct_only/job_id/phase/kind/status/limit/cursor; compact notes for the bound worker and its currently assigned jobs by default. An explicit `job_id` selects that exact job instead of the worker or assignment default. |
 | `note_history` | Required note_id and optional limit/cursor; one compact revision page. |
 | `note_revision_read` | Required note_id/revision; one full immutable note revision. |
+| `page_picture` | Fixed page kind, ID for item pages, optional size desktop or phone. Returns a view-only picture and visible words. Requires [daemon startup enablement](page-pictures.md). |
 | `health_issues_list` | Bounded open or recent instance health issues for instance administrators and authorized operators or managers in the operations home. |
 | `health_issue_read` | Read one visible issue by ID. |
 | `health_issue_resolve` | Resolve one visible issue with a note and key. |
@@ -166,7 +172,7 @@ Startup validates configuration without opening the credential or contacting the
 | `job_checklist_replace` | Required idempotency_key/job_id/expected_job_revision/expected_revision/items; guarded ordered replacement and compact changed/unchanged receipt. |
 | `note_create` | Required idempotency_key/body; optional worker_id/job_id/phase/kind; compact creation receipt. |
 | `note_update` | Required idempotency_key/note_id/expected_revision plus selected scope/kind/body/status/status_reason fields; compact changed/unchanged receipt. |
-| `inbox_send` | Required idempotency_key/recipient_worker_id/body; optional reply_to_message_id; compact message receipt. |
+| `inbox_send` | Required idempotency_key/recipient_worker_id/body; optional reply_to_message_id retains the parent and conversation. A fresh role/job address resolves the current holder at commit, including on replies. Use the exact, unambiguous retained worker ID for the same counterpart. Indirect receipts name the resolved worker; exact-key replay preserves the original delivery. |
 | `inbox_seen` | Required idempotency_key/message_id; explicit recipient seen transition. |
 | `inbox_ack` | Required idempotency_key/message_id; optional worker_id selects a recipient. Acknowledgment also establishes seen; another recipient requires project management. |
 

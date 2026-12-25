@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { WorkerCoordinationView } from './coordination';
+import { ApiError } from './api';
 import { WorkspaceContext, type WorkspaceValue } from './workspace';
 
 const fixture = vi.hoisted(() => ({
@@ -9,6 +10,7 @@ const fixture = vi.hoisted(() => ({
   stale: false,
   placeholder: false,
   unauthorized: false,
+  error: undefined as ApiError | undefined,
   consoleRead: vi.fn(),
   enrolled: vi.fn(),
 }));
@@ -16,7 +18,7 @@ vi.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey: string[]; enabled?: boolean; queryFn(input: { signal: AbortSignal }): Promise<unknown> }) => {
     const family = options.queryKey.at(-2);
     const idle = { isPending: false, error: null, isFetching: false, isSuccess: true };
-    if (family === 'worker') return fixture.unauthorized
+    if (family === 'worker') return fixture.error ? { ...idle, data: fixture.worker, isSuccess: false, error: fixture.error, isStale: true, isPlaceholderData: false } : fixture.unauthorized
       ? { ...idle, isSuccess: false, error: new Error('Unauthorized') }
       : { ...idle, data: fixture.worker, isStale: fixture.stale, isPlaceholderData: fixture.placeholder };
     if (family === 'worker-delivery-console') {
@@ -40,6 +42,7 @@ beforeEach(() => {
   fixture.stale = false;
   fixture.placeholder = false;
   fixture.unauthorized = false;
+  fixture.error = undefined;
   fixture.consoleRead.mockReset().mockResolvedValue(firstResult);
   fixture.enrolled.mockClear();
 });
@@ -50,7 +53,7 @@ function screen(project = 'project_one', worker = 'worker_one', ready = false, e
   if (ended === 'session') controller.abort();
   const workspace = {
     session: {
-      api: { workerDeliveryConsole: fixture.consoleRead },
+      api: { workerDeliveryConsole: fixture.consoleRead, browserCapabilities: { allow_writes:false, can_edit_presentation:false } },
       project: { id: 'project_one' },
       controller,
       worker: null,
@@ -106,4 +109,25 @@ it('does not request or display the console for foreign, stale, retired or super
   fixture.unauthorized = false;
   fixture.worker.retired = true;
   withheld(screen());
+});
+
+it('retains management across a stale exact read without admitting delivery', () => {
+  expect(screen()).toContain('Worker management and contact');
+  fixture.stale = true;
+  const waiting = screen();
+  expect(waiting).toContain('Worker management and contact');
+  expect(waiting).not.toContain('Delivery console');
+  fixture.stale = false;
+  expect(screen()).toContain('Worker management and contact');
+  fixture.worker.retired = true;
+  expect(screen()).not.toContain('Worker management and contact');
+  fixture.worker.retired = false;
+  fixture.error = new ApiError('overloaded','Temporary read refusal',503);
+  expect(screen()).toContain('Worker management and contact');
+  fixture.error = new ApiError('forbidden','Access ended',403);
+  expect(screen()).not.toContain('Worker management and contact');
+  fixture.error = undefined;
+  expect(screen('project_two')).not.toContain('Worker management and contact');
+  expect(screen('project_one','worker_two')).not.toContain('Worker management and contact');
+  expect(screen('project_one','worker_one',false,'session')).not.toContain('Worker management and contact');
 });

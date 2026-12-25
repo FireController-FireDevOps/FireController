@@ -22,16 +22,47 @@ const server = await createServer({
           "import { useReadingPosition } from '/src/reading-position.ts';",
           "import { createRoot } from 'react-dom/client';",
           "import { BrowserUpdate } from '/src/browser-update.tsx';",
-          "import { NotesView } from '/src/coordination.tsx';",
+          "import { NotesView, WorkerCoordinationView } from '/src/coordination.tsx';",
           "import { SearchPage } from '/src/search-page.tsx';",
           "import { WorkspaceContext } from '/src/workspace.tsx';",
-          "import { BrowserRouter } from 'react-router';",
+          "import { BrowserActionMemory } from '/src/browser-actions.tsx';",
+          "import { BrowserRouter, MemoryRouter, Route, Routes } from 'react-router';",
           "import { QueryClient, QueryClientProvider } from '@tanstack/react-query';",
           'const controller = new AbortController();',
           'const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });',
           "const context = { key: ['fixture'], home: '/project-fixture', fail: error => { throw error; },",
           "  session: { controller, projectController: controller, project: { id: 'project-fixture' }, api: { search: async ({query, kind}) => { window.searchReads = (window.searchReads || 0) + 1; return { project_id: 'project-fixture', query, kind, counts: { job: 0, note: 0, finding: 0 }, items: [], has_more: false }; }, notes: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', kind: 'source', status: 'pending', revision: 1, body_preview: cursor ? 'Note page two' : 'Note page one'}], has_more: !cursor, cursor: cursor ? undefined : 'next_note' }), jobs: async ({cursor}) => ({ items: [{id: cursor ? 'second' : 'first', title: cursor ? 'Job page two' : 'Job page one', status: 'active', revision: 1}], has_more: !cursor, cursor: cursor ? undefined : 'next_job' }) } } };",
           "const mode = new URLSearchParams(location.search);",
+          "if (mode.has('management')) {",
+          "  const target = { id: 'worker_one', project_id: 'project_one', name: 'Exact Worker', retired: false };",
+          "  const workerKey = ['fixture-management'];",
+          "  let pendingRead, pauseRead = false, writes = 0;",
+          "  const forbiddenWrite = async () => { writes++; throw new Error('Unexpected fixture write'); };",
+          "  const management = {",
+          "    key: workerKey, home: '/projects/project_one', ready: true, fail: error => { throw error; },",
+          "    session: { controller, projectController: new AbortController(), project: { id: 'project_one' },",
+          "      worker: { id: 'manager', project_id: 'project_one', name: 'Manager', retired: false }, actions: new BrowserActionMemory(),",
+          "      api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true },",
+          "        worker: async () => pauseRead ? new Promise(resolve => { pendingRead = resolve; }) : target,",
+          "        workerPause: async () => ({ worker_id: target.id, revision: 1, paused: false, reason: '' }),",
+          "        workerPrimary: async () => ({ worker_id: target.id, revision: 1, job_id: '' }),",
+          "        workerDeliveryConsole: async () => ({ project_id: 'project_one', worker_id: target.id, primary_job_id: '', paused: false, jobs: [], jobs_have_more: false, activity: [], activity_has_more: false }),",
+          "        workerPresence: async () => ({ items: [], complete: true }),",
+          "        workerRoleBrief: async () => ({ worker_id: target.id, revision: 1, body: 'Stored brief' }),",
+          "        projectRoles: async () => ({ items: [] }),",
+          "        renameWorker: forbiddenWrite, replaceWorkerRoleBrief: forbiddenWrite, setProjectRole: forbiddenWrite,",
+          "      },",
+          "    },",
+          "  };",
+          "  window.workerManagementFixture = {",
+          "    beginRefresh: () => { pauseRead = true; void query.invalidateQueries({ queryKey: [...workerKey, 'worker', target.id], exact: true }); },",
+          "    finishRefresh: () => { if (!pendingRead) throw new Error('Expected actual worker refresh'); pauseRead = false; pendingRead(target); pendingRead = undefined; },",
+          "    writeCount: () => writes,",
+          "  };",
+          "  createRoot(document.querySelector('#root')).render(h(MemoryRouter, { initialEntries: ['/projects/project_one/workers/worker_one'] },",
+          "    h(QueryClientProvider, { client: query }, h(WorkspaceContext.Provider, { value: management },",
+          "      h(Routes, null, h(Route, { path: '/projects/:projectId/workers/:workerId', element: h(WorkerCoordinationView) }))))));",
+          "} else {",
           "function ReadingFixture() {",
           "  const root = useRef(null);",
           "  useReadingPosition(root, 'legacy-review-anchor', true);",
@@ -49,6 +80,7 @@ const server = await createServer({
           "createRoot(document.querySelector('#root')).render(h(BrowserRouter, null,",
           '  h(QueryClientProvider, { client: query }, h(WorkspaceContext.Provider, { value: context },',
           "    mode.has('reading') ? h(ReadingFixture) : mode.has('jobs') ? h(Jobs) : mode.has('search') ? h(SearchPage) : h(NotesView), h(BrowserUpdate)))));",
+          "}",
         ].join('\n');
       },
       configureServer(vite) {
@@ -167,6 +199,41 @@ try {
     await page.waitForFunction(() => window.scrollY > 900);
   }
   assert.match(await page.evaluate(() => sessionStorage.getItem('firecontroller.browser-update.v1')), /Bb12bc34/u);
+  // Use a single real React root and actual TanStack Query invalidation. A
+  // paused fixture read retains the old worker while disabling every write.
+  const management = await browser.newPage();
+  management.setDefaultTimeout(8000);
+  await management.goto('http://127.0.0.1:' + port + '/test-browser-continuity?management');
+  await management.getByRole('button', { name: 'Worker management and contact' }).click();
+  await management.getByRole('button', { name: 'Rename worker' }).click();
+  const name = management.getByRole('textbox', { name: 'Display name' });
+  const saveName = management.getByRole('button', { name: 'Save name' });
+  await name.fill('Unsent rename');
+  await management.getByRole('button', { name: 'Edit role brief' }).click();
+  const brief = management.getByRole('textbox', { name: 'Who this worker is and how it works' });
+  const saveBrief = management.getByRole('button', { name: 'Save role brief' });
+  await brief.fill('Unsent brief');
+  const role = management.getByRole('textbox', { name: 'Give this worker a role' });
+  const saveRole = management.getByRole('button', { name: 'Assign role' });
+  await role.fill('review-lead');
+  for (const button of [saveName, saveBrief, saveRole]) assert.equal(await button.isEnabled(), true);
+  await management.evaluate(() => window.workerManagementFixture.beginRefresh());
+  await management.getByText('Worker details are being refreshed.', { exact: false }).waitFor();
+  assert.equal(await management.getByRole('heading', { name: 'Delivery console' }).count(), 0);
+  assert.equal(await name.inputValue(), 'Unsent rename');
+  assert.equal(await brief.inputValue(), 'Unsent brief');
+  assert.equal(await role.inputValue(), 'review-lead');
+  for (const button of [saveName, saveBrief, saveRole]) assert.equal(await button.isDisabled(), true);
+  await management.evaluate(() => window.workerManagementFixture.finishRefresh());
+  await management.getByRole('heading', { name: 'Delivery console' }).waitFor();
+  await management.getByText('Worker details are being refreshed.', { exact: false }).waitFor({ state: 'hidden' });
+  assert.equal(await name.inputValue(), 'Unsent rename');
+  assert.equal(await brief.inputValue(), 'Unsent brief');
+  assert.equal(await role.inputValue(), 'review-lead');
+  for (const button of [saveName, saveBrief, saveRole]) assert.equal(await button.isEnabled(), true);
+  assert.equal(await management.evaluate(() => window.workerManagementFixture.writeCount()), 0);
+  await management.close();
+
   console.log(
     'Browser continuity: blurred draft protected; real Notes filter preserves its applied URL through one reload',
   );

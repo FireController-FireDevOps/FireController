@@ -81,6 +81,8 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/workers", a.createWorker)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers", a.listWorkers)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}", a.worker)
+	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/workers/{worker_id}/rename", a.renameWorker)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/presence", a.workerPresence)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/message-events", a.messageEvents)
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/archive", a.archiveProject)
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/restore", a.restoreProject)
@@ -349,20 +351,8 @@ func (a *api) createWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.store.Mutate(r.Context(), scope, core.Mutation{Operation: "workers.create", Target: "workers", Key: k, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		var duplicate bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workers w
-			WHERE w.project_id=? AND w.name=? AND NOT EXISTS(
-				SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id))`, scope.ProjectID, request.Name).Scan(&duplicate); err != nil {
-			return nil, err
-		}
-		if duplicate {
-			return nil, core.Fail("worker_already_configured", "An active worker with this name already exists in the selected project.", http.StatusConflict)
-		}
-		id := core.NewID("worker")
-		if _, err = tx.ExecContext(ctx, "INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", scope.ProjectID, id, request.Name); err != nil {
-			return nil, err
-		}
-		if err = core.AppendEvent(ctx, tx, scope, "workers.created", id, 1, map[string]string{"id": id}); err != nil {
+		id, err := core.InsertWorker(ctx, tx, scope, request.Name)
+		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"id": id, "revision": 1, "outcome": "created"}, nil

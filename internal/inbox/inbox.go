@@ -26,6 +26,9 @@ const (
 // Register adds the messages API to the shared authenticated application mux.
 func Register(mux apiroutes.Registrar, store *core.Store) {
 	h := &handler{store: store}
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/roles", h.listRolesHTTP)
+	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/roles/{role}", h.setRoleHTTP)
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/roles/{role}/history", h.roleHistoryHTTP)
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/messages", h.send)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/messages/{message_id}", originRead(h.readMessage))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/messages/{message_id}/delivery", originRead(h.readDelivery))
@@ -46,9 +49,10 @@ type sendRequest struct {
 }
 
 type receipt struct {
-	ID             string `json:"id"`
-	ConversationID string `json:"conversation_id"`
-	Outcome        string `json:"outcome"`
+	ID                string `json:"id"`
+	ConversationID    string `json:"conversation_id"`
+	Outcome           string `json:"outcome"`
+	RecipientWorkerID string `json:"recipient_worker_id,omitempty"`
 }
 
 func (h *handler) send(w http.ResponseWriter, r *http.Request) {
@@ -83,8 +87,15 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, scope.WorkerID); err != nil {
 			return nil, err
 		}
-		if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, request.RecipientWorkerID); err != nil {
+		recipient, indirect, err := resolveRecipient(ctx, tx, scope.ProjectID, request.RecipientWorkerID)
+		if err != nil {
 			return nil, err
+		}
+		if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, recipient); err != nil {
+			return nil, err
+		}
+		if !validStoredRecipientID(recipient) {
+			return nil, core.Fail("validation_failed", "The resolved worker identity does not fit a message recipient.", http.StatusBadRequest)
 		}
 		id := core.NewID("msg")
 		conversationID := core.NewID("conv")
@@ -106,13 +117,13 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 			reply = request.ReplyToMessageID
 		}
 		var messageSequence int64
-		if err := tx.QueryRowContext(ctx, "INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES(?,?,?,?,?,?,?,?) RETURNING sequence", scope.ProjectID, id, conversationID, scope.WorkerID, request.RecipientWorkerID, reply, request.Body, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&messageSequence); err != nil {
+		if err := tx.QueryRowContext(ctx, "INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES(?,?,?,?,?,?,?,?) RETURNING sequence", scope.ProjectID, id, conversationID, scope.WorkerID, recipient, reply, request.Body, time.Now().UTC().Format(time.RFC3339Nano)).Scan(&messageSequence); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)", scope.ProjectID, id, request.RecipientWorkerID); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_recipient_state(project_id,message_id,worker_id) VALUES(?,?,?)", scope.ProjectID, id, recipient); err != nil {
 			return nil, err
 		}
-		sentSequence, err := core.AppendEventSequence(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversationID, "sender_worker_id": scope.WorkerID, "recipient_worker_id": request.RecipientWorkerID})
+		sentSequence, err := core.AppendEventSequence(ctx, tx, scope, "message.sent", id, 1, map[string]string{"conversation_id": conversationID, "sender_worker_id": scope.WorkerID, "recipient_worker_id": recipient})
 		if err != nil {
 			return nil, err
 		}
@@ -122,11 +133,50 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO inbox_worker_creation(message_sequence,sent_sequence) VALUES(?,?)", messageSequence, sentSequence); err != nil {
 			return nil, err
 		}
-		return receipt{ID: id, ConversationID: conversationID, Outcome: "sent"}, nil
+		out := receipt{ID: id, ConversationID: conversationID, Outcome: "sent"}
+		if indirect {
+			out.RecipientWorkerID = recipient
+		}
+		return out, nil
 	})
 	if err != nil {
 		core.WriteError(w, err)
 		return
+	}
+	// Before indirect addresses were introduced, a worker could have an exact
+	// ID with a reserved prefix. Such an original direct-send receipt lacks
+	// recipient_worker_id. Recover it only from the actual original delivery,
+	// not by resolving today's role/job holder or accepting an incomplete
+	// indirect receipt. The stored receipt and fingerprint remain unchanged.
+	if strings.HasPrefix(request.RecipientWorkerID, "role:") || strings.HasPrefix(request.RecipientWorkerID, "job:") {
+		var original receipt
+		if err := json.Unmarshal(result, &original); err != nil {
+			core.WriteError(w, workerCreationInvalid())
+			return
+		}
+		if original.RecipientWorkerID == "" {
+			err := h.store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+				var exists bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbox_messages
+ WHERE project_id=? AND id=? AND conversation_id=? AND sender_worker_id=? AND recipient_worker_id=?
+ AND body=? AND coalesce(reply_to_message_id,'')=? AND origin_kind='worker')`,
+					scope.ProjectID, original.ID, original.ConversationID, scope.WorkerID,
+					request.RecipientWorkerID, request.Body, request.ReplyToMessageID).Scan(&exists); err != nil {
+					return err
+				}
+				if !exists || original.Outcome != "sent" || !cleanID(original.ID) || !cleanID(original.ConversationID) {
+					return workerCreationInvalid()
+				}
+				return nil
+			})
+			if err != nil {
+				core.WriteError(w, err)
+				return
+			}
+			original.RecipientWorkerID = request.RecipientWorkerID
+			core.WriteJSON(w, http.StatusCreated, original)
+			return
+		}
 	}
 	core.WriteJSON(w, http.StatusCreated, json.RawMessage(result))
 }

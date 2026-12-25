@@ -183,10 +183,11 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
     const prefix = [...key, ...parts]; prefixes.set(JSON.stringify(prefix), prefix);
   };
   if (all) {
-    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'job-waits', 'job-authored-summary', 'changes', 'workers', 'worker', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
+    for (const domain of ['map-editorial', 'map', 'map-entry', 'map-history', 'job-workstream', 'job-workstream-history', 'jobs', 'job', 'job-waits', 'job-authored-summary', 'changes', 'workers', 'worker', 'worker-role-brief', 'worker-pause', 'worker-pause-history', 'worker-primary', 'worker-primary-history', 'worker-delivery-console', 'notes', 'note', 'note-history', 'checklist-current', 'checklist-history', 'checkpoint-latest', 'checkpoints', 'job-updates']) add(domain);
     add('thread');
     add('reviews', 'current'); add('reviews', 'policy-assessment');
     add('settings', 'review-enrollment-defaults');
+    add('project-roles'); add('project-role-history');
   }
   for (const { event_type: type, resource_id: id } of items) {
     if (type === 'project.presentation_changed') {
@@ -222,7 +223,15 @@ export async function refreshProjectMetadata(client: QueryClient, key: QueryKey,
       add('checklist-current', id); add('checklist-history', id);
     } else if (type === 'workers.created' || type === 'workers.retired' || type === 'workers.renamed') {
       add('workers'); add('worker', id);
-      if (type === 'workers.retired') add('worker-delivery-console', id);
+      if (type === 'workers.retired') {
+        add('worker-delivery-console', id);
+        // The current role projection derives vacancy from worker retirement.
+        add('project-roles');
+      }
+    } else if (type === 'worker.role_brief_changed') {
+      add('worker-role-brief', id);
+    } else if (type === 'project.role_changed') {
+      add('project-roles'); add('project-role-history', id);
     } else if (type === 'worker.pause_changed') {
       add('worker-pause', id); add('worker-pause-history', id); add('worker-delivery-console', id);
     } else if (type === 'worker.primary_job_changed') {

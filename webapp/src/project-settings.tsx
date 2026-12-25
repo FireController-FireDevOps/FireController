@@ -10,6 +10,7 @@ import type { LiveStatus, Presentation } from './types';
 import { usePresentation } from './presentation-context';
 import { ProjectWorkspaceOverview } from './project-workspace';
 import { ReviewEnrollmentDefaultsPanel } from './review-enrollment-defaults';
+import { WorkerCreatePanel } from './worker-management';
 
 type RetainedPresentationFields = Pick<BrowserPresentationConfig, 'review_groups' | 'worker_order' | 'suggested_max_pr_files'>;
 type AppearanceField = 'name' | 'brand_name' | 'tagline' | 'headings' | 'theme';
@@ -50,6 +51,7 @@ export function ProjectSettings({ metadataStatus }: { metadataStatus?: LiveStatu
     <ProjectWorkspaceOverview project={session.project} displayName={presentation?.name ?? session.project.name}
       metadataStatus={metadataStatus} allowsWrites={session.api.browserCapabilities.allow_writes} />
     <ReviewEnrollmentDefaultsPanel />
+    <WorkerCreatePanel/>
     <div className="page-heading project-workspace-appearance"><h3>Appearance</h3><p>Private workspace appearance is separate from public website approvals.</p></div>
     {(canEdit || query.data) ? <ReadState error={query.error} loading={query.isPending} empty={false}>{query.data && <PresentationEditor allowed={canEdit} key={`${session.nonce}:${reload}`} initial={query.data.presentation} reload={async () => { const fresh = await query.refetch(); if (!fresh.error && !session.controller.signal.aborted) setReload(value => value + 1); }} />}</ReadState>
       : <p className="notice">This connection does not permit project appearance changes.</p>}

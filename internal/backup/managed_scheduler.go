@@ -19,6 +19,11 @@ import (
 
 const managedSettlementTimeout = 5 * time.Second
 
+// managedStartupTimeout bounds the startup guard, source validation and status
+// write. Their reads scale with the database, and a busy host has slowed them
+// past five seconds: the daemon then exited and crash-looped until load eased.
+const managedStartupTimeout = 2 * time.Minute
+
 // DefaultMaxBytes bounds retained managed copies, not transient snapshot space.
 const DefaultMaxBytes int64 = 5 << 30
 
@@ -141,14 +146,22 @@ func safeManaged(err error) error {
 	return unavailable()
 }
 func NewManager(store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager, error) {
-	if store == nil {
+	return NewManagerContext(context.Background(), store, dataDir, cfg)
+}
+
+// NewManagerContext bounds startup validation and respects the daemon lifetime.
+func NewManagerContext(parent context.Context, store *core.Store, dataDir string, cfg ScheduleConfig) (*Manager, error) {
+	if parent == nil || store == nil {
 		return nil, unavailable()
+	}
+	if err := parent.Err(); err != nil {
+		return nil, err
 	}
 	cfg, err := ValidateScheduleConfig(dataDir, cfg)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, managedStartupTimeout)
 	defer cancel()
 	if err = CheckDataDirectory(dataDir); err != nil {
 		return nil, err

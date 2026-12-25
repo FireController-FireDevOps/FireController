@@ -292,9 +292,14 @@ func TestHTTPShutdownDetachesSelectionWaitsAndKeepsAcceptedWork(t *testing.T) {
 					var accepted reviewexec.Receipt
 					postAccepted := index == 0 && result.status == http.StatusAccepted && json.Unmarshal([]byte(result.body), &accepted) == nil && accepted.State == "queued" && accepted.Revision == 1 && strings.HasPrefix(accepted.ID, "review_selection_") && !strings.Contains(result.body, "outcome_unknown")
 					if revoked && index == 0 {
-						postAccepted = result.status == http.StatusUnauthorized && accepted.ID == "" && !strings.Contains(result.body, "review_selection_")
+						postAccepted = result.status == http.StatusUnauthorized && revokedSelectionWaitEnvelope(result.body, true)
 					}
 					getCanceled := index == 1 && result.status == http.StatusServiceUnavailable && strings.Contains(result.body, `"code":"overloaded"`) && !strings.Contains(result.body, `"state":"completed"`)
+					// A revoked credential may be rechecked before the detached
+					// wait answers; refusing it discloses nothing either.
+					if revoked && index == 1 && result.status == http.StatusUnauthorized {
+						getCanceled = revokedSelectionWaitEnvelope(result.body, false)
+					}
 					if !postAccepted && !getCanceled {
 						t.Fatal("accepted wait returned unsafe shutdown response", result.status, result.body)
 					}
@@ -313,5 +318,65 @@ func TestHTTPShutdownDetachesSelectionWaitsAndKeepsAcceptedWork(t *testing.T) {
 				t.Fatal("shutdown changed accepted receipts", receipts, err)
 			}
 		})
+	}
+}
+
+// An authorization refusal must be the error envelope, not a partly disclosed
+// selection (including unknown fields nested inside the error).
+func revokedSelectionWaitEnvelope(body string, acceptedMutation bool) bool {
+	var failure struct {
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Details *struct {
+				OutcomeUnknown bool `json:"outcome_unknown"`
+			} `json:"details"`
+		} `json:"error"`
+		RequestID string `json:"request_id"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&failure) != nil ||
+		decoder.Decode(new(any)) != io.EOF ||
+		failure.Error == nil || failure.Error.Code != "unauthorized" ||
+		strings.TrimSpace(failure.RequestID) == "" ||
+		strings.Contains(body, "review_selection_") {
+		return false
+	}
+	if acceptedMutation {
+		return failure.Error.Message == "The accepted review result is unavailable; retain the same request and key for recovery." &&
+			failure.Error.Details != nil && failure.Error.Details.OutcomeUnknown
+	}
+	return failure.Error.Message == "A valid bearer credential is required." && failure.Error.Details == nil
+}
+
+func TestRevokedSelectionWaitEnvelope(t *testing.T) {
+	const valid = `{"error":{"code":"unauthorized","message":"A valid bearer credential is required."},"request_id":"request-one"}`
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"valid", valid, true},
+		{"empty", "", false},
+		{"wrong code", strings.Replace(valid, "unauthorized", "overloaded", 1), false},
+		{"empty request ID", strings.Replace(valid, "request-one", "", 1), false},
+		{"actor disclosed", strings.Replace(valid, `"request_id"`, `"actor_id":"actor-one","request_id"`, 1), false},
+		{"nested disclosure", strings.Replace(valid, `"message"`, `"actor_id":"actor-one","message"`, 1), false},
+		{"selection ID disclosed", strings.Replace(valid, "request-one", "review_selection_one", 1), false},
+		{"unexpected message", strings.Replace(valid, "A valid bearer credential is required.", "actor-one", 1), false},
+		{"trailing body", valid + " {}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := revokedSelectionWaitEnvelope(tc.body, false); got != tc.want {
+				t.Fatalf("revoked envelope accepted=%v, want %v", got, tc.want)
+			}
+		})
+	}
+	const accepted = `{"error":{"code":"unauthorized","message":"The accepted review result is unavailable; retain the same request and key for recovery.","details":{"outcome_unknown":true}},"request_id":"request-one"}`
+	if !revokedSelectionWaitEnvelope(accepted, true) || revokedSelectionWaitEnvelope(accepted, false) ||
+		revokedSelectionWaitEnvelope(valid, true) ||
+		revokedSelectionWaitEnvelope(strings.Replace(accepted, "true", "false", 1), true) ||
+		revokedSelectionWaitEnvelope(strings.Replace(accepted, `"outcome_unknown"`, `"actor_id":"actor-one","outcome_unknown"`, 1), true) {
+		t.Fatal("accepted mutation recovery diagnostic did not retain its distinct safe envelope")
 	}
 }

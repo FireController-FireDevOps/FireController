@@ -130,7 +130,7 @@ func connectorFixture(t *testing.T) (*mutationAPI, *httptest.Server, <-chan stru
 	return connectorFixtureWithWriteTimeout(t, 2*time.Second)
 }
 
-func connectorFixtureWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*mutationAPI, *httptest.Server, <-chan struct{}, <-chan struct{}, <-chan struct{}) {
+func connectorFixtureWithWriteTimeout(t *testing.T, writeTimeout time.Duration, pagePictures ...bool) (*mutationAPI, *httptest.Server, <-chan struct{}, <-chan struct{}, <-chan struct{}) {
 	t.Helper()
 	f := mutationFixture(t)
 	if err := f.store.EnsureConnectorEventsSchema(t.Context()); err != nil {
@@ -160,7 +160,7 @@ func connectorFixtureWithWriteTimeout(t *testing.T, writeTimeout time.Duration) 
 		}
 	}))
 	s.Config.WriteTimeout = writeTimeout
-	handler, closeRemote, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: connectorOrigin, AllowedOrigins: []string{"https://client.example.test"}}, s.Listener.Addr().String())
+	handler, closeRemote, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{PagePictures: len(pagePictures) > 0 && pagePictures[0], Origin: connectorOrigin, AllowedOrigins: []string{"https://client.example.test"}}, s.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func remoteToolCatalog(t *testing.T, session *mcp.ClientSession) []*mcp.Tool {
 }
 
 func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
-	f, service, _, _, _ := connectorFixture(t)
+	f, service, _, _, _ := connectorFixtureWithWriteTimeout(t, 2*time.Second, true)
 	bearer := core.NewID("synthetic")
 	path := "/api/v1/projects/" + f.project
 	other := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "other-project",

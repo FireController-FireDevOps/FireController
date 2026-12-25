@@ -489,3 +489,23 @@ func TestNonJSONMutationServerErrorsRetainUncertaintyWithoutRetry(t *testing.T) 
 		})
 	}
 }
+
+func TestSendMessageRetainedJobAddressUsesSuffixBound(t *testing.T) {
+	f := newMutationFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	c := f.newClient(t, f.admin, f.sender, service.URL)
+	for i, id := range []string{"legacy.job", strings.Repeat("j", 128), strings.Repeat("世", 42) + "ab"} {
+		if _, err := f.store.DB().Exec("INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?,'T','',?,'active',1,'2026-12-05T00:00:00Z','2026-12-05T00:00:00Z')", f.project, id, f.recipient); err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.SendMessage(t.Context(), "retained-"+string(rune('a'+i)), client.SendMessageRequest{RecipientWorkerID: "job:" + id, Body: "exact retained address"})
+		if err != nil || got.RecipientWorkerID != f.recipient || got.Outcome != "sent" {
+			t.Fatalf("address %q receipt=%+v err=%v", id, got, err)
+		}
+	}
+	for _, address := range []string{"job:a/b", "job:" + strings.Repeat("j", 129), strings.Repeat("w", 129)} {
+		_, err := c.SendMessage(t.Context(), "invalid", client.SendMessageRequest{RecipientWorkerID: address, Body: "reject"})
+		checkError(t, err, "validation_failed")
+	}
+}

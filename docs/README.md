@@ -72,3 +72,5 @@ The [Hosted source foundation](delivery.md#hosted-source-foundation) records the
 Public documentation must not contain live messages, private job briefs, credentials, installed user paths, or provider captures. Historical code references use the pinned public source snapshot.
 
 - [Codex worker wake delivery](worker-wake.md)
+
+- [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.

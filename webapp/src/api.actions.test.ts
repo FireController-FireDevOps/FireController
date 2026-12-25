@@ -105,6 +105,20 @@ describe('finite explicit cookie actions', () => {
     await expect(api.replacePresentation('worker_one', config, 1, 'presentation-key')).rejects.toMatchObject({ code: 'project_presentation_revision_conflict', status: 409, outcomeUnknown: false });
     expect((await api.workers()).items).toEqual([]); expect(api.instanceId).toBe('instance_one'); expect(api.browserCapabilities.allow_writes).toBe(true);
   });
+  it('preserves the role brief revision conflict as a known safe refusal', async () => {
+    const api = await connected();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init: RequestInit) => {
+      expect(new URL(String(input)).pathname).toBe('/api/v1/projects/project_one/workers/worker_one/role-brief');
+      expect(init.method).toBe('PUT');
+      expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 3, body: 'Current edit' });
+      return refusal(409, 'role_brief_revision_conflict');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.replaceWorkerRoleBrief('worker_one', 'worker_two', 3, 'Current edit', 'role-brief-key'))
+      .rejects.toMatchObject({ code: 'role_brief_revision_conflict', status: 409, outcomeUnknown: false,
+        message: 'The service request failed (role_brief_revision_conflict).' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   it('returns unknown after a lost result and only retries when the caller repeats the same key/body', async () => {
     const api = await connected(); const requests: RequestInit[] = [];
     vi.stubGlobal('fetch', vi.fn(async (_input: RequestInfo | URL, init: RequestInit) => { requests.push(init); if (requests.length === 1) throw new TypeError('lost committed response'); return json({ id: 'msg_new', conversation_id: 'conv_one', outcome: 'sent' }, 201); }));
@@ -135,4 +149,52 @@ describe('finite explicit cookie actions', () => {
     const pending = api.acknowledgeMessage('worker_one', 'msg_one', 'ack-key').catch(error => error); await vi.advanceTimersByTimeAsync(5000); expect(await pending).toMatchObject({ code: 'deadline_exceeded', outcomeUnknown: true });
     vi.stubGlobal('fetch', vi.fn(async () => refusal(503, 'overloaded'))); await expect(api.acknowledgeMessage('worker_one', 'msg_one', 'ack-key')).rejects.toMatchObject({ status: 503, outcomeUnknown: true });
   });
+});
+
+it('sends exact retained job addresses and bounds only their suffix', async () => {
+  const api = await connected();
+  const fetchMock = vi.fn(async (_input: RequestInfo | URL, init: RequestInit) =>
+    json({ id:'message_sent', conversation_id:'conversation_one', outcome:'sent', recipient_worker_id:'worker_two' }, 201));
+  vi.stubGlobal('fetch', fetchMock);
+  for (const id of ['legacy.job', 'legacy:job', '工作', 'j'.repeat(128), '😀'.repeat(32)]) {
+    await expect(api.sendMessage('worker_one', 'job:' + id, 'Exact', '', 'original-key')).resolves.toMatchObject({recipient_worker_id:'worker_two'});
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1].body)).recipient_worker_id).toBe('job:' + id);
+  }
+  const calls = fetchMock.mock.calls.length;
+  for (const recipient of ['job:', 'job:..', 'job:a/b', 'job:'+'j'.repeat(129), 'job:'+'😀'.repeat(33), 'w'.repeat(129)]) {
+    await expect(api.sendMessage('worker_one', recipient, 'Exact', '', 'original-key')).rejects.toMatchObject({code:'invalid_request',outcomeUnknown:false});
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(calls);
+});
+
+it('replies only to the exact immutable retained counterpart and conversation, not a fresh opaque selector',async()=>{
+ const api=await connected();
+ const original={id:'message_original',conversation_id:'conversation_original',sender_worker_id:'worker_one',recipient_worker_id:'retained%worker',body:'Prior indirect message',created_at:'2026-12-25T00:00:00Z'};
+ const receipt={id:'message_reply',conversation_id:original.conversation_id,outcome:'sent'};
+ const fetchMock=vi.fn(async(_input:RequestInfo|URL,init:RequestInit)=>json(receipt,201));
+ vi.stubGlobal('fetch',fetchMock);
+ await expect(api.sendReply('worker_one',original.recipient_worker_id,'Reply text',original.id,'original-key',original)).resolves.toEqual(receipt);
+ expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toEqual({recipient_worker_id:'retained%worker',body:'Reply text',reply_to_message_id:original.id});
+ expect(new Headers(fetchMock.mock.calls[0][1].headers).get('idempotency-key')).toBe('original-key');
+ const incoming={...original,sender_worker_id:'雪'.repeat(85)+'a',recipient_worker_id:'worker_one'};
+ await expect(api.sendReply('worker_one',incoming.sender_worker_id,'Reply text',incoming.id,'another-key',incoming)).resolves.toEqual(receipt);
+ expect(JSON.parse(String(fetchMock.mock.calls[1][1].body)).recipient_worker_id).toBe(incoming.sender_worker_id);
+ const count=fetchMock.mock.calls.length;
+ for(const attempt of [
+   ()=>api.sendMessage('worker_one','retained%worker','Reply text','','new-key'),
+   ()=>api.sendMessage('worker_one','retained%worker','Reply text',original.id,'new-key'),
+   ()=>api.sendReply('worker_one','worker_other','Reply text',original.id,'key',original),
+   ()=>api.sendReply('worker_one',original.recipient_worker_id,'Reply text','another_message','key',original),
+   ()=>api.sendReply('foreign_worker',original.recipient_worker_id,'Reply text',original.id,'key',original),
+   ()=>api.sendReply('worker_one','role:contact','Reply text',original.id,'key',{...original,recipient_worker_id:'role:contact'}),
+   ()=>api.sendReply('worker_one','job:job_one','Reply text',original.id,'key',{...original,recipient_worker_id:'job:job_one'}),
+   ()=>api.sendReply('retained%worker','worker_one','Reply text',original.id,'key',original),
+ ]){
+   await expect(attempt()).rejects.toMatchObject({code:'invalid_request',outcomeUnknown:false});
+ }
+ expect(fetchMock).toHaveBeenCalledTimes(count);
+ vi.stubGlobal('fetch',vi.fn(async()=>json({...receipt,conversation_id:'wrong_conversation'},201)));
+ await expect(api.sendReply('worker_one',original.recipient_worker_id,'Reply text',original.id,'original-key',original)).rejects.toMatchObject({code:'invalid_response',outcomeUnknown:true});
+ vi.stubGlobal('fetch',vi.fn(async()=>json({...receipt,recipient_worker_id:'different_worker'},201)));
+ await expect(api.sendReply('worker_one',original.recipient_worker_id,'Reply text',original.id,'original-key',original)).rejects.toMatchObject({code:'invalid_response',outcomeUnknown:true});
 });

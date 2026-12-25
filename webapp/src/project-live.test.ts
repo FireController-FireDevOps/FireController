@@ -278,6 +278,65 @@ describe('live private project views', () => {
     } finally { f.close(); }
   });
 
+  it('refreshes role briefs on scoped events and full replay without opening inactive or unrelated views', async () => {
+    const f = fixture();
+    const first = f.add(['worker-role-brief', 'worker_one']);
+    const second = f.add(['worker-role-brief', 'worker_two']);
+    const inactive = f.add(['worker-role-brief', 'worker_three'], false);
+    const otherProject = f.add(['worker-role-brief', 'worker_one'], true, ['fc', 'session', 'instance', 'other', 'worker']);
+    const otherWorker = f.add(['worker-role-brief', 'worker_one'], true, ['fc', 'session', 'instance', 'project', 'other']);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'worker.role_brief_changed', resource_id: 'worker_one' }]), signal);
+      expect(first.reads()).toBe(1);
+      expect(second.reads()).toBe(0);
+      expect(inactive.state()?.isInvalidated).toBe(false);
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'workers.retired', resource_id: 'worker_two' }]), signal);
+      expect(second.reads()).toBe(0);
+      await refreshProjectMetadata(f.client, key, undefined, signal);
+      expect(first.reads()).toBe(2);
+      expect(second.reads()).toBe(1);
+      expect(second.state()?.data).toBe('committed');
+      expect(inactive.reads()).toBe(0);
+      expect(inactive.state()?.isInvalidated).toBe(true);
+      for (const unrelated of [otherProject, otherWorker]) {
+        expect(unrelated.reads()).toBe(0);
+        expect(unrelated.state()?.isInvalidated).toBe(false);
+      }
+    } finally { f.close(); }
+  });
+
+  it.each(['retirement event', 'full replay'] as const)('refreshes current role holders only in this project on %s', async trigger => {
+    const f = fixture();
+    const roles = f.add(['project-roles']);
+    const inactiveRoles = f.add(['project-roles', 'inactive'], false);
+    const roleHistory = f.add(['project-role-history', 'builder', '']);
+    const inactiveHistory = f.add(['project-role-history', 'contact', ''], false);
+    const otherProjectKey = ['fc', 'session', 'instance', 'other', 'worker'];
+    const otherProject = f.add(['project-roles'], true, otherProjectKey);
+    const otherHistory = f.add(['project-role-history', 'builder', ''], true, otherProjectKey);
+    const signal = new AbortController().signal;
+    try {
+      await refreshProjectMetadata(f.client, key, page([{ event_type: 'workers.renamed', resource_id: 'worker_one' }]), signal);
+      expect(roles.reads()).toBe(0);
+      await refreshProjectMetadata(f.client, key, trigger === 'retirement event'
+        ? page([{ event_type: 'workers.retired', resource_id: 'worker_one' }]) : undefined, signal);
+      expect(roles.reads()).toBe(1);
+      expect(roles.state()?.data).toBe('committed');
+      expect(inactiveRoles.reads()).toBe(0);
+      expect(inactiveRoles.state()?.isInvalidated).toBe(true);
+      // A retirement only affects the derived current pointer state. Full
+      // replay may have missed an actual role change and must refresh history.
+      expect(roleHistory.reads()).toBe(trigger === 'full replay' ? 1 : 0);
+      expect(inactiveHistory.reads()).toBe(0);
+      expect(inactiveHistory.state()?.isInvalidated).toBe(trigger === 'full replay');
+      for (const query of [otherProject, otherHistory]) {
+        expect(query.reads()).toBe(0);
+        expect(query.state()?.isInvalidated).toBe(false);
+      }
+    } finally { f.close(); }
+  });
+
   it('refetches only the named delivery console for pause, primary focus and worker retirement events', async () => {
     const f = fixture();
     const target = f.add(['worker-delivery-console', 'worker_one']);
@@ -359,17 +418,20 @@ describe('live private project views', () => {
     }
   });
 
-  it('accepts exact retained worker IDs on retirement with other event validators unchanged', () => {
+  it('accepts exact retained worker IDs for existing-worker changes with other event validators unchanged', () => {
     const projectId = 'project_one';
-    const retirement = (resource_id: string) => ({ event_type: 'workers.retired', resource_id } as const);
+    const types = ['workers.retired', 'workers.renamed', 'worker.pause_changed', 'worker.primary_job_changed', 'worker.role_brief_changed'] as const;
     const retained = ['team?1', 'team/worker', 'ops\\west', 'w'.repeat(129), 'ops\twest', 'β'.repeat(2048)];
-    expect(validMetadataPage(page(retained.map(retirement)), retained.length, projectId)).toBe(true);
-    expect(validMetadataPage(page([retirement('β'.repeat(2049))]), 1, projectId)).toBe(false);
-    for (const resource_id of ['', 'ops\nwest', 'ops\u007fwest', '\uD800']) {
-      expect(validMetadataPage(page([retirement(resource_id)]), 1, projectId)).toBe(false);
+    for (const event_type of types) {
+      const event = (resource_id: string) => ({ event_type, resource_id });
+      expect(validMetadataPage(page(retained.map(event)), retained.length, projectId)).toBe(true);
+      expect(validMetadataPage(page([event('β'.repeat(2049))]), 1, projectId)).toBe(false);
+      for (const resource_id of ['', 'ops\nwest', 'ops\u007fwest', '\uD800']) {
+        expect(validMetadataPage(page([event(resource_id)]), 1, projectId)).toBe(false);
+      }
     }
     expect(validMetadataPage(page([{ event_type: 'workers.created', resource_id: 'team/worker' }]), 1, projectId)).toBe(false);
-    expect(validMetadataPage(page([{ event_type: 'workers.renamed', resource_id: 'team?1' }]), 1, projectId)).toBe(false);
+    expect(validMetadataPage(page([{ event_type: 'job.updated', resource_id: 'team?1' }]), 1, projectId)).toBe(false);
   });
 
   it('accepts only the bounded explicit change vocabulary without messages or payloads', () => {

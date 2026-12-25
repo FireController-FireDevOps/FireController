@@ -1307,6 +1307,36 @@ describe('Api stored review workspace', () => {
 });
 
 describe('Api binding and bounded reads', () => {
+  it('reads retained exact worker identities in messages without extending selector authority', async () => {
+    setupLocation();
+    const client = api();
+    await connect(client);
+    const retained = '雪'.repeat(85)+'a';
+    const opaque = 'legacy%worker';
+    const incoming = {...inboxItem,sender_worker_id:retained};
+    const thread = {...message,sender_worker_id:retained,recipient_worker_id:opaque};
+    const page = {conversation_id:'conv_one',root_message_id:'msg_one',items:[thread],has_more:false};
+    const event = {sequence:1,project_id:'project_one',type:'message.sent',resource_id:'msg_one',revision:1,actor_id:'principal_one',payload:{conversation_id:'conv_one',recipient_worker_id:'worker_one',sender_worker_id:retained},created_at:message.created_at};
+    const eventPage = {items:[event],cursor:'signed_cursor',has_more:false,timed_out:false};
+    vi.stubGlobal('fetch',vi.fn()
+      .mockResolvedValueOnce(json({items:[incoming],has_more:false}))
+      .mockResolvedValueOnce(json({inbox:{items:[incoming],has_more:false},event_cursor:'signed_cursor'}))
+      .mockResolvedValueOnce(json(page))
+      .mockResolvedValueOnce(json({...page,items:[{...thread,recipient_worker_id:'雪'.repeat(86)}]}))
+      .mockResolvedValueOnce(json({...page,items:[{...thread,sender_worker_id:' leading'}]}))
+      .mockResolvedValueOnce(json({items:[{...incoming,recipient_worker_id:opaque}],has_more:false})));
+    expect((await client.inbox('worker_one')).items).toEqual([incoming]);
+    expect((await client.snapshot('worker_one')).inbox.items).toEqual([incoming]);
+    expect((await client.thread('conv_one')).items).toEqual([thread]);
+    expect(validateMessageEventPage(eventPage,'project_one','worker_one',20)).toBe(true);
+    expect(validateMessageEventPage({...eventPage,items:[{...event,payload:{...event.payload,sender_worker_id:'\ud800'}}]},'project_one','worker_one',20)).toBe(false);
+    await expect(client.thread('conv_one')).rejects.toMatchObject({code:'invalid_response'});
+    await expect(client.thread('conv_one')).rejects.toMatchObject({code:'invalid_response'});
+    await expect(client.inbox('worker_one')).rejects.toMatchObject({code:'invalid_response'});
+    await expect(client.inbox(opaque)).rejects.toMatchObject({code:'invalid_request'});
+    await expect(client.worker(retained)).rejects.toMatchObject({code:'invalid_request'});
+  });
+
   it('preserves explicit historical sender attribution in inbox, snapshot and conversation', async () => {
     setupLocation();
     const client = api();

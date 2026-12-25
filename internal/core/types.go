@@ -27,6 +27,7 @@ type Scope struct {
 	expiresAt      time.Time
 	sessionProject string
 	sessionManage  bool
+	picture        bool
 	clientSession  string
 	workerContact  *workerContactRegistration
 }

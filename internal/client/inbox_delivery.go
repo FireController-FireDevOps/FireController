@@ -37,13 +37,13 @@ func (c *Client) MessageDelivery(ctx context.Context, id string) (MessageDeliver
 }
 
 func validDeliveryWorkflow(value MessageDeliveryWorkflow, id string) bool {
-	if value.ID != id || !validID(value.RecipientWorkerID) || value.ReceiptRevision < 1 ||
+	if value.ID != id || !validStoredMessageWorkerID(value.RecipientWorkerID) || value.ReceiptRevision < 1 ||
 		(value.Acknowledged && !value.Seen) {
 		return false
 	}
 	switch value.OriginKind {
 	case "":
-		if !validID(value.SenderWorkerID) {
+		if !validStoredMessageWorkerID(value.SenderWorkerID) {
 			return false
 		}
 	case "controller":

@@ -715,7 +715,7 @@ try {
   checkpoint = 'connect-credential';
   await page.getByLabel('Project credential', {exact:true}).fill(admin);
   checkpoint = 'connect-consent';
-  await page.getByLabel('Enable message and appearance changes', {exact:true}).check();
+  await page.getByLabel('Allow changes (messages, appearance, workers and roles)', {exact:true}).check();
   checkpoint = 'connect-submit';
   await page.getByRole('button', {name:'Connect to project',exact:true}).click();
   checkpoint = 'connect-heading';

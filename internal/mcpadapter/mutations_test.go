@@ -374,3 +374,19 @@ func TestWriteIdentityFailureDistinguishesUnsentFromUnknownAcrossClients(t *test
 		})
 	}
 }
+
+func TestMCPIndirectJobAddressUsesFullRetainedIdentity(t *testing.T) {
+	f := mutationFixture(t)
+	service := httptest.NewServer(f.handler)
+	defer service.Close()
+	sender := connect(t, f.adapter(t, service.URL, f.sender), "")
+	id := strings.Repeat("j", 128)
+	if _, err := f.store.DB().Exec("INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?,'T','',?,'active',1,'2026-12-05T00:00:00Z','2026-12-05T00:00:00Z')", f.project, id, f.recipient); err != nil {
+		t.Fatal(err)
+	}
+	var result client.MessageReceipt
+	decodeResult(t, call(t, sender, "inbox_send", map[string]any{"idempotency_key": "retained-job", "recipient_worker_id": "job:" + id, "body": "exact retained address"}), &result)
+	if result.RecipientWorkerID != f.recipient || result.Outcome != "sent" {
+		t.Fatal(result)
+	}
+}

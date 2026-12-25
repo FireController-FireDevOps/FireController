@@ -35,6 +35,8 @@ func BrowserSessionOrigin(r *http.Request, required bool) error {
 	return nil
 }
 
+var browserRoleName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+
 var browserHealthIssueID = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
 
 // browserMutationAllowed is deliberately an allowlist independent of original
@@ -53,13 +55,15 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 	}
 	parts := segments[5:]
 	if r.Method == http.MethodPut {
-		return len(parts) == 1 && parts[0] == "presentation"
+		return len(parts) == 1 && parts[0] == "presentation" ||
+			len(parts) == 2 && parts[0] == "roles" && browserRoleName.MatchString(parts[1]) ||
+			len(parts) == 3 && parts[0] == "workers" && browserRouteIdentity.MatchString(parts[1]) && parts[2] == "role-brief"
 	}
 	if r.Method != http.MethodPost {
 		return false
 	}
 	if len(parts) == 1 {
-		return parts[0] == "messages"
+		return parts[0] == "messages" || parts[0] == "workers"
 	}
 	if len(parts) == 4 && parts[0] == "health" && parts[1] == "issues" && parts[3] == "resolve" {
 		return browserHealthIssueID.MatchString(parts[2])
@@ -91,6 +95,13 @@ func browserMutationAllowed(r *http.Request, project string) bool {
 		}
 	}
 	return len(parts) == 3 && parts[0] == "messages" && browserRouteIdentity.MatchString(parts[1]) && (parts[2] == "seen" || parts[2] == "ack")
+}
+
+// Only the pre-existing presentation PUT requires the presentation/manager
+// ceiling. Newly admitted role PUTs require the original write claim instead.
+func browserMutationRequiresPresentation(r *http.Request, project string) bool {
+	parts := browserRouteSegments(r.URL.EscapedPath())
+	return r.Method == http.MethodPut && len(parts) == 6 && parts[1] == "api" && parts[2] == "v1" && parts[3] == "projects" && parts[4] == project && parts[5] == "presentation"
 }
 
 // ServeMux keeps an encoded slash or backslash inside its wildcard value. Only the

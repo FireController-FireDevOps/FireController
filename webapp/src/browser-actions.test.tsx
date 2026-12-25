@@ -1,20 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { BrowserActionMemory, MessageComposer, RecipientActions, actionEndsAccess } from './browser-actions';
-import type { InboxItem } from './types';
+import type { InboxItem, Worker } from './types';
+import { WorkerNameEditor, readCurrentWorkerName, reloadWorkerNameDraft } from './worker-name-editor';
+import { ProjectRolesPanel } from './project-roles';
+import { WorkerRoleBriefPanel } from './worker-role-brief';
 
-const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[string | boolean, string | boolean]> }));
+const context = vi.hoisted(() => ({ value: {} as Record<string, unknown>, composerDraft: [] as Array<[unknown, unknown]>, effects: [] as Array<{run:()=>unknown; deps?:readonly unknown[]}> }));
 vi.mock('react', async original => {
   const react = await original<typeof import('react')>();
-  return { ...react, useState: <T,>(initial?: T) => {
+  return { ...react, useEffect: (run:()=>unknown, deps?:readonly unknown[]) => { context.effects.push({run,deps}); }, useState: <T,>(initial?: T) => {
     const next = context.composerDraft[0];
     const value = next && Object.is(initial, next[0]) ? context.composerDraft.shift()?.[1] as T : initial;
     return react.useState(value);
   } };
 });
-vi.mock('./workspace', () => ({ useWorkspace: () => context.value, signalFor: (session: { controller: AbortController }, signal: AbortSignal) => AbortSignal.any([session.controller.signal, signal]) }));
+vi.mock('./workspace', () => ({ useWorkspace: () => context.value, ReadState: ({children}: {children: React.ReactNode}) => children, signalFor: (session: { controller: AbortController }, signal: AbortSignal) => AbortSignal.any([session.controller.signal, signal]) }));
 function workspace(allowWrites = true, worker = 'worker_one', actions = new BrowserActionMemory(() => 'test_key'), retired = false) {
   const api = { browserCapabilities: { allow_writes: allowWrites, can_edit_presentation: false }, sendMessage: vi.fn(), markMessageSeen: vi.fn(), acknowledgeMessage: vi.fn() };
   context.value = { session: { api, actions, controller: new AbortController(), worker: worker ? { id: worker, name: 'Worker', retired } : null }, key: ['test', worker], home: '/projects/project_one', fail: vi.fn() };
@@ -164,4 +167,326 @@ it('retains a possible committed action when a later exact retry is refused afte
   expect(html).toContain('disabled=""');
   expect(html).toContain('no longer permits sending');
   expect(api.sendMessage).not.toHaveBeenCalled();
+});
+
+it('shows the retained rename refusal even when the worker already has a different name', async()=>{
+ const actions=new BrowserActionMemory(()=> 'rename-original');
+ const slot=JSON.stringify(['rename-worker','worker_two']);
+ const input={actor:'worker_one',expectedName:'Old',name:'New'};
+ const signal=new AbortController().signal;
+ await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','Private',0,true);},signal)).rejects.toMatchObject({outcomeUnknown:true});
+ await expect(actions.run(slot,input,async()=>{throw new ApiError('worker_name_changed','Private',409);},signal)).rejects.toMatchObject({code:'worker_name_changed'});
+ workspace(true,'worker_one',actions);
+ const html=render(<WorkerNameEditor worker={{id:'worker_two',name:'Changed'} as Worker}/>);
+ expect(html).toContain('Retry rename');
+ expect(html).toContain('earlier rename result is unknown');
+ expect(html).toContain('rename-original');
+ expect(html).toContain('latest retry was refused because the worker name changed.');
+ expect(html).not.toContain('Reload current name</button>');
+ expect(actions.get(slot)).toMatchObject({input,key:'rename-original',uncertain:true});
+});
+it('renders a valid browser-v role-name pattern and explicit initial invalid-state guard',()=>{
+ workspace();
+ const client=new QueryClient();
+ client.setQueryData(['test','worker_one','project-roles'],{items:[]});
+ const html=renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_one" editable/></QueryClientProvider>);
+ const pattern=html.match(/pattern="([^"]+)"/)?.[1];
+ expect(pattern).toBeDefined();
+ const browserPattern=new RegExp(pattern!,'v');
+ expect(browserPattern.test('review-lead')).toBe(true);
+ expect(browserPattern.test('a')).toBe(true);
+ expect(browserPattern.test('bad\\role')).toBe(false);
+ expect(browserPattern.test('A')).toBe(false);
+ expect(browserPattern.test('a'.repeat(64))).toBe(false);
+ expect(html).toContain('disabled="">Assign role');
+ context.composerDraft.push(['','bad name']);
+ const invalid=renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_one" editable/></QueryClientProvider>);
+ expect(invalid).toContain('Use a lowercase letter followed by');
+ expect(invalid).toContain('aria-invalid="true"');
+ expect(invalid).toContain('disabled="">Assign role');
+});
+
+it('keeps a local worker name draft visible while the exact worker read refreshes', () => {
+  workspace();
+  const worker = {id:'worker_two',name:'Old'} as Worker;
+  context.composerDraft.push([undefined,{expectedName:'Old',name:'Unsent name'}]);
+  const stale = render(<WorkerNameEditor worker={worker} editable={false}/>);
+  expect(stale).toContain('value="Unsent name"');
+  expect(stale).toContain('data-browser-dirty="true"');
+  expect(stale).toContain('disabled="">Save name');
+  context.composerDraft.push([undefined,{expectedName:'Old',name:'Unsent name'}]);
+  const current = render(<WorkerNameEditor worker={worker} editable/>);
+  expect(current).toContain('value="Unsent name"');
+  expect(current).not.toContain('disabled="">Save name');
+});
+it('retains an entered role name while worker details are stale, without enabling submission',()=>{
+  workspace();
+  const client=new QueryClient();
+  client.setQueryData(['test','worker_one','project-roles'],{items:[]});
+  context.composerDraft.push(['','review-lead']);
+  const html=renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_one" editable={false}/></QueryClientProvider>);
+  expect(html).toContain('value="review-lead"');
+  expect(html).toContain('data-browser-dirty="true"');
+  expect(html).toContain('disabled="">Assign role');
+});
+
+it('keeps role brief and retained rename recovery visible but cannot write while worker details are stale', async () => {
+  const actions = new BrowserActionMemory(()=> 'rename-original');
+  const input = {actor:'worker_one',expectedName:'Old',name:'New'};
+  await actions.run(JSON.stringify(['rename-worker','worker_two']),input,async()=>{throw new ApiError('connection_failed','lost',0,true);},new AbortController().signal).catch(()=>{});
+  workspace(true,'worker_one',actions);
+  const rename=render(<WorkerNameEditor worker={{id:'worker_two',name:'Old'} as Worker} editable={false}/>);
+  expect(rename).toContain('rename-original');
+  expect(rename).toContain('disabled="">Retry rename');
+  context.composerDraft.push([undefined,{expectedRevision:1,body:'Unsent role brief'}]);
+  const brief=render(<WorkerRoleBriefPanel workerId="worker_two" editable={false}/>);
+  expect(brief).toContain('Unsent role brief');
+  expect(brief).toContain('data-browser-dirty="true"');
+  expect(brief).toContain('disabled="">Save role brief');
+});
+
+it('preserves the unknown role brief outcome and exact recovery details when a retry conflicts', async () => {
+  const actions = new BrowserActionMemory(() => 'brief-original');
+  const slot = JSON.stringify(['worker-role-brief', 'worker_two']);
+  const input = {actor:'worker_one',expectedRevision:1,body:'Original role brief'};
+  const signal = new AbortController().signal;
+  await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','Private',0,true);},signal)).rejects.toMatchObject({outcomeUnknown:true});
+  await expect(actions.run(slot,input,async()=>{throw new ApiError('role_brief_revision_conflict','Private',409);},signal)).rejects.toMatchObject({code:'role_brief_revision_conflict'});
+  workspace(true,'worker_one',actions);
+  const html = render(<WorkerRoleBriefPanel workerId="worker_two" editable/>);
+  expect(html).toContain('Retry save');
+  expect(html).toContain('earlier role brief save result is unknown');
+  expect(html).toContain('brief-original');
+  expect(html).toContain('Original role brief');
+  expect(html).toContain('latest retry was refused because the role brief changed.');
+  expect(html).not.toContain('Cancel and edit');
+  expect(html).not.toContain('>Cancel</button>');
+  expect(actions.get(slot)).toMatchObject({input,key:'brief-original',uncertain:true});
+});
+
+it('keeps ordinary role brief conflict guidance unlocked', () => {
+  workspace();
+  context.composerDraft.push(
+    [undefined, {expectedRevision:1,body:'Unsent role brief'}],
+    [undefined, new ApiError('role_brief_revision_conflict','Private',409)],
+  );
+  try {
+    const html = render(<WorkerRoleBriefPanel workerId="worker_two" editable/>);
+    expect(html).toContain('Reload the current text before editing again.');
+    expect(html).toContain('>Cancel</button>');
+    expect(html).not.toContain('earlier role brief save result is unknown');
+  } finally {
+    context.composerDraft = [];
+  }
+});
+
+it('applies a pending name reload only to the identical current draft', async () => {
+  const old = {expectedName:'Old',name:'Unsent name'};
+  let current: typeof old | undefined = old;
+  const apply = vi.fn((draft: typeof old) => {current = draft;});
+  let resolve!: (name: string) => void;
+  const reload = () => reloadWorkerNameDraft(old, () => new Promise<string>(done => {resolve = done;}), () => current, apply);
+
+  const cancelled = reload();
+  current = undefined;
+  resolve('Now');
+  await cancelled;
+  expect(current).toBeUndefined();
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const edited = reload();
+  const newer = {...old,name:'New edit'};
+  current = newer;
+  resolve('Now');
+  await edited;
+  expect(current).toBe(newer);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const reopened = reload();
+  current = {...old};
+  resolve('Now');
+  await reopened;
+  expect(current).not.toBe(old);
+  expect(apply).not.toHaveBeenCalled();
+
+  current = old;
+  const unchanged = reload();
+  resolve('Now');
+  await unchanged;
+  expect(current).toEqual({expectedName:'Now',name:'Unsent name'});
+  expect(apply).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the rename conflict and draft when the exact worker detail reload fails or never runs', async () => {
+  const client = new QueryClient({defaultOptions:{queries:{retry:false,staleTime:Infinity}}});
+  const detailKey = ['test','worker_one','worker','worker_two'];
+  const detail = {id:'worker_two',project_id:'project_one',name:'Old'} as Worker;
+  client.setQueryData(detailKey, detail);
+  const queryFn = vi.fn<() => Promise<Worker>>().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({...detail,name:'Fresh'});
+  const observer = new QueryObserver(client, {queryKey:detailKey,queryFn});
+  const unsubscribe = observer.subscribe(() => {});
+  const draft = {expectedName:'Old',name:'Unsent name'};
+  let current = draft;
+  const clearNotice = vi.fn();
+  const apply = vi.fn((next: typeof draft) => {current = next; clearNotice();});
+  const reload = () => reloadWorkerNameDraft(current, () => readCurrentWorkerName(client, detailKey), () => current, apply);
+  try {
+    await reload();
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(client.getQueryState(detailKey)?.status).toBe('error');
+    expect(client.getQueryData(detailKey)).toEqual(detail);
+    expect(current).toBe(draft);
+    expect(apply).not.toHaveBeenCalled();
+    expect(clearNotice).not.toHaveBeenCalled();
+
+    await reload();
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(current).toEqual({expectedName:'Fresh',name:'Unsent name'});
+    expect(clearNotice).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    const retained = current;
+    await reload();
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(current).toBe(retained);
+    expect(clearNotice).toHaveBeenCalledTimes(1);
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+it.each([false,true])('refetches a conflicted role brief without replacing the draft or retained action (uncertain=%s)', async uncertain => {
+  const actions = new BrowserActionMemory(() => 'brief-original');
+  const slot = JSON.stringify(['worker-role-brief', 'worker_two']);
+  const input = {actor:'worker_one',expectedRevision:1,body:'Original role brief'};
+  const signal = new AbortController().signal;
+  const conflict = new ApiError('role_brief_revision_conflict','Private',409);
+  if (uncertain) {
+    await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','Private',0,true);},signal)).rejects.toMatchObject({outcomeUnknown:true});
+    await expect(actions.run(slot,input,async()=>{throw conflict;},signal)).rejects.toBe(conflict);
+  }
+  const api = workspace(true,'worker_one',actions);
+  const fresh = {worker_id:'worker_two',revision:2,body:'Latest independent text'};
+  const read = vi.fn(async ()=>fresh);
+  Object.assign(api,{workerRoleBrief:read});
+  const client = new QueryClient();
+  const key = ['test','worker_one','worker-role-brief','worker_two'];
+  client.setQueryData(key,{worker_id:'worker_two',revision:1,body:'Cached old text'});
+  const view = () => {
+    if (!uncertain) context.composerDraft = [[undefined,{expectedRevision:1,body:input.body}],[undefined,conflict]];
+    try {
+      return renderToStaticMarkup(<QueryClientProvider client={client}><WorkerRoleBriefPanel workerId="worker_two" editable/></QueryClientProvider>);
+    } finally { context.composerDraft = []; }
+  };
+  context.effects = [];
+  expect(view()).toContain('Original role brief');
+  const effect = context.effects.find(e=>e.deps?.includes(conflict));
+  expect(effect).toBeDefined();
+  effect?.run();
+  await vi.waitFor(()=>expect(client.getQueryData(key)).toEqual(fresh));
+  expect(read).toHaveBeenCalledTimes(1);
+  const html = view();
+  expect(html).toContain('Latest independent text');
+  expect(html).toContain('Original role brief');
+  if (uncertain) {
+    expect(html).toContain('brief-original');
+    expect(actions.get(slot)).toMatchObject({input,key:'brief-original',uncertain:true});
+  } else {
+    expect(html).toContain('>Cancel</button>');
+    expect(actions.get(slot)).toBeUndefined();
+  }
+  client.clear();
+});
+it('displays explicit role brief startup read guidance and admits the full job address in the composer', () => {
+  workspace();
+  const client = new QueryClient();
+  client.setQueryData(['test','worker_one','worker-role-brief','worker_two'], {worker_id:'worker_two',revision:0,body:''});
+  expect(renderToStaticMarkup(<QueryClientProvider client={client}><WorkerRoleBriefPanel workerId="worker_two" editable/></QueryClientProvider>)).toContain('reads it explicitly after starting a chat');
+  context.composerDraft = [[false,true]];
+  try { expect(render(<MessageComposer/>)).toContain('maxLength="132"'); } finally { context.composerDraft = []; }
+  client.clear();
+});
+
+it.each([false,true])('refetches changed role authority without changing local or retained input (uncertain=%s)',async uncertain=>{
+ const actions=new BrowserActionMemory(()=> 'original-role-key');
+ const slot=JSON.stringify(['project-roles','worker_two']);
+ const input={actor:'worker_one',role:'contact',revision:1,worker:'worker_two'};
+ const conflict=new ApiError('role_revision_conflict','changed',409);
+ if(uncertain){
+   await expect(actions.run(slot,input,async()=>{throw new ApiError('connection_failed','lost',0,true);},new AbortController().signal)).rejects.toMatchObject({outcomeUnknown:true});
+   await expect(actions.run(slot,input,async()=>{throw conflict;},new AbortController().signal)).rejects.toBe(conflict);
+ }
+ const api=workspace(true,'worker_one',actions);
+ const fresh={items:[{role:'contact',worker_id:'worker_three',state:'held',revision:2}]};
+ const read=vi.fn(async()=>fresh);
+ Object.assign(api,{projectRoles:read});
+ const client=new QueryClient();
+ const key=['test','worker_one','project-roles'];
+ client.setQueryData(key,{items:[{role:'contact',worker_id:'worker_one',state:'held',revision:1}]});
+ const view=()=>{
+   context.composerDraft=[['','contact'],['','']];
+   if(!uncertain)context.composerDraft.push([undefined,conflict]);
+   try{return renderToStaticMarkup(<QueryClientProvider client={client}><ProjectRolesPanel workerId="worker_two" editable/></QueryClientProvider>);}
+   finally{context.composerDraft=[];}
+ };
+ context.effects=[];
+ expect(view()).toContain('Reload roles');
+ const effect=context.effects.find(e=>e.deps?.includes(conflict));
+ expect(effect).toBeDefined();
+ effect?.run();
+ await vi.waitFor(()=>expect(client.getQueryData(key)).toEqual(fresh));
+ expect(read).toHaveBeenCalledTimes(1);
+ const html=view();
+ expect(html).toContain('worker_three');
+ expect(html).toContain('value="contact"');
+ if(uncertain){
+   expect(html).toContain('original-role-key');
+   expect(html).toContain('revision 1');
+   expect(actions.get(slot)).toMatchObject({input,key:'original-role-key',uncertain:true});
+ }else{
+   expect(actions.get(slot)).toBeUndefined();
+   expect(html).toContain('Assign role');
+ }
+ client.clear();
+});
+
+it('shows an exact opaque reply recipient but refuses reserved prefixes rather than re-resolving them',()=>{
+ workspace();
+ const reply={id:item.id,conversation_id:item.conversation_id,sender_worker_id:'worker_one',recipient_worker_id:'retained%worker',body:'Original indirect delivery',created_at:item.created_at};
+ const view=(recipient_worker_id:string)=>{
+   context.composerDraft=[[false,true]];
+   try{return render(<MessageComposer reply={{...reply,recipient_worker_id}}/>);}
+   finally{context.composerDraft=[];}
+ };
+ const allowed=view('retained%worker');
+ expect(allowed).toContain('To retained%worker');
+ expect(allowed).not.toContain('disabled="">Send reply');
+ for(const target of ['role:contact','job:job_one']){
+   const refused=view(target);
+   expect(refused).toContain('cannot be addressed safely as an exact reply');
+   expect(refused).toContain('disabled="">Send reply');
+ }
+});
+
+it('a reconciled known-conflict brief gets a fresh action key, while uncertain recovery never rebases',async()=>{
+  let next=0;
+  const actions=new BrowserActionMemory(()=> 'brief-key-'+ ++next);
+  const slot=JSON.stringify(['worker-role-brief','worker_two']);
+  const original={actor:'worker_one',expectedRevision:1,body:'My preserved draft'};
+  const signal=new AbortController().signal;
+  const conflict=new ApiError('role_brief_revision_conflict','changed',409);
+  const refused=vi.fn(async (_input:typeof original,_key:string)=>{throw conflict;});
+  await expect(actions.run(slot,original,refused,signal)).rejects.toBe(conflict);
+  expect(refused.mock.calls[0].slice(0,2)).toEqual([original,'brief-key-1']);
+  expect(actions.get(slot)).toBeUndefined();
+  const reconciled={...original,expectedRevision:2};
+  const uncertain=vi.fn(async (_input:typeof original,_key:string)=>{throw new ApiError('connection_failed','lost',0,true);});
+  await expect(actions.run(slot,reconciled,uncertain,signal)).rejects.toMatchObject({outcomeUnknown:true});
+  expect(uncertain.mock.calls[0].slice(0,2)).toEqual([reconciled,'brief-key-2']);
+  await expect(actions.run(slot,{...reconciled,expectedRevision:3,body:'New draft'},refused,signal)).rejects.toBe(conflict);
+  expect(refused.mock.calls[1].slice(0,2)).toEqual([reconciled,'brief-key-2']);
+  expect(actions.get(slot)).toMatchObject({input:reconciled,key:'brief-key-2',uncertain:true});
 });
