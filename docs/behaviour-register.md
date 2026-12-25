@@ -153,10 +153,10 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### B20 Health has its own tab
 
-- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController and one for each computer its agents run on, coloured by how it is doing. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
+- **Rule:** the [Health tab](instance-health.md#access) has a tile for FireController, one for its backups and one for each computer its agents run on, coloured by how it is doing. Backup status shows nowhere else, apart from the notice a backup problem raises. It opens on the worst one, and only the picked one shows below, so a problem always sits under what it belongs to. FireController's issues are grouped by what they are about. They default to open, and All issues and Resolved stay in the URL. An issue has a copyable agent handoff. Resolution needs write access and a note.
 - **Why:** the operator can inspect and hand off a fault when the coordinating agent is unavailable.
-- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to".
-- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, visibility in any project, URL filters, details, handoff and writer controls.
+- **Origin:** the user selected options 1A and 2A on 12 Dec 2026. The tiles: the user, 24 Dec 2026, from three options ("Tiles approved"), after saying of an earlier look that "I can't tell who they relate to". Backups: the user, 25 Dec 2026, from before and after pictures, instead of a line at the bottom of every page.
+- **Pinned by:** `webapp/src/health-page.test.tsx` checks the tiles, backups among them, visibility in any project, URL filters, details, handoff and writer controls.
 
 ### B21 Retiring a worker hands pending messages to the retirer
 

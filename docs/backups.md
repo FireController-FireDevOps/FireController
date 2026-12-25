@@ -150,7 +150,7 @@ Registering a new successful managed backup clears the previous pruning result i
 
 ## Website status
 
-The signed-in website footer shows compact recorded backup health. Expand it to see local snapshots and configured offsite copies separately. Public pages do not expose installation health, paths, credentials, account details or other projects' content.
+The Backups tile on the [Health tab](instance-health.md#access) shows the recorded backup health: the last run on the server, when each offsite copy last arrived and what it holds, and the last restore test. Public pages do not expose installation health, paths, credentials, account details or other projects' content.
 
 The project-scoped `GET /api/v1/projects/{project_id}/backup-health` requires read access. Agents read it with `fc health backups` or MCP `backup_health_read`. It reads the managed scheduling singleton and at most eight small explicitly selected offsite reports, without listing bundles, hashing backup contents or contacting storage providers. The browser refreshes this status once a minute while visible. A stale or failed read cannot keep a green status indefinitely. Successful snapshot times describe the data copied, not a fresh check of remote bytes.
 

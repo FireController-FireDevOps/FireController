@@ -165,6 +165,16 @@
 .health-issue[open] > summary > svg {
   transform: rotate(180deg);
 }
+.backup-copy {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 11px 0;
+}
+.backup-copy > .health-pill {
+  width: 100px;
+  padding-inline: 4px;
+}
 .health-what {
   display: grid;
   flex: 1;
