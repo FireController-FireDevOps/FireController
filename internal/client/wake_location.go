@@ -84,7 +84,9 @@ type WorkerPresence struct {
 // connected now.
 type WorkerReach struct {
 	WakeLocation
-	Contact WorkerContact `json:"contact"`
+	Contact *WorkerContact `json:"contact,omitempty"`
+	// ContactError replaces Contact when only the connection couldn't be checked.
+	ContactError string `json:"contact_error,omitempty"`
 }
 
 // WorkerReach reads the wake location and the contact facts the website shows.
@@ -94,10 +96,13 @@ func (c *Client) WorkerReach(ctx context.Context, selectedWorker ...string) (Wor
 		return WorkerReach{}, err
 	}
 	presence, err := c.WorkerPresence(ctx, location.WorkerID)
-	if err != nil {
+	if err != nil && ctx.Err() != nil {
 		return WorkerReach{}, err
 	}
-	return WorkerReach{WakeLocation: location, Contact: presence.Items[0]}, nil
+	if err != nil {
+		return WorkerReach{WakeLocation: location, ContactError: "Couldn't check whether an agent is connected now. Read it again to retry."}, nil
+	}
+	return WorkerReach{WakeLocation: location, Contact: &presence.Items[0]}, nil
 }
 
 func (c *Client) WorkerPresence(ctx context.Context, worker string) (WorkerPresence, error) {
