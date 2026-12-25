@@ -130,6 +130,9 @@ func WriteError(w http.ResponseWriter, err error) {
 			data, _ = json.Marshal(envelope{fallback, requestID})
 		}
 	}
+	if failure.Code == "overloaded" && failure.Status == http.StatusServiceUnavailable {
+		observeOverloadedResponse(w, err)
+	}
 	logMutationOverload(err, requestID, status)
 	writeJSONBytes(w, status, data)
 }
