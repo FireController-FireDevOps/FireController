@@ -1977,12 +1977,6 @@ textarea {
   gap: 10px;
   font-size: 22px;
 }
-.workspace-mast .mast-name {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
 .workspace-mast .mast-title > .brand .flame {
   flex: none;
 }
