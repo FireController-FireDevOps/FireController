@@ -92,15 +92,18 @@ Visitors share one copy of each page for 30 seconds, so many visitors cost one r
 
 **In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
 
-**Going back to release 32** needs its database step undone: this version keeps `jobs` at 28. Release 32 lists the hidden jobs in the public page's settings, so stop the service, take a backup and run this first, or every job shows. It handles up to 500 hidden jobs per project; with more, turn the switches off instead.
+**Going back to release 32** needs its database step undone: this version keeps `jobs` at 28. Release 32 lists the hidden jobs in the public page's settings, so stop the service, take a backup and run this first, or every job shows. It can list 500 per project: a project with more has its switches turned off. In a project that isn't open to visitors, nothing is listed and nothing shows, but the choices made there are lost. Check its jobs before you open it on release 32.
 
 ```sql
 BEGIN IMMEDIATE;
-UPDATE project_publications SET manifest_json=json_set(manifest_json,'$.visitors',json_set(coalesce(json_extract(manifest_json,'$.visitors'),'{}'),'$.hidden_jobs',
- json((SELECT json_group_array(id) FROM (SELECT j.id FROM jobs j WHERE j.project_id=project_publications.project_id
-  AND NOT EXISTS(SELECT 1 FROM job_visitors v WHERE v.project_id=j.project_id AND v.job_id=j.id) ORDER BY j.id)))))
-WHERE EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=project_publications.project_id
- AND NOT EXISTS(SELECT 1 FROM job_visitors v WHERE v.project_id=j.project_id AND v.job_id=j.id));
+CREATE TEMP TABLE hidden AS SELECT j.project_id,j.id FROM jobs j JOIN project_publications p ON p.project_id=j.project_id
+ WHERE p.enabled=1 AND coalesce(json_extract(p.manifest_json,'$.visitors.jobs'),json_extract(p.manifest_json,'$.visitors.workers'),json_extract(p.manifest_json,'$.visitors.changes'),0)
+ AND NOT EXISTS(SELECT 1 FROM job_visitors v WHERE v.project_id=j.project_id AND v.job_id=j.id);
+UPDATE project_publications SET manifest_json=json_remove(manifest_json,'$.visitors') WHERE (SELECT count(*) FROM hidden h WHERE h.project_id=project_publications.project_id)>500;
+UPDATE project_publications SET manifest_json=json_set(manifest_json,'$.visitors.hidden_jobs',
+ json((SELECT json_group_array(id) FROM (SELECT h.id FROM hidden h WHERE h.project_id=project_publications.project_id ORDER BY h.id))))
+WHERE (SELECT count(*) FROM hidden h WHERE h.project_id=project_publications.project_id) BETWEEN 1 AND 500;
+DROP TABLE hidden;
 DROP TABLE job_visitors;
 UPDATE metadata SET value='27' WHERE key='schema:jobs';
 COMMIT;

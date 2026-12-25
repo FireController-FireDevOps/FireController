@@ -72,55 +72,104 @@ func TestJobsStayHiddenFromVisitorsUnlessSomeoneSaysOtherwise(t *testing.T) {
 	}
 }
 
-// Every job keeps what visitors saw before the upgrade, and the settings no
-// longer list the hidden ones.
+// Where visitors could see jobs, each one keeps what they saw. Elsewhere every
+// job starts hidden, also when the settings listed none.
 func TestVisitorsUpgradeKeepsWhatVisitorsSaw(t *testing.T) {
+	for name, test := range map[string]struct {
+		enabled  int
+		visitors string
+		open     bool
+		left     string
+	}{
+		"open":             {1, `{"reviews":true,"jobs":true,"hidden_jobs":["HIDDEN"]}`, true, `{"reviews":true,"jobs":true}`},
+		"open, notes only": {1, `{"changes":true}`, true, `{"changes":true}`},
+		"open, workers":    {1, `{"workers":true}`, true, `{"workers":true}`},
+		"no switches":      {1, ``, false, ``},
+		"other switches":   {1, `{"project":true,"reviews":true}`, false, `{"project":true,"reviews":true}`},
+		"only a list":      {1, `{"hidden_jobs":["HIDDEN"]}`, false, ``},
+		"unpublished":      {0, `{"jobs":true,"hidden_jobs":["HIDDEN"]}`, false, `{"jobs":true}`},
+		"no public page":   {-1, ``, false, ``},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newQuestionFixture(t)
+			listed, active, parked := f.job(f.builder, "active"), f.job(f.builder, "active"), f.job(f.builder, "parked")
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := f.store.DB().Exec(query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifest, err := publicsitemodel.NormalizeManifest(publicsitemodel.Manifest{Slug: "page", Presentation: presentationmodel.Config{Name: "Demo"}, Description: "Fast & <small> “words” \u2028 \\ \"here\""})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			with := func(visitors string) string {
+				if visitors == "" {
+					return string(data)
+				}
+				return strings.TrimSuffix(string(data), "}") + `,"visitors":` + visitors + "}"
+			}
+			if test.enabled >= 0 {
+				exec(`INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error) VALUES(?,1,'page',?,?,'s','g',0,'','')`, f.project, test.enabled, with(strings.ReplaceAll(test.visitors, "HIDDEN", listed)))
+			}
+			exec(`DROP TABLE job_visitors`)
+			exec(`UPDATE metadata SET value='27' WHERE key='schema:jobs'`)
+			if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
+				t.Fatal(err)
+			}
+			if match, err := core.MatchesBaselineSchema(t.Context(), f.store.DB()); err != nil || !match {
+				t.Fatalf("upgraded schema differs from baseline: %v", err)
+			}
+			if got := f.shown(active); got != test.open || f.shown(parked) != test.open {
+				t.Errorf("jobs shown: %t, want %t", got, test.open)
+			}
+			if got, want := f.shown(listed), test.open && !strings.Contains(test.visitors, "HIDDEN"); got != want {
+				t.Errorf("listed job shown: %t, want %t", got, want)
+			}
+			if test.enabled < 0 {
+				return
+			}
+			var stored string
+			if err := f.store.DB().QueryRow(`SELECT manifest_json FROM project_publications WHERE project_id=?`, f.project).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored != with(test.left) {
+				t.Errorf("settings became %s", stored)
+			}
+			// The settings must stay exactly as this version would write them.
+			if kept, err := publicsitemodel.DecodeRetainedManifest([]byte(stored)); err != nil {
+				t.Error(err)
+			} else if again, _ := json.Marshal(kept); string(again) != stored {
+				t.Errorf("settings are no longer canonical: %s", again)
+			}
+		})
+	}
+}
+
+// Two projects in one database: the closed one never follows the open one.
+func TestVisitorsUpgradeKeepsAClosedProjectHidden(t *testing.T) {
 	f := newQuestionFixture(t)
-	open, hidden, finished := f.job(f.builder, "active"), f.job(f.builder, "active"), f.job(f.builder, "parked")
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := f.store.DB().Exec(query, args...); err != nil {
+	open := f.job(f.builder, "active")
+	closed := f.createProject("closed", "example/closed")
+	var made receipt
+	decodeResponse(t, f.want(f.call("POST", "/api/v1/projects/"+closed+"/jobs", f.admin, "closed-job", map[string]any{"title": "Private", "status": "active"}), 201, ""), &made)
+	for project, manifest := range map[string]string{f.project: `{"visitors":{"jobs":true}}`, closed: `{}`} {
+		if _, err := f.store.DB().Exec(`INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error) VALUES(?,1,?,1,?,'s','g',0,'','')`, project, project, manifest); err != nil {
 			t.Fatal(err)
 		}
 	}
-	other := f.createProject("elsewhere", "example/elsewhere")
-	for project, visitors := range map[string]string{f.project: `{"changes":true,"jobs":true,"hidden_jobs":["` + hidden + `"]}`, other: `{"hidden_jobs":["` + hidden + `"]}`} {
-		manifest, err := publicsitemodel.NormalizeManifest(publicsitemodel.Manifest{Slug: "page-" + strings.ToLower(project[len(project)-8:]), Presentation: presentationmodel.Config{Name: "Demo"}, Description: "Fast & <small> “words” \u2028 \\ \"here\""})
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := json.Marshal(manifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stored := strings.TrimSuffix(string(data), "}") + `,"visitors":` + visitors + "}"
-		exec(`INSERT INTO project_publications(project_id,revision,slug,enabled,manifest_json,round_salt,generation,public_revision,public_updated_at,refresh_error) VALUES(?,1,?,0,?,'s','g',0,'','')`, project, manifest.Slug, stored)
+	if _, err := f.store.DB().Exec(`DROP TABLE job_visitors; UPDATE metadata SET value='27' WHERE key='schema:jobs'`); err != nil {
+		t.Fatal(err)
 	}
-	exec(`DROP TABLE job_visitors`)
-	exec(`UPDATE metadata SET value='27' WHERE key='schema:jobs'`)
 	if err := jobs.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
-	if match, err := core.MatchesBaselineSchema(t.Context(), f.store.DB()); err != nil || !match {
-		t.Fatalf("upgraded schema differs from baseline: %v", err)
-	}
-	if !f.shown(open) || f.shown(hidden) || !f.shown(finished) {
-		t.Fatalf("shown after the upgrade: %t %t %t", f.shown(open), f.shown(hidden), f.shown(finished))
-	}
-	for project, want := range map[string]*publicsitemodel.Visitors{f.project: {Changes: true, Jobs: true}, other: nil} {
-		var stored string
-		if err := f.store.DB().QueryRow(`SELECT manifest_json FROM project_publications WHERE project_id=?`, project).Scan(&stored); err != nil {
-			t.Fatal(err)
-		}
-		manifest, err := publicsitemodel.DecodeRetainedManifest([]byte(stored))
-		if err != nil {
-			t.Fatalf("%v: %s", err, stored)
-		}
-		if again, _ := json.Marshal(manifest); string(again) != stored {
-			t.Fatalf("stored settings are no longer canonical:\n%s\n%s", stored, again)
-		}
-		if (manifest.Visitors == nil) != (want == nil) || want != nil && *manifest.Visitors != *want {
-			t.Fatalf("switches became %+v, want %+v", manifest.Visitors, want)
-		}
+	var shown string
+	if err := f.store.DB().QueryRow(`SELECT group_concat(project_id||' '||job_id) FROM job_visitors`).Scan(&shown); err != nil || shown != f.project+" "+open {
+		t.Fatalf("shown after the upgrade: %q, want only %s: %v", shown, open, err)
 	}
 }
