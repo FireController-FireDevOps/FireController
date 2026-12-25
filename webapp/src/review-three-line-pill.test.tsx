@@ -1009,7 +1009,7 @@ it('names a running Hosted review as the blocker only until CodeRabbit confirms 
 describe('every waiting lane shows its place, then what it waits for', () => {
   const until = new Date(Date.now() + 42 * 60_000 - 100).toISOString();
   const lane = (channel: 'cli' | 'hosted', html: string) =>
-    html.split(`aria-label="${channel} current review state"`)[1] ?? '';
+    (html.split(`aria-label="${channel} current review state"`)[1] ?? '').split('<section class="review-lane"')[0]!;
   const card = (
     channel: 'cli' | 'hosted',
     value: Partial<ReviewRoundProgress>,

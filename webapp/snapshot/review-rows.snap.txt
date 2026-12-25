@@ -52,11 +52,11 @@
   Hosted CodeRabbit [waiting]: 0 runs | hosted execution: Stale parent · #1 | Stale parent · #1 {alert} | 2 to 4 more reviews · Clean streak 0/2
   CLI CodeRabbit [waiting]: 0 runs | cli execution: Waiting · #1 | Waiting · #1 {alert} | 2 to 4 more reviews · Clean streak 0/2
 
-## Waiting for #N Hosted
+## Waiting in both queues, not requested yet
   heading: +01 | #9 Change 9
   strip: Based on develop | Required CI: Success {ok} | Merge: After reviews {waiting}
-  Hosted CodeRabbit [waiting]: 0 runs | Waiting for #11 Hosted | 2 to 4 more reviews · Clean streak 0/2
-  CLI CodeRabbit [waiting]: 0 runs | cli execution: Waiting for #1 CLI | Waiting for #1 CLI | 2 to 4 more reviews · Clean streak 0/2
+  Hosted CodeRabbit [waiting]: 0 runs | 1st in Hosted queue | 2 to 4 more reviews · after #11 Hosted · Clean streak 0/2
+  CLI CodeRabbit [waiting]: 0 runs | 3rd in CLI queue | 2 to 4 more reviews · after #4 CLI · Clean streak 0/2
 
 ## Rounds used up with incoming findings
   heading: +01 | #10 Change 10
