@@ -535,7 +535,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### A phone's tabs are a bar at the bottom
 
-- **Rule.** On a phone the project tabs are a bar that stays at the bottom of the screen: Delivery, Review queue, Workers, Inbox and More. Workers is never behind More, because a worker's page leads to its inbox. On a computer every tab is one click, in one row sorted into groups. The Inbox number and a mark for an open Health issue show without opening anything. See [Delivery and Project website](browser-experience.md).
+- **Rule.** On a phone the project tabs are a bar that stays at the bottom of the screen: Delivery, Review queue, Workers, Inbox and More. Workers is never behind More, because a worker's page leads to its inbox. On a computer every tab is one click, in one row sorted into groups. The Inbox number and an open Health issue show without opening anything. Where the header keeps the issue in view, Health and More don't repeat it (the user, 25 Dec 2026, for phones and computers). See [Delivery and Project website](browser-experience.md).
 - **Origin.** The user, 24 Dec 2026, from three working versions ("Version 3: Bar at the bottom"). They were worried about losing one-click access as tabs were added.
 - **Pinned by.** `webapp/src/project-tabs.test.tsx`; `TestPackagedBrowserSmoke` checks the bar at 320px and 390px. The space for the iPhone's home bar and hiding for the keyboard are CSS. Gap: neither is tested on a real iPhone.
 

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"fmt"
 	"html"
 	"regexp"
 	"strings"
@@ -48,7 +49,7 @@ var (
 var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 	`|<pre><code(?: class="language-([\w-]+)")?>(.*?)</code></pre>` +
 	`|<a href="([^"<>\s]+)">([^<>]*)</a>` +
-	`|</?(?:li|div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
+	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
 
 // unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
 // other findings use. Escaped tags in the prose stay as the text they stand for.
@@ -58,6 +59,7 @@ func unwrapHTMLItem(detail string) string {
 	}
 	var out strings.Builder
 	from := 0
+	list, item := "", 0 // the open list's tag, and how many items it has so far
 	for _, m := range htmlItemParts.FindAllStringSubmatchIndex(detail, -1) {
 		out.WriteString(detail[from:m[0]])
 		from = m[1]
@@ -79,7 +81,25 @@ func unwrapHTMLItem(detail string) string {
 		case part[0] == '&':
 			out.WriteString(html.UnescapeString(part))
 		default:
-			switch strings.Trim(part, "</>") {
+			part = strings.TrimSpace(part)
+			switch tag := strings.Trim(part, "</>"); tag {
+			case "ol", "ul":
+				if list, item = tag, 0; part[1] == '/' {
+					list = ""
+				}
+				out.WriteString("\n\n")
+			case "li":
+				switch {
+				case list == "":
+					out.WriteString("\n\n")
+				case part[1] == '/':
+					out.WriteString("\n")
+				case list == "ol":
+					item++
+					fmt.Fprintf(&out, "%d. ", item)
+				default:
+					out.WriteString("- ")
+				}
 			case "strong":
 				out.WriteString("**")
 			case "em":

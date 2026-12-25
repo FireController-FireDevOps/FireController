@@ -91,7 +91,7 @@ type Reconciler struct {
 type reviewedPull struct{ head, hold string }
 
 const (
-	pendingEvidence = "Waiting for FireController review lane completion and native CI."
+	pendingEvidence = "Waiting for this PR's reviews to finish and its CI to pass."
 	unselected      = "FireController no longer has a current approval for this exact comparison."
 	headFallback    = "The FireController decision is posted on GitHub's test-merge commit, not this head."
 	headApproved    = "FireController review obligations are settled and native CI passed on this PR's verified test merge."
@@ -166,17 +166,17 @@ func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprov
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, head, readFailure string) gateHold {
+func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, head string) gateHold {
 	reasons, err := store.MergeGateReviewReasons(ctx, project, number, head)
 	if err != nil {
-		return gateHold{message: readFailure}
+		return gateHold{message: holdText(number, reviewsUnread)}
 	}
 	if len(reasons) == 0 {
 		return gateHold{}
 	}
 
 	text, failed := reviewexec.MergeGateHoldText(reasons)
-	return gateHold{message: fmt.Sprintf("PR #%d — %s", number, text), failed: failed}
+	return gateHold{message: holdText(number, text), failed: failed}
 }
 
 // mergeContentProver is optional: a source without it keeps the strict hold.
@@ -198,7 +198,6 @@ func sameMergeContent(ctx context.Context, source Source, candidate reviewprovid
 func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {
 	d := pullDecision{number: pull.Number, head: pull.HeadSHA, basis: inv.bases[pull.Number]}
 	target := targetFor(inv.repo, pull)
-	unproven := gateHold{message: fmt.Sprintf("native CI is unproven for #%d", pull.Number)}
 	candidate, err := inv.source.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
 	matches := err == nil && samePull(candidate, target) && candidate.BaseSHA == target.BaseSHA
 	// GitHub can cache a PR's base SHA even after regenerating its test merge.
@@ -221,10 +220,10 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 		if mismatch := candidate.MergeBaseMismatch; matches && candidate.State == "unproven" &&
 			candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil {
 			d.check = comparisonCheck(inv.repo.ID, mismatch.MergeSHA)
-			d.hold = gateHold{message: fmt.Sprintf("PR #%d — GitHub's test merge is for the previous base", pull.Number)}
+			d.hold = gateHold{message: holdText(pull.Number, "GitHub last tested merging it into an older "+pull.BaseRef+"; a new push updates that")}
 			return d
 		}
-		d.hold = unproven
+		d.hold = gateHold{message: holdText(pull.Number, mergeText(candidate, matches, pull.BaseRef))}
 		// A bare inventory hint can only revoke a status we already own.
 		if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
 			d.check = comparisonCheck(inv.repo.ID, pull.MergeHint)
@@ -234,7 +233,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	}
 	sha := candidate.MergeSHA
 	d.check = comparisonCheck(inv.repo.ID, sha)
-	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA, "FireController review evidence could not be read")
+	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA)
 	d.review = &reviewedPull{d.head, d.hold.message}
 	if d.hold.message != "" {
 		return d
@@ -244,20 +243,24 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	if err != nil || proof.Target != target || proof.Candidate == nil ||
 		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
 		if d.ciPassed = err != nil && unreadCI(proof) && ciPassed(ctx, store, inv.project, pull); !d.ciPassed {
-			d.hold = unproven
+			text := ciMoved
+			if err != nil {
+				text = ciUnread
+			}
+			d.hold = gateHold{message: holdText(pull.Number, text)}
 		}
 		return d
 	}
 	switch {
 	case proof.State == "satisfied":
 	case d.ciFailed:
-		d.hold = gateHold{message: fmt.Sprintf("required native CI failed for #%d", pull.Number), failed: true}
+		d.hold = gateHold{message: holdText(pull.Number, ciFailedText(proof)), failed: true}
 	case proof.State == "pending" || reviewexec.CIWaitingForRequiredWorkflow(proof):
-		d.hold = gateHold{message: fmt.Sprintf("required native CI is still running or queued for #%d", pull.Number)}
+		d.hold = gateHold{message: holdText(pull.Number, ciWaitingText(proof))}
 	case unreadCI(proof) && ciPassed(ctx, store, inv.project, pull):
 		d.ciPassed = true
 	default:
-		d.hold = unproven
+		d.hold = gateHold{message: holdText(pull.Number, ciUnsettledText(proof))}
 		d.raceMissing = config.ReviewRace.Workflow != "" && slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
 			return check.Context == config.ReviewRace.Check && check.Reason == "ci_required_check_missing"
 		})
@@ -282,7 +285,7 @@ func (r *Reconciler) endFailedPass(ctx context.Context, store ReviewStore, proje
 		return
 	}
 	if d.ciPassed {
-		d.ciPassed, d.hold = false, gateHold{message: fmt.Sprintf("native CI is unproven for #%d", d.number)}
+		d.ciPassed, d.hold = false, gateHold{message: holdText(d.number, ciPassEnded)}
 	}
 	if err := store.MergeGateCIFailed(ctx, project, d.number, d.head); err != nil {
 		if r.failedCI == nil {
@@ -340,7 +343,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		d := &decisions[i]
 		r.endFailedPass(readCtx, store, inv.project.ProjectID, d)
 		if d.hold.message == "" {
-			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head, "FireController review evidence could not be reread during proof")
+			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head)
 			d.review = &reviewedPull{d.head, d.hold.message}
 		}
 	}
@@ -612,7 +615,7 @@ func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(
 // pass only when the published status would change.
 func (r *Reconciler) ReviewChanged(ctx context.Context, store ReviewStore) bool {
 	for number, last := range r.reviews {
-		if reviewHold(ctx, store, r.project, number, last.head, "FireController review evidence could not be read").message != last.hold {
+		if reviewHold(ctx, store, r.project, number, last.head).message != last.hold {
 			return true
 		}
 	}

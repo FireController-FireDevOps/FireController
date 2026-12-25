@@ -1187,6 +1187,26 @@ describe('findings CodeRabbit writes as one HTML list item', () => {
     expect(value.rationale).toBe('Render `<div>` &lt;script&gt; here, see [the guide](<guide.md#x>).\n\nAfter.');
   });
 
+  it('shows HTML lists as lists', () => {
+    // The shape of Hosted finding 4 on #237, 24 Dec 2026, shortened.
+    const source = [
+      '<li><div>Trigger:</div>',
+      '<ul><li><code>a</code></li>',
+      '<li>b</li></ul>',
+      '<hr>',
+      '<details>',
+      '<summary>Step by step</summary><ol>',
+      '<li>The route resolves <code>job:&lt;id&gt;</code>.</li>',
+      '<li><strong>The client rejects it.</strong></li>',
+      '</ol>',
+      '<div>Expected</div>',
+      '</details></li>',
+    ].join('\n');
+    expect(reviewProviderText(source, '').full).toBe(
+      'Trigger:\n\n- `a`\n- b\n\nStep by step\n\n1. The route resolves `job:<id>`.\n2. **The client rejects it.**\n\nExpected',
+    );
+  });
+
   it('leaves the same tags alone in any other text', () => {
     const source = 'Wrap it in <div>one</div> and <li>two</li>.';
     expect(reviewProviderText(source, '').full).toBe(source);

@@ -261,11 +261,13 @@ function htmlCodeValue(body: string, references: Map<string, string>): string {
 // is unwrapped here, to the Markdown its other findings use.
 const htmlItem = /^\s*<li><div>/u;
 const htmlItemParts =
-  /```[\s\S]*?```|<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|<\/?div>/gu;
+  /```[\s\S]*?```|<pre><code(?: class="language-([\w-]+)")?>([\s\S]*?)<\/code><\/pre>|<a href="([^"<>\s]+)">([^<>]*)<\/a>|\s*<(\/?)(ol|ul|li)>\s*|<\/?div>|<hr>/gu;
 
 function unwrapHTMLItem(text: string): string {
   if (!htmlItem.test(text)) return text;
   const references = new Map<string, string>();
+  let list = ''; // the open list's tag
+  let item = 0; // how many items it has so far
   return text
     .replace(/^\s*<li>/u, '')
     .replace(/<\/li>\s*$/u, '')
@@ -277,9 +279,19 @@ function unwrapHTMLItem(text: string): string {
         code: string | undefined,
         href: string | undefined,
         label: string,
+        closing: string | undefined,
+        tag: string | undefined,
       ) => {
         if (part.startsWith('```')) return part;
         if (href !== undefined) return `[${label}](<${href}>)`;
+        if (tag === 'li' && list) {
+          if (closing) return '\n';
+          return list === 'ol' ? `${++item}. ` : '- ';
+        }
+        if (tag === 'ol' || tag === 'ul') {
+          list = closing ? '' : tag;
+          item = 0;
+        }
         if (code === undefined) return '\n\n';
         const body = decodeReferences(code, references).replace(/\n$/u, '');
         let fence = '```';

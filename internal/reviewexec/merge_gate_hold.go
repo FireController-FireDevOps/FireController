@@ -33,23 +33,23 @@ func MergeGateHoldText(reasons []string) (text string, failed bool) {
 		case "review_rounds_pending":
 			message = "required reviews are still due"
 		case "review_evidence_pending":
-			message = "a review result still needs to be recorded"
+			message = "a finished review still needs its result or findings dealt with"
 		case HostedFindingsMissingReason:
-			message = "some CodeRabbit findings could not be read"
+			message = "some CodeRabbit findings could not be read, so an agent must check that review"
 		case "review_operation_pending":
 			message = "a review is running or queued"
 		case "routed_findings_pending":
-			message, failed = "routed findings are waiting", true
+			message, failed = "findings sent here from other PRs still need dealing with", true
 		case "source_obligations_pending":
-			message, failed = "review obligations are open", true
+			message, failed = "review work carried over to this PR is unfinished", true
 		case "review_configuration_changed":
-			message, failed = "review configuration or policy changed during proof", true
+			message, failed = "review settings changed during the check; it will check again", true
 		case "author_commits_unchecked":
 			message = "its commits are being checked to be only from the account that opened it"
 		case "review_policy_unconfigured":
-			message, failed = "review policy is missing or incomplete", true
+			message, failed = "this project's review settings are missing or incomplete", true
 		default:
-			message = "FireController reported an unrecognized review hold"
+			message = "a review hold this version of FireController cannot name"
 		}
 		messages = append(messages, message)
 	}

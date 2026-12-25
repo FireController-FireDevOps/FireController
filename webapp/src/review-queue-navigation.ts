@@ -1,6 +1,11 @@
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigationType, type Location } from 'react-router';
-import { notifyReadingNavigation, retainReadingTarget, scrollToReadingTarget } from './reading-position';
+import {
+  notifyReadingNavigation,
+  retainReadingTarget,
+  scrollBelowHeader,
+  scrollToReadingTarget,
+} from './reading-position';
 import type { ReviewPullSummary, ReviewQueue } from './types';
 
 export function firstReviewProgressByPull<T extends { pull_number: number }>(
@@ -14,6 +19,7 @@ export function firstReviewProgressByPull<T extends { pull_number: number }>(
 }
 
 export const reviewQueueHeadHash = '#review-queue-head';
+export const deliveryHash = '#delivery-title';
 export const ReviewFragmentNavigation = createContext({ follow: false, canFollow: (): boolean => false });
 
 export function isReviewQueueFragment(hash: string): boolean {
@@ -178,10 +184,7 @@ export function useReviewQueuePaginationScroll(
       const list = document.getElementById('review-queue-list');
       if (!list) return;
       requested.current = false;
-      const edge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
-      notifyReadingNavigation();
-      window.scrollBy({ top: list.getBoundingClientRect().top - edge, left: 0, behavior: 'instant' });
-      retainReadingTarget('review-queue-list', edge);
+      scrollBelowHeader(list, 'review-queue-list');
     });
     return () => cancelAnimationFrame(frame);
   }, [pageKey, ready, failed, headTarget]);
