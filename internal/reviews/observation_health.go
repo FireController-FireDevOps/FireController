@@ -30,7 +30,7 @@ type PullObservationHealth struct {
 	CITiming         *CITiming `json:"ci_timing,omitempty"`
 	// CIReviewCheck is "required" when GitHub requires the merge gate on this
 	// PR's base branch, and "holding" when every other required check passed.
-	// Only the website asks for it, with CITiming.
+	// Strict older clients reject both fields, so X-FC-CI-Timing asks for them.
 	CIReviewCheck   string `json:"ci_review_check,omitempty"`
 	HostedCheckedAt string `json:"hosted_checked_at,omitempty"`
 	HostedError     string `json:"hosted_error,omitempty"`

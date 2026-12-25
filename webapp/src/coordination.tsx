@@ -25,6 +25,7 @@ import { RelativeTime } from './relative-time';
 import './coordination.css';
 import { WorkerRetirementPanel } from './worker-retirement';
 import { WorkerNameEditor } from './worker-name-editor';
+import { WorkerWake } from './worker-wake';
 import { ApiError } from './api';
 import { sessionIdentity, terminalBrowserSession } from './browser-session';
 
@@ -175,6 +176,7 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
                 <ReadState error={pause.error} loading={false} empty={false}>
                   {pause.data && <PauseContent value={pause.data} />}
                 </ReadState>
+                <WorkerWake workerId={workerId} />
               </dd>
             </div>
           </dl>
