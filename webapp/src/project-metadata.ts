@@ -169,6 +169,7 @@ export async function refreshProjectMetadata(
       'project-role-history',
       'worker',
       'worker-role-brief',
+      'worker-wake',
       'worker-pause',
       'worker-pause-history',
       'worker-primary',
@@ -269,6 +270,8 @@ export async function refreshProjectMetadata(
       add('delivery');
       add('worker-pause', id);
       add('worker-pause-history', id);
+    } else if (type === 'worker.wake_location_changed') {
+      add('worker-wake', id);
     } else if (type === 'worker.primary_job_changed') {
       add('delivery');
       add('worker-primary', id);

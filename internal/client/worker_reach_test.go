@@ -28,15 +28,15 @@ func TestWorkerReachJoinsWakeLocationAndContact(t *testing.T) {
 	defer server.Close()
 	c := newClient(t, server)
 	got, err := c.WorkerReach(t.Context(), "worker-two")
-	if err != nil || got.Revision != 0 || got.Contact.Attached || got.Contact.LastSeenAt == nil || *got.Contact.LastSeenAt != "2026-12-24T09:00:00Z" {
+	if err != nil || got.Revision != 0 || got.ContactError != "" || got.Contact == nil || got.Contact.Attached || got.Contact.LastSeenAt == nil || *got.Contact.LastSeenAt != "2026-12-24T09:00:00Z" {
 		t.Fatal(got, err)
 	}
 	seen = "null"
-	if got, err = c.WorkerReach(t.Context(), "worker-two"); err != nil || got.Contact.LastSeenAt != nil {
+	if got, err = c.WorkerReach(t.Context(), "worker-two"); err != nil || got.Contact == nil || got.Contact.LastSeenAt != nil {
 		t.Fatal(got, err)
 	}
 	item = "worker-one"
-	if _, err = c.WorkerReach(t.Context(), "worker-two"); err == nil {
-		t.Fatal("accepted another worker's contact")
+	if got, err = c.WorkerReach(t.Context(), "worker-two"); err != nil || got.WorkerID != "worker-two" || got.Contact != nil || got.ContactError == "" {
+		t.Fatal("a failed connection check must keep the address and say so", got, err)
 	}
 }

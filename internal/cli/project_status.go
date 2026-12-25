@@ -133,7 +133,7 @@ func projectStatusHelp(operation string) (operationHelpResponse, bool) {
 	case "workers wake-location":
 		out.Usage += " [WORKER_ID]"
 		out.Optional = []string{"WORKER_ID (default: the bound worker)"}
-		out.Semantics = []string{"Whether the worker can be woken, and where: where it last said its agent lives. Revision 0 means no claim. Set it with workers wake-claim.", "contact says whether an agent is connected now (attached) and when FireController last heard from it; a null last_seen_at means not lately."}
+		out.Semantics = []string{"Whether the worker can be woken, and where: where it last said its agent lives. Revision 0 means no claim. Set it with workers wake-claim.", "contact says whether an agent is connected now (attached) and when FireController last heard from it; a null last_seen_at means not lately. If that couldn't be checked, contact_error says so instead and the address still stands."}
 		out.Documentation = "docs/worker-wake.md"
 	default:
 		return operationHelpResponse{}, false

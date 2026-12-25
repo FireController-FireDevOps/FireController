@@ -1,6 +1,9 @@
 package jobs_test
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 type wakeLocation struct {
 	Revision  int64  `json:"revision"`
@@ -62,5 +65,26 @@ func TestWakeLocationLastClaimWins(t *testing.T) {
 	}
 	if got := read(); got.Revision != 2 {
 		t.Fatalf("rejected claims changed the location: %+v", got)
+	}
+	r := a.call("DELETE", path, token, "clear", map[string]any{})
+	progressOK(t, r, 200)
+	r = a.call("DELETE", path, token, "clear-again", map[string]any{})
+	progressOK(t, r, 200)
+	// One event per real change keeps the worker's page current.
+	rows, err := a.store.DB().Query(`SELECT revision FROM events WHERE event_type='worker.wake_location_changed' AND resource_id=? ORDER BY sequence`, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var revisions []int64
+	for rows.Next() {
+		var revision int64
+		if err := rows.Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
+		revisions = append(revisions, revision)
+	}
+	if err := rows.Err(); err != nil || !slices.Equal(revisions, []int64{1, 2, 2}) {
+		t.Fatalf("wake location events = %v, %v", revisions, err)
 	}
 }
