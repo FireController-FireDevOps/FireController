@@ -1,0 +1,348 @@
+package core
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// syntheticBackfill derives square(n) for every source row. Source keys are
+// fixed-width so bytewise order is numeric order.
+type syntheticBackfill struct {
+	maxBatch atomic.Int64 // longest batch, ns
+	limits   []int
+	mu       sync.Mutex
+	hook     func(limit int) error
+}
+
+func syntheticKey(i int) string { return fmt.Sprintf("k%09d", i) }
+
+func newSyntheticStore(t *testing.T, rows int) *Store {
+	t.Helper()
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	// The schema step: new tables plus the pending marker, in one transaction.
+	// Existing rows predate the step and have no derived data.
+	err = store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, statement := range []string{
+			`CREATE TABLE synthetic_source(id TEXT PRIMARY KEY,n INTEGER NOT NULL) WITHOUT ROWID`,
+			`CREATE TABLE synthetic_derived(id TEXT PRIMARY KEY,square INTEGER NOT NULL) WITHOUT ROWID`,
+		} {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Bulk-load directly: the synthetic history is larger than one ordinary
+	// write may take.
+	conn, err := store.writer.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), `WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM seq WHERE i+1<?)
+INSERT INTO synthetic_source(id,n) SELECT printf('k%09d',i),i FROM seq`, rows); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(t.Context(), BackfillPendingSQL("synthetic_square")); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func (b *syntheticBackfill) backfill(size int) Backfill {
+	return Backfill{Name: "synthetic_square", BatchSize: size, Batch: func(ctx context.Context, tx *sql.Tx, after string, limit int) (string, int, bool, error) {
+		started := time.Now()
+		defer func() {
+			for d := int64(time.Since(started)); ; {
+				old := b.maxBatch.Load()
+				if d <= old || b.maxBatch.CompareAndSwap(old, d) {
+					break
+				}
+			}
+		}()
+		b.mu.Lock()
+		b.limits = append(b.limits, limit)
+		hook := b.hook
+		b.mu.Unlock()
+		if hook != nil {
+			if err := hook(limit); err != nil {
+				return "", 0, false, err
+			}
+		}
+		var last sql.NullString
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT max(id),count(*) FROM (SELECT id FROM synthetic_source WHERE id>? ORDER BY id LIMIT ?)`, after, limit).Scan(&last, &n); err != nil {
+			return "", 0, false, err
+		}
+		if n == 0 {
+			return "", 0, true, nil
+		}
+		// Idempotent per key: live writers already derived newer rows.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO synthetic_derived(id,square) SELECT id,n*n FROM synthetic_source WHERE id>? AND id<=? ON CONFLICT(id) DO NOTHING`, after, last.String); err != nil {
+			return "", 0, false, err
+		}
+		return last.String, n, n < limit, nil
+	}}
+}
+
+// readSquare is the reader contract: trust derived data only where the
+// backfill has covered the key, otherwise derive from the source.
+func readSquare(ctx context.Context, tx *sql.Tx, key string) (int64, error) {
+	covered, err := BackfillCovered(ctx, tx, "synthetic_square", key)
+	if err != nil {
+		return 0, err
+	}
+	var square int64
+	if covered {
+		err = tx.QueryRowContext(ctx, `SELECT square FROM synthetic_derived WHERE id=?`, key).Scan(&square)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT n*n FROM synthetic_source WHERE id=?`, key).Scan(&square)
+	}
+	return square, err
+}
+
+// A large synthetic history (250k rows, more than one write may hold) is
+// backfilled online: many short batches, live writes keep their budget, and
+// every concurrent read sees the right answer throughout. Takes about a
+// second (a few under -race on 50k rows); the pauses between batches are
+// deliberate.
+func TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect(t *testing.T) {
+	rows := 250_000
+	if raceEnabled {
+		rows = 50_000 // the race detector slows SQLite about 20 times
+	}
+	store := newSyntheticStore(t, rows)
+	ctx := t.Context()
+	synthetic := &syntheticBackfill{}
+	if err := store.CheckBackfills(ctx, []Backfill{synthetic.backfill(5000)}); err != nil {
+		t.Fatal(err)
+	}
+	var events []BackfillEvent
+	var eventsMu sync.Mutex
+	done := store.RunBackfills(ctx, []Backfill{synthetic.backfill(5000)}, func(e BackfillEvent) {
+		eventsMu.Lock()
+		events = append(events, e)
+		eventsMu.Unlock()
+	})
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var writes, reads atomic.Int64
+	var maxWrite atomic.Int64
+	failures := make(chan error, 2)
+	wg.Add(2)
+	go func() { // a live writer, dual-writing source and derived data
+		defer wg.Done()
+		for i := rows; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			started := time.Now()
+			err := store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO synthetic_source(id,n) VALUES(?,?)`, syntheticKey(i), i); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO synthetic_derived(id,square) VALUES(?,?)`, syntheticKey(i), int64(i)*int64(i))
+				return err
+			})
+			if err != nil {
+				failures <- fmt.Errorf("live write failed during backfill: %w", err)
+				return
+			}
+			if d := int64(time.Since(started)); d > maxWrite.Load() {
+				maxWrite.Store(d)
+			}
+			writes.Add(1)
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	go func() { // a live reader over old and new keys
+		defer wg.Done()
+		random := rand.New(rand.NewPCG(1, 2))
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			i := random.IntN(rows + int(writes.Load()))
+			err := store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				got, err := readSquare(ctx, tx, syntheticKey(i))
+				if errors.Is(err, sql.ErrNoRows) {
+					return nil // a new key not yet committed when picked
+				}
+				if err == nil && got != int64(i)*int64(i) {
+					err = fmt.Errorf("read %s = %d during backfill, want %d", syntheticKey(i), got, int64(i)*int64(i))
+				}
+				return err
+			})
+			if err != nil {
+				failures <- err
+				return
+			}
+			reads.Add(1)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Minute):
+		t.Fatal("backfill did not finish")
+	}
+	close(stop)
+	wg.Wait()
+	close(failures)
+	for err := range failures {
+		t.Fatal(err)
+	}
+
+	if pending, _, err := BackfillPending(ctx, store.db, "synthetic_square"); err != nil || pending {
+		t.Fatal("marker left after completion", pending, err)
+	}
+	var source, derived, wrong int
+	if err := store.db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM synthetic_source),(SELECT count(*) FROM synthetic_derived),
+ (SELECT count(*) FROM synthetic_source s LEFT JOIN synthetic_derived d USING(id) WHERE d.square IS NOT s.n*s.n)`).Scan(&source, &derived, &wrong); err != nil {
+		t.Fatal(err)
+	}
+	if source != derived || wrong != 0 || source < rows {
+		t.Fatalf("derived %d of %d source rows, %d wrong", derived, source, wrong)
+	}
+	if len(synthetic.limits) < rows/5000 {
+		t.Fatalf("backfill ran in %d batches; want small incremental batches", len(synthetic.limits))
+	}
+	if d := time.Duration(synthetic.maxBatch.Load()); d > time.Second {
+		t.Fatalf("one batch held the writer for %s", d)
+	}
+	if d := time.Duration(maxWrite.Load()); d > time.Second {
+		t.Fatalf("a live write took %s while the backfill ran", d)
+	}
+	if writes.Load() == 0 || reads.Load() == 0 {
+		t.Fatal("no live traffic ran alongside the backfill", writes.Load(), reads.Load())
+	}
+	eventsMu.Lock()
+	defer eventsMu.Unlock()
+	if len(events) != 1 || events[0].State != "complete" || events[0].Rows < int64(rows) {
+		t.Fatalf("backfill events = %+v", events)
+	}
+	t.Logf("%d rows in %d batches over %s; max batch %s; %d live writes (max %s), %d reads",
+		events[0].Rows, events[0].Batches, events[0].Elapsed, time.Duration(synthetic.maxBatch.Load()), writes.Load(), time.Duration(maxWrite.Load()), reads.Load())
+}
+
+// A restart (cancellation) resumes from the stored cursor; batches already
+// committed are not redone, and nothing is lost or duplicated.
+func TestBackfillResumesFromCursorAfterRestart(t *testing.T) {
+	store := newSyntheticStore(t, 1000)
+	synthetic := &syntheticBackfill{}
+	ctx, cancel := context.WithCancel(t.Context())
+	calls := 0
+	synthetic.hook = func(int) error {
+		if calls++; calls == 4 {
+			cancel() // shutdown during the fourth batch: it rolls back
+		}
+		return nil
+	}
+	if err := store.CompleteBackfills(ctx, []Backfill{synthetic.backfill(100)}, nil); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled backfill returned", err)
+	}
+	pending, state, err := BackfillPending(t.Context(), store.db, "synthetic_square")
+	if err != nil || !pending || state.Cursor != syntheticKey(299) || state.Rows != 300 || state.Batches != 3 {
+		t.Fatalf("stored progress after restart = %v %+v %v", pending, state, err)
+	}
+	for key, want := range map[string]bool{syntheticKey(0): true, syntheticKey(299): true, syntheticKey(300): false} {
+		if covered, err := BackfillCovered(t.Context(), store.db, "synthetic_square", key); err != nil || covered != want {
+			t.Fatalf("covered(%s) = %v %v, want %v", key, covered, err, want)
+		}
+	}
+	synthetic.hook = nil
+	synthetic.limits = nil
+	if err := store.CompleteBackfills(t.Context(), []Backfill{synthetic.backfill(100)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(synthetic.limits) != 8 { // keys 300..999 in batches of 100, the last finds the end
+		t.Fatalf("resumed run took %d batches", len(synthetic.limits))
+	}
+	var derived int
+	if err := store.db.QueryRowContext(t.Context(), `SELECT count(*) FROM synthetic_derived`).Scan(&derived); err != nil || derived != 1000 {
+		t.Fatal(derived, err)
+	}
+	if covered, err := BackfillCovered(t.Context(), store.db, "synthetic_square", "zzz"); err != nil || !covered {
+		t.Fatal("completed backfill does not cover every key", covered, err)
+	}
+}
+
+// Slow or failing batches shrink until they fit; quick ones grow back.
+func TestBackfillShrinksBatchesThatOverrunAndGrowsBack(t *testing.T) {
+	store := newSyntheticStore(t, 100)
+	synthetic := &syntheticBackfill{}
+	synthetic.hook = func(limit int) error {
+		switch {
+		case limit > 16:
+			return Fail("overloaded", "synthetic overload", 503)
+		case limit > 8:
+			time.Sleep(backfillTargetBatch + 20*time.Millisecond)
+		}
+		return nil
+	}
+	if err := store.CompleteBackfills(t.Context(), []Backfill{synthetic.backfill(64)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	limits := synthetic.limits
+	if len(limits) < 5 || limits[0] != 64 || limits[1] != 32 || limits[2] != 16 || limits[3] != 8 {
+		t.Fatalf("batch sizes = %v; want 64, 32 (overloaded), 16 (slow), then 8", limits)
+	}
+	if !slices.Contains(limits[4:], 16) {
+		t.Fatalf("batch sizes = %v; quick batches did not grow back", limits)
+	}
+}
+
+// Startup refuses a marker this binary does not know or cannot read, and a
+// database with no marker needs nothing.
+func TestCheckBackfillsFailsClosedOnUnknownMarkers(t *testing.T) {
+	store := newSyntheticStore(t, 1)
+	known := (&syntheticBackfill{}).backfill(0)
+	var failure *Error
+	if err := store.CheckBackfills(t.Context(), nil); !errors.As(err, &failure) || failure.Code != "schema_unsupported" {
+		t.Fatal("unknown pending backfill accepted", err)
+	}
+	if err := store.CheckBackfills(t.Context(), []Backfill{known, known}); !errors.As(err, &failure) || failure.Code != "configuration_invalid" {
+		t.Fatal("duplicate registration accepted", err)
+	}
+	if _, err := store.db.ExecContext(t.Context(), `UPDATE metadata SET value='not json' WHERE key=?`, BackfillPrefix+known.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckBackfills(t.Context(), []Backfill{known}); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+		t.Fatal("invalid marker accepted", err)
+	}
+	if _, err := store.db.ExecContext(t.Context(), `DELETE FROM metadata WHERE key=?`, BackfillPrefix+known.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckBackfills(t.Context(), nil); err != nil {
+		t.Fatal("database without markers refused", err)
+	}
+	if covered, err := BackfillCovered(t.Context(), store.db, known.Name, syntheticKey(0)); err != nil || !covered {
+		t.Fatal("absent marker is not complete", covered, err)
+	}
+	done := store.RunBackfills(t.Context(), []Backfill{known}, nil)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner with nothing pending did not stop")
+	}
+}
