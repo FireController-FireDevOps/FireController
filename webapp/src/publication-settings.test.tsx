@@ -16,6 +16,7 @@ const manifest = {
     tagline: 'Read later.',
     about: 'Being built.',
     links: [{ key: 'guide', label: 'Guide', url: 'https://example.com/guide' }],
+    visitors: {},
   }),
   reviews: [{ number: 4, title: 'Old PR', url: 'https://github.com/a/b/pull/4' }],
 };
@@ -42,9 +43,7 @@ function draw(page: ReactNode, value: Publication, manager = true): string {
   return renderToStaticMarkup(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider
-          value={{ session, key, home: '/projects/lantern', selectWorker: () => {}, fail: () => {}, ready: true }}
-        >
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/lantern', fail: () => {} }}>
           {page}
         </WorkspaceContext.Provider>
       </QueryClientProvider>

@@ -74,6 +74,11 @@ function newVisit(address: string, parts: VisitorParts, content: PublicContent, 
 }
 const missing = (error: unknown) => (error as { status?: number } | undefined)?.status === 404;
 
+const visitorPage = (pathname: string) => pathname.split('/').slice(3).join('/');
+/** Whether visitors could have this page. Every other one asks for a sign-in straight away. */
+export const visitorPath = (pathname: string): boolean =>
+  /^(|project|reviews(\/.*)?|changes|jobs|workers(\/[^/]+)?)$/u.test(visitorPage(pathname).replace(/\/$/u, ''));
+
 /** The pages a project shows to anyone, or 'none' when it only has its short public page. */
 export function useVisit(address: string | undefined): VisitState {
   const client = useQueryClient();
@@ -360,12 +365,19 @@ export function VisitorWorkspace({
 }
 
 /** What stands in for the pages until it is known which of them this project shows. */
-export function VisitorOpening({ state, folded }: { state: VisitState; folded: boolean }) {
-  return state.status === 'failed' ? (
-    <PublicProjectLoadState embedded notice="The published view could not be loaded. Try again." retry={state.retry} />
-  ) : (
-    <WorkspaceSkeleton folded={folded} />
-  );
+export function VisitorOpening({ state, pathname }: { state: VisitState; pathname: string }) {
+  if (state.status === 'failed')
+    return (
+      <PublicProjectLoadState
+        embedded
+        notice="The published view could not be loaded. Try again."
+        retry={state.retry}
+      />
+    );
+  // The first page may turn out to be the short one, so it starts like that one.
+  if (visitorPage(pathname) === '' || visitorPage(pathname) === 'project')
+    return <PublicProjectLoadState embedded retry={() => {}} />;
+  return <WorkspaceSkeleton folded={bannerFolded(pathname)} />;
 }
 
 /** The same pages at the project's public address, which someone signed in can open too. */
@@ -383,7 +395,7 @@ export function PublicSite() {
     return () => applyPresentationRoot(document.documentElement, document);
   }, [presentation]);
   if (!validPublicSlug(slug) || historical || state.status === 'none') return <PublicSiteRouter />;
-  if (!visit) return <VisitorOpening state={state} folded={bannerFolded(pathname)} />;
+  if (!visit) return <VisitorOpening state={state} pathname={pathname} />;
   const home = `/public/${slug}`;
   // A page that needs a sign-in opens at the project's own address.
   const own = `/projects/${slug}${pathname.slice(home.length)}${search}`;

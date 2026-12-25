@@ -174,6 +174,7 @@ describe('the pages a visitor gets', () => {
 describe('what a visitor’s browser asks for', () => {
   it('reads only public routes, and sends nothing that signs it in', async () => {
     const asked: [string, RequestInit][] = [];
+    vi.stubGlobal('location', { origin: 'https://example.com' });
     vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
       asked.push([url, init]);
       return Promise.resolve(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } }));

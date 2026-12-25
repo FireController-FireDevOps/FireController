@@ -78,7 +78,7 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 		f.sql(`INSERT INTO workers(project_id,id,name) VALUES(?,?,?)`, visitorProject, id, name)
 	}
 	f.sql(`INSERT INTO project_roles(project_id,role,worker_id,revision,actor_id,updated_at) VALUES(?,'coordinator',?,1,'PRIVATE_actor','2026-12-20T00:00:00Z')`, visitorProject, visitorAgent)
-	f.sql(`INSERT INTO worker_role_briefs(project_id,worker_id,revision,body,updated_at,actor_id) VALUES(?,?,1,'PRIVATE instructions','2026-12-20T00:00:00Z','PRIVATE_actor')`, visitorProject, visitorAgent)
+	f.sql(`INSERT INTO worker_role_briefs(project_id,worker_id,revision,body,updated_at,actor_id,actor_worker_id) VALUES(?,?,1,'PRIVATE instructions','2026-12-20T00:00:00Z','PRIVATE_actor','PRIVATE_worker')`, visitorProject, visitorAgent)
 	for i, job := range []struct{ title, status, worker string }{
 		{"Shown active job", "active", visitorBusy}, {"Shown blocked job", "blocked", visitorAgent}, {"PRIVATE parked job", "parked", visitorAgent},
 		{"Finished job", "completed", visitorAgent}, {"PRIVATE hidden job", "active", visitorIdle},

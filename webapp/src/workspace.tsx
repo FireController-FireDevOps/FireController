@@ -38,7 +38,7 @@ export function useWorkspace(): WorkspaceValue {
 }
 
 /** What a signed-out visitor may see, or undefined for someone signed in. */
-export const useVisitor = (): VisitorParts | undefined => useWorkspace().session.visitor;
+export const useVisitor = (): VisitorParts | undefined => useContext(WorkspaceContext)?.session.visitor;
 
 export function signalFor(session: Session, signal: AbortSignal): AbortSignal {
   return AbortSignal.any([session.controller.signal, signal]);

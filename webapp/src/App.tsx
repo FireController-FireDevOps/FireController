@@ -97,7 +97,7 @@ import { ConnectedApps, OAuthConsent } from './oauth';
 import { BackupHealthIndicator } from './backup-health';
 import { ProjectTabs } from './project-tabs';
 import { bannerFolded, FoldedHero, ProjectIdentityHero } from './project-hero';
-import { PublicSite, useVisit, VisitorOpening, VisitorWorkspace } from './visitor';
+import { PublicSite, useVisit, VisitorOpening, visitorPath, VisitorWorkspace } from './visitor';
 import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
@@ -929,7 +929,12 @@ function PrivateApp() {
   const projectOptions = connected ? session.api.browserSession?.projects : undefined;
   const showProjectSwitcher = connected && canSwitchProject(session.project.id, projectOptions);
   const visiting =
-    !session && !restoring && !resumable && !publishedHistory && validPublicAddress(routeProject)
+    !session &&
+    !restoring &&
+    !resumable &&
+    !publishedHistory &&
+    validPublicAddress(routeProject) &&
+    visitorPath(location.pathname)
       ? routeProject
       : undefined;
   const visit = useVisit(visiting);
@@ -1058,7 +1063,7 @@ function PrivateApp() {
       ) : visiting !== undefined && visit.status !== 'none' ? (
         <>
           {signIn && login}
-          <VisitorOpening state={visit} folded={bannerFolded(location.pathname)} />
+          <VisitorOpening state={visit} pathname={location.pathname} />
         </>
       ) : publicRoute && routeProject && validPublicAddress(routeProject) && validHistory ? (
         <>

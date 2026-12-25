@@ -305,10 +305,17 @@ function PublicationEditor({ current }: { current: Publication }) {
 /** On a job's page, whether visitors can see it, for someone who can change that. */
 export function JobVisitors({ jobId }: { jobId: string }) {
   const { session, key } = useWorkspace();
-  const cache = useQueryClient();
   const manager = session.api.browserCapabilities?.can_edit_presentation === true;
-  const worker = session.worker && !session.worker.retired ? session.worker.id : '';
   const { data } = useQuery({ ...publicationQuery(session, key), enabled: manager });
+  const visitors = data?.enabled ? data.manifest?.visitors : undefined;
+  if (!manager || !visitors || !(visitors.jobs || visitors.workers || visitors.changes)) return null;
+  return <JobVisibility jobId={jobId} publication={data!} />;
+}
+
+function JobVisibility({ jobId, publication }: { jobId: string; publication: Publication }) {
+  const { session, key } = useWorkspace();
+  const cache = useQueryClient();
+  const worker = session.worker && !session.worker.retired ? session.worker.id : '';
   const save = useBrowserAction<{ input: PublicationInput }, unknown>(
     `job-visitors-${jobId}`,
     async ({ input }, actionKey, signal) => {
@@ -317,10 +324,13 @@ export function JobVisitors({ jobId }: { jobId: string }) {
     },
     () => cache.invalidateQueries({ queryKey: [...key, 'publication'] }),
   );
-  const visitors = data?.enabled ? data.manifest?.visitors : undefined;
-  if (!manager || !data?.manifest || !visitors || !(visitors.jobs || visitors.workers || visitors.changes)) return null;
-  const hidden = visitors.hidden_jobs?.includes(jobId) === true;
-  const input = { expected_revision: data.revision, enabled: true, manifest: hideJob(data.manifest, jobId, !hidden) };
+  const manifest = publication.manifest!;
+  const hidden = manifest.visitors?.hidden_jobs?.includes(jobId) === true;
+  const input = {
+    expected_revision: publication.revision,
+    enabled: true,
+    manifest: hideJob(manifest, jobId, !hidden),
+  };
   return (
     <div>
       <dt>Visitors</dt>

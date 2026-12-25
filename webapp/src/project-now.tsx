@@ -11,7 +11,8 @@ import { useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
 import { useReviewProgress } from './review-progress-view';
 import { reviewCIDisplay, ReviewMergeStatus, reviewQueueQuery } from './review-workspace';
-import type { JobSummary, ReviewProgressItem, ReviewPullSummary } from './types';
+import type { ReviewProgressItem } from './review-progress';
+import type { JobSummary, ReviewPullSummary } from './types';
 import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
 import './project-now.css';
 
