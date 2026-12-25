@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ActionNotice, useBrowserAction } from './browser-actions';
+import { Chip } from './chip';
 import { healthVisible, useHealthBannerIssues } from './health-banner';
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { signalFor, useWorkspace } from './workspace';
@@ -73,7 +74,8 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
             hold: { pull_number: hold.pull_number, token: hold.token },
             worker: session.worker?.id ?? '',
             action: option.action,
-            reason: reason.trim(),
+            // The service asks everyone for a reason; a person may leave it out.
+            reason: reason.trim() || 'No reason given.',
             ...(counted ? { reviewsLeft: count } : {}),
           },
         );
@@ -118,12 +120,11 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
         </label>
       )}
       <label>
-        Reason
+        Reason (optional)
         <textarea
           value={action.retained?.input.reason ?? reason}
           maxLength={1024}
           rows={2}
-          required
           disabled={action.locked}
           onChange={(event) => {
             action.clearNotice();
@@ -131,13 +132,24 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
           }}
         />
       </label>
-      <button
-        className="primary"
-        type="submit"
-        disabled={action.busy || (!action.locked && (!reason.trim() || !valid))}
-      >
-        {action.busy ? 'Saving…' : option.label}
-      </button>
+      <div className="action-buttons">
+        <button className="primary" type="submit" disabled={action.busy || (!action.locked && !valid)}>
+          {action.busy ? 'Saving…' : option.label}
+        </button>
+        <button
+          type="button"
+          disabled={action.busy}
+          onClick={(event) => {
+            const box = event.currentTarget.closest('details');
+            setReason('');
+            if (!box) return;
+            box.open = false;
+            box.querySelector('summary')?.focus();
+          }}
+        >
+          Cancel
+        </button>
+      </div>
       <ActionNotice error={action.error} done={action.done}>
         {check.length ? check.join(' ') : 'Saved.'}
       </ActionNotice>
@@ -148,16 +160,11 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
 function HoldNotice({ hold, asked, canFix }: { hold: ReviewRecordHold; asked: boolean; canFix: boolean }) {
   const { session } = useWorkspace();
   const act = canFix && session.api.browserCapabilities.allow_writes && !session.worker?.retired;
-  const state = hold.settles_by_itself
-    ? 'FireController is checking.'
-    : asked
-      ? 'Coordinator asked.'
-      : 'Operations told.';
+  const state = hold.settles_by_itself ? 'FireController is checking' : asked ? 'Coordinator asked' : 'Operations told';
   return (
-    <div className="notice review-record-hold" role="status">
-      <p>
-        {hold.problem} {state}
-      </p>
+    <div className="review-record-hold" role="status">
+      <p>{hold.problem}</p>
+      <Chip>{state}</Chip>
       {act && (
         <details>
           <summary>{hold.actions.length === 1 ? hold.actions[0]!.label : 'Choose'}</summary>
@@ -191,15 +198,17 @@ export function ReviewRecordNotice({ number, unreadable }: { number: number; unr
       )
     : undefined;
   return (
-    <p className="notice" role="status">
-      A saved review of this PR can’t be read, so its reviews are on hold.
-      {issue && (
-        <>
-          {' See '}
-          <Link to={`${home}/health/${encodeURIComponent(issue.id)}`}>Health</Link>.
-        </>
-      )}
-    </p>
+    <div className="review-record-hold" role="status">
+      <p>
+        A saved review of this PR can’t be read, so its reviews are on hold.
+        {issue && (
+          <>
+            {' See '}
+            <Link to={`${home}/health/${encodeURIComponent(issue.id)}`}>Health</Link>.
+          </>
+        )}
+      </p>
+    </div>
   );
 }
 

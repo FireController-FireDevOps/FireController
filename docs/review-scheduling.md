@@ -66,7 +66,7 @@ What it cannot settle waits for someone. `GET .../reviews/record-holds` (`review
 | Findings sent to the PR | `findings_checked` | Lets the merge check pass without the damaged ones; the readable ones still count. New damage asks again |
 | The project's review settings | `save_settings` | Goes back to the newest settings that can be read. Until then no new review of the project starts; running ones finish |
 
-Only the project's `coordinator` or someone who manages the project can choose, with a written reason. FireController keeps who, when, why and the damaged record. Each hold has a token for the damaged rows as they were read; a choice with an old token is refused. The ordinary saves of a PR's pause and the project's review settings also work over a damaged record. Other damage has no choice here: the PR stays held and operations hears about it.
+Only the project's `coordinator` or someone who manages the project can choose. Agents give a written reason; on the website it is optional. FireController keeps who, when, why and the damaged record. Each hold has a token for the damaged rows as they were read; a choice with an old token is refused. The ordinary saves of a PR's pause and the project's review settings also work over a damaged record. Other damage has no choice here: the PR stays held and operations hears about it.
 
 A walk is overtaken when the queue order changed while it ran, or when the stored state of a PR it read changed and differs from what it read; it then files no request. A walk uses the lifecycle observer's cached read of a PR only while it matches the state stored when the walk began; otherwise it asks GitHub, so an old cached read neither decides a walk nor replaces newer stored state.
 

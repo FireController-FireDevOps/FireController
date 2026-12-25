@@ -2303,14 +2303,42 @@ textarea {
   margin-top: 16px;
 }
 
+.review-record-hold {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--fc-surface_border, #cfccc7);
+  border-left: 3px solid var(--fc-accent_background, #a51e28);
+  background: var(--fc-surface_background, #f7f6f3);
+  color: var(--fc-surface_text, #252833);
+  font-size: var(--text-l);
+}
 .review-record-hold > p {
   margin: 0;
+  line-height: 1.4;
 }
-.review-record-hold > details {
+.review-record-hold > .chip {
   margin-top: 8px;
 }
+.review-record-hold > details {
+  margin-top: 12px;
+}
+/* The closed form is one button; its own Cancel closes it again. */
+.review-record-hold > details > summary {
+  width: fit-content;
+  padding: 9px 13px;
+  border: 1px solid var(--fc-canvas_border, #c8c7c4);
+  border-radius: 6px;
+  background: var(--fc-surface_background, #fff);
+  font-size: var(--text-m);
+  list-style: none;
+}
+.review-record-hold > details > summary::-webkit-details-marker,
+.review-record-hold > details[open] > summary {
+  display: none;
+}
 .review-record-hold .browser-action-form {
-  margin: 10px 0 0;
+  max-width: 520px;
+  margin: 0;
 }
 .review-record-choices {
   display: flex;

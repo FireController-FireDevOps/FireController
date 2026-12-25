@@ -50,18 +50,19 @@ function render(
 }
 
 it('says what is held and who was told', () => {
-  expect(render([hold(7)])).toContain('Can’t tell how many reviews are left. Coordinator asked.');
-  expect(render([hold(7)], { asked: false })).toContain('Operations told.');
-  expect(render([hold(7, { settles_by_itself: true })])).toContain('FireController is checking.');
+  expect(render([hold(7)])).toMatch(/Can’t tell how many reviews are left\..*Coordinator asked/u);
+  expect(render([hold(7)], { asked: false })).toContain('Operations told');
+  expect(render([hold(7, { settles_by_itself: true })])).toContain('FireController is checking');
   expect(render([hold(8)])).toContain('so its reviews are on hold.');
   expect(render([hold(8)], { unreadable: false })).toBe('');
 });
 
-it('offers the fix only to people who may use it, and only with a reason', () => {
+it('offers the fix only to people who may use it, and needs no reason from them', () => {
   const html = render([hold(7)]);
   expect(html).toContain('Saves the number you give.');
   expect(html).toContain('Reviews left');
-  expect(html).toContain('disabled="">Set reviews left');
+  expect(html).toContain('Reason (optional)');
+  expect(html).toContain('type="submit">Set reviews left');
   expect(render([hold(7)], { canFix: false })).not.toContain('<form');
   expect(render([hold(7)], { writes: false })).not.toContain('<form');
 });
@@ -69,6 +70,6 @@ it('offers the fix only to people who may use it, and only with a reason', () =>
 it('shows damaged project settings once, away from the PRs', () => {
   const items = [hold(0, { problem: 'Can’t read this project’s review settings.' }), hold(7)];
   const html = render(items, { project: true });
-  expect(html).toContain('Can’t read this project’s review settings. Coordinator asked.');
+  expect(html).toMatch(/Can’t read this project’s review settings\..*Coordinator asked/u);
   expect(html).not.toContain('reviews are left');
 });
