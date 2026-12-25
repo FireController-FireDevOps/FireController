@@ -7,6 +7,8 @@ const view = vi.hoisted(() => ({
   draft: undefined as { expectedRevision: number; body: string } | undefined,
   revision: 1,
   error: undefined as unknown,
+  readError: null as unknown,
+  refetch: vi.fn(),
   run: vi.fn(),
 }));
 vi.mock('react', async (original) => ({
@@ -18,7 +20,9 @@ vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({}),
   useQuery: () => ({
     data: { worker_id: 'worker_two', revision: view.revision, body: 'Newer text' },
+    error: view.readError,
     isFetching: false,
+    refetch: view.refetch,
   }),
 }));
 vi.mock('./workspace', () => ({
@@ -63,6 +67,8 @@ beforeEach(() => {
   view.draft = { expectedRevision: 1, body: 'My draft' };
   view.revision = 1;
   view.error = new ApiError('role_brief_revision_conflict', 'changed', 409);
+  view.readError = null;
+  view.refetch.mockClear();
   view.run.mockClear();
 });
 
@@ -82,4 +88,19 @@ it('saves a refused draft over the newer text only after that text was shown and
     expectedRevision: 2,
     body: 'My edited draft',
   });
+});
+
+it('offers to load the current text again when that read failed, and keeps the draft', () => {
+  expect(part('button', 'Load the current text')).toBeUndefined();
+  view.readError = new ApiError('connection_failed', 'offline', 0);
+  part('button', 'Load the current text')?.onClick?.();
+  expect(view.refetch).toHaveBeenCalledOnce();
+  expect(part('textarea')?.value).toBe('My draft');
+
+  view.readError = null;
+  view.revision = 2;
+  expect(part('button', 'Load the current text')).toBeUndefined();
+  part('button', 'Keep my draft instead')?.onClick?.();
+  submit();
+  expect(view.run).toHaveBeenCalledExactlyOnceWith({ actor: 'worker_one', expectedRevision: 2, body: 'My draft' });
 });

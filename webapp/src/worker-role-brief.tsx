@@ -29,6 +29,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   );
   const input = action.retained?.input ?? draft;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
+  const newer = input && brief.data?.revision !== input.expectedRevision ? brief.data : undefined;
+  const unread = !newer && Boolean(brief.error) && !brief.isFetching;
   const refetch = brief.refetch;
   // The save was refused because the text changed, so read it again: the event feed may have missed it.
   useEffect(() => {
@@ -90,18 +92,27 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
             <p className="notice" role="alert">
               {action.locked
                 ? 'The latest retry was refused because the role brief changed.'
-                : 'The role brief changed since you opened it. Cancel and edit the current text.'}
+                : newer
+                  ? 'The role brief changed since you opened it. Keep your draft to save it over the current text below, or cancel to drop it.'
+                  : unread
+                    ? 'The role brief changed since you opened it, and the current text could not be loaded. Your draft is still here.'
+                    : 'The role brief changed since you opened it. Loading the current text…'}
             </p>
           )}
-          {conflict && brief.data && brief.data.revision !== input.expectedRevision && (
+          {conflict && !action.locked && unread && (
+            <button type="button" onClick={() => void refetch()}>
+              Load the current text
+            </button>
+          )}
+          {conflict && newer && (
             <>
-              <p className="field-note">Current text (revision {brief.data.revision})</p>
-              <p className="worker-role-brief-body">{brief.data.body}</p>
+              <p className="field-note">Current text (revision {newer.revision})</p>
+              <p className="worker-role-brief-body">{newer.body}</p>
               {editable && !action.locked && !action.busy && !brief.isFetching && (
                 <button
                   type="button"
                   onClick={() => {
-                    setDraft({ expectedRevision: brief.data.revision, body: input.body });
+                    setDraft({ expectedRevision: newer.revision, body: input.body });
                     action.clearNotice();
                   }}
                 >

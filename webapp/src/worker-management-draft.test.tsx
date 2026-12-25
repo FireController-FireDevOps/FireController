@@ -128,7 +128,7 @@ it('preserves the unknown role brief outcome and exact recovery details when a r
   expect(html).toContain('brief-original');
   expect(html).toContain('Original role brief');
   expect(html).toContain('latest retry was refused because the role brief changed.');
-  expect(html).not.toContain('Cancel and edit');
+  expect(html).not.toContain('Keep your draft');
   expect(html).not.toContain('Keep my draft instead');
   expect(html).not.toContain('>Cancel</button>');
   expect(actions.get(slot)).toMatchObject({ input, key: 'brief-original', uncertain: true });
@@ -141,7 +141,7 @@ it('keeps ordinary role brief conflict guidance unlocked', () => {
   );
   try {
     const html = render(<WorkerRoleBriefPanel workerId={worker.id} editable />);
-    expect(html).toContain('Cancel and edit the current text.');
+    expect(html).toContain('Loading the current text…');
     expect(html).toContain('>Cancel</button>');
     expect(html).toContain('disabled="">Save role brief');
     // Offered only once the newer text is on screen.
@@ -197,6 +197,7 @@ it('reads the current role brief after a refused save and keeps the draft', asyn
     expect(html).toContain('Current text (revision 2)');
     expect(html).toContain('Latest text');
     expect(html).toContain('Keep my draft instead');
+    expect(html).toContain('Keep your draft to save it over the current text below, or cancel to drop it.');
     expect(html).toContain('Unsent role brief');
   } finally {
     client.clear();
