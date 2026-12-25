@@ -1,28 +1,3 @@
-.visitor-about > div {
-  padding: 16px 18px;
-  line-height: 1.6;
-}
-.visitor-about > div > * {
-  max-width: 46rem;
-  margin: 0;
-}
-.visitor-about > div > * + ul {
-  margin-top: 12px;
-}
-.visitor-about ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 22px;
-}
-.visitor-about li {
-  padding: 0;
-}
-.visitor-about li + li {
-  border: 0;
-}
-.project-card.visitor-about li > a {
-  color: var(--fc-accent_background, #a51e28);
-}
 /* A visitor has few tabs, so the last group stays with the others. */
 @media (min-width: 1200px) {
   .visitor-workspace .tab-group:last-child {

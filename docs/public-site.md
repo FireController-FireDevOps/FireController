@@ -73,7 +73,7 @@ With one of these switches on, a signed-out visitor gets the real pages, read-on
 | Jobs | Title, status, who has it, when it last moved; active and blocked jobs only | Brief, progress, checklist, questions, who made it, parked jobs |
 | Workers | Name, role, current and finished jobs; only workers with a role or a current job | About text, instructions, computer, wake details, inbox |
 
-The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
+A project's address opens on the first tab that is on: Review queue, Jobs, Workers, then What changed. There is no Project page for visitors yet, so the About text and links show only on the short page. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
 
 **Review pages need a public GitHub repository.** The service asks GitHub every 10 minutes. If the repository is private, gone or replaced by another, its pages stop. If GitHub can't answer, the last yes counts for an hour.
 

@@ -25,14 +25,6 @@ export function changeDays(items: JobChange[], now = new Date()): { label: strin
   return days;
 }
 
-export function ChangeAge({ item }: { item: JobChange }) {
-  return item.at_is_latest_possible_start ? (
-    <span>by {possibleStartDate.format(new Date(retainedTimestampMillis(item.at)))}</span>
-  ) : (
-    <RelativeTime value={item.at} />
-  );
-}
-
 function ChangeRow({ item }: { item: JobChange }) {
   const visitor = useVisitor();
   return (
@@ -41,7 +33,16 @@ function ChangeRow({ item }: { item: JobChange }) {
         <h4>{item.title}</h4>
         <p className="change-body">{item.body}</p>
         <p className="change-detail">
-          <DetailJoin parts={[<ChangeAge item={item} />, !visitor && <JobLink id={item.job_id}>Job</JobLink>]} />
+          <DetailJoin
+            parts={[
+              item.at_is_latest_possible_start ? (
+                <span>by {possibleStartDate.format(new Date(retainedTimestampMillis(item.at)))}</span>
+              ) : (
+                <RelativeTime value={item.at} />
+              ),
+              !visitor && <JobLink id={item.job_id}>Job</JobLink>,
+            ]}
+          />
         </p>
       </div>
     </li>
@@ -65,9 +66,9 @@ function SmallerChanges({ items }: { items: JobChange[] }) {
   );
 }
 
-/** The project's recent changes, one read shared by What changed and the Project page. */
-export function useChanges() {
+export function ChangesPage() {
   const { session, key } = useWorkspace();
+  useMinuteRefresh(true);
   const read = useQuery({
     queryKey: [...key, 'changes'],
     queryFn: ({ signal }) =>
@@ -75,12 +76,7 @@ export function useChanges() {
     staleTime: 60_000,
     refetchInterval: 300_000,
   });
-  return { read, changes: read.data?.project_id === session.project.id ? read.data : undefined };
-}
-
-export function ChangesPage() {
-  useMinuteRefresh(true);
-  const { read, changes } = useChanges();
+  const changes = read.data?.project_id === session.project.id ? read.data : undefined;
   return (
     <>
       <div className="page-heading tab-heading">

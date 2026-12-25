@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hideJob, newPublicManifest } from './publication-model';
 import { CompactReviewFinding } from './review-finding-display';
 import type { JobSummary, ReviewFinding, WorkerInboxes } from './types';
+import { visitorTabs } from './project-tabs';
 import { VisitorApi, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
 import { VisitorWorkspace, type Visit } from './visitor';
 import { BrowserActionMemory } from './browser-actions';
@@ -117,19 +118,21 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('the pages a visitor gets', () => {
   const home = '/projects/lantern';
-  it('opens on the project, with only the tabs that are on', () => {
-    const html = draw(home);
-    for (const text of ['A calm reading list.', 'Guide', 'Faster search', 'Working on now'])
-      expect(html).toContain(text);
+  it('has only the tabs that are on, and opens the first', () => {
+    const html = draw(`${home}/jobs`);
     for (const tab of ['Review queue', 'Jobs', 'Workers', 'What changed']) expect(html).toContain(`>${tab}<`);
-    for (const tab of ['Delivery', 'Inbox', 'Health', 'Settings', 'Search']) expect(html).not.toContain(`>${tab}<`);
-    const changes = draw(home, { ...none, changes: true });
-    expect(changes).toContain('>What changed<');
+    for (const tab of ['Delivery', 'Project', 'Inbox', 'Health', 'Settings', 'Search'])
+      expect(html).not.toContain(`>${tab}<`);
+    const changes = draw(`${home}/changes`, { ...none, changes: true });
+    expect(changes).toContain('Faster search');
     for (const tab of ['Review queue', 'Jobs', 'Workers']) expect(changes).not.toContain(`>${tab}<`);
-    expect(changes).not.toContain('Working on now');
+    expect(visitorTabs(all)[0]).toBe('reviews');
+    expect(visitorTabs({ ...none, workers: true })[0]).toBe('workers');
+    // Neither address is a page of its own, so nothing asks for a sign-in there.
+    for (const path of [home, `${home}/project`]) expect(draw(path)).not.toContain('Sign in here');
   });
   it('shows jobs and changes without a way into the job', () => {
-    for (const path of [`${home}/jobs`, `${home}/changes`, home]) expect(draw(path)).not.toContain(`${home}/jobs/`);
+    for (const path of [`${home}/jobs`, `${home}/changes`]) expect(draw(path)).not.toContain(`${home}/jobs/`);
     const html = draw(`${home}/jobs`);
     for (const text of ['Add offline reading', 'Move the server', 'Fern']) expect(html).toContain(text);
   });

@@ -22,11 +22,9 @@ const groups: TabKey[][] = [
 const barTabs: TabKey[] = ['delivery', 'reviews', 'workers', 'inbox'];
 const moreTabs: TabKey[] = ['jobs', 'project', 'changes', 'search', 'health', 'settings'];
 
-/** What a signed-out visitor can open. Their first page is the Project page. */
+/** What a signed-out visitor can open. The project's address opens the first one. */
 export function visitorTabs(visitor: VisitorParts): TabKey[] {
-  const { reviews, jobs, workers, changes } = visitor;
-  const on: Partial<Record<TabKey, boolean>> = { project: true, reviews, jobs, workers, changes };
-  return (Object.keys(on) as TabKey[]).filter((key) => on[key]);
+  return (['reviews', 'jobs', 'workers', 'changes'] as const).filter((key) => visitor[key]);
 }
 
 const icons: Partial<Record<TabKey | 'more', string>> = {
@@ -35,7 +33,6 @@ const icons: Partial<Record<TabKey | 'more', string>> = {
   workers:
     'M9 11a3.2 3.2 0 1 0 0-6.4a3.2 3.2 0 0 0 0 6.4M3 19.5c0-3.4 2.6-5.5 6-5.5s6 2.1 6 5.5M16 5a3 3 0 0 1 0 5.8M17.5 14.3c2.2.7 3.5 2.6 3.5 5.2',
   jobs: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',
-  project: 'M4 11l8-6 8 6v8H4zM10 19v-5h4v5',
   changes: 'M12 7v5l3.5 2M12 4a8 8 0 1 1 0 16a8 8 0 0 1 0-16',
   inbox: 'M4 13l3-8h10l3 8v6H4zM4 13h5l1 2h4l1-2h5',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
@@ -87,14 +84,9 @@ function subscribeKeyboard(change: () => void) {
 }
 
 /** The tab a project page belongs to. Pages without one, such as Notes, light none. */
-export function tabAt(
-  home: string,
-  pathname: string,
-  reviewsSelected: boolean,
-  first: TabKey = 'delivery',
-): TabKey | undefined {
+export function tabAt(home: string, pathname: string, reviewsSelected: boolean): TabKey | undefined {
   if (reviewsSelected) return 'reviews';
-  if (pathname === home) return first;
+  if (pathname === home) return 'delivery';
   const page = pathname.startsWith(`${home}/`) ? pathname.slice(home.length + 1).split('/')[0] : '';
   return [...barTabs, ...moreTabs].find((key) => key !== 'delivery' && key === page);
 }
@@ -127,9 +119,8 @@ export function ProjectTabs({
     health: 'Health',
     settings: 'Settings',
   };
-  const first: TabKey = visitor ? 'project' : 'delivery';
   const visible = visitor && visitorTabs(visitor);
-  const at = tabAt(home, pathname, reviewsSelected, first);
+  const at = tabAt(home, pathname, reviewsSelected);
   // The header stays in view and shows the same issues, except as bars, which scroll away.
   const inHeader = useNoticePlacement() !== 'bars';
   const notice = inHeader ? '' : openHealthNotice(health);
@@ -145,10 +136,10 @@ export function ProjectTabs({
     <Link
       key={key}
       // On a phone the banner fills the first screen, so these two open below it, on every tap.
-      to={key === 'delivery' ? home + (phone ? deliveryHash : '') : key === first ? home : `${home}/${key}`}
+      to={key === 'delivery' ? home + (phone ? deliveryHash : '') : `${home}/${key}`}
       state={phone && key === 'reviews' ? queueHeadTap : undefined}
       className={at === key ? 'active' : undefined}
-      aria-current={at !== key ? undefined : pathname === `${home}/${key}` || key === first ? 'page' : 'location'}
+      aria-current={at !== key ? undefined : pathname === `${home}/${key}` || key === 'delivery' ? 'page' : 'location'}
       onClick={onClick}
     >
       {icon}
@@ -170,7 +161,7 @@ export function ProjectTabs({
           ))}
       </nav>
     );
-  // A visitor has five tabs at most, so they all fit in the bar.
+  // A visitor has four tabs at most, so they all fit in the bar.
   if (visible)
     return (
       <nav className={`navigation phone-tabs${typing ? ' typing' : ''}`} aria-label="Project navigation">
