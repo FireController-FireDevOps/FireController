@@ -463,7 +463,7 @@
     flex: 0 0 15%;
   }
   .review-pull-facts > .review-merged-age {
-    flex: 0 0 9%;
+    flex: 0 0 max(9%, 90px);
   }
   .review-pull-facts > .review-diff {
     flex: 1 1 33%;
@@ -478,18 +478,20 @@
 /* With room for it, every queue row starts with a status of one width, so the
    strips line up. "Merged" and its age share that width. */
 @media (min-width: 1200px) {
-  .review-queue .review-pull-facts {
+  .review-queue-panel .review-pull-facts {
     --status-slot: max(15%, 160px);
   }
-  .review-queue .review-pull-facts > .badge:is([class*="review-position-"], [class*="review-state-"]):first-child {
+  .review-queue-panel
+    .review-pull-facts
+    > .badge:is([class*="review-position-"], [class*="review-state-"]):first-child {
     flex-basis: var(--status-slot);
   }
-  .review-queue
+  .review-queue-panel
     .review-pull-facts
     > .badge:is([class*="review-position-"], [class*="review-state-"]):first-child:has(+ .review-merged-age) {
     flex-basis: calc(var(--status-slot) * 0.4);
   }
-  .review-queue .review-pull-facts > .review-merged-age {
+  .review-queue-panel .review-pull-facts > .review-merged-age {
     flex-basis: calc(var(--status-slot) * 0.6);
   }
 }
