@@ -16,8 +16,13 @@ export function useReviewQueueFrame(
   queue: FrameRead<ReviewQueue>,
   nextReviews: FrameRead<NextReviews>,
   enabled = true,
+  /** Visitors never get the scheduler's own answer, so their queue shows without it. */
+  scheduler = true,
 ) {
-  const candidate = useMemo(() => reviewQueueFrame(queue.data, nextReviews.data), [queue.data, nextReviews.data]);
+  const candidate = useMemo(
+    () => (scheduler || !queue.data ? reviewQueueFrame(queue.data, nextReviews.data) : { queue: queue.data }),
+    [scheduler, queue.data, nextReviews.data],
+  );
   const frame = useRetainedRead(scope, candidate, enabled && !!queue.data);
   const repair = useRef({ scope: '', snapshot: '', attempts: 0 });
   useEffect(() => {

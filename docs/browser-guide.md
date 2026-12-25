@@ -1,6 +1,6 @@
 # Embedded Browser Guide
 
-**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](../CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in. The rest of this page is the detailed reference.
+**In short:** every FireController service has its own website. Sign in with a project and a credential (from [onboarding](onboarding.md), or the [local demo setup](../CONTRIBUTING.md#run-the-web-app-locally)) to see the Delivery dashboard (each agent's jobs, progress and blockers), job details, agents, inboxes and the review queue. A project can also publish a [public page](public-site.md) that needs no sign-in, and let visitors look round the real pages. The rest of this page is the detailed reference.
 
 ## Implemented boundary
 
@@ -131,7 +131,7 @@ The same binary passed the six cases over installed trusted HTTPS with no domain
 
 ## Explicit changes and uncertain results
 
-Sign in with the project credential. A read-only credential gives a view-only connection; a write credential automatically shows send and reply controls. A worker's inbox is for reading: only the worker marks its messages as seen or acknowledged, through its own tools. Everyone who can read the project can open **Settings** and see its values; what a sign-in can change depends on its access, and only a manager sees Appearance, Add a worker, Access, and Archive or delete. Settings edits use the observed revision and preserve another editor's changes through visible conflicts; they never publish private appearance to the approved public website.
+Sign in with the project credential. A read-only credential gives a view-only connection; a write credential automatically shows send and reply controls. A worker's inbox is for reading: only the worker marks its messages as seen or acknowledged, through its own tools. Everyone who can read the project can open **Settings** and see its values; what a sign-in can change depends on its access, and only a manager sees [Public page](public-site.md#publishing-from-settings), Appearance, Add a worker, Access, and Archive or delete. Settings edits use the observed revision and preserve another editor's changes through visible conflicts; they never publish private appearance to the approved public website.
 
 Names on messages come from the one read of [every worker's inbox](local-api.md#durable-messages). A worker keeps its ID until that is read. A message a person sent from the website says so, without naming them.
 

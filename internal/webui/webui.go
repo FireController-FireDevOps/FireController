@@ -4,7 +4,9 @@ package webui
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"embed"
+	"html"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -28,8 +30,11 @@ const contentSecurityPolicy = "default-src 'self'; connect-src 'self'; script-sr
 
 var bundledHash = regexp.MustCompile(`-[A-Za-z0-9_-]{8}\.[a-z0-9]+$`)
 
+// PageText names the project published at an address, for link previews.
+type PageText func(ctx context.Context, address string) (title, description string, ok bool)
+
 // Handler serves the compiled browser without access to the host filesystem.
-func Handler() http.Handler {
+func Handler(text PageText) http.Handler {
 	files, err := fs.Sub(assets, "assets")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,10 +42,10 @@ func Handler() http.Handler {
 			writeError(w, r, "browser_unavailable", "The browser build is unavailable.", http.StatusServiceUnavailable)
 		})
 	}
-	return handlerFS(files)
+	return handlerFS(files, text)
 }
 
-func handlerFS(files fs.FS) http.Handler {
+func handlerFS(files fs.FS, text PageText) http.Handler {
 	compressed := compressAssets(files)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
@@ -103,6 +108,9 @@ func handlerFS(files fs.FS) http.Handler {
 				return
 			}
 		}
+		if name == "index.html" {
+			data = withPageText(r, data, text)
+		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", cache)
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
@@ -111,6 +119,33 @@ func handlerFS(files fs.FS) http.Handler {
 			_, _ = w.Write(data)
 		}
 	})
+}
+
+const (
+	serviceName        = "FireController"
+	serviceDescription = "See what your AI agents are doing, and what needs you."
+	pageTitle          = "<title>" + serviceName + "</title>"
+)
+
+// withPageText gives the page the title and description other apps show for a
+// shared link. Only a published project's own address names the project; every
+// other page, an unpublished project's included, says the same general text.
+func withPageText(r *http.Request, page []byte, text PageText) []byte {
+	title, description := serviceName, serviceDescription
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if text != nil && len(parts) == 2 && (parts[0] == "projects" || parts[0] == "public") {
+		if name, line, ok := text(r.Context(), parts[1]); ok {
+			title, description = name, line
+		}
+	}
+	title, description = html.EscapeString(title), html.EscapeString(description)
+	return bytes.Replace(page, []byte(pageTitle), []byte("<title>"+title+"</title>"+
+		`<meta name="description" content="`+description+`" />`+
+		`<meta property="og:type" content="website" />`+
+		`<meta property="og:site_name" content="`+serviceName+`" />`+
+		`<meta property="og:title" content="`+title+`" />`+
+		`<meta property="og:description" content="`+description+`" />`+
+		`<meta name="twitter:card" content="summary" />`), 1)
 }
 
 // The public build emits its bundles directly in assets. Only retain useful
@@ -224,6 +259,15 @@ func uiRoute(path string) bool {
 		if len(parts) == 4 && parts[2] == "history" {
 			revision, err := strconv.ParseInt(parts[3], 10, 64)
 			return err == nil && revision > 0 && strconv.FormatInt(revision, 10) == parts[3]
+		}
+		// The pages a visitor can have. The rest need a sign-in, at /projects/.
+		switch parts[2] {
+		case "project", "changes", "jobs":
+			return len(parts) == 3
+		case "workers":
+			return len(parts) == 3 || len(parts) == 4 && validID(parts[3])
+		case "reviews":
+			return uiRoute("/projects/" + strings.Join(parts[1:], "/"))
 		}
 		return false
 	}

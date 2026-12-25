@@ -1,6 +1,6 @@
 # Public Project Website
 
-**In short:** a project manager can publish a public page for a project, with an overview, roadmap and selected progress and review summaries, that anyone can open without signing in. Projects stay private until published, and private briefs, messages, notes and finding text are never shown. The rest of this page is the detailed reference.
+**In short:** a project manager can publish a public page for a project, that anyone can open without signing in. A manager can also [let visitors look round](#looking-round-as-a-visitor) the real pages, one switch at a time. Projects stay private until published, and briefs, messages, notes, inboxes and health are never shown. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -26,15 +26,17 @@ Initial public-address resolution and snapshot loading use the same dimensionall
 
 ## Field boundary
 
-| Area | Public when explicitly selected | Authenticated workspace only |
-| --- | --- | --- |
-| Project identity | Approved display name, tagline, description, headings, theme and external project links | Instance/project connection identifiers, private repository bindings, access and provider configuration |
-| Project map | Published workstream/return-point titles, descriptions, phases, status and approved links | Draft entries, unpublished revisions, internal triggers, import/source provenance and private links |
-| Progress and worker lanes | Approved public lane labels, assignment headlines, broad status and milestones | Worker/principal/session IDs, pause reasons, focus context, inbox counts, job briefs, full updates, checkpoints and private checklist/evidence content |
-| Review queue | Selected PR number, approved title, lifecycle, public GitHub link and stored observation time | Private repository destinations, executor settings, account quota, reservations and recovery diagnostics |
-| Review progression | Hosted and CLI rounds grouped separately, observed times, known duration, finalized found/accepted/routed counts and honest completeness labels | Raw captures, finding bodies, adjudication reasons/actors, routed fix details and private artifacts |
-| History | Explicitly published map/progress revisions and selected review-summary history | Prior private edits, drafts and author attribution |
-| Controls | Public navigation, stored-data refresh/reconnect and sign-in | Messages, seen/acknowledge, edits/settings, review requests, provider refresh, import, backup and access management |
+This is the boundary of the short page and its published history. [Looking round](#looking-round-as-a-visitor) has its own table.
+
+| Area                      | Public when explicitly selected                                                                                                                 | Authenticated workspace only                                                                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Project identity          | Approved display name, tagline, description, headings, theme and external project links                                                         | Instance/project connection identifiers, private repository bindings, access and provider configuration                                                |
+| Project map               | Published workstream/return-point titles, descriptions, phases, status and approved links                                                       | Draft entries, unpublished revisions, internal triggers, import/source provenance and private links                                                    |
+| Progress and worker lanes | Approved public lane labels, assignment headlines, broad status and milestones                                                                  | Worker/principal/session IDs, pause reasons, focus context, inbox counts, job briefs, full updates, checkpoints and private checklist/evidence content |
+| Review queue              | Selected PR number, approved title, lifecycle, public GitHub link and stored observation time                                                   | Private repository destinations, executor settings, account quota, reservations and recovery diagnostics                                               |
+| Review progression        | Hosted and CLI rounds grouped separately, observed times, known duration, finalized found/accepted/routed counts and honest completeness labels | Raw captures, finding bodies, adjudication reasons/actors, routed fix details and private artifacts                                                    |
+| History                   | Explicitly published map/progress revisions and selected review-summary history                                                                 | Prior private edits, drafts and author attribution                                                                                                     |
+| Controls                  | Public navigation, stored-data refresh/reconnect and sign-in                                                                                    | Messages, seen/acknowledge, edits/settings, review requests, provider refresh, import, backup and access management                                    |
 
 A familiar field name does not make its contents safe. PR titles, descriptions, worker labels and URLs may contain private information. The public DTO contains only approved public values; it never serializes the authenticated response and removes a few fields afterward. A shared project-read credential is not public access: it also grants access to private coordination.
 
@@ -51,6 +53,41 @@ Public references resolve only inside the published projection. Do not expose pr
 Public revision, freshness timestamps, live delivery and cursors belong to the published projection. Never copy a private workspace revision, snapshot ID or recorded time: internal attempts can advance those without changing any public fact. Public live delivery has its own authorized-by-publication feed and cursor namespace. Only a change to the published projection emits public activity. A private message, draft edit or internal review attempt must not generate public events, change their metadata or delivery cadence, or introduce sequence gaps. This isolates the public feed's logical activity; it does not guarantee anonymous HTTP or stream latency isolation from shared resource contention. Replay and bounded reconnect read only retained public projections. A public refresh is a stored-data read, not a provider refresh.
 
 Unpublishing immediately rejects subsequent anonymous data, history and event requests and terminates active public delivery. Initially use no-store responses so browser/proxy caches do not continue serving unpublished content. Content already viewed or copied cannot be recalled. Restored installations retain the inactive recovery boundary; publication is not permission to start serving restored data before activation.
+
+## Publishing from Settings
+
+A manager sets up the public page under **Settings > Public page**, signed in, without choosing a worker: name, one line, About and links. **Preview** shows the page exactly as visitors will see it, then **Publish** puts it up. **Take down** hides it again and keeps the text. A page published from Settings carries only those words, so it leaves out an older manifest's cards, worker lanes and review list; the form says so first.
+
+`confirmed_at` in the configuration is when someone last published or confirmed the text. Automatic review and job refreshes don't move it. A month later, managers see a line on the project's first page and in Settings. **It's still right** publishes the same text again, which changes only that time: `publication apply` with unchanged input does the same for agents.
+
+## Looking round as a visitor
+
+With one of these switches on, a signed-out visitor gets the real pages, read-only, in place of the short page. Each switch is off until a manager turns it on under **Settings > Public page**.
+
+| Switch                       | A visitor sees                                                                     | Never sent                                                                          |
+| ---------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Review queue and PR pages    | Order, place in each queue, title, reviews, CI, scores, size, merge state, history | Limits, waits, buttons, routed findings, attempt details, who reviewed              |
+| Findings from Hosted reviews | The finding, how serious it is, the commit that fixed it                           | Agents' reasons and proof notes                                                     |
+| Findings from CLI reviews    | The same, once a commit fixed it. Until then the page only says it isn't fixed     | The text of a finding that isn't fixed                                              |
+| What changed                 | The note and when                                                                  | The link to the job                                                                 |
+| Jobs                         | Title, status, who has it, when it last moved; active and blocked jobs only        | Brief, progress, checklist, questions, pictures and pages, who made it, parked jobs |
+| Workers                      | Name, role, current and finished jobs; only workers with a role or a current job   | About text, instructions, computer, wake details, inbox                             |
+
+A project's address opens on the first tab that is on: Review queue, Jobs, Workers, then What changed. There is no Project page for visitors yet, so the About text and links show only on the short page. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
+
+**Review pages need a public GitHub repository.** The service asks GitHub every 10 minutes. If the repository is private, gone or replaced by another, its pages stop. If GitHub can't answer, the last yes counts for an hour.
+
+**How it works.** `GET /api/v1/public/projects/{slug}/view` says which pages are open. The pages below it answer from `internal/publicview`, which asks the signed-in route in process and builds a new answer from the table in `fields.go`. That table has a rule for every field; a field without one is never sent, and `TestEveryFieldHasARule` fails until someone decides. Before choosing `show`, ask whether a stranger may read anything an agent or a person could put there. Private IDs are replaced by ones that can't be traced back, and paging cursors are sealed. Nothing from the visitor's request goes along except the listed selectors.
+
+Visitors share one copy of each page for 30 seconds, so many visitors cost one read. A changed switch counts at once. Pages already open read the switches again every minute.
+
+**In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
+
+Settings with a `visitors` part can't be read by a version from before it. Turn every switch off and show any hidden jobs again before rolling back that far.
+
+## Shared links
+
+The service writes the project's name and one line into the page it sends for `/projects/{address}` and `/public/{slug}`, so other apps show them for a shared link. Every other page gets FireController's own title and line. An unpublished project gets exactly the page a nonexistent one does.
 
 ## Publication API and administration
 
@@ -101,7 +138,13 @@ For example, select one existing summary without repeating any unrelated public 
 {
   "expected_revision": 7,
   "job_refs": {
-    "upsert": [{ "key": "current-work", "job_id": "job_0123456789abcdef0123456789abcdef", "summary_revision": 2 }]
+    "upsert": [
+      {
+        "key": "current-work",
+        "job_id": "job_0123456789abcdef0123456789abcdef",
+        "summary_revision": 2
+      }
+    ]
   }
 }
 ```

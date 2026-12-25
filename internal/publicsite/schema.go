@@ -7,5 +7,5 @@ import (
 )
 
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	return store.EnsureSchema(ctx, "public_site")
+	return store.EnsureSchema(ctx, "public_site", core.PublicSiteTextConfirmedStep)
 }

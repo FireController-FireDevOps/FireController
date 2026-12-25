@@ -40,6 +40,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/presentation"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
+	"github.com/FireController-FireDevOps/FireController/internal/publicview"
 	"github.com/FireController-FireDevOps/FireController/internal/retention"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
@@ -486,7 +487,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if warning := pagePictures.Warning(); warning != "" {
 		diagnostic(stderr, pagepicturemodel.CodeUnprotected, warning)
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler()), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, publicRepository(resolver), server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(publicsite.New(store, nil).PageText)), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
 			return instancehealth.ObserveWake(ctx, store, project, worker, detail)
@@ -783,7 +784,7 @@ func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string)
 
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, questions *jobs.QuestionPusher, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, questions *jobs.QuestionPusher, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, repository publicview.RepositoryPublic, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
@@ -812,7 +813,20 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	collection.Register(mux)
 	server.RegisterMessageStream(mux, store, ctx)
 	server.RegisterProjectStream(mux, store, ctx)
+	publicview.New(store, mux, repository).Register(mux)
 	return mux
+}
+
+// publicRepository asks GitHub whether anyone can read a repository. Without a
+// resolver nobody can say so, and visitors get no PR pages.
+func publicRepository(resolver server.RepositoryResolver) publicview.RepositoryPublic {
+	if resolver == nil {
+		return nil
+	}
+	return func(ctx context.Context, repository string) (int64, bool, error) {
+		identity, err := resolver(ctx, repository)
+		return identity.ID, identity.Public, err
+	}
 }
 
 func validateLoopbackListener(listener net.Listener) bool {

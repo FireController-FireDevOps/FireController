@@ -5,6 +5,7 @@ import type { HealthIssueList } from './api';
 import { QuestionCount } from './job-questions';
 import { useProjectHeading } from './presentation-context';
 import { deliveryHash, queueHeadTap } from './review-queue-navigation';
+import type { VisitorParts } from './visitor-api';
 import './project-tabs.css';
 
 type TabKey =
@@ -21,11 +22,18 @@ const groups: TabKey[][] = [
 const barTabs: TabKey[] = ['delivery', 'reviews', 'workers', 'inbox'];
 const moreTabs: TabKey[] = ['jobs', 'project', 'changes', 'search', 'health', 'settings'];
 
+/** What a signed-out visitor can open. The project's address opens the first one. */
+export function visitorTabs(visitor: VisitorParts): TabKey[] {
+  return (['reviews', 'jobs', 'workers', 'changes'] as const).filter((key) => visitor[key]);
+}
+
 const icons: Partial<Record<TabKey | 'more', string>> = {
   delivery: 'M4 5h5v14H4zM15 5h5v9h-5z',
   reviews: 'M9 6h11M9 12h11M9 18h11M3.5 6l1 1 2-2M3.5 12l1 1 2-2M3.5 18l1 1 2-2',
   workers:
     'M9 11a3.2 3.2 0 1 0 0-6.4a3.2 3.2 0 0 0 0 6.4M3 19.5c0-3.4 2.6-5.5 6-5.5s6 2.1 6 5.5M16 5a3 3 0 0 1 0 5.8M17.5 14.3c2.2.7 3.5 2.6 3.5 5.2',
+  jobs: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16',
+  changes: 'M12 7v5l3.5 2M12 4a8 8 0 1 1 0 16a8 8 0 0 1 0-16',
   inbox: 'M4 13l3-8h10l3 8v6H4zM4 13h5l1 2h4l1-2h5',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
@@ -88,11 +96,13 @@ export function ProjectTabs({
   pathname,
   reviewsSelected,
   health,
+  visitor,
 }: {
   home: string;
   pathname: string;
   reviewsSelected: boolean;
   health: HealthIssueList | undefined;
+  visitor?: VisitorParts;
 }) {
   const phone = usePhone();
   const typing = useSyncExternalStore(subscribeKeyboard, keyboardOpen, () => false);
@@ -109,6 +119,7 @@ export function ProjectTabs({
     health: 'Health',
     settings: 'Settings',
   };
+  const visible = visitor && visitorTabs(visitor);
   const at = tabAt(home, pathname, reviewsSelected);
   // The header stays in view and shows the same issues, except as bars, which scroll away.
   const inHeader = useNoticePlacement() !== 'bars';
@@ -119,7 +130,8 @@ export function ProjectTabs({
       <span className="visually-hidden">{notice}</span>
     </span>
   );
-  const shown = (keys: TabKey[]) => keys.filter((key) => key !== 'health' || healthVisible(health));
+  const shown = (keys: TabKey[]) =>
+    keys.filter((key) => (visible ? visible.includes(key) : key !== 'health' || healthVisible(health)));
   const link = (key: TabKey, icon?: ReactNode, onClick?: () => void) => (
     <Link
       key={key}
@@ -139,11 +151,21 @@ export function ProjectTabs({
   if (!phone)
     return (
       <nav className="navigation" aria-label="Project navigation">
-        {groups.map((keys) => (
-          <div key={keys[0]} className="tab-group">
-            {shown(keys).map((key) => link(key))}
-          </div>
-        ))}
+        {groups
+          .map(shown)
+          .filter((keys) => keys.length > 0)
+          .map((keys) => (
+            <div key={keys[0]} className="tab-group">
+              {keys.map((key) => link(key))}
+            </div>
+          ))}
+      </nav>
+    );
+  // A visitor has four tabs at most, so they all fit in the bar.
+  if (visible)
+    return (
+      <nav className={`navigation phone-tabs${typing ? ' typing' : ''}`} aria-label="Project navigation">
+        {visible.map((key) => link(key, <TabIcon name={key} />))}
       </nav>
     );
   const inside = at && moreTabs.includes(at) ? at : undefined;

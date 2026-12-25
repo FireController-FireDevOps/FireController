@@ -2,6 +2,7 @@
 vi.mock('./review-pill-capacity', () => ({ useReviewPillCapacity: () => ({ ref: { current: null }, capacity: 6 }) }));
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { Children, isValidElement, type ReactNode } from 'react';
 import App from './App';
@@ -164,7 +165,7 @@ describe('public project browser', () => {
     expect(html).toContain('Other finalized CLI rounds are outside this view.');
     expect(html).toContain('approved revision is frozen');
   });
-  it('selects anonymous routes before private session/profile or query-cache setup', () => {
+  it('selects anonymous routes before any private session or profile', () => {
     const storage = {
       getItem() {
         throw new Error('PRIVATE_SESSION_READ');
@@ -179,9 +180,11 @@ describe('public project browser', () => {
       '/public/showcase/private-record',
     ]) {
       const html = renderToStaticMarkup(
-        <MemoryRouter initialEntries={[route]}>
-          <App />
-        </MemoryRouter>,
+        <QueryClientProvider client={new QueryClient()}>
+          <MemoryRouter initialEntries={[route]}>
+            <App />
+          </MemoryRouter>
+        </QueryClientProvider>,
       );
       expect(html).not.toContain('credential');
       expect(html).not.toContain('class="connect-layout"');

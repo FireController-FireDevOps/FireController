@@ -1,0 +1,268 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { MemoryRouter } from 'react-router';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hideJob, newPublicManifest } from './publication-model';
+import { CompactReviewFinding } from './review-finding-display';
+import type { JobSummary, ReviewFinding, WorkerInboxes } from './types';
+import { visitorTabs } from './project-tabs';
+import { VisitorApi, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
+import { VisitorWorkspace, type Visit } from './visitor';
+import { BrowserActionMemory } from './browser-actions';
+import { WorkspaceContext } from './workspace';
+
+const all: VisitorParts = {
+  slug: 'lantern',
+  repository: 'demo/lantern',
+  reviews: true,
+  hosted_findings: true,
+  cli_findings: true,
+  changes: true,
+  jobs: true,
+  workers: true,
+};
+const none = Object.fromEntries(
+  Object.entries(all).map(([name, value]) => [name, value === true ? false : value]),
+) as unknown as VisitorParts;
+const worker = `worker_${'a'.repeat(32)}`;
+const now = new Date().toISOString();
+
+const job = (title: string, status: JobSummary['status'] = 'active'): JobSummary => ({
+  id: title.replaceAll(' ', '_'),
+  title,
+  worker_id: worker,
+  status,
+  revision: 0,
+  progress_summary: '',
+  progress_truncated: false,
+  blocker: '',
+  blocker_truncated: false,
+  work: {
+    state: '',
+    last_moved_at: now,
+    reason: '',
+    approved_work: '',
+    approved_by: '',
+  } as unknown as JobSummary['work'],
+});
+
+function visitOf(parts: VisitorParts): Visit {
+  return {
+    content: {
+      slug: 'lantern',
+      presentation: { name: 'Lantern', brand_name: 'FireController', tagline: 'Read later.', headings: {}, theme: {} },
+      description: 'A calm reading list.',
+      links: [{ key: 'guide', label: 'Guide', url: 'https://example.com/guide' }],
+      project_map: [],
+      progress: [],
+      worker_lanes: [],
+      reviews: [],
+    },
+    session: {
+      api: new VisitorApi(parts),
+      visitor: parts,
+      project: {
+        id: 'lantern',
+        handle: 'lantern',
+        name: 'Lantern',
+        repository: parts.repository,
+        github_repository_id: 0,
+      },
+      instanceId: 'visitor',
+      nonce: 'visitor-1',
+      controller: new AbortController(),
+      projectController: new AbortController(),
+      worker: null,
+      actions: new BrowserActionMemory(),
+    } as unknown as Visit['session'],
+  };
+}
+
+function draw(path: string, parts: VisitorParts = all): string {
+  const client = new QueryClient();
+  const key = ['fc', 'visitor-1', 'visitor', 'lantern', ''];
+  client.setQueryData([...key, 'worker-inboxes'], {
+    project_id: 'lantern',
+    people_id: '',
+    items: [
+      {
+        worker_id: worker,
+        name: 'Fern',
+        roles: ['coordinator'],
+        questions: 0,
+        messages: 0,
+        notices: 0,
+        active_jobs: 1,
+      },
+    ],
+  } satisfies WorkerInboxes);
+  client.setQueryData([...key, 'jobs', 'visitor'], {
+    active: [job('Add offline reading')],
+    blocked: [job('Move the server', 'blocked')],
+  });
+  client.setQueryData([...key, 'changes'], {
+    project_id: 'lantern',
+    days: 14,
+    items: [{ job_id: 'job_one', title: 'Faster search', body: 'Results show at once.', at: now }],
+  });
+  return renderToStaticMarkup(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={client}>
+        <VisitorWorkspace visit={visitOf(parts)} signIn={<p>Sign in here</p>} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('the pages a visitor gets', () => {
+  const home = '/projects/lantern';
+  it('has only the tabs that are on, and opens the first', () => {
+    const html = draw(`${home}/jobs`);
+    for (const tab of ['Review queue', 'Jobs', 'Workers', 'What changed']) expect(html).toContain(`>${tab}<`);
+    for (const tab of ['Delivery', 'Project', 'Inbox', 'Health', 'Settings', 'Search'])
+      expect(html).not.toContain(`>${tab}<`);
+    const changes = draw(`${home}/changes`, { ...none, changes: true });
+    expect(changes).toContain('Faster search');
+    for (const tab of ['Review queue', 'Jobs', 'Workers']) expect(changes).not.toContain(`>${tab}<`);
+    expect(visitorTabs(all)[0]).toBe('reviews');
+    expect(visitorTabs({ ...none, workers: true })[0]).toBe('workers');
+    // Neither address is a page of its own, so nothing asks for a sign-in there.
+    for (const path of [home, `${home}/project`]) expect(draw(path)).not.toContain('Sign in here');
+  });
+  it('shows jobs and changes without a way into the job', () => {
+    for (const path of [`${home}/jobs`, `${home}/changes`]) expect(draw(path)).not.toContain(`${home}/jobs/`);
+    const html = draw(`${home}/jobs`);
+    for (const text of ['Add offline reading', 'Move the server', 'Fern']) expect(html).toContain(text);
+  });
+  it('names who has a job, but opens nobody, while Workers is off', () => {
+    const html = draw(`${home}/jobs`, { ...all, workers: false });
+    expect(html).toContain('Fern');
+    expect(html).not.toContain('/workers/');
+  });
+  it('shows a worker’s role and jobs, and none of its inbox', () => {
+    const html = draw(`${home}/workers/${worker}`);
+    for (const text of ['Fern', 'coordinator', '1 active job', 'Add offline reading']) expect(html).toContain(text);
+    for (const text of ['Inbox', 'About', 'message']) expect(html).not.toContain(text);
+  });
+  it('asks for a sign-in on every other page, and on a page that is off', () => {
+    for (const path of [
+      'inbox',
+      'settings',
+      'health',
+      'search',
+      'notes',
+      'jobs/job_one',
+      'project/entries/one',
+      'published/x',
+    ])
+      expect(draw(`${home}/${path}`), path).toContain('Sign in here');
+    for (const path of [
+      'reviews',
+      'reviews/pulls/4',
+      'reviews/runs/one',
+      'changes',
+      'jobs',
+      'workers',
+      `workers/${worker}`,
+    ])
+      expect(draw(`${home}/${path}`, none), path).toContain('Sign in here');
+    expect(draw(`${home}/reviews/runs/one`, { ...all, hosted_findings: false, cli_findings: false })).toContain(
+      'Sign in here',
+    );
+  });
+});
+
+describe('what a visitor’s browser asks for', () => {
+  it('reads only public routes, and sends nothing that signs it in', async () => {
+    const asked: [string, RequestInit][] = [];
+    vi.stubGlobal('location', { origin: 'https://example.com' });
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      asked.push([url, init]);
+      return Promise.resolve(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } }));
+    });
+    const api = new VisitorApi(all);
+    const reads = [
+      api.reviewQueue({ limit: 20 }),
+      api.reviewPull(4),
+      api.reviewRuns(4),
+      api.reviewRun(`review_run_${'a'.repeat(32)}`),
+      api.reviewProgress([4]),
+      api.changes(),
+      api.jobs({ status: 'active' }),
+      api.workerInboxes(),
+      api.worker(worker),
+      visitorParts('lantern', new AbortController().signal),
+    ];
+    await Promise.allSettled(reads);
+    expect(asked.length).toBeGreaterThanOrEqual(reads.length);
+    for (const [url, init] of asked) {
+      expect(new URL(url, 'https://example.com').pathname).toMatch(
+        /^\/api\/v1\/public\/projects\/lantern\/view(\/|$)/u,
+      );
+      expect(init.credentials).toBe('omit');
+      // Besides Accept, only which answer format it wants.
+      for (const name of new Headers(init.headers).keys())
+        expect(['accept', 'x-fc-operation-wait', 'x-fc-review-queue-details']).toContain(name);
+    }
+  });
+  it('looks round only when a page is on', () => {
+    expect(visitorCanLook(none)).toBe(false);
+    expect(visitorCanLook({ ...none, cli_findings: true })).toBe(false);
+    expect(visitorCanLook({ ...none, jobs: true })).toBe(true);
+  });
+});
+
+describe('a finding', () => {
+  const finding = {
+    source_finding_id: 'one',
+    title: 'Close the file',
+    detail: 'It stays open.',
+    severity: 'medium',
+    disposition: 'accepted',
+    decision_reason: '',
+    actor: '',
+    proof_note: '',
+    fix_sha: 'a'.repeat(40),
+    resolved_at: '',
+  } as unknown as ReviewFinding;
+  const show = (value: Partial<ReviewFinding>) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkspaceContext.Provider
+          value={{ session: visitOf(all).session, key: ['fc'], home: '/projects/lantern', fail: () => {} }}
+        >
+          <CompactReviewFinding finding={{ ...finding, ...value }} />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>,
+    );
+  it('links the commit that fixed it, and leaves out the private record', () => {
+    const html = show({});
+    expect(html).toContain('Close the file');
+    expect(html).toContain(`https://github.com/demo/lantern/commit/${'a'.repeat(40)}`);
+    expect(html).not.toMatch(/Decision|proof|Original source|actor/iu);
+  });
+  it('says when it isn’t fixed yet', () => {
+    const html = show({ title: '', detail: '', fix_sha: '' });
+    expect(html).toContain('Not fixed yet');
+    expect(html).toContain('This finding shows here once it’s fixed.');
+    expect(show({ title: '', detail: '', fix_sha: '', disposition: 'rejected' })).not.toContain('Not fixed yet');
+  });
+});
+
+describe('the switches', () => {
+  it('start off, and hiding a job keeps them', () => {
+    const start = newPublicManifest(null, { id: 'one', name: 'Lantern', handle: 'lantern' });
+    expect(start.text.visitors).toEqual([]);
+    expect(start.manifest(start.text)).not.toHaveProperty('visitors');
+    const on = start.manifest({ ...start.text, visitors: ['jobs', 'changes'] });
+    expect(on.visitors).toEqual({ jobs: true, changes: true });
+    const hidden = hideJob(on, 'job_one', true);
+    expect(hidden.visitors).toEqual({ jobs: true, changes: true, hidden_jobs: ['job_one'] });
+    expect(hideJob(hidden, 'job_one', false).visitors).toEqual(on.visitors);
+    // Switching everything off and on again must not show a hidden job.
+    const off = newPublicManifest(hidden, { id: 'one', name: 'Lantern', handle: 'lantern' });
+    expect(off.manifest({ ...off.text, visitors: [] }).visitors).toEqual({ hidden_jobs: ['job_one'] });
+  });
+});

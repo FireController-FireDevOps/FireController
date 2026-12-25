@@ -12,6 +12,10 @@ vi.mock('./public-site', async (original) => ({
     <div data-public-address={address}>APPROVED_PUBLIC_CONTENT</div>
   ),
 }));
+vi.mock('./visitor', async (original) => ({
+  ...(await original<typeof import('./visitor')>()),
+  useVisit: () => ({ status: 'none' }),
+}));
 vi.mock('./delivery', async (original) => ({
   ...(await original<typeof import('./delivery')>()),
   DeliveryHero: ({ children }: { children: React.ReactNode }) => <div data-private-hero>{children}</div>,

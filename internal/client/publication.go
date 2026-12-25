@@ -29,6 +29,7 @@ type PublicationConfiguration struct {
 	Enabled      bool                 `json:"enabled"`
 	Manifest     *PublicationManifest `json:"manifest"`
 	RefreshError string               `json:"refresh_error"`
+	ConfirmedAt  string               `json:"confirmed_at"`
 }
 
 type PublicationPreview struct {
@@ -138,15 +139,16 @@ func (c *Client) Publication(ctx context.Context) (PublicationConfiguration, err
 			Enabled      *bool   `json:"enabled"`
 			Manifest     any     `json:"manifest"`
 			RefreshError *string `json:"refresh_error"`
+			ConfirmedAt  *string `json:"confirmed_at"`
 		}
-		if strictjson.Decode(data, &wire) != nil || wire.Revision == nil || wire.Enabled == nil || wire.RefreshError == nil {
+		if strictjson.Decode(data, &wire) != nil || wire.Revision == nil || wire.Enabled == nil || wire.RefreshError == nil || wire.ConfirmedAt == nil {
 			return invalidResponse()
 		}
 		var fields map[string]json.RawMessage
-		if json.Unmarshal(data, &fields) != nil || len(fields) != 4 {
+		if json.Unmarshal(data, &fields) != nil || len(fields) != 5 {
 			return invalidResponse()
 		}
-		result = PublicationConfiguration{Revision: *wire.Revision, Enabled: *wire.Enabled, RefreshError: *wire.RefreshError}
+		result = PublicationConfiguration{Revision: *wire.Revision, Enabled: *wire.Enabled, RefreshError: *wire.RefreshError, ConfirmedAt: *wire.ConfirmedAt}
 		if !bytes.Equal(bytes.TrimSpace(fields["manifest"]), []byte("null")) {
 			manifest, err := decodeCanonicalPublicationManifest(fields["manifest"], publicsitemodel.DecodeRetainedManifest)
 			if err != nil {

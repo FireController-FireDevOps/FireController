@@ -245,6 +245,10 @@ func TestBrowserSessionActionsCSRFRouteAllowlistAndReadPreservation(t *testing.T
 	}
 	// Manager lifecycle routes (docs/project-lifecycle.md) reach their handler.
 	require(t, serveBrowserAction(f, browserActionRequest(f, "DELETE", base+"/credentials/synthetic", id, cookie, a, core.NewID("key"), `{}`)), 404)
+	// So do the public page's; this fixture leaves the handlers themselves out.
+	for _, route := range []struct{ method, path string }{{"PUT", "/publication"}, {"POST", "/publication/preview"}, {"POST", "/publication/unpublish"}} {
+		require(t, serveBrowserAction(f, browserActionRequest(f, route.method, base+route.path, id, cookie, a, core.NewID("key"), `{}`)), 404)
+	}
 	require(t, browserRequest(f, "GET", "/api/v1/projects", "", id, "", "localhost", cookie), 403)
 	require(t, browserRequest(f, "GET", base, "", id, "", "localhost", cookie), 200)
 	if count(t, f.store, "receipts") != before || count(t, f.store, "inbox_messages") != 0 {

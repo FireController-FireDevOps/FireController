@@ -181,6 +181,17 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/public/projects/{slug}/events` | public | public | |
 | `GET /api/v1/public/projects/{slug}/history` | public | public | |
 | `GET /api/v1/public/projects/{slug}/history/{revision}` | public | public | |
+| `GET /api/v1/public/projects/{slug}/view` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/changes` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/jobs` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}/runs` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/queue` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/rounds/progress` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/reviews/runs/{run_id}` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/roles` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/workers` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
+| `GET /api/v1/public/projects/{slug}/view/workers/{worker_id}` | public | public | Only for a published project, and only while its switch under What visitors can look at is on. |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/checklist/items/{item_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` | client | write | |

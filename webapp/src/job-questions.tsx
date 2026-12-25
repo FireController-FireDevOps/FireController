@@ -63,7 +63,7 @@ export function QuestionCount() {
 /** The open project's questions that need the user's answer. */
 export function useProjectQuestions(): MyQuestion[] {
   const workspace = useWorkspace();
-  const query = useQuery(myQuestionsQuery(workspace));
+  const query = useQuery({ ...myQuestionsQuery(workspace), enabled: !workspace.session.visitor });
   return (query.data?.needs_answer ?? []).filter((question) => question.project_id === workspace.session.project.id);
 }
 

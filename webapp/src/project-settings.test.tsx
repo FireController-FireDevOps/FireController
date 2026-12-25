@@ -116,12 +116,12 @@ describe('browser connection and appearance input', () => {
       }
       // Only a manager's menu lists the manager sections, and an unknown one opens the first.
       expect(sorting.includes('Archive or delete')).toBe(appearance);
-      for (const name of ['Access', 'Add a worker', 'Appearance'])
+      for (const name of ['Access', 'Add a worker', 'Appearance', 'Public page'])
         expect(sorting.includes(`>${name}</`)).toBe(appearance);
       expect(section('unknown')).toMatch(/aria-current="page"[^>]*><svg.*?<\/svg>How you work</u);
       // Every section has a place in the menu, under one of its two parts.
       const names = [...sorting.matchAll(/<\/svg>([^<]+)<\/a>/gu)].map(([, name]) => name);
-      const own = ['Appearance', 'Access', 'Add a worker'];
+      const own = ['Public page', 'Appearance', 'Access', 'Add a worker'];
       expect(names).toEqual([
         ...['How you work', 'Reviews', 'Queue sorting', 'CI', 'Jobs, workers and coordinator', 'Reminders'],
         ...(appearance ? own : []),

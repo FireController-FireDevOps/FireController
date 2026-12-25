@@ -10,6 +10,7 @@ import { ActionNotice, useBrowserAction } from './browser-actions';
 import { QueueSortingSettings } from './queue-sorting-settings';
 import { SettingGroup, settingGroup, settingGroups, useSettingsCatalog } from './review-operator-settings';
 import { WorkStylePanel } from './work-style';
+import { PublicationSettings } from './publication-settings';
 import { validPresentationConfig } from './presentation';
 import type { Presentation, ReviewGroup } from './types';
 
@@ -98,6 +99,7 @@ const menu = [
   {
     title: 'Project',
     icons: {
+      'public-page': 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18',
       appearance: 'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3',
       access: 'M8 15a4 4 0 1 1 3.5-6H21v4h-2v3h-3v-3h-4.5A4 4 0 0 1 8 15',
       'add-worker': 'M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M3 20c0-8 14-8 14 0M19 8v6M16 11h6',
@@ -170,6 +172,7 @@ export function ProjectSettings() {
     { slug: 'queue-sorting', title: 'Queue sorting', body: <QueueSortingSettings /> },
     ...(manager
       ? [
+          { slug: 'public-page', title: 'Public page', body: <PublicationSettings /> },
           { slug: 'appearance', title: 'Appearance', body: <AppearanceSettings /> },
           { slug: 'add-worker', title: 'Add a worker', body: <WorkerCreatePanel /> },
           { slug: 'access', title: 'Access', body: <CredentialsPanel /> },

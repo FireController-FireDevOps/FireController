@@ -167,6 +167,17 @@ var httpRoutes = map[string]Route{
 	"GET /api/v1/public/projects/{slug}/events":                                             {Class: "public", Rule: Rule{Level: Public}},
 	"GET /api/v1/public/projects/{slug}/history":                                            {Class: "public", Rule: Rule{Level: Public}},
 	"GET /api/v1/public/projects/{slug}/history/{revision}":                                 {Class: "public", Rule: Rule{Level: Public}},
+	"GET /api/v1/public/projects/{slug}/view":                                               {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/changes":                                       {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/jobs":                                          {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}":                        {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/reviews/pulls/{number}/runs":                   {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/reviews/queue":                                 {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/reviews/rounds/progress":                       {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/reviews/runs/{run_id}":                         {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/roles":                                         {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/workers":                                       {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
+	"GET /api/v1/public/projects/{slug}/view/workers/{worker_id}":                           {Class: "public", Rule: Rule{Level: Public, Note: visitorNote}},
 	"PATCH /api/v1/projects/{project_id}/jobs/{job_id}":                                     {Class: "client", Rule: Rule{Level: Write}},
 	"PATCH /api/v1/projects/{project_id}/jobs/{job_id}/checklist/items/{item_id}":           {Class: "client", Rule: Rule{Level: Write}},
 	"PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}":             {Class: "client", Rule: Rule{Level: Write}},
@@ -547,3 +558,5 @@ var mcpTools = map[string]Tool{
 	"worker_inboxes_list":               nativeTool("GET /api/v1/projects/{project_id}/worker-inboxes", true),
 	"workers_list":                      {Rule: Rule{Level: Read}, ReadOnly: true},
 }
+
+const visitorNote = "Only for a published project, and only while its switch under What visitors can look at is on."

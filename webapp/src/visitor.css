@@ -1,0 +1,10 @@
+/* A visitor has few tabs, so the last group stays with the others. */
+@media (min-width: 1200px) {
+  .visitor-workspace .tab-group:last-child {
+    margin-left: 0;
+  }
+  .visitor-workspace .tab-group + .tab-group:last-child {
+    padding-left: 9px;
+    border-left: 1px solid var(--fc-surface_border, #cfccc7);
+  }
+}

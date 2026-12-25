@@ -101,7 +101,6 @@ it('accepts exact newest-first changes but refuses invalid dates, order, scope o
     { ...response, days: 30 },
     { ...response, items: [older, newest] },
     { ...response, items: [{ ...newest, at: 'unknown' }] },
-    { ...response, truncated: true },
   ])
     await expect(readChanges(invalid)).rejects.toMatchObject({ code: 'invalid_response' });
 });

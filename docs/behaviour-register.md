@@ -651,11 +651,23 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (#230's two notices reached only its review worker, who was waiting on the coordinator; "as long as it's not too spammy").
 - **Pinned by.** `internal/instancehealth/review_idle_coordinator_test.go`: `TestStuckReviewReminderCopiesCoordinatorOnce`.
 
+### The public page is published from Settings and checked monthly
+
+- **Rule.** A manager can write, preview, publish and take down a project's [public page](public-site.md#publishing-from-settings) on the website. When nobody has checked its text for over a month, managers see a reminder on the project's first page and in Settings. A shared link shows the project's name and one line only while its page is published.
+- **Origin.** The user, 24 Dec 2026 (approved the public side proposals after the pages had stood unchanged since October). Where the reminder shows was our choice.
+- **Pinned by.** `internal/publicsite/confirmed_test.go`: `TestPublishingTheSameTextConfirmsIt`, `TestPageTextNamesOnlyPublishedProjects`; `internal/webui/webui_test.go`: `TestSharedLinksNameOnlyPublishedProjects`; `webapp/src/publication-settings.test.tsx`.
+
 ### A review lost to a push or base change is asked for again
 
 - **Rule.** When a push or a changed base branch makes CodeRabbit stop a running Hosted review, FireController frees the lane within minutes, uses no round, asks for the review again within the usual limits and tells the PR's agent once that a CodeRabbit review was wasted. It waits until pushes stop arriving before asking again, and CI and review waits tell agents to hold pushes while a Hosted review runs, unless one can't wait; nothing blocks it. That includes a review someone asked for; it is filed as a new request, so B11 still holds for the old one. A base change never leaves a review stuck. A review that still finishes on the old commit counts as before. Auto-restack never moves a PR with a running review in either lane, rechecks right before it moves one, and catches up once the review ends. See [review execution](review-execution.md#hosted-reviews-lost-to-a-pr-change).
 - **Origin.** The user, 24 Dec 2026, reported by the FireMUD coordinator (protecting a running Hosted review can't live only in FireMUD). The 3-minute second read, the 5-minute wait after the last push, the wording and who is told were our choices. #142 stayed stuck after a base change on 12 Dec, and #203 kept its lane for hours after a push on 18 Dec.
 - **Pinned by.** `TestRecoverHostedStoppedAfterMoveSettlesEarly`, `TestRecoverHostedResultForAnotherBaseSettles`, `TestLostHostedReviewAsksAgainWithinLimitsAndTellsTheAgentOnce`, `TestLostAutomaticHostedReviewLeavesTheNextRequestToScheduling`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce`, `TestWaitsReportAHostedReviewRunningOnTheCurrentHead`, `TestRestackWaitsForAReviewInEitherLane` and `TestRestackOnlyAConflictBlocksTheOwner`.
+
+### Visitors can look round, and never see anything private
+
+- **Rule.** A signed-out visitor to a published project sees its real pages, read-only, for each part a manager [switched on](public-site.md#looking-round-as-a-visitor); every switch starts off. Inboxes, messages, questions, health, limits, people, settings, About texts, computers and instructions are never sent. A CLI finding shows only once a commit fixed it. A manager can hide a single job. Review pages need a public GitHub repository.
+- **Origin.** The user, 24 and 25 Dec 2026 ("my personal preference would be to open up most of it esp since its open source project, with things known excluded like inbox messages"), approved from pictures. The refresh times and the hour's grace when GitHub can't answer were our choices.
+- **Pinned by.** `cmd/fcd/visitor_test.go`: `TestVisitorSeesOnlyPublicParts`, `TestVisitorPagesFollowTheirSwitches`, `TestVisitorNeedsAPublicRepository`, `TestSignedInRoutesStillRefuseVisitors`; `internal/publicview`: `TestEveryFieldHasARule`; `webapp/src/visitor.test.tsx`.
 
 ### Every PR waiting for a review shows its place, then what it waits for
 

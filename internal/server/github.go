@@ -114,10 +114,11 @@ func githubResolver(token string, client *http.Client) RepositoryResolver {
 		var result struct {
 			ID       int64  `json:"id"`
 			FullName string `json:"full_name"`
+			Private  *bool  `json:"private"`
 		}
 		if json.Unmarshal(data, &result) != nil || result.ID <= 0 || !validRepository(result.FullName) {
 			return RepositoryIdentity{}, core.Fail("provider_unavailable", "GitHub returned an invalid repository identity.", 503)
 		}
-		return RepositoryIdentity{result.ID, result.FullName}, nil
+		return RepositoryIdentity{ID: result.ID, FullName: result.FullName, Public: result.Private != nil && !*result.Private}, nil
 	}
 }

@@ -21,6 +21,8 @@ import (
 type RepositoryIdentity struct {
 	ID       int64
 	FullName string
+	// Public is set only when GitHub says that anyone can read the repository.
+	Public bool
 }
 type RepositoryResolver func(context.Context, string) (RepositoryIdentity, error)
 type Option func(*api)

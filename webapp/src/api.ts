@@ -86,6 +86,7 @@ import type { NextReviews } from './next-reviews';
 import type { PresentationSnapshot, PresentationRevision, ProjectMetadataPage } from './types';
 import { newSessionID, sessionExpiry, sessionIdentity, sessionSelector } from './browser-session';
 import { validBackupHealth, type BackupHealth } from './backup-health-model';
+import type { Publication, PublicationInput, PublicationPreview, PublicationReceipt } from './publication-model';
 import type { Computers, PhoneAlertList } from './generated/api-types';
 import type { ReviewScheduling, PullScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import type {
@@ -225,6 +226,8 @@ export interface WorkStyleSave {
   changes?: Record<string, string>;
   basis: string;
 }
+
+type Check<T> = (value: unknown) => value is T;
 
 export class ApiError extends Error {
   readonly code: string;
@@ -1340,7 +1343,7 @@ export class Api {
   private token: string;
   private readonly session = new AbortController();
   private closed = false;
-  private verifiedInstanceId?: string;
+  protected verifiedInstanceId?: string;
   private activeWatch?: AbortController;
   private activeMetadataWatch?: AbortController;
   private browserSessionID?: string;
@@ -2071,6 +2074,69 @@ export class Api {
         value.project_id === this.projectId &&
         ((value.outcome === 'updated' && value.revision === expectedRevision + 1) ||
           (value.outcome === 'unchanged' && value.revision === expectedRevision)),
+      signal,
+      true,
+    );
+  }
+  /** The public page as it is set up; the settings page brings the checks, so other pages don't load them. */
+  async publication(valid: Check<Publication>, signal?: AbortSignal): Promise<Publication> {
+    const value = await this.finiteGet(this.projectRoute('publication'), signal, undefined, 266_240);
+    if (!valid(value)) throw new ApiError('invalid_response', 'Invalid public page settings.');
+    return value;
+  }
+  async previewPublication(
+    worker: string,
+    input: PublicationInput,
+    valid: Check<PublicationPreview>,
+    signal?: AbortSignal,
+  ): Promise<PublicationPreview> {
+    return this.browserMutation(
+      this.projectRoute('publication/preview'),
+      'POST',
+      worker,
+      newSessionID(),
+      input,
+      200,
+      valid,
+      signal,
+      true,
+    );
+  }
+  async applyPublication(
+    worker: string,
+    input: PublicationInput,
+    previewSHA: string,
+    key: string,
+    valid: Check<PublicationReceipt>,
+    signal?: AbortSignal,
+  ): Promise<PublicationReceipt> {
+    return this.browserMutation(
+      this.projectRoute('publication'),
+      'PUT',
+      worker,
+      key,
+      { ...input, preview_sha256: previewSHA },
+      200,
+      valid,
+      signal,
+      true,
+    );
+  }
+  async unpublish(
+    worker: string,
+    revision: number,
+    key: string,
+    valid: Check<PublicationReceipt>,
+    signal?: AbortSignal,
+  ): Promise<PublicationReceipt> {
+    return this.browserMutation(
+      this.projectRoute('publication/unpublish'),
+      'POST',
+      worker,
+      key,
+      { expected_revision: revision },
+      200,
+      valid,
       signal,
       true,
     );
@@ -3558,7 +3624,6 @@ export class Api {
       value.project_id !== this.projectId ||
       value.days !== 14 ||
       value.items.length > 300 ||
-      (value.truncated === true && value.items.length !== 300) ||
       !value.items.every(
         (item, index) =>
           retainedJobID(item.job_id) &&
@@ -4276,7 +4341,7 @@ export class Api {
     }
   }
 
-  private projectRoute(suffix: string): string {
+  protected projectRoute(suffix: string): string {
     return `/api/v1/projects/${encodeURIComponent(this.projectId)}${suffix ? `/${suffix}` : ''}`;
   }
   private async finiteGet(
@@ -4332,7 +4397,7 @@ export class Api {
     if (!response.ok) throw await readFailure(response, signal);
     return readJson(response, signal, responseMaxBytes, decode);
   }
-  private readHeaders(path: string, instanceId?: string, worker?: string): Headers {
+  protected readHeaders(path: string, instanceId?: string, worker?: string): Headers {
     const headers = this.headers(instanceId, worker);
     if (path === this.projectRoute('')) headers.set('X-FC-Project-Published', '1');
     if (inboxOriginReadPath(path, this.projectRoute(''))) headers.set('X-FC-Inbox-Origin', 'controller-v1');

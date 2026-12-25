@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router';
 import { DetailJoin } from './detail-separator';
+import { JobLink } from './record-names';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
 import type { JobChange } from './types';
-import { ReadState, signalFor, useWorkspace } from './workspace';
+import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
 import './changes-page.css';
 
 const dayName = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -26,7 +26,7 @@ export function changeDays(items: JobChange[], now = new Date()): { label: strin
 }
 
 function ChangeRow({ item }: { item: JobChange }) {
-  const { home } = useWorkspace();
+  const visitor = useVisitor();
   return (
     <li>
       <div>
@@ -40,7 +40,7 @@ function ChangeRow({ item }: { item: JobChange }) {
               ) : (
                 <RelativeTime value={item.at} />
               ),
-              <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>Job</Link>,
+              !visitor && <JobLink id={item.job_id}>Job</JobLink>,
             ]}
           />
         </p>
@@ -51,7 +51,6 @@ function ChangeRow({ item }: { item: JobChange }) {
 
 /** One-liners, folded so the day shows what people would notice first. */
 function SmallerChanges({ items }: { items: JobChange[] }) {
-  const { home } = useWorkspace();
   if (!items.length) return null;
   return (
     <details className="smaller-changes">
@@ -59,7 +58,7 @@ function SmallerChanges({ items }: { items: JobChange[] }) {
       <ul>
         {items.map((item) => (
           <li key={`${item.job_id}:${item.title}`}>
-            <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>{item.title}</Link>
+            <JobLink id={item.job_id}>{item.title}</JobLink>
           </li>
         ))}
       </ul>

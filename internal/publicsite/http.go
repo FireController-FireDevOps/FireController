@@ -43,7 +43,7 @@ func (s *Service) admin(w http.ResponseWriter, r *http.Request, write bool) (cor
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
 	}
-	if err == nil && (scope.ProjectID == "" || write && scope.WorkerID == "") {
+	if err == nil && (scope.ProjectID == "" || write && scope.WorkerID == "" && !scope.BrowserSession()) {
 		err = core.Fail("worker_required", "Bind an explicit project and worker before changing publication.", 400)
 	}
 	if err != nil {
@@ -208,27 +208,59 @@ func (s *Service) locationHTTP(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		Slug string `json:"slug"`
 	}{}
-	err := publicTx(r.Context(), s.store, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT p.slug FROM project_publications p LEFT JOIN project_handles h ON h.project_id=p.project_id WHERE p.enabled=1 AND p.public_revision>=1 AND (p.slug=? OR p.project_id=? OR h.handle=?) LIMIT 2`, address, address, address)
-		if err != nil {
-			return unavailable()
-		}
-		defer rows.Close()
-		if !rows.Next() {
-			if rows.Err() != nil {
-				return unavailable()
-			}
-			return notFound()
-		}
-		if rows.Scan(&out.Slug) != nil || !ValidSlug(out.Slug) {
-			return unavailable()
-		}
-		if rows.Next() || rows.Err() != nil {
-			return unavailable()
-		}
-		return nil
+	err := publicTx(r.Context(), s.store, func(ctx context.Context, tx *sql.Tx) (err error) {
+		out.Slug, err = locate(ctx, tx, address)
+		return err
 	})
 	respond(w, out, err)
+}
+
+func locate(ctx context.Context, tx *sql.Tx, address string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT p.slug FROM project_publications p LEFT JOIN project_handles h ON h.project_id=p.project_id WHERE p.enabled=1 AND p.public_revision>=1 AND (p.slug=? OR p.project_id=? OR h.handle=?) LIMIT 2`, address, address, address)
+	if err != nil {
+		return "", unavailable()
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if rows.Err() != nil {
+			return "", unavailable()
+		}
+		return "", notFound()
+	}
+	var slug string
+	if rows.Scan(&slug) != nil || !ValidSlug(slug) {
+		return "", unavailable()
+	}
+	if rows.Next() || rows.Err() != nil {
+		return "", unavailable()
+	}
+	return slug, nil
+}
+
+// PageText returns the name and one-line description of the project published
+// at an address, for the preview other apps show when someone shares its link.
+// An unpublished project answers exactly like one that does not exist.
+func (s *Service) PageText(ctx context.Context, address string) (title, description string, ok bool) {
+	if address == "" || len(address) > 128 {
+		return "", "", false
+	}
+	err := publicTx(ctx, s.store, func(ctx context.Context, tx *sql.Tx) error {
+		slug, err := locate(ctx, tx, address)
+		if err != nil {
+			return err
+		}
+		r, err := currentRecord(ctx, tx, slug)
+		if err != nil {
+			return err
+		}
+		page, err := snapshot(ctx, tx, r, r.publicRevision)
+		if err != nil {
+			return err
+		}
+		title, description = page.Content.Presentation.Name, page.Content.Presentation.Tagline
+		return nil
+	})
+	return title, description, err == nil
 }
 func (s *Service) revisionHTTP(w http.ResponseWriter, r *http.Request) {
 	if !publicQuery(w, r, "generation") {
