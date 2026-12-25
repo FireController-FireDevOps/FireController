@@ -55,7 +55,7 @@ describe('private connection first paint', () => {
     });
     expect(firstPaint()).toContain('workspace-skeleton');
     expect(firstPaint()).not.toContain('Project credential');
-    expect(firstPaint('/projects/project_other/jobs')).toContain('Project credential');
+    expect(firstPaint('/projects/project_other/inbox')).toContain('Project credential');
     expect(setItem).not.toHaveBeenCalled();
     expect(removeItem).not.toHaveBeenCalled();
   });
@@ -99,7 +99,7 @@ describe('private connection first paint', () => {
   });
   it('shows the login form immediately for a fresh private destination without saved metadata', () => {
     storage(null);
-    const html = firstPaint('/projects/project_one/jobs');
+    const html = firstPaint('/projects/project_one/inbox');
     expect(html).toContain('Sign in to project_one');
     expect(html).toContain('Project credential');
     expect(html).toContain('<form');

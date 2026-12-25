@@ -16,7 +16,7 @@ const manifest = {
     tagline: 'Read later.',
     about: 'Being built.',
     links: [{ key: 'guide', label: 'Guide', url: 'https://example.com/guide' }],
-    visitors: {},
+    visitors: [],
   }),
   reviews: [{ number: 4, title: 'Old PR', url: 'https://github.com/a/b/pull/4' }],
 };

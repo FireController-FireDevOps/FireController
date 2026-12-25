@@ -199,7 +199,9 @@ describe('what a visitor’s browser asks for', () => {
         /^\/api\/v1\/public\/projects\/lantern\/view(\/|$)/u,
       );
       expect(init.credentials).toBe('omit');
-      expect([...new Headers(init.headers).keys()]).toEqual(['accept']);
+      // Besides Accept, only which answer format it wants.
+      for (const name of new Headers(init.headers).keys())
+        expect(['accept', 'x-fc-operation-wait', 'x-fc-review-queue-details']).toContain(name);
     }
   });
   it('looks round only when a page is on', () => {

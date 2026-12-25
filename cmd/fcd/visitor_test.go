@@ -91,6 +91,7 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 			if i == 4 {
 				body = "PRIVATE note"
 			}
+			f.sql(`INSERT INTO job_summaries(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,1,1,?,?,'PRIVATE_actor','','2026-12-20T00:00:00Z')`, visitorProject, id, job.title, body)
 			f.sql(`INSERT INTO job_change_entries(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start,size) VALUES(?,?,?,?,1,1,strftime('%Y-%m-%dT%H:%M:%SZ','now'),0,'big')`, visitorProject, id, job.title, body)
 		}
 	}
