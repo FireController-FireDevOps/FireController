@@ -43,10 +43,12 @@ type Request struct {
 	Effort            string `json:"effort"`
 	PermissionMode    string `json:"permission_mode,omitempty"`
 	ExtraInstructions string `json:"extra_instructions,omitempty"`
+	// ShowVisitors goes with a new job, as in jobs_create.
+	ShowVisitors bool `json:"show_visitors,omitempty"`
 }
 
 func (r Request) Valid() bool {
-	existing := Token(r.JobID, 128) && r.ExpectedRevision > 0 && r.ExpectedRevision < math.MaxInt64 && r.Title == "" && r.Brief == ""
+	existing := Token(r.JobID, 128) && r.ExpectedRevision > 0 && r.ExpectedRevision < math.MaxInt64 && r.Title == "" && r.Brief == "" && !r.ShowVisitors
 	newJob := r.JobID == "" && r.ExpectedRevision == 0 && text(r.Title, 240, false) && strings.TrimSpace(r.Title) == r.Title && strings.TrimSpace(r.Brief) != "" && len(r.Brief) <= MaxJobBrief && utf8.ValidString(r.Brief)
 	return (existing || newJob) && text(r.Name, 200, false) &&
 		strings.TrimSpace(r.Name) == r.Name && !strings.HasPrefix(r.Name, "-") &&

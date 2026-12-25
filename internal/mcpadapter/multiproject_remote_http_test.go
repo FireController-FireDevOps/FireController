@@ -259,7 +259,7 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 	created := map[string]any{
 		"project": f.project, "as_worker": f.sender, "idempotency_key": "spawn-new-job",
 		"name": "Codex launch", "role_brief": "Work on the new job.", "host": "fixture-host", "kind": "codex",
-		"model": "fixture-model", "effort": "not_applicable", "title": "New synthetic job", "brief": "Keep this new brief.",
+		"model": "fixture-model", "effort": "not_applicable", "title": "New synthetic job", "brief": "Keep this new brief.", "show_visitors": true,
 	}
 	covered := maps.Clone(existing)
 	maps.Copy(covered, created)
@@ -306,6 +306,9 @@ func TestRemoteWorkerSpawnAdvertisedFields(t *testing.T) {
 		if assigned.WorkerID != receipt.WorkerID || args["job_id"] != nil && assigned.Brief != "Keep these instructions." ||
 			args["title"] != nil && (assigned.Title != args["title"] || assigned.Brief != args["brief"]) {
 			t.Fatal("worker_spawn did not assign or create the selected job")
+		}
+		if assigned.ShowVisitors == nil || *assigned.ShowVisitors != (args["show_visitors"] == true) {
+			t.Fatal("worker_spawn lost whether visitors see the job")
 		}
 		claimed := connectorNative(t, f, "POST", base+"/wake/launches/"+receipt.LaunchID+"/claim", f.admin, "", "claim-"+receipt.LaunchID,
 			map[string]string{"host": "fixture-host"}, 200)["launch"].(map[string]any)

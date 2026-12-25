@@ -2085,6 +2085,21 @@ export class Api {
     if (!valid(value)) throw new ApiError('invalid_response', 'Invalid public page settings.');
     return value;
   }
+  /** Shows a job to signed-out visitors, or hides it. */
+  async showJobToVisitors(jobID: string, show: boolean, key: string, signal?: AbortSignal): Promise<unknown> {
+    if (!id(jobID) || !mutationKey(key)) throw new ApiError('invalid_request', 'Choose one job.');
+    return this.browserMutation(
+      this.projectRoute(`jobs/${encodeURIComponent(jobID)}/visitors`),
+      'PUT',
+      '',
+      key,
+      { show_visitors: show },
+      200,
+      (value): value is Record<string, unknown> => record(value) && value.id === jobID,
+      signal,
+      true,
+    );
+  }
   async previewPublication(
     worker: string,
     input: PublicationInput,
@@ -4420,6 +4435,7 @@ export class Api {
       headers.set('X-FC-Job-Questions', '1');
       headers.set('X-FC-Job-Files', '1');
       headers.set('X-FC-Job-People', '1');
+      headers.set('X-FC-Job-Visitors', '1');
       headers.set('X-FC-Job-Finish', '1');
       headers.set('X-FC-Job-Closing', '1');
     }

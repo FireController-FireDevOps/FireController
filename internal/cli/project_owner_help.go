@@ -1,5 +1,7 @@
 package cli
 
+import "github.com/FireController-FireDevOps/FireController/internal/client"
+
 func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 	out := operationHelpResponse{Usage: "<bound launcher> " + operation, Required: []string{}, Optional: []string{}, Semantics: []string{"Uses only the selected project and acting worker. Management capability never grants permission to merge or request unauthorized provider work.", "For mutations, retain the exact request, binding and explicit key after an unknown outcome; no automatic retry."}, Documentation: "docs/review-execution.md"}
 	switch operation {
@@ -82,8 +84,8 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 	case "workers spawn":
 		out.Usage += " --key KEY --name NAME --role-brief TEXT --host HOST --kind codex|claude --model MODEL --effort EFFORT (--job JOB_ID --expect-revision N | --title TITLE --brief TEXT)"
 		out.Required = []string{"--key KEY", "--name NAME", "--role-brief TEXT or --role-brief-file PATH", "--host HOST", "--kind codex|claude", "--model MODEL (no default; passed to the runtime as given)", "--effort EFFORT (no default; not_applicable for a model without effort levels)", "--job JOB_ID and --expect-revision N, or --title TITLE and --brief TEXT (or --brief-file PATH)", "--permission-mode MODE (Claude Code only)"}
-		out.Optional = []string{"--extra-instructions TEXT or --extra-instructions-file PATH"}
-		out.Semantics = []string{"Project writer. Atomically provision the worker and job on this project and queue a chat on an opted-in host.", "Replay the original arguments and key to read the latest launch state and chat ID."}
+		out.Optional = []string{"--extra-instructions TEXT or --extra-instructions-file PATH", "--show-visitors true|false (with --title)"}
+		out.Semantics = []string{"Project writer. Atomically provision the worker and job on this project and queue a chat on an opted-in host.", "--show-visitors: " + client.ShowVisitorsHint, "Replay the original arguments and key to read the latest launch state and chat ID."}
 		out.Documentation = "docs/worker-wake.md#spawn-a-worker"
 
 	case "workers create":

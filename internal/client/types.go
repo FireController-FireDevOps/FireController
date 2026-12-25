@@ -28,7 +28,12 @@ type CreateJobRequest struct {
 	ApprovedWork string `json:"approved_work,omitempty"`
 	// AskedBy is the person who asked for the job, by name or ID.
 	AskedBy string `json:"asked_by,omitempty"`
+	// ShowVisitors lets signed-out visitors see the job. Left out, it is hidden.
+	ShowVisitors bool `json:"show_visitors,omitempty"`
 }
+
+// ShowVisitorsHint helps whoever creates a job decide about ShowVisitors.
+const ShowVisitorsHint = "Can visitors see this job's title and What changed notes? false if they cover security, sign-ins, servers, backups or someone's own computer; otherwise true. Left out on a new job, it stays hidden."
 
 type UpdateJobRequest struct {
 	ExpectedRevision    int64             `json:"expected_revision"`
@@ -50,6 +55,8 @@ type UpdateJobRequest struct {
 	CheckOffReason *string `json:"check_off_reason,omitempty"`
 	// AskedBy names the person who asked for the job. Empty clears it.
 	AskedBy *string `json:"asked_by,omitempty"`
+	// ShowVisitors shows the job to signed-out visitors, or hides it.
+	ShowVisitors *bool `json:"show_visitors,omitempty"`
 	// Dropped closes a job that won't be done.
 	Dropped *JobDropInput `json:"dropped,omitempty"`
 }
@@ -167,6 +174,7 @@ type Job struct {
 	Work                *JobWork            `json:"work,omitempty"`
 	SummaryRevision     *int64              `json:"summary_revision,omitempty"`
 	AskedBy             *Person             `json:"asked_by,omitempty"`
+	ShowVisitors        *bool               `json:"show_visitors,omitempty"`
 }
 
 // JobWriter says who created a job or last changed its brief: the project's

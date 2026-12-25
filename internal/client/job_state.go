@@ -67,7 +67,7 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		return p, fail("invalid_revision", "A positive writable job revision is required.", "Read the current job and supply its revision.", 400)
 	}
 	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.QuietTimeoutSeconds == nil && p.WhatChanged == nil &&
-		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil && p.CheckOffReason == nil && p.AskedBy == nil && p.Dropped == nil {
+		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil && p.CheckOffReason == nil && p.AskedBy == nil && p.ShowVisitors == nil && p.Dropped == nil {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {

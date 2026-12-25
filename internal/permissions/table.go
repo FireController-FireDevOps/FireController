@@ -307,6 +307,7 @@ var httpRoutes = map[string]Route{
 	"PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers":                 {Class: "private", Rule: Rule{Level: Manager}},
 	"PUT /api/v1/projects/{project_id}/jobs/{job_id}/checklist":                             {Class: "client", Rule: Rule{Level: Write}},
 	"PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary":                               {Class: "client", Rule: Rule{Level: Write}},
+	"PUT /api/v1/projects/{project_id}/jobs/{job_id}/visitors":                              {Class: "private", Rule: Rule{Level: Manager}},
 	"PUT /api/v1/projects/{project_id}/jobs/{job_id}/workstream":                            {Class: "client", Rule: Rule{Level: Write}},
 	"PUT /api/v1/projects/{project_id}/map/entries/{entry_id}":                              {Class: "client", Rule: Rule{Level: Write}},
 	"PUT /api/v1/projects/{project_id}/presentation":                                        {Class: "private", Rule: Rule{Level: Manager}},

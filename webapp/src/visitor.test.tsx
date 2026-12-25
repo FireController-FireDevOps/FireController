@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hideJob, newPublicManifest } from './publication-model';
+import { newPublicManifest } from './publication-model';
 import { CompactReviewFinding } from './review-finding-display';
 import type { JobSummary, ProjectMapOverview, ReviewFinding, WorkerInboxes } from './types';
 import { visitorTabs } from './project-tabs';
@@ -262,17 +262,13 @@ describe('a finding', () => {
 });
 
 describe('the switches', () => {
-  it('start off, and hiding a job keeps them', () => {
+  it('start off, and are left out once all are off again', () => {
     const start = newPublicManifest(null, { id: 'one', name: 'Lantern', handle: 'lantern' });
     expect(start.text.visitors).toEqual([]);
     expect(start.manifest(start.text)).not.toHaveProperty('visitors');
     const on = start.manifest({ ...start.text, visitors: ['jobs', 'changes'] });
     expect(on.visitors).toEqual({ jobs: true, changes: true });
-    const hidden = hideJob(on, 'job_one', true);
-    expect(hidden.visitors).toEqual({ jobs: true, changes: true, hidden_jobs: ['job_one'] });
-    expect(hideJob(hidden, 'job_one', false).visitors).toEqual(on.visitors);
-    // Switching everything off and on again must not show a hidden job.
-    const off = newPublicManifest(hidden, { id: 'one', name: 'Lantern', handle: 'lantern' });
-    expect(off.manifest({ ...off.text, visitors: [] }).visitors).toEqual({ hidden_jobs: ['job_one'] });
+    const off = newPublicManifest(on, { id: 'one', name: 'Lantern', handle: 'lantern' });
+    expect(off.manifest({ ...off.text, visitors: [] })).not.toHaveProperty('visitors');
   });
 });

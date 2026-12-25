@@ -54,11 +54,40 @@ type access struct {
 	Index
 	// RepositoryPublic is whether anyone can read the repository, when a page asks.
 	RepositoryPublic bool
+	shown            shownJobs
 }
 
-func (a access) hidden(job string) bool {
-	_, found := slices.BinarySearch(a.Visitors.HiddenJobs, job)
-	return found
+// shownJobs are the jobs that visitors may see. Any other job is hidden, also one
+// created after this was read.
+type shownJobs struct {
+	ids map[string]bool
+	sum string
+}
+
+func (a access) hidden(job string) bool { return !a.shown.ids[job] }
+
+func (s *Service) shownJobs(ctx context.Context, project string) (shownJobs, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT job_id FROM job_visitors WHERE project_id=? ORDER BY job_id`, project)
+	if err != nil {
+		return shownJobs{}, unavailable()
+	}
+	defer rows.Close()
+	out, sum := shownJobs{ids: map[string]bool{}}, sha256.New()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return shownJobs{}, unavailable()
+		}
+		out.ids[id] = true
+		sum.Write([]byte(id + "\n"))
+	}
+	if rows.Err() != nil {
+		return shownJobs{}, unavailable()
+	}
+	out.sum = hex.EncodeToString(sum.Sum(nil))
+	return out, nil
 }
 
 // read is one signed-in route that visitors may use, always with GET.
@@ -336,6 +365,9 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request, wanted read) {
 	if err == nil && !wanted.allowed(allowed, r) {
 		err = notFound()
 	}
+	if err == nil && !strings.HasPrefix(wanted.path, "reviews/") {
+		allowed.shown, err = s.shownJobs(r.Context(), allowed.ProjectID)
+	}
 	var body []byte
 	if err == nil {
 		body, err = s.answer(r, wanted, allowed, query)
@@ -395,8 +427,9 @@ func (s *Service) answer(r *http.Request, wanted read, allowed access, query url
 		query.Del("limit")
 		query.Del("cursor")
 	}
-	// The switches are part of the key, so turning one off takes effect at once.
-	state, err := json.Marshal([]any{allowed.ProjectID, allowed.Revision, allowed.Index, allowed.RepositoryPublic, path, query.Encode()})
+	// The switches and the shown jobs are part of the key, so turning one off or
+	// hiding a job takes effect at once.
+	state, err := json.Marshal([]any{allowed.ProjectID, allowed.Revision, allowed.Index, allowed.RepositoryPublic, allowed.shown.sum, path, query.Encode()})
 	if err != nil {
 		return nil, err
 	}

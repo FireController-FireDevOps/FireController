@@ -64,6 +64,26 @@ const jobRequestersTableSQL = `CREATE TABLE job_requesters (
  FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
 )`
 
+// The jobs that signed-out visitors may see. A job without a row is hidden, so
+// one that nobody decided about never shows. See docs/public-site.md.
+const jobVisitorsTableSQL = `CREATE TABLE job_visitors (
+ project_id TEXT NOT NULL,
+ job_id TEXT NOT NULL,
+ PRIMARY KEY(project_id,job_id),
+ FOREIGN KEY(project_id,job_id) REFERENCES jobs(project_id,id) ON DELETE CASCADE
+) WITHOUT ROWID`
+
+// JobVisitorsStep upgrades jobs v27 to v28. Each job keeps what visitors saw
+// before, when the public page's settings listed the hidden ones. Remove it
+// after it is live.
+var JobVisitorsStep = []string{
+	jobVisitorsTableSQL,
+	`INSERT INTO job_visitors(project_id,job_id) SELECT j.project_id,j.id FROM jobs j WHERE NOT EXISTS(
+	 SELECT 1 FROM project_publications p, json_each(p.manifest_json,'$.visitors.hidden_jobs') h WHERE p.project_id=j.project_id AND h.value=j.id)`,
+	`UPDATE project_publications SET manifest_json=json_remove(manifest_json,'$.visitors.hidden_jobs') WHERE json_type(manifest_json,'$.visitors.hidden_jobs') IS NOT NULL`,
+	`UPDATE project_publications SET manifest_json=json_remove(manifest_json,'$.visitors') WHERE json_extract(manifest_json,'$.visitors')='{}'`,
+}
+
 // A user's reply with an empty message_id has not reached an agent yet: the
 // job had no assignee who could be sent it. The next assignee gets it.
 const jobQuestionRepliesTableSQL = `CREATE TABLE job_question_replies (

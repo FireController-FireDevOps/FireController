@@ -347,6 +347,7 @@ export interface Job {
   work?: JobWork;
   summary_revision?: number;
   asked_by?: QuestionUser;
+  show_visitors?: boolean;
 }
 
 export interface JobPublicSummary {
@@ -1752,7 +1753,7 @@ export const apiShapes = {
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
   InboxPage: { items: '[]@InboxItem', cursor: '?s', has_more: 'b' },
   InboxSnapshot: { inbox: '@InboxPage', event_cursor: 's' },
-  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', files: '?[]@JobFile', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i', asked_by: '?@QuestionUser' },
+  Job: { id: 's', project_id: 's', title: 's', brief: 's', worker_id: 's', status: 's', revision: 'i', created_at: 's', updated_at: 's', progress: '@JobProgress', checklist: '@JobChecklistSummary', notes: '@NotePage', blockers: '[]@JobBlocker', quiet_timeout_seconds: 'i', created_by: '?@JobWriter', instructions_by: '?@JobWriter', questions: '?[]@JobQuestion', files: '?[]@JobFile', finish: '?@JobFinish', work: '?@JobWork', summary_revision: '?i', asked_by: '?@QuestionUser', show_visitors: '?b' },
   JobBlocker: { id: 's', kind: 's', job_id: '?s', pull_number: '?i', worker_id: '?s', text: '?s', command_id: '?s', host: '?s', until: '?s' },
   JobChange: { job_id: 's', title: 's', body: 's', at: 's', at_is_latest_possible_start: '?b', size: '?s' },
   JobChanges: { project_id: 's', days: 'i', items: '[]@JobChange', truncated: '?b' },

@@ -174,7 +174,7 @@ func TestPublicSiteBundleKeepsVisitorSwitches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := publicsitemodel.Visitors{Project: true, Reviews: true, HostedFindings: true, CLIFindings: true, Changes: true, Jobs: true, Workers: true, HiddenJobs: []string{"job_" + strings.Repeat("b", 32)}}
+	want := publicsitemodel.Visitors{Project: true, Reviews: true, HostedFindings: true, CLIFindings: true, Changes: true, Jobs: true, Workers: true}
 	m := publicsite.Manifest{Slug: "restore-showcase", Presentation: current.Content.Presentation, Description: current.Content.Description, Visitors: &want}
 	publicSiteApply(t, f, m, 2, true)
 	bundle := restoreBundle(t, f)

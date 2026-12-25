@@ -162,6 +162,7 @@ func jobUpdateSchema() map[string]any {
 	properties["needs_check"] = needsCheckSchema()
 	properties["approved_work"] = approvedWorkSchema()
 	properties["asked_by"] = askedBySchema()
+	properties["show_visitors"] = showVisitorsSchema()
 	properties["check_off_reason"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 2000, "description": "With needs_check false: why this job no longer needs its check, such as being obsolete. It stays in the job's history."}
 	properties["result"] = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"delivered"},
 		"description": "What was delivered and how you checked it, once, at the end. Needed to finish a job. Leave how_checked out if nobody checked; the job then says so.",
@@ -193,6 +194,10 @@ func approvedWorkSchema() map[string]any {
 
 func askedBySchema() map[string]any {
 	return map[string]any{"type": "string", "maxLength": 128, "description": "The person who asked for this job, when one did: a name from people_list. Questions on the job go to them. Empty means nobody in particular."}
+}
+
+func showVisitorsSchema() map[string]any {
+	return map[string]any{"type": "boolean", "description": client.ShowVisitorsHint}
 }
 
 func needsCheckSchema() map[string]any {

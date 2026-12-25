@@ -203,6 +203,7 @@ var websiteOnlyRoutes = map[string]string{
 	"POST my-questions/{question_id}/answers":                "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"GET jobs/{job_id}/files/{file_id}/view":                 "by design: what the website's pictures and frames load; agents read the file itself (docs/job-files.md)",
 	"POST my-profile":                                        "by design: only the signed-in user has these; agents read names with people_list (docs/job-questions.md)",
+	"PUT jobs/{job_id}/visitors":                             "by design: agents set show_visitors with job_update (docs/job-state.md)",
 	"GET question-devices":                                   "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices":                                  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
 	"POST question-devices/{device_id}/remove":               "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
