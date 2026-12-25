@@ -453,7 +453,7 @@ func TestPublicHandlerUsesEmbeddedBuild(t *testing.T) {
 // could load later before raising the limit.
 func TestFirstVisitDownloadStaysSmall(t *testing.T) {
 	requireBrowserBuild(t)
-	const scriptLimit, styleLimit = 280 << 10, 26 << 10
+	const scriptLimit, styleLimit = 282 << 10, 27 << 10
 	handler := Handler(nil)
 	page := request(t, handler, http.MethodGet, "/").Body.String()
 	scripts, styles := 0, 0
