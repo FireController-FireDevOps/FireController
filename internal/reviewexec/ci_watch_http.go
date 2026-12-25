@@ -210,13 +210,13 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if mergeGateHoldRequested(r) {
-		heads := map[int64]string{}
+		pulls := map[int64]gateHoldPull{}
 		for _, item := range result.Targets {
 			if slices.ContainsFunc(item.Checks, func(c SourceCIContext) bool { return gateUnsettled(c.Context, c.State) }) {
-				heads[item.PullNumber] = item.ObservedHeadSHA
+				pulls[item.PullNumber] = gateHoldPull{head: item.ObservedHeadSHA, base: item.BaseRef, delivery: item.GateRef}
 			}
 		}
-		holds := e.readMergeGateHolds(r.Context(), scope, heads)
+		holds := e.readMergeGateHolds(r.Context(), scope, pulls)
 		for i := range result.Targets {
 			result.Targets[i].MergeGateHold = holds[result.Targets[i].PullNumber]
 		}

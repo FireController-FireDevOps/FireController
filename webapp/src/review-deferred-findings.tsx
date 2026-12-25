@@ -7,6 +7,7 @@ import { EditorialMarkdown } from './editorial-markdown';
 import { RelativeTime } from './relative-time';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
 import { retryOverloaded } from './read-retry';
+import { Chip } from './chip';
 import './review-deferred-findings.css';
 
 export type ReviewDeferredOptions = { pullNumber?: number; cursor?: string; limit?: number };
@@ -43,7 +44,7 @@ function DeferredRow({ item }: { item: ReviewDeferredFinding }) {
         <summary className="review-routed-row">
           <span className="review-routed-item-heading">
             <span className="review-deferred-title">{item.title || 'Deferred finding'}</span>
-            <span className="review-routed-state">Deferred</span>
+            <Chip tone="later">Deferred</Chip>
           </span>
         </summary>
         <div className="review-routed-expanded">
@@ -129,7 +130,7 @@ function DeferredList({ number }: { number?: number }) {
   if (terminal) return notice;
   return (
     <>
-      <p className="review-routed-empty">
+      <p className="empty-line">
         Real findings left for later. They never block a PR. To revisit a native decision, change it to accepted in its
         review workflow. To revisit an imported decision, update its source observation instead.
       </p>
@@ -151,10 +152,12 @@ function DeferredList({ number }: { number?: number }) {
             ))}
           </ul>
         ) : (
-          <p className="review-routed-empty">No deferred findings.</p>
+          <p className="empty-line">No deferred findings.</p>
         )
       ) : (
-        <p role="status">Loading deferred findings…</p>
+        <p className="empty-line" role="status">
+          Loading deferred findings…
+        </p>
       )}
       {(paging.number > 1 || page?.has_more) && (
         <Pager

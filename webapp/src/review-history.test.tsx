@@ -439,7 +439,7 @@ describe('per-PR inline retained review history', () => {
     expect(html).not.toContain('Review warnings');
     // What nobody needs at a glance waits, closed, below the findings.
     expect(html.indexOf('Run details')).toBeGreaterThan(html.indexOf('review-finding-compact'));
-    expect(html).toContain('<details class="review-guide review-guide-folded review-run-record"><summary>');
+    expect(html).toContain('<details class="review-guide fold review-run-record"><summary>');
   });
   it('puts what to doubt about a review above everything else', () => {
     const base = detail(run('doubtful', 'hosted'));

@@ -601,6 +601,7 @@ var baselineSchema = []string{
  snapshot_id TEXT NOT NULL,
  FOREIGN KEY (project_id, snapshot_id) REFERENCES review_snapshots(project_id, snapshot_id)
 )`,
+	reviewPullTextsTableSQL,
 	`CREATE TABLE review_pull_versions (
  project_id TEXT NOT NULL,
  number INTEGER NOT NULL CHECK (number > 0 AND number <= 2147483647),
@@ -616,7 +617,7 @@ var baselineSchema = []string{
  run_count INTEGER NOT NULL CHECK (run_count >= 0),
  attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
  recent_runs_json TEXT NOT NULL,
- latest_attempts_json TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(metadata_json AS BLOB)) <= 512),
+ latest_attempts_json TEXT NOT NULL, metadata_json TEXT NOT NULL DEFAULT '{}' CHECK (length(CAST(metadata_json AS BLOB)) <= 512), ` + reviewPullRunsTextColumnSQL + `, ` + reviewPullAttemptsTextColumnSQL + `,
  PRIMARY KEY (project_id,number,version_revision),
  FOREIGN KEY (project_id,version_revision) REFERENCES review_snapshots(project_id,revision) ON UPDATE NO ACTION ON DELETE NO ACTION
 )`,
@@ -1013,6 +1014,7 @@ var baselineSchema = []string{
 	`CREATE TABLE review_automatic_selections(selection_id TEXT PRIMARY KEY REFERENCES review_selections(id),project_id TEXT NOT NULL REFERENCES projects(id),scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),basis_sha256 TEXT NOT NULL CHECK(length(basis_sha256)=64),settled_basis_sha256 TEXT NOT NULL DEFAULT '',pull_number INTEGER NOT NULL DEFAULT 0 CHECK(pull_number BETWEEN 0 AND 2147483647),pull_basis_sha256 TEXT NOT NULL DEFAULT '',actor_id TEXT NOT NULL,worker_id TEXT NOT NULL,credential_id TEXT NOT NULL,UNIQUE(project_id,basis_sha256))`,
 	reviewAutoEnrollTableSQL,
 	reviewMergeCIPassesTableSQL,
+	reviewCIGateOnlyFailuresTableSQL,
 	`CREATE TABLE review_queue_priority (project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),revision INTEGER NOT NULL CHECK(revision>0),pulls_json TEXT NOT NULL)`,
 	`CREATE TABLE review_intent_rebindings(successor_operation_id TEXT PRIMARY KEY REFERENCES review_operations(id),predecessor_operation_id TEXT NOT NULL UNIQUE REFERENCES review_operations(id),root_operation_id TEXT NOT NULL REFERENCES review_operations(id),project_id TEXT NOT NULL REFERENCES projects(id),intent_created_at TEXT NOT NULL,not_before TEXT NOT NULL,cli_exhaustions INTEGER NOT NULL CHECK(cli_exhaustions BETWEEN 0 AND 3),source_retries INTEGER NOT NULL CHECK(source_retries BETWEEN 0 AND 3),depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 1000),rebound_at TEXT NOT NULL,source_json TEXT NOT NULL CHECK(length(CAST(source_json AS BLOB))<=4096),CHECK(successor_operation_id<>predecessor_operation_id))`,
 	`CREATE TABLE review_hosted_continuations(root_attempt TEXT PRIMARY KEY REFERENCES review_execution_attempts(id),project_id TEXT NOT NULL REFERENCES projects(id),root_operation TEXT NOT NULL UNIQUE REFERENCES review_operations(id),release_revision INTEGER NOT NULL CHECK(release_revision>2),capture_sha256 TEXT NOT NULL,anchor_json TEXT NOT NULL,scheduling_revision INTEGER NOT NULL CHECK(scheduling_revision>0),configuration_revision INTEGER NOT NULL CHECK(configuration_revision>0),policy_revision INTEGER NOT NULL CHECK(policy_revision>0),accepted_sequence INTEGER NOT NULL CHECK(accepted_sequence>0),not_before TEXT NOT NULL,child_selection TEXT UNIQUE REFERENCES review_selections(id),child_operation TEXT UNIQUE REFERENCES review_operations(id),CHECK(child_operation IS NULL OR child_selection IS NOT NULL))`,
@@ -1148,6 +1150,8 @@ var baselineSchema = []string{
 	`CREATE INDEX review_activity_project_time ON review_activity_current(project_id,kind,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
 	`CREATE INDEX review_activity_pull_time ON review_activity_current(project_id,kind,pull_number,finish_seconds,finish_nanos) WHERE finish_seconds IS NOT NULL`,
 	`CREATE INDEX review_pull_versions_snapshot ON review_pull_versions(project_id,version_revision)`,
+	reviewPullRunsTextIndexSQL,
+	reviewPullAttemptsTextIndexSQL,
 	`CREATE INDEX review_run_versions_snapshot ON review_run_versions(project_id,version_revision)`,
 	`CREATE INDEX review_attempt_versions_snapshot ON review_attempt_versions(project_id,version_revision)`,
 	`CREATE INDEX review_retired_versions_snapshot ON review_retired_versions(project_id,version_revision)`,
@@ -1361,8 +1365,8 @@ var baselineSchema = []string{
  INSERT OR IGNORE INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) SELECT project_id,target_pull_number,id FROM review_finding_routes WHERE id=OLD.route_id UNION SELECT project_id,target_pull_number,route_id FROM review_route_policy_facts WHERE route_id=OLD.route_id UNION SELECT project_id,target_pull_number,id FROM review_finding_routes WHERE id=NEW.route_id UNION SELECT project_id,target_pull_number,route_id FROM review_route_policy_facts WHERE route_id=NEW.route_id; END`,
 	`CREATE TRIGGER review_route_policy_dirty_review_finding_route_revisions_delete AFTER DELETE ON review_finding_route_revisions BEGIN
  INSERT OR IGNORE INTO review_route_policy_invalidations(project_id,target_pull_number,route_id) SELECT project_id,target_pull_number,id FROM review_finding_routes WHERE id=OLD.route_id UNION SELECT project_id,target_pull_number,route_id FROM review_route_policy_facts WHERE route_id=OLD.route_id; END`,
-	`CREATE VIEW review_pulls AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,c.position AS position,c.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_current_pulls c ON c.project_id=s.project_id CROSS JOIN review_pull_memberships m ON c.project_id=m.project_id AND c.number=m.number AND c.start_revision=m.start_revision AND c.position=m.position CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,m.position AS position,m.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_pull_memberships m ON m.project_id=s.project_id AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`,
-	`CREATE VIEW review_queue_pulls AS SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN c.position ELSE q.key END AS position,c.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_workspace w ON w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id CROSS JOIN review_queue_snapshots qs ON qs.project_id=s.project_id AND qs.snapshot_id=s.snapshot_id CROSS JOIN review_queue_versions qv ON qv.project_id=qs.project_id AND qv.id=qs.queue_version CROSS JOIN json_each(qv.queue_json) q LEFT JOIN metadata legacy ON legacy.key='review_queue_membership:legacy_positions:'||s.project_id CROSS JOIN review_current_pulls c ON c.project_id=s.project_id AND c.number=q.value CROSS JOIN review_pull_memberships m ON c.project_id=m.project_id AND c.number=m.number AND c.start_revision=m.start_revision AND c.position=m.position CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision UNION ALL SELECT s.project_id AS project_id,s.snapshot_id AS snapshot_id,CASE WHEN s.revision<=CAST(legacy.value AS INTEGER) THEN m.position ELSE q.key END AS position,m.number AS number,v.title AS title,v.state AS state,v.head_sha AS head_sha,v.base_ref AS base_ref,v.base_sha AS base_sha,v.ci_state AS ci_state,v.mergeability AS mergeability,v.complete AS complete,v.run_count AS run_count,v.attempt_count AS attempt_count,v.recent_runs_json AS recent_runs_json,v.latest_attempts_json AS latest_attempts_json,v.metadata_json AS metadata_json FROM review_snapshots s CROSS JOIN review_queue_snapshots qs ON qs.project_id=s.project_id AND qs.snapshot_id=s.snapshot_id CROSS JOIN review_queue_versions qv ON qv.project_id=qs.project_id AND qv.id=qs.queue_version CROSS JOIN json_each(qv.queue_json) q LEFT JOIN metadata legacy ON legacy.key='review_queue_membership:legacy_positions:'||s.project_id CROSS JOIN review_pull_memberships m ON m.project_id=s.project_id AND m.number=q.value AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision) CROSS JOIN review_pull_versions v ON m.project_id=v.project_id AND m.number=v.number AND m.version_revision=v.version_revision WHERE NOT EXISTS(SELECT 1 FROM review_workspace w WHERE w.project_id=s.project_id AND w.snapshot_id=s.snapshot_id)`,
+	reviewPullsViewSQL,
+	reviewQueuePullsViewSQL,
 }
 
 // baselineDomainVersions is the schema version recorded for each storage domain.
@@ -1418,13 +1422,13 @@ var baselineDomainVersions = map[string]int{
 	"review_round_adoption":             1,
 	"review_rounds":                     6,
 	"review_route_policy":               3,
-	"review_scheduling":                 4,
+	"review_scheduling":                 5,
 	"review_selection":                  1,
 	"review_selection_decision_history": 1,
 	"review_source_refresh":             3,
 	"review_source_refusals":            4,
 	"review_source_retries":             2,
-	"reviews":                           14,
+	"reviews":                           15,
 	"worker_retirements":                1,
 }
 
@@ -1498,6 +1502,14 @@ const reviewMergeCIPassesTableSQL = `CREATE TABLE review_merge_ci_passes(project
 // MergeCIPassStep upgrades review_scheduling v3 to v4. Remove it after it is
 // live.
 var MergeCIPassStep = []string{reviewMergeCIPassesTableSQL}
+
+// review_ci_gate_only_failures names the PR heads whose stored CI failure is
+// only FireController's own review gate, so the head's real CI is not red.
+const reviewCIGateOnlyFailuresTableSQL = `CREATE TABLE review_ci_gate_only_failures(project_id TEXT NOT NULL REFERENCES projects(id),pull_number INTEGER NOT NULL CHECK(pull_number BETWEEN 1 AND 2147483647),head_sha TEXT NOT NULL CHECK(length(head_sha)=40),PRIMARY KEY(project_id,pull_number))`
+
+// CIGateOnlyFailureStep upgrades review_scheduling v4 to v5. Remove it after it
+// is live.
+var CIGateOnlyFailureStep = []string{reviewCIGateOnlyFailuresTableSQL}
 
 // started_ahead_json lists the PRs ahead in the queue that a review started
 // before because their check took longer than the two-minute limit.

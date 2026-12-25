@@ -83,7 +83,7 @@ function PendingNotes({ scope, initialPage }: { scope: NoteScope; initialPage?: 
         ) : page?.items.length ? (
           <ContextualNoteRows notes={page.items} home={home} />
         ) : (
-          <p className="contextual-notes-empty">No pending notes on this page.</p>
+          <p className="empty-line">No pending notes on this page.</p>
         )}
       </ReadState>
       {(paging.number > 1 || (page && (page.items.length > 0 || page.has_more))) && (

@@ -9,8 +9,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// The review_scheduling 3 to 4 step adds the CI pass table exactly as the
-// baseline creates it, and keeps the scheduling rows already there.
+// The review_scheduling 3 to 4 and 4 to 5 steps add the CI pass tables exactly
+// as the baseline creates them, and keep the scheduling rows already there.
 func TestMigrateAddsMergeCIPassTable(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
 	var stdout, stderr bytes.Buffer
@@ -21,7 +21,7 @@ func TestMigrateAddsMergeCIPassTable(t *testing.T) {
 	schema := func(db *sql.DB) string {
 		t.Helper()
 		var text string
-		if err := db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='review_merge_ci_passes'`).Scan(&text); err != nil {
+		if err := db.QueryRow(`SELECT group_concat(sql,char(10)) FROM (SELECT sql FROM sqlite_schema WHERE name IN ('review_merge_ci_passes','review_ci_gate_only_failures') ORDER BY name)`).Scan(&text); err != nil {
 			t.Fatal(err)
 		}
 		return text
@@ -31,7 +31,7 @@ func TestMigrateAddsMergeCIPassTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	baseline := schema(db)
-	if _, err := db.Exec(`DROP TABLE review_merge_ci_passes;
+	if _, err := db.Exec(`DROP TABLE review_merge_ci_passes; DROP TABLE review_ci_gate_only_failures;
 		UPDATE metadata SET value='3' WHERE key='schema:review_scheduling';
 		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture')`); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestMigrateAddsMergeCIPassTable(t *testing.T) {
 	if err := db.QueryRow(`SELECT (SELECT value FROM metadata WHERE key='schema:review_scheduling'),(SELECT count(*) FROM projects),(SELECT count(*) FROM review_merge_ci_passes)`).Scan(&version, &after, &rows); err != nil {
 		t.Fatal(err)
 	}
-	if version != "4" || after != before || rows != 0 {
+	if version != "5" || after != before || rows != 0 {
 		t.Fatalf("review_scheduling v%s, projects %d->%d, pass rows %d", version, before, after, rows)
 	}
 }

@@ -71,6 +71,8 @@ try {
   const handle = 'packaged-smoke';
   const home = '/projects/' + handle;
   const reviewsPath = home + '/reviews';
+  // On a phone the Review queue tab opens at the queue's head, below the banner.
+  const queueTabPath = () => reviewsPath + (page.viewportSize().width <= 650 ? '#review-queue-head' : '');
   const bindingKey = 'firecontroller.browser-session.v1';
   const loginAuthority = async (loginResponse, allowWrites, canEditPresentation) => {
     const posted = loginResponse.request().postDataJSON();
@@ -342,7 +344,7 @@ try {
     }
     else if (url.pathname === prefix + '/browser-session/renew' && request.method() === 'POST') { sessionRenewals++; if (request.postData() !== '{}' || request.headers()['authorization'] || request.headers()['x-fc-instance'] !== config.instance) forbiddenWrites++; }
     else if (url.pathname === prefix + '/browser-session' && request.method() === 'DELETE') {sessionDeletes++;if(phase==='renewal-missing-cookie')retainAuthEvent({kind:'delete-request',deletes:sessionDeletes,terminal_all:terminalResponsesAll,control_enabled:controlledAccessFailure});}
-    else if (explicitActions && ((request.method() === 'POST' && url.pathname === prefix + '/messages') || (request.method() === 'PUT' && [prefix + '/presentation', prefix + '/settings/settings.review.automatic_hosted'].includes(url.pathname)))) actionWrites++;
+    else if (explicitActions && ((request.method() === 'POST' && url.pathname === prefix + '/messages') || (request.method() === 'PUT' && [prefix + '/presentation', prefix + '/roles/smoke-owner', prefix + '/workers/' + config.worker + '/role-brief', prefix + '/settings/settings.review.automatic_hosted'].includes(url.pathname)))) actionWrites++;
     else forbiddenWrites++;
   });
   page.on('requestfailed', request => {
@@ -840,6 +842,9 @@ try {
   checkpoint = 'builder-details';
   await listedWorker('Builder').click();
   await openBuilderSection('About');
+  checkpoint = 'roles-readonly';
+  await page.locator('.project-roles').getByText('review-queue-owner',{exact:true}).waitFor();
+  await expect(page.getByRole('button',{name:/^(?:Move to this worker|Assign role|Write role brief)$/u})).toHaveCount(0);
   checkpoint = 'pause-default';
   await page.getByText('No pause reason recorded.', {exact:true}).waitFor();
   checkpoint = 'primary-existing';
@@ -960,7 +965,7 @@ try {
   beginPhase('live-reviews');
   checkpoint = 'reviews-open';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
-  await expect(page).toHaveURL(config.origin + reviewsPath);
+  await expect(page).toHaveURL(config.origin + queueTabPath());
   await expect(page.locator('.delivery-lanes')).toHaveCount(0);
   checkpoint = 'unconfigured';
   await page.locator('#review-queue').getByRole('heading', {name:'No review queue yet', exact:true}).waitFor();
@@ -1173,7 +1178,7 @@ try {
   await expect(page.locator('.delivery-lanes')).toBeVisible();
   await expect(page.locator('#review-queue')).toHaveCount(0);
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Review queue', exact:true}).click();
-  await expect(page).toHaveURL(config.origin + reviewsPath);
+  await expect(page).toHaveURL(config.origin + queueTabPath());
   await expect(page.locator('.delivery-lanes')).toHaveCount(0);
   checkpoint = 'queue-heading';
   const deliveryQueue = page.locator('#review-queue');
@@ -1483,7 +1488,7 @@ try {
   await expect.poll(() => {
     const url = new URL(page.url());
     return url.pathname + url.hash;
-  }).toBe(reviewsPath);
+  }).toBe(queueTabPath());
   checkpoint = 'reload-head-spa';
   await page.getByRole('navigation', {name:'Project navigation'}).getByRole('link', {name:'Delivery', exact:true}).click();
   await jump.click();
@@ -1772,6 +1777,21 @@ try {
 
   beginPhase('explicit-actions-send'); checkpoint = 'composer-open';
   await openBuilderSection('About');
+  checkpoint = 'role-assign';
+  const roles = page.locator('.project-roles');
+  await roles.getByLabel('Give this worker a role',{exact:true}).fill('smoke-owner');
+  const roleSaved = page.waitForResponse(r=>r.request().method()==='PUT' && new URL(r.url()).pathname===prefix+'/roles/smoke-owner');
+  await roles.getByRole('button',{name:'Assign role',exact:true}).click();
+  need((await roleSaved).status()===200);
+  await roles.getByRole('listitem').filter({hasText:'smoke-owner'}).getByRole('button',{name:'Vacate',exact:true}).waitFor();
+  checkpoint = 'role-brief';
+  await page.getByRole('button',{name:'Write role brief',exact:true}).click();
+  await page.getByLabel('Who this worker is and how it works',{exact:true}).fill('Smoke role brief <literal>');
+  const briefSaved = page.waitForResponse(r=>r.request().method()==='PUT' && new URL(r.url()).pathname===prefix+'/workers/'+config.worker+'/role-brief');
+  await page.getByRole('button',{name:'Save role brief',exact:true}).click();
+  need((await briefSaved).status()===200);
+  await page.locator('.worker-role-brief-body').getByText('Smoke role brief <literal>',{exact:true}).waitFor();
+  checkpoint = 'composer-open';
   await page.getByRole('button',{name:'Send as Builder',exact:true}).click();
   checkpoint = 'recipient';
   await page.getByLabel('Recipient worker ID',{exact:true}).fill(config.other_worker);
@@ -1937,7 +1957,7 @@ try {
   checkpoint = 'action-counters';
   // Sign-out clears the tab first; its session DELETE follows under the cookie lock.
   await expect.poll(() => sessionDeletes, {timeout:5000}).toBe(2);
-  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===7 && forbiddenWrites===0 && errors===0 && external===0);
+  need(sessionPosts===2 && sessionDeletes===2 && sessionRenewals===4 && actionWrites===9 && forbiddenWrites===0 && errors===0 && external===0);
 
   beginPhase('renewal-missing-cookie'); checkpoint = 'root-form';
   // Signout stays on the same friendly project, already selected for login.
@@ -1995,7 +2015,7 @@ try {
   checkpoint = 'storage';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   checkpoint = 'counters';
-  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0);
+  need(terminalResponses > 0 && sessionRenewals === 4 && actionWrites === 9 && forbiddenWrites === 0 && errors === 0 && external === 0);
   await authSnapshot('cleanup-complete');
 
   beginPhase('progress-access-ended'); checkpoint = 'isolated-progress-refusal';
@@ -2016,7 +2036,7 @@ try {
   await expect.poll(() => sessionDeletes).toBe(4);
   await page.getByRole('button', {name:'Connect to project',exact:true}).waitFor();
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
-  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 7 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
+  need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 9 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
 
   beginPhase('cleanup'); operation = 'cleanup'; checkpoint = 'context-close'; publishProgress();
   await context.close();

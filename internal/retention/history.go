@@ -29,6 +29,9 @@ var historyKinds = []historyKind{
 
 const findingTextOrphan = `review_finding_texts.project_id=? AND NOT EXISTS(SELECT 1 FROM review_finding_versions v WHERE v.project_id=review_finding_texts.project_id AND v.run_id=review_finding_texts.run_id AND v.source_finding_id=review_finding_texts.source_finding_id AND v.text_revision=review_finding_texts.text_revision)`
 
+// A pull text is shared by any versions of its project.
+const pullTextOrphan = `review_pull_texts.project_id=? AND NOT EXISTS(SELECT 1 FROM review_pull_versions v WHERE v.recent_runs_text=review_pull_texts.id) AND NOT EXISTS(SELECT 1 FROM review_pull_versions v WHERE v.latest_attempts_text=review_pull_texts.id)`
+
 var versionTables = []string{"review_finding_versions", "review_run_versions", "review_attempt_versions", "review_pull_versions"}
 
 type historyReader interface {
@@ -382,9 +385,12 @@ func pruneHistoryProject(ctx context.Context, p *pass, refs historyReferences, p
 	if err := pruneActiveQueueProjections(ctx, p, project, floor); err != nil {
 		return historyFailure("active_queue_projection", err)
 	}
-	// A finding text row lives while any retained version still names it. A
+	// A text row lives while any retained version still names it. A
 	// dry run deletes no versions, so it reports only already orphaned text.
 	if err := p.delete(ctx, "review_finding_texts", findingTextOrphan, project); err != nil {
+		return historyFailure("version_delete", err)
+	}
+	if err := p.delete(ctx, "review_pull_texts", pullTextOrphan, project); err != nil {
 		return historyFailure("version_delete", err)
 	}
 	if err := pruneHistorySnapshots(ctx, p, refs, project, fence); err != nil {

@@ -50,6 +50,10 @@ func (e *Engine) QueueGitHubHint(ctx context.Context, hint githubhook.Hint) erro
 	if hint.RepositoryID <= 0 || !hint.Metadata && !hint.CI || len(hint.PullNumbers) > 100 || hint.HeadSHA != "" && !sha.MatchString(hint.HeadSHA) {
 		return nil
 	}
+	// Merged or refused hints must still wake a reader waiting for this run.
+	if hint.CompletedRunID > 0 {
+		e.actionsRunWaits.wake(actionsRunKey{hint.RepositoryID, hint.CompletedRunID})
+	}
 	q := &e.webhookHints
 	key := webhookHintKey(hint)
 	q.mu.Lock()

@@ -383,7 +383,7 @@ func TestPackagedReviewArchiveSmoke(t *testing.T) {
 	changed := map[string]int{
 		"review_snapshots": 1, "review_workspace": 0,
 		"review_queue_versions": 1, "review_queue_snapshots": 1,
-		"review_pull_versions": 7, "review_pull_memberships": 7, "review_current_pulls": 6,
+		"review_pull_versions": 7, "review_pull_texts": 3, "review_pull_memberships": 7, "review_current_pulls": 6,
 		"review_run_versions": 2, "review_run_memberships": 2, "review_current_runs": -121, "review_finding_versions": 2, "review_finding_texts": 2,
 		"review_attempt_versions": 1, "review_attempt_memberships": 1, "review_current_attempts": -122,
 		"review_current_totals": 6, "review_current_attempt_order": -122, "review_current_run_order": -121,

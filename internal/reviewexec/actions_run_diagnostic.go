@@ -48,6 +48,8 @@ type ActionsRunDiagnostic struct {
 	Capacity     string                    `json:"capacity"`
 	Completeness string                    `json:"completeness"`
 	Jobs         []ActionsRunDiagnosticJob `json:"jobs"`
+	// TimedOut marks a requested wait that ended before the run did.
+	TimedOut bool `json:"timed_out,omitempty"`
 }
 type actionsRunDiagnosticReader interface {
 	ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error)
@@ -137,7 +139,7 @@ func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts review
 		if err != nil {
 			return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 		}
-		if len(raw)+1 <= actionsDiagnosticBytes {
+		if len(raw)+1+len(`,"timed_out":true`) <= actionsDiagnosticBytes {
 			return out, nil
 		}
 		if len(out.Jobs) == 0 {

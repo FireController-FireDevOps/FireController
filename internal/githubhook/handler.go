@@ -56,6 +56,9 @@ type Hint struct {
 	// in progress. Any required check it produces reports itself, so it
 	// cannot move a verdict already known for the same comparison.
 	Progress bool
+	// CompletedRunID is the workflow run a completed event reports, or zero.
+	// It only wakes readers waiting for that run; they read the run afresh.
+	CompletedRunID int64
 }
 type Callback func(context.Context, Hint) error
 

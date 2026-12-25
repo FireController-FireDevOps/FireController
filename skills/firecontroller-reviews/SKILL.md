@@ -28,7 +28,7 @@ How to decide a finding:
 - **Routed:** a valid finding still needs fixing and you won't fix it here. Route it (`reviews route-create` / `review_finding_route`); leave it unassigned unless the PR that should fix it is obvious. Unassigned is normal, so don't stop to pick a target.
 - **Deferred:** real, but for later. It waits on its own list and never blocks the PR. Major findings are never deferred, and FireController refuses it.
 
-Give every decision a reason. Decide own findings with `reviews decide` / `review_finding_decide` and record their fixes with `reviews fix` / `review_finding_fix`; decide routes with `reviews route-decide` / `review_route_decide` and record their fixes with `reviews route-fix` / `review_route_fix`.
+Give every decision a reason. Decide own findings with `reviews decide` / `review_finding_decide` and record their fixes, once pushed and without waiting for CI, with `reviews fix` / `review_finding_fix`; decide routes with `reviews route-decide` / `review_route_decide` and record their fixes the same way with `reviews route-fix` / `review_route_fix`.
 
 For optional automatic Hosted scheduling or pausing new reviews on a PR, load [scheduling controls](../../docs/review-scheduling.md). These are explicit project/PR controls, separate from ordinary requests and worker pauses.
 
@@ -44,7 +44,7 @@ Ordinary explicit PR work automatically follows review-ready and PR merge/close 
 
 - **While one is running,** prepare fixes locally. Push them, or retarget the PR, after it finishes. A push changes the head, and the provider can drop the review.
 - **When it finishes,** read every unresolved thread, current and outdated, on all pages, plus the latest summary, before judging CI. Check findings that appear only in the summary or outside the diff too.
-- **Resolve a thread** once its fix is in, or once a decision not to fix it here is recorded. An accepted finding stays open until its fix lands. Leave threads people wrote for them to close.
+- **Resolve a thread** once its fix is in, or once a decision not to fix it here is recorded. An accepted finding stays open until its fix is pushed. Leave threads people wrote for them to close.
 - **Don't comment in CodeRabbit's threads.** Comments use up an hourly chat limit the whole account shares, and FireController needs it to ask about allowance.
 - **Ask for another full review** only when current findings are handled and none is running or rate limited. Handle requests already posted before asking for new ones.
 - **Draft means not ready for review.** Put a PR back in draft (`gh pr ready --undo`) when you start adding something new to it. Fixing review findings, however big, doesn't count. Mark it ready once everything it's meant to do is in; passing checks alone don't make it ready. Don't hold a finished PR in draft to wait for CI: reviews run alongside it and don't start on a draft. If substantial new work lands after its reviews finish, you may suggest another round to the user. Don't add one yourself or hold the PR for it. Fixes to findings don't count.

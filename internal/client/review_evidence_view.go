@@ -1,6 +1,8 @@
 package client
 
 import (
+	"fmt"
+	"html"
 	"regexp"
 	"strings"
 )
@@ -42,13 +44,86 @@ var (
 	extraBlankLines  = regexp.MustCompile(`\n{3,}`)
 )
 
+// htmlItemParts are the pieces of a finding CodeRabbit wrote as one HTML list
+// item with a <div> per paragraph (FireController #236, 24 Dec 2026).
+var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
+	`|<pre><code(?: class="language-([\w-]+)")?>(.*?)</code></pre>` +
+	`|<a href="([^"<>\s]+)">([^<>]*)</a>` +
+	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
+
+// unwrapHTMLItem writes only that exact shape as the Markdown CodeRabbit's
+// other findings use. Escaped tags in the prose stay as the text they stand for.
+func unwrapHTMLItem(detail string) string {
+	if !strings.HasPrefix(detail, "<li><div>") {
+		return detail
+	}
+	var out strings.Builder
+	from := 0
+	list, item := "", 0 // the open list's tag, and how many items it has so far
+	for _, m := range htmlItemParts.FindAllStringSubmatchIndex(detail, -1) {
+		out.WriteString(detail[from:m[0]])
+		from = m[1]
+		switch part := detail[m[0]:m[1]]; {
+		case strings.HasPrefix(part, "```"):
+			out.WriteString(part)
+		case m[4] >= 0:
+			language, body := "", strings.TrimSuffix(html.UnescapeString(detail[m[4]:m[5]]), "\n")
+			if m[2] >= 0 {
+				language = detail[m[2]:m[3]]
+			}
+			fence := "```"
+			for strings.Contains(body, fence) {
+				fence += "`"
+			}
+			out.WriteString("\n\n" + fence + language + "\n" + body + "\n" + fence + "\n\n")
+		case m[6] >= 0:
+			out.WriteString("[" + html.UnescapeString(detail[m[8]:m[9]]) + "](" + html.UnescapeString(detail[m[6]:m[7]]) + ")")
+		case part[0] == '&':
+			out.WriteString(html.UnescapeString(part))
+		default:
+			part = strings.TrimSpace(part)
+			switch tag := strings.Trim(part, "</>"); tag {
+			case "ol", "ul":
+				if list, item = tag, 0; part[1] == '/' {
+					list = ""
+				}
+				out.WriteString("\n\n")
+			case "li":
+				switch {
+				case list == "":
+					out.WriteString("\n\n")
+				case part[1] == '/':
+					out.WriteString("\n")
+				case list == "ol":
+					item++
+					fmt.Fprintf(&out, "%d. ", item)
+				default:
+					out.WriteString("- ")
+				}
+			case "strong":
+				out.WriteString("**")
+			case "em":
+				out.WriteString("_")
+			case "code":
+				out.WriteString("`")
+			default:
+				out.WriteString("\n\n")
+			}
+		}
+	}
+	out.WriteString(detail[from:])
+	return out.String()
+}
+
 // CompactFindingDetail drops only provider presentation that repeats or
 // decorates the finding: CodeRabbit's agent-prompt block (a restatement of the
-// same finding), HTML comments and icon markup. The finding prose is kept.
+// same finding), HTML comments, icon markup and the HTML around a list-item
+// finding. The finding prose is kept.
 func CompactFindingDetail(detail string) string {
 	out := agentPromptBlock.ReplaceAllString(detail, "")
 	out = htmlComment.ReplaceAllString(out, "")
 	out = pictureTag.ReplaceAllString(out, "")
+	out = unwrapHTMLItem(strings.TrimSpace(out))
 	out = extraBlankLines.ReplaceAllString(out, "\n\n")
 	return strings.TrimSpace(out)
 }
@@ -79,7 +154,7 @@ func ViewReviewEvidence(e ReviewEvidence, o ReviewEvidenceViewOptions) ReviewEvi
 	}
 	info.Note = "Finding indexes are the stored zero-based indexes used by decide/fix calls."
 	if o.Compact {
-		info.Note += " Compact view: CodeRabbit agent-prompt blocks, HTML comments and icons are left out of detail and reviewed_files is empty; read without compact for the full stored text."
+		info.Note += " Compact view: CodeRabbit agent-prompt blocks, HTML comments, icons and wrapper HTML are left out of detail and reviewed_files is empty; read without compact for the full stored text."
 	}
 	e.Capture.Findings = page
 	if o.Compact {

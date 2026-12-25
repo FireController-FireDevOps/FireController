@@ -69,6 +69,9 @@ func TestBrowserSessionMutationAllowlistDoesNotGrowWithOtherHandlers(t *testing.
 		{"POST", "health/issues/health_issue_invalid/resolve", false},
 		{"POST", "health/issues/health_issue_0123456789abcdef0123456789abcdef/resolve/extra", false},
 		{"PUT", "health/issues/health_issue_0123456789abcdef0123456789abcdef/resolve", false},
+		{"PUT", "roles/coordinator", true}, {"PUT", "roles/Coordinator", false}, {"PUT", "roles", false}, {"PUT", "roles/coordinator/history", false}, {"POST", "roles/coordinator", false}, {"DELETE", "roles/coordinator", false},
+		{"PUT", "workers/worker_123/role-brief", true}, {"PUT", "workers/worker_123/role-brief/extra", false}, {"POST", "workers/worker_123/role-brief", false}, {"PUT", "workers/worker_123", false},
+		{"PUT", "workers/worker_123/pause", false}, {"PUT", "workers/worker_123/primary-job", false}, {"PUT", "workers/worker_123/wake-location", false},
 		{"POST", "health/test-push", false}, {"PUT", "health/settings", false},
 	} {
 		r := httptest.NewRequest(test.method, "http://localhost/api/v1/projects/project/"+test.tail, nil)

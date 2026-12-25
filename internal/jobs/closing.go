@@ -36,6 +36,14 @@ const maxDropNoteBytes = 1000
 // Older clients refuse fields they don't know.
 const jobClosingHeader = "X-FC-Job-Closing"
 
+// closedAtSQL is when the closed job j was last closed: the first edit after it
+// was last open. Every edit's event holds the status it left, so this also
+// works for jobs closed before job_log, and a later edit doesn't move the job.
+// An imported job has no such event until it is edited.
+const closedAtSQL = `coalesce((SELECT e.created_at FROM events e WHERE e.project_id=j.project_id AND e.resource_id=j.id AND e.event_type IN ('job.created','job.updated')
+	AND e.revision>coalesce((SELECT o.revision FROM events o WHERE o.project_id=j.project_id AND o.resource_id=j.id AND o.event_type IN ('job.created','job.updated')
+		AND json_extract(o.payload_json,'$.status')<>'completed' ORDER BY o.revision DESC LIMIT 1),0) ORDER BY e.revision LIMIT 1),j.updated_at)`
+
 func wantsJobClosing(r *http.Request) bool { return r.Header.Get(jobClosingHeader) == "1" }
 
 // dropInput closes a job that won't be done.

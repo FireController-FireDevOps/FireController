@@ -330,7 +330,8 @@ describe('aggregate channel holds do not relabel a clean result', () => {
       expect(latest).toContain('review-pill-status">Finished');
       expect(latest).not.toContain('review-pill-status">Fixes due · 1<');
       expect(latest).not.toContain('review-pill-status">Needs adjudication');
-      expect(html).not.toContain('aria-label="cli current review state"');
+      // The lane's bar names the owed work; the clean card stays as it was.
+      expect(html).toMatch(/review-lane-state-waiting[\s\S]*(?:1 review to adjudicate|Fixes due)/u);
       expect(html.match(/review-pill-status">Fixes due/gu)).toHaveLength(1);
     },
   );
@@ -416,9 +417,11 @@ describe('complete persisted current-state mapping in both review lanes', () => 
           } else if (label === 'Closed' || label === 'Cap reached') {
             expect(current).toBeUndefined();
             expect(html).toMatch(/Closed manually|Rounds used up|Clean streak met/u);
-          } else if (label === 'Needs adjudication' || label === 'Fixes pending') {
+          } else if (label === 'Needs adjudication') {
             expect(current).toBeUndefined();
-            if (label === 'Needs adjudication') expect(html).toContain('1 review to adjudicate');
+            expect(html).toContain('1 review to adjudicate');
+          } else if (label === 'Fixes pending') {
+            expect(current).toContain('Fixes due');
           } else {
             expect(current).toBeDefined();
             expect(html).toContain('review-lane-current-state');
@@ -1212,6 +1215,35 @@ describe('queue position, provider retry, and current decisions are independent'
     expect(lane(true)).toMatch(/review-lane-state-label[\s\S]*Fixes due[\s\S]*after #3596 CLI/u);
     expect(lane(true)).not.toContain('Waiting for #3596');
     expect(lane(false)).toContain('Waiting for #3596 CLI');
+  });
+
+  // FireMUD #3634, 25 Dec 2026: a push moved the head past a review that still
+  // owed two fixes, and the closed lane's bar said only "Closed manually".
+  it.each(
+    (['hosted', 'cli'] as const).flatMap((channel) =>
+      (
+        [
+          ['Closed manually', { closed: true }],
+          ['Rounds used up', { used: 7 }],
+          ['Rounds used up', { used: 7, closed: true }],
+          ['Clean streak met', { tapered: true, dry: 2, taper: 2 }],
+        ] as [string, Partial<ReviewRoundProgress>][]
+      ).map(([label, stop]) => ({ channel, label, stop })),
+    ),
+  )('a stopped $channel lane says "$label" only once nothing is owed: $stop', ({ channel, label, stop }) => {
+    const old = { ...completed, channel, head_sha: 'b'.repeat(40), current_pending_fixes: 2 };
+    const bar = (owed: Partial<ReviewRoundProgress>) =>
+      markup([old], [], { ...progress, channel, ...stop, ...owed })
+        .split(`aria-label="Current ${channel} round limits"`)[1]
+        .split('review-pill')[0];
+    const fixes = bar({ fixes_pending: true });
+    expect(fixes).toMatch(/Fixes due[\s\S]*No more reviews/u);
+    expect(fixes).not.toContain(`>${label}<`);
+    // The owed work leads; the stop reason may follow on the second line.
+    expect(bar({ pending: 1, pending_adjudication: 1 })).toMatch(
+      /review-progress-state"><span>1 review to adjudicate[\s\S]*review-lane-state-summary/u,
+    );
+    expect(bar({})).toContain(label);
   });
 
   it('puts the exact current findings ahead of a block on a later review', () => {

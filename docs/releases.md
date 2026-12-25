@@ -40,6 +40,23 @@ For a release that changes a policy field or a required response field, also qua
 
 Once a build puts reviews stopped by CodeRabbit's chat limit back in the queue, don't go back past `166980010` ("Hold every Hosted request while CodeRabbit's chat limit lasts"). Those reviews leave stopped attempts that no longer belong to their request, and earlier builds can't read them. For the same reason `166980010` must be live, in its own deploy, before the build that requeues them.
 
+#### Going back from reviews schema fifteen
+
+Reviews schema fifteen stores each repeated pull summary once ([why](review-history-growth.md)). An older release refuses to open that database, so run [the undo script](../internal/reviews/testdata/undo_pull_texts.sql) before starting one. It puts every summary back where it was, whether or not the old rows had finished moving, and keeps everything written since the upgrade. It takes a few seconds. Prefer a forward fix if the service still works.
+
+**The service must be stopped the whole time.** Hold the [deploy lock](hosting.md#one-command-deploy-and-its-settings) and make sure no backup is running. Then, on the server as root, with the server's own `sqlite3` (3.45; 3.37 is too old for step 3):
+
+1. Copy `undo_pull_texts.sql` from the schema fifteen commit to `/root/undo_pull_texts.sql`, and note the older release's image.
+2. Stop the service: `kubectl -n firecontroller scale deployment/firecontroller --replicas=0`, then wait until `kubectl -n firecontroller get pods` no longer lists a `firecontroller` pod. The page pictures pod is separate and can stay.
+3. Keep a copy, as the service's own user so that no file changes owner: `setpriv --reuid 65532 --regid 65532 --clear-groups sqlite3 /var/lib/firecontroller/data/firecontroller.sqlite "VACUUM INTO '/var/lib/firecontroller/data/before-undo.sqlite'"`.
+4. Run the undo. `flock` refuses if a daemon still has the database, and `-bail` leaves the database unchanged if any statement fails: `flock -n /var/lib/firecontroller/data/daemon.lock setpriv --reuid 65532 --regid 65532 --clear-groups sqlite3 -bail /var/lib/firecontroller/data/firecontroller.sqlite < /root/undo_pull_texts.sql`. It must exit with 0. When `flock` refuses, it prints nothing and exits with 1, and nothing has changed.
+5. Check it: `SELECT value FROM metadata WHERE key='schema:reviews'` must answer `14`, and `PRAGMA quick_check` must answer `ok`. Use the same `setpriv` command as in step 3.
+6. Start the older release: `kubectl -n firecontroller set image deployment/firecontroller controller=OLDER_IMAGE`, then `kubectl -n firecontroller scale deployment/firecontroller --replicas=1`. Once `/readyz` answers 200, select its helper with `select-previous`. Delete `before-undo.sqlite` when the older release works.
+
+If step 4 or 5 fails, don't start the older release. Set the replicas back to 1 to return to the newer one, which can open the unchanged database.
+
+Backups made at schema fifteen still need a schema fifteen reader.
+
 For changes to Hosted evidence, qualify each required path separately on a private retained copy:
 
 - Read one final capture containing both a file finding and a pathless finding with each supported CLI and MCP build. Verify both findings are returned from the original capture. An operation status that says evidence is ready does not qualify the full evidence reader.

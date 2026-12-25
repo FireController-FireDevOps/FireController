@@ -133,7 +133,7 @@ func TestNativePublicationPreservesUnrelatedPullCompleteness(t *testing.T) {
 	}
 	delete(summaries[0], "source")
 	data, _ := json.Marshal(summaries)
-	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_pull_memberships m JOIN review_snapshots s ON s.project_id=m.project_id WHERE m.project_id=? AND s.snapshot_id=? AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision)) AND number=6`, string(data), f.project, old); err != nil {
+	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_text=NULL,recent_runs_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_pull_memberships m JOIN review_snapshots s ON s.project_id=m.project_id WHERE m.project_id=? AND s.snapshot_id=? AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision)) AND number=6`, string(data), f.project, old); err != nil {
 		t.Fatal(err)
 	}
 	oldDigest := nativeSnapshotBytes(t, f, old)
@@ -246,7 +246,7 @@ func TestNativePreservesImportedOriginEvidenceAndOldBytes(t *testing.T) {
 	}
 	delete(compact[0], "source")
 	encoded, _ := json.Marshal(compact)
-	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_pull_memberships m JOIN review_snapshots s ON s.project_id=m.project_id WHERE m.project_id=? AND s.snapshot_id=? AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision)) AND number=1`, string(encoded), f.project, old); err != nil {
+	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_text=NULL,recent_runs_json=? WHERE (project_id,number,version_revision) IN (SELECT m.project_id,m.number,m.version_revision FROM review_pull_memberships m JOIN review_snapshots s ON s.project_id=m.project_id WHERE m.project_id=? AND s.snapshot_id=? AND m.start_revision<=s.revision AND (m.end_revision IS NULL OR s.revision<m.end_revision)) AND number=1`, string(encoded), f.project, old); err != nil {
 		t.Fatal(err)
 	}
 	oldDigest := nativeSnapshotBytes(t, f, old)

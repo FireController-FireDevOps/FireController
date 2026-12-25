@@ -262,8 +262,8 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "reviews route-fix":
 		out.Usage = "<bound launcher> reviews route-fix ROUTE_ID --expect-revision N --expect-sha SHA --fix-sha SHA --proof TEXT --key KEY"
 		out.Required = []string{"ROUTE_ID (review_route_ followed by 32 lowercase hexadecimal characters)", "--expect-revision N (current receiving-route revision, at least 1)", "--expect-sha SHA (use --expect-sha= when no fix exists)", "--fix-sha SHA (40 lowercase hexadecimal characters)", "--proof TEXT (nonblank, up to 2048 UTF-8 bytes)", "--key KEY"}
-		out.Semantics = []string{"Read reviews route ROUTE_ID for its current receiving revision and fix SHA. Records verified fix proof only for an active accepted route. Empty --expect-sha= asserts no prior fix; correction requires the exact current SHA.", "Preserves original source evidence, attribution and frozen counts while updating the receiving obligation. No provider work, new review, source finalization or allowance change.", recovery}
-		out.Example = "<bound launcher> reviews route-fix review_route_0123456789abcdef0123456789abcdef --expect-revision 2 --expect-sha= --fix-sha 0123456789abcdef0123456789abcdef01234567 --proof 'Verified published fix' --key route-fix-1"
+		out.Semantics = []string{"Read reviews route ROUTE_ID for its current receiving revision and fix SHA. Records the pushed fix commit for an active accepted route. Don't wait for CI; it's a separate gate. Empty --expect-sha= asserts no prior fix; correction requires the exact current SHA.", "Preserves original source evidence, attribution and frozen counts while updating the receiving obligation. No provider work, new review, source finalization or allowance change.", recovery}
+		out.Example = "<bound launcher> reviews route-fix review_route_0123456789abcdef0123456789abcdef --expect-revision 2 --expect-sha= --fix-sha 0123456789abcdef0123456789abcdef01234567 --proof 'Rejects empty names before saving' --key route-fix-1"
 		out.Documentation = "docs/review-routes.md"
 	case "reviews assess":
 		out.Usage = "<bound launcher> reviews assess EVIDENCE_ID"
@@ -334,7 +334,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 			out.FileExample = map[string]any{"expected_revision": 0, "items": []any{map[string]any{"finding": 0, "disposition": "accepted", "reason": "Verified against source and focused proof"}}}
 			out.Semantics = append(out.Semantics, "Each item requires finding, disposition accepted|rejected|deferred and its own nonblank reason (at most 2048 UTF-8 bytes). Optional expected_route_revision guards a routed source correction; receiving fix authority remains separate. No accept-all selection or shared default reason.")
 		} else {
-			out.FileExample = map[string]any{"expected_revision": 1, "items": []any{map[string]any{"finding": 0, "expected_sha": "", "fix_sha": "0123456789abcdef0123456789abcdef01234567", "proof_note": "Verified published fix and focused test"}}}
+			out.FileExample = map[string]any{"expected_revision": 1, "items": []any{map[string]any{"finding": 0, "expected_sha": "", "fix_sha": "0123456789abcdef0123456789abcdef01234567", "proof_note": "Rejects empty names before saving"}}}
 			out.Semantics = append(out.Semantics, "Each item requires finding, expected_sha (the currently stored fix_sha, or an explicit empty string for the first fix; not the PR head or original reviewed SHA), fix_sha (40 lowercase hexadecimal characters) and its own nonblank proof_note (at most 2048 UTF-8 bytes). Only accepted source findings can receive proof; receiving routed fixes use route controls.")
 		}
 		out.Example = "<bound launcher> " + operation + " review_evidence_0123456789abcdef0123456789abcdef --file /private/selected-findings.json --key selected-batch-1"
@@ -484,10 +484,10 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Example = "<bound launcher> reviews actions-job-log --job 123"
 		out.Documentation = "docs/provider-observations.md"
 	case "reviews actions-run":
-		out.Usage = "<bound launcher> reviews actions-run --run N --attempt N [--limit N]"
+		out.Usage = "<bound launcher> reviews actions-run --run N --attempt N [--limit N] [--wait-seconds N]"
 		out.Required = []string{"--run N (positive exact workflow run ID)", "--attempt N (positive expected current attempt; a changed attempt refuses)"}
-		out.Optional = []string{"--limit N (1-20, default 10; byte bound may omit more rows)"}
-		out.Semantics = []string{"Explicit read-only drill-down through existing one-shot source admission; at most 10 GETs in 15 seconds. Complete bounded job counts, active/queued rows first and exact run/attempt/head/suite/workflow identity; omitted rows are explicit.", "Non-atomic observed states are not a heartbeat, no-progress/death proof, runner capacity or required-CI verdict. No logs, runner names, automatic retry, recurring scan, cancellation, restart or recovery authority."}
+		out.Optional = []string{"--limit N (1-20, default 10; byte bound may omit more rows)", "--wait-seconds N (1-900; return when the run ends, or its latest state with timed_out)"}
+		out.Semantics = []string{"Explicit read-only drill-down through existing one-shot source admission; at most 10 GETs in 15 seconds per read. Complete bounded job counts, active/queued rows first and exact run/attempt/head/suite/workflow identity; omitted rows are explicit.", "Non-atomic observed states are not a heartbeat, no-progress/death proof, runner capacity or required-CI verdict. No logs, runner names, automatic retry, recurring scan, cancellation, restart or recovery authority."}
 		out.Example = "<bound launcher> reviews actions-run --run 123 --attempt 1"
 		out.Documentation = "docs/provider-observations.md"
 	case "reviews actions-liveness":
@@ -518,8 +518,8 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "reviews fix":
 		out.Usage = "<bound launcher> reviews fix EVIDENCE_ID --key KEY --expect-revision N --finding INDEX --expect-sha SHA --fix-sha SHA --proof TEXT"
 		out.Required = []string{"EVIDENCE_ID", "--key KEY", "--expect-revision N", "--finding INDEX (zero-based, 0-99)", "--expect-sha SHA (use --expect-sha= when no fix exists)", "--fix-sha SHA (40 lowercase hexadecimal characters)", "--proof TEXT (nonblank, up to 2048 UTF-8 bytes)"}
-		out.Semantics = []string{"Read reviews adjudication EVIDENCE_ID for the current revision and finding fix SHA. Record a verified published fix for an accepted finding; use the returned revision for the next edit. Existing source finalization does not prevent fix proof.", "Empty --expect-sha= asserts no fix is recorded; replacing proof requires its exact current SHA. Retains original finding text, disposition, finalized counts and history. No provider work, source refresh, new review or allowance change.", recovery}
-		out.Example = "<bound launcher> reviews fix review_evidence_0123456789abcdef0123456789abcdef --key fix-1 --expect-revision 4 --finding 0 --expect-sha= --fix-sha 0123456789abcdef0123456789abcdef01234567 --proof 'Verified published fix and focused test'"
+		out.Semantics = []string{"Read reviews adjudication EVIDENCE_ID for the current revision and finding fix SHA. Record the pushed commit that fixes an accepted finding. Don't wait for CI; it's a separate gate. Use the returned revision for the next edit. Existing source finalization does not prevent fix proof.", "Empty --expect-sha= asserts no fix is recorded; replacing proof requires its exact current SHA. Retains original finding text, disposition, finalized counts and history. No provider work, source refresh, new review or allowance change.", recovery}
+		out.Example = "<bound launcher> reviews fix review_evidence_0123456789abcdef0123456789abcdef --key fix-1 --expect-revision 4 --finding 0 --expect-sha= --fix-sha 0123456789abcdef0123456789abcdef01234567 --proof 'Rejects empty names before saving'"
 		out.Documentation = "docs/review-controls.md"
 	case "reviews watch":
 		out.Usage = "<bound launcher> reviews watch [--pr NUMBER] [--channel cli|hosted] [--limit N] [--after EVENT_CURSOR] [--wait-seconds N]"

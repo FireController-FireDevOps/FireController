@@ -412,7 +412,7 @@ function AppProjectWorkers({
           {project.available_workers && !editing && (
             <button
               type="button"
-              className="link-button"
+              className="text-button"
               onClick={() => {
                 setAll(project.all_workers);
                 setChosen(project.worker_ids);

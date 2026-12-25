@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,8 +29,9 @@ func TestPagePictureToolFollowsTheSettingAndReturnsAnImage(t *testing.T) {
 	asked := 0
 	browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++
-		_, _ = io.Copy(io.Discard, r.Body)
-		_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "page_height": 900, "text": "Queue words", "image": base64.StdEncoding.EncodeToString(image)})
+		var wanted struct{ Path string }
+		_ = json.NewDecoder(r.Body).Decode(&wanted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "address": wanted.Path, "page_height": 900, "text": "Queue words", "image": base64.StdEncoding.EncodeToString(image)})
 	}))
 	t.Cleanup(browser.Close)
 	pagepicture.Register(f.handler.(*http.ServeMux), f.store, pagepicture.Config{Service: browser.URL, Origin: service.URL}, t.Context())

@@ -30,3 +30,30 @@ func TestViewReviewEvidencePagesAndCompacts(t *testing.T) {
 		t.Fatalf("past end = %+v", past.View)
 	}
 }
+
+func TestCompactFindingDetailUnwrapsHTMLListItem(t *testing.T) {
+	// The second finding of Hosted #8 on FireController #236, as stored.
+	stored := `<li><div><strong>Document hostname resolution for the remote-service recipe.</strong></div>
+<div><code>docs/page-pictures.md</code>, lines <code>70</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
+<div>Without <code>FC_PAGE_PICTURE_CONNECT_TO</code>, Chromium resolves the FireController hostname normally. If the recommended egress restriction prevents access to the configured resolver, captures fail unless a suitable host mapping already exists.</div>
+<div>Document that this recipe requires hostname resolution compatible with the isolation rules, for example a static host mapping. Whether the current setup fails depends on the operator&apos;s resolver and network configuration.</div>
+<!-- cr-comment:v1:896935e7ad343b92dc602465 --></li>`
+	want := "**Document hostname resolution for the remote-service recipe.**\n\n" +
+		"`docs/page-pictures.md`, lines `70` · **Functional Correctness** · **Minor** · **Low value**\n\n" +
+		"Without `FC_PAGE_PICTURE_CONNECT_TO`, Chromium resolves the FireController hostname normally. If the recommended egress restriction prevents access to the configured resolver, captures fail unless a suitable host mapping already exists.\n\n" +
+		"Document that this recipe requires hostname resolution compatible with the isolation rules, for example a static host mapping. Whether the current setup fails depends on the operator's resolver and network configuration."
+	if got := CompactFindingDetail(stored); got != want {
+		t.Fatalf("compact detail = %q", got)
+	}
+	quoted := "<li><div>Render <code>&lt;div&gt;</code> here.</div>\n<pre><code class=\"language-diff\">-&lt;li&gt;old&lt;/li&gt;\n+ a &amp;&amp; b\n</code></pre>\n</li>"
+	if got := CompactFindingDetail(quoted); got != "Render `<div>` here.\n\n```diff\n-<li>old</li>\n+ a && b\n```" {
+		t.Fatalf("quoted HTML = %q", got)
+	}
+	list := "<li><div>Trigger:</div>\n<ul><li><code>a</code></li>\n<li>b</li></ul>\n<hr>\n<details>\n<summary>Step by step</summary><ol>\n<li>Resolve <code>job:&lt;id&gt;</code>.</li>\n<li><strong>Reject.</strong></li>\n</ol>\n<div>Expected</div>\n</details></li>"
+	if got := CompactFindingDetail(list); got != "Trigger:\n\n- `a`\n- b\n\nStep by step\n\n1. Resolve `job:<id>`.\n2. **Reject.**\n\nExpected" {
+		t.Fatalf("HTML lists = %q", got)
+	}
+	if plain := "Wrap it in <div>one</div> &amp; <li>two</li>."; CompactFindingDetail(plain) != plain {
+		t.Fatal("ordinary text changed")
+	}
+}

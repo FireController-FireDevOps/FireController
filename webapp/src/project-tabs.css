@@ -26,7 +26,7 @@
 @media (min-width: 1200px) {
   .tab-group + .tab-group:not(:last-child) {
     padding-left: 9px;
-    border-left: 1px solid var(--fc-surface_border, #cccbc8);
+    border-left: 1px solid var(--fc-surface_border, #cfccc7);
   }
   .tab-group:last-child {
     margin-left: auto;
@@ -34,7 +34,15 @@
 }
 @media (max-width: 650px) {
   :root {
-    --phone-tabs: calc(60px + env(safe-area-inset-bottom, 0px));
+    --phone-tabs-under: calc(4px + env(safe-area-inset-bottom, 0px));
+    --phone-tabs: calc(56px + var(--phone-tabs-under));
+  }
+  /* An iPhone asks for 34px, but its home bar ends 13px up. The buttons sit
+     just above that, and are narrower and rounder to clear the curved corners. */
+  @supports (-webkit-touch-callout: none) {
+    :root {
+      --phone-tabs-under: max(4px, calc(env(safe-area-inset-bottom, 0px) - 16px));
+    }
   }
   /* The page ends above the bar, and anything scrolled into view stops above it. */
   :root:has(.phone-tabs) {
@@ -50,6 +58,7 @@
     margin-top: 22px;
   }
   .navigation.phone-tabs {
+    --phone-tabs-side: min(12px, var(--phone-tabs-under));
     position: fixed;
     z-index: 19;
     right: 0;
@@ -61,8 +70,8 @@
     box-sizing: border-box;
     height: var(--phone-tabs);
     margin: 0;
-    padding: 4px calc(4px + env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px))
-      calc(4px + env(safe-area-inset-left, 0px));
+    padding: 4px calc(var(--phone-tabs-side) + env(safe-area-inset-right, 0px)) var(--phone-tabs-under)
+      calc(var(--phone-tabs-side) + env(safe-area-inset-left, 0px));
     border-top: 1px solid var(--fc-surface_border, #cfccc7);
     border-bottom: 0;
     background: var(--fc-surface_background, #fff);
@@ -84,8 +93,8 @@
     box-sizing: border-box;
     height: 51px;
     padding: 0 3px;
-    border-radius: 8px;
-    color: var(--fc-surface_muted, #63636c);
+    border-radius: clamp(8px, var(--phone-tabs-under), 14px);
+    color: var(--fc-surface_muted, #666874);
     font-size: 0.68rem;
     font-weight: 700;
     line-height: 1.3;

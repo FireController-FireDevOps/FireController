@@ -374,7 +374,7 @@ func TestQueueWindowLargeRetainedQueueAndPageOnlyDetails(t *testing.T) {
 	}
 	// Poison a detail summary outside the eligible recent slice. Reading that
 	// row explicitly still fails, while compact eligibility never decodes it.
-	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_json='invalid detailed summary' WHERE project_id=? AND number=100`, f.project); err != nil {
+	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_text=NULL,recent_runs_json='invalid detailed summary' WHERE project_id=? AND number=100`, f.project); err != nil {
 		t.Fatal(err)
 	}
 	before := importDatabaseState(t, f)

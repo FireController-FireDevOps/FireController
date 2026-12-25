@@ -309,6 +309,9 @@ func jobsListSource(workerID, status string) string {
 	return "jobs"
 }
 
+// closedPosition is a place in the closed jobs, latest closed first.
+type closedPosition struct{ Moment, ID string }
+
 func listJobs(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)
@@ -337,8 +340,11 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			return
 		}
 		filterKey := string(filter)
-		if status == "open" {
+		switch status {
+		case "open":
 			filterKey = "jobs-open-v1:" + filterKey
+		case "completed":
+			filterKey = "jobs-closed-v1:" + filterKey
 		}
 		after, err := store.ParseCursor(scope, filterKey, r.URL.Query().Get("cursor"))
 		if err != nil {
@@ -378,10 +384,26 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			}
 			// Bound each indexed status seek before merging, including when a
 			// page crosses statuses. Completed jobs never enter the candidates.
-			query = `SELECT * FROM (` + strings.Join(branches, ` UNION ALL `) + `) ORDER BY status,id LIMIT ?`
+			query = `SELECT *,'' AS moment FROM (` + strings.Join(branches, ` UNION ALL `) + `) ORDER BY status,id LIMIT ?`
 			args = append(args, limit+1)
+		} else if status == "completed" {
+			var from closedPosition
+			if after != "" && json.Unmarshal([]byte(after), &from) != nil {
+				core.WriteError(w, core.Fail("invalid_cursor", "Use a cursor from this list of closed jobs.", http.StatusBadRequest))
+				return
+			}
+			source := jobsListSource(workerID, status)
+			// Every closed job's time is worked out once, before sorting.
+			query = `WITH closed AS MATERIALIZED (SELECT j.id,j.title,COALESCE(j.worker_id,'') AS worker_id,j.status,j.revision,j.project_id,` + closedAtSQL + ` AS at FROM ` + strings.Replace(source, "jobs", "jobs j", 1) + ` WHERE j.project_id=? AND j.status='completed'`
+			args = []any{scope.ProjectID}
+			if workerID != "" {
+				query += ` AND j.worker_id=?`
+				args = append(args, workerID)
+			}
+			query += `) SELECT id,title,worker_id,status,revision,project_id,` + momentSQL + ` AS moment FROM closed WHERE ?='' OR (moment,id)<(?,?) ORDER BY moment DESC,id DESC LIMIT ?`
+			args = append(args, from.Moment, from.Moment, from.ID, limit+1)
 		} else {
-			query = `SELECT id,title,COALESCE(worker_id,'') AS worker_id,status,revision,project_id FROM ` + jobsListSource(workerID, status) + ` WHERE project_id=? AND id>?`
+			query = `SELECT id,title,COALESCE(worker_id,'') AS worker_id,status,revision,project_id,'' AS moment FROM ` + jobsListSource(workerID, status) + ` WHERE project_id=? AND id>?`
 			args = []any{scope.ProjectID, after}
 			if workerID != "" {
 				query += ` AND worker_id=?`
@@ -394,10 +416,13 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			query += ` ORDER BY id LIMIT ?`
 			args = append(args, limit+1)
 		}
-		query = `WITH selected AS (` + query + `) SELECT s.id,s.title,s.worker_id,s.status,s.revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,` + blockerPreviewSQL("s.project_id", "s.id") + `,p.job_revision FROM selected s LEFT JOIN job_progress p ON p.project_id=s.project_id AND p.job_id=s.id`
-		if status == "open" {
+		query = `WITH selected AS (` + query + `) SELECT s.id,s.title,s.worker_id,s.status,s.revision,CASE WHEN typeof(p.summary)='text' AND length(CAST(p.summary AS BLOB))<=8192 THEN p.summary END,` + blockerPreviewSQL("s.project_id", "s.id") + `,p.job_revision,s.moment FROM selected s LEFT JOIN job_progress p ON p.project_id=s.project_id AND p.job_id=s.id`
+		switch status {
+		case "open":
 			query += ` ORDER BY s.status,s.id`
-		} else {
+		case "completed":
+			query += ` ORDER BY s.moment DESC,s.id DESC`
+		default:
 			query += ` ORDER BY s.id`
 		}
 		rows, err := store.DB().QueryContext(r.Context(), query, args...)
@@ -407,12 +432,13 @@ func listJobs(store *core.Store) http.HandlerFunc {
 		}
 		defer rows.Close()
 		result := page{Items: make([]compactJob, 0, limit)}
-		lastID, lastStatus := "", ""
+		lastID, lastStatus, lastMoment := "", "", ""
 		for rows.Next() {
 			var item compactJob
 			var summary, blocker sql.NullString
 			var progressRevision sql.NullInt64
-			if err := rows.Scan(&item.ID, &item.Title, &item.WorkerID, &item.Status, &item.Revision, &summary, &blocker, &progressRevision); err != nil {
+			var moment string
+			if err := rows.Scan(&item.ID, &item.Title, &item.WorkerID, &item.Status, &item.Revision, &summary, &blocker, &progressRevision, &moment); err != nil {
 				core.WriteError(w, err)
 				return
 			}
@@ -426,7 +452,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			}
 			item.ProgressSummary, item.ProgressTruncated = deliveryPreview(summary.String)
 			item.Blocker, item.BlockerTruncated = deliveryPreview(blocker.String)
-			lastID, lastStatus = item.ID, item.Status
+			lastID, lastStatus, lastMoment = item.ID, item.Status, moment
 			result.Items = append(result.Items, item)
 		}
 		if err := rows.Err(); err != nil {
@@ -461,8 +487,12 @@ func listJobs(store *core.Store) http.HandlerFunc {
 		}
 		if result.HasMore && lastID != "" {
 			after := lastID
-			if status == "open" {
+			switch status {
+			case "open":
 				position, _ := json.Marshal([]string{lastStatus, lastID})
+				after = string(position)
+			case "completed":
+				position, _ := json.Marshal(closedPosition{Moment: lastMoment, ID: lastID})
 				after = string(position)
 			}
 			result.Cursor = store.Cursor(scope, filterKey, after)

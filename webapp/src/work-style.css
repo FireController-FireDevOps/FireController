@@ -68,14 +68,14 @@
   fill: var(--fc-accent_background, #a51e28);
 }
 .work-pick strong {
-  font-size: 1rem;
+  font-size: var(--text-xl);
 }
 .work-pick span {
-  font-size: 0.88rem;
+  font-size: var(--text-m);
   line-height: 1.45;
 }
 .work-pick .work-why {
-  color: var(--fc-link, #9c2028);
+  color: var(--fc-accent_background, #a51e28);
   font-weight: 600;
 }
 .work-block {
@@ -83,7 +83,7 @@
 }
 .work-block > h4 {
   margin: 0 0 8px;
-  font-size: 1rem;
+  font-size: var(--text-xl);
   font-weight: 600;
 }
 .work-block > p {
@@ -107,8 +107,8 @@
 }
 .work-edited {
   display: block;
-  color: var(--fc-link, #9c2028);
-  font-size: 0.8rem;
+  color: var(--fc-accent_background, #a51e28);
+  font-size: var(--text-s);
 }
 .work-rules {
   margin: 0 0 10px;
@@ -132,7 +132,7 @@
 }
 .work-note {
   color: var(--fc-surface_muted, #666874);
-  font-size: 0.86rem;
+  font-size: var(--text-m);
 }
 @media (max-width: 900px) {
   .work-picks,

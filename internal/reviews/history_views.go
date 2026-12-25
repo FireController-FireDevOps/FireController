@@ -6,7 +6,8 @@ package reviews
 var historyPullFactsRecord = historyRecordSpec{
 	versions: "review_pull_versions", memberships: "review_pull_memberships", current: "review_current_pulls",
 	keys: []string{"number"}, placement: []string{"position"},
-	body: []string{"title", "state", "head_sha", "base_ref", "base_sha", "ci_state", "mergeability", "complete", "run_count", "attempt_count", "recent_runs_json", "latest_attempts_json", "metadata_json"},
+	body:  []string{"title", "state", "head_sha", "base_ref", "base_sha", "ci_state", "mergeability", "complete", "run_count", "attempt_count", "recent_runs_json", "latest_attempts_json", "metadata_json"},
+	texts: map[string]string{"recent_runs_json": "recent_runs_text", "latest_attempts_json": "latest_attempts_text"},
 }
 
 var historyPullRecord = func() historyRecordSpec {

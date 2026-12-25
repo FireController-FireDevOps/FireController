@@ -17,6 +17,20 @@ import (
 type historyRecordSpec struct {
 	versions, memberships, current string
 	keys, body, placement          []string
+	// texts maps a body column to the column naming its shared text.
+	texts map[string]string
+}
+
+// bodyColumns selects the stored body of a version table aliased v.
+func (s historyRecordSpec) bodyColumns() []string {
+	columns := make([]string, len(s.body))
+	for i, column := range s.body {
+		columns[i] = "v." + column
+		if text := s.texts[column]; text != "" {
+			columns[i] = "COALESCE((SELECT t.body FROM review_pull_texts t WHERE t.id=v." + text + "),v." + column + ")"
+		}
+	}
+	return columns
 }
 
 type historyCurrentChange struct {
@@ -231,8 +245,8 @@ func (w *historySnapshotWrite) version(ctx context.Context, tx *sql.Tx, spec his
 		for i := range stored {
 			targets = append(targets, &stored[i])
 		}
-		columns := append([]string{"version_revision"}, spec.body...)
-		err = w.scan(ctx, tx, "SELECT "+strings.Join(columns, ",")+" FROM "+spec.versions+" WHERE project_id=? AND "+historyPredicate(spec.keys)+" ORDER BY version_revision DESC LIMIT 1", args, targets...)
+		columns := append([]string{"v.version_revision"}, spec.bodyColumns()...)
+		err = w.scan(ctx, tx, "SELECT "+strings.Join(columns, ",")+" FROM "+spec.versions+" v WHERE project_id=? AND "+historyPredicate(spec.keys)+" ORDER BY version_revision DESC LIMIT 1", args, targets...)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
@@ -253,7 +267,19 @@ func (w *historySnapshotWrite) version(ctx context.Context, tx *sql.Tx, spec his
 	columns = append(columns, "version_revision")
 	columns = append(columns, spec.body...)
 	values := append(args, w.revision)
+	stored := len(values)
 	values = append(values, body...)
+	for i, column := range spec.body {
+		reference := spec.texts[column]
+		if text, ok := body[i].(string); ok && reference != "" && len(text) >= sharedPullTextMin {
+			id, err := storePullText(ctx, w.historyRead(tx), w.project, text)
+			if err != nil {
+				return 0, err
+			}
+			values[stored+i] = ""
+			columns, values = append(columns, reference), append(values, id)
+		}
+	}
 	if err := w.insert(ctx, tx, spec.versions, columns, values); err != nil {
 		return 0, err
 	}

@@ -256,7 +256,13 @@ export function SettingRow({ descriptor }: { descriptor: SettingDescriptor }) {
             <span className={detail.scope === 'default' ? 'setting-default' : undefined}>
               {(open ? settingText : closedText)(detail.descriptor, detail.value)}
             </span>
-            <button type="button" aria-label={`${action} ${title}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+            <button
+              type="button"
+              className="text-button"
+              aria-label={`${action} ${title}`}
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+            >
               {action}
             </button>
           </div>

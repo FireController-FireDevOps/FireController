@@ -23,7 +23,7 @@ The reasons for dropping a job are `redundant`, `replaced` (with `replaced_by`, 
 - Dropping needs no result and no check. Approved work still has to be emptied first, and questions to the user settled.
 - A job with entries on What changed went live at least in part, so it is done, not dropped (`409 change_listed`).
 - Jobs waiting for a dropped job are released, and their agents are told that it was dropped and what replaced it.
-- The website lists closed jobs as Done or Dropped. Jobs closed before this existed stay under Completed, and nobody guesses which they were.
+- Closed jobs are listed latest closed first, for people and agents. The website groups each page as Done or Dropped. Jobs closed before this existed stay under Completed, and nobody guesses which they were.
 
 `status` is `completed` for both. Reopening a job clears how it closed.
 

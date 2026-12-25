@@ -62,7 +62,7 @@ func reviewRunDefinitions() []definition {
 			"wait_seconds":                    wait,
 		}, "channel", "idempotency_key")},
 		{"review_selection_read", "Read one retained selection and its linked review operation, with optional bounded waiting. No new provider work, retry or acknowledgment. Held source diagnostics distinguish known failures from unretained historical cause. Replaying the old key does not resume a terminal hold; any later authorized start needs a new key/current configuration after the issue is addressed.", schema(map[string]any{
-			"selection_id": map[string]any{"type": "string", "pattern": "^review_selection_[a-f0-9]{32}$", "maxLength": 128},
+			"selection_id": prefixedID("review_selection_"),
 			"wait_seconds": wait,
 		}, "selection_id")},
 	}

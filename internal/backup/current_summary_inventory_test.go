@@ -82,7 +82,10 @@ func TestCurrentSummaryInventoryV5RehashedDerivedDamageRefused(t *testing.T) {
 	sealed := restoreBundle(t, f)
 	for _, tc := range []struct{ name, sql string }{
 		{"compact-run-count", `UPDATE review_pull_versions SET run_count=run_count+1 WHERE number=7`},
-		{"compact-recent-run-forged", `UPDATE review_pull_versions SET recent_runs_json=json_set(recent_runs_json,'$[0].reviewer','forged reviewer') WHERE number=7`},
+		{"compact-recent-run-forged", `UPDATE review_pull_versions SET recent_runs_text=NULL,recent_runs_json=json_set((SELECT t.body FROM review_pull_texts t WHERE t.id=recent_runs_text),'$[0].reviewer','forged reviewer') WHERE number=7`},
+		{"shared-text-changed", `UPDATE review_pull_texts SET body=json_set(body,'$[0].reviewer','forged reviewer') WHERE id=(SELECT recent_runs_text FROM review_pull_versions WHERE number=7)`},
+		{"shared-text-other-project", `UPDATE review_pull_texts SET project_id='other'`},
+		{"shared-text-second-copy", `UPDATE review_pull_versions SET recent_runs_json='[]' WHERE number=7`},
 		{"wrong-pr", `UPDATE review_current_attempt_order SET pull_number=8`},
 		{"missing-order", `DELETE FROM review_current_attempt_order`},
 	} {
@@ -102,7 +105,7 @@ func TestCurrentSummaryInventoryV5RehashedDerivedDamageRefused(t *testing.T) {
 
 func TestCurrentSummaryInventoryMissingRecentSourceRemainsSupported(t *testing.T) {
 	f := currentSummaryInventoryFixture(t)
-	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_json=json_remove(recent_runs_json,'$[0].source') WHERE number=7`); err != nil {
+	if _, err := f.store.DB().Exec(`UPDATE review_pull_versions SET recent_runs_text=NULL,recent_runs_json=json_remove((SELECT t.body FROM review_pull_texts t WHERE t.id=recent_runs_text),'$[0].source') WHERE number=7`); err != nil {
 		t.Fatal(err)
 	}
 	before := backupRows(t, f.store.DB())

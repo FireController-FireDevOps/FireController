@@ -264,6 +264,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			if requestedWait > 0 {
 				defer func() { response = noteWaitCap(response, requestedWait) }()
 			}
+			raw = restoreIDPrefixes(tool.schema, raw)
 			if tool.name == connectorProjectsTool {
 				// Reuse the existing strict zero-argument contract.
 				args, err = parseArguments("context", raw)
@@ -747,10 +748,12 @@ func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWa
 func toolCallBudget(name string, args arguments) time.Duration {
 	timeout := 5 * time.Second
 	switch name {
-	case "actions_liveness_read", "actions_run_read", "actions_job_log_read":
+	case "actions_liveness_read", "actions_job_log_read":
 		timeout = client.ActionsDiagnosticBudget
 	case jobFileAddTool, jobFileReadTool:
 		timeout = 15 * time.Second
+	case "actions_run_read":
+		timeout = client.ActionsRunBudget(args.actionsRunDiagnostic.WaitSeconds)
 	case pagePictureTool:
 		timeout = pagepicturemodel.RequestBudget
 	case "wait_for_messages":

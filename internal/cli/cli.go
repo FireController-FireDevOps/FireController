@@ -290,8 +290,11 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	// Bootstrap may recover one transient read; ordinary HTTP operations keep
 	// their five-second limit and successful connections add no waiting.
-	if call.actionsDiagnostic != nil || call.actionsRunDiagnostic != nil || call.actionsJobLog != nil {
+	if call.actionsDiagnostic != nil || call.actionsJobLog != nil {
 		timeout = client.ActionsDiagnosticBudget + 2*serviceTimeout
+	}
+	if call.actionsRunDiagnostic != nil {
+		timeout = client.ActionsRunBudget(call.actionsRunDiagnostic.WaitSeconds) + 2*serviceTimeout
 	}
 	if call.lifecycle != nil && call.lifecycle.operation == "projects delete" {
 		// Deletion snapshots the whole database before removing the project.
@@ -523,6 +526,11 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 // the next option. Assigned forms and note booleans take no following token.
 func privateTextMutationOption(command, operation, argument string) bool {
 	switch command + " " + operation {
+	case "roles set":
+		return argument == "--key" || argument == "--expect-revision"
+	case "workers role-set":
+		return argument == "--key" || argument == "--expect-revision" || argument == "--body" ||
+			argument == "--body-file" || argument == "--worker"
 	case "jobs create":
 		return argument == "--key" || argument == "--title" || argument == "--brief" ||
 			argument == "--brief-file" || argument == "--worker" || argument == "--status"

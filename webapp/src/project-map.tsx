@@ -203,7 +203,7 @@ function ProjectEditorial() {
             ))}
           </div>
         ) : (
-          <p className="editorial-empty">No Project content has been added yet.</p>
+          <p className="empty-line">No Project content has been added yet.</p>
         )}
       </ReadState>
       {(stale || retryInitial) && !terminalCachedQueryError && !terminalInitialError && (

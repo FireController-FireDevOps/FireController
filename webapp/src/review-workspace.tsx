@@ -81,6 +81,7 @@ import { healthVisible, useHealthBannerIssues } from './health-banner';
 import { githubThreadContext } from './review-source-readiness';
 import { DetailGap, DetailJoin, DetailParts } from './detail-separator';
 import { matchesRetainedRunRow, retainedReviewDuration } from './review-history-identity';
+import { Chip, type Tone } from './chip';
 import './review-queue.css';
 import './review-history.css';
 import {
@@ -178,7 +179,7 @@ function reviewAttemptReason(attempt: ReviewAttemptSummary): string | undefined 
 function ReviewNotice({ history = false }: { history?: boolean }) {
   const { home } = useWorkspace();
   return (
-    <details className="review-guide review-guide-folded">
+    <details className="review-guide fold">
       {/* Opens in place: the page must not follow the queue below it. */}
       <summary onClick={notifyReadingNavigation}>Review states</summary>
       <dl>
@@ -1783,7 +1784,7 @@ export function ReviewAttempts({
         {archive.loading ? (
           <PageSkeleton rows={2} label="Loading retained attempts" />
         ) : archive.items.length === 0 ? (
-          <p className="review-empty">{expected === 0 ? 'No attempts recorded.' : 'No attempts loaded.'}</p>
+          <p className="empty-line">{expected === 0 ? 'No attempts recorded.' : 'No attempts loaded.'}</p>
         ) : (
           <ul>
             {archive.items.map((attempt) => {
@@ -2718,9 +2719,10 @@ function ReviewLane({
         ? stackBadge
         : waitingForParent
           ? { text: 'Waiting for parent', description: parentBaseMovedDescription(parentPullNumber) }
-          : candidateBadge?.text === 'Fixes pending' && positionHint?.waitingOn
+          : candidateBadge?.text === 'Fixes pending' && !historical
             ? // The lane's own fixes come before another PR's turn, which moves
-              // to the second line (Ben, 20 Dec 2026).
+              // to the second line (Ben, 20 Dec 2026), and before a closed or
+              // used-up lane, which looks finished only once nothing is owed.
               candidateBadge
             : resultStatus
               ? // Result statuses stay on their cards, but a lane still owing
@@ -2978,6 +2980,7 @@ function ReviewLane({
     tone: currentObligation ? 'waiting' : laneTone,
     history: lastStopDetail,
     fixesDue,
+    earlierFixes,
     adjudication: ownAdjudication,
     after,
   };
@@ -3340,7 +3343,7 @@ export function InlineReviewFindings({
                 ))}
               </ul>
             ) : (
-              <p className="review-empty">
+              <p className="empty-line">
                 {value.run.found === 0
                   ? 'No findings reported for this run.'
                   : 'No findings recorded in this source snapshot.'}
@@ -3368,9 +3371,9 @@ export const reviewDuration = retainedReviewDuration;
 export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
   if (visibleReviewCounts(run).accepted === '?')
     return (
-      <span className="review-count review-count-accepted">
+      <Chip tone="good" className="review-count-accepted">
         Accepted: <strong>?</strong>
-      </span>
+      </Chip>
     );
   const changed = acceptedChangedText(run);
   if (changed) {
@@ -3379,35 +3382,36 @@ export function ReviewAcceptedCounts({ run }: { run: ReviewRunSummary }) {
     const was = <small className="review-count-was"> (was {run.accepted})</small>;
     if (!current?.complete)
       return (
-        <span className="review-count review-count-accepted" title={changed}>
+        <Chip tone="good" className="review-count-accepted" title={changed}>
           Accepted: <strong>{run.current_accepted}</strong>
           {was}
-        </span>
+        </Chip>
       );
     return (
-      <span className="review-count review-count-accepted" title={`${changed} · Major / Minor / Trivial`}>
+      <Chip tone="good" className="review-count-accepted" title={`${changed} · Major / Minor / Trivial`}>
         Accepted: <AcceptedSplit counts={current} />
         {was}
-      </span>
+      </Chip>
     );
   }
   const captured = run.current_accepted === undefined ? <small className="review-count-was"> (captured)</small> : null;
   const counts = acceptedSeverityForDisplay(run);
   if (!counts?.complete)
     return (
-      <span
-        className="review-count review-count-accepted"
+      <Chip
+        tone="good"
+        className="review-count-accepted"
         title="Accepted severity breakdown unavailable for this retained record"
       >
         Accepted: <strong>{run.accepted}</strong>
         {captured}
-      </span>
+      </Chip>
     );
   return (
-    <span className="review-count review-count-accepted" title={`${run.accepted} accepted · Major / Minor / Trivial`}>
+    <Chip tone="good" className="review-count-accepted" title={`${run.accepted} accepted · Major / Minor / Trivial`}>
       Accepted: <AcceptedSplit counts={counts} />
       {captured}
-    </span>
+    </Chip>
   );
 }
 function AcceptedSplit({ counts }: { counts: ReviewAcceptedSeverity }) {
@@ -3511,13 +3515,13 @@ export function ReviewHistoryRow({
             <ReviewRunFacts run={run} />
           </span>
           <span className="review-history-counts" id={`${findingsID}-counts`}>
-            <span className="review-count review-count-found">
+            <Chip className="review-count-found">
               Found: <strong>{run.found}</strong>
-            </span>
+            </Chip>
             <ReviewAcceptedCounts run={run} />
-            <span className="review-count review-count-routed">
+            <Chip tone="due" className="review-count-routed">
               Routed: <strong>{visibleReviewCounts(run).routed}</strong>
-            </span>
+            </Chip>
           </span>
         </button>
         <Link
@@ -3584,7 +3588,7 @@ export function ReviewHistoryGroups({
       : '';
   return (
     <div className="review-timeline">
-      <p role="status" className={unavailable ? 'review-empty' : 'visually-hidden'}>
+      <p role="status" className={unavailable ? 'empty-line' : 'visually-hidden'}>
         {announcement}
       </p>
       {loading && (
@@ -3951,9 +3955,9 @@ function ReviewRunWarnings({ run, headUnknown }: { run: ReviewRunSummary; headUn
     </div>
   );
 }
-const runTone = (status: string) =>
+const runTone = (status: string): Tone =>
   ['Finished', 'Reviewed'].includes(status)
-    ? 'done'
+    ? 'good'
     : ['Incomplete', 'Status unknown'].includes(status)
       ? 'bad'
       : 'due';
@@ -3987,9 +3991,9 @@ function ReviewRunHeading({
       <ReviewRunWarnings run={run} headUnknown={headUnknown} />
       <div className="review-run-title">
         <h2>{reviewRoundName(run, value.round)}</h2>
-        <span className={`review-run-status review-run-${runTone(status)}`} title={currentFixInventoryText(run)}>
+        <Chip tone={runTone(status)} large className="review-run-status" title={currentFixInventoryText(run)}>
           {status}
-        </span>
+        </Chip>
       </div>
       <p className="review-run-pull">
         <Link to={reviewLink(home, 'pulls', value.pull_number, value.snapshot_id)}>
@@ -4001,13 +4005,13 @@ function ReviewRunHeading({
       </p>
       {run.found > 0 && (
         <div className="review-run-counts">
-          <span className="review-run-count">
+          <Chip large>
             Found: <strong>{run.found}</strong>
-          </span>
+          </Chip>
           {[...severities].map(([name, count]) => (
-            <span key={name} className={`review-run-count review-run-count-${name.split(' ')[0].toLowerCase()}`}>
+            <Chip key={name} large tone={name.startsWith('Major') ? 'bad' : name.startsWith('Minor') ? 'due' : 'plain'}>
               {name}: <strong>{count}</strong>
-            </span>
+            </Chip>
           ))}
           <p className="review-run-decided">
             <span title={changed}>
@@ -4053,7 +4057,7 @@ function ReviewRunRecord({ value, head }: { value: ReviewRunDetail; head?: strin
     ],
   ];
   return (
-    <details className="review-guide review-guide-folded review-run-record">
+    <details className="review-guide fold review-run-record">
       <summary onClick={notifyReadingNavigation}>Run details</summary>
       {!!value.started_ahead_of?.length && <p>{startedAheadText(value.started_ahead_of)}</p>}
       <dl>

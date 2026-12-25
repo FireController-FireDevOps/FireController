@@ -71,6 +71,7 @@ import {
   newSessionID,
   renewedBrowserSessionBinding,
   saveBrowserSession,
+  updateBrowserSession,
   terminalBrowserSession,
   type BrowserSessionBinding,
 } from './browser-session';
@@ -548,7 +549,7 @@ function PrivateApp() {
           api.instanceId!,
           !restored && api.browserCapabilities.allow_writes,
         );
-        if (!saveBrowserSession(binding))
+        if (!(restored ? updateBrowserSession(binding) : saveBrowserSession(binding)))
           throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
         saved.current = binding;
         setResumable(binding);
@@ -780,7 +781,7 @@ function PrivateApp() {
         const live = current.current!;
         const binding = renewedBrowserSessionBinding(live.binding, value);
         if (!binding) return;
-        if (!saveBrowserSession(binding)) {
+        if (!updateBrowserSession(binding)) {
           clear('The browser session could not be retained safely. Connect again.', 'tab', false, true);
           return;
         }
@@ -1114,7 +1115,8 @@ export function ProjectPage() {
 function FormerProjectMap() {
   const { home } = useWorkspace();
   const location = useLocation();
-  const suffix = location.pathname.slice(`${home}/map`.length);
+  // The address can still have the project's ID while home already has its handle.
+  const suffix = location.pathname.replace(/^\/projects\/[^/]+\/map/u, '');
   return <Navigate replace to={`${home}/project${suffix}${location.search}${location.hash}`} />;
 }
 
@@ -1776,7 +1778,7 @@ function JobWorkerFilter({ selected, select }: { selected: string; select(worker
         </button>
       )}
       {(paging.number > 1 || query.data?.has_more) && (
-        <div className="worker-option-pages">
+        <div className="worker-option-pages small-buttons">
           <span>Workers page {paging.number}</span>
           <button type="button" disabled={paging.number === 1 || query.isFetching} onClick={paging.previous}>
             Previous workers

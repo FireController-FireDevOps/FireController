@@ -160,7 +160,7 @@ func TestExpandedOperationHelpExamplesMatchRealParsers(t *testing.T) {
 		{"reviews", "route", "review_route_0123456789abcdef0123456789abcdef"},
 		{"reviews", "routes", "--pr", "84", "--limit", "5"},
 		{"reviews", "route-decide", "review_route_0123456789abcdef0123456789abcdef", "--expect-revision", "1", "--disposition", "accepted", "--reason", "Verified receiving scope", "--key", "route-decision-1"},
-		{"reviews", "route-fix", "review_route_0123456789abcdef0123456789abcdef", "--expect-revision", "2", "--expect-sha=", "--fix-sha", "0123456789abcdef0123456789abcdef01234567", "--proof", "Verified published fix", "--key", "route-fix-1"},
+		{"reviews", "route-fix", "review_route_0123456789abcdef0123456789abcdef", "--expect-revision", "2", "--expect-sha=", "--fix-sha", "0123456789abcdef0123456789abcdef01234567", "--proof", "Rejects empty names before saving", "--key", "route-fix-1"},
 	} {
 		call, ok := parseInvocation(args)
 		if !ok || call.command == "help" || call.helpOperation != "" {
