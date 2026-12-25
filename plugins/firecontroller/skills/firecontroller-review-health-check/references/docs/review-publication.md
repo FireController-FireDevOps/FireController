@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The API, CLI, MCP controls, private publication journal, bounded provider worker and observation-only recovery are implemented. Full combined checks and six clean packaged controlled-provider groups pass. This checkout's [native source finalization](https://github.com/FireController-FireDevOps/FireController/blob/5262ccd4a1f870d6d1bc50bece56796f39c42440/internal/reviewexec/adjudication.go) atomically queues the GitHub summary for eligible evidence. Delivery runs in the background without waiting for fixes; browser projection and observed readiness retain their separate meanings.
+The API, CLI, MCP controls, private publication journal, bounded provider worker and observation-only recovery are implemented. Full combined checks and six clean packaged controlled-provider groups pass. This checkout's [native source finalization](https://github.com/FireController-FireDevOps/FireController/blob/156a4a79a0db7085dab2732a31091a3e06ba2eec/internal/reviewexec/adjudication.go) atomically queues the GitHub summary for eligible evidence. Delivery runs in the background without waiting for fixes; browser projection and observed readiness retain their separate meanings.
 
 ## Source and authority
 

@@ -29,7 +29,7 @@ Any other lowercase slug (a letter, then letters, digits or hyphens, at most 63)
 - `coordinator` is short for `role:coordinator`.
 - `job:JOB_ID` delivers to the job's current assignee.
 
-The message is stored to the resolved worker, so wakes and receipts work as usual, and the send receipt names it in `recipient_worker_id`. Nothing is sent when the role is vacant or its holder retired (`409 no_role_holder`), the job is unassigned (`409 job_unassigned`) or missing (`404`). A paused holder still receives, and the receipt [tells the sender](worker-pause.md#what-senders-are-told). Messaging a job is the way to hand off or ask about it. A job note wakes nobody.
+The message is stored to the resolved worker, so wakes and receipts work as usual, and the send receipt names it in `recipient_worker_id`. Nothing is sent when the role is vacant or its holder retired (`409 no_role_holder`), the job is unassigned (`409 job_unassigned`) or missing (`404`). A paused holder still receives, and the receipt [tells the sender](worker-pause.md#what-senders-are-told). A reply keeps its conversation, not its recipient: `role:NAME` or `job:JOB_ID` goes to whoever holds it now, so use the worker's own ID to answer the same worker. Messaging a job is the way to hand off or ask about it. A job note wakes nobody.
 
 ### Coordinator feed
 
@@ -55,6 +55,6 @@ A vacant role and a retired holder count as missing. A paused holder, or one tha
 
 - CLI: `fc roles list`, `fc roles people` ([who is on the project](job-questions.md#people-and-their-inboxes)), `fc roles set NAME WORKER_ID --expect-revision N`, `fc roles set NAME --vacate --expect-revision N` and `fc roles history NAME`.
 - MCP: `project_roles_list`, `project_role_set` and `project_role_history`.
-- Browser: a worker's details page lists the project's roles with their state and what each built-in one receives. `coordinator` and `review-queue-owner` are listed even before they are first set. It moves a role to that worker, vacates one the worker holds, or assigns a new role by name.
+- Browser: a worker's details page lists the project's roles with their state and what each built-in one receives. `coordinator` and `review-queue-owner` are listed even before they are first set. It moves a role to that worker, vacates one the worker holds, or assigns a new role by name. Like the API, a change needs project write, not management; a read-only sign-in sees the roles without the buttons.
 
 Onboarding sets `coordinator` for a new project. Holding a role is routing, not authorization, with one exception: only the `coordinator` can [pass a PR whose CI cannot be read](github-merge-gate.md#when-ci-cannot-be-read). That keeps an ordinary worker from passing its own PR by mistake; it is not a security boundary, because any project writer can move the role.
