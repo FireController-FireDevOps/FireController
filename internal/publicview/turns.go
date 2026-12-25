@@ -46,12 +46,16 @@ type turn struct {
 func (t *turns) join(who string) (*turn, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	reads, waiting := visitorReads, visitorWaiting
+	if who == "" { // Could be anyone, so only the overall limits are fair.
+		reads, waiting = allReads, allWaiting
+	}
 	visitor := t.visitors[who]
-	if t.waiting >= allWaiting || visitor != nil && visitor.waiting >= visitorWaiting {
+	if t.waiting >= allWaiting || visitor != nil && visitor.waiting >= waiting {
 		return nil, false
 	}
 	if visitor == nil {
-		visitor = &visitorTurns{slots: make(chan struct{}, visitorReads)}
+		visitor = &visitorTurns{slots: make(chan struct{}, reads)}
 		t.visitors[who] = visitor
 	}
 	visitor.waiting++
@@ -87,9 +91,12 @@ func (t *turn) leave() {
 	}
 }
 
+var carrierShared = netip.MustParsePrefix("100.64.0.0/10")
+
 // visitorOf tells visitors apart by network address, which is only ever a key
 // here. The last forwarded address is the one our own proxy added; anything
-// before it is the visitor's word. A home gets a whole IPv6 /64.
+// before it is the visitor's word. A home gets a whole IPv6 /64. An internal
+// address is a proxy or gateway that many share, so it names nobody: "".
 func visitorOf(r *http.Request) string {
 	address := ""
 	if forwarded := r.Header.Values("X-Forwarded-For"); len(forwarded) > 0 {
@@ -102,7 +109,10 @@ func visitorOf(r *http.Request) string {
 	if err != nil {
 		return ""
 	}
-	if ip = ip.Unmap(); ip.Is6() {
+	if ip = ip.Unmap(); !ip.IsGlobalUnicast() || ip.IsPrivate() || carrierShared.Contains(ip) {
+		return ""
+	}
+	if ip.Is6() {
 		if prefix, err := ip.WithZone("").Prefix(64); err == nil {
 			return prefix.String()
 		}

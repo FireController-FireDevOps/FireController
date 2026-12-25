@@ -47,6 +47,23 @@ func TestOneVisitorLeavesATurnForOthers(t *testing.T) {
 	}
 }
 
+// Behind a gateway that hides who is asking, everyone looks the same.
+func TestUnknownVisitorsShareOnlyTheOverallLimits(t *testing.T) {
+	line := newTurns()
+	for i := range allWaiting {
+		one, ok := line.join("")
+		if !ok {
+			t.Fatal("refused after", i)
+		}
+		if i < allReads && !one.wait(t.Context()) {
+			t.Fatal("no turn")
+		}
+	}
+	if _, ok := line.join(""); ok {
+		t.Fatal("the line has no end")
+	}
+}
+
 func TestVisitorOfBelievesOnlyOurOwnProxy(t *testing.T) {
 	for _, one := range []struct{ forwarded, remote, want string }{
 		{"", "203.0.113.9:4000", "203.0.113.9"},
@@ -54,6 +71,12 @@ func TestVisitorOfBelievesOnlyOurOwnProxy(t *testing.T) {
 		{"198.51.100.1, 203.0.113.9", "127.0.0.1:4000", "203.0.113.9"},
 		{"2001:db8:1:2:3:4:5:6", "127.0.0.1:4000", "2001:db8:1:2::/64"},
 		{"nonsense", "127.0.0.1:4000", ""},
+		{"203.0.113.9, 10.42.0.1", "10.42.0.7:4000", ""},
+		{"192.168.1.4", "127.0.0.1:4000", ""},
+		{"100.64.0.3", "127.0.0.1:4000", ""},
+		{"fd00::1", "127.0.0.1:4000", ""},
+		{"::ffff:10.0.0.1", "127.0.0.1:4000", ""},
+		{"", "127.0.0.1:4000", ""},
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.RemoteAddr = one.remote
