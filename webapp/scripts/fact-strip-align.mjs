@@ -77,16 +77,17 @@ try {
   // The first segment of every row in the review queue. It is measured in its own list.
   const queue = [
     ['queued', pull, { queueSlot: 'queued' }],
-    ['loading', pull, { queueSlot: 'unknown' }],
+    ['loading', pull, { queueSlot: 'loading' }],
     ['closed', pull, { queueSlot: 'queued', status: { kind: 'closed', text: 'Review closed', description: '' } }],
-    ['unread', pull, { status: { kind: 'unknown', text: 'Review status unknown', description: '' } }],
-    ['merged', { ...pull, state: 'merged', merged_at: new Date(Date.now() - 23 * 60_000).toISOString() }],
+    ['unread', pull, { queueSlot: 'unknown' }],
+    ['state-unknown', { ...pull, state: 'unknown' }, { queueSlot: 'queued' }],
+    ['merged', { ...pull, state: 'merged', merged_at: new Date(Date.now() - 719 * 60_000).toISOString() }],
   ];
-  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(draw).join('')}</ul><ul class="review-queue" id="queue">${queue.map(draw).join('')}</ul>`;
+  const html = `<!doctype html><style>${styles}</style><ul class="review-queue">${Object.entries(rows).map(draw).join('')}</ul><ul class="review-queue" id="queue" style="width:calc(100vw - 244px)">${queue.map(draw).join('')}</ul>`;
   browser = await chromium.launch();
   const page = await browser.newPage();
   await page.setContent(html);
-  for (const width of [1440, 1024, 651]) {
+  for (const width of [1440, 1200, 1024, 651]) {
     await page.setViewportSize({ width, height: 900 });
     const measured = await page.$$eval('.review-queue:not(#queue) .review-queue-row', (nodes) =>
       nodes.map((row) => {
@@ -128,22 +129,28 @@ try {
     const states = await page.$$eval('#queue .review-queue-row', (nodes) =>
       nodes.map((row) => ({
         name: row.id,
-        cells: [...row.querySelector('.review-pull-facts').children].map((node) => {
+        start: row.querySelector('.review-pull-facts').getBoundingClientRect().left,
+        // Optional facts keep their own lines below the strip; the rows above check those.
+        cells: [
+          ...row.querySelectorAll(
+            '.review-pull-facts > :is(.badge:first-child, .review-merged-age, .review-fact-pill)',
+          ),
+        ].map((node) => {
           const { left, right, top } = node.getBoundingClientRect();
           return { slot: node.className, left, right, top, cut: node.scrollWidth > node.clientWidth };
         }),
       })),
     );
-    if (process.env.SHOW)
-      console.log(
-        width,
-        JSON.stringify(
-          states.map((r) => [r.name, r.cells.map((c) => [Math.round(c.left), Math.round(c.right), c.cut])]),
-        ),
-      );
     const cell = (row, name) => row.cells.find((item) => item.slot.includes(name));
+    const [first] = states;
+    // Narrower windows leave the ordinary status out, and the strip starts at Diff.
+    if (width < 1200) {
+      for (const row of states.filter((item) => ['queued', 'loading'].includes(item.name)))
+        if (row.cells[0].right > row.cells[0].left || !near(cell(row, 'review-diff').left, row.start))
+          problems.push(`${width}px: the ${row.name} row should start at Diff`);
+      continue;
+    }
     for (const row of states) {
-      const [first] = states;
       if (row.cells.some((item) => !near(item.top, row.cells[0].top)))
         problems.push(`${width}px: the ${row.name} row's segments wrap`);
       if (

@@ -663,6 +663,22 @@ describe('truthful stored review presentation', () => {
     expect(html).not.toContain('>Up next</span>');
   });
 
+  it('starts a queue row with a blank while its rounds load, and says so when they do not', () => {
+    const row = (failed: boolean) =>
+      markup(
+        <ReviewQueueRow
+          pull={pull(3)}
+          snapshot="snapshot"
+          order={{ index: 0 }}
+          awaitProgress
+          progressFailed={failed}
+        />,
+      );
+    expect(row(false)).toContain('review-pull-facts"><span class="badge review-position-empty" aria-hidden="true">');
+    expect(row(true)).toMatch(
+      /review-pull-facts"><span class="badge review-position-unknown"[^>]*>Review status unknown</u,
+    );
+  });
   it('starts every open row with the same status when channel priorities differ', () => {
     const v = nextReviews();
     v.channels = [2, 3].map((number, index) => ({

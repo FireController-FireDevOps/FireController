@@ -327,7 +327,8 @@ try {
     await expect(facts.locator('.review-ci')).toHaveCount(0);
     need(await facts.locator('.review-mergeability').count()===0);
   }
-  await expect(queue.locator('#review-pr-205 .review-pull-facts > .badge:not(.review-fact-pill)')).toHaveText('Review queue');
+  // PR 205's own state is unknown, so the segment that lines the rows up stays blank.
+  await expect(queue.locator('#review-pr-205 .review-pull-facts > .badge:not(.review-fact-pill)')).toHaveClass('badge review-position-empty');
   await expect(queue.locator('#review-pr-205 .review-ci')).toHaveText('Required CI: Success');
   const successColor = await queue.locator('#review-pr-205 .review-ci').evaluate(element => getComputedStyle(element).backgroundColor);
   await expect(queue.locator('#review-pr-205 .review-mergeability')).toHaveText('Merge: Unknown');
