@@ -43,3 +43,40 @@ func BenchmarkRingLongLine(b *testing.B) {
 		r.Write(line)
 	}
 }
+
+func TestRingMatchScansPastBackwardClockStep(t *testing.T) {
+	since := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	now := since.Add(time.Minute)
+	r := &Ring{now: func() time.Time { return now }}
+	r.Write([]byte("match first\n"))
+	now = since.Add(-time.Minute)
+	r.Write([]byte("match old stamp\n"))
+	now = since.Add(2 * time.Minute)
+	r.Write([]byte("match last\n"))
+	got := r.Match(since, 2, "match")
+	if len(got) != 2 || got[0] != "match first" || got[1] != "match last" {
+		t.Fatalf("missed matching recent line across clock step: %q", got)
+	}
+}
+
+func TestRingClippedPartialDiscardsUntilNewline(t *testing.T) {
+	var r Ring
+	prefix := strings.Repeat("a", maxLine)
+	for _, chunk := range []string{prefix[:maxLine-1], prefix[maxLine-1:],
+		"discarded", strings.Repeat("discarded", maxLine), "discarded", "\nnext\n", "after", "\n"} {
+		r.Write([]byte(chunk))
+		if len(r.partial) > maxLine {
+			t.Fatal("partial buffer exceeded its bound")
+		}
+	}
+	if r.Match(time.Time{}, 10, "discarded") != nil {
+		t.Fatal("a continuation of the clipped line became a new line")
+	}
+	got := r.Match(time.Time{}, 10, "a", "next")
+	if len(got) != 3 || got[0] != prefix || got[1] != "next" || got[2] != "after" {
+		t.Fatalf("unexpected logical lines: %q", got)
+	}
+	if r.next != 3 {
+		t.Fatalf("clipped continuation emitted unexpected entries: %d", r.next)
+	}
+}

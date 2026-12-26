@@ -59,6 +59,24 @@ func (c *Client) DownloadClientBundle(ctx context.Context, bundle clientbundlemo
 		return fail("connection_failed", "The client bundle download could not be started.", "Retry when the service is reachable.", 0)
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		// Preserve a bounded ordinary service refusal, including its safe
+		// request identity. An unreadable/malformed auth refusal still has
+		// an authoritative HTTP status, not a missing bundle.
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, (64<<10)+1))
+		if readErr != nil {
+			if cause := requestContextError(ctx, readErr); cause != nil {
+				return contextError(cause)
+			}
+		} else if refusal, valid := c.serviceError(data, response.StatusCode); valid {
+			return refusal
+		}
+		code := "forbidden"
+		if response.StatusCode == http.StatusUnauthorized {
+			code = "unauthorized"
+		}
+		return fail(code, "The service refused this scoped request.", "Check the selected instance, project, worker and current access.", response.StatusCode)
+	}
 	if response.StatusCode != http.StatusOK {
 		return fail("client_bundle_unavailable", "The service did not provide the client bundle.", "Read the offered bundles again; a deploy may have replaced them.", response.StatusCode)
 	}

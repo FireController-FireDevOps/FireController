@@ -5,6 +5,8 @@ package clientbundle
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,15 +58,45 @@ func Load(directory string) (*Catalog, error) {
 		return empty, err
 	}
 	for _, bundle := range manifest.Bundles {
-		info, err := os.Stat(archivePath(directory, bundle.Platform))
-		if err != nil {
+		if err := verifyArchive(archivePath(directory, bundle.Platform), bundle); err != nil {
 			return empty, err
-		}
-		if !info.Mode().IsRegular() || info.Size() != bundle.Bytes {
-			return empty, errors.New("client bundle " + bundle.Platform + " does not match its manifest")
 		}
 	}
 	return &Catalog{directory: directory, manifest: manifest}, nil
+}
+
+// Verify actual bytes in a bounded, streaming pass before advertising them.
+// Check the opened file's shape too, rather than trusting pathname metadata.
+func verifyArchive(path string, bundle clientbundlemodel.Bundle) error {
+	mismatch := errors.New("client bundle " + bundle.Platform + " does not match its manifest")
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != bundle.Bytes {
+		return mismatch
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err = file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != bundle.Bytes {
+		return mismatch
+	}
+	digest := sha256.New()
+	n, err := io.Copy(digest, io.LimitReader(file, bundle.Bytes+1))
+	if err != nil {
+		return err
+	}
+	if n != bundle.Bytes || hex.EncodeToString(digest.Sum(nil)) != bundle.SHA256 {
+		return mismatch
+	}
+	return nil
 }
 
 // Release is the source commit of the release these bundles were built with,

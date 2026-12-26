@@ -39,6 +39,7 @@ type selfUpdate struct {
 	revision     string
 	started      os.FileInfo
 	execute      func(string, []string, []string) error
+	confirm      func(string) error
 	look         time.Duration
 	settle       time.Duration
 }
@@ -47,6 +48,7 @@ func newSelfUpdate() *selfUpdate {
 	u := &selfUpdate{execute: syscall.Exec, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
 	var err error
 	u.installation, u.managed, err = clientupdate.Locate()
+	u.confirm = u.installation.ConfirmHelper
 	if err == nil {
 		u.executable, err = os.Executable()
 	}
@@ -90,10 +92,11 @@ func (u *selfUpdate) run(ctx context.Context) {
 		case <-time.After(u.look):
 		}
 		if !confirmed && time.Now().After(settled) && reached.Load() {
-			if err := u.installation.ConfirmHelper(u.revision); err != nil {
+			if err := u.confirm(u.revision); err != nil {
 				log.Printf("client update: %v", err)
+			} else {
+				confirmed = true
 			}
-			confirmed = true
 		}
 		if u.replaced() {
 			log.Printf("client update: a new fc-wake is installed; moving to it once no wake is being delivered")
@@ -108,7 +111,6 @@ func (u *selfUpdate) run(ctx context.Context) {
 			// Still here: the new file could not be started. Carry on, and try
 			// again only when it changes again.
 			activity.Unlock()
-			u.started, _ = os.Stat(u.executable)
 		}
 	}
 }
@@ -123,6 +125,14 @@ func (u *selfUpdate) replaced() bool {
 // arguments and environment, so the service manager sees no restart. It only
 // returns when that failed.
 func (u *selfUpdate) replace() {
-	err := u.execute(u.executable, append([]string{u.executable}, os.Args[1:]...), os.Environ())
+	attempted, err := os.Stat(u.executable)
+	if err != nil {
+		log.Printf("client update: the installed fc-wake could not be read: %v", err)
+		return
+	}
+	err = u.execute(u.executable, append([]string{u.executable}, os.Args[1:]...), os.Environ())
+	// Remember the attempted file, not whichever replacement arrived during
+	// exec. A failed stat must never erase the last known identity either.
+	u.started = attempted
 	log.Printf("client update: the installed fc-wake could not be started: %v", err)
 }

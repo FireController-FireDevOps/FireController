@@ -1,10 +1,12 @@
 package client_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -49,6 +51,57 @@ func TestNextWorkerLaunchRecognizesOnlyMissingRoute(t *testing.T) {
 			var failure *client.Error
 			if !errors.As(err, &failure) || failure.Code != tc.want || failure.Status != tc.status {
 				t.Fatalf("got %v, want %d %s", err, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+func TestNextWorkerLaunchPlainRouterBodyContextError(t *testing.T) {
+	for _, name := range []string{"canceled", "deadline_exceeded"} {
+		t.Run(name, func(t *testing.T) {
+			headers := make(chan struct{})
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusNotFound)
+				w.(http.Flusher).Flush()
+				close(headers)
+				<-r.Context().Done()
+			}))
+			defer service.Close()
+			c := newClient(t, service)
+			var ctx context.Context
+			var cancel context.CancelFunc
+			if name == "canceled" {
+				ctx, cancel = context.WithCancel(t.Context())
+			} else {
+				ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+			}
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				_, err := c.NextWorkerLaunch(ctx, "host")
+				result <- err
+			}()
+			select {
+			case <-headers:
+			case <-time.After(3 * time.Second):
+				t.Fatal("router refusal headers did not arrive")
+			}
+			if name == "canceled" {
+				cancel()
+			}
+			select {
+			case err := <-result:
+				var failure *client.Error
+				if !errors.As(err, &failure) || failure.Code != name {
+					t.Fatalf("plain router body read: got %v, want %s", err, name)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("canceled body read did not return")
 			}
 		})
 	}

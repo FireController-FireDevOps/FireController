@@ -76,6 +76,7 @@ func (w *wholeReply) Write(data []byte) (int, error) {
 		return w.ResponseWriter.Write(data)
 	}
 	w.data = append(w.data, data...)
+	w.startTimer()
 	return len(data), nil
 }
 
@@ -91,6 +92,12 @@ func (w *wholeReply) FlushError() error {
 	if w.streaming {
 		return http.NewResponseController(w.ResponseWriter).Flush()
 	}
+	w.startTimer()
+	return nil
+}
+
+// startTimer is called with mu held, on the first buffered write or flush.
+func (w *wholeReply) startTimer() {
 	if w.timer == nil {
 		w.timer = time.AfterFunc(wholeReplyWait, func() {
 			w.mu.Lock()
@@ -100,7 +107,6 @@ func (w *wholeReply) FlushError() error {
 			}
 		})
 	}
-	return nil
 }
 
 // stream sends what was kept; later writes go straight through.

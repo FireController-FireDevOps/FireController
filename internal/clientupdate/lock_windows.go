@@ -4,5 +4,6 @@ package clientupdate
 // Windows does not offer.
 const supported = false
 
-func (i Installation) lock() (func(), bool, error) { return nil, false, ErrUnsupported }
-func syncDisk()                                    {}
+func (i Installation) lock() (func(), bool, error)           { return nil, false, ErrUnsupported }
+func (i Installation) lockFile(string) (func(), bool, error) { return nil, false, ErrUnsupported }
+func syncDisk()                                              {}

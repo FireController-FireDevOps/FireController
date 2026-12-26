@@ -161,16 +161,25 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 			return Result{}, err
 		}
 		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, func(_ context.Context, path string) error {
-			if digest, err := fileDigest(bundle.Archive); err != nil {
+			// Authenticate the private staged bytes, never a separately opened source.
+			if err := copyProgram(bundle.Archive, path); err != nil {
+				return err
+			}
+			if digest, err := fileDigest(path); err != nil {
 				return err
 			} else if digest != bundle.SHA256 {
 				return errors.New("the bundle does not match the given SHA-256")
 			}
-			return copyProgram(bundle.Archive, path)
+			return nil
 		})
 		if err == nil {
 			state := i.readState()
 			state.UpdatedAt = time.Now()
+			// A manual install remedies failure of this revision, not a
+			// different revision the service may still offer.
+			if state.Failure != nil && state.Failure.Revision == bundle.SourceRevision {
+				state.clearFailure()
+			}
 			err = i.writeState(state)
 		}
 		return result, err
@@ -295,13 +304,17 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if result.State == "updated" {
 		state.UpdatedAt = time.Now()
 	}
+	state.clearFailure()
+	return result, i.writeState(state)
+}
+
+func (state *State) clearFailure() {
 	if state.Failure != nil && state.Failure.Reported {
 		// Keep it until the open report is closed.
 		state.Failure.Revision, state.Failure.Attempts, state.Failure.Reason = "", 0, ""
 	} else {
 		state.Failure = nil
 	}
-	return result, i.writeState(state)
 }
 
 // outage tells an unreachable service or a stopping program from a bad release.

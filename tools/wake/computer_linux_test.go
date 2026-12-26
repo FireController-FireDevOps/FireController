@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
@@ -39,17 +40,18 @@ func TestSampleComputer(t *testing.T) {
 	process(12, 1, "java", 3000, "/user/heavy.scope", "TOKEN=hunter2", "CLAUDE_CODE_SESSION_ID=chat-a") // detached
 	process(13, 1, "postgres", 300, "/system")
 	process(14, 1, "postgres", 300, "/system")
-	process(15, 1, "codex", 50, "/user/codex.service")
-	process(16, 15, "go", 200, "/user/codex.service", "CODEX_THREAD_ID=thread-b")
+	process(15, 1, "codex", 50, "/private-parent-hunter2/chats.service")
+	process(16, 15, "go", 200, "/private-parent-hunter2/chats.service", "CODEX_THREAD_ID=thread-b")
 	registration, _ := json.Marshal(claudeRegistration{PID: 10, SessionID: "chat-a"})
 	write("sessions/10.json", string(registration))
-	for group, limits := range map[string][3]string{"user": {"max", "max", "0.00"}, "user/chats.service": {"4294967296", "4831838208", "45.00"}, "user/codex.service": {"max", "max", "0.00"}, "user/heavy.scope": {"1048576", "1048576", "99.00"}} {
+	for group, limits := range map[string][3]string{"user": {"max", "max", "0.00"}, "user/chats.service": {"4294967296", "4831838208", "45.00"}, "private-parent-hunter2/chats.service": {"2147483648", "2147483648", "15.00"}, "user/heavy.scope": {"1048576", "1048576", "99.00"}} {
 		write("cgroup/"+group+"/memory.high", limits[0]+"\n")
 		write("cgroup/"+group+"/memory.max", limits[1]+"\n")
 		write("cgroup/"+group+"/memory.current", "3221225472\n")
 		write("cgroup/"+group+"/memory.pressure", fmt.Sprintf(pressure, limits[2]))
 		write("cgroup/"+group+"/memory.events", "low 0\nhigh 7\nmax 2\noom 5\n")
 	}
+	write("cgroup/private-parent-hunter2/chats.service/memory.events", "high 10\nmax 1\n")
 	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), disk: root, sessions: filepath.Join(root, "sessions"), name: "WSL on desk"}
 	got, err := s.read()
 	if err != nil {
@@ -76,7 +78,12 @@ func TestSampleComputer(t *testing.T) {
 	}
 	// Only a group that holds the chats themselves counts: a single job at its
 	// own small limit is meant to be held back.
-	if len(r.Groups) != 1 || r.Groups[0] != (computers.Group{Name: "chats.service", MemoryMB: 3072, LimitMB: 4096, StallPercent: 45}) || got.hits["chats.service"] != 9 {
+	first := groupName(filepath.Join(root, "cgroup/user/chats.service"))
+	second := groupName(filepath.Join(root, "cgroup/private-parent-hunter2/chats.service"))
+	if first == second || len(r.Groups) != 2 || len(got.hits) != 2 ||
+		r.Groups[0] != (computers.Group{Name: first, MemoryMB: 3072, LimitMB: 4096, StallPercent: 45}) ||
+		r.Groups[1] != (computers.Group{Name: second, MemoryMB: 3072, LimitMB: 2048, StallPercent: 15}) ||
+		got.hits[first] != 9 || got.hits[second] != 11 {
 		t.Fatalf("groups %+v %v", r.Groups, got.hits)
 	}
 	if s.rising() {
@@ -108,4 +115,14 @@ func TestSampleThisComputer(t *testing.T) {
 		t.Fatalf("invalid report %+v", report)
 	}
 	t.Logf("%+v", got.reading)
+}
+
+func TestGroupNameIsBoundedAndPathDistinct(t *testing.T) {
+	leaf := strings.Repeat("\u754c", 80)
+	first := groupName("/private-secret-a/" + leaf)
+	second := groupName("/private-secret-b/" + leaf)
+	if first == second || first != groupName("/private-secret-a/./"+leaf) ||
+		len(first) > 128 || strings.Contains(first, "private-secret") || !utf8.ValidString(first) {
+		t.Fatalf("invalid group names %q %q", first, second)
+	}
 }

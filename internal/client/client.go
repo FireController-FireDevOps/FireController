@@ -629,7 +629,13 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if wait != nil && wait.workerLaunch && response.StatusCode == http.StatusNotFound && err == nil && media == "text/plain" && response.Header.Get("Content-Encoding") == "" {
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 64))
-		if readErr == nil && string(body) == "404 page not found\n" {
+		if readErr != nil {
+			if cause := requestContextError(ctx, readErr); cause != nil {
+				return contextError(cause)
+			}
+			return invalidResponse()
+		}
+		if string(body) == "404 page not found\n" {
 			return workerLaunchRouteUnavailable()
 		}
 		return invalidResponse()
@@ -718,7 +724,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		}
 		return failure
 	}
-	if wait != nil {
+	if wait != nil && wait.status != nil {
 		*wait.status = response.StatusCode
 	}
 	if wait != nil && wait.ciWatchChange && (len(response.Header.Values("X-FC-CI-Watch")) != 1 || response.Header.Get("X-FC-CI-Watch") != "change-v3") {

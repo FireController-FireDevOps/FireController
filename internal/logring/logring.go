@@ -22,12 +22,13 @@ type entry struct {
 
 // Ring is an io.Writer that keeps the last lines written to it.
 type Ring struct {
-	mu      sync.Mutex
-	entries [capacity]entry
-	next    int
-	full    bool
-	partial []byte
-	now     func() time.Time
+	mu         sync.Mutex
+	entries    [capacity]entry
+	next       int
+	full       bool
+	partial    []byte
+	discarding bool
+	now        func() time.Time
 }
 
 // Default receives the daemon's standard log output.
@@ -37,22 +38,42 @@ func (r *Ring) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	data := p
-	if len(r.partial) != 0 {
-		data = append(r.partial, p...)
-	}
-	for {
+	for len(data) != 0 {
 		i := bytes.IndexByte(data, '\n')
+		if r.discarding {
+			if i < 0 {
+				break
+			}
+			// The clipped prefix is already recorded. Discard through its newline.
+			r.discarding = false
+			data = data[i+1:]
+			continue
+		}
+		remaining := maxLine - len(r.partial)
 		if i < 0 {
+			if len(data) > remaining {
+				if len(r.partial) == 0 {
+					r.add(data)
+				} else {
+					r.partial = append(r.partial, data[:remaining]...)
+					r.add(r.partial)
+				}
+				r.partial = nil
+				r.discarding = true
+			} else {
+				r.partial = append(r.partial, data...)
+			}
 			break
 		}
-		r.add(data[:i])
+		if len(r.partial) == 0 {
+			r.add(data[:i])
+		} else {
+			r.partial = append(r.partial, data[:min(i, remaining)]...)
+			r.add(r.partial)
+			r.partial = nil
+		}
 		data = data[i+1:]
 	}
-	if len(data) > maxLine {
-		r.add(data)
-		data = nil
-	}
-	r.partial = append([]byte(nil), data...)
 	return len(p), nil
 }
 
@@ -90,7 +111,8 @@ func (r *Ring) Match(since time.Time, limit int, needles ...string) []string {
 	for i := 0; i < count && len(newest) < limit; i++ {
 		e := r.entries[(r.next-1-i+capacity)%capacity]
 		if e.at.Before(since) {
-			break
+			// Wall-clock adjustments can leave recent timestamps behind older ones.
+			continue
 		}
 		for _, n := range use {
 			if strings.Contains(e.line, n) {

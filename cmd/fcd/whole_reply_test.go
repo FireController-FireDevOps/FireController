@@ -6,14 +6,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-// replyParts posts to a server running handler and returns the raw parts the
-// reply arrived in, as a proxy in front would read them.
-func replyParts(t *testing.T, handler http.HandlerFunc) []string {
+// replyConnection posts to a real handover server. The caller may read the
+// HTTP response incrementally without relying on TCP read boundaries.
+func replyConnection(t *testing.T, handler http.HandlerFunc) net.Conn {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -21,16 +23,23 @@ func replyParts(t *testing.T, handler http.HandlerFunc) []string {
 	}
 	srv := newHandoverServer(context.Background(), handler)
 	go func() { _ = srv.Serve(listener) }()
-	defer srv.Close()
+	t.Cleanup(func() { _ = srv.Close() })
 	conn, err := net.Dial("tcp", listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { _ = conn.Close() })
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	if _, err = io.WriteString(conn, "POST /mcp HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}"); err != nil {
 		t.Fatal(err)
 	}
+	return conn
+}
+
+func replyParts(t *testing.T, handler http.HandlerFunc) []string {
+	t.Helper()
+	conn := replyConnection(t, handler)
+	defer conn.Close()
 	var parts []string
 	buffer := make([]byte, 64<<10)
 	for {
@@ -60,37 +69,139 @@ func readReply(t *testing.T, parts []string) (*http.Response, string) {
 	return response, string(body)
 }
 
-// A proxy can drop the connection right after the first part of a quick reply,
-// so an agent's reply, which is flushed before its end marker, must be whole.
+// Observe the actual handoff to the underlying writer, not TCP segmentation.
+type observedWholeReply struct {
+	*httptest.ResponseRecorder
+	headers int
+	writes  []string
+	flushes int
+	flushed chan struct{}
+}
+
+func newObservedWholeReply() *observedWholeReply {
+	return &observedWholeReply{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan struct{})}
+}
+
+func (w *observedWholeReply) WriteHeader(status int) {
+	w.headers++
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func (w *observedWholeReply) Write(data []byte) (int, error) {
+	w.writes = append(w.writes, string(data))
+	return w.ResponseRecorder.Write(data)
+}
+
+func (w *observedWholeReply) Flush() {
+	w.ResponseRecorder.Flush()
+	w.flushes++
+	if w.flushes == 1 {
+		close(w.flushed)
+	}
+}
+
+// A quick response remains buffered even if the handler flushes partway
+// through it. Advancing virtual time past the deadline after return also
+// proves the stopped timer never touches the finished writer.
 func TestQuickReplyArrivesWhole(t *testing.T) {
-	parts := replyParts(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = io.WriteString(w, "data: {}\n\n")
-		if err := http.NewResponseController(w).Flush(); err != nil {
-			t.Error(err)
+	synctest.Test(t, func(t *testing.T) {
+		underlying := newObservedWholeReply()
+		wholeReplies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, "data: {}\n")
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Error(err)
+			}
+			time.Sleep(time.Millisecond)
+			_, _ = io.WriteString(w, "\n")
+			if underlying.headers != 0 || len(underlying.writes) != 0 || underlying.flushes != 0 {
+				t.Fatal("quick reply escaped before handler finished")
+			}
+		})).ServeHTTP(underlying, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+		time.Sleep(2 * wholeReplyWait)
+		response := underlying.Result()
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil || underlying.headers != 1 || len(underlying.writes) != 1 ||
+			underlying.flushes != 0 || response.StatusCode != http.StatusAccepted ||
+			string(body) != "data: {}\n\n" || response.ContentLength != int64(len(body)) ||
+			response.Header.Get("Content-Type") != "text/event-stream" {
+			t.Fatalf("quick reply split: status=%d headers=%d writes=%q flushes=%d body=%q err=%v",
+				response.StatusCode, underlying.headers, underlying.writes, underlying.flushes, body, err)
 		}
-		time.Sleep(time.Millisecond)
 	})
-	response, body := readReply(t, parts)
-	if len(parts) != 1 || response.StatusCode != http.StatusAccepted || body != "data: {}\n\n" ||
-		response.ContentLength != int64(len(body)) || response.Header.Get("Content-Type") != "text/event-stream" {
-		t.Fatalf("reply came in %d parts: %q", len(parts), parts)
+}
+
+// The fallback is bounded from the first write, including handlers that
+// never explicitly flush. A later Flush cannot extend the original wait.
+func TestWholeReplyFallbackStartsWithFirstBufferedWrite(t *testing.T) {
+	for _, explicitFlush := range []bool{false, true} {
+		name := "no_flush"
+		if explicitFlush {
+			name = "later_flush"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				underlying := newObservedWholeReply()
+				wholeReplies(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					started := time.Now()
+					_, _ = io.WriteString(w, "first ")
+					if explicitFlush {
+						time.Sleep(wholeReplyWait / 2)
+						w.(http.Flusher).Flush()
+					}
+					select {
+					case <-underlying.flushed:
+						if elapsed := time.Since(started); elapsed != wholeReplyWait {
+							t.Fatalf("fallback at %v, want %v", elapsed, wholeReplyWait)
+						}
+						if underlying.headers != 1 || len(underlying.writes) != 1 || underlying.writes[0] != "first " {
+							t.Fatalf("first buffered body not flushed: %q", underlying.writes)
+						}
+					case <-time.After(2 * wholeReplyWait):
+						t.Fatal("fallback did not flush while handler was waiting")
+					}
+					_, _ = io.WriteString(w, "second")
+				})).ServeHTTP(underlying, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+				if underlying.headers != 1 || underlying.flushes != 1 || len(underlying.writes) != 2 ||
+					underlying.Body.String() != "first second" {
+					t.Fatalf("slow reply not streamed: %q", underlying.writes)
+				}
+			})
+		})
 	}
 }
 
 func TestSlowReplyStillStreams(t *testing.T) {
-	parts := replyParts(t, func(w http.ResponseWriter, r *http.Request) {
+	release := make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	conn := replyConnection(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
 		_, _ = io.WriteString(w, "first ")
 		w.(http.Flusher).Flush()
-		time.Sleep(10 * wholeReplyWait)
+		<-release // The client must receive the first body before we write the second.
 		_, _ = io.WriteString(w, "second")
 	})
-	if _, body := readReply(t, parts); len(parts) < 2 || !strings.Contains(parts[0], "first") ||
-		strings.Contains(parts[0], "second") || body != "first second" {
-		t.Fatalf("reply came as %q", parts)
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	first := make([]byte, len("first "))
+	if _, err := io.ReadFull(response.Body, first); err != nil || string(first) != "first " {
+		t.Fatalf("first body did not arrive while handler waited: %q %v", first, err)
+	}
+	close(release)
+	released = true
+	if rest, err := io.ReadAll(response.Body); err != nil || string(rest) != "second" {
+		t.Fatalf("rest of streamed reply: %q %v", rest, err)
 	}
 }
 

@@ -604,3 +604,50 @@ func TestLocalInstallFailureDistinguishesSelection(t *testing.T) {
 		t.Fatal(after, err, f.Current())
 	}
 }
+
+func TestLocalInstallResolvesOnlyItsFailedRevision(t *testing.T) {
+	f := setup(t)
+	bad := newRelease(revisionB)
+	bad.programs["fc"] = "#!/bin/sh\nexit 1\n"
+	f.publish(bad)
+	for range maxAttempts {
+		if _, err := f.checkNow(); err == nil {
+			t.Fatal("invalid automatic offer unexpectedly installed")
+		}
+	}
+	if failure := f.readState().Failure; failure == nil || !failure.Reported || failure.Attempts != maxAttempts || failure.Revision != revisionB || f.issues("open") != 1 {
+		t.Fatal("automatic failure not exhausted and reported", failure)
+	}
+	if result, err := f.Install(t.Context(), f.local(newRelease(revisionB)), false); err != nil || result.State != "updated" {
+		t.Fatal(result, err)
+	}
+	f.unchanged(revisionB)
+	if failure := f.readState().Failure; failure == nil || !failure.Reported || failure.Attempts != 0 || failure.Revision != "" || failure.Reason != "" || f.issues("open") != 1 {
+		t.Fatal("local success did not preserve the pending resolution", failure)
+	}
+	if result, err := f.checkNow(); err != nil || result.State != "unchanged" {
+		t.Fatal(result, err)
+	}
+	if f.readState().Failure != nil || f.issues("open") != 0 || f.issues("resolved") != 1 {
+		t.Fatal("automatic check did not acknowledge successful local remediation")
+	}
+
+	// An unrelated failed offer is not remedied by installing an older revision.
+	state := f.readState()
+	state.Failure = &Failure{Revision: revisionC, Attempts: maxAttempts, Reason: "still failed"}
+	if err := f.writeState(state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Install(t.Context(), f.local(newRelease(revisionA)), false); err != nil {
+		t.Fatal(err)
+	}
+	if failure := f.readState().Failure; failure == nil || *failure != *state.Failure {
+		t.Fatal("unrelated failure was cleared", failure)
+	}
+	if _, err := f.Install(t.Context(), f.local(newRelease(revisionC)), false); err != nil {
+		t.Fatal(err)
+	}
+	if f.readState().Failure != nil {
+		t.Fatal("unreported matching failure was not cleared")
+	}
+}

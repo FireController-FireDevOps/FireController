@@ -1,6 +1,8 @@
 package clientbundle
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +15,8 @@ import (
 
 func TestBundlesNeedACredentialAndTheOfferedDigest(t *testing.T) {
 	dir, data := t.TempDir(), filepath.Join(t.TempDir(), "data")
-	digest := strings.Repeat("d", 64)
+	sum := sha256.Sum256([]byte("bundle"))
+	digest := hex.EncodeToString(sum[:])
 	manifest := `{"source_revision":"` + strings.Repeat("a", 40) + `","bundles":[{"platform":"linux-amd64","sha256":"` + digest + `","bytes":6}]}`
 	for name, body := range map[string]string{"manifest.json": manifest, "firecontroller-linux-amd64.tar.gz": "bundle"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -56,12 +59,15 @@ func TestBundlesNeedACredentialAndTheOfferedDigest(t *testing.T) {
 		}
 	}
 
-	// A folder that does not hold what its manifest says offers nothing.
-	if err := os.WriteFile(filepath.Join(dir, "firecontroller-linux-amd64.tar.gz"), []byte("short"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if catalog, err := Load(dir); err == nil || catalog.manifest.SourceRevision != "" {
-		t.Fatal("a mismatched bundle was offered", err)
+	// A folder that does not hold what its manifest says offers nothing,
+	// including different bytes of exactly the published length.
+	for _, body := range []string{"short", "broken"} {
+		if err := os.WriteFile(filepath.Join(dir, "firecontroller-linux-amd64.tar.gz"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if catalog, err := Load(dir); err == nil || catalog.manifest.SourceRevision != "" || len(catalog.manifest.Bundles) != 0 {
+			t.Fatal("a mismatched bundle was offered", err)
+		}
 	}
 	if catalog, err := Load(filepath.Join(dir, "missing")); err != nil || catalog.manifest.SourceRevision != "" {
 		t.Fatal(err)

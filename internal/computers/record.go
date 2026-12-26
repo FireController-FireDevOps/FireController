@@ -52,7 +52,8 @@ type episode struct {
 	Acted  bool   `json:"acted,omitempty"`
 	Asked  []Chat `json:"asked,omitempty"`
 	Finish *Chat  `json:"finish,omitempty"`
-	Told   int    `json:"told,omitempty"`
+	// Told counts successful request answers, not distinct workers.
+	Told int `json:"told,omitempty"`
 }
 
 // Record is the stored state of one computer in one project.
@@ -201,6 +202,13 @@ func people(count int) string {
 	return fmt.Sprintf("%d workers", count)
 }
 
+func requests(count int) string {
+	if count == 1 {
+		return "1 request"
+	}
+	return fmt.Sprintf("%d requests", count)
+}
+
 func lasted(d time.Duration) string {
 	minutes := max(1, int(d.Round(time.Minute)/time.Minute))
 	if minutes == 1 {
@@ -240,7 +248,15 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	}
 	if report.Stopping {
 		r.move(Off, now)
-		r.Episode, r.Pending, r.Stalling = nil, nil, time.Time{}
+		r.Stalling = time.Time{}
+		if r.Episode != nil {
+			// Stop sending pressure requests, but retain the recovery recipients.
+			// A stopped helper cannot establish continuous calm.
+			r.Episode.Calm = time.Time{}
+			r.Pending = nil
+		}
+		// Without an episode, pending requests are recovery messages from a
+		// completed episode. Keep them until answered or a new hold supersedes them.
 		return nil
 	}
 	if r.State == Quiet {
@@ -249,12 +265,15 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		if r.Episode != nil {
 			// Those asked before it went quiet still wait to hear that it recovered.
 			r.Episode.Calm = time.Time{}
-			r.move(Tight, now)
+			r.resumePressure(now)
 		}
 		tell(fmt.Sprintf("%s is back after %s without a reading.", name, lasted(now.Sub(gone))), "New readings are arriving.")
 	}
 	if r.State == "" || r.State == Off {
 		r.move(OK, now)
+		if r.Episode != nil {
+			r.resumePressure(now)
+		}
 	}
 	if r.Episode != nil && !steps {
 		// Asks from before the steps were turned off must not go out.
@@ -308,7 +327,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		notice := r.carryOn(name, chats)
 		did := "Nobody had been asked to do anything, so it recovered without FireController."
 		if e.Acted {
-			did = fmt.Sprintf("New workers can start there again. %s had been reached. Those asked are now told to carry on.", people(e.Told))
+			did = fmt.Sprintf("New workers can start there again. The helper reported passing on %s. Those asked are now told to carry on.", requests(e.Told))
 		}
 		if notice != nil {
 			notices = append(notices, *notice)
@@ -325,12 +344,21 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 			e.Still = true
 			did := "FireController has no further step. Please look at what is using it."
 			if e.Acted {
-				did = fmt.Sprintf("The last step has not helped; %s had been reached. ", people(e.Told)) + did
+				did = fmt.Sprintf("The last step has not helped; the helper reported passing on %s. ", requests(e.Told)) + did
 			}
 			tell(fmt.Sprintf("%s has now been short for %s. ", name, lasted(now.Sub(e.Started)))+report.Reading.Saw(chats), did)
 		}
 	}
 	return notices
+}
+
+// Resume the same episode, without replacing a previous finish recipient.
+func (r *Record) resumePressure(now time.Time) {
+	if r.Episode.Finish != nil {
+		r.move(Worse, now)
+	} else {
+		r.move(Tight, now)
+	}
 }
 
 func (r *Record) answered(answers []Answer) {
@@ -415,7 +443,11 @@ func (r *Record) GoQuiet(now time.Time) Notice {
 		before = "It looked fine before that."
 	}
 	r.move(Quiet, now)
-	r.Pending = nil
+	if r.Episode != nil {
+		r.Episode.Calm = time.Time{}
+		r.Pending = nil
+	}
+	// A completed episode's unanswered carry-on requests survive silence.
 	saw := fmt.Sprintf("%s has gone quiet: no reading for %s. %s", r.Reading.Name, lasted(now.Sub(r.Seen)), before)
 	did := "The user is alerted too. It may be frozen, switched off or offline, and chats there may not answer."
 	r.log(now, saw, did)

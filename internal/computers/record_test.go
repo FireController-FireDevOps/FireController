@@ -155,7 +155,7 @@ func TestStepsHoldAskAndCarryOn(t *testing.T) {
 		t.Fatalf("invalid order %+v", order)
 	}
 	silent(t, step(t, &r, 2, reading(20, 2000), true))
-	want(t, step(t, &r, 16, reading(20, 2000), true), "has now been short for 16 minutes", "not helped; 1 worker had been reached")
+	want(t, step(t, &r, 16, reading(20, 2000), true), "has now been short for 16 minutes", "not helped; the helper reported passing on 1 request")
 	silent(t, step(t, &r, 40, reading(20, 2000), true))
 	silent(t, step(t, &r, 41, reading(0, 5000), true))
 	// A bad reading in between starts the calm again.
@@ -166,7 +166,7 @@ func TestStepsHoldAskAndCarryOn(t *testing.T) {
 	if len(notices) != 2 || notices[0].WorkerID != "worker_a" {
 		t.Fatalf("%+v", notices)
 	}
-	want(t, notices[1:], "New workers can start there again", "1 worker had been reached")
+	want(t, notices[1:], "New workers can start there again", "The helper reported passing on 1 request")
 	if r.Held() || len(r.Pending) != 1 || r.Pending[0].ChatID != "chat-b" || !strings.Contains(r.Pending[0].Text, "recovered") {
 		t.Fatalf("%+v", r)
 	}
@@ -300,5 +300,116 @@ func TestNewEpisodeSupersedesPendingRecovery(t *testing.T) {
 		if !strings.Contains(ask.Text, "don't start anything heavy") {
 			t.Fatalf("stale recovery: %+v", ask)
 		}
+	}
+}
+
+func TestComputerReportsRequestsNotDistinctWorkers(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), true)
+	first := reading(50, 300)
+	first.Answers = []Answer{{ID: r.Pending[0].ID, Told: true}, {ID: r.Pending[1].ID}}
+	step(t, &r, 1, first, true)
+	if len(r.Pending) != 1 || r.Pending[0].ChatID != team[0].Target {
+		t.Fatal(r.Pending)
+	}
+	second := reading(0, 5000)
+	second.Answers = []Answer{{ID: r.Pending[0].ID, Told: true}}
+	step(t, &r, 2, second, true)
+	notices := step(t, &r, 5, reading(0, 5000), true)
+	if len(notices) != 2 || notices[0].WorkerID != team[0].WorkerID {
+		t.Fatal(notices)
+	}
+	want(t, notices[1:], "The helper reported passing on 2 requests")
+	if strings.Contains(notices[1].Body, "2 workers") {
+		t.Fatal(notices)
+	}
+}
+
+func TestPendingRecoverySurvivesQuietAndStop(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), true)
+	step(t, &r, 1, reading(0, 5000), true)
+	step(t, &r, 4, reading(0, 5000), true)
+	if r.Episode != nil || len(r.Pending) != 2 {
+		t.Fatal(r)
+	}
+	first, second := r.Pending[0], r.Pending[1]
+	// The helper lost its recovery response, then went quiet.
+	r.GoQuiet(start.Add(10 * time.Minute))
+	want(t, step(t, &r, 20, reading(0, 5000), true), "is back")
+	if len(r.Pending) != 2 || r.Pending[0] != first || r.Pending[1] != second {
+		t.Fatal("recovery requests changed after silence", r.Pending)
+	}
+	bye := reading(0, 5000)
+	bye.Stopping = true
+	bye.Answers = []Answer{{ID: first.ID, Told: true}}
+	silent(t, step(t, &r, 21, bye, true))
+	if r.State != Off || len(r.Pending) != 1 || r.Pending[0] != second {
+		t.Fatal("unanswered recovery changed on stop", r)
+	}
+	silent(t, step(t, &r, 30, reading(0, 5000), true))
+	if len(r.Pending) != 1 || r.Pending[0] != second {
+		t.Fatal("unanswered recovery changed after restart", r)
+	}
+	step(t, &r, 31, reading(20, 2000), true)
+	if r.Episode == nil || len(r.Pending) != 2 {
+		t.Fatal(r)
+	}
+	for _, ask := range r.Pending {
+		if ask.ID == first.ID || ask.ID == second.ID || !strings.Contains(ask.Text, "don't start anything heavy") {
+			t.Fatal("stale recovery in a new episode", ask)
+		}
+	}
+}
+
+func TestStoppingDuringPressurePreservesRecoveryRecipients(t *testing.T) {
+	for _, finish := range []bool{false, true} {
+		t.Run(fmt.Sprint(finish), func(t *testing.T) {
+			var r Record
+			pressure := reading(20, 2000)
+			if finish {
+				pressure = reading(50, 300)
+			}
+			step(t, &r, 0, pressure, true)
+			calm := reading(0, 5000)
+			for _, ask := range r.Pending {
+				calm.Answers = append(calm.Answers, Answer{ID: ask.ID, Told: true})
+			}
+			step(t, &r, 1, calm, true)
+			bye := reading(0, 5000)
+			bye.Stopping = true
+			silent(t, step(t, &r, 2, bye, true))
+			if r.State != Off || r.Episode == nil || !r.Episode.Calm.IsZero() || len(r.Pending) != 0 {
+				t.Fatal("stop lost episode or retained old calm", r)
+			}
+			if finish {
+				// The largest user has changed while the helper was stopped. A
+				// retained finish recipient must not disappear on a Worse report.
+				pressure.Reading.Users[0].ChatKind = team[1].Kind
+				pressure.Reading.Users[0].ChatID = team[1].Target
+				want(t, step(t, &r, 20, pressure, true), "The last step has not helped")
+				if r.Episode.Finish == nil || r.Episode.Finish.WorkerID != team[0].WorkerID {
+					t.Fatal("original finish recipient lost", r.Episode)
+				}
+			}
+			silent(t, step(t, &r, 21, reading(0, 5000), true))
+			silent(t, step(t, &r, 23, reading(0, 5000), true))
+			notices := step(t, &r, 24, reading(0, 5000), true)
+			wantCount := 2
+			if finish {
+				wantCount = 1
+				if len(notices) != 2 || notices[0].WorkerID != team[0].WorkerID {
+					t.Fatal("finish recipient didn't hear recovery", notices)
+				}
+			}
+			if r.State != OK || r.Episode != nil || len(r.Pending) != wantCount {
+				t.Fatal("recovery recipients lost", r)
+			}
+			for _, ask := range r.Pending {
+				if !strings.Contains(ask.Text, "recovered") {
+					t.Fatal("wrong recovery request", ask)
+				}
+			}
+		})
 	}
 }

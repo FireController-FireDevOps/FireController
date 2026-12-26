@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"os"
@@ -364,8 +366,30 @@ func readGroup(path string) (computers.Group, int64, bool) {
 			hits += count
 		}
 	}
-	name := filepath.Base(path)
-	return computers.Group{Name: name[:min(len(name), 128)], MemoryMB: current >> 20, LimitMB: limit, StallPercent: stall}, hits, true
+	return computers.Group{Name: groupName(path), MemoryMB: current >> 20, LimitMB: limit, StallPercent: stall}, hits, true
+}
+
+// groupName keeps the existing human-readable leaf when possible, and adds
+// a stable full-path digest so groups sharing a leaf do not share counters.
+// No parent path components are disclosed in the report.
+func groupName(path string) string {
+	path = filepath.Clean(path)
+	sum := sha256.Sum256([]byte(path))
+	var leaf strings.Builder
+	for _, r := range filepath.Base(path) {
+		if !unicode.IsPrint(r) || r == unicode.ReplacementChar {
+			r = '?'
+		}
+		if leaf.Len()+len(string(r)) > 63 {
+			break
+		}
+		leaf.WriteRune(r)
+	}
+	name := strings.TrimSpace(leaf.String())
+	if name == "" {
+		name = "cgroup"
+	}
+	return name + "-" + hex.EncodeToString(sum[:])
 }
 
 // readNumber reads one number; "max", which means no limit, is not one.
