@@ -543,6 +543,46 @@ func assertNoCIInventory(t *testing.T, result CIResultInventory, err error) {
 	}
 }
 
+func TestCIResultsCommitStatusPageAlias(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case ciSuitesPath:
+			_ = json.NewEncoder(w).Encode(ciSuiteCountFixture(0))
+		case ciChecksPath:
+			_ = json.NewEncoder(w).Encode(ciEnvelope([]map[string]any{}, 0))
+		case ciStatusesPath:
+			last, first := 3, 1
+			switch r.URL.Query().Get("page") {
+			case "1":
+				w.Header().Set("Link", "<http://"+r.Host+"/repositories/42/statuses/"+ciHead+"?per_page=100&page=2>; rel=next")
+				last, first = 103, 4
+			case "2":
+			default:
+				t.Error(r.URL)
+			}
+			var rows []map[string]any
+			for id := last; id >= first; id-- {
+				rows = append(rows, ciStatusFixture(int64(id)))
+			}
+			_ = json.NewEncoder(w).Encode(rows)
+		default:
+			t.Error("followed a different repository or collection", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	got, err := testGitHub(server, "").CIResults(t.Context(), "owner/repo", ciHead)
+	if err != nil || len(got.Statuses) != 103 || got.Statuses[102].ID != 1 {
+		t.Fatalf("got %d statuses: %v", len(got.Statuses), err)
+	}
+	for _, suffix := range []string{"statuses/" + strings.Repeat("b", 40), "statuses/" + ciHead + "/", "statuses/HEAD", "check-runs/" + ciHead} {
+		link := "<" + server.URL + "/repositories/42/" + suffix + "?per_page=100&page=2>; rel=next"
+		if _, _, err := nextPage([]string{link}, server.URL, ciStatusesPath, 1); err == nil {
+			t.Errorf("allowed changed collection %s", suffix)
+		}
+	}
+}
+
 func TestCIResultsExactHeadAllPagesRetainHistoryAndAppIdentity(t *testing.T) {
 	var origin string
 	var paths []string

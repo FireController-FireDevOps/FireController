@@ -748,7 +748,17 @@ func validPaginationPath(target *url.URL, basePath, path string) bool {
 	}
 	id, suffix, found := strings.Cut(strings.TrimPrefix(target.Path, prefix), "/")
 	number, err := strconv.ParseInt(id, 10, 64)
-	return found && err == nil && number > 0 && strconv.FormatInt(number, 10) == id && suffix == parts[2]
+	if !found || err != nil || number <= 0 || strconv.FormatInt(number, 10) != id {
+		return false
+	}
+	if suffix == parts[2] {
+		return true
+	}
+	// GitHub also links commits/<sha>/statuses as statuses/<sha>.
+	// Take only the page number. The next GET keeps the original named
+	// repository and commit, regardless of the ID in this link.
+	sha, statuses := strings.CutPrefix(suffix, "statuses/")
+	return statuses && lowerCISHA(sha) && parts[2] == "commits/"+sha+"/statuses"
 }
 
 type githubLink struct {
