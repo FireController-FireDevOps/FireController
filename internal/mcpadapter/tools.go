@@ -17,6 +17,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 	useguidance "github.com/FireController-FireDevOps/FireController/skills/firecontroller-use"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -43,6 +44,10 @@ func capToolWait(raw json.RawMessage) (json.RawMessage, int) {
 	}
 	var requested int
 	if json.Unmarshal(fields["wait_seconds"], &requested) != nil || requested <= mcpWaitCeilingSeconds || requested > maxToolWaitSeconds {
+		return raw, 0
+	}
+	// Re-encoding a map would hide duplicate arguments from the tool parser.
+	if strictjson.Validate(raw) != nil {
 		return raw, 0
 	}
 	fields["wait_seconds"] = json.RawMessage(fmt.Sprint(mcpWaitCeilingSeconds))

@@ -8,7 +8,7 @@ import (
 )
 
 func TestMCPWaitCapShortensAndExplains(t *testing.T) {
-	for raw, want := range map[string]int{`{"cursor":"c","wait_seconds":900}`: 900, `{"wait_seconds":181}`: 181, `{"wait_seconds":180}`: 0, `{"wait_seconds":901}`: 0, `{"wait_seconds":"x"}`: 0, `{}`: 0} {
+	for raw, want := range map[string]int{`{"cursor":"c","wait_seconds":900}`: 900, `{"wait_seconds":181}`: 181, `{"wait_seconds":180}`: 0, `{"wait_seconds":901}`: 0, `{"wait_seconds":"x"}`: 0, `{"cursor":"a","cursor":"b","wait_seconds":300}`: 0, `{}`: 0} {
 		out, requested := capToolWait(json.RawMessage(raw))
 		if requested != want {
 			t.Fatal("cap decision", raw, requested)
