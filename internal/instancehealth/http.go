@@ -195,6 +195,9 @@ func reportIssue(store *core.Store) http.HandlerFunc {
 			subject := scope.ProjectID + "/" + worker
 			if body.Reference != "" {
 				subject += "/" + body.Reference
+				if len(subject) > 160 {
+					return nil, core.Fail("validation_failed", "Use a shorter reference. The project, worker and reference together, including both slashes, must fit in 160 characters.", 400)
+				}
 			}
 			if body.State == "open" {
 				detail := redact(body.Detail)
