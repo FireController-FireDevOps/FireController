@@ -153,3 +153,17 @@ func TestNotesCommandsPrecancelAndOutputFailureHonest(t *testing.T) {
 type noteFailWriter struct{}
 
 func (noteFailWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestNotesInvalidPatchPrecedesPrivateFile(t *testing.T) {
+	for _, args := range [][]string{
+		{"add", "--worker", "x", "--clear-worker"},
+		{"update", "n", "--expect-revision=1", "--status", "dismissed"},
+		{"update", "n", "--expect-revision=0"},
+	} {
+		command := append([]string{"--profiles-file", "/unavailable/profiles", "--profile", "chosen", "notes"}, args...)
+		code, out, err := run(append(command, "--key", "k", "--body-file", "/unavailable/body"), nil)
+		if code != cli.ExitUsage || out != "" || !strings.Contains(err, "invalid_arguments") {
+			t.Fatalf("%v: %d %s %s", args, code, out, err)
+		}
+	}
+}

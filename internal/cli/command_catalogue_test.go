@@ -797,3 +797,12 @@ func TestSearchEndOfOptionsPreservesLiteralQueryAndBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestNotesCommandBindings(t *testing.T) {
+	for _, name := range []string{"list", "read", "history", "revision", "add", "update"} {
+		help, ok := operationHelp("notes " + name)
+		if !ok || help.Documentation != "docs/notes.md" || !strings.HasPrefix(help.Usage, "<bound launcher> notes "+name) {
+			t.Errorf("lost notes %s help: %+v", name, help)
+		}
+	}
+}
