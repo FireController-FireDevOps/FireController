@@ -218,12 +218,32 @@ func TestLargeOrEmptyReplyIsUnchanged(t *testing.T) {
 	})); response.StatusCode != http.StatusNoContent || body != "" {
 		t.Fatalf("empty reply is %d %q", response.StatusCode, body)
 	}
-	if parts := replyParts(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, "half")
-		panic(http.ErrAbortHandler)
-	}); len(parts) != 0 {
-		t.Fatalf("aborted reply sent %q", parts)
-	}
+}
+
+// An abort before the fallback deadline must not hand a partial reply to
+// the underlying writer. Virtual time distinguishes it from an abort after
+// streaming has legitimately started, regardless of scheduler delays.
+func TestWholeReplyAbortedBeforeFallbackSendsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		underlying := newObservedWholeReply()
+		recovered := func() (value any) {
+			defer func() { value = recover() }()
+			wholeReplies(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "half")
+				panic(http.ErrAbortHandler)
+			})).ServeHTTP(underlying, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+			return nil
+		}()
+		if recovered != http.ErrAbortHandler {
+			t.Fatalf("abort did not propagate: %v", recovered)
+		}
+		// Even after the original deadline, a stopped timer cannot use the writer.
+		time.Sleep(2 * wholeReplyWait)
+		if underlying.headers != 0 || len(underlying.writes) != 0 || underlying.flushes != 0 {
+			t.Fatalf("aborted reply escaped: headers=%d writes=%q flushes=%d",
+				underlying.headers, underlying.writes, underlying.flushes)
+		}
+	})
 }
 
 func TestWholeReplyInformationalDoesNotCommitFinal(t *testing.T) {

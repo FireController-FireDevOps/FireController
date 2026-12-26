@@ -52,9 +52,12 @@ type episode struct {
 	Acted  bool   `json:"acted,omitempty"`
 	Asked  []Chat `json:"asked,omitempty"`
 	Finish *Chat  `json:"finish,omitempty"`
+	// FinishStepped records an enabled second step, including when there
+	// was no eligible worker to ask. An old nonnil Finish also proves it.
+	FinishStepped bool `json:"finish_stepped,omitempty"`
 	// Told counts successful request answers, not distinct workers.
 	Told int `json:"told,omitempty"`
-	// Suppressed holds unanswered pressure asks while steps are off. Keep
+	// Suppressed holds unanswered pressure asks while steps are off or the helper has stopped reporting. Keep
 	// their identities so late answers settle them and resuming needn't duplicate them.
 	Suppressed []Ask `json:"suppressed,omitempty"`
 }
@@ -258,8 +261,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 			// Stop sending pressure requests, but retain the recovery recipients.
 			// A stopped helper cannot establish continuous calm.
 			r.Episode.Calm = time.Time{}
-			r.Episode.Suppressed = nil
-			r.Pending = nil
+			r.suppressPressure()
 		}
 		// Without an episode, pending requests are recovery messages from a
 		// completed episode. Keep them until answered or a new hold supersedes them.
@@ -284,8 +286,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	if r.Episode != nil && !steps {
 		// Asks from before the steps were turned off must not go out,
 		// but an unanswered request can be resumed with the same identity.
-		r.Episode.Suppressed = append(r.Episode.Suppressed, r.Pending...)
-		r.Pending = nil
+		r.suppressPressure()
 	}
 	if r.Episode != nil && steps && !r.Episode.Acted {
 		// The steps were just turned on, so take them from the first.
@@ -323,10 +324,15 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	}
 	e := r.Episode
 	if steps && level != OK && len(e.Suppressed) > 0 {
-		// Only pressure readings resume pressure asks. A calm re-enable
-		// waits for recovery or renewed pressure, never sends a stale hold.
-		r.Pending = append(r.Pending, e.Suppressed...)
-		e.Suppressed = nil
+		// Only a new pressure reading can resume unanswered pressure asks.
+		// The stronger finish request requires Worse, not merely Tight.
+		e.Suppressed = slices.DeleteFunc(e.Suppressed, func(ask Ask) bool {
+			if level != Worse && e.Finish != nil && ask.ChatKind == e.Finish.Kind && ask.ChatID == e.Finish.Target {
+				return false
+			}
+			r.Pending = append(r.Pending, ask)
+			return true
+		})
 	}
 	switch {
 	case report.Reading.calm():
@@ -348,10 +354,14 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		}
 		r.Episode = nil
 		tell(saw, did)
-	case level == Worse && r.State != Worse:
+	case level == Worse && (r.State != Worse || steps && !e.finishStepped()):
 		e.Calm, e.Stepped, e.Still = time.Time{}, now, false
+		saw := name + " is getting worse. "
+		if r.State == Worse {
+			saw = name + " is still very short of memory. "
+		}
 		r.move(Worse, now)
-		tell(name+" is getting worse. "+report.Reading.Saw(chats), r.finish(steps, chats, name))
+		tell(saw+report.Reading.Saw(chats), r.finish(steps, chats, name))
 	default:
 		e.Calm = time.Time{}
 		if !e.Still && level != OK && now.Sub(e.Stepped) >= stillAfter {
@@ -366,9 +376,21 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	return notices
 }
 
+// suppressPressure holds unanswered orders without sending them while the
+// helper is stopped, quiet, or steps are disabled. Only a new pressure reading
+// can restore them; answers can still settle these original request IDs.
+func (r *Record) suppressPressure() {
+	r.Episode.Suppressed = append(r.Episode.Suppressed, r.Pending...)
+	r.Pending = nil
+}
+
+func (e *episode) finishStepped() bool {
+	return e.FinishStepped || e.Finish != nil
+}
+
 // Resume the same episode, without replacing a previous finish recipient.
 func (r *Record) resumePressure(now time.Time) {
-	if r.Episode.Finish != nil {
+	if r.Episode.finishStepped() {
 		r.move(Worse, now)
 	} else {
 		r.move(Tight, now)
@@ -410,6 +432,9 @@ func (r *Record) hold(steps bool, chats []Chat, name string) string {
 
 // finish is the second step.
 func (r *Record) finish(steps bool, chats []Chat, name string) string {
+	if steps {
+		r.Episode.FinishStepped = true
+	}
 	var chat *Chat
 	if len(r.Reading.Users) > 0 {
 		chat = chatOf(r.Reading.Users[0], chats)
@@ -465,8 +490,7 @@ func (r *Record) GoQuiet(now time.Time) Notice {
 	r.move(Quiet, now)
 	if r.Episode != nil {
 		r.Episode.Calm = time.Time{}
-		r.Episode.Suppressed = nil
-		r.Pending = nil
+		r.suppressPressure()
 	}
 	// A completed episode's unanswered carry-on requests survive silence.
 	saw := fmt.Sprintf("%s has gone quiet: no reading for %s. %s", r.Reading.Name, lasted(now.Sub(r.Seen)), before)

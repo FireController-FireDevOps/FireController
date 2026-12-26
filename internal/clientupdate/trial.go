@@ -2,6 +2,7 @@ package clientupdate
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,31 @@ import (
 	"time"
 )
 
-const trialTimeout = 60 * time.Second
+const (
+	trialTimeout     = 60 * time.Second
+	trialOutputLimit = 1 << 20
+)
+
+var errTrialOutputLimit = errors.New("trial output exceeds the 1 MiB limit")
+
+// trialCapture bounds each output stream and cancels the command at the first
+// byte beyond the limit. Run/Wait still reaps the candidate and joins copying.
+type trialCapture struct {
+	buffer   bytes.Buffer
+	cancel   context.CancelFunc
+	exceeded bool
+}
+
+func (c *trialCapture) Write(p []byte) (int, error) {
+	remaining := trialOutputLimit - c.buffer.Len()
+	n, _ := c.buffer.Write(p[:min(len(p), remaining)])
+	if n != len(p) {
+		c.exceeded = true
+		c.cancel()
+		return n, errTrialOutputLimit
+	}
+	return n, nil
+}
 
 // tryRelease runs the new programs from where they were unpacked, before
 // anything selects them: fc answers and reaches the service, fcmcp completes an
@@ -73,14 +98,19 @@ func trialCommand(ctx context.Context, program string, args ...string) *exec.Cmd
 }
 
 func trialJSON(ctx context.Context, value any, program string, args ...string) error {
-	command := trialCommand(ctx, program, args...)
-	var problem strings.Builder
-	command.Stderr = &problem
-	output, err := command.Output()
-	if err != nil {
-		return trialFailure(ctx, err, problem.String())
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	command := trialCommand(runCtx, program, args...)
+	output, problem := trialCapture{cancel: cancel}, trialCapture{cancel: cancel}
+	command.Stdout, command.Stderr = &output, &problem
+	err := command.Run()
+	if output.exceeded || problem.exceeded {
+		return trialFailure(ctx, errTrialOutputLimit, "")
 	}
-	if json.Unmarshal(output, value) != nil {
+	if err != nil || ctx.Err() != nil {
+		return trialFailure(ctx, err, problem.buffer.String())
+	}
+	if json.Unmarshal(output.buffer.Bytes(), value) != nil {
 		return errors.New("unreadable output")
 	}
 	return nil
@@ -100,7 +130,9 @@ func trialFailure(ctx context.Context, err error, output string) error {
 }
 
 func tryHandshake(ctx context.Context, program string, args []string) error {
-	command := trialCommand(ctx, program, args...)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	command := trialCommand(runCtx, program, args...)
 	input, err := command.StdinPipe()
 	if err != nil {
 		return err
@@ -109,18 +141,25 @@ func tryHandshake(ctx context.Context, program string, args []string) error {
 	if err != nil {
 		return err
 	}
-	var problem strings.Builder
+	problem := trialCapture{cancel: cancel}
 	command.Stderr = &problem
 	if err := command.Start(); err != nil {
 		return err
 	}
 	_, writeErr := input.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"firecontroller-client-update","version":"1"}}}` + "\n"))
 	// A child inheriting stdout must not keep the trial blocked after timeout.
-	stop := context.AfterFunc(ctx, func() { _ = output.Close() })
-	line, readErr := bufio.NewReader(output).ReadBytes('\n')
+	stop := context.AfterFunc(runCtx, func() { _ = output.Close() })
+	line, readErr := bufio.NewReaderSize(output, trialOutputLimit).ReadSlice('\n')
+	if errors.Is(readErr, bufio.ErrBufferFull) {
+		cancel()
+		_ = output.Close()
+	}
 	stop()
 	_ = input.Close()
 	waitErr := command.Wait()
+	if errors.Is(readErr, bufio.ErrBufferFull) || problem.exceeded {
+		return trialFailure(ctx, errTrialOutputLimit, "")
+	}
 	var reply struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      int             `json:"id"`
@@ -138,5 +177,5 @@ func tryHandshake(ctx context.Context, program string, args []string) error {
 		reply.Result.ProtocolVersion != "" && reply.Result.Capabilities != nil && reply.Result.ServerInfo.Name != "" {
 		return nil
 	}
-	return trialFailure(ctx, errors.Join(errors.New("no successful initialize reply"), writeErr, readErr, waitErr), problem.String())
+	return trialFailure(ctx, errors.Join(errors.New("no successful initialize reply"), writeErr, readErr, waitErr), problem.buffer.String())
 }

@@ -186,3 +186,26 @@ func TestUnregisteredClaudeRootAndVisibleCgroupLimit(t *testing.T) {
 		t.Fatal("private config location leaked")
 	}
 }
+
+func TestComputerSampleCopyIsolatesEveryMutableField(t *testing.T) {
+	stall := 12.5
+	s := &computerSampler{sample: computerSample{reading: computers.Reading{
+		StallPercent: &stall, Users: []computers.User{{Program: "original", MemoryMB: 42}},
+		Groups: []computers.Group{{Name: "original", MemoryMB: 3}},
+	}, hits: map[string]int64{"original": 7}}}
+	first := s.copy()
+	first.reading.Users[0].Program = "modified"
+	*first.reading.StallPercent = 99
+	first.reading.Groups[0].Name = "modified"
+	first.hits["original"] = 99
+	for _, got := range []computerSample{s.sample, s.copy(), s.copy()} {
+		if got.reading.Users[0].Program != "original" || *got.reading.StallPercent != 12.5 || got.reading.Groups[0].Name != "original" || got.hits["original"] != 7 {
+			t.Fatalf("mutating one reporter changed cached reading: %+v", got)
+		}
+	}
+	s.sample = computerSample{reading: computers.Reading{Users: []computers.User{}, Groups: []computers.Group{}}}
+	empty := s.copy()
+	if empty.reading.Users == nil || empty.reading.Groups == nil || empty.reading.StallPercent != nil {
+		t.Fatalf("empty and nil witnesses changed: %+v", empty.reading)
+	}
+}

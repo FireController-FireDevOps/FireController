@@ -112,6 +112,11 @@ func (s *computerSampler) read() (computerSample, error) {
 func (s *computerSampler) copy() computerSample {
 	out := computerSample{reading: s.sample.reading, hits: maps.Clone(s.sample.hits)}
 	out.reading.Groups = slices.Clone(out.reading.Groups)
+	out.reading.Users = slices.Clone(out.reading.Users)
+	if out.reading.StallPercent != nil {
+		stall := *out.reading.StallPercent
+		out.reading.StallPercent = &stall
+	}
 	return out
 }
 

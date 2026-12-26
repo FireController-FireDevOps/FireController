@@ -478,7 +478,7 @@ func TestCalmReenableDoesNotSendSuppressedPressure(t *testing.T) {
 	}
 }
 
-func TestSuppressedPressureCannotReturnAfterMovedClaimOrStop(t *testing.T) {
+func TestSuppressedPressureResumesEligibleClaimAfterStop(t *testing.T) {
 	var r Record
 	pressure := reading(20, 2000)
 	step(t, &r, 0, pressure, true)
@@ -497,17 +497,103 @@ func TestSuppressedPressureCannotReturnAfterMovedClaimOrStop(t *testing.T) {
 	bye := reading(0, 5000)
 	bye.Stopping = true
 	silent(t, r.Apply(start.Add(4*time.Minute), bye, false, active))
-	if r.Episode == nil || len(r.Episode.Suppressed) != 0 {
-		t.Fatal("stopping retained pressure or lost recovery recipients", r)
+	if r.Episode == nil || len(r.Episode.Suppressed) != 1 || r.Episode.Suppressed[0].ID != old || len(r.Pending) != 0 {
+		t.Fatal("stopping lost suppressed pressure or recovery recipients", r)
 	}
 	silent(t, r.Apply(start.Add(5*time.Minute), pressure, true, active))
-	if len(r.Pending) != 0 {
-		t.Fatal("stopped pressure was resent", r.Pending)
+	if len(r.Pending) != 1 || r.Pending[0].ID != old {
+		t.Fatal("same pressure did not restore unanswered order", r.Pending)
 	}
 	silent(t, r.Apply(start.Add(6*time.Minute), reading(0, 5000), true, active))
 	want(t, r.Apply(start.Add(9*time.Minute), reading(0, 5000), true, active), "recovered")
 	if r.Episode != nil || len(r.Pending) != 1 || r.Pending[0].ChatID != active[0].Target ||
 		r.Pending[0].ID == old || !strings.Contains(r.Pending[0].Text, "recovered") {
 		t.Fatal("wrong recovery after stop", r)
+	}
+}
+
+func TestLostPressureOrderSurvivesQuietOrStopping(t *testing.T) {
+	for _, stopping := range []bool{false, true} {
+		t.Run(fmt.Sprint(stopping), func(t *testing.T) {
+			var r Record
+			worse := reading(50, 300)
+			step(t, &r, 0, worse, true)
+			if len(r.Pending) != 2 {
+				t.Fatal(r.Pending)
+			}
+			var finish, hold Ask
+			for _, ask := range r.Pending {
+				if ask.ChatID == team[0].Target {
+					finish = ask
+				} else {
+					hold = ask
+				}
+			}
+			if stopping {
+				bye := reading(0, 5000)
+				bye.Stopping = true
+				silent(t, step(t, &r, 1, bye, true))
+			} else {
+				r.GoQuiet(start.Add(6 * time.Minute))
+			}
+			if r.Episode == nil || len(r.Pending) != 0 || len(r.Episode.Suppressed) != 2 {
+				t.Fatal("lost orders were discarded or sent during absence", r)
+			}
+			notices := step(t, &r, 8, reading(0, 5000), true)
+			if stopping {
+				silent(t, notices)
+			} else {
+				want(t, notices, "is back")
+			}
+			if len(r.Pending) != 0 {
+				t.Fatal("unconfirmed pressure replayed", r.Pending)
+			}
+			silent(t, step(t, &r, 9, reading(20, 2000), true))
+			if len(r.Pending) != 1 || r.Pending[0] != hold || len(r.Episode.Suppressed) != 1 || r.Episode.Suppressed[0] != finish {
+				t.Fatal("Tight reading restored wrong orders", r)
+			}
+			// The helper acknowledges the lost hold order while the stronger
+			// finish order is still suppressed, then pressure returns to Worse.
+			worse.Answers = []Answer{{ID: hold.ID, Told: true}}
+			silent(t, step(t, &r, 10, worse, true))
+			if len(r.Pending) != 1 || r.Pending[0] != finish || len(r.Episode.Suppressed) != 0 || r.Episode.Told != 1 {
+				t.Fatal("same finish order not restored exactly once", r)
+			}
+		})
+	}
+}
+
+func TestDeferredFinishRunsOnceWhenStepsResume(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), true)
+	old := append([]Ask(nil), r.Pending...)
+	worse := reading(50, 300)
+	want(t, step(t, &r, 1, worse, false), "getting worse", "would have asked")
+	if r.State != Worse || r.Episode.finishStepped() || len(r.Pending) != 0 || len(r.Episode.Suppressed) != 2 {
+		t.Fatal("report-only escalation acted", r)
+	}
+	want(t, step(t, &r, 2, worse, true), "still very short", "will be asked to finish")
+	if !r.Episode.finishStepped() || r.Episode.Finish == nil || len(r.Pending) != 2 {
+		t.Fatal("second step not run", r)
+	}
+	var finish Ask
+	for _, ask := range r.Pending {
+		if ask.ChatID == team[0].Target {
+			finish = ask
+			if ask.ID == old[0].ID || !strings.Contains(ask.Text, "finish it soon") {
+				t.Fatal("old hold not replaced", ask)
+			}
+		}
+	}
+	silent(t, step(t, &r, 3, worse, true))
+	if len(r.Pending) != 2 || r.Pending[1] != finish {
+		t.Fatal("second step duplicated", r.Pending)
+	}
+	worse.Answers = []Answer{{ID: finish.ID, Told: true}}
+	silent(t, step(t, &r, 4, worse, true))
+	silent(t, step(t, &r, 5, worse, false))
+	silent(t, step(t, &r, 6, worse, true))
+	if len(r.Pending) != 1 || r.Pending[0] != old[1] || r.Episode.Told != 1 {
+		t.Fatal("acknowledged finish was reissued", r)
 	}
 }

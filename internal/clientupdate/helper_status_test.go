@@ -1,0 +1,90 @@
+//go:build !windows
+
+package clientupdate
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestHelperStatusWaitsForCoherentTransition(t *testing.T) {
+	i, next := interruptedHelperTransition(t)
+	if err := writeJSON(i.helperTrialPath(), helperTrial{Revision: revisionB}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := i.lockHelper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			unlock()
+		}
+	}()
+
+	type result struct {
+		status Status
+		err    error
+	}
+	started := make(chan struct{}, 2)
+	status := make(chan result, 1)
+	trial := make(chan bool, 1)
+	go func() {
+		started <- struct{}{}
+		s, err := i.Status()
+		status <- result{s, err}
+	}()
+	go func() {
+		started <- struct{}{}
+		trial <- i.HelperOnTrial()
+	}()
+	<-started
+	<-started
+	select {
+	case got := <-status:
+		t.Fatalf("status bypassed the helper transition: %+v", got)
+	case got := <-trial:
+		t.Fatalf("trial status bypassed the helper transition: %v", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Finish the same journal-before-rename transition installHelper uses.
+	if err := writeJSON(i.helperTrialPath(), helperTrial{Revision: revisionC, BeforeRevision: revisionB}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, i.helper()); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	locked = false
+	select {
+	case got := <-status:
+		if got.err != nil || got.status.HelperRevision != revisionC || !got.status.HelperOnTrial {
+			t.Fatal("status did not observe one coherent transition", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("status remained blocked after the transition")
+	}
+	select {
+	case got := <-trial:
+		if !got {
+			t.Fatal("new helper reported settled")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("trial status remained blocked after the transition")
+	}
+}
+
+func TestHelperStatusWithoutInstallationDoesNotCreateIt(t *testing.T) {
+	i := Installation{Root: filepath.Join(t.TempDir(), "absent")}
+	s, err := i.Status()
+	if err != nil || s.HelperRevision != "" || s.HelperOnTrial {
+		t.Fatal(s, err)
+	}
+	if _, err := os.Stat(i.Root); !os.IsNotExist(err) {
+		t.Fatal("status created the installation directory", err)
+	}
+}

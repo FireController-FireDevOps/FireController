@@ -136,8 +136,12 @@ func (i Installation) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	helperRevision, helperTrial, err := i.helperStatus()
+	if err != nil {
+		return Status{}, err
+	}
 	state := i.readState()
-	status := Status{Root: i.Root, SourceRevision: i.Current(), HelperRevision: i.HelperRevision(), HelperOnTrial: i.HelperOnTrial(), AutoUpdate: binding != nil, Failure: state.Failure}
+	status := Status{Root: i.Root, SourceRevision: i.Current(), HelperRevision: helperRevision, HelperOnTrial: helperTrial, AutoUpdate: binding != nil, Failure: state.Failure}
 	if binding != nil {
 		status.FollowedProfile = binding.Profile
 	}
