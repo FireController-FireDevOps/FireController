@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import subprocess
 import sys
 import time
 import tempfile
@@ -47,6 +48,63 @@ class UnlessSourceFailedTests(unittest.TestCase):
             before = heartbeat.read_bytes()
             time.sleep(0.15)
             self.assertEqual(heartbeat.read_bytes(), before)
+
+    def test_sigterm_stops_owned_group_even_without_watching_or_during_provider_read(self):
+        for watched in (False, True):
+            with self.subTest(watched=watched), tempfile.TemporaryDirectory() as temp:
+                heartbeat = Path(temp) / "heartbeat"
+                reading = Path(temp) / "reading"
+                child = (
+                    "import signal,time,sys; "
+                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "f=open(sys.argv[1], 'a', buffering=1); "
+                    "exec('for _ in range(150):\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
+                )
+                leader = (
+                    "import subprocess,sys,time; "
+                    "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); "
+                    "time.sleep(3)"
+                )
+                script = (
+                    "import importlib.util, json, sys, time; from pathlib import Path;\n"
+                    "spec=importlib.util.spec_from_file_location('wrapper', sys.argv[1]); "
+                    "w=importlib.util.module_from_spec(spec); spec.loader.exec_module(w); "
+                    "w.STOP_GRACE_SECONDS=0.15;\n"
+                    "def read(_):\n Path(sys.argv[2]).touch(); time.sleep(30); return []\n"
+                    "sys.exit(w.run([sys.executable,'-c',sys.argv[3],sys.argv[4],sys.argv[5]], "
+                    "json.loads(sys.argv[6]), read=read, poll=0.05))"
+                )
+                proc = subprocess.Popen([sys.executable, '-c', script, str(Path(wrapper.__file__)),
+                                         str(reading), leader, child, str(heartbeat), json.dumps(ENV if watched else {})],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    deadline = time.monotonic() + 2
+                    while (not heartbeat.exists() or (watched and not reading.exists())) and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(heartbeat.exists())
+                    if watched:
+                        self.assertTrue(reading.exists())
+                    proc.send_signal(signal.SIGTERM)
+                    time.sleep(0.05)
+                    if proc.poll() is None:
+                        proc.send_signal(signal.SIGTERM)
+                    self.assertEqual(proc.wait(timeout=3), 128 + signal.SIGTERM)
+                    before = heartbeat.read_bytes()
+                    time.sleep(0.15)
+                    self.assertEqual(heartbeat.read_bytes(), before)
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.wait(timeout=3)
+
+    def test_run_restores_prior_sigterm_handler(self):
+        original = signal.getsignal(signal.SIGTERM)
+        self.assertEqual(wrapper.run([sys.executable, '-c', 'pass'], {}), 0)
+        self.assertIs(signal.getsignal(signal.SIGTERM), original)
 
     def test_reaped_leader_is_never_signaled(self):
         with patch.object(wrapper.os, "killpg") as kill:

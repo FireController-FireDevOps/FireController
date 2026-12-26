@@ -108,6 +108,12 @@ def inventory(text):
             assert PROTECTED_DOCS_ONLY in outputs.splitlines(), 'protected PRs must emit docs_only=false'
             assert 'FC_CI_DEVELOPMENT: "false"' in mandatory
             assert 'check-event-merge.sh' not in mandatory
+            # structure() deliberately strips scripts to validate YAML keys,
+            # but this obsolete command must also be absent from run bodies.
+            runs = re.findall(r'(?m)^(?:        |      - )run: ([|>][-+0-9]*[ \t]*\n(?:(?: {10,}[^\n]*|[ \t]*)\n)*|[^\n]+)', raw_jobs[job])
+            for run in runs:
+                assert all('check-event-merge.sh' not in line for line in run.splitlines()
+                           if not line.lstrip().startswith('#')), 'changes must not repeat event merge verification'
             topology = mandatory.split('        id: topology\n', 1)[1].split('      - ', 1)[0]
             assert "          IS_DRAFT: ${{ github.event.pull_request.draft }}\n" in topology
             optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
@@ -233,6 +239,10 @@ class SchedulingTests(unittest.TestCase):
             self.text.replace(STACK_GATE_NAME, 'renamed'),
             self.text.replace('S01_CONTAINER_REQUIRED: "true"', 'S01_CONTAINER_REQUIRED: "false"'),
             self.text.replace('FC_CI_DEVELOPMENT: "false"', 'FC_CI_DEVELOPMENT: "true"'),
+            self.text.replace('        run: |\n',
+                              '        run: |\n          bash tools/ci/check-event-merge.sh\n', 1),
+            self.text.replace('        run: |\n',
+                              '        run: |\n          echo checking\n\n          bash tools/ci/check-event-merge.sh\n', 1),
             self.text.replace('CONTAINER_RESULT: ${{ needs.container.result }}', 'CONTAINER_RESULT: success'),
             self.text.replace(PROTECTED_DOCS_ONLY, "      docs_only: ${{ steps.select.outputs.docs_only }}"),
             self.text.replace('on:\n', 'on:\n  workflow_dispatch:\n', 1),
