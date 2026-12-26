@@ -170,7 +170,15 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 		} else if item.Configured {
 			// This is retained maintenance evidence, not enrollment or host
 			// delivery authority. Historical Codex targets may begin with "-".
-			if item.Kind != "codex" || !wakeToken(item.Host, 253) || !wakeToken(item.Target, 200) {
+			switch item.Kind {
+			case "codex":
+				if !wakeToken(item.Host, 253) || !wakeToken(item.Target, 200) {
+					return false
+				}
+			case "claude", "routine":
+				// The retained schema accepts these historical kinds. Their
+				// coordinates are informational, not Codex delivery targets.
+			default:
 				return false
 			}
 		} else if item.Kind != "" || item.Host != "" || item.Target != "" {

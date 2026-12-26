@@ -14,7 +14,11 @@ func fleetWakeReportArguments(raw json.RawMessage) (arguments, error) {
 	if len(raw) == 0 {
 		raw = []byte("{}")
 	}
-	if len(raw) > 4096 || strictjson.Decode(raw, &args.fleetWakeReport) != nil {
+	// A retained selector can occupy its full byte bound even when JSON
+	// encodes every ASCII byte as a six-byte Unicode escape. Leave room for
+	// the envelope and other selectors; the decoded ID limit is unchanged.
+	const maxFleetWakeReportArguments = 6*workermodel.FleetWakeWorkerIDBytes + 1024
+	if len(raw) > maxFleetWakeReportArguments || strictjson.Decode(raw, &args.fleetWakeReport) != nil {
 		return args, invalidArguments()
 	}
 	var fields map[string]json.RawMessage
