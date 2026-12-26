@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +280,9 @@ type manyMergeFixture struct {
 	merged []int64
 	// onRead runs after a PR was read, onSend while GitHub handles its merge.
 	onRead, onSend func(number int64)
+	// lost, once, merges a PR without GitHub's answer arriving and before its
+	// other answers know that the branch moved.
+	lost bool
 }
 
 func (f *manyMergeFixture) ReadPullMergeTarget(_ context.Context, _ string, _, number int64) (reviewprovider.PullMergeTarget, error) {
@@ -296,6 +300,10 @@ func (f *manyMergeFixture) ChangePullMerge(_ context.Context, target reviewprovi
 	}
 	pull.State, pull.Merged, pull.MergedAt = "closed", true, "2026-12-26T00:00:00Z"
 	f.merged = append(f.merged, pull.Number)
+	if f.lost {
+		f.lost = false
+		return reviewprovider.Pull{}, &reviewprovider.Error{Code: "provider_unavailable", OutcomeUnknown: true}
+	}
 	for number, other := range f.pulls {
 		if number != pull.Number && !other.Merged {
 			other.MergeStateStatus = "BLOCKED"
@@ -337,7 +345,7 @@ func newSeveralMerges(t *testing.T) *severalMerges {
 
 func (f *severalMerges) press(number int64, want string) {
 	f.t.Helper()
-	res := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+string(rune('0'+number))+"/merge", f.writer, "press-"+want, encoded(pullMergeRequest{Action: "merge", HeadSHA: f.provider.pulls[number].HeadSHA, BaseRef: "main"}))
+	res := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+string(rune('0'+number))+"/merge", f.writer, "press-"+want+strconv.FormatInt(number, 10), encoded(pullMergeRequest{Action: "merge", HeadSHA: f.provider.pulls[number].HeadSHA, BaseRef: "main"}))
 	if res.Code != 200 || !strings.Contains(res.Body.String(), want) {
 		f.t.Fatalf("#%d: HTTP %d %s", number, res.Code, res.Body.String())
 	}
@@ -414,4 +422,61 @@ func TestWaitingMergeNeedsAFreshPassAfterADirectMerge(t *testing.T) {
 		f.press(2, `"merged"`)
 		f.pass(2, 4)
 	})
+	t.Run("a refusal from before it is not final", func(t *testing.T) {
+		for name, stale := range map[string]func(*severalMerges){
+			"GitHub still blocks it": func(f *severalMerges) {
+				f.e.approvedFor(attemptProject, f.request4().ID)
+				f.e.mergeGates.projects[attemptProject].approvedSince[f.request4().ID] = time.Now().Add(-mergeWaitGitHubLag)
+			},
+			"the gate refused it": func(f *severalMerges) {
+				state := f.states[4]
+				state.Approved, state.Refused = false, "a check failed"
+				f.states[4] = state
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newSeveralMerges(t)
+				f.provider.pulls[4].MergeStateStatus = "BLOCKED"
+				f.press(4, `"waiting"`)
+				approved := f.states[4]
+				stale(f)
+				f.provider.onRead = func(number int64) {
+					if number == 4 {
+						f.provider.onRead = nil
+						f.press(2, `"merged"`)
+					}
+				}
+				f.finish(time.Now(), 2)
+				if held := f.request4(); held.State != reviews.MergeWaiting {
+					t.Fatal("dropped on an old answer:", held.Message)
+				}
+				f.states[4] = approved
+				f.pass(2, 4)
+			})
+		}
+	})
+}
+
+// GitHub can merge a waiting PR and its answer be lost. The next waiting PR
+// still needs a fresh pass, and the first is found merged by then.
+func TestWaitingMergeNeedsAFreshPassAfterALostAnswer(t *testing.T) {
+	f := newSeveralMerges(t)
+	for _, number := range []int64{2, 4} {
+		f.provider.pulls[number].MergeStateStatus = "BLOCKED"
+	}
+	f.press(2, `"waiting"`)
+	f.press(4, `"waiting"`)
+	f.provider.lost = true
+	f.pass(2)
+	f.pass(2) // Finds #2 merged.
+	f.pass(2, 4)
+}
+
+func (f *severalMerges) request4() reviews.StoredMergeRequest {
+	f.t.Helper()
+	request, found, err := f.e.mergeRequest(f.t.Context(), attemptProject, 4)
+	if err != nil || !found {
+		f.t.Fatal("no request for #4", err)
+	}
+	return request
 }

@@ -114,7 +114,7 @@ func (e *Engine) MergeGateWithdrawn(ctx context.Context, project string, numbers
 	})
 }
 
-// mergeSending runs just before a pressed merge goes to GitHub. It can land
+// mergeSending runs just before any merge goes to GitHub. It can land
 // well before the answer comes back, or without one.
 func (e *Engine) mergeSending(project, base string) {
 	e.mergeGates.mu.Lock()
@@ -462,6 +462,11 @@ func (e *Engine) advanceMerge(ctx context.Context, project string, number int64,
 	if err != nil || !judged || state.Head != request.Head || state.Base != request.Base {
 		return false, false
 	}
+	// Somebody can have merged another PR directly while this one was read. The
+	// gate's answer is then too old to merge on, or to drop the request on.
+	if e.branchMovedSince(project, started) {
+		return false, false
+	}
 	if state.Refused != "" {
 		return drop(sentence(state.Refused))
 	}
@@ -476,10 +481,8 @@ func (e *Engine) advanceMerge(ctx context.Context, project string, number int64,
 		e.publishMergeTarget(ctx, scope, binding, target.Repository, pull, "")
 		return drop("FireController’s recheck passed, but GitHub still blocks the merge. Open the PR on GitHub to see what it needs.")
 	}
-	// Somebody can have merged another PR directly while this one was read.
-	if e.branchMovedSince(project, started) {
-		return false, false
-	}
+	// It counts as landed from here: GitHub can merge it and the answer be lost.
+	e.mergeSending(project, request.Base)
 	updated, err := provider.ChangePullMerge(ctx, target, "merge", request.ID)
 	if err != nil {
 		var failure *reviewprovider.Error

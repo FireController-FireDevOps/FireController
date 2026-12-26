@@ -373,6 +373,10 @@ func (r *runReads) ParentPull(ctx context.Context, repository, branch string) (r
 	return value, err
 }
 
+// openPullListLimit stops a hanging list, usually read in a second, from using
+// up the time that the parents' own reads need.
+const openPullListLimit = 5 * time.Second
+
 // OpenPullReader lists every open PR of a repository in one read, or refuses.
 type OpenPullReader interface {
 	OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error)
@@ -390,7 +394,9 @@ func (r *runReads) listedParent(ctx context.Context, repository, branch string) 
 	}
 	if !r.openPullsRead {
 		r.openPullsRead = true
-		pulls, err := lister.OpenMergeGatePulls(ctx, r.repos[id])
+		listCtx, cancel := context.WithTimeout(ctx, openPullListLimit)
+		pulls, err := lister.OpenMergeGatePulls(listCtx, r.repos[id])
+		cancel()
 		r.noteRetry(err)
 		if ctx.Err() != nil {
 			return reviewprovider.Pull{}, false, ctx.Err()

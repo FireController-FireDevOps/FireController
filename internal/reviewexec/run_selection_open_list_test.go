@@ -17,6 +17,7 @@ type openListReader struct {
 	adaptiveStackReader
 	lists   int
 	listErr error
+	hang    bool
 	// edit, when set, changes the list, as if GitHub moved after other reads.
 	edit func([]reviewprovider.MergeGatePull) []reviewprovider.MergeGatePull
 }
@@ -25,6 +26,10 @@ func (r *openListReader) OpenMergeGatePulls(ctx context.Context, _ reviewprovide
 	r.lists++
 	if err := r.wait(ctx); err != nil {
 		return nil, err
+	}
+	if r.hang {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	if r.listErr != nil {
 		return nil, r.listErr
@@ -168,4 +173,26 @@ func TestListedParentLeavesDoubtToTheParentsOwnRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A list that never answers must leave a manual pass time to find parents one
+// by one.
+func TestListedParentSurvivesAHangingList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, pulls := stackedPulls(2)
+		reader := &openListReader{adaptiveStackReader: adaptiveStackReader{actualParentSelectionReader: actualParentSelectionReader{pulls: pulls}}, hang: true}
+		reads := &runReads{reader: reader, fromSync: map[int64]bool{}, pulls: map[string]map[int64]reviewprovider.Pull{},
+			repos: map[int64]reviewprovider.Repository{801: {ID: 801, FullName: "owner/repo", DefaultBranch: "main"}}}
+		budget := runSourceBudget{remaining: defaultSelectionBudgets.manual.source, perRead: defaultSelectionBudgets.manual.perRead}
+		err := budget.read(t.Context(), func(ctx context.Context) error {
+			parent, err := reads.ParentPull(ctx, "owner/repo", "branch-1")
+			if parent.Number != 1 {
+				t.Error("parent not found", parent.Number)
+			}
+			return err
+		})
+		if err != nil || reader.lists != 1 || budget.remaining < 10*time.Second {
+			t.Fatal(err, reader.lists, budget.remaining)
+		}
+	})
 }
