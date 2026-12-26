@@ -230,7 +230,7 @@ func (c *Client) ReviewFindingRoutes(ctx context.Context, number int64, options 
 	}
 	query.Set("pull_number", strconv.FormatInt(number, 10))
 	var value ReviewRoutePage
-	if err = c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "routes"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse); err != nil {
+	if err = c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "routes"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse+6*options.Limit*maxRouteEntryTitleBytes, decodeReviewResponse); err != nil {
 		return ReviewRoutePage{}, err
 	}
 	if value.ProjectID != c.identity.ProjectID || value.PullNumber != number || !validReviewPage(value.Items, value.Cursor, value.HasMore, options) {

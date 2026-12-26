@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -453,5 +454,28 @@ func TestUnassignedRouteDetailAndExplicitRequest(t *testing.T) {
 				t.Fatalf("%s: %v", mode, err)
 			}
 		})
+	}
+}
+
+func TestReviewRoutesClientFullEscapedPage(t *testing.T) {
+	page := client.ReviewRoutePage{ProjectID: "project-one", PullNumber: 4}
+	title := strings.Repeat(">", 4096)
+	for i := range 100 {
+		page.Items = append(page.Items, client.ReviewFindingRouteSummary{
+			ID: fmt.Sprintf("review_route_%032x", i+1), Revision: 1, Entry: true, Title: title, TargetPullNumber: 4,
+			Disposition: "unadjudicated", CreatedAt: "2026-12-12T12:00:00Z",
+		})
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		write(w, 200, page)
+	}))
+	defer server.Close()
+	got, err := newClient(t, server).ReviewFindingRoutes(t.Context(), 4, client.PageOptions{Limit: 100})
+	if err != nil || len(got.Items) != 100 || got.Items[99].Title != title {
+		t.Fatal("escaped page", len(got.Items), err)
 	}
 }
