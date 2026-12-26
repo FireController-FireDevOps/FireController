@@ -83,10 +83,11 @@ export class BrowserActionMemory {
         (error) => {
           retained.running = false;
           retained.error = error;
-          // A refusal of a later retry does not establish the outcome of an
-          // earlier dispatched request whose receipt was lost.
+          // A later refusal usually leaves the original write uncertain.
+          // The grant check runs after receipt replay. A confirmed change
+          // means this exact edit is stale and must not be retried.
           retained.uncertain = retained.uncertain || !(error instanceof ApiError) || error.outcomeUnknown;
-          if (!retained.uncertain) this.actions.delete(slot);
+          if (!retained.uncertain || credentialAccessChanged(error)) this.actions.delete(slot);
           this.changed();
           throw error;
         },
@@ -196,6 +197,15 @@ export function DetachedActionNotice({
         Discard these actions
       </button>
     </section>
+  );
+}
+
+export function credentialAccessChanged(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    !error.outcomeUnknown &&
+    error.status === 409 &&
+    error.code === 'credential_permissions_changed'
   );
 }
 

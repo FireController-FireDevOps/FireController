@@ -138,6 +138,24 @@ describe('explicit browser actions', () => {
     expect(memory.unresolved).toBe(0);
   });
 
+  it('releases an uncertain access change only when the server confirms the grant changed', async () => {
+    const memory = new BrowserActionMemory(() => 'access_key');
+    const signal = new AbortController().signal;
+    const slot = JSON.stringify(['credential-access', 'credential_one']);
+    const input = { expected: ['read'], permissions: ['manage'], actsAs: '', actor: '' };
+    const refuse = (error: ApiError) =>
+      expect(memory.run(slot, input, () => Promise.reject(error), signal)).rejects.toBe(error);
+    await refuse(new ApiError('connection_failed', 'lost', 0, true));
+    const original = memory.get(slot);
+    expect(original?.uncertain).toBe(true);
+    await refuse(new ApiError('idempotency_conflict', 'conflict', 409));
+    expect(memory.get(slot)).toBe(original);
+    await refuse(new ApiError('credential_permissions_changed', 'uncertain', 409, true));
+    expect(memory.get(slot)).toBe(original);
+    await refuse(new ApiError('credential_permissions_changed', 'changed', 409));
+    expect(memory.unresolved).toBe(0);
+  });
+
   it('notifies a remounted view when a deferred pending action becomes uncertain without changing the unresolved count', async () => {
     const actions = new BrowserActionMemory(() => 'original_key');
     const slot = JSON.stringify(['worker_one', 'send', 'new']);

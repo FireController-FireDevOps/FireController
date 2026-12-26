@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { ApiError, type ProjectCredential } from './api';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import type { ProjectCredential } from './api';
+import { ActionNotice, credentialAccessChanged, useBrowserAction } from './browser-actions';
 import { DetailJoin } from './detail-separator';
 import { RelativeTime } from './relative-time';
 import { ReadState, signalFor, useWorkspace } from './workspace';
@@ -211,7 +211,7 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
   // A read-only login names no worker; giving it write means choosing one.
   const choosing =
     item.kind === 'personal' && accessLevel(retained?.expected ?? item.permissions) === 'read' && level === 'write';
-  const stale = action.error instanceof ApiError && action.error.code === 'credential_permissions_changed';
+  const stale = credentialAccessChanged(action.error);
   useEffect(() => {
     // Someone else changed this grant first: show its current access.
     if (stale) void client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
@@ -221,6 +221,7 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
       <button
         type="button"
         onClick={() => {
+          action.clearNotice();
           setLevel(current);
           setActsAs('');
           setEditing(true);
