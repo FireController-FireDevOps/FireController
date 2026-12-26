@@ -185,15 +185,19 @@ export async function runEventWatch<S, P>(source: EventWatchSource<S, P>, callba
           try { page = source.decodePage(frame.data); }
           catch { throw new ApiError('invalid_response', 'The event stream returned an invalid event page.'); }
           if (frame.id === undefined || frame.id !== source.pageCursor(page)) throw new ApiError('invalid_response', 'The event stream cursor did not match its page.');
-          if (signal.aborted) break;
+          requireCurrent();
           try { await callbacks.events(page); }
           catch (error) {
             deliveryFailure = error instanceof ApiError ? error : new ApiError('callback_failed', 'The event page could not be delivered to the view.');
             throw deliveryFailure;
           }
           if (signal.aborted) break;
+          // A successfully delivered page owns this cursor even if activity
+          // renewed the connection while its callback was awaiting. Reattach
+          // from the processed cursor rather than replaying it.
           cursor = source.pageCursor(page);
           if (source.substantive(page)) attempts = 0;
+          requireCurrent();
         }
       }
     } catch (caught) {
