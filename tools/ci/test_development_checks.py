@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().with_name("development-checks.py")
@@ -14,6 +15,13 @@ SPEC.loader.exec_module(SELECT)
 
 
 class DevelopmentChecksTests(unittest.TestCase):
+    def setUp(self):
+        # Both direct Git and selector subprocesses operate on their own repos.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_only_website_paths_can_reuse_backend_checks(self):
         self.assertTrue(SELECT.website_only([
             "webapp/src/styles.css", "internal/webui/assets/index.html", "docs/browser-experience.md",
