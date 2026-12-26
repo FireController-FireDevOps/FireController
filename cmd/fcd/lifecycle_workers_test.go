@@ -55,6 +55,12 @@ func TestLifecycleCombinedDriverRetainsHostedObservationIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			driver := drivers["local-cli"]
+			_, recovers := driver.(interface {
+				RecoverPreparation(context.Context, reviewexec.Operation, reviewexec.Attempt) error
+			})
+			if recovers != (len(channels) == 2 || channels[0] == "hosted") {
+				t.Fatal("preparation recovery does not match Hosted availability")
+			}
 			fallback := driver.(sourceReaderProvider).SourceReader()
 			reader := lifecycleReader(driver, fallback)
 			hosted, ok := reader.(reviewexec.ExternalHostedReader)

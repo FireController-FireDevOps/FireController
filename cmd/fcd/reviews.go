@@ -241,6 +241,12 @@ func (d *reviewChannelDriver) Dispatch(ctx context.Context, operation reviewexec
 	return driver.Dispatch(ctx, operation, attempt, record)
 }
 
+// Only the combined driver is exposed with Hosted recovery. The CLI-only
+// wrapper publishes its narrower interface.
+func (d *reviewChannelDriver) RecoverPreparation(ctx context.Context, operation reviewexec.Operation, attempt reviewexec.Attempt) error {
+	return d.hosted.RecoverPreparation(ctx, operation, attempt)
+}
+
 func (d *reviewChannelDriver) StartRecovery(ctx context.Context) (<-chan error, error) {
 	return d.hosted.StartRecovery(ctx)
 }
