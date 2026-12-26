@@ -1,8 +1,10 @@
+import contextlib
 import errno
 import importlib.util
 import io
 import json
 import os
+import select
 import subprocess
 import sys
 import time
@@ -21,6 +23,46 @@ SLEEP = [sys.executable, '-c', 'import time; time.sleep(30)']
 FAILED = [{'id': 23, 'run_id': 1, 'run_attempt': 2, 'name': 'Source and browser checks', 'status': 'completed', 'conclusion': 'failure'}]
 
 
+# The descendant opens the named pipe before reporting readiness and keeps
+# that write end until its process exits. Unlike heartbeat silence, observing
+# EOF proves the descendant is no longer holding the pipe. The stop marker is
+# independent of the wrapper's signal handling and prevents an orphaned fixture
+# even when an assertion fails or the wrapper does not stop the group.
+DESCENDANT = (
+    "import os,signal,time,sys; from pathlib import Path; "
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "p=Path(sys.argv[1]); alive=os.open(str(p)+'.alive', os.O_WRONLY|os.O_NONBLOCK); "
+    "f=open(p, 'a', buffering=1); "
+    "exec('while p.parent.exists() and not Path(str(p)+\".stop\").exists():\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
+)
+
+
+@contextlib.contextmanager
+def descendant_probe(heartbeat):
+    pipe = str(heartbeat) + '.alive'
+    os.mkfifo(pipe, 0o600)
+    fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+
+    def exited(timeout):
+        ready, _, _ = select.select([fd], [], [], timeout)
+        if not ready:
+            return False
+        try:
+            return os.read(fd, 1) == b''
+        except BlockingIOError:
+            return False
+
+    try:
+        yield exited
+    finally:
+        Path(str(heartbeat) + '.stop').touch()
+        # Cleanup is independent of the assertion. The descendant also exits
+        # if its temporary directory disappears while starting or running.
+        if heartbeat.exists():
+            exited(3)
+        os.close(fd)
+
+
 class UnlessSourceFailedTests(unittest.TestCase):
     def test_stops_the_step_once_source_checks_fail(self):
         started = time.monotonic()
@@ -28,15 +70,40 @@ class UnlessSourceFailedTests(unittest.TestCase):
             self.assertEqual(wrapper.run(SLEEP, ENV, read=lambda env: FAILED, poll=0.1), 1)
         self.assertLess(time.monotonic() - started, 10)
 
-    def test_termination_kills_descendant_even_if_group_leader_exits_on_term(self):
+    def test_descendant_probe_rejects_a_live_silent_writer_and_cleans_up(self):
         with tempfile.TemporaryDirectory() as temp:
             heartbeat = Path(temp) / "heartbeat"
-            child = (
-                "import signal,time,sys; "
-                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                "f=open(sys.argv[1], 'a', buffering=1); "
-                "exec('for _ in range(150):\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
-            )
+            child = None
+            try:
+                with descendant_probe(heartbeat) as descendant_exited:
+                    # Keep the descriptor open without a heartbeat, modelling
+                    # a paused or quiet descendant.
+                    script = (
+                        "import os,sys,time; from pathlib import Path; "
+                        "p=Path(sys.argv[1]); alive=os.open(str(p)+'.alive', os.O_WRONLY|os.O_NONBLOCK); "
+                        "p.touch(); "
+                        "exec('while p.parent.exists() and not Path(str(p)+\".stop\").exists():\\n time.sleep(0.02)')"
+                    )
+                    child = subprocess.Popen([sys.executable, '-c', script, str(heartbeat)])
+                    deadline = time.monotonic() + 3
+                    while not heartbeat.exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue(heartbeat.exists())
+                    self.assertFalse(descendant_exited(0.1))
+            finally:
+                if child is not None:
+                    try:
+                        self.assertEqual(child.wait(timeout=3), 0)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=3)
+                        raise
+
+    def test_termination_kills_descendant_even_if_group_leader_exits_on_term(self):
+        with tempfile.TemporaryDirectory() as temp, \
+             descendant_probe(Path(temp) / "heartbeat") as descendant_exited:
+            heartbeat = Path(temp) / "heartbeat"
+            child = DESCENDANT
             leader = (
                 "import subprocess,sys,time; "
                 "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); "
@@ -47,21 +114,16 @@ class UnlessSourceFailedTests(unittest.TestCase):
             with patch.object(wrapper, "STOP_GRACE_SECONDS", 0.15):
                 self.assertEqual(wrapper.run([sys.executable, "-c", leader, child, str(heartbeat)],
                                              ENV, read=read, poll=0.05), 1)
-            before = heartbeat.read_bytes()
-            time.sleep(0.15)
-            self.assertEqual(heartbeat.read_bytes(), before)
+            self.assertTrue(heartbeat.exists())
+            self.assertTrue(descendant_exited(3), "descendant still holds its pipe")
 
     def test_sigterm_stops_owned_group_even_without_watching_or_during_provider_read(self):
         for watched in (False, True):
-            with self.subTest(watched=watched), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(watched=watched), tempfile.TemporaryDirectory() as temp, \
+                 descendant_probe(Path(temp) / "heartbeat") as descendant_exited:
                 heartbeat = Path(temp) / "heartbeat"
                 reading = Path(temp) / "reading"
-                child = (
-                    "import signal,time,sys; "
-                    "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                    "f=open(sys.argv[1], 'a', buffering=1); "
-                    "exec('for _ in range(150):\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
-                )
+                child = DESCENDANT
                 leader = (
                     "import subprocess,sys,time; "
                     "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); "
@@ -91,9 +153,7 @@ class UnlessSourceFailedTests(unittest.TestCase):
                     if proc.poll() is None:
                         proc.send_signal(signal.SIGTERM)
                     self.assertEqual(proc.wait(timeout=3), 128 + signal.SIGTERM)
-                    before = heartbeat.read_bytes()
-                    time.sleep(0.15)
-                    self.assertEqual(heartbeat.read_bytes(), before)
+                    self.assertTrue(descendant_exited(3), "descendant still holds its pipe")
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
@@ -105,14 +165,10 @@ class UnlessSourceFailedTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, 'waitid'), 'requires non-reaping child exit observation')
     def test_sigterm_at_leader_exit_retains_descendant_custody(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory() as temp, \
+             descendant_probe(Path(temp) / "heartbeat") as descendant_exited:
             heartbeat = Path(temp) / "heartbeat"
-            child = (
-                "import signal,time,sys; "
-                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-                "f=open(sys.argv[1], 'a', buffering=1); "
-                "exec('for _ in range(200):\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
-            )
+            child = DESCENDANT
             leader = (
                 "import subprocess,sys,time; from pathlib import Path; "
                 "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); "
@@ -149,9 +205,7 @@ class UnlessSourceFailedTests(unittest.TestCase):
             self.assertEqual(status, 128 + signal.SIGTERM)
             self.assertEqual(len(exited), 1)
             self.assertTrue(heartbeat.exists())
-            before = heartbeat.read_bytes()
-            time.sleep(0.15)
-            self.assertEqual(heartbeat.read_bytes(), before)
+            self.assertTrue(descendant_exited(3), "descendant still holds its pipe")
             with self.assertRaises(ChildProcessError):
                 original_waitpid(exited[0], os.WNOHANG)
 

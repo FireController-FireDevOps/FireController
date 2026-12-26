@@ -73,36 +73,38 @@ def workflow_commands(text: str) -> list[str]:
     return commands
 
 
+def segment_make_goals(segment: str, recursive: bool) -> set[str]:
+    """Recognize one literal make invocation, with no shell evaluation."""
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return set()
+    while words and (ASSIGNMENT.match(words[0]) or words[0] == 'env'):
+        words.pop(0)
+    if recursive and words and words[0] == '$(CHECK_MACHINE_LOCK)':
+        words.pop(0)
+    if words and words[0] in ('python', 'python3') and 'tools/ci/unless-source-failed.py' in words and '--' in words:
+        words = words[words.index('--') + 1:]
+    if not words or words[0] not in ('make', 'gmake', '$(MAKE)', '${MAKE}'):
+        return set()
+    # Options such as -C/-f could select a different Makefile; do not
+    # claim root coverage from one. Unknown options fail closed.
+    args = words[1:]
+    if any(arg.startswith('-') for arg in args):
+        return set()
+    goals = set()
+    for word in args:
+        if ASSIGNMENT.match(word):
+            continue
+        if not GOAL.fullmatch(word):
+            return set()
+        goals.add(word)
+    return goals
+
+
 def make_goals(command: str, recursive: bool = False) -> set[str]:
     """Recognize literal named targets only in actual make command positions."""
-    goals = set()
-    # The repository's conventional continuation joins do not alter targets.
-    for line in command.replace('\\\n', ' ').splitlines():
-        for segment in shell_segments(line.lstrip('@+-')):
-            try:
-                words = shlex.split(segment)
-            except ValueError:
-                continue
-            while words and (ASSIGNMENT.match(words[0]) or words[0] in ('env', 'then', 'do')):
-                words.pop(0)
-            if recursive and words and words[0] == '$(CHECK_MACHINE_LOCK)':
-                words.pop(0)
-            if words and words[0] in ('python', 'python3') and 'tools/ci/unless-source-failed.py' in words and '--' in words:
-                words = words[words.index('--') + 1:]
-            if not words or words[0] not in ('make', 'gmake', '$(MAKE)', '${MAKE}'):
-                continue
-            # Options such as -C/-f could select a different Makefile; do not
-            # claim root coverage from one. Unknown options fail closed.
-            args = words[1:]
-            if any(arg.startswith('-') for arg in args):
-                continue
-            for word in args:
-                if ASSIGNMENT.match(word):
-                    continue
-                if not GOAL.fullmatch(word):
-                    break
-                goals.add(word)
-    return goals
+    return set().union(*(segment_make_goals(segment, recursive) for segment in shell_segments(command)))
 
 
 def make_recipes(text: str) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
@@ -180,58 +182,137 @@ def python_list_discovery(source: str) -> list[tuple[str, str]]:
     return found
 
 
-def shell_segments(line: str) -> list[str]:
-    """Split conventional shell command separators outside quotes/escapes."""
-    segments = []
+# We do not execute or interpret a shell program. Recognize only conventional
+# success chains for the fixed CI setup, not arbitrary conditional commands.
+SHELL_COMPOUND = frozenset(('if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until',
+                            'do', 'done', 'case', 'esac', 'select', 'function', 'coproc',
+                            'exit', 'exec', 'return', 'eval', 'source', '.', 'break', 'continue'))
+MAKE_COMMAND_VARS = ('$(MAKE)', '${MAKE}', '$(CHECK_MACHINE_LOCK)')
+
+
+def supported_and_predecessor(segment: str) -> bool:
+    if segment_make_goals(segment, recursive=True) or segment_discovery_commands(segment):
+        return True
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return False
+    # The CI recipes set the test fixture umask before discovery. A literal
+    # true/colon or echo is also conventional setup; do not infer the result
+    # of an arbitrary command, dynamic expression or shell predicate.
+    return (words in (['true'], [':'])
+            or len(words) == 2 and words[0] == 'umask' and re.fullmatch(r'[0-7]{3,4}', words[1]) is not None
+            or bool(words) and words[0] == 'echo' and all('$' not in word and '`' not in word for word in words[1:]))
+
+
+def shell_segments(command: str) -> list[str]:
+    """Recognize simple sequential and && lists, not unsupported shell branches.
+
+    An || arm is conditional, and the other arm can mask a failure. Neither
+    arm of such a list proves coverage. Pipelines and asynchronous commands
+    likewise are not supported evidence.
+    """
+    command = '\n'.join(line.lstrip('@+-') for line in command.replace('\\\n', ' ').splitlines())
+    segments: list[str] = []
+    group: list[str] = []
+    unsupported = False
+    unsupported_control = False
     start = 0
     quote = None
     escaped = False
-    for i, char in enumerate(line):
+
+    def finish(end: int, *, newline: bool = False) -> None:
+        nonlocal unsupported, unsupported_control
+        segment = command[start:end]
+        if newline and group and not segment.strip():
+            # A newline (possibly after a comment) may follow a control
+            # operator without ending its command list.
+            return
+        if segment.strip():
+            group.append(segment)
+        for item in group:
+            try:
+                words = shlex.split(item)
+            except ValueError:
+                unsupported_control = True
+                continue
+            if words and words[0] in SHELL_COMPOUND:
+                unsupported_control = True
+        if not unsupported and all(supported_and_predecessor(item) for item in group[:-1]):
+            segments.extend(group)
+        group.clear()
+        unsupported = False
+
+    i = 0
+    while i < len(command):
+        char = command[i]
         if escaped:
             escaped = False
-            continue
-        if char == '\\' and quote != "'":
+        elif char == '\\' and quote != "'":
             escaped = True
-            continue
-        if quote:
+        elif quote:
             if char == quote:
                 quote = None
-            continue
-        if char in "\"'":
+        elif char in "\"'":
             quote = char
-        elif char in ';&|':
-            segments.append(line[start:i])
+        elif char == '$' and any(command.startswith(var, i) for var in MAKE_COMMAND_VARS):
+            # These literal substitutions are the supported recursive Make
+            # commands, not general shell expressions or grouping.
+            i += len(next(var for var in MAKE_COMMAND_VARS if command.startswith(var, i))) - 1
+        elif char in '(){}\x60' or command.startswith('<<', i):
+            # Unquoted compound/grouped syntax and here-documents can contain
+            # commands that are not executed at all. Reject the entire block.
+            return []
+        elif char in '&|':
+            group.append(command[start:i])
+            if command[i:i + 2] == '&&':
+                i += 1
+            else:
+                unsupported = True
+                if command[i:i + 2] == '||':
+                    i += 1
             start = i + 1
-        elif char == '#' and (i == start or line[i - 1].isspace()):
-            return [*segments, line[start:i]]
-    return [*segments, line[start:]]
+        elif char in ';\n':
+            finish(i, newline=char == '\n')
+            start = i + 1
+        elif char == '#' and (i == start or command[i - 1].isspace()):
+            end = command.find('\n', i)
+            if end < 0:
+                finish(i)
+                return [] if unsupported_control else segments
+            finish(i, newline=True)
+            i = end
+            start = i + 1
+        i += 1
+    finish(len(command))
+    return [] if unsupported_control or quote else segments
+
+
+def segment_discovery_commands(segment: str) -> list[tuple[str, str]]:
+    """Recognize one literal executable discovery command."""
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return []
+    while words and (ASSIGNMENT.match(words[0]) or words[0] == 'env'):
+        words.pop(0)
+    if not words or words[0] not in ('python', 'python3'):
+        return []
+    args = words[1:]
+    while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
+        args = args[1:]
+    if args[:2] == ['tools/ci/unless-source-failed.py', '--'] and args[2:3] in (['python'], ['python3']):
+        args = args[3:]
+        while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
+            args = args[1:]
+    if len(args) == 2 and args[0] == '-c':
+        return python_list_discovery(args[1])
+    return discovery_args(args)
 
 
 def discovery_commands(command: str) -> list[tuple[str, str]]:
     """Find literal executable discovery commands, not printed examples."""
-    found = []
-    for line in command.replace('\\\n', ' ').splitlines():
-        for segment in shell_segments(line.lstrip('@+-')):
-            try:
-                words = shlex.split(segment)
-            except ValueError:
-                continue
-            while words and (ASSIGNMENT.match(words[0]) or words[0] in ('env', 'then', 'do')):
-                words.pop(0)
-            if not words or words[0] not in ('python', 'python3'):
-                continue
-            args = words[1:]
-            while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
-                args = args[1:]
-            if args[:2] == ['tools/ci/unless-source-failed.py', '--'] and args[2:3] in (['python'], ['python3']):
-                args = args[3:]
-                while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
-                    args = args[1:]
-            if len(args) == 2 and args[0] == '-c':
-                found.extend(python_list_discovery(args[1]))
-            else:
-                found.extend(discovery_args(args))
-    return found
+    return [pair for segment in shell_segments(command) for pair in segment_discovery_commands(segment)]
 
 
 def discover_lines(root: Path, files: list[str]) -> list[tuple[str, str]]:

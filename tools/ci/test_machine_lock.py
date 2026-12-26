@@ -5,6 +5,7 @@ import errno
 import os
 import select
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -221,43 +222,145 @@ class MachineLockTest(unittest.TestCase):
     def test_ctrl_c_while_waiting_for_runner_readiness_stops_owned_turn(self):
         runner = Path(self.dir.name) / 'runner'
         heartbeat = Path(self.dir.name) / 'runner-heartbeat'
-        runner.write_text(
-            f'#!{sys.executable}\n'
-            'import signal, time\n'
-            'from pathlib import Path\n'
-            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-            f'heartbeat = Path({str(heartbeat)!r})\n'
-            'with heartbeat.open("a", buffering=1) as output:\n'
-            '    for _ in range(250):\n'
-            '        output.write("tick\\n"); time.sleep(0.02)\n'
-        )
+        os.mkfifo(heartbeat)
+        # A live writer retains the write end even if it stops writing ticks.
+        # EOF proves termination, unlike a short interval of heartbeat silence.
+        reader = os.open(heartbeat, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            runner.write_text(
+                f'#!{sys.executable}\n'
+                'import os, signal, time\n'
+                'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                f'fd = os.open({str(heartbeat)!r}, os.O_WRONLY | os.O_NONBLOCK)\n'
+                'while True:\n'
+                '    os.write(fd, b"tick\\n"); time.sleep(0.02)\n'
+            )
+            runner.chmod(0o755)
+            self.env['HEAVY_JOB_RUNNER'] = shlex.join([str(runner)])
+            held = (
+                "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
+                "machine_lock._end_with_parent = lambda holder_pid: None\n"
+                "machine_lock.CANCEL_GRACE_SECONDS = 0.15\n"
+                "try:\n with machine_lock.held('not-ready'): print('must not enter')\n"
+                "except KeyboardInterrupt: sys.exit(130)"
+            )
+            # Disable the Linux parent-death fallback, as on macOS: the
+            # independently owned runner never announces ready.
+            proc = subprocess.Popen([sys.executable, '-c', held, str(TOOL.parent)], env=self.env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            self.addCleanup(self.cleanup_tool, proc)
+            deadline = time.monotonic() + 5
+            first = b''
+            while not first and time.monotonic() < deadline:
+                with contextlib.suppress(BlockingIOError):
+                    first = os.read(reader, 4096)
+                if not first:
+                    time.sleep(0.02)
+            self.assertTrue(first, "runner did not report a tick")
+            proc.send_signal(signal.SIGINT)
+            time.sleep(0.05)
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+            self.assertEqual(proc.wait(timeout=3), 130)
+            deadline = time.monotonic() + 3
+            while True:
+                ready, _, _ = select.select([reader], [], [], max(0, deadline - time.monotonic()))
+                self.assertTrue(ready, "runner retained the heartbeat pipe")
+                try:
+                    if not os.read(reader, 4096):
+                        break
+                except BlockingIOError:
+                    pass
+                self.assertLess(time.monotonic(), deadline, "runner still has its heartbeat pipe open")
+            self.assertFalse(Path(self.env['FIRECONTROLLER_MACHINE_LOCK_PATH']).with_suffix('.lock.json').exists())
+        finally:
+            # Closing the only reader also terminates a fixture whose
+            # cancellation failed (its next write raises BrokenPipeError).
+            os.close(reader)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux parent death signaling")
+    def test_holder_dies_before_child_arms_parent_death_signal(self):
+        root = Path(self.dir.name)
+        child_pid, go, ran, runner = (root / name for name in ('child-pid', 'go', 'ran', 'runner'))
+        runner.write_text(f'#!/bin/sh\nprintf ran > {shlex.quote(str(ran))}\n')
         runner.chmod(0o755)
         self.env['HEAVY_JOB_RUNNER'] = shlex.join([str(runner)])
         held = (
-            "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
-            "machine_lock._end_with_parent = lambda: None\n"
-            "machine_lock.CANCEL_GRACE_SECONDS = 0.15\n"
-            "try:\n with machine_lock.held('not-ready'): print('must not enter')\n"
-            "except KeyboardInterrupt: sys.exit(130)"
+            "import os, sys, time; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import machine_lock\n"
+            "end_with_parent = machine_lock._end_with_parent\n"
+            "def delayed(holder_pid):\n"
+            "    marker = Path(sys.argv[2]); temporary = marker.with_suffix('.new')\n"
+            "    temporary.write_text(str(os.getpid())); temporary.replace(marker)\n"
+            "    deadline = time.monotonic() + 5\n"
+            "    while not Path(sys.argv[3]).exists():\n"
+            "        if time.monotonic() >= deadline: os._exit(2)\n"
+            "        time.sleep(0.02)\n"
+            "    end_with_parent(holder_pid)\n"
+            "machine_lock._end_with_parent = delayed\n"
+            "with machine_lock.held('not-ready'): raise AssertionError('unexpected admission')\n"
         )
-        # Disable Linux's parent-death fallback to exercise the macOS-like
-        # ownership gap: the independently owned runner never announces ready.
-        proc = subprocess.Popen([sys.executable, '-c', held, str(TOOL.parent)], env=self.env,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-        self.addCleanup(self.cleanup_tool, proc)
-        deadline = time.monotonic() + 5
-        while not heartbeat.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertTrue(heartbeat.exists())
-        proc.send_signal(signal.SIGINT)
-        time.sleep(0.05)
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGINT)
-        self.assertEqual(proc.wait(timeout=3), 130)
-        before = heartbeat.read_bytes()
-        time.sleep(0.15)
-        self.assertEqual(heartbeat.read_bytes(), before)
-        self.assertFalse(Path(self.env['FIRECONTROLLER_MACHINE_LOCK_PATH']).with_suffix('.lock.json').exists())
+        holder = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent), str(child_pid), str(go)],
+                                  env=self.env, start_new_session=True)
+        self.addCleanup(self.cleanup_holder, holder)
+        try:
+            deadline = time.monotonic() + 5
+            while not child_pid.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(child_pid.exists(), "child did not reach preexec")
+            queued = Path("/proc") / child_pid.read_text().strip() / "stat"
+            holder.kill()
+            holder.wait(timeout=5)
+            go.touch()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    if queued.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
+                        break
+                except FileNotFoundError:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("child did not exit after losing its holder before prctl")
+            self.assertFalse(ran.exists(), "reparented child executed the queued runner")
+        finally:
+            go.touch()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux procfs pipe identity")
+    def test_forking_runner_preserves_recursive_make_jobserver(self):
+        make = shutil.which("make")
+        if make is None or "GNU Make" not in subprocess.check_output([make, "--version"], text=True):
+            self.skipTest("requires GNU Make")
+        help_text = subprocess.check_output([make, "--help"], text=True)
+        style = ["--jobserver-style=pipe"] if "--jobserver-style" in help_text else []
+        root = Path(self.dir.name)
+        command = shlex.join([sys.executable, str(TOOL.resolve())])
+        (root / "Makefile").write_text(
+            f"outer:\n\t{command} run -- $(MAKE) inner\n"
+            "inner: a b\n"
+            f"a b:\n\t{shlex.quote(sys.executable)} pair.py $@\n"
+        )
+        (root / "pair.py").write_text(
+            "import sys, time; from pathlib import Path\n"
+            "name = sys.argv[1]; Path(name).touch()\n"
+            'other = Path("b" if name == "a" else "a")\n'
+            "deadline = time.monotonic() + 4\n"
+            "while not other.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)\n"
+            'assert other.exists(), "recursive make lost parallel scheduling"\n'
+        )
+        runner = root / "runner"
+        # Deliberately forks instead of exec-replacing itself; the caller's
+        # recursive-Make descriptors must remain in the original holder.
+        runner.write_text('#!/bin/sh\nprintf ran > runner-entered\n"$@"\nexit $?\n')
+        runner.chmod(0o755)
+        env = {k: v for k, v in self.env.items() if k not in
+               ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "GNUMAKEFLAGS")}
+        env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        result = subprocess.run([make, *style, "-j2", "outer"], cwd=root, env=env,
+                                capture_output=True, text=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("jobserver unavailable", result.stderr)
+        self.assertTrue((root / "runner-entered").exists())
 
     def test_killed_holder_gets_a_separate_termination_deadline(self):
         runner = Path(self.dir.name) / 'runner'

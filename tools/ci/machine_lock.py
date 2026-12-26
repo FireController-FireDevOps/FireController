@@ -123,10 +123,16 @@ def enter_runner(command):
         os.execvpe(prefix[0], [*prefix, *command], {k: v for k, v in os.environ.items() if k != ENV_RUNNER})
 
 
-def _end_with_parent():
+def _end_with_parent(holder_pid):
     """A killed holder must not leave its place in the queue behind (Linux only)."""
+    if not sys.platform.startswith("linux"):
+        return
     with contextlib.suppress(AttributeError, OSError):
         ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+    # Parent-death signals are not retroactive. If the holder disappeared
+    # before prctl was armed, exit before executing the queued runner.
+    if os.getppid() != holder_pid:
+        os._exit(1)
 
 
 @contextlib.contextmanager
@@ -136,8 +142,9 @@ def _runner_turn(path):
     if not prefix:
         yield
         return
+    holder_pid = os.getpid()
     with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          preexec_fn=_end_with_parent, start_new_session=True) as turn:
+                          preexec_fn=lambda: _end_with_parent(holder_pid), start_new_session=True) as turn:
         try:
             readiness = turn.stdout.readline()
         except BaseException:
@@ -405,7 +412,8 @@ def main(argv):
     path = None if disabled() else lock_path()
     if path is None or _inherited(path):
         return subprocess.run(command, pass_fds=pass_fds).returncode
-    enter_runner([sys.executable, os.path.abspath(__file__), *argv])
+    # Keep the verified recursive-Make descriptors in this process. A
+    # forking external runner would break the original parent identity.
     with held(" ".join(command), path=path):
         return _run_owned(command, pass_fds=pass_fds)
 

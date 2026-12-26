@@ -213,6 +213,81 @@ class PrePushCheckTest(unittest.TestCase):
         deleted = self.run_hook(source, deletion=True, missing_base=True, other_commit=True)
         self.assertEqual(deleted.returncode, 0, deleted.stderr)
 
+    def test_hook_checks_files_outside_inherited_sparse_checkout(self):
+        # Recent Git versions copy sparse settings and patterns when adding a
+        # worktree; reproduce that behavior even on older Git versions. The
+        # actual materialization and formatter are still the real Git/gofmt.
+        hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
+        real_git = shutil.which("git")
+        for bad in (False, True):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / "repo"
+                root.mkdir()
+                env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+                env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+                def git(*args):
+                    return subprocess.run([real_git, *args], cwd=root, env=env,
+                                          check=True, capture_output=True, text=True).stdout.strip()
+                git("init", "-q")
+                git("config", "user.name", "fixture")
+                git("config", "user.email", "fixture@example.invalid")
+                checker = root / "tools" / "ci" / SCRIPT.name
+                checker.parent.mkdir(parents=True)
+                shutil.copy2(SCRIPT, checker)
+                source = root / "outside" / "a.go"
+                source.parent.mkdir()
+                source.write_text("package a\n")
+                git("add", ".")
+                git("commit", "-qm", "base")
+                base = git("rev-parse", "HEAD")
+                source.write_text("package a\nfunc  A(){}\n" if bad else "package a\n\nfunc A() {}\n")
+                git("add", "outside/a.go")
+                git("commit", "-qm", "pushed source")
+                head = git("rev-parse", "HEAD")
+                git("sparse-checkout", "init", "--cone")
+                git("sparse-checkout", "set", "tools")
+                self.assertFalse(source.exists())
+                sparse_path = Path(git("rev-parse", "--git-path", "info/sparse-checkout"))
+                if not sparse_path.is_absolute():
+                    sparse_path = root / sparse_path
+                before_patterns = sparse_path.read_bytes()
+                before_status = git("status", "--porcelain")
+                before_worktrees = git("worktree", "list", "--porcelain")
+                bin_dir = Path(temp) / "bin"
+                bin_dir.mkdir()
+                wrapper = bin_dir / "git"
+                wrapper.write_text(
+                    "#!" + sys.executable + "\n"
+                    "import os, pathlib, shutil, subprocess, sys\n"
+                    "real = os.environ['REAL_GIT']\n"
+                    "args = sys.argv[1:]\n"
+                    "subprocess.run([real, *args], check=True)\n"
+                    "if args[:2] == ['worktree', 'add']:\n"
+                    "    checkout = pathlib.Path(args[-2])\n"
+                    "    def run(*args):\n"
+                    "        return subprocess.check_output([real, '-C', str(checkout), *args], text=True).strip()\n"
+                    "    run('config', '--worktree', 'core.sparseCheckout', 'true')\n"
+                    "    run('config', '--worktree', 'core.sparseCheckoutCone', 'true')\n"
+                    "    sparse = pathlib.Path(run('rev-parse', '--git-path', 'info/sparse-checkout'))\n"
+                    "    if not sparse.is_absolute(): sparse = checkout / sparse\n"
+                    "    sparse.parent.mkdir(parents=True, exist_ok=True)\n"
+                    "    shutil.copyfile(os.environ['SOURCE_SPARSE'], sparse)\n"
+                )
+                wrapper.chmod(0o755)
+                hook_env = dict(env, REAL_GIT=real_git, SOURCE_SPARSE=str(sparse_path),
+                                PATH=str(bin_dir) + os.pathsep + env["PATH"])
+                result = subprocess.run([str(hook), "origin", "unused-local-only"], cwd=root, env=hook_env,
+                                        input=f"refs/heads/topic {head} refs/heads/topic {base}\n",
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, int(bad), result.stderr)
+                if bad:
+                    self.assertIn("outside/a.go", result.stderr)
+                self.assertFalse(source.exists())
+                self.assertEqual(sparse_path.read_bytes(), before_patterns)
+                self.assertEqual(git("rev-parse", "HEAD"), head)
+                self.assertEqual(git("status", "--porcelain"), before_status)
+                self.assertEqual(git("worktree", "list", "--porcelain"), before_worktrees)
+
     def run_formatter_hook(self, *, dependency, config, committed_config, dirty_config, source, data,
                            sibling, sibling_data, ignore=None):
         hook = SCRIPT.parents[2] / ".githooks" / "pre-push"

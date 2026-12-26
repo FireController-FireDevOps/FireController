@@ -79,6 +79,88 @@ class TestCoverage(unittest.TestCase):
                           'tools/a/test_one.py': '', 'tools/a/test_two.py': ''})
         self.assertEqual(coverage.check(root), [])
 
+    def test_unreachable_short_circuit_commands_do_not_count(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({
+            'Makefile': "check:\n\t" + direct + "\n",
+            '.github/workflows/w.yml': 'run: true || ' + direct + '\n',
+            'tools/a/test_x.py': '',
+        })
+        workflow = root / '.github/workflows/w.yml'
+        for command in (direct, 'make check'):
+            for branch in (
+                'true || ' + command,
+                'false && ' + command + ' || true',
+                'true ||\n  ' + command,
+                'true || # comment\n  ' + command,
+                'echo ignored | ' + command,
+                command + ' & true',
+            ):
+                with self.subTest(branch=branch):
+                    workflow.write_text('run: |\n  ' + branch + '\n')
+                    problems = coverage.check(root)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn('test_x.py is not run by CI', problems[0])
+            for sequential in (
+                "echo '||' && " + command,
+                'true || false; ' + command,
+                'true || false\n  ' + command,
+                'umask 022 &&\n  ' + command,
+            ):
+                with self.subTest(command=sequential):
+                    workflow.write_text('run: |\n  ' + sequential + '\n')
+                    self.assertEqual(coverage.check(root), [])
+
+        workflow.write_text('run: make check\n')
+        for recipe in ('true || ' + direct, 'true || $(MAKE) local'):
+            with self.subTest(recipe=recipe):
+                (root / 'Makefile').write_text(
+                    'check:\n\t' + recipe + '\nlocal:\n\t' + direct + '\n')
+                problems = coverage.check(root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn('test_x.py is not run by CI', problems[0])
+
+    def test_unsupported_shell_control_does_not_prove_execution(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({
+            'Makefile': "check:\n\t" + direct + "\n",
+            '.github/workflows/w.yml': '',
+            'tools/a/test_x.py': '',
+        })
+        workflow = root / '.github/workflows/w.yml'
+        for command in (direct, 'make check'):
+            for script in (
+                'false && ' + command + '; true',
+                'false && ' + command + '\ntrue',
+                'if false; then ' + command + '; fi',
+                'if false; then\n' + command + '\nfi',
+                'cat <<\'EOF\'\n' + command + '\nEOF',
+                'never() {\n' + command + '\n}',
+                'for item in; do\n' + command + '\ndone',
+                'exit 0; ' + command,
+            ):
+                with self.subTest(script=script):
+                    workflow.write_text('run: |\n' + '\n'.join('  ' + line for line in script.splitlines()) + '\n')
+                    problems = coverage.check(root)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn('test_x.py is not run by CI', problems[0])
+        for script in (
+            'umask 022 && ' + direct,
+            'make check && ' + direct,
+            'true && ' + direct,
+            'echo "if; then; fi" && ' + direct,
+        ):
+            with self.subTest(script=script):
+                workflow.write_text('run: ' + script + '\n')
+                self.assertEqual(coverage.check(root), [])
+
+        workflow.write_text('run: make check\n')
+        for var in ('$(MAKE)', '$' + '{MAKE}'):
+            with self.subTest(var=var):
+                (root / 'Makefile').write_text(
+                    'check:\n\t' + var + ' local\nlocal:\n\t' + direct + '\n')
+                self.assertEqual(coverage.check(root), [])
+
     def test_commented_discovery_does_not_count(self):
         root = self.repo({
             'Makefile': "# python3 -m unittest discover -s tools/a -p 'test_*.py'\n",

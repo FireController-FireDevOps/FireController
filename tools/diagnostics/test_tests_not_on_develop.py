@@ -62,11 +62,17 @@ class TestsNotOnDevelopTest(unittest.TestCase):
                          "  test_method\n  test_tab_method\n")
 
     def test_bare_python_test_prefix_is_a_valid_unittest_name(self):
-        self.commit("test_bare.py", "import unittest\nclass Example(unittest.TestCase):\n    def test_(self): pass\n    def test_named(self): pass\n")
+        self.commit("test_bare.py", "import unittest\nclass Example(unittest.TestCase):\n"
+                    "    def test(self): pass\n    def testCamelCase(self): pass\n"
+                    "    def test_(self): pass\n    def test_named(self): pass\n"
+                    "    def other(self): pass\n")
         result = self.run_script("origin/main", "HEAD")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "HEAD: 2 tests, 2 not on develop\n  test_\n  test_named\n")
-        self.assertEqual(unittest.TestLoader().getTestCaseNames(type("Example", (unittest.TestCase,), {"test_": lambda self: None})), ["test_"])
+        expected = ["test", "testCamelCase", "test_", "test_named"]
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n" +
+                         "".join("  " + name + "\n" for name in expected))
+        self.assertEqual(unittest.TestLoader().getTestCaseNames(type("Example", (unittest.TestCase,),
+                         {name: lambda self: None for name in expected + ["other"]})), expected)
 
     def test_escaped_js_titles_remain_distinct_between_refs(self):
         self.commit("shared.test.ts", 'it(\'one\\\'shared\', () => {})\ntest("two\\"shared", () => {})\nit(`three\\`shared`, () => {})\n')
@@ -104,6 +110,41 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         result = self.run_script("lower", "HEAD")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n  actual skip\n  actual title\n  another actual\n  comment actual\n")
+
+    def test_js_regex_modifiers_do_not_confuse_delimiters_or_division(self):
+        self.commit("regex.test.ts",
+                    r"it.each([/\)/])('regex row', () => {})" "\n"
+                    r"test.each([/[()/]/g, /a\/b/])('regex class and slash', () => {})" "\n"
+                    r"it.skipIf(check(/[(]/, /['\x22]/))('regex skip', () => {})" "\n"
+                    "it.each([count / 2, 4 / 2, obj.return / 2])('division row', () => {})\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n"
+                         "  division row\n  regex class and slash\n  regex row\n  regex skip\n")
+
+    def test_js_modifier_non_null_assertion_and_regex_spread(self):
+        self.commit("operators.test.ts",
+                    "it.each([value! / 2])('non-null assertion division', () => {})\n"
+                    r"it.each([.../\)/.source])('regex spread', () => {})" "\n"
+                    r"it.skipIf(!/\)/.test(value))('prefix not regex', () => {})" "\n"
+                    r"test.skipIf(pattern != /\)/)('not equal regex', () => {})" "\n"
+                    r"test.skipIf(pattern !== /\)/)('strict not equal regex', () => {})" "\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 5 tests, 5 not on develop\n"
+                         "  non-null assertion division\n  not equal regex\n  prefix not regex\n"
+                         "  regex spread\n  strict not equal regex\n")
+
+    def test_node_test_files_compared_across_refs(self):
+        self.commit("tools/pageshot/shared.test.mjs", "test('existing node case', () => {})\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("tools/pageshot/new.test.mjs",
+                    "test('existing node case', () => {})\n"
+                    "test('added node case', () => {})\n")
+        result = self.run_script("lower", "HEAD", cwd=self.root / "tools/pageshot")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 1 tests, 1 not on develop\n  added node case\n")
 
     def test_bare_go_names_and_existing_suffixes(self):
         self.commit("bare_test.go", 'func Test(t *testing.T) {}\nfunc Fuzz(f *testing.F) {}\nfunc TestNamed(t *testing.T) {}\nfunc FuzzNamed(f *testing.F) {}\nfunc Other(t *testing.T) {}\n')

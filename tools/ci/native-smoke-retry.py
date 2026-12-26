@@ -16,6 +16,7 @@ import json
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 MAX_RERUNS = 2
 NATIVE_SMOKE = 'Native smoke ('
@@ -92,7 +93,7 @@ def is_current(repository: str, run: dict) -> bool:
         if not isinstance(branch, str) or not branch:
             return False
         try:
-            ref = gh(f"repos/{repository}/git/ref/heads/{branch}")
+            ref = gh(f"repos/{repository}/git/ref/heads/{quote(branch, safe='/')}")
         except subprocess.CalledProcessError as exc:
             # A deleted branch cannot be current. Do not convert auth,
             # transport or other provider errors into a missing ref.
