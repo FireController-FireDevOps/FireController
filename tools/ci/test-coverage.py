@@ -147,7 +147,9 @@ def make_recipes(text: str) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
 def discovery_args(words: list[str]) -> list[tuple[str, str]]:
     """Only the supported complete discovery invocation covers a file."""
     if len(words) == 7 and words[:4] == ['-m', 'unittest', 'discover', '-s'] and words[5] == '-p':
-        return [(words[4].rstrip('/'), words[6])]
+        directory = PurePosixPath(words[4])
+        if words[4] and not directory.is_absolute() and '..' not in directory.parts:
+            return [(str(directory), words[6])]
     return []
 
 
