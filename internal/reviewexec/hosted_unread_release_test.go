@@ -8,13 +8,14 @@ import (
 
 func TestRecoverUnreadHostedReportsFailedScan(t *testing.T) {
 	f := newAttemptFixture(t)
-	f.configure(t, attemptProject, "test-capability", 0, false)
-	a := f.start(t, attemptProject, f.enqueue(t, attemptProject, "failed-scan", "hosted", 2, 1))
-	admissionSQL(t, f, `UPDATE review_execution_attempts SET state='failed' WHERE id=?`, a.ID)
-	admissionSQL(t, f, `UPDATE review_operations SET state='failed',reason=? WHERE id=?`, HostedFinishedIncompleteReason, a.OperationID)
-	// Make the release lookup fail while SQLite is stepping the cursor.
+	// The first row is readable. SQLite reports the overflow only when
+	// the recovery cursor steps to the second operation.
 	f.store.DB().SetMaxOpenConns(1)
-	admissionSQL(t, f, `CREATE TEMP VIEW review_hosted_unread_releases AS SELECT abs(-9223372036854775808) attempt_id`)
+	admissionSQL(t, f, `CREATE TEMP TABLE review_operations AS
+     SELECT 'a' id,1 created_at,'a' attempt_id,'failed' state,'hosted' channel,? reason,1 pull_number
+     UNION ALL SELECT 'b',2,'b','failed','hosted',?,-9223372036854775808`, HostedFinishedIncompleteReason, HostedFinishedIncompleteReason)
+	admissionSQL(t, f, `CREATE INDEX temp.review_operations_pending ON review_operations(state,created_at,id)`)
+	admissionSQL(t, f, `ALTER TABLE temp.review_operations ADD COLUMN project_id TEXT AS (abs(pull_number)) VIRTUAL`)
 	f.e.hostedRetainedDecoder = func(context.Context, *Engine, string, string, string, string) (ReviewEvidenceInput, error) {
 		t.Fatal("decoded from a failed scan")
 		return ReviewEvidenceInput{}, nil

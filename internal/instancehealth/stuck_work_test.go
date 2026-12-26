@@ -13,11 +13,18 @@ func TestStuckWorkRejectsFailedIssueScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	// SQLite reports the failure at Next, after the query opens.
-	if _, err = tx.ExecContext(ctx, `CREATE TEMP VIEW instance_health_issues AS
-    SELECT 'p' project_id, 'missing' subject, abs(-9223372036854775808) detail,
-           'first' first_seen_at,0 reminders,'open' state,'review_blocked' kind,'' recipient`); err != nil {
-		t.Fatal(err)
+	// Return one row before SQLite encounters the overflow. A first-row
+	// failure can surface at QueryContext instead of iteration.
+	for _, q := range []string{
+		`CREATE TEMP TABLE issues(first_seen_at INTEGER PRIMARY KEY, value INTEGER)`,
+		`INSERT INTO issues VALUES(1,1),(2,-9223372036854775808)`,
+		`CREATE TEMP VIEW instance_health_issues AS
+         SELECT 'p' project_id, 'missing' subject, abs(value) detail,
+                first_seen_at,0 reminders,'open' state,'review_blocked' kind,'' recipient FROM issues`,
+	} {
+		if _, err = tx.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got, err := readStuckWork(ctx, tx, "p"); err == nil || !strings.Contains(err.Error(), "overflow") {
 		t.Fatalf("got %+v, err %v", got, err)
