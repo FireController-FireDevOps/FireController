@@ -21,7 +21,7 @@ const (
 	// CIReadFaultLive is how long a failing PR counts without another read.
 	// A PR that is closed or no longer read drops out after it.
 	CIReadFaultLive = time.Hour
-	// ciReadFaultPulls bounds the tracker; the oldest entry makes way.
+	// ciReadFaultPulls bounds the tracker; only a stale entry makes way.
 	ciReadFaultPulls = 512
 )
 
@@ -48,7 +48,7 @@ func newCIReadTracker(started time.Time) *ciReadTracker {
 // CIReadFault is one cause still failing on at least one PR.
 type CIReadFault struct {
 	Cause        string
-	Pulls        int
+	Pulls        int      // tracked failing PRs, not a census when the tracker is full
 	Repositories []string // sorted, at most three
 	Since        time.Time
 }
@@ -107,6 +107,11 @@ func (t *ciReadTracker) record(target CITarget, stage string, err error, now tim
 			if first || s.last.Before(t.pulls[oldest].last) {
 				oldest, first = k, false
 			}
+		}
+		// Keep a stable live sample. Evicting a live streak on every new
+		// PR would make repeated oversized sweeps forget every prior read.
+		if now.Sub(t.pulls[oldest].last) < CIReadFaultLive {
+			return
 		}
 		delete(t.pulls, oldest)
 	}

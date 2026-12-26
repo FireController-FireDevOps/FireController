@@ -33,6 +33,7 @@ type FleetWakeReport struct {
 	Items         []FleetWakeReportItem `json:"items"`
 	Omitted       int                   `json:"omitted"`
 	EventsScanned int                   `json:"events_scanned"`
-	ScanLimited   bool                  `json:"scan_limited"`
-	Coverage      []string              `json:"coverage"`
+	// Nil means suffix overflow cannot be disclosed to this projection.
+	ScanLimited *bool    `json:"scan_limited"`
+	Coverage    []string `json:"coverage"`
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,13 +38,39 @@ func TestFleetWakeReportSDKAndCLIReadOnlyParity(t *testing.T) {
 	foreignProject := apiRequest(t, f.handler, "POST", "/api/v1/projects", f.admin, "fleet-report-foreign-project", "", `{"name":"Foreign","repository":"example/foreign"}`, http.StatusOK)["id"].(string)
 	foreignWorker := apiRequest(t, f.handler, "POST", "/api/v1/projects/"+foreignProject+"/workers", f.admin, "fleet-report-foreign-worker", "", `{"name":"Foreign worker"}`, http.StatusOK)["id"].(string)
 	foreignCredential := grant(foreignProject, "foreign-manager", []string{"manage"})
+	// The single retained message would also satisfy omitted selectors.
+	// Inspect each actual SDK/CLI read, including deliberately omitted defaults.
+	selected := url.Values{"hours": {"1"}, "limit": {"2"}, "worker_id": {f.recipient}}
+	type expectedRead struct {
+		project, worker string
+		query           url.Values
+	}
+	wantReads := []expectedRead{
+		{f.project, f.sender, selected}, // manager SDK
+		{f.project, f.sender, selected}, // manager CLI
+		{f.project, f.sender, selected}, // reader SDK
+		{f.project, f.sender, selected}, // reader CLI
+		{f.project, f.sender, selected}, // read/write SDK
+		{f.project, f.sender, selected}, // read/write CLI
+		{foreignProject, foreignWorker, nil},
+		{foreignProject, foreignWorker, url.Values{"worker_id": {f.recipient}}},
+		{f.project, f.sender, nil},
+		{f.project, f.sender, nil},
+	}
 	var reportReads atomic.Int64
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/wake/report") {
-			reportReads.Add(1)
-			worker := r.Header.Get("X-FC-Worker")
-			if r.Method != "GET" || r.Header.Get("Idempotency-Key") != "" || worker != f.sender && worker != foreignWorker {
-				t.Error("wake report lost bound read-only request")
+			i := reportReads.Add(1) - 1
+			if i >= int64(len(wantReads)) {
+				t.Error("unexpected additional wake report request")
+			} else {
+				want := wantReads[i]
+				if r.Method != "GET" || r.Header.Get("Idempotency-Key") != "" ||
+					r.Header.Get("X-FC-Worker") != want.worker ||
+					r.URL.Path != "/api/v1/projects/"+want.project+"/wake/report" ||
+					r.URL.RawQuery != want.query.Encode() {
+					t.Errorf("wake report request %d lost bound selectors: got %s %s?%s worker=%q, want query=%q worker=%q", i+1, r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("X-FC-Worker"), want.query.Encode(), want.worker)
+				}
 			}
 		}
 		f.handler.ServeHTTP(w, r)
@@ -135,7 +162,7 @@ func TestFleetWakeReportSDKAndCLIReadOnlyParity(t *testing.T) {
 		t.Fatal("wrong project CLI did not fail closed", code, stdout.String(), stderr.String())
 	}
 	var eventsAfter int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&eventsAfter); err != nil || eventsAfter != eventsBefore || reportReads.Load() != 10 || f.providers.Load() != providersBefore {
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&eventsAfter); err != nil || eventsAfter != eventsBefore || reportReads.Load() != int64(len(wantReads)) || f.providers.Load() != providersBefore {
 		t.Fatal("report mutated, retried or accessed provider", err, eventsBefore, eventsAfter, reportReads.Load(), f.providers.Load())
 	}
 }

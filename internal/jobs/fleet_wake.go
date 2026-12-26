@@ -77,6 +77,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			result.Coverage = []string{
 				"Project read shows retained job-ready causes and current worker configuration status, not inbox or destination details.",
 				"Job-ready events are counted only within the bounded retained project suffix. Private event counts are not included.",
+				"Scan limited is unknown unless visible wake locations exceed the limit; the private project suffix overflow is not disclosed. Omitted counts only ranked rows within this scan.",
 				"Current state does not establish wake eligibility at the time of an event. Attempt and delivery counts and exact next fire remain unknown.",
 			}
 		}
@@ -98,7 +99,8 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				return err
 			}
 			result.EventsScanned = min(n, fleetWakeScanLimit)
-			result.ScanLimited = n > fleetWakeScanLimit
+			limited := n > fleetWakeScanLimit
+			result.ScanLimited = &limited
 		}
 		// Apply visibility after the suffix limit, before parsing recipients
 		// and joining worker state. A quiet worker cannot extend the scan.
@@ -117,7 +119,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  CASE WHEN ? THEN EXISTS(SELECT 1 FROM inbox_messages pending WHERE pending.project_id=w.project_id AND pending.recipient_worker_id=w.id AND pending.outbox_state IN (1,2)) ELSE 0 END,
  coalesce(j.status,''),coalesce(j.worker_id,''),
  coalesce(m.origin_kind,''),coalesce(a.kind,''),coalesce(a.operation_id,''),coalesce(a.evidence_id,''),coalesce(a.pull_number,0),coalesce(cf.kind,''),coalesce(cf.branch,''),coalesce(cf.pull_number,0),
- (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
+ (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_contact_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
  FROM attention e
  LEFT JOIN workers w ON w.project_id=? AND w.id=e.recipient
  LEFT JOIN workers sw ON sw.project_id=w.project_id AND sw.id=e.sender
@@ -127,7 +129,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  LEFT JOIN jobs j ON j.project_id=w.project_id AND j.id=e.resource_id AND e.event_type='job.ready'
  LEFT JOIN inbox_messages m ON m.project_id=w.project_id AND m.id=e.resource_id AND m.recipient_worker_id=w.id AND e.event_type='message.sent'
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
- LEFT JOIN inbox_branch_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
+ LEFT JOIN inbox_contact_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
  ORDER BY e.sequence DESC`, scope.ProjectID, fleetWakeScanLimit, manager, manager, scope.ProjectID, scope.ProjectID)
 		if err != nil {
 			return err
@@ -260,7 +262,8 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				return err
 			}
 			if locations == fleetWakeScanLimit {
-				result.ScanLimited = true
+				limited := true
+				result.ScanLimited = &limited
 				break
 			}
 			locations++

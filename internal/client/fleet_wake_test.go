@@ -14,16 +14,21 @@ import (
 
 func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 	until := time.Now().UTC()
+	limited := false
 	sample := client.FleetWakeReport{
 		ProjectID: "project-one", Since: until.Add(-time.Hour).Format(time.RFC3339Nano), Until: until.Format(time.RFC3339Nano),
 		Items:   []client.FleetWakeReportItem{{WorkerID: "worker-one", WorkerName: "Worker", Cause: "job.ready", RelatedKind: "job", RelatedID: "job-one", SampleResourceID: "job-one", Count: 2, FirstAt: until.Add(-time.Minute).Format(time.RFC3339Nano), LastAt: until.Format(time.RFC3339Nano), Configured: true, Kind: "codex", Host: "host", Target: "chat", Flags: []string{"job_parked"}}},
-		Omitted: 3, EventsScanned: 5, Coverage: []string{"Retained source only. Delivery and attempt totals unavailable."},
+		Omitted: 3, EventsScanned: 5, ScanLimited: &limited, Coverage: []string{"Retained source only. Delivery and attempt totals unavailable."},
 	}
 	var response any = sample
 	var reads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/instance" {
 			handshake(w)
+			return
+		}
+		if r.URL.Path == "/api/v1/projects/project-one" && r.Method == "GET" {
+			write(w, http.StatusOK, client.ProjectSummary{ID: "project-one", Handle: "project-one", Name: "Project", RepositoryID: 1, Repository: "owner/repository"})
 			return
 		}
 		reads.Add(1)
@@ -51,6 +56,7 @@ func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 		apply func(*client.FleetWakeReport)
 	}{
 		{"project", func(v *client.FleetWakeReport) { v.ProjectID = "foreign" }},
+		{"manager-unknown-scan", func(v *client.FleetWakeReport) { v.ScanLimited = nil }},
 		{"worker", func(v *client.FleetWakeReport) { v.Items[0].WorkerID = "foreign" }},
 		{"window", func(v *client.FleetWakeReport) { v.Since = v.Until }},
 		{"negative", func(v *client.FleetWakeReport) { v.Items[0].Count = -1 }},
@@ -77,6 +83,41 @@ func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 				t.Fatal("invalid wake evidence accepted")
 			}
 		})
+	}
+	// Project readers receive unknown private-suffix overflow, except for a
+	// positively known visible location bound. Never fabricate false from null.
+	reader := sample
+	reader.Projection = "project_read"
+	reader.Items = []client.FleetWakeReportItem{}
+	reader.ScanLimited = nil
+	response = reader
+	if got, err := c.FleetWakeReport(t.Context(), options); err != nil || !reflect.DeepEqual(got, reader) {
+		t.Fatalf("reader unknown scan limit was not retained: %+v %v", got, err)
+	}
+	visibleLimit := true
+	reader.ScanLimited = &visibleLimit
+	response = reader
+	if got, err := c.FleetWakeReport(t.Context(), options); err != nil || !reflect.DeepEqual(got, reader) {
+		t.Fatalf("reader known visible limit was not retained: %+v %v", got, err)
+	}
+	reader.ScanLimited = &limited
+	response = reader
+	if _, err := c.FleetWakeReport(t.Context(), options); err == nil {
+		t.Fatal("reader accepted false private scan overflow assertion")
+	}
+	reader.ScanLimited = nil
+	raw, _ := json.Marshal(reader)
+	var readerFields map[string]any
+	_ = json.Unmarshal(raw, &readerFields)
+	delete(readerFields, "scan_limited")
+	response = readerFields
+	if _, err := c.FleetWakeReport(t.Context(), options); err == nil {
+		t.Fatal("missing reader scan limit accepted")
+	}
+	readerFields["scan_limited"] = "unknown"
+	response = readerFields
+	if _, err := c.FleetWakeReport(t.Context(), options); err == nil {
+		t.Fatal("non-boolean reader scan limit accepted")
 	}
 	encoded, _ := json.Marshal(sample)
 	var unknown map[string]any

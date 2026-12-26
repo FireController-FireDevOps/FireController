@@ -56,14 +56,14 @@ func (c *Client) FleetWakeReport(ctx context.Context, options FleetWakeReportOpt
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "report"), query, true, "", nil, http.StatusOK, false, &result, 512<<10, decodeFleetWakeReport); err != nil {
 		return FleetWakeReport{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || !validFleetWakeReport(result, options) {
+	if !c.matchesProjectReceipt(ctx, result.ProjectID) || !validFleetWakeReport(result, options) {
 		return FleetWakeReport{}, invalidResponse()
 	}
 	return result, nil
 }
 
-// Unknown attempt/delivery counts and helper-local timing are explicit nulls.
-// Normalize only those fields for the ordinary required-shape check, then
+// Unknown attempt/delivery counts, helper-local timing and the reader's scan limit
+// are explicit nulls. Normalize only those fields for the required-shape check, then
 // decode the original evidence so null never becomes a fabricated zero.
 func decodeFleetWakeReport(data []byte, dst any) error {
 	var original FleetWakeReport
@@ -73,6 +73,9 @@ func decodeFleetWakeReport(data []byte, dst any) error {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(data, &fields) != nil || fields == nil {
 		return strictjson.ErrSyntax
+	}
+	if bytes.Equal(bytes.TrimSpace(fields["scan_limited"]), []byte("null")) {
+		fields["scan_limited"] = json.RawMessage("false")
 	}
 	var items []map[string]json.RawMessage
 	if json.Unmarshal(fields["items"], &items) != nil {
@@ -111,6 +114,9 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 		return false
 	}
 	projectRead := v.Projection == "project_read"
+	if !projectRead && v.ScanLimited == nil || projectRead && v.ScanLimited != nil && !*v.ScanLimited {
+		return false
+	}
 	since, a := activityTime(v.Since)
 	until, b := activityTime(v.Until)
 	hours, limit := o.Hours, o.Limit

@@ -22,17 +22,17 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	}
 	inbox.Register(a.mux, a.store)
 	base := "/api/v1/projects/" + p
-	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "report-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", grantWakeConnector(t, a, p, worker, "report-worker-bound-wake"), worker, "report-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
 	for i := 0; i < 3; i++ {
 		progressOK(t, a.callWorker("POST", base+"/messages", token, source, fmt.Sprintf("report-msg-%d", i), map[string]any{"recipient_worker_id": worker, "body": "PRIVATE MESSAGE BODY"}), 201)
 	}
 	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+job, token, source, "report-park", map[string]any{"expected_revision": 1, "status": "parked"}), 200)
 	// A configured destination with no attention still appears after noisy rows.
-	progressOK(t, a.callWorker("PUT", base+"/workers/"+source+"/wake-location", token, source, "report-quiet-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "quiet-chat"}), 200)
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+source+"/wake-location", grantWakeConnector(t, a, p, source, "report-source-bound-wake"), source, "report-quiet-claim", map[string]any{"kind": "codex", "host": "test-host", "target": "quiet-chat"}), 200)
 	otherProject := a.createProject("report-other", "synthetic/report-other")
 	otherWorker := a.createWorker(otherProject, "PRIVATE OTHER PROJECT")
 	otherToken := a.grant(otherProject, "report-other-token", "read", "write")
-	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", otherToken, otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "01a1fb81-dc7a-7f33-bdee-00000000000b"}), 200)
+	progressOK(t, a.callWorker("PUT", "/api/v1/projects/"+otherProject+"/workers/"+otherWorker+"/wake-location", grantWakeConnector(t, a, otherProject, otherWorker, "report-other-bound-wake"), otherWorker, "report-other-claim", map[string]any{"kind": "codex", "host": "private-host", "target": "01a1fb81-dc7a-7f33-bdee-00000000000b"}), 200)
 	reader := a.grant(p, "report-reader", "read")
 	manager := a.grant(p, "report-manager", "manage")
 	// Same credential can read the other project, but manages only this one.
@@ -52,7 +52,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	}
 	before := progressState(t, a)
 	value := read("")
-	if value.ProjectID != p || value.ScanLimited || len(value.Coverage) == 0 || len(value.Items) != 4 || value.Omitted != 0 {
+	if value.ProjectID != p || value.ScanLimited == nil || *value.ScanLimited || len(value.Coverage) == 0 || len(value.Items) != 4 || value.Omitted != 0 {
 		t.Fatalf("report: %+v", value)
 	}
 	noisy := value.Items[0]
@@ -81,7 +81,7 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	progressOK(t, projectReadResponse, 200)
 	var projected client.FleetWakeReport
 	decodeResponse(t, projectReadResponse, &projected)
-	if projected.ProjectID != p || projected.Projection != "project_read" || projected.EventsScanned != 2 || len(projected.Items) != 3 {
+	if projected.ProjectID != p || projected.Projection != "project_read" || projected.EventsScanned != 2 || projected.ScanLimited != nil || len(projected.Items) != 3 {
 		t.Fatalf("unexpected project-read projection: %+v", projected)
 	}
 	if value.Projection != "" {
@@ -157,7 +157,7 @@ func TestFleetWakeReportBoundedSuffixAndTimeWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	value := read("?worker_id=" + worker + "&hours=72")
-	if !value.ScanLimited || value.EventsScanned != 10000 || len(value.Items) != 0 {
+	if value.ScanLimited == nil || !*value.ScanLimited || value.EventsScanned != 10000 || len(value.Items) != 0 {
 		t.Fatalf("unbounded scan/filter: %+v", value)
 	}
 }
@@ -183,7 +183,7 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 			if _, err = tx.ExecContext(ctx, "DELETE FROM inbox_attention WHERE project_id=? AND message_id=?", p, id); err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO inbox_branch_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) VALUES(?,?,'branch_red',?,0,'check',?,0)", p, id, notice.branch, notice.quiet); err != nil {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO inbox_contact_notices(project_id,message_id,kind,branch,pull_number,checks,quiet,inactive) VALUES(?,?,'branch_red',?,0,'check',?,0)", p, id, notice.branch, notice.quiet); err != nil {
 				return err
 			}
 		}
@@ -256,5 +256,57 @@ func TestFleetWakeReportDistinguishesIdleAttentionFromAnUnacknowledgedInbox(t *t
 	if empty.Count != 1 || !reflect.DeepEqual(empty.Flags, []string{"no_active_assigned_jobs_now", "no_pending_inbox_receipts_now"}) ||
 		empty.AttemptedCount != nil || empty.DeliveredCount != nil || empty.NextFireAt != nil {
 		t.Fatalf("idle attention is not delivery evidence: %+v", empty)
+	}
+}
+
+// A project-reader can see the bounded job-ready rows, but not whether hidden
+// events exhausted the suffix. Null is distinct from a proven untruncated scan.
+func TestFleetWakeReportReaderDoesNotDisclosePrivateSuffixOverflow(t *testing.T) {
+	a, p, _, worker, _, job, _ := primaryFixture(t)
+	reader := a.grant(p, "fleet-overflow-reader", "read")
+	manager := a.grant(p, "fleet-overflow-manager", "manage")
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/projects/" + p + "/wake/report?worker_id=" + url.QueryEscape(worker)
+	read := func(token string) client.FleetWakeReport {
+		t.Helper()
+		r := a.call("GET", base, token, "", nil)
+		progressOK(t, r, 200)
+		var result client.FleetWakeReport
+		decodeResponse(t, r, &result)
+		if token == reader && !strings.Contains(r.Body.String(), `"scan_limited":null`) {
+			t.Fatal("reader scan truncation must be explicitly unknown", r.Body)
+		}
+		return result
+	}
+	before := read(reader)
+	if before.ScanLimited != nil {
+		t.Fatal("reader reported known suffix completeness", before)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := a.store.DB().Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10001)
+ INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+ SELECT ?,'job.ready',?,1,'synthetic',json_object('recipient_worker_id',?),? FROM n`, p, job, worker, now); err != nil {
+		t.Fatal(err)
+	}
+	full := read(reader)
+	if full.ScanLimited != nil || full.EventsScanned != 10000 || full.Omitted != 0 || len(full.Items) != 1 || full.Items[0].Count != 10000 {
+		t.Fatalf("reader visible suffix is not bounded/unknown: %+v", full)
+	}
+	admin := read(manager)
+	if admin.ScanLimited == nil || !*admin.ScanLimited || admin.EventsScanned != 10000 {
+		t.Fatalf("manager lost actual overflow evidence: %+v", admin)
+	}
+	// Hidden events can fill the entire project suffix. Reader metadata
+	// still must not disclose the private event count or its overflow.
+	if _, err := a.store.DB().Exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10001)
+ INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+ SELECT ?,'message.sent','hidden',1,'synthetic','{}',? FROM n`, p, now); err != nil {
+		t.Fatal(err)
+	}
+	hidden := read(reader)
+	if hidden.ScanLimited != nil || hidden.EventsScanned != 0 || hidden.Omitted != 0 || len(hidden.Items) != 0 {
+		t.Fatalf("private event suffix disclosed: %+v", hidden)
 	}
 }

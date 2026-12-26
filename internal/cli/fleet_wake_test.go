@@ -4,13 +4,22 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
 func TestFleetWakeReportCLISelectorsAndOfflineHelp(t *testing.T) {
-	for _, args := range [][]string{nil, {"--hours", "1"}, {"--hours=168", "--limit=100", "--worker", "worker-one"}} {
-		call, ok := parseInvocation(append([]string{"workers", "wake-report"}, args...))
-		if !ok || call.mutation != nil || call.ownerManagement != nil || call.fleetWakeReport == nil {
-			t.Fatal("read selector parsing", call, ok)
+	for _, tc := range []struct {
+		args []string
+		want client.FleetWakeReportOptions
+	}{
+		{nil, client.FleetWakeReportOptions{}},
+		{[]string{"--hours", "1"}, client.FleetWakeReportOptions{Hours: 1}},
+		{[]string{"--hours=168", "--limit=100", "--worker", "worker-one"}, client.FleetWakeReportOptions{Hours: 168, Limit: 100, WorkerID: "worker-one"}},
+	} {
+		call, ok := parseInvocation(append([]string{"workers", "wake-report"}, tc.args...))
+		if !ok || call.mutation != nil || call.ownerManagement != nil || call.fleetWakeReport == nil || *call.fleetWakeReport != tc.want {
+			t.Fatal("read selector parsing", tc.args, call, ok, tc.want)
 		}
 	}
 	for _, args := range [][]string{{"--hours", "0"}, {"--hours", "169"}, {"--hours", "1", "--hours", "2"}, {"--hours", "01"}, {"--limit", "0"}, {"--limit", "101"}, {"--limit", "1", "--limit", "2"}, {"--worker", ""}, {"--worker", "../foreign"}, {"--worker", "worker-one", "--worker", "worker-two"}, {"--key", "forbidden"}, {"--cursor", "forbidden"}, {"worker-one"}} {

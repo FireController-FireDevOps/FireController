@@ -82,12 +82,15 @@ the app-server is unavailable, the wake remains queued until the chat opens.
 
 Use `fc workers wake-report [--hours N] [--limit N] [--worker ID]`, the MCP
 `fleet_wake_report` tool, or `GET /api/v1/projects/{project_id}/wake/report`.
-All select only the bound project. The interval defaults to 24 hours (1168)
-and the ranked result limit defaults to 50 (1100).
+All select only the bound project. The interval defaults to 24 hours (1–168)
+and the ranked result limit defaults to 50 (1–100).
 
 This reads at most the newest 10,000 retained project events and 10,000 current
-wake locations, without advancing event cursors, changing approvals, touching
-presence, marking receipts, or attempting delivery. Current state is not evidence
+wake locations. Managers receive a true/false `scan_limited` value; project readers
+receive null (unknown) unless the visible wake-location limit was exceeded, so
+private event volume is not disclosed. `omitted` counts only ranked rows within
+the scan. The report never advances event cursors, changes approvals, touches
+presence, marks receipts, or attempts delivery. Current state is not evidence
 of historical eligibility. Attempted and delivered counts and next fire are
 explicitly unknown. Project readers see job-ready counts and current worker
 configuration status only; project managers additionally see retained attention

@@ -121,8 +121,58 @@ func TestCIReadFaultsStayBounded(t *testing.T) {
 	if len(tracker.pulls) != ciReadFaultPulls {
 		t.Fatalf("tracker holds %d PRs", len(tracker.pulls))
 	}
+	if _, found := tracker.pulls[ciReadKey{7, 1}]; !found {
+		t.Fatal("a live PR must retain its streak")
+	}
+	if _, found := tracker.pulls[ciReadKey{7, ciReadFaultPulls + 1}]; found {
+		t.Fatal("an excess PR must not evict a live streak")
+	}
+
+	// A new failing PR can replace the oldest once it is stale, even
+	// without an intervening call to faults to prune stale entries.
+	newTarget := CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: ciReadFaultPulls + 1}
+	bad := providerError("provider_unauthorized", "no", 401, 0, false)
+	tracker.record(newTarget, "", bad, now.Add(time.Second+CIReadFaultLive))
 	if _, found := tracker.pulls[ciReadKey{7, 1}]; found {
-		t.Fatal("the oldest PR must make way")
+		t.Fatal("a stale oldest PR must make way")
+	}
+	if _, found := tracker.pulls[ciReadKey{7, newTarget.PullNumber}]; !found || len(tracker.pulls) != ciReadFaultPulls {
+		t.Fatal("the new PR must occupy the freed slot without growing the tracker")
+	}
+
+	// Recovery also makes room immediately.
+	tracker.record(CITarget{RepositoryID: 7, PullNumber: 2}, "", nil, now.Add(time.Second+CIReadFaultLive))
+	newTarget.PullNumber++
+	tracker.record(newTarget, "", bad, now.Add(time.Second+CIReadFaultLive))
+	if _, found := tracker.pulls[ciReadKey{7, newTarget.PullNumber}]; !found || len(tracker.pulls) != ciReadFaultPulls {
+		t.Fatal("the recovered PR's slot must be available")
+	}
+}
+
+func TestCIReadFaultsOversizedSweepsRetainLiveStreaks(t *testing.T) {
+	start := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	tracker := newCIReadTracker(start.Add(-time.Hour))
+	bad := providerError("provider_unauthorized", "no", 401, 0, false)
+	for sweep := 0; sweep < CIReadFaultStreak; sweep++ {
+		at := start.Add(time.Duration(sweep) * 15 * time.Minute)
+		for n := int64(1); n <= ciReadFaultPulls+10; n++ {
+			tracker.record(CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: n}, "", bad, at.Add(time.Duration(n)*time.Second))
+		}
+		if len(tracker.pulls) != ciReadFaultPulls {
+			t.Fatalf("sweep %d: tracker holds %d PRs", sweep, len(tracker.pulls))
+		}
+		faults, settled := tracker.faults(at.Add(10 * time.Minute))
+		if !settled {
+			t.Fatal("tracker should be settled")
+		}
+		if sweep < CIReadFaultStreak-1 {
+			if len(faults) != 0 {
+				t.Fatalf("premature diagnostic after sweep %d: %+v", sweep, faults)
+			}
+		} else if len(faults) != 1 || faults[0].Cause != "ci_provider_unauthorized" ||
+			faults[0].Pulls != ciReadFaultPulls || !faults[0].Since.Equal(start.Add(time.Second)) {
+			t.Fatalf("missing repeated-fault diagnostic after oversized sweeps: %+v", faults)
+		}
 	}
 }
 
