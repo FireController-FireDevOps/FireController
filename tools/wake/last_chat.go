@@ -58,10 +58,10 @@ func (n *notifier) sendWake(ctx context.Context, location client.WakeLocation, m
 	return location, n.send(ctx, n.config, location, message+note)
 }
 
-// reportMissingChat tells the coordinator once per claimed target. The service
+// reportMissingChat tells the coordinator once per claim. The service
 // also keeps one notice per claim, so a helper restart does not repeat it.
 func (n *notifier) reportMissingChat(location client.WakeLocation, last string) {
-	if n.missingReported == location.Target {
+	if n.missingReported == location {
 		return
 	}
 	c, worker := n.worker.reporter()
@@ -76,5 +76,5 @@ func (n *notifier) reportMissingChat(location client.WakeLocation, last string) 
 		log.Printf("worker %s: missing chat not reported: %s", n.worker.name(), describe(err))
 		return
 	}
-	n.missingReported = location.Target
+	n.missingReported = location
 }

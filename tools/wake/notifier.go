@@ -69,7 +69,7 @@ type notifier struct {
 	lastRoutineAttempt time.Time
 	loggedHoldUntil    time.Time
 	lastHostProbe      string
-	missingReported    string // claimed chat already reported as missing
+	missingReported    client.WakeLocation // claim already reported as missing
 }
 
 func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {

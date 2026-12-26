@@ -154,3 +154,16 @@ func TestDeliverTellsAMissingChatFromAStoppedOne(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingChatReclaimedAfterClear(t *testing.T) {
+	reporter, target := &fakeReporter{}, "missing"
+	n := hostNotifier(t, nil, reporter, &target, nil)
+	claim := client.WakeLocation{Kind: "codex", Host: "host", Target: target, Revision: 1, ClaimedAt: "2026-12-24T08:00:00Z"}
+	n.reportMissingChat(claim, "")
+	n.reportMissingChat(claim, "")
+	claim.ClaimedAt = "2026-12-24T09:00:00Z"
+	n.reportMissingChat(claim, "")
+	if len(reporter.missing) != 2 {
+		t.Fatalf("expected one notice for each claim, got %v", reporter.missing)
+	}
+}
