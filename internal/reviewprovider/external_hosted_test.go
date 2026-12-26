@@ -223,7 +223,7 @@ func TestExternalHostedNativeMarkerIsOnlyVerifiedByConsumer(t *testing.T) {
 }
 
 func TestExternalHostedNativeWindowRejectsUnrelatedEditsAndEqualCommands(t *testing.T) {
-	for _, mode := range []string{"unrelated edited comment", "equal-time unchanged native commands"} {
+	for _, mode := range []string{"unrelated edited comment", "equal-time unchanged native commands", "competing command with a comment"} {
 		t.Run(mode, func(t *testing.T) {
 			f := externalFixture(t)
 			body, err := HostedTriggerBody(f.intent)
@@ -232,6 +232,11 @@ func TestExternalHostedNativeWindowRejectsUnrelatedEditsAndEqualCommands(t *test
 			}
 			command := IssueComment{ID: 301, Author: f.poster, Body: body, CreatedAt: f.earliest, UpdatedAt: f.earliest}
 			other := IssueComment{ID: 302, Author: f.poster, Body: "Unrelated discussion", CreatedAt: command.CreatedAt.Add(-time.Second), UpdatedAt: f.snapshot.Reviews[0].SubmittedAt}
+			if mode == "competing command with a comment" {
+				other.Body = "@coderabbitai review <!-- please -->"
+				other.CreatedAt = command.CreatedAt
+				other.UpdatedAt = command.CreatedAt
+			}
 			if mode == "equal-time unchanged native commands" {
 				intent := f.intent
 				intent.OperationID = "review_operation_" + strings.Repeat("2", 32)

@@ -75,6 +75,12 @@ type publicationBatch struct {
 // Markdown quotes and HTML pre/blockquote content. It does not rewrite bodies
 // or interpret arbitrary HTML as trusted marker syntax.
 func publicationVisibleLines(body string) []string {
+	return publicationLines(body, false)
+}
+
+// Commands can share a line with an ordinary comment. Marker recognition
+// always uses the original lines so hidden text cannot create proof.
+func publicationLines(body string, commands bool) []string {
 	var lines []string
 	var fence byte
 	fenceLength := 0
@@ -127,6 +133,7 @@ func publicationVisibleLines(body string) []string {
 			}
 			continue
 		}
+		var visible strings.Builder
 		htmlBlock, sawComment, badMarker := pre > 0 || quote > 0, hiddenComment, false
 		for rest := line; rest != ""; {
 			if hiddenComment {
@@ -143,7 +150,13 @@ func publicationVisibleLines(body string) []string {
 			if start >= 0 {
 				outside = rest[:start]
 			}
-			if (sawComment || start >= 0) && pre == 0 && quote == 0 && !publicationHTMLBlockTag.MatchString(outside) && strings.Contains(strings.ToLower(outside), "coderabbit-review-publication") {
+			if commands && (sawComment || start >= 0) {
+				visible.WriteString(outside)
+				if start >= 0 {
+					visible.WriteByte(' ')
+				}
+			}
+			if !commands && (sawComment || start >= 0) && pre == 0 && quote == 0 && !publicationHTMLBlockTag.MatchString(outside) && strings.Contains(strings.ToLower(outside), "coderabbit-review-publication") {
 				badMarker = true
 			}
 			// Tags before/after comments still update quote depth. Tags inside
@@ -161,14 +174,21 @@ func publicationVisibleLines(body string) []string {
 			}
 			// A visible malformed protocol comment is conflicting evidence;
 			// ordinary comments cannot expose their nested content as markers.
-			badMarker = badMarker || pre == 0 && quote == 0 && strings.Contains(strings.ToLower(comment), "coderabbit-review-publication")
+			badMarker = badMarker || !commands && pre == 0 && quote == 0 && strings.Contains(strings.ToLower(comment), "coderabbit-review-publication")
 			hiddenComment, sawComment = true, true
 		}
 		if badMarker {
 			lines = append(lines, line)
 			continue
 		}
-		if htmlBlock || sawComment {
+		if commands && sawComment {
+			line = visible.String()
+			trimmed = strings.TrimLeft(line, " ")
+			if strings.HasPrefix(trimmed, ">") {
+				continue
+			}
+		}
+		if htmlBlock || sawComment && !commands {
 			continue
 		}
 		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
@@ -272,7 +292,10 @@ func publicationIssueClockValid(c IssueComment, observedAt time.Time) bool {
 }
 
 func publicationHasReviewCommand(body string) bool {
-	for _, line := range publicationVisibleLines(body) {
+	for _, line := range publicationLines(body, true) {
+		if strings.ContainsRune(line, '`') {
+			line = findingPreStructuralText(line)
+		}
 		if publicationCommand.MatchString(line) {
 			return true
 		}
@@ -584,14 +607,7 @@ func publicationClosingTime(snapshot HostedPublicationSnapshot, trigger HostedTr
 			}
 			continue
 		}
-		command := false
-		for _, line := range publicationVisibleLines(comment.Body) {
-			if publicationCommand.MatchString(line) {
-				command = true
-				break
-			}
-		}
-		if !command {
+		if !publicationHasReviewCommand(comment.Body) {
 			continue
 		}
 		when := comment.CreatedAt
