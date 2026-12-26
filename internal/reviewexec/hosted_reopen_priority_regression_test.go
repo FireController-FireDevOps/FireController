@@ -156,10 +156,10 @@ func TestHostedExplicitSelectionPassesPausedPullQueuedRequest(t *testing.T) {
 	r, _ := selectionEnqueue(t, f, "explicit-after-pause", "hosted", nil)
 	selectionNext(t, f, &refreshTestReader{})
 	selected := selectionRead(t, f, r.ID)
-	if selected.Reason == "review_inflight" {
-		t.Fatal("a paused PR's queued request held the explicit Hosted lane", selected)
-	}
 	scope := selectionScope(t, f, attemptProject, f.writer, "read")
+	if op, err := f.e.ReadOperation(t.Context(), scope, selected.OperationID); err != nil || selected.State != "selected" || op.PullNumber != 4 {
+		t.Fatal("the explicit Hosted request must select the independent successor", selected, op, err)
+	}
 	if op, err := f.e.ReadOperation(t.Context(), scope, first.ID); err != nil || op.State != "queued" {
 		t.Fatal("paused request changed", op, err)
 	}
