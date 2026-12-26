@@ -129,8 +129,9 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 		}
 		assertSummary(page)
 		response := call(t, session, "inbox_list", map[string]any{"unread": true, "limit": 1})
-		decodeResult(t, response, &page)
-		assertSummary(page)
+		var mcpPage client.InboxListPage
+		decodeResult(t, response, &mcpPage)
+		assertSummary(mcpPage)
 		content, ok := response.Content[0].(*mcp.TextContent)
 		if !ok || !strings.HasPrefix(content.Text, `{"summary":`) {
 			t.Fatalf("MCP text missing leading summary: %+v", response.Content)
@@ -228,8 +229,9 @@ func TestPendingInboxDefaultsFindUnhandledBehindHandledHistory(t *testing.T) {
 			if message.ID != id || message.Body != body {
 				t.Fatal("CLI selected message body lost")
 			}
-			decodeResult(t, call(t, session, "inbox_message_read", map[string]any{"message_id": id}), &message)
-			if message.ID != id || message.Body != body {
+			var mcpMessage client.Message
+			decodeResult(t, call(t, session, "inbox_message_read", map[string]any{"message_id": id}), &mcpMessage)
+			if mcpMessage.ID != id || mcpMessage.Body != body {
 				t.Fatal("MCP selected message body lost")
 			}
 		}
