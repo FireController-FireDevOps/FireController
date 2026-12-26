@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
+import os
 import re
 import shlex
 import subprocess
@@ -26,7 +27,10 @@ TEST_FILE = re.compile(r'(^|/)test_[^/]*\.py$')
 
 
 def tracked(root: Path) -> list[str]:
-    out = subprocess.run(['git', 'ls-files', '-z'], cwd=root, check=True, capture_output=True).stdout
+    # Git hooks and caller shells can carry a different repository's index,
+    # worktree and configuration. This proof is for the specified checkout.
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    out = subprocess.run(['git', 'ls-files', '-z'], cwd=root, env=env, check=True, capture_output=True).stdout
     return [p for p in out.decode().split('\0') if p]
 
 
@@ -38,7 +42,6 @@ ASSIGNMENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
 RUN = re.compile(r'^(\s*)(?:-\s+)?run:\s*(.*)$')
 WORKING_DIRECTORY = re.compile(r"""^(\s*)(-\s+)?(?:working-directory|'working-directory'|"working-directory"):\s*(.*)$""")
 STEP = re.compile(r'^\s*-\s+')
-MAKE_RULE = re.compile(r'^([A-Za-z0-9_. -]+):(?!=)(.*)$')
 MAKE_VAR = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(:::=|::=|:=|\+=|\?=|!=|=)\s*(.*)$')
 SIMPLE_VAR_VALUE = re.compile(r'^[A-Za-z0-9_. $()\t-]*$')
 VAR = re.compile(r'\$\(([A-Za-z_][A-Za-z0-9_]*)\)')
@@ -89,6 +92,85 @@ def nonroot_workflow_steps(lines: list[str]) -> set[int]:
     return excluded
 
 
+def direct_step_run(lines: list[str], index: int) -> bool:
+    """Recognize a direct run key of a job's steps sequence, if not disabled.
+
+    These workflows use simple block-style jobs and two-space step keys.
+    Nested mappings (env/with/defaults), arbitrary lists, flow-style
+    mappings and other unsupported shapes are not execution evidence.
+    """
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    def parent(child: int) -> int | None:
+        level = indent(lines[child])
+        for prior in range(child - 1, -1, -1):
+            line = lines[prior]
+            if line.strip() and not line.lstrip().startswith('#') and indent(line) < level:
+                return prior
+        return None
+
+    def key(line: str, name: str) -> bool:
+        return re.fullmatch(r' *' + re.escape(name) + r': *(?:#.*)?', line) is not None
+
+    if lines[index].lstrip().startswith('-'):
+        step = index
+    else:
+        step = parent(index)
+        if step is None or not STEP.match(lines[step]) or indent(lines[index]) != indent(lines[step]) + 2:
+            return False
+    steps = parent(step)
+    if steps is None or not key(lines[steps], 'steps'):
+        return False
+    job = parent(steps)
+    if job is None or re.fullmatch(r' *[A-Za-z0-9_-]+: *(?:#.*)?', lines[job]) is None:
+        return False
+    jobs = parent(job)
+    if jobs is None or indent(lines[jobs]) != 0 or not key(lines[jobs], 'jobs'):
+        return False
+
+    def literal_false(value: str) -> bool:
+        # Actions evaluates the if scalar as an expression even without the
+        # interpolation delimiters. Strip YAML scalar quotes only, not
+        # expression-internal quotes (which have different truthiness).
+        scalar = re.split(r'\s+#', value, maxsplit=1)[0].strip()
+        if len(scalar) >= 2 and scalar[0] in ("'", '"') and scalar[-1] == scalar[0]:
+            scalar = scalar[1:-1].strip()
+        return re.fullmatch(r'false|\$\{\{\s*false\s*\}\}', scalar, re.IGNORECASE) is not None
+
+    def disabled(start: int, is_step: bool) -> bool:
+        level = indent(lines[start])
+        child_level = level + 2 if is_step else indent(lines[steps])
+        for i in range(start if is_step else start + 1, len(lines)):
+            line = lines[i]
+            if not line.strip() or line.lstrip().startswith('#'):
+                continue
+            if i != start and indent(line) <= level:
+                break
+            if i == start:
+                entry = re.sub(r'^ *- +', '', line)
+            elif indent(line) == child_level:
+                entry = line.strip()
+            else:
+                continue
+            condition = re.fullmatch(r"(?:if|'if'|\"if\"): *(.*)", entry)
+            if not condition:
+                continue
+            value = condition[1]
+            if re.fullmatch(r'[|>][+-]? *(?:#.*)?', value):
+                block = []
+                for body in lines[i + 1:]:
+                    if body.strip() and indent(body) <= child_level:
+                        break
+                    block.append(body.strip())
+                value = ' '.join(block)
+            if literal_false(value):
+                return True
+        return False
+
+    return not disabled(job, False) and not disabled(step, True)
+
+
 def workflow_commands(text: str) -> list[str]:
     """Extract root-directory inline and indented run steps, not names/comments."""
     lines = text.splitlines()
@@ -97,6 +179,8 @@ def workflow_commands(text: str) -> list[str]:
     i = 0
     while i < len(lines):
         match = RUN.match(lines[i]) if i not in excluded else None
+        if match and not direct_step_run(lines, i):
+            match = None
         i += 1
         if not match:
             continue
@@ -152,58 +236,173 @@ def segment_make_goals(segment: str, recursive: bool) -> set[str]:
     return goals
 
 
-def make_goals(command: str, recursive: bool = False) -> set[str]:
-    """Recognize literal named targets only in actual make command positions."""
-    return set().union(*(segment_make_goals(segment, recursive) for segment in shell_segments(command)))
+def make_invocations(command: str, recursive: bool = False) -> list[frozenset[str]]:
+    """Keep each literal invocation's requested goals separate for MAKECMDGOALS."""
+    return [frozenset(goals) for segment in shell_segments(command)
+            if (goals := segment_make_goals(segment, recursive))]
 
 
-def make_recipes(text: str) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+def expand_make_value(value: str, variables: dict[str, str], resolving: frozenset[str] = frozenset()) -> str | None:
+    """Expand only known simple Make variables; unresolved expressions prove nothing."""
+    if not SIMPLE_VAR_VALUE.fullmatch(value):
+        return None
+
+    def replacement(match: re.Match) -> str:
+        name = match.group(1)
+        if name in resolving or name not in variables:
+            return '$'
+        expanded = expand_make_value(variables[name], variables, resolving | {name})
+        return expanded if expanded is not None else '$'
+
+    expanded = VAR.sub(replacement, value)
+    return expanded if not any(char in expanded for char in '$()') else None
+
+
+def make_condition(line: str, goals: frozenset[str]) -> bool | None:
+    """Support literal equality and the repository's exact literal-goal filter."""
+    match = re.fullmatch(r'(ifeq|ifneq)\s+\(([A-Za-z0-9_.-]*),([A-Za-z0-9_.-]*)\)', line)
+    if match:
+        equal = match.group(2) == match.group(3)
+    else:
+        match = re.fullmatch(
+            r'(ifeq|ifneq)\s+\(\$\(filter ([A-Za-z0-9_.-]+),\$\(MAKECMDGOALS\)\),\)', line)
+        if not match:
+            return None
+        equal = match.group(2) not in goals
+    return equal if match.group(1) == 'ifeq' else not equal
+
+
+def make_recipes(text: str, goals: frozenset[str]) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
     dependencies: dict[str, set[str]] = {}
     recipes: dict[str, list[str]] = {}
     variables: dict[str, str] = {}
     defined: set[str] = set()
     current: list[str] = []
+    started_recipe = False
+    conditions: list[tuple[bool, bool, bool]] = []
+    active = True
     for line in text.replace('\\\n', ' ').splitlines():
         if line.startswith('\t'):
-            if not line.lstrip().startswith('#'):
+            if active and not line.lstrip().startswith('#'):
                 for target in current:
+                    if not started_recipe:
+                        # In ordinary rules a later recipe replaces an earlier
+                        # recipe for the same target; prerequisites accumulate.
+                        recipes[target] = []
                     recipes.setdefault(target, []).append(line.strip())
+                started_recipe = True
             continue
-        line = line.split('#', 1)[0].rstrip()
-        if not line.strip():
+        line = line.split('#', 1)[0].strip()
+        if not line:
             continue
         current = []
+        started_recipe = False
+
+        directive = line.split(None, 1)[0]
+        if directive in ('ifeq', 'ifneq', 'ifdef', 'ifndef'):
+            result = make_condition(line, goals) if active else False
+            if result is None:
+                # We cannot prove which rules or assignments an unknown
+                # conditional supplies/replaces in this invocation.
+                return {}, {}
+            conditions.append((active, result, False))
+            active = active and result
+            continue
+        if directive == 'else':
+            if line != 'else' or not conditions or conditions[-1][2]:
+                return {}, {}
+            parent, result, _ = conditions[-1]
+            conditions[-1] = (parent, result, True)
+            active = parent and not result
+            continue
+        if directive == 'endif':
+            if line != 'endif' or not conditions:
+                return {}, {}
+            parent, _, _ = conditions.pop()
+            active = parent
+            continue
+        if not active:
+            continue
+
         variable = MAKE_VAR.fullmatch(line)
         if variable:
             name, operator, value = variable.groups()
-            # Make's conditional assignment tests whether the variable was
-            # defined, not whether its value was nonempty or simple enough
-            # for our parser. Unsupported definitions cannot prove a goal.
+            if name == 'MAKECMDGOALS':
+                return {}, {}
+            # Conditional assignment tests whether a variable was defined,
+            # even if its value is empty or unsupported. Simply expanded
+            # values capture the current definitions now; recursive ones
+            # retain their expression until a rule is read.
             if operator != '?=' or name not in defined:
                 defined.add(name)
-                if operator in ('=', ':=', '?=') and SIMPLE_VAR_VALUE.fullmatch(value):
+                if operator in (':=', '::='):
+                    expanded = expand_make_value(value, variables)
+                    variables.pop(name, None)
+                    if expanded is not None:
+                        variables[name] = expanded
+                elif operator in ('=', '?=') and SIMPLE_VAR_VALUE.fullmatch(value):
                     variables[name] = value
                 else:
                     variables.pop(name, None)
             continue
-        rule = MAKE_RULE.fullmatch(line)
-        if not rule:
+
+        targets, colon, prereqs = line.partition(':')
+        if not colon or directive in ('include', '-include', 'sinclude', 'define', 'endef',
+                                       'override', 'export', 'unexport', 'private', 'vpath'):
+            # Includes, define/eval and other directives could supply
+            # different rules or alter how recipes run.
+            return {}, {}
+        targets = expand_make_value(targets, variables)
+        if targets is None or not targets.split():
+            return {}, {}
+        target_names = targets.split()
+        if any(not GOAL.fullmatch(target) for target in target_names):
+            return {}, {}
+        if target_names == ['.PHONY']:
             continue
-        targets, prereqs = rule.groups()
-        current = [target for target in targets.split() if GOAL.fullmatch(target) and not target.startswith('.')]
-        # Support declared simple variable prerequisites, not evaluated Make
-        # functions or shell expressions. Inline recipes follow a semicolon.
+        if any(target.startswith('.') for target in target_names):
+            return {}, {}
+        current = target_names
         prereqs, sep, inline = prereqs.partition(';')
-        for _ in range(8):
-            expanded = VAR.sub(lambda m: variables.get(m.group(1), m.group(0)), prereqs)
-            if expanded == prereqs:
-                break
-            prereqs = expanded
+        halves = [expand_make_value(part, variables) for part in prereqs.split('|')]
+        if len(halves) > 2 or any(part is None for part in halves):
+            return {}, {}
+        prereqs = ' | '.join(halves)
+        # Order-only prerequisites use a literal separator. Reject the
+        # entire invocation if any other prerequisite is unsupported.
+        if any(not GOAL.fullmatch(prereq) and prereq != '|' for prereq in prereqs.split()):
+            return {}, {}
         for target in current:
-            dependencies.setdefault(target, set()).update(p for p in prereqs.split() if GOAL.fullmatch(p))
+            dependencies.setdefault(target, set()).update(p for p in prereqs.split() if p != '|')
             if sep and inline.strip():
-                recipes.setdefault(target, []).append(inline.strip())
-    return dependencies, recipes
+                recipes[target] = [inline.strip()]
+                started_recipe = True
+    return (dependencies, recipes) if not conditions else ({}, {})
+
+
+def make_coverage_commands(text: str, commands: list[str]) -> list[str]:
+    """Traverse prerequisites under each invocation; recursive Make starts a new one."""
+    pending = {goals for command in commands for goals in make_invocations(command)}
+    visited_invocations: set[frozenset[str]] = set()
+    found = []
+    while pending:
+        goals = pending.pop()
+        if goals in visited_invocations:
+            continue
+        visited_invocations.add(goals)
+        dependencies, recipes = make_recipes(text, goals)
+        targets = set(goals)
+        visited_targets = set()
+        while targets:
+            target = targets.pop()
+            if target in visited_targets:
+                continue
+            visited_targets.add(target)
+            targets.update(dependencies.get(target, ()))
+            for command in recipes.get(target, ()):
+                found.append(command)
+                pending.update(make_invocations(command, recursive=True))
+    return found
 
 
 def discovery_args(words: list[str]) -> list[tuple[str, str]]:
@@ -419,18 +618,7 @@ def discover_lines(root: Path, files: list[str]) -> list[tuple[str, str]]:
         if fnmatch.fnmatch(path, '.github/workflows/*.yml'):
             commands.extend(workflow_commands((root / path).read_text(encoding='utf-8')))
     if 'Makefile' in files:
-        deps, recipes = make_recipes((root / 'Makefile').read_text(encoding='utf-8'))
-        pending = set().union(*(make_goals(command) for command in commands))
-        visited = set()
-        while pending:
-            target = pending.pop()
-            if target in visited:
-                continue
-            visited.add(target)
-            pending.update(deps.get(target, ()))
-            for command in recipes.get(target, ()):
-                commands.append(command)
-                pending.update(make_goals(command, recursive=True))
+        commands.extend(make_coverage_commands((root / 'Makefile').read_text(encoding='utf-8'), commands))
     return [pair for command in commands for pair in discovery_commands(command)]
 
 

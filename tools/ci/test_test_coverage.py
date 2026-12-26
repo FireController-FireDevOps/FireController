@@ -21,16 +21,115 @@ class TestCoverage(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
+    def write_workflow(self, path: Path, text: str):
+        """Wrap abbreviated fixtures in a real job/steps mapping."""
+        lines = text.splitlines()
+        if lines and lines[0].startswith('run:'):
+            text = 'jobs:\n  fixture:\n    steps:\n      - ' + lines[0] + '\n'
+            text += ''.join('        ' + line + '\n' for line in lines[1:])
+        elif 'steps:' in lines:
+            index = lines.index('steps:')
+            text = ''.join(line + '\n' for line in lines[:index])
+            text += 'jobs:\n  fixture:\n'
+            text += ''.join('    ' + line + '\n' for line in lines[index:])
+        path.write_text(text, encoding='utf-8')
+
     def repo(self, files: dict[str, str]) -> Path:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
         for path, text in files.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_text(text, encoding='utf-8')
+            if path.startswith('.github/workflows/'):
+                self.write_workflow(root / path, text)
+            else:
+                (root / path).write_text(text, encoding='utf-8')
         subprocess.run(['git', 'init', '-q', '.'], cwd=root, check=True)
         subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
         return root
+
+    def test_tracked_inventory_ignores_foreign_git_repository_environment(self):
+        workflow = 'run: echo no-tests\n'
+        root = self.repo({'.github/workflows/w.yml': workflow, 'tools/a/test_uncovered.py': ''})
+        foreign = self.repo({'.github/workflows/w.yml': workflow})
+        expected = coverage.check(root)
+        self.assertEqual(len(expected), 1)
+        self.assertIn('tools/a/test_uncovered.py is not run by CI', expected[0])
+        for env in (
+                {'GIT_INDEX_FILE': str(foreign / '.git/index')},
+                {'GIT_DIR': str(foreign / '.git'), 'GIT_WORK_TREE': str(foreign)},
+                {'GIT_DIR': str(foreign / '.git'), 'GIT_WORK_TREE': str(foreign),
+                 'GIT_INDEX_FILE': str(foreign / '.git/index')}):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                self.assertEqual(coverage.check(root), expected)
+
+    def test_only_direct_job_step_run_is_workflow_evidence(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({'.github/workflows/w.yml': '', 'tools/a/test_x.py': ''})
+        workflow = root / '.github/workflows/w.yml'
+        for text in (
+                'run: ' + direct + '\n',  # invalid bare root run
+                'jobs:\n  fixture:\n    steps:\n      - name: inert\n        env:\n          run: ' + direct + '\n        run: echo no-tests\n',
+                'jobs:\n  fixture:\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          run: ' + direct + '\n',
+                'jobs:\n  fixture:\n    defaults:\n      run: ' + direct + '\n    steps:\n      - run: echo no-tests\n',
+                'jobs:\n  fixture:\n    env:\n      steps:\n        - run: ' + direct + '\n    steps:\n      - run: echo no-tests\n'):
+            with self.subTest(text=text):
+                workflow.write_text(text, encoding='utf-8')
+                problems = coverage.check(root)
+                self.assertEqual(len(problems), 1)
+                self.assertIn('tools/a/test_x.py is not run by CI', problems[0])
+        for text in (
+                'jobs:\n  fixture:\n    steps:\n      - run: ' + direct + '\n',
+                'jobs:\n  fixture:\n    steps:\n      - name: real\n        env:\n          run: echo inert\n        run: |\n          ' + direct + '\n'):
+            with self.subTest(text=text):
+                workflow.write_text(text, encoding='utf-8')
+                self.assertEqual(coverage.check(root), [])
+
+    def test_literal_disabled_workflow_steps_and_jobs_are_not_evidence(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({
+            'Makefile': 'check:\n\t' + direct + '\n',
+            '.github/workflows/w.yml': '',
+            'tools/a/test_x.py': '',
+        })
+        workflow = root / '.github/workflows/w.yml'
+        for command in (direct, 'make check'):
+            for condition in (
+                'if: false # disabled',
+                "'if': FALSE",
+                '"if": "false"',
+                "if: 'false'",
+                'if: ${{ false }}',
+                'if: "${{FALSE}}"',
+            ):
+                for text in (
+                    'jobs:\n  fixture:\n    ' + condition + '\n    steps:\n      - run: ' + command + '\n',
+                    'jobs:\n  fixture:\n    steps:\n      - run: ' + command + '\n    ' + condition + '\n',
+                    'jobs:\n  fixture:\n    steps:\n      - ' + condition + '\n        run: ' + command + '\n',
+                    'jobs:\n  fixture:\n    steps:\n      - run: |\n          ' + command + '\n        ' + condition + '\n',
+                ):
+                    with self.subTest(text=text):
+                        workflow.write_text(text, encoding='utf-8')
+                        problems = coverage.check(root)
+                        self.assertEqual(len(problems), 1, problems)
+                        self.assertIn('test_x.py is not run by CI', problems[0])
+            for text in (
+                'jobs:\n  fixture:\n    if: >-\n      ${{ false }}\n    steps:\n      - run: ' + command + '\n',
+                'jobs:\n  fixture:\n    steps:\n      - if: |\n          false\n        run: ' + command + '\n',
+            ):
+                with self.subTest(text=text):
+                    workflow.write_text(text, encoding='utf-8')
+                    self.assertEqual(len(coverage.check(root)), 1)
+            for text in (
+                'jobs:\n  fixture:\n    if: true\n    steps:\n      - if: ${{ always() }}\n        run: ' + command + '\n',
+                'jobs:\n  fixture:\n    env:\n      if: false\n    steps:\n      - run: ' + command + '\n        env:\n          if: false\n',
+                'jobs:\n  fixture:\n    steps:\n      - if: false\n        run: echo unused\n      - run: ' + command + '\n',
+                'jobs:\n  fixture:\n    if: false\n    steps:\n      - run: echo unused\n  enabled:\n    steps:\n      - run: ' + command + '\n',
+                "jobs:\n  fixture:\n    steps:\n      - if: ${{ 'false' }}\n        run: " + command + '\n',
+            ):
+                with self.subTest(text=text):
+                    workflow.write_text(text, encoding='utf-8')
+                    self.assertEqual(coverage.check(root), [])
 
     def test_discover_line_covers_its_folder(self):
         root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n", '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
@@ -42,7 +141,7 @@ class TestCoverage(unittest.TestCase):
             '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': '',
         })
         self.assertEqual(coverage.check(root), [])
-        (root / '.github/workflows/w.yml').write_text("run: python3 -m unittest discover -s ./tools/a -p 'test_*.py'\n")
+        self.write_workflow(root / '.github/workflows/w.yml', "run: python3 -m unittest discover -s ./tools/a -p 'test_*.py'\n")
         self.assertEqual(coverage.check(root), [])
 
     def test_list_form_inside_python_c_counts(self):
@@ -69,7 +168,7 @@ class TestCoverage(unittest.TestCase):
             "python3 -c 'print([\"discover\", \"-s\", \"tools/a\", \"-p\", \"test_*.py\"])'",
         ):
             with self.subTest(command=command):
-                (root / '.github/workflows/w.yml').write_text('run: ' + command + '\n')
+                self.write_workflow(root / '.github/workflows/w.yml', 'run: ' + command + '\n')
                 self.assertEqual(len(coverage.check(root)), 1)
 
     def test_executable_discovery_after_shell_setup_and_list_assignment(self):
@@ -97,7 +196,7 @@ class TestCoverage(unittest.TestCase):
                 command + ' & true',
             ):
                 with self.subTest(branch=branch):
-                    workflow.write_text('run: |\n  ' + branch + '\n')
+                    self.write_workflow(workflow, 'run: |\n  ' + branch + '\n')
                     problems = coverage.check(root)
                     self.assertEqual(len(problems), 1, problems)
                     self.assertIn('test_x.py is not run by CI', problems[0])
@@ -108,10 +207,10 @@ class TestCoverage(unittest.TestCase):
                 'umask 022 &&\n  ' + command,
             ):
                 with self.subTest(command=sequential):
-                    workflow.write_text('run: |\n  ' + sequential + '\n')
+                    self.write_workflow(workflow, 'run: |\n  ' + sequential + '\n')
                     self.assertEqual(coverage.check(root), [])
 
-        workflow.write_text('run: make check\n')
+        self.write_workflow(workflow, 'run: make check\n')
         for recipe in ('true || ' + direct, 'true || $(MAKE) local'):
             with self.subTest(recipe=recipe):
                 (root / 'Makefile').write_text(
@@ -140,7 +239,7 @@ class TestCoverage(unittest.TestCase):
                 'exit 0; ' + command,
             ):
                 with self.subTest(script=script):
-                    workflow.write_text('run: |\n' + '\n'.join('  ' + line for line in script.splitlines()) + '\n')
+                    self.write_workflow(workflow, 'run: |\n' + '\n'.join('  ' + line for line in script.splitlines()) + '\n')
                     problems = coverage.check(root)
                     self.assertEqual(len(problems), 1, problems)
                     self.assertIn('test_x.py is not run by CI', problems[0])
@@ -151,10 +250,10 @@ class TestCoverage(unittest.TestCase):
             'echo "if; then; fi" && ' + direct,
         ):
             with self.subTest(script=script):
-                workflow.write_text('run: ' + script + '\n')
+                self.write_workflow(workflow, 'run: ' + script + '\n')
                 self.assertEqual(coverage.check(root), [])
 
-        workflow.write_text('run: make check\n')
+        self.write_workflow(workflow, 'run: make check\n')
         for var in ('$(MAKE)', '$' + '{MAKE}'):
             with self.subTest(var=var):
                 (root / 'Makefile').write_text(
@@ -181,7 +280,7 @@ class TestCoverage(unittest.TestCase):
         problems = coverage.check(root)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn('tools/a/test_x.py is not run by CI', problems[0])
-        (root / '.github/workflows/w.yml').write_text("run: make check && python3 -m unittest discover -s tools/a -p 'test_*.py'\n")
+        self.write_workflow(root / '.github/workflows/w.yml', "run: make check && python3 -m unittest discover -s tools/a -p 'test_*.py'\n")
         self.assertEqual(coverage.check(root), [])
 
     def test_skip_list_needs_a_reason_and_must_stay_current(self):
@@ -211,7 +310,7 @@ class TestCoverage(unittest.TestCase):
         problems = coverage.check(root)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn('test_local.py is not run by CI', problems[0])
-        (root / '.github/workflows/w.yml').write_text('run: make ci local\n')
+        self.write_workflow(root / '.github/workflows/w.yml', 'run: make ci local\n')
         self.assertEqual(coverage.check(root), [])
 
     def test_quoted_and_escaped_shell_separators_do_not_reach_make_goals(self):
@@ -223,11 +322,11 @@ class TestCoverage(unittest.TestCase):
         })
         for command in ("echo '&&' make local", r"echo \; make local", "echo ignored # ; make local"):
             with self.subTest(command=command):
-                (root / '.github/workflows/w.yml').write_text('run: make ci && ' + command + '\n')
+                self.write_workflow(root / '.github/workflows/w.yml', 'run: make ci && ' + command + '\n')
                 problems = coverage.check(root)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn('test_local.py is not run by CI', problems[0])
-        (root / '.github/workflows/w.yml').write_text('run: make ci && make local\n')
+        self.write_workflow(root / '.github/workflows/w.yml', 'run: make ci && make local\n')
         self.assertEqual(coverage.check(root), [])
 
     def test_uninvoked_makefile_and_non_command_workflow_fields_do_not_count(self):
@@ -275,16 +374,16 @@ class TestCoverage(unittest.TestCase):
                            'command cd tools/other; ', 'pushd tools/other; ', 'popd; '):
                 with self.subTest(invocation=invocation, prefix=prefix):
                     script = prefix + invocation
-                    workflow.write_text('run: |\n' + '\n'.join('  ' + line for line in script.splitlines()) + '\n')
+                    self.write_workflow(workflow, 'run: |\n' + '\n'.join('  ' + line for line in script.splitlines()) + '\n')
                     problems = coverage.check(root)
                     self.assertEqual(len(problems), 2, problems)
         # Each workflow step and ordinary Make recipe line has an independent
         # shell; neither a separate cd nor a printed example changes its cwd.
-        workflow.write_text('steps:\n  - run: cd tools/other\n  - run: ' + direct + '\n')
+        self.write_workflow(workflow, 'steps:\n  - run: cd tools/other\n  - run: ' + direct + '\n')
         self.assertEqual(len(coverage.check(root)), 1)
-        workflow.write_text('run: echo "cd tools/other" && ' + direct + '\n')
+        self.write_workflow(workflow, 'run: echo "cd tools/other" && ' + direct + '\n')
         self.assertEqual(len(coverage.check(root)), 1)
-        workflow.write_text('run: make ci\n')
+        self.write_workflow(workflow, 'run: make ci\n')
         (root / 'Makefile').write_text('ci:\n\tcd tools/other\n\t' + direct + '\n')
         self.assertEqual(len(coverage.check(root)), 1)
 
@@ -307,7 +406,7 @@ class TestCoverage(unittest.TestCase):
                 '  - run: ' + command + '\n    working-directory: ${{ matrix.cwd }}',
             ):
                 with self.subTest(step=step):
-                    workflow.write_text('steps:\n' + step + '\n  - run: ' + nested + '\n')
+                    self.write_workflow(workflow, 'steps:\n' + step + '\n  - run: ' + nested + '\n')
                     problems = coverage.check(root)
                     self.assertEqual(len(problems), 1, problems)
                     self.assertIn('tools/a/test_x.py is not run by CI', problems[0])
@@ -317,9 +416,9 @@ class TestCoverage(unittest.TestCase):
                 'defaults: {run: {working-directory: webapp}}\nsteps:\n  - run: ' + command,
             ):
                 with self.subTest(default=default):
-                    workflow.write_text(default + '\n')
+                    self.write_workflow(workflow, default + '\n')
                     self.assertEqual(len(coverage.check(root)), 2)
-            workflow.write_text('steps:\n  - run: ' + command + '\n    working-directory: "."\n  - run: ' + nested + '\n')
+            self.write_workflow(workflow, 'steps:\n  - run: ' + command + '\n    working-directory: "."\n  - run: ' + nested + '\n')
             self.assertEqual(coverage.check(root), [])
 
     def test_make_invocation_overrides_do_not_credit_default_prerequisites(self):
@@ -331,9 +430,9 @@ class TestCoverage(unittest.TestCase):
                            'python3 -I tools/ci/unless-source-failed.py -- make ci CHECKS=inert',
                            'CHECKS=inert make ci', 'env CHECKS=inert make ci'):
             with self.subTest(invocation=invocation):
-                workflow.write_text('run: ' + invocation + '\n')
+                self.write_workflow(workflow, 'run: ' + invocation + '\n')
                 self.assertEqual(len(coverage.check(root)), 1)
-        workflow.write_text('run: make ci\n')
+        self.write_workflow(workflow, 'run: make ci\n')
         self.assertEqual(coverage.check(root), [])
         (root / 'Makefile').write_text('ci:\n\t$(MAKE) inner CHECKS=inert\n' + make.replace('ci: $(CHECKS)', 'inner: $(CHECKS)'))
         self.assertEqual(len(coverage.check(root)), 1)
@@ -353,7 +452,7 @@ class TestCoverage(unittest.TestCase):
             call,
         ):
             with self.subTest(source=source):
-                workflow.write_text("run: python3 -c '" + source + "'\n")
+                self.write_workflow(workflow, "run: python3 -c '" + source + "'\n")
                 self.assertEqual(len(coverage.check(root)), 1)
         for source in (
             imports + call,
@@ -363,8 +462,102 @@ class TestCoverage(unittest.TestCase):
             call[:-1] + ', env={**os.environ, "TMPDIR": link}).returncode; d.cleanup(); sys.exit(code)',
         ):
             with self.subTest(source=source):
-                workflow.write_text("run: python3 -c '" + source + "'\n")
+                self.write_workflow(workflow, "run: python3 -c '" + source + "'\n")
                 self.assertEqual(coverage.check(root), [])
+
+    def test_make_simple_assignment_captures_current_value(self):
+        recipe = "\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n"
+        tail = "ci: $(CHECKS)\ninert: ; true\ntests:\n" + recipe
+        root = self.repo({
+            'Makefile': tail,
+            '.github/workflows/w.yml': 'jobs:\n  fixture:\n    steps:\n      - run: make ci\n',
+            'tools/a/test_x.py': '',
+        })
+        makefile = root / 'Makefile'
+        for definition in (
+            "NEXT = inert\nCHECKS := $(NEXT)\nNEXT = tests\n",
+            "NEXT = inert\nCHECKS ::= $(NEXT)\nNEXT = tests\n",
+            "CHECKS := $(LATER)\nLATER = tests\n",
+            "CHECKS := $(CHECKS)\nCHECKS ?= tests\n",
+        ):
+            with self.subTest(definition=definition):
+                makefile.write_text(definition + tail)
+                self.assertEqual(len(coverage.check(root)), 1)
+        for definition in (
+            "NEXT = inert\nCHECKS = $(NEXT)\nNEXT = tests\n",
+            "NEXT = tests\nCHECKS := $(NEXT)\nNEXT = inert\n",
+            "NEXT = tests\nINDIRECT = $(NEXT)\nCHECKS := $(INDIRECT)\nNEXT = inert\n",
+            "CHECKS = tests\nCHECKS := $(CHECKS)\n",
+        ):
+            with self.subTest(definition=definition):
+                makefile.write_text(definition + tail)
+                self.assertEqual(coverage.check(root), [])
+
+    def test_make_conditional_rules_follow_actual_invocation(self):
+        recipe = "\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n"
+        root = self.repo({
+            'Makefile': '',
+            '.github/workflows/w.yml': '',
+            'tools/a/test_x.py': '',
+        })
+        makefile, workflow = root / 'Makefile', root / '.github/workflows/w.yml'
+
+        def run(command):
+            workflow.write_text('jobs:\n  fixture:\n    steps:\n      - run: ' + command + '\n')
+
+        run('make ci')
+        for branch in (
+            'ifeq (1,0)\nci: tests\ntests:\n' + recipe + 'endif\n',
+            'ifneq (1,1)\nci: tests\ntests:\n' + recipe + 'endif\n',
+            'ifdef UNKNOWN\nci: tests\ntests:\n' + recipe + 'endif\n',
+            'ifeq (0,0)\nifeq (1,0)\nci: tests\ntests:\n' + recipe + 'endif\nendif\n',
+        ):
+            with self.subTest(branch=branch):
+                makefile.write_text('ci: ; true\n' + branch)
+                self.assertEqual(len(coverage.check(root)), 1)
+        for branch in (
+            'ifeq (1,1)\nci: tests\ntests:\n' + recipe + 'endif\n',
+            'ifeq (1,0)\nci: ; true\nelse\nci: tests\ntests:\n' + recipe + 'endif\n',
+        ):
+            with self.subTest(branch=branch):
+                makefile.write_text(branch)
+                self.assertEqual(coverage.check(root), [])
+
+        makefile.write_text('ci: ; true\ngate: ; true\n'
+                            'ifneq ($(filter gate,$(MAKECMDGOALS)),)\n'
+                            'ci: tests\ntests:\n' + recipe + 'endif\n')
+        run('make gate; make ci')
+        self.assertEqual(len(coverage.check(root)), 1)
+        run('make gate ci')
+        self.assertEqual(coverage.check(root), [])
+
+        # A recursive invocation has its own MAKECMDGOALS, not the parent's.
+        makefile.write_text('ifneq ($(filter parent,$(MAKECMDGOALS)),)\n'
+                            'parent:\n\t$(MAKE) leaf\nelse\nleaf: tests\ntests:\n'
+                            + recipe + 'endif\n')
+        run('make parent')
+        self.assertEqual(coverage.check(root), [])
+
+    def test_unsupported_make_rules_cannot_credit_partial_prerequisites(self):
+        recipe = "\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n"
+        root = self.repo({
+            'Makefile': '',
+            '.github/workflows/w.yml': 'jobs:\n  fixture:\n    steps:\n      - run: make ci\n',
+            'tools/a/test_x.py': '',
+        })
+        makefile = root / 'Makefile'
+        for rule in (
+            'ci: tests $(UNRESOLVED)\n',
+            'ci: tests | $(UNRESOLVED)\n',
+            'ci: CHECKS=inert\nci: tests\n',
+            'ci:: tests\n',
+        ):
+            with self.subTest(rule=rule):
+                makefile.write_text(rule + 'tests:\n' + recipe)
+                self.assertEqual(len(coverage.check(root)), 1)
+        # A later ordinary recipe replaces an earlier one for the same goal.
+        makefile.write_text('ci:\n' + recipe + 'ci: ; true\n')
+        self.assertEqual(len(coverage.check(root)), 1)
 
     def test_this_repository_passes(self):
         self.assertEqual(coverage.check(HERE.parents[1]), [])

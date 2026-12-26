@@ -5,6 +5,7 @@ import json
 import contextlib
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1402,11 +1403,58 @@ class DeployQueue(unittest.TestCase):
         command = ["python3", "/synthetic/worktree/tools/deploy/deploy.py"]
         for phase in ("build", "host", "postflight"):
             with self.subTest(phase=phase), patch.dict(os.environ, {**locations, **transport}, clear=True), \
-                    patch.object(deploy.subprocess, "Popen") as popen:
+                    patch.object(deploy.subprocess, "Popen") as popen, \
+                    patch.object(deploy, "local_machine_lock") as machine:
                 popen.return_value.wait.return_value = 7
+                machine.return_value.run_held.return_value = 7
                 self.assertEqual(deploy.run_phase(command, pinned, phase), 7)
-                popen.assert_called_once_with(command, env={**transport, **pinned, deploy.PHASE_ENV: phase})
+                expected_env = {**transport, **pinned, deploy.PHASE_ENV: phase}
+                if phase == "host":
+                    popen.assert_called_once_with(command, env=expected_env)
+                    machine.assert_not_called()
+                else:
+                    machine.return_value.run_held.assert_called_once_with(command, env=expected_env)
+                    popen.assert_not_called()
                 self.assertEqual(dict(os.environ), {**locations, **transport})
+
+    def test_locked_pinned_phases_settle_child_before_unlock_when_turn_is_lost(self):
+        machine = deploy.local_machine_lock()
+        command = [sys.executable, "/synthetic/deploy.py"]
+        pinned = {deploy.PINNED_ENV: NEW, deploy.WORK_ENV: "/synthetic/work"}
+        for phase in ("build", "postflight"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "heavy.lock"
+                events = []
+                child = Mock(pid=1234, returncode=None)
+
+                def ended():
+                    events.append("turn lost")
+                    # Simulate the turn monitor interrupting only the lock holder,
+                    # not the child or its process group.
+                    signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+                    return False
+
+                def settle(owned, signum):
+                    self.assertIs(owned, child)
+                    self.assertEqual(signum, signal.SIGTERM)
+                    with path.open("a") as contender:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    events.append("child settled")
+                    child.returncode = -signal.SIGTERM
+
+                with patch.dict(os.environ, {
+                        machine.ENV_PATH: str(path), machine.ENV_SWITCH: "on",
+                        machine.ENV_RUNNER: "", machine.ENV_HOLDER: "", "CI": "false",
+                }), patch.object(deploy, "local_machine_lock", return_value=machine), \
+                        patch.object(machine.subprocess, "Popen", return_value=child), \
+                        patch.object(machine, "_child_completion", return_value=contextlib.nullcontext(ended)), \
+                        patch.object(machine, "_stop_owned", side_effect=settle):
+                    with machine.held("test pinned phase", out=io.StringIO()):
+                        self.assertEqual(deploy.run_phase(command, pinned, phase), 128 + signal.SIGTERM)
+                        self.assertEqual(events, ["turn lost", "child settled"])
+                    with path.open("a") as contender:
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_newest_green_skips_a_tip_whose_ci_has_not_passed(self):
         tip, running, green, older = "d" * 40, "c" * 40, "b" * 40, "a" * 40

@@ -136,6 +136,46 @@ def _end_with_parent(holder_pid):
         os._exit(1)
 
 
+def _watch_runner(read_fd, command):
+    """Linux launch shim: keep group custody after an uncatchable holder exit.
+
+    The holder alone owns the pipe's write end. The detached watcher is a
+    member of this new session's group until it kills that group or is killed
+    by normal holder cleanup. It cannot signal a reused process-group ID.
+    The external runner keeps its original group-leader PID and sees no
+    additional child to wait for.
+    """
+    if os.getpid() != os.getpgrp() or os.getpid() != os.getsid(0):
+        raise RuntimeError("runner watchdog requires its own session")
+    intermediate = os.fork()
+    if intermediate == 0:
+        try:
+            # Establish dispositions before the detached watcher can race with
+            # holder cleanup or the launcher can execute the external runner.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            if os.fork() != 0:
+                os._exit(0)
+            # Do not keep either runner stdio or the Popen error pipe open.
+            for name in os.listdir("/proc/self/fd"):
+                fd = int(name)
+                if fd != read_fd:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+            # EOF is permanent even if the holder PID is subsequently reused.
+            while os.read(read_fd, 1):
+                pass
+        finally:
+            # Never let a setup/read failure silently abandon group custody.
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+            os._exit(1)
+    _, status = os.waitpid(intermediate, 0)
+    if status != 0:
+        raise RuntimeError("could not start runner watchdog")
+    os.close(read_fd)
+    os.execvp(command[0], command)
+
+
 @contextlib.contextmanager
 def _runner_turn(path):
     """Keep a turn while this process does the work itself, as deploy.py does."""
@@ -152,6 +192,7 @@ def _runner_turn(path):
     stop_monitor = threading.Event()
     completion_lock = threading.Lock()
     turn = None
+    watch_read = watch_write = None
     failed_readiness = False
 
     def raise_interrupt(signum):
@@ -188,9 +229,18 @@ def _runner_turn(path):
             signal.signal(signum, interrupt)
         if interrupted is not None:
             raise_interrupt(interrupted)
-        turn = subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                preexec_fn=prepare_runner, start_new_session=True)
+        command = [*prefix, "sh", "-c", "echo ready; exec cat"]
+        if sys.platform.startswith("linux"):
+            # Only the holder retains the non-inheritable write end. The shim
+            # starts before the configured runner can fork any queue helpers.
+            watch_read, watch_write = os.pipe()
+            command = [sys.executable, str(Path(__file__).resolve()), "_watch_runner", str(watch_read), *command]
+        turn = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                preexec_fn=prepare_runner, start_new_session=True,
+                                pass_fds=() if watch_read is None else (watch_read,))
+        if watch_read is not None:
+            os.close(watch_read)
+            watch_read = None
         phase = "active"
         if interrupted is not None:
             raise_interrupt(interrupted)
@@ -253,12 +303,22 @@ def _runner_turn(path):
     else:
         phase = "cleanup"
         close_input()
+        deadline = time.monotonic() + CANCEL_GRACE_SECONDS
         try:
-            status = turn.wait(timeout=CANCEL_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
+            with _child_completion(turn.pid) as ended:
+                while not (completed := ended()):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(CHILD_POLL_SECONDS, remaining))
+        except OSError:
             _stop_owned(turn, signal.SIGTERM)
-            raise runner_failure()
-        if status != 0:
+            raise
+        # EOF can complete the runner while background members still hold
+        # inherited stderr or other resources. Settle the owned group before
+        # reaping even a successful leader, preserving its original status.
+        _stop_owned(turn, signal.SIGTERM)
+        if not completed or turn.returncode != 0:
             raise runner_failure()
         if interrupted is not None:
             raise_interrupt(interrupted)
@@ -267,6 +327,9 @@ def _runner_turn(path):
         if turn is not None:
             close_input()
             turn.stdout.close()
+        for fd in (watch_read, watch_write):
+            if fd is not None:
+                os.close(fd)
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
 
@@ -449,7 +512,12 @@ def _make_jobserver_fds(command):
 
 
 
-def _run_owned(command, pass_fds=()):
+def run_held(command, *, env=None):
+    """Run an owned workload while the caller retains its existing machine turn."""
+    return _run_owned(command, env=env)
+
+
+def _run_owned(command, pass_fds=(), *, env=None):
     """Keep an owned workload group inside the lock through cancellation."""
     interrupted = None
 
@@ -465,7 +533,8 @@ def _run_owned(command, pass_fds=()):
             signal.signal(signum, remember_signal)
         if interrupted is not None:
             return 128 + interrupted
-        child = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds)
+        child = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds,
+                                 **({} if env is None else {"env": env}))
         try:
             with _child_completion(child.pid) as ended:
                 while interrupted is None:
@@ -486,6 +555,9 @@ def _run_owned(command, pass_fds=()):
 
 
 def main(argv):
+    if argv[:1] == ["_watch_runner"] and sys.platform.startswith("linux"):
+        _watch_runner(int(argv[1]), argv[2:])
+        raise AssertionError("runner exec returned")
     if argv[:1] == ["status"]:
         path = lock_path()
         meta = _metadata_path(path)
