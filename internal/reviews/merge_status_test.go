@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
@@ -122,5 +123,36 @@ func TestMergeStatusProjectionIsExplicitPinnedAndReadOnly(t *testing.T) {
 	if current.Pull.HeadSHA != p.HeadSHA || current.Pull.BaseRef != p.BaseRef || current.Pull.BaseSHA != moved.BaseSHA ||
 		current.Pull.MergeStatus == nil || current.Pull.MergeStatus.State != "unknown" || current.Pull.MergeStatus.Reason != "merge_state_unknown" {
 		t.Fatalf("new comparison retained the previous merge status: %+v, merge status %+v", current.Pull, current.Pull.MergeStatus)
+	}
+}
+
+func TestWaitingMergeOnlyAppliesToRequestedComparison(t *testing.T) {
+	f := newAPIFixture(t)
+	ctx := t.Context()
+	p := nativePull(1)
+	p.State = "open"
+	p.MergeStateStatus = "CLEAN"
+	f.observe(t, reviewRequest(0, []PullInput{p}), "waiting")
+	for _, tc := range []struct {
+		state, head, base string
+		show              bool
+	}{
+		{MergeWaiting, p.HeadSHA, p.BaseRef, true},
+		{MergeWaiting, strings.Repeat("d", 40), p.BaseRef, false},
+		{MergeWaiting, p.HeadSHA, "different", false},
+		{MergeDropped, p.HeadSHA, "different", true},
+	} {
+		record := MergeRecord{Requests: map[int64]StoredMergeRequest{1: {Head: tc.head, Base: tc.base, State: tc.state, SettledAt: time.Now()}}}
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.store.DB().ExecContext(ctx, `INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)`, mergeRecordPrefix+f.project, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		got := nativeRead(t, f, "/pulls/1?include_merge_status=true", &json.RawMessage{})
+		if bytes.Contains(got, []byte(`"merge_request":{`)) != tc.show {
+			t.Fatal(tc, string(got))
+		}
 	}
 }

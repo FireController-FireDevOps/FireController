@@ -130,7 +130,14 @@ func attachMergeRecord(ctx context.Context, tx *sql.Tx, project string, items []
 		}
 		check, found := record.Rechecking[p.Number]
 		p.mergeRechecking = found && check.Head == p.HeadSHA && check.Base == p.BaseRef && now.Sub(check.Since) < MergeRecheckLimit
-		if r, found := record.Requests[p.Number]; found && (r.State == MergeWaiting || now.Sub(r.SettledAt) < droppedMergeShown) {
+		r, found := record.Requests[p.Number]
+		if !found {
+			continue
+		}
+		// A dropped request explains a change. Only a waiting request
+		// still applies to the exact head and branch originally selected.
+		if r.State == MergeWaiting && r.Head == p.HeadSHA && r.Base == p.BaseRef ||
+			r.State == MergeDropped && now.Sub(r.SettledAt) < droppedMergeShown {
 			p.mergeRequest = &MergeRequest{State: r.State, Message: r.Message,
 				RequestedAt: r.RequestedAt.UTC().Format(time.RFC3339), ExpiresAt: r.ExpiresAt.UTC().Format(time.RFC3339)}
 		}
