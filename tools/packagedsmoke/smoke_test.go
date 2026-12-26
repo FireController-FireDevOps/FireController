@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -674,11 +675,17 @@ func (d *daemonProcess) stop(t *testing.T) {
 			var exit *exec.ExitError
 			validExit = errors.As(d.err, &exit) && exit.ExitCode() == 1
 		}
-		if !validExit || invalid || d.stderr.len() != len(d.expectedStderr) || string(d.stderr.bytes()) != d.expectedStderr {
+		raw := d.stderr.bytes()
+		if !validExit || invalid || d.stderr.len() != len(raw) || string(abandonedRead.ReplaceAll(raw, nil)) != d.expectedStderr {
 			t.Error("packaged daemon shutdown failed or emitted non-listening output")
 		}
 	})
 }
+
+// The browser may abandon reads during navigation. Only the exact benign
+// cancelled GET diagnostic is allowed; all other daemon output still fails.
+var abandonedRead = regexp.MustCompile(`(?m)^\{"event":"request_overloaded","method":"GET","route":"[^"\n]*","cause":"canceled","abandoned":true,"elapsed_ms":[0-9]+\}\n`)
+
 func health(t *testing.T, ctx context.Context, address string) {
 	t.Helper()
 	transport := &http.Transport{Proxy: nil}
