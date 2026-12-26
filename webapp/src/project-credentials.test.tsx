@@ -2,7 +2,8 @@ import { expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ProjectCredential } from './api';
-import { ActsAsChoice } from './project-lifecycle';
+import { BrowserActionMemory } from './browser-actions';
+import { ActsAsChoice, CredentialsPanel, WorkerCreatePanel } from './project-lifecycle';
 import { WorkspaceContext, type Session } from './workspace';
 
 const key = ['fc', 'session', 'instance_one', 'project_one', ''];
@@ -32,6 +33,60 @@ it('offers one worker or every worker, but only every worker for a login used el
     expect(shared).not.toContain('Builder');
     expect(shared).toContain('Every worker');
     expect(shared).toContain('used in other projects');
+  } finally {
+    client.clear();
+  }
+});
+
+it('reopens unknown writes with the exact saved values, even after a grant refresh', async () => {
+  const client = new QueryClient();
+  const actions = new BrowserActionMemory(() => 'fixture-key');
+  const controller = new AbortController();
+  const session = { api: {}, controller, actions } as unknown as Session;
+  client.setQueryData([...key, 'project-credentials'], [{ ...login, permissions: ['read', 'write'] }]);
+  client.setQueryData([...key, 'workers', 'acts-as'], { items: [{ id: 'worker_one', name: 'Builder' }] });
+  const retain = async (slot: string[], input: unknown) => {
+    await expect(
+      actions.run(
+        JSON.stringify(slot),
+        input,
+        async () => {
+          throw new Error('lost');
+        },
+        controller.signal,
+      ),
+    ).rejects.toThrow('lost');
+  };
+  await retain(['credential-access', login.id], {
+    expected: ['read'],
+    permissions: ['read', 'write'],
+    actsAs: 'worker_one',
+    actor: 'actor',
+  });
+  await retain(['credential-label', login.id], { label: 'Original label', actor: 'actor' });
+  await retain(['credential-add'], {
+    credential: 'credential_original',
+    permissions: ['read'],
+    workers: ['worker_one'],
+    actor: 'actor',
+  });
+  await retain(['worker-create'], { name: 'Original name', actor: 'actor' });
+  try {
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={client}>
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: vi.fn() }}>
+          <CredentialsPanel />
+          <WorkerCreatePanel />
+        </WorkspaceContext.Provider>
+      </QueryClientProvider>,
+    );
+    const inputs = html.match(/<input [^>]*>/gu) ?? [];
+    for (const value of ['credential_original', 'Original name', 'Original label', 'worker_one'])
+      expect(inputs.find((field) => field.includes(`value="${value}"`))).toContain('disabled=""');
+    expect(html).toMatch(/aria-label="Acts as" disabled=""[^>]*>.*?value="worker_one" selected=""/su);
+    expect(html).toContain('type="checkbox" disabled=""');
+    expect(html).not.toContain('checked=""');
+    expect(html.match(/<button type="submit">Retry save/g)).toHaveLength(4);
   } finally {
     client.clear();
   }

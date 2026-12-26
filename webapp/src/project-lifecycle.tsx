@@ -21,7 +21,8 @@ export function WorkerCreatePanel() {
       await client.invalidateQueries({ queryKey: [...key, 'workers'] });
     },
   );
-  const trimmed = name.trim();
+  const shownName = action.retained?.input.name ?? name;
+  const trimmed = shownName.trim();
   return (
     <section className="panel panel-padded" aria-label="Add a worker">
       <h3>Add a worker</h3>
@@ -36,7 +37,8 @@ export function WorkerCreatePanel() {
         <label>
           Name{' '}
           <input
-            value={name}
+            value={shownName}
+            disabled={action.locked}
             maxLength={200}
             onChange={(event) => {
               action.clearNotice();
@@ -45,7 +47,7 @@ export function WorkerCreatePanel() {
           />
         </label>
         <button type="submit" disabled={action.busy || !trimmed}>
-          {action.busy ? 'Adding…' : 'Add worker'}
+          {action.busy ? 'Adding…' : action.locked ? 'Retry save' : 'Add worker'}
         </button>
       </form>
       <ActionNotice error={action.error} done={action.done}>
@@ -135,7 +137,7 @@ function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<st
         <CredentialLabelEditor item={item} />
         {!item.yours && <CredentialAccessEditor item={item} />}
         {!item.yours &&
-          (confirming ? (
+          (confirming || action.locked ? (
             <>
               <button
                 type="button"
@@ -145,7 +147,7 @@ function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<st
               >
                 {action.busy ? 'Revoking…' : 'Confirm revoke'}
               </button>
-              <button type="button" onClick={() => setConfirming(false)}>
+              <button type="button" disabled={action.locked} onClick={() => setConfirming(false)}>
                 Cancel
               </button>
             </>
@@ -181,16 +183,17 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
   const client = useQueryClient();
   const current = accessLevel(item.permissions);
   const [editing, setEditing] = useState(false);
-  const [level, setLevel] = useState(current);
-  const [actsAs, setActsAs] = useState('');
-  // A read-only login names no worker; giving it write means choosing one.
-  const choosing = item.kind === 'personal' && current === 'read' && level === 'write';
-  const action = useBrowserAction<{ permissions: string[]; actsAs: string; actor: string }, unknown>(
-    JSON.stringify(['credential-access', item.id, item.permissions]),
+  const [draftLevel, setLevel] = useState(current);
+  const [draftWorker, setActsAs] = useState('');
+  const action = useBrowserAction<
+    { expected: string[]; permissions: string[]; actsAs: string; actor: string },
+    unknown
+  >(
+    JSON.stringify(['credential-access', item.id]),
     (input, actionKey, signal) =>
       session.api.updateProjectCredentialPermissions(
         item.id,
-        item.permissions,
+        input.expected,
         input.permissions,
         input.actsAs,
         input.actor,
@@ -202,12 +205,18 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
       await client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
     },
   );
+  const retained = action.retained?.input;
+  const level = retained ? accessLevel(retained.permissions) : draftLevel;
+  const actsAs = retained?.actsAs ?? draftWorker;
+  // A read-only login names no worker; giving it write means choosing one.
+  const choosing =
+    item.kind === 'personal' && accessLevel(retained?.expected ?? item.permissions) === 'read' && level === 'write';
   const stale = action.error instanceof ApiError && action.error.code === 'credential_permissions_changed';
   useEffect(() => {
     // Someone else changed this grant first: show its current access.
     if (stale) void client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
   }, [stale, client, key]);
-  if (!editing)
+  if (!editing && !action.locked)
     return (
       <button
         type="button"
@@ -227,13 +236,19 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
       onSubmit={(event) => {
         event.preventDefault();
         void action.run({
+          expected: item.permissions,
           permissions: [...chosen.permissions],
           actsAs: choosing ? actsAs : '',
           actor: session.worker?.id ?? '',
         });
       }}
     >
-      <select aria-label="Access" value={level} onChange={(event) => setLevel(event.target.value)}>
+      <select
+        aria-label="Access"
+        disabled={action.locked}
+        value={level}
+        onChange={(event) => setLevel(event.target.value)}
+      >
         {accessLevels.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -241,11 +256,11 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
         ))}
       </select>
       {level === 'manage' && <small>Manage also lets it give others access, and archive or delete this project.</small>}
-      {choosing && <ActsAsChoice item={item} value={actsAs} onChange={setActsAs} />}
-      <button type="submit" disabled={action.busy || level === current || (choosing && !actsAs)}>
-        {action.busy ? 'Saving…' : 'Save'}
+      {choosing && <ActsAsChoice item={item} disabled={action.locked} value={actsAs} onChange={setActsAs} />}
+      <button type="submit" disabled={action.busy || (!action.locked && (level === current || (choosing && !actsAs)))}>
+        {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save'}
       </button>
-      <button type="button" onClick={() => setEditing(false)}>
+      <button type="button" disabled={action.locked} onClick={() => setEditing(false)}>
         Cancel
       </button>
       <ActionNotice error={action.error} done={action.done}>
@@ -283,7 +298,9 @@ export function ActsAsChoice({
   item,
   value,
   onChange,
+  disabled,
 }: {
+  disabled?: boolean;
   item: ProjectCredential;
   value: string;
   onChange: (value: string) => void;
@@ -292,7 +309,13 @@ export function ActsAsChoice({
   const workers = useAllWorkers(!shared);
   return (
     <>
-      <select aria-label="Acts as" required value={value} onChange={(event) => onChange(event.target.value)}>
+      <select
+        aria-label="Acts as"
+        disabled={disabled}
+        required
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      >
         <option value="">Acts as…</option>
         {!shared &&
           workers.data?.items.map((worker) => (
@@ -300,6 +323,12 @@ export function ActsAsChoice({
               {worker.name}
             </option>
           ))}
+        {disabled &&
+          value &&
+          value !== '*' &&
+          (shared || !workers.data?.items.some((worker) => worker.id === value)) && (
+            <option value={value}>{value}</option>
+          )}
         <option value="*">Every worker</option>
       </select>
       {shared && (
@@ -327,7 +356,7 @@ function CredentialLabelEditor({ item }: { item: ProjectCredential }) {
       await client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
     },
   );
-  if (!editing)
+  if (!editing && !action.locked)
     return (
       <button type="button" onClick={() => setEditing(true)}>
         {item.label ? 'Rename' : 'Add label'}
@@ -341,11 +370,17 @@ function CredentialLabelEditor({ item }: { item: ProjectCredential }) {
         void action.run({ label: label.trim(), actor: session.worker?.id ?? '' });
       }}
     >
-      <input aria-label="Label" maxLength={80} value={label} onChange={(event) => setLabel(event.target.value)} />
+      <input
+        aria-label="Label"
+        maxLength={80}
+        disabled={action.locked}
+        value={action.retained?.input.label ?? label}
+        onChange={(event) => setLabel(event.target.value)}
+      />
       <button type="submit" disabled={action.busy}>
-        {action.busy ? 'Saving…' : 'Save'}
+        {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save'}
       </button>
-      <button type="button" onClick={() => setEditing(false)}>
+      <button type="button" disabled={action.locked} onClick={() => setEditing(false)}>
         Cancel
       </button>
       <ActionNotice error={action.error} done={action.done}>
@@ -380,6 +415,7 @@ function AddCredentialForm() {
       await client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
     },
   );
+  const retained = action.retained?.input;
   const workerList = workers
     .split(/[\s,]+/)
     .map((value) => value.trim())
@@ -404,16 +440,32 @@ function AddCredentialForm() {
         same.
       </p>
       <label>
-        Credential ID <input value={credential} onChange={(event) => setCredential(event.target.value)} />
+        Credential ID{' '}
+        <input
+          disabled={action.locked}
+          value={retained?.credential ?? credential}
+          onChange={(event) => setCredential(event.target.value)}
+        />
       </label>
       <label className="checkbox-label">
-        <input type="checkbox" checked={write} onChange={(event) => setWrite(event.target.checked)} /> Can write
+        <input
+          type="checkbox"
+          disabled={action.locked}
+          checked={retained?.permissions.includes('write') ?? write}
+          onChange={(event) => setWrite(event.target.checked)}
+        />{' '}
+        Can write
       </label>
       <label>
-        Workers <input value={workers} onChange={(event) => setWorkers(event.target.value)} />
+        Workers{' '}
+        <input
+          disabled={action.locked}
+          value={retained?.workers.join(', ') ?? workers}
+          onChange={(event) => setWorkers(event.target.value)}
+        />
       </label>
-      <button type="submit" disabled={action.busy || !credential.trim()}>
-        {action.busy ? 'Adding…' : 'Add access'}
+      <button type="submit" disabled={action.busy || (!action.locked && !credential.trim())}>
+        {action.busy ? 'Adding…' : action.locked ? 'Retry save' : 'Add access'}
       </button>
       <ActionNotice error={action.error} done={action.done}>
         Access added. A browser sign-in sees the project after signing in again.
@@ -444,6 +496,7 @@ export function ProjectLifecyclePanel() {
     () => undefined,
   );
   const archived = Boolean(project.data?.archived_at);
+  const willArchive = archive.retained?.input.archive ?? !archived;
   return (
     <section className="panel panel-padded danger-zone" aria-label="Archive or delete this project">
       <h3>Archive or delete</h3>
@@ -463,9 +516,9 @@ export function ProjectLifecyclePanel() {
             <button
               type="button"
               disabled={archive.busy}
-              onClick={() => void archive.run({ archive: !archived, actor: session.worker?.id ?? '' })}
+              onClick={() => void archive.run({ archive: willArchive, actor: session.worker?.id ?? '' })}
             >
-              {archive.busy ? 'Saving…' : archived ? 'Restore project' : 'Archive project'}
+              {archive.busy ? 'Saving…' : willArchive ? 'Archive project' : 'Restore project'}
             </button>
             <ActionNotice error={archive.error} done={archive.done}>
               {archived ? 'Project archived.' : 'Project restored.'}
@@ -475,11 +528,16 @@ export function ProjectLifecyclePanel() {
               Deletion removes every job, message, note, review and worker in this project and frees its repository. The
               server saves a full database snapshot first. Type <code>{project.data.handle}</code> to confirm.
             </p>
-            <input aria-label="Project handle" value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+            <input
+              aria-label="Project handle"
+              disabled={remove.locked}
+              value={remove.retained?.input.handle ?? confirm}
+              onChange={(event) => setConfirm(event.target.value)}
+            />
             <button
               type="button"
               className="danger"
-              disabled={remove.busy || confirm !== project.data.handle}
+              disabled={remove.busy || (!remove.locked && confirm !== project.data.handle)}
               onClick={() => void remove.run({ handle: confirm, actor: session.worker?.id ?? '' })}
             >
               {remove.busy ? 'Deleting…' : 'Delete project'}
