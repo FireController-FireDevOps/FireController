@@ -1,7 +1,10 @@
 package reviewprovider
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -99,5 +102,63 @@ func TestInitialAuthorityReuseRejectsNewLiveRequirement(t *testing.T) {
 	if err != nil || third.State != "unproven" || !slices.Equal(third.Authority.Checks, []RequiredCheck{{Context: "build", AppID: 10}, {Context: "security", AppID: 10}}) ||
 		!slices.ContainsFunc(third.Assessment.Checks, func(c RequiredCIAssessmentCheck) bool { return c.Context == "security" && c.State == "unproven" }) {
 		t.Fatalf("new authority did not keep missing security unproven: %+v %v", third, err)
+	}
+}
+
+func TestInitialAuthorityReuseCannotMaskCanceledCapacityObservation(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/repos/owner/repo/branches/main/protection":
+			checks := make([]map[string]any, 129)
+			for i := range checks {
+				checks[i] = map[string]any{"context": fmt.Sprintf("check-%03d", i), "app_id": 10}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"required_status_checks": map[string]any{"strict": true, "contexts": []string{}, "checks": checks}})
+		case "/repos/owner/repo/rules/branches/main":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			t.Errorf("unexpected provider request: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	g := testGitHub(server, "token")
+	g.authorityReuse = initialAuthorityReuse
+	authority, err := g.RequiredCheckAuthority(t.Context(), "owner/repo", "main")
+	if err != nil || authority.State != "complete" || len(authority.Checks) != 129 || calls.Load() != 2 {
+		t.Fatalf("failed to warm exact authority: %+v %v calls=%d", authority, err, calls.Load())
+	}
+	target := ciObservationTarget()
+	out, err := g.ObserveCIGate(t.Context(), target, "main")
+	if err != nil || out.Reason != "ci_required_context_capacity" || out.State != "unproven" || calls.Load() != 2 {
+		t.Fatalf("live cached capacity result: %+v %v calls=%d", out, err, calls.Load())
+	}
+	for _, mode := range []string{"canceled", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			var ctx context.Context
+			var cancel context.CancelFunc
+			if mode == "canceled" {
+				ctx, cancel = context.WithCancel(t.Context())
+				cancel()
+			} else {
+				ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+				defer cancel()
+			}
+			got, err := g.initialRequiredCheckAuthority(ctx, "owner/repo", "main")
+			if !hasCode(err, "provider_unavailable") || !errors.Is(err, ctx.Err()) || got.State != "unproven" || len(got.Checks) != 0 {
+				t.Fatalf("cached cancellation: %+v %v", got, err)
+			}
+			out, err := g.ObserveCIGate(ctx, target, "main")
+			if !errors.Is(err, ctx.Err()) || out.State != "unproven" || out.Reason == "ci_required_context_capacity" || calls.Load() != 2 {
+				t.Fatalf("cancellation masked by capacity: %+v %v calls=%d", out, err, calls.Load())
+			}
+		})
+	}
+	// Cancellation neither invalidates nor consumes the shared entry.
+	got, err := g.initialRequiredCheckAuthority(t.Context(), "owner/repo", "main")
+	if err != nil || got.State != "complete" || !slices.Equal(got.Checks, authority.Checks) || calls.Load() != 2 {
+		t.Fatalf("live cache lost: %+v %v calls=%d", got, err, calls.Load())
 	}
 }

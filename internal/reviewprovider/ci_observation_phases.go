@@ -14,6 +14,13 @@ func (g *GitHub) collectCIBody(ctx context.Context, candidate CICandidate, out *
 }
 
 func (g *GitHub) collectCIBodyWithResults(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string, read ciInventoryReader) error {
+	return g.collectCIBodyWithGateContext(ctx, candidate, out, stage, read, MergeGateContext)
+}
+
+// The ordinary observer excludes its fixed self status when deciding whether
+// the merge has native results. A configured merge gate instead excludes only
+// its own marker, already filtered from the supplied inventories.
+func (g *GitHub) collectCIBodyWithGateContext(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string, read ciInventoryReader, gateContext string) error {
 	target := out.Target
 	if len(out.Authority.Checks) == 0 {
 		// Absence is proven by complete authority, not fabricated result facts.
@@ -34,7 +41,9 @@ func (g *GitHub) collectCIBodyWithResults(ctx context.Context, candidate CICandi
 			out.TestMergeResults = &merge
 			// The merge gate posts its own status on the test merge; that is not
 			// CI, and alone it must not move the read off the head's results.
-			if len(merge.Checks) != 0 || slices.ContainsFunc(merge.Statuses, notMergeGateStatus) {
+			if len(merge.Checks) != 0 || slices.ContainsFunc(merge.Statuses, func(status CICommitStatus) bool {
+				return !strings.EqualFold(status.Context, gateContext)
+			}) {
 				out.SelectedCommitSHA, out.Selection, out.Results = candidate.MergeSHA, "test_merge", &merge
 			}
 		}
