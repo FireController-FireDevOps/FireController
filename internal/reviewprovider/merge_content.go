@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"sync"
@@ -34,14 +35,21 @@ var sameMergeContents = struct {
 // can keep the older merge after a base moves without changing its content,
 // for example when a stacked PR is retargeted onto main just as its parent's
 // merge commit lands there. The earlier and live base trees must match, and
-// each comparison must prove an endpoint is its unique best merge base, in
-// the same ancestor direction for both comparisons. GitHub's compare API
-// returns only one merge_base_commit, not every best merge base: matching
-// non-endpoint values cannot exclude criss-cross history. In an endpoint
-// comparison all other common ancestors are ancestors of that endpoint,
-// and the two same-direction comparisons have identical three-way input trees.
+// both comparisons must have identical three-way merge inputs. Endpoint
+// comparisons in the same ancestor direction suffice. Otherwise both must
+// report the same merge base M, with a count proof that M is unique: for each
+// base B beyond M, compare M...B and require its positive ahead count to
+// equal the behind count of B...head. M is an ancestor of B and head, so
+// equality shows every ancestor of B outside M is absent from head. No other
+// best common ancestor can remain, even in a criss-cross history.
 // Anything less answers false. Exact commit facts are remembered.
 func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, error) {
+	if ctx == nil {
+		return false, invalidSelector()
+	}
+	if ctx.Err() != nil {
+		return false, providerTransportError(ctx, nil, false)
+	}
 	m := c.MergeBaseMismatch
 	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || m == nil || c.MergeSHA != "" || !validRepositorySelector(c.Repository) ||
 		!lowerCISHA(c.HeadSHA) || !lowerCISHA(m.LiveBaseSHA) || !lowerCISHA(m.MergeBaseParentSHA) || !lowerCISHA(m.MergeSHA) ||
@@ -53,37 +61,74 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 	known, ok := sameMergeContents.known[key]
 	sameMergeContents.Unlock()
 	if ok {
+		if ctx.Err() != nil {
+			return false, providerTransportError(ctx, nil, false)
+		}
 		return known, nil
 	}
-	read := func(base string) (tree string, direction int, err error) {
+	read := func(base, head string) (githubCompareBases, error) {
 		var raw githubCompareBases
-		// One commit per page keeps the body small; the base commit and the
-		// merge base do not depend on the page.
-		if err := g.getJSON(ctx, "/repos/"+c.Repository+"/compare/"+base+"..."+c.HeadSHA, url.Values{"per_page": {"1"}}, &raw); err != nil {
-			return "", 0, err
+		// One commit per page keeps the body small; the base commit, merge
+		// base and total ahead/behind counts do not depend on the page.
+		if err := g.getJSON(ctx, "/repos/"+c.Repository+"/compare/"+base+"..."+head, url.Values{"per_page": {"1"}}, &raw); err != nil {
+			return raw, err
 		}
-		if raw.BaseCommit.SHA != base || !lowerCISHA(raw.BaseCommit.Commit.Tree.SHA) || !lowerCISHA(raw.MergeBaseCommit.SHA) {
-			return "", 0, invalidResponse(false, http.StatusOK)
+		if raw.BaseCommit.SHA != base || !lowerCISHA(raw.BaseCommit.Commit.Tree.SHA) || !lowerCISHA(raw.MergeBaseCommit.SHA) ||
+			raw.AheadBy < 0 || raw.BehindBy < 0 {
+			return raw, invalidResponse(false, http.StatusOK)
 		}
-		// An ancestor endpoint is itself the unique best merge base; unlike
-		// a reported interior base, it cannot conceal an incomparable one.
+		return raw, nil
+	}
+	direction := func(raw githubCompareBases, base, head string) int {
 		switch {
 		case raw.MergeBaseCommit.SHA == base && raw.Status == "ahead" && raw.AheadBy > 0 && raw.BehindBy == 0:
-			direction = 1 // base is an ancestor of head
-		case raw.MergeBaseCommit.SHA == c.HeadSHA && raw.Status == "behind" && raw.AheadBy == 0 && raw.BehindBy > 0:
-			direction = -1 // head is an ancestor of base
+			return 1 // base is an ancestor of head
+		case raw.MergeBaseCommit.SHA == head && raw.Status == "behind" && raw.AheadBy == 0 && raw.BehindBy > 0:
+			return -1 // head is an ancestor of base
 		}
-		return raw.BaseCommit.Commit.Tree.SHA, direction, nil
+		return 0
 	}
-	oldTree, oldDirection, err := read(m.MergeBaseParentSHA)
+	old, err := read(m.MergeBaseParentSHA, c.HeadSHA)
 	if err != nil {
 		return false, err
 	}
-	liveTree, liveDirection, err := read(m.LiveBaseSHA)
+	live, err := read(m.LiveBaseSHA, c.HeadSHA)
 	if err != nil {
 		return false, err
 	}
-	same := oldTree == liveTree && oldDirection != 0 && oldDirection == liveDirection
+	same := false
+	if old.BaseCommit.Commit.Tree.SHA == live.BaseCommit.Commit.Tree.SHA {
+		oldDirection := direction(old, m.MergeBaseParentSHA, c.HeadSHA)
+		liveDirection := direction(live, m.LiveBaseSHA, c.HeadSHA)
+		if oldDirection != 0 && oldDirection == liveDirection {
+			same = true
+		} else if common := old.MergeBaseCommit.SHA; common == live.MergeBaseCommit.SHA && common != c.HeadSHA &&
+			old.AheadBy > 0 && old.AheadBy == live.AheadBy {
+			uniqueBase := func(raw githubCompareBases, base string) (bool, error) {
+				if base == common {
+					return direction(raw, base, c.HeadSHA) == 1, nil
+				}
+				if raw.Status != "diverged" || raw.AheadBy <= 0 || raw.BehindBy <= 0 {
+					return false, nil
+				}
+				proof, err := read(common, base)
+				return err == nil && direction(proof, common, base) == 1 && proof.AheadBy == raw.BehindBy, err
+			}
+			oldUnique, err := uniqueBase(old, m.MergeBaseParentSHA)
+			if err != nil {
+				return false, err
+			}
+			if oldUnique {
+				same, err = uniqueBase(live, m.LiveBaseSHA)
+				if err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return false, providerTransportError(ctx, nil, false)
+	}
 	sameMergeContents.Lock()
 	if len(sameMergeContents.known) >= 1024 {
 		clear(sameMergeContents.known)
@@ -97,26 +142,45 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 // base when SameMergeContent proves it is the comparison a merge on the live
 // base would be, as the merge gate does. The candidate then names that merge
 // and its real base parent, without the mismatch record. A failed or negative
-// proof leaves the mismatch for the caller to report.
-func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) CICandidate {
+// proof leaves the mismatch for the caller to report, except cancellation of
+// the enclosing collector (which is not a negative comparison).
+func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) (CICandidate, error) {
+	if ctx.Err() != nil {
+		return c, providerTransportError(ctx, nil, false)
+	}
 	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || c.MergeBaseMismatch == nil {
-		return c
+		return c, nil
 	}
 	same, err := g.SameMergeContent(ctx, c)
 	if err != nil {
 		// A failed optional proof never credits the earlier merge. However,
 		// an account-level failure in a prepared batch must stop further I/O
 		// and retain the original backoff evidence, not become a mismatch.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return c, err
+		}
+		if ctx.Err() != nil {
+			return c, providerTransportError(ctx, nil, false)
+		}
 		noteCIBatchFailure(ctx, err)
-		return c
+		if ctx.Err() != nil {
+			if GitHubBackoffEligible(err) {
+				return c, err
+			}
+			return c, providerTransportError(ctx, nil, false)
+		}
+		return c, nil
+	}
+	if ctx.Err() != nil {
+		return c, providerTransportError(ctx, nil, false)
 	}
 	if !same {
-		return c
+		return c, nil
 	}
 	proven := PreviousBaseMerge(c)
 	if proven.State != "complete" {
-		return c
+		return c, nil
 	}
 	proven.MergeBaseMismatch = nil
-	return proven
+	return proven, nil
 }
