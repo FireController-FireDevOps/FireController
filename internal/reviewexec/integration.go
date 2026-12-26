@@ -314,20 +314,29 @@ func (e *Engine) recordIntegration(c integrationCandidate, outcome IntegrationOu
 }
 
 func (e *Engine) integrationStillWanted(ctx context.Context, c integrationCandidate) bool {
-	t := c.target
 	var wanted bool
 	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
-		branch, err := integrationBranch(ctx, tx, t.ProjectID)
-		if err != nil || branch != t.Branch {
-			return err
-		}
-		config, _, err := readConfiguration(ctx, tx, t.ProjectID)
-		if err != nil || config.CapabilityID != c.capability {
-			return err
-		}
-		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+integrationEligible+` AND c.number=? AND v.head_sha=?)`, t.ProjectID, t.Branch, encoded(config.Queue), t.PullNumber, t.Head).Scan(&wanted)
+		var err error
+		wanted, err = integrationHeadWanted(ctx, tx, c.target, c.capability)
+		return err
 	})
 	return err == nil && wanted
+}
+
+// Notices and pushes require a current integration target. A push also
+// requires the same capability that prepared it.
+func integrationHeadWanted(ctx context.Context, tx *sql.Tx, t IntegrationTarget, capability string) (bool, error) {
+	branch, err := integrationBranch(ctx, tx, t.ProjectID)
+	if err != nil || branch == "" || branch != t.Branch {
+		return false, err
+	}
+	config, _, err := readConfiguration(ctx, tx, t.ProjectID)
+	if err != nil || capability != "" && config.CapabilityID != capability {
+		return false, err
+	}
+	var wanted bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+integrationEligible+` AND c.number=? AND v.head_sha=?)`, t.ProjectID, t.Branch, encoded(config.Queue), t.PullNumber, t.Head).Scan(&wanted)
+	return wanted, err
 }
 
 // integrationBlocked lists PR heads the integration branch could not take,

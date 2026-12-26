@@ -115,6 +115,17 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 		t.Fatal("the coordinator hears about integration conflicts", got)
 	}
 	admissionSQL(t, f, `DELETE FROM project_roles WHERE project_id=? AND role='coordinator'`, attemptProject)
+	queue := storedConfigurationQueue(t, f.store.DB(), attemptProject)
+	setConfiguredQueue(t, f, attemptProject, []int64{4})
+	if got := blocked(); len(got) != 0 {
+		t.Fatal("unenrolled PR still blocks", got)
+	}
+	setConfiguredQueue(t, f, attemptProject, queue)
+	admissionSQL(t, f, `UPDATE review_pull_versions SET base_ref='develop' WHERE project_id=? AND number=2`, attemptProject)
+	if got := blocked(); len(got) != 0 {
+		t.Fatal("PR retargeted to the integration branch still blocks", got)
+	}
+	admissionSQL(t, f, `UPDATE review_pull_versions SET base_ref='main' WHERE project_id=? AND number=2`, attemptProject)
 	// Same tip: asked again, the integrator reports nothing new and the
 	// notice stays.
 	f.e.restackPass(t.Context(), io.Discard)
