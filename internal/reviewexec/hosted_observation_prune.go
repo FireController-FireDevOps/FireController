@@ -122,8 +122,7 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 				return err
 			}
 			seen = len(candidates)
-			var observationIDs []any
-			projects := map[string]bool{}
+			observationIDs := make(map[string][]any)
 			for _, c := range candidates {
 				last = c.id
 				var keep sql.NullInt64
@@ -156,7 +155,7 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 						ids.Close()
 						return err
 					}
-					observationIDs = append(observationIDs, id)
+					observationIDs[c.project] = append(observationIDs[c.project], id)
 					n++
 				}
 				if err = errors.Join(ids.Err(), ids.Close()); err != nil {
@@ -165,7 +164,6 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 				batch.Attempts++
 				batch.Observations += n
 				batch.Releases += n
-				projects[c.project] = true
 				if dryRun {
 					continue
 				}
@@ -179,13 +177,10 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 					return err
 				}
 			}
-			if len(observationIDs) == 0 {
-				return nil
-			}
-			// One indexed-by-project scan per batch removes the observations' events.
-			marks := strings.TrimSuffix(strings.Repeat("?,", len(observationIDs)), ",")
-			for project := range projects {
-				args := append([]any{project}, observationIDs...)
+			// Bind each observation only in its own project's event scan.
+			for project, ids := range observationIDs {
+				marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+				args := append([]any{project}, ids...)
 				if dryRun {
 					var n int64
 					if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM events WHERE project_id=? AND event_type='review.capture_observed' AND resource_id IN (`+marks+`)`, args...).Scan(&n); err != nil {
