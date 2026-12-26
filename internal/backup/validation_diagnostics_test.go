@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -87,6 +89,46 @@ func TestValidationDiagnosticsCancelledPreservesError(t *testing.T) {
 	if len(r) != 2 || r[1]["failed"] != true || r[1]["cancelled"] != true || strings.Contains(b.String(), "private-path") {
 		t.Fatal(r)
 	}
+}
+
+func TestValidationInterruptionsRemainRetryable(t *testing.T) {
+	bundle := restoreBundle(t, newRestoreFixture(t))
+	for _, phase := range []validationPhase{validationSchema, validationIntegrity, validationForeignKeys} {
+		t.Run(string(phase), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			installDiagnosticHandler(t, slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+				if a.Key == "phase" && a.Value.String() == string(phase) {
+					cancel()
+				}
+				return a
+			}}))
+			_, err := Inspect(ctx, bundle.Path)
+			if ctx.Err() == nil {
+				t.Fatal("phase not reached")
+			}
+			backupCode(t, err, "backup_unavailable")
+		})
+	}
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal("valid bundle refused on retry", err)
+	}
+}
+
+func TestValidationReferenceCancellationIsRetryable(t *testing.T) {
+	db := newRestoreFixture(t).store.DB()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, check := range []func(context.Context, sqlReader, map[string]Artifact, captureReleases) error{validateEvidenceReferences, validateObservationReferences} {
+		backupCode(t, check(ctx, db, nil, captureReleases{}), "backup_unavailable")
+	}
+	backupCode(t, validateSnapshotIdentity(ctx, db, Manifest{}), "backup_unavailable")
+	backupCode(t, validatePublicSiteIdentity(ctx, db), "backup_unavailable")
+	backupCode(t, validateJobUpdateIdentity(ctx, db), "backup_unavailable")
+	_, versionsErr := schemaVersionsMatch(ctx, db)
+	backupCode(t, versionsErr, "backup_unavailable")
+	_, _, err := readDomainVersions(ctx, db)
+	backupCode(t, err, "backup_unavailable")
 }
 
 func TestValidationDiagnosticsDeadlinePreservesError(t *testing.T) {

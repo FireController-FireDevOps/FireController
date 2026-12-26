@@ -250,7 +250,7 @@ func validatePublicSiteIdentity(ctx context.Context, db sqlReader) error {
  AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=1
  AND EXISTS (SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND name='slug' AND cid>=0 AND coll='BINARY')
 )`).Scan(&uniqueSlug) != nil || !uniqueSlug {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	return nil
 }
@@ -263,7 +263,7 @@ var jobUpdateSequence = regexp.MustCompile(`(?i)^CREATE\s+TABLE\s+(?:job_updates
 func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 	var definition sql.NullString
 	if db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=4096 THEN sql ELSE NULL END FROM sqlite_schema WHERE type='table' AND name='job_updates'`).Scan(&definition) != nil || !definition.Valid || !jobUpdateSequence.MatchString(definition.String) {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	// The generated opaque ID is independently unique; an index with extra
 	// columns, an expression, a partial predicate or another collation cannot
@@ -274,7 +274,7 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
  AND (SELECT count(*) FROM pragma_index_xinfo(i.name) WHERE key=1)=1
  AND EXISTS (SELECT 1 FROM pragma_index_xinfo(i.name) WHERE key=1 AND name='id' AND cid>=0 AND coll='BINARY')
 )`).Scan(&uniqueID) != nil || !uniqueID {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	return nil
 }
@@ -282,7 +282,7 @@ func validateJobUpdateIdentity(ctx context.Context, db sqlReader) error {
 func schemaVersionsMatch(ctx context.Context, db sqlReader) (bool, error) {
 	var version int
 	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version <= 0 {
-		return false, invalid()
+		return false, classifySnapshotCheck(ctx)
 	}
 	_, domainsMatch, err := readDomainVersions(ctx, db)
 	return version == core.SchemaVersion && domainsMatch, err
@@ -291,14 +291,14 @@ func schemaVersionsMatch(ctx context.Context, db sqlReader) (bool, error) {
 func readDomainVersions(ctx context.Context, db sqlReader) (map[string]int, bool, error) {
 	rows, err := db.QueryContext(ctx, `SELECT CASE WHEN length(CAST(key AS BLOB))<=128 THEN key END,CASE WHEN length(CAST(value AS BLOB))<=4096 THEN value END FROM metadata WHERE key LIKE 'schema:%' LIMIT 129`)
 	if err != nil {
-		return nil, false, invalid()
+		return nil, false, classifySnapshotCheck(ctx)
 	}
 	versions := map[string]int{}
 	for rows.Next() {
 		var key, value string
 		if rows.Scan(&key, &value) != nil || len(versions) >= 128 || !strings.HasPrefix(key, "schema:") || key == "schema:" {
 			rows.Close()
-			return nil, false, invalid()
+			return nil, false, classifySnapshotCheck(ctx)
 		}
 		n, e := strconv.Atoi(value)
 		if e != nil || n <= 0 || strconv.Itoa(n) != value {
@@ -310,7 +310,7 @@ func readDomainVersions(ctx context.Context, db sqlReader) (map[string]int, bool
 	err = rows.Err()
 	rows.Close()
 	if err != nil || len(versions) == 0 {
-		return nil, false, invalid()
+		return nil, false, classifySnapshotCheck(ctx)
 	}
 	history, err := restoreHistoryPresent(ctx, db)
 	if err != nil {
@@ -332,7 +332,7 @@ var ErrSnapshotSchemaOutdated = errors.New("backup snapshot uses older schema ve
 func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[string]int, error) {
 	var version int
 	if db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version) != nil || version <= 0 {
-		return nil, invalid()
+		return nil, classifySnapshotCheck(ctx)
 	}
 	versions, domainsMatch, err := readDomainVersions(ctx, db)
 	if err != nil {
@@ -388,11 +388,11 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 	var empty int
 	err = db.QueryRowContext(ctx, `SELECT 1 FROM receipts WHERE instance_id='' LIMIT 1`).Scan(&empty)
 	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, invalid()
+		return nil, classifySnapshotCheck(ctx)
 	}
 	status, err := readRecoveryStatus(ctx, db)
 	if err != nil || status.State == "inactive" && !allowInactive {
-		return nil, invalid()
+		return nil, classifySnapshotCheck(ctx)
 	}
 	return versions, nil
 }
@@ -546,7 +546,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		status, err := readRecoveryStatus(ctx, tx)
 		var count int
 		if err != nil || tx.QueryRowContext(ctx, `SELECT count(*) FROM restore_history`).Scan(&count) != nil || status.State == "coordination_active" && count >= maxRecoveryGenerations {
-			return invalid()
+			return classifySnapshotCheck(ctx)
 		}
 	}
 	if err := validateSnapshotIdentity(ctx, tx, m); err != nil {
@@ -555,32 +555,32 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	diagnostics.next(validationIntegrity)
 	integrity, err := tx.QueryContext(ctx, `PRAGMA integrity_check`)
 	if err != nil {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	n := 0
 	for integrity.Next() {
 		var result string
 		if integrity.Scan(&result) != nil || result != "ok" {
 			integrity.Close()
-			return invalid()
+			return classifySnapshotCheck(ctx)
 		}
 		n++
 	}
 	err = integrity.Err()
 	integrity.Close()
 	if err != nil || n != 1 {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationForeignKeys)
 	foreign, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
 	if err != nil {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	bad := foreign.Next()
 	err = foreign.Err()
 	foreign.Close()
 	if bad || err != nil {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationReviewHistory)
 	for _, check := range []struct {
@@ -837,7 +837,7 @@ func validateSnapshotIdentity(ctx context.Context, db sqlReader, m Manifest) err
 	var identity, key string
 	var sequence int64
 	if db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity) != nil || identity != m.SourceInstanceID || !instanceID.MatchString(identity) || db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key) != nil || !digest.MatchString(key) || db.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence) != nil || sequence != m.EventSequence {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	return nil
 }
@@ -919,7 +919,7 @@ func captureReleaseReadError(ctx context.Context, err error) error {
 func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,CASE WHEN length(CAST(body_json AS BLOB))<=2105344 THEN body_json ELSE NULL END,fingerprint FROM review_execution_evidence`)
 	if err != nil {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	defer rows.Close()
 	count := 0
@@ -934,7 +934,7 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 		var id, project, attempt, operation, fingerprint string
 		var body sql.NullString
 		if rows.Scan(&id, &project, &attempt, &operation, &body, &fingerprint) != nil {
-			return invalid()
+			return classifySnapshotCheck(ctx)
 		}
 		err := func() error {
 			if !body.Valid {
@@ -976,7 +976,7 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 		}
 	}
 	if rows.Err() != nil {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	return nil
 }
@@ -1088,7 +1088,7 @@ WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); er
 func validateObservationReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,CASE WHEN length(CAST(body_json AS BLOB))<=24576 THEN body_json ELSE NULL END FROM review_hosted_observations`)
 	if err != nil {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	defer rows.Close()
 	count := 0
@@ -1104,7 +1104,7 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 		var position, size int64
 		var body sql.NullString
 		if rows.Scan(&id, &project, &attempt, &operation, &position, &hash, &size, &body) != nil {
-			return invalid()
+			return classifySnapshotCheck(ctx)
 		}
 		err := func() error {
 			if !body.Valid {
@@ -1130,7 +1130,7 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 		}
 	}
 	if rows.Err() != nil {
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	return nil
 }

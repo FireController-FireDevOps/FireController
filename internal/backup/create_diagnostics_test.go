@@ -17,15 +17,19 @@ import (
 func creationLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var b bytes.Buffer
+	installDiagnosticHandler(t, slog.NewJSONHandler(&b, nil))
+	return &b
+}
+func installDiagnosticHandler(t *testing.T, handler slog.Handler) {
+	t.Helper()
 	old := slog.Default()
 	writer, flags := log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&b, nil)))
+	slog.SetDefault(slog.New(handler))
 	t.Cleanup(func() {
 		slog.SetDefault(old)
 		log.SetOutput(writer)
 		log.SetFlags(flags)
 	})
-	return &b
 }
 func phaseRecords(t *testing.T, b *bytes.Buffer) []map[string]any {
 	t.Helper()
@@ -126,14 +130,7 @@ func (w *immediateDiagnosticWriteError) Write([]byte) (int, error) {
 
 func TestCreationDiagnosticsImmediateSinkErrorPreservesRefusal(t *testing.T) {
 	sink := &immediateDiagnosticWriteError{}
-	old := slog.Default()
-	writer, flags := log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(sink, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(old)
-		log.SetOutput(writer)
-		log.SetFlags(flags)
-	})
+	installDiagnosticHandler(t, slog.NewJSONHandler(sink, nil))
 
 	// The nil context takes the preflight refusal without opening any path.
 	_, err := createBundleWithClock(nil, nil, "test-id", "test-source", "test-destination", time.Now, time.Since)
