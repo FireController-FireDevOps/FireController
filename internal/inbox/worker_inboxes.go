@@ -155,6 +155,9 @@ func readWorkerInboxes(ctx context.Context, tx *sql.Tx, project string) (workerI
 		if err := rows.Scan(&item.WorkerID, &item.Name, &item.Retired, &roles, &item.ActiveJobs, &item.JobsMovedAt); err != nil {
 			return out, err
 		}
+		if item.Retired {
+			roles = "" // A retired holder leaves the role vacant.
+		}
 		item.Roles = strings.Fields(roles)
 		at[item.WorkerID] = len(out.Items)
 		out.Items = append(out.Items, item)

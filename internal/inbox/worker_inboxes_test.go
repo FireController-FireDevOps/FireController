@@ -12,6 +12,7 @@ type workerInboxesView struct {
 	Items    []struct {
 		WorkerID     string `json:"worker_id"`
 		Name         string
+		Roles        []string
 		Questions    int
 		Messages     int
 		Notices      int
@@ -81,8 +82,25 @@ func TestWorkerPageMessagesAndInboxOrder(t *testing.T) {
 	for _, gone := range []string{"worker_missing", view.PeopleID} {
 		errorCode(t, f.request("POST", path, f.clientA, "", "gone-"+gone, map[string]string{"page": "worker", "page_id": gone, "question": "Hello?"}), http.StatusNotFound, "not_found")
 	}
+	if _, err := f.store.DB().Exec(`INSERT INTO project_roles VALUES(?,'coordinator',?,1,'someone','2026-12-23T00:00:00Z')`, f.a, f.sender); err != nil {
+		t.Fatal(err)
+	}
+	checkRoles := func(want []string) {
+		t.Helper()
+		for _, item := range list().Items {
+			if item.WorkerID == f.sender {
+				if !slices.Equal(item.Roles, want) {
+					t.Fatalf("held roles %v, want %v", item.Roles, want)
+				}
+				return
+			}
+		}
+		t.Fatal("missing worker")
+	}
+	checkRoles([]string{"coordinator"})
 	if _, err := f.store.DB().Exec(`INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,'2026-12-24T00:00:00Z','someone')`, f.a, f.sender); err != nil {
 		t.Fatal(err)
 	}
+	checkRoles(nil)
 	errorCode(t, f.request("POST", path, f.clientA, "", "retired", map[string]string{"page": "worker", "page_id": f.sender, "question": "Hello?"}), http.StatusConflict, "worker_retired")
 }
