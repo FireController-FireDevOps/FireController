@@ -61,8 +61,17 @@ func ValidRetainedRequiredCIAssessment(authority RequiredCheckAuthority, invento
 	if retained.State != "unproven" || retained.Reason != "ci_required_checks_unproven" {
 		return false
 	}
+	if len(retained.Checks) != len(current.Checks) {
+		return false
+	}
 	conservativeHold := false
-	for _, check := range retained.Checks {
+	for i, check := range retained.Checks {
+		// An older aggregate hold does not make a positive member safe. Both
+		// legacy reductions can omit current cross-run ambiguity, so every
+		// satisfied entry must still match the exact current positive witness.
+		if check.State == "satisfied" && check != current.Checks[i] {
+			return false
+		}
 		conservativeHold = conservativeHold || check.State == "unproven" && (check.Reason == "ci_check_ambiguous" || check.AppID > 0 && check.StatusID > 0 && check.Reason == "ci_status_origin_unproven")
 	}
 	if !conservativeHold {

@@ -647,3 +647,65 @@ func TestAssessRequiredCIOverlappingRerunRefusesSatisfiedCheckInMixedAssessment(
 		}
 	}
 }
+
+func TestValidRetainedRequiredCIAssessmentRejectsUnsupportedPositiveInLegacyHold(t *testing.T) {
+	for _, parentOnly := range []bool{false, true} {
+		t.Run(map[bool]string{false: "origin-hold", true: "parent-ambiguity"}[parentOnly], func(t *testing.T) {
+			f := requiredCIFixture()
+			f.Authority.Checks = append(f.Authority.Checks, RequiredCheck{Context: "lint", AppID: 401})
+			f.Inventory.Statuses = append(f.Inventory.Statuses, CICommitStatus{ID: 61, Context: "lint", AppID: 401, State: "success", CreatedAt: f.Inventory.ObservedAt, UpdatedAt: f.Inventory.ObservedAt})
+			if parentOnly {
+				lint := f.Inventory.Checks[0]
+				lint.ID, lint.AppID, lint.Name = 302, 401, "lint"
+				f.Inventory.Checks = append(f.Inventory.Checks, lint)
+				old := lint
+				old.ID, old.Conclusion = 303, "failure"
+				old.CompletedAt = old.CompletedAt.Add(-time.Hour)
+				old.StartedAt = old.CompletedAt.Add(-time.Minute)
+				f.Inventory.Checks = append(f.Inventory.Checks, old)
+				job := f.Attempts[0].Jobs[0]
+				job.ID, job.CheckRunID = 502, 302
+				f.Attempts[0].Jobs = append(f.Attempts[0].Jobs, job)
+			}
+			legacy, err := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, true, parentOnly, true)
+			wantLint := "ci_status_origin_unproven"
+			if parentOnly {
+				wantLint = "ci_check_ambiguous"
+			}
+			if err != nil || legacy.State != "unproven" || legacy.Checks[0].State != "satisfied" || legacy.Checks[1].Reason != wantLint {
+				t.Fatalf("legacy mixed fixture: %+v %v", legacy, err)
+			}
+			if parentOnly {
+				origin, _ := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, true, false, true)
+				if reflect.DeepEqual(origin, legacy) {
+					t.Fatal("fixture did not require parent-only fallback")
+				}
+			}
+			valid := func(value RequiredCIAssessment) bool {
+				return ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, value)
+			}
+			if !valid(legacy) {
+				t.Fatal("legitimate conservative hold with supported positive rejected")
+			}
+			older := f.Actions.Runs[0]
+			older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
+			older.CreatedAt = older.CreatedAt.Add(-time.Hour)
+			older.Conclusion = "failure"
+			f.Actions.Runs = append(f.Actions.Runs, older)
+			stillLegacy, err := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, true, parentOnly, true)
+			if err != nil || !reflect.DeepEqual(stillLegacy, legacy) {
+				t.Fatalf("legacy reducer did not reproduce unsupported member: %+v %v", stillLegacy, err)
+			}
+			current, err := f.assess()
+			if err != nil || current.State != "unproven" || current.Checks[0].Reason != "ci_later_rerun_unproven" {
+				t.Fatalf("current overlapping outcome: %+v %v", current, err)
+			}
+			if valid(legacy) {
+				t.Fatal("aggregate legacy hold hid unsupported positive build")
+			}
+			if !valid(current) {
+				t.Fatal("exact current conservative result rejected")
+			}
+		})
+	}
+}
