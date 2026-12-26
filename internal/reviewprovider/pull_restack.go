@@ -129,53 +129,79 @@ func (g *GitHub) DispatchWorkflow(ctx context.Context, repository, workflow, bra
 	return g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/workflows/"+url.PathEscape(workflow)+"/dispatches", nil, body, http.StatusNoContent, nil)
 }
 
-// RerunPullCI reruns a PR's newest run of one workflow for the exact head and
-// base, so the run's own check selection is made again. It is how the merge
-// gate starts the full race once a PR's reviews close: the light run on the
-// same comparison is rerun and now selects full. It reruns only a completed
-// run and reports started=false while that run is still going or when no
-// run matches. An empty base matches the PR's run on any base.
-func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, number int64, head, base string) (started bool, err error) {
-	if !validRepositorySelector(repository) || !validPullNumber(number) || !lowerCISHA(head) || base != "" && !lowerCISHA(base) ||
-		workflow == "" || strings.ContainsAny(workflow, "/?#%") {
+// RerunPullCI is the merge gate's exact-comparison rerun. The full-CI
+// runner additionally needs evidence of the run that reported its status.
+func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, number int64, head, base string) (bool, error) {
+	if !validPullCI(repository, workflow, number, head) || !lowerCISHA(base) {
 		return false, invalidSelector()
 	}
-	query := url.Values{"event": {"pull_request"}, "head_sha": {head}, "per_page": {"20"}, "page": {"1"}}
-	var page struct {
-		Runs []struct {
-			ID           int64  `json:"id"`
-			RunNumber    int64  `json:"run_number"`
-			Status       string `json:"status"`
-			Event        string `json:"event"`
-			HeadSHA      string `json:"head_sha"`
-			PullRequests []struct {
-				Number int64 `json:"number"`
-				Base   struct {
-					SHA string `json:"sha"`
-				} `json:"base"`
-			} `json:"pull_requests"`
-		} `json:"workflow_runs"`
-	}
-	if err := g.requestJSON(ctx, http.MethodGet, "/repos/"+repository+"/actions/workflows/"+url.PathEscape(workflow)+"/runs", query, nil, http.StatusOK, &page); err != nil {
+	page, err := g.pullCIRuns(ctx, repository, workflow, head)
+	if err != nil {
 		return false, err
 	}
-	var newest int64
-	var id int64
-	completed := false
+	var newest pullCIRun
 	for _, run := range page.Runs {
-		if run.Event != "pull_request" || run.HeadSHA != head || run.ID <= 0 || run.RunNumber <= newest {
-			continue
-		}
-		for _, pull := range run.PullRequests {
-			if pull.Number == number && (base == "" || pull.Base.SHA == base) {
-				newest, id, completed = run.RunNumber, run.ID, run.Status == "completed"
-			}
+		if run.matches(number, head, base, "") && run.RunNumber > newest.RunNumber {
+			newest = run
 		}
 	}
-	if id == 0 || !completed {
+	return g.rerunPullRun(ctx, repository, newest)
+}
+
+type pullCIRun struct {
+	ID           int64  `json:"id"`
+	RunNumber    int64  `json:"run_number"`
+	RunAttempt   int64  `json:"run_attempt"`
+	Path         string `json:"path"`
+	DisplayTitle string `json:"display_title"`
+	Status       string `json:"status"`
+	Event        string `json:"event"`
+	HeadSHA      string `json:"head_sha"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+	PullRequests []struct {
+		Number int64 `json:"number"`
+		Base   struct {
+			SHA string `json:"sha"`
+			Ref string `json:"ref"`
+		} `json:"base"`
+	} `json:"pull_requests"`
+}
+
+func (r pullCIRun) matches(number int64, head, base, ref string) bool {
+	if r.Event != "pull_request" || r.HeadSHA != head || r.ID <= 0 || r.RunNumber <= 0 {
+		return false
+	}
+	for _, pr := range r.PullRequests {
+		if pr.Number == number && pr.Base.SHA == base && (ref == "" || pr.Base.Ref == ref) {
+			return true
+		}
+	}
+	return false
+}
+
+type pullCIRunPage struct {
+	Total int         `json:"total_count"`
+	Runs  []pullCIRun `json:"workflow_runs"`
+}
+
+func validPullCI(repository, workflow string, number int64, head string) bool {
+	return validRepositorySelector(repository) && validPullNumber(number) && lowerCISHA(head) &&
+		workflow != "" && !strings.ContainsAny(workflow, "/?#%")
+}
+
+func (g *GitHub) pullCIRuns(ctx context.Context, repository, workflow, head string) (pullCIRunPage, error) {
+	query := url.Values{"event": {"pull_request"}, "head_sha": {head}, "per_page": {"20"}, "page": {"1"}}
+	var page pullCIRunPage
+	err := g.requestJSON(ctx, http.MethodGet, "/repos/"+repository+"/actions/workflows/"+url.PathEscape(workflow)+"/runs", query, nil, http.StatusOK, &page)
+	return page, err
+}
+
+func (g *GitHub) rerunPullRun(ctx context.Context, repository string, run pullCIRun) (bool, error) {
+	if run.ID <= 0 || run.Status != "completed" {
 		return false, nil
 	}
-	if err := g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/runs/"+strconv.FormatInt(id, 10)+"/rerun", nil, nil, http.StatusCreated, nil); err != nil {
+	if err := g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/runs/"+strconv.FormatInt(run.ID, 10)+"/rerun", nil, nil, http.StatusCreated, nil); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -212,31 +238,36 @@ func (g *GitHub) RemovePullLabel(ctx context.Context, repository string, number 
 	return err
 }
 
-// CommitStatusState is the newest state and description of one commit
-// status context on a commit, or empty when the commit has none.
-func (g *GitHub) CommitStatusState(ctx context.Context, repository, sha, statusContext string) (state, description string, err error) {
+// CommitStatus identifies both the result and the run that posted it.
+type CommitStatus struct {
+	Context     string  `json:"context"`
+	State       string  `json:"state"`
+	Description string  `json:"description"`
+	TargetURL   *string `json:"target_url"`
+	CreatedAt   string  `json:"created_at"`
+}
+
+// LatestCommitStatus returns the newest report for one context, or a zero
+// value when the commit has no such status.
+func (g *GitHub) LatestCommitStatus(ctx context.Context, repository, sha, statusContext string) (CommitStatus, error) {
 	if !validRepositorySelector(repository) || !lowerCISHA(sha) || !validLabel(statusContext) {
-		return "", "", invalidSelector()
+		return CommitStatus{}, invalidSelector()
 	}
-	var statuses []struct {
-		State       string `json:"state"`
-		Context     string `json:"context"`
-		Description string `json:"description"`
-	}
+	var statuses []CommitStatus
 	if err := g.getPages(ctx, "/repos/"+repository+"/commits/"+sha+"/statuses", &statuses); err != nil {
-		return "", "", err
+		return CommitStatus{}, err
 	}
 	// GitHub lists a commit's statuses newest first.
 	for _, status := range statuses {
 		if status.Context == statusContext {
 			switch status.State {
 			case "pending", "success", "failure", "error":
-				return status.State, status.Description, nil
+				return status, nil
 			}
-			return "", "", providerError("provider_invalid_response", "The provider returned an unknown commit status state.", 0, 0, false)
+			return CommitStatus{}, providerError("provider_invalid_response", "The provider returned an unknown commit status state.", 0, 0, false)
 		}
 	}
-	return "", "", nil
+	return CommitStatus{}, nil
 }
 
 // PullTestMerge is GitHub's current test merge for an open PR, or empty

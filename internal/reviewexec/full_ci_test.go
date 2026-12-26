@@ -314,3 +314,21 @@ func TestFullCIReopenStopsOverdueNotice(t *testing.T) {
 		t.Fatal("lost rerun guard")
 	}
 }
+
+func TestFullCIMissingRunKeepsLabelAndExplainsComparison(t *testing.T) {
+	f, _ := fullCIQueueFixture(t, 2)
+	target := FullCITarget{ProjectID: attemptProject, PullNumber: 2, Head: strings.Repeat("a", 40), Status: "Full CI", Label: "full-ci", ReviewsClosed: true, Rerun: true}
+	f.e.recordFullCI(fullCICandidate{target: target}, FullCIOutcome{Outcome: "no_run", State: "pending"}, nil, io.Discard)
+	if got := fullCIBlocked(time.Now()); len(got) != 0 {
+		t.Fatalf("warned before the existing deadline: %+v", got)
+	}
+	got := fullCIBlocked(time.Now().Add(3 * time.Hour))
+	if len(got) != 1 || got[0].Reason != "full_ci_not_started" || !strings.Contains(got[0].RestackConflict, "current head and base") {
+		t.Fatalf("missing comparison notice: %+v", got)
+	}
+	restacks.mu.Lock()
+	defer restacks.mu.Unlock()
+	if fullCI.labelled[fullCIPullKey(target.ProjectID, 2, target.Label)] != target.Head || !fullCI.last[fullCIKey(target.ProjectID, 2, target.Head, target.Status)].startedAt.IsZero() {
+		t.Fatal("lost the label or consumed the rerun")
+	}
+}

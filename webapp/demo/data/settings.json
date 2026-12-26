@@ -66,7 +66,7 @@
     "write_authority": {
       "project": "project_admin"
     },
-    "description": "Workflow file, for example ci.yml, whose newest completed run on a PR head FireController reruns once the PR's reviews close while the head's full-CI status (settings.review.full_ci_status) is still pending, after adding the full-CI label. Needs the label and status settings too. Empty turns this off.",
+    "description": "Workflow file, for example ci.yml. When reviews close, FireController adds the full-CI label and reruns the workflow run that reported pending for the current PR head and base. Needs the label and status settings too. Empty turns this off.",
     "default": "",
     "values": [],
     "scopes": [

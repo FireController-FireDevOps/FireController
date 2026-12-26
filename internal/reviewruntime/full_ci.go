@@ -2,6 +2,7 @@ package reviewruntime
 
 import (
 	"context"
+	"errors"
 	"regexp"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
@@ -11,16 +12,16 @@ import (
 // fullCIProvider is the GitHub surface the full-CI runner uses.
 type fullCIProvider interface {
 	Repository(context.Context, int64) (reviewprovider.Repository, error)
-	CommitStatusState(ctx context.Context, repository, sha, statusContext string) (state, description string, err error)
+	LatestCommitStatus(ctx context.Context, repository, sha, statusContext string) (reviewprovider.CommitStatus, error)
 	PullTestMerge(ctx context.Context, repository string, number int64) (string, error)
 	AddPullLabel(ctx context.Context, repository string, number int64, label string) error
 	RemovePullLabel(ctx context.Context, repository string, number int64, label string) error
-	RerunPullCI(ctx context.Context, repository, workflow string, number int64, head, base string) (bool, error)
+	RerunFullCI(ctx context.Context, repository, workflow string, number int64, head string, status reviewprovider.CommitStatus) (bool, error)
 }
 
 // NewFullCIRunner starts a PR head's full CI once its reviews close: while
 // the head's full-CI status is pending it adds the label, then reruns the
-// head's newest completed run of the workflow on any base. Once the status is
+// run that reported pending on this head and base. Once the status is
 // no longer pending, or the reviews reopen, it takes the label off a PR it
 // labelled. A finished status whose description names another test merge
 // ("merge <SHA>") than the PR's current one is stale: the base moved without
@@ -32,11 +33,12 @@ func NewFullCIRunner(provider fullCIProvider) reviewexec.FullCIRunner {
 		if err != nil {
 			return reviewexec.FullCIOutcome{}, err
 		}
-		state, description, err := provider.CommitStatusState(ctx, repo.FullName, t.Head, t.Status)
+		status, err := provider.LatestCommitStatus(ctx, repo.FullName, t.Head, t.Status)
 		if err != nil {
 			return reviewexec.FullCIOutcome{}, err
 		}
-		if named := statusMerge.FindStringSubmatch(description); named != nil && state != "" && state != "pending" {
+		state := status.State
+		if named := statusMerge.FindStringSubmatch(status.Description); named != nil && state != "" && state != "pending" {
 			current, err := provider.PullTestMerge(ctx, repo.FullName, t.PullNumber)
 			if err != nil {
 				return reviewexec.FullCIOutcome{}, err
@@ -57,7 +59,10 @@ func NewFullCIRunner(provider fullCIProvider) reviewexec.FullCIRunner {
 			if !t.Rerun {
 				return reviewexec.FullCIOutcome{Outcome: "waiting", State: state}, nil
 			}
-			started, err := provider.RerunPullCI(ctx, repo.FullName, t.Workflow, t.PullNumber, t.Head, "")
+			started, err := provider.RerunFullCI(ctx, repo.FullName, t.Workflow, t.PullNumber, t.Head, status)
+			if errors.Is(err, reviewprovider.ErrNoFullCIRun) {
+				return reviewexec.FullCIOutcome{Outcome: "no_run", State: state}, nil
+			}
 			if err != nil {
 				// The label was added successfully. Keep that fact for
 				// cleanup even when GitHub refused the rerun.

@@ -19,7 +19,7 @@ import (
 // PRs (for example stacked ones) marks such a head with a pending commit
 // status (settings.review.full_ci_status). Once the PR's reviews close,
 // FireController adds the full-CI label (settings.review.full_ci_label) and
-// reruns the head's newest completed run of the CI workflow
+// reruns the CI workflow that reported pending on this comparison
 // (settings.review.full_ci_workflow), which reads the label and runs the full
 // checks. It does this once per exact head; a new head whose reviews close
 // again gets its own run. The label comes off once the head's status is no
@@ -47,7 +47,8 @@ type FullCITarget struct {
 }
 
 // FullCIOutcome: started (label added, run rerun), waiting (label added; the
-// head's run is still going or there is none yet), not_pending (the status
+// head's run is still going), no_run (label added but no run could be tied
+// to this comparison's pending report), not_pending (the status
 // is set and not pending: the full checks already reported), no_status (the
 // head has no such status, so CI ran its full checks or has not reported),
 // unlabelled (the label was removed: the status is no longer pending, or the
@@ -235,7 +236,7 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 				Workflow: set.workflow, Label: set.label, Status: set.status, Labelled: labelled}
 			if seen {
 				wait := fullCIRecheck
-				if record.outcome == "waiting" || record.outcome == "started" || record.outcome == "failed" {
+				if record.outcome == "waiting" || record.outcome == "no_run" || record.outcome == "started" || record.outcome == "failed" {
 					wait = fullCIPendingRecheck
 				}
 				if record.outcome == "not_pending" && !labelled || now.Sub(record.at) < wait {
@@ -343,7 +344,7 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 	record := fullCI.last[key]
 	record.projectName, record.at = c.projectName, now
 	pull := fullCIPullKey(t.ProjectID, t.PullNumber, t.Label)
-	if outcome.Outcome == "waiting" || outcome.Outcome == "started" {
+	if outcome.Outcome == "waiting" || outcome.Outcome == "no_run" || outcome.Outcome == "started" {
 		fullCI.labelled[pull] = t.Head
 	}
 	if err != nil {
@@ -360,7 +361,7 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 	case "started":
 		record.startedAt = now
 		unreadDiagnostic(diagnostics, "Full CI on review close: labelled PR #%d (%s) %q and reran %s for head %s.", t.PullNumber, t.ProjectID, t.Label, t.Workflow, t.Head)
-	case "waiting":
+	case "waiting", "no_run":
 		if record.eligibleSince.IsZero() {
 			record.eligibleSince = now
 		}
@@ -403,7 +404,11 @@ func fullCIBlocked(now time.Time) []BlockedPull {
 		case record.outcome == "not_pending" || record.outcome == "no_status" || record.outcome == "unlabelled":
 			continue
 		case record.startedAt.IsZero() && !record.eligibleSince.IsZero() && now.Sub(record.eligibleSince) >= fullCIStartOverdue:
-			why := "its newest CI run on this head has not finished, or there is none"
+			if record.outcome == "no_run" {
+				text = fmt.Sprintf("Full CI not started (%s). FireController could not match the pending status to a run on this PR's current head and base. It will keep checking. Push a new commit to start checks on this comparison.", status)
+				break
+			}
+			why := "the CI run on this head has not finished"
 			if record.lastError != "" {
 				why = "GitHub refused: " + record.lastError
 			}

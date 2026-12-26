@@ -117,25 +117,12 @@ func TestRerunPullCIPicksTheExactCompletedRun(t *testing.T) {
 	}
 }
 
-// Full CI on review close reruns the PR's newest completed run on any base.
-func TestRerunPullCIAnyBase(t *testing.T) {
-	head, base, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	var reruns []string
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet:
-			_, _ = fmt.Fprintf(w, `{"workflow_runs":[
-{"id":11,"run_number":5,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]},
-{"id":13,"run_number":9,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[3]q}}]}]}`, head, base, other)
-		case r.Method == http.MethodPost:
-			reruns = append(reruns, r.URL.Path)
-			w.WriteHeader(http.StatusCreated)
-		}
-	}))
-	defer s.Close()
-	g := testGitHub(s, "synthetic-secret")
-	if started, err := g.RerunPullCI(t.Context(), "owner/repo", "ci.yml", 7, head, ""); err != nil || !started || len(reruns) != 1 || reruns[0] != "/repos/owner/repo/actions/runs/13/rerun" {
-		t.Fatal(started, err, reruns)
+func TestRerunPullCIRequiresBase(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("requested a run without a base") }))
+	defer server.Close()
+	g := testGitHub(server, "synthetic-secret")
+	if started, err := g.RerunPullCI(t.Context(), "owner/repo", "ci.yml", 7, candidateHead, ""); err == nil || started {
+		t.Fatal("empty base must never select a run", started, err)
 	}
 }
 
@@ -163,7 +150,7 @@ func TestPullLabelsAndCommitStatusState(t *testing.T) {
 				_, _ = w.Write([]byte("[" + strings.Repeat(`{"state":"success","context":"Other"},`, 99) + `{"state":"pending","context":"Other"}]`))
 				return
 			}
-			_, _ = w.Write([]byte(`[{"state":"success","context":"Other"},{"state":"pending","context":"Full CI","description":"Quick checks only on merge x."},{"state":"failure","context":"Full CI"}]`))
+			_, _ = w.Write([]byte(`[{"state":"success","context":"Other"},{"state":"pending","context":"Full CI","description":"Quick checks only on merge x.","target_url":"https://github.com/owner/repo/actions/runs/11","created_at":"2026-02-03T12:15:00Z"},{"state":"failure","context":"Full CI"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/pulls/7":
 			_, _ = w.Write([]byte(`{"state":"open","mergeable":true,"merge_commit_sha":"` + strings.Repeat("c", 40) + `"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/pulls/8":
@@ -197,11 +184,11 @@ func TestPullLabelsAndCommitStatusState(t *testing.T) {
 	if err := g.RemovePullLabel(t.Context(), "owner/repo", 7, "full ci"); err != nil {
 		t.Fatal("a label the PR lacks is no error", err)
 	}
-	if state, description, err := g.CommitStatusState(t.Context(), "owner/repo", sha, "Full CI"); err != nil || state != "pending" || description != "Quick checks only on merge x." {
-		t.Fatal("newest Full CI status", state, err)
+	if status, err := g.LatestCommitStatus(t.Context(), "owner/repo", sha, "Full CI"); err != nil || status.State != "pending" || status.Description != "Quick checks only on merge x." || status.TargetURL == nil || *status.TargetURL != "https://github.com/owner/repo/actions/runs/11" || status.CreatedAt != "2026-02-03T12:15:00Z" {
+		t.Fatal("newest Full CI status", status, err)
 	}
-	if state, _, err := g.CommitStatusState(t.Context(), "owner/repo", sha, "Missing"); err != nil || state != "" {
-		t.Fatal("unset context", state, err)
+	if status, err := g.LatestCommitStatus(t.Context(), "owner/repo", sha, "Missing"); err != nil || status.State != "" {
+		t.Fatal("unset context", status, err)
 	}
 	if err := g.AddPullLabel(t.Context(), "owner/repo", 7, " bad"); err == nil {
 		t.Fatal("padded label accepted")
