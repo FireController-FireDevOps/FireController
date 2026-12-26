@@ -28,7 +28,12 @@ func syntheticKey(i int) string { return fmt.Sprintf("k%09d", i) }
 
 func newSyntheticStore(t *testing.T, rows int) *Store {
 	t.Helper()
-	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "private"))
+	return newSyntheticStoreAt(t, rows, filepath.Join(t.TempDir(), "private"))
+}
+
+func newSyntheticStoreAt(t *testing.T, rows int, dir string) *Store {
+	t.Helper()
+	store, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +392,88 @@ func TestBackfillForegroundOneKeyFailureAllowance(t *testing.T) {
 			}
 		})
 	})
+}
+
+// A cursor that cannot survive the stored JSON encoding must fail the
+// transaction, even when the callback has already written rows or is done.
+func TestBackfillRejectsLossyCursorAndResumes(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		t.Run(fmt.Sprintf("done=%v", done), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "private")
+			store := newSyntheticStoreAt(t, 2, dir)
+			valid := (&syntheticBackfill{}).backfill(1)
+			if err := store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				_, _, err := backfillBatch(ctx, tx, valid, 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			markerKey := BackfillPrefix + valid.Name
+			var before string
+			if err := store.db.QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key=?`, markerKey).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			invalid := valid
+			invalid.Batch = func(ctx context.Context, tx *sql.Tx, after string, limit int) (string, int, bool, error) {
+				if after != syntheticKey(0) {
+					return "", 0, false, fmt.Errorf("unexpected cursor: %q", after)
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO synthetic_derived(id,square) VALUES(?,?)`, syntheticKey(1), 1)
+				return syntheticKey(1) + string([]byte{0xff}), 1, done, err
+			}
+			var failure *Error
+			err := store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				_, _, err := backfillBatch(ctx, tx, invalid, 1)
+				return err
+			})
+			if !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+				t.Fatalf("lossy cursor did not fail closed: %v", err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store, err = Open(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { store.Close() })
+			var after string
+			if err := store.db.QueryRowContext(t.Context(), `SELECT value FROM metadata WHERE key=?`, markerKey).Scan(&after); err != nil || after != before {
+				t.Fatalf("marker changed after failed batch and restart: %q, %v; prior %q", after, err, before)
+			}
+			var derived int
+			if err := store.db.QueryRowContext(t.Context(), `SELECT count(*) FROM synthetic_derived`).Scan(&derived); err != nil || derived != 1 {
+				t.Fatalf("failed batch wrote durable rows: %d, %v", derived, err)
+			}
+			if err := store.CompleteBackfills(t.Context(), []Backfill{valid}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.db.QueryRowContext(t.Context(), `SELECT count(*) FROM synthetic_derived`).Scan(&derived); err != nil || derived != 2 {
+				t.Fatalf("valid retry did not finish: %d, %v", derived, err)
+			}
+			if pending, _, err := BackfillPending(t.Context(), store.db, valid.Name); pending || err != nil {
+				t.Fatalf("valid retry left a marker: %v, %v", pending, err)
+			}
+		})
+	}
+}
+
+func TestBackfillMarkerRejectsLossyUnicodeButPreservesValidCursors(t *testing.T) {
+	for _, raw := range []string{`{"cursor":"` + string([]byte{0xff}) + `"}`, `{"cursor":"\uD800"}`, `{"cursor":"\uDC00"}`} {
+		var failure *Error
+		if _, err := decodeBackfillState(raw); !errors.As(err, &failure) || failure.Code != "schema_invalid" {
+			t.Fatalf("lossy marker accepted: %q, %v", raw, err)
+		}
+	}
+	for raw, want := range map[string]string{
+		`{"cursor":""}`:             "",
+		`{"cursor":"\uFFFD"}`:       "\uFFFD",
+		`{"cursor":"\uD83D\uDE00"}`: "\U0001F600",
+	} {
+		if got, err := decodeBackfillState(raw); err != nil || got.Cursor != want {
+			t.Fatalf("valid marker changed: %q, %q, %v", raw, got.Cursor, err)
+		}
+	}
 }
 
 // Startup refuses a marker this binary does not know or cannot read, and a
