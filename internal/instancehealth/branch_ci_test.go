@@ -270,6 +270,18 @@ func TestWatchedBranchCIAlertsOperators(t *testing.T) {
 	if got := branchIssues(); got[subject+"/open"].State != "open" {
 		t.Fatal("a red commit behind a running head cleared the issue", got)
 	}
+	// Do not step through a failed Actions read at the known red head
+	// and claim recovery from a much older green.
+	reader.parents[redder] = recovered
+	saved := reader.runs[redder]
+	delete(reader.runs, redder)
+	if err := m.Check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := branchIssues(); got[subject+"/open"].State != "open" {
+		t.Fatal("unreadable parent cleared the failure", got)
+	}
+	reader.runs[redder] = saved
 	reader.parents = map[string]string{runningHead: runningParent, runningParent: recovered, recovered: redder}
 	_ = m.Check(t.Context())
 	if got := branchIssues(); len(got) != 1 || got[subject+"/resolved"].State != "resolved" {

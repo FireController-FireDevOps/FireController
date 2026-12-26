@@ -80,6 +80,10 @@ func finishedAttempt(attempt reviewprovider.ActionsAttempt, run reviewprovider.A
 	return attempt.State == "complete" && attempt.Status == "completed" && attempt.RunAttempt == run.RunAttempt && attempt.Conclusion == run.Conclusion
 }
 
+func exactBranchActions(w core.ProjectBranchWatch, runs reviewprovider.ActionsHeadInventory, head string) bool {
+	return w.RepositoryID > 0 && runs.RepositoryID == w.RepositoryID && strings.EqualFold(runs.Repository, w.Repository) && runs.HeadSHA == head
+}
+
 // watchedPushChecks attributes only exact push evidence for this branch. The
 // check feed carries every attempt's jobs under one suite, so a rerun cannot be
 // judged by it. A rerun that passed is proved by the run itself, and one that
@@ -90,8 +94,7 @@ func finishedAttempt(attempt reviewprovider.ActionsAttempt, run reviewprovider.A
 func watchedPushChecks(ctx context.Context, reader BranchCIReader, inv reviewprovider.CIResultInventory, runs reviewprovider.ActionsHeadInventory, watch core.ProjectBranchWatch, branch, head string) (reviewprovider.CIResultInventory, bool) {
 	invChecks := inv.Checks
 	inv.Checks = nil
-	if watch.RepositoryID <= 0 || runs.RepositoryID != watch.RepositoryID ||
-		!strings.EqualFold(runs.Repository, watch.Repository) || runs.HeadSHA != head {
+	if !exactBranchActions(watch, runs, head) {
 		return inv, true
 	}
 	latest := map[int64]reviewprovider.ActionsHeadRun{}
@@ -199,10 +202,11 @@ type branchVerdict struct {
 	failed []string // sorted: the failure set compared between passes
 	// shown lists the same checks, earliest finished first: a failure that
 	// stops other jobs early (one source check, then every race shard) leads.
-	shown   []string
-	pending bool
-	checks  int
-	passed  bool
+	shown          []string
+	pending        bool
+	missingActions bool // an unreadable push cannot be skipped to reach older green
+	checks         int
+	passed         bool
 }
 
 // verdictOf judges the newest run of each check and the newest state of each
@@ -390,7 +394,7 @@ func (m *Monitor) branchCI(ctx context.Context, scan issueScan) finding {
 			}
 			state, had := states[subject]
 			record := judgedHead{w: w, branch: branch, head: head, before: state, had: had, problem: -1}
-			if len(v.failed) == 0 && (v.pending || !v.passed) && len(state.Failed) > 0 {
+			if !v.missingActions && len(v.failed) == 0 && (v.pending || !v.passed) && len(state.Failed) > 0 {
 				// A red branch whose head is still running: judge it by the
 				// newest finished commit behind the head instead.
 				if green, found := recoveredBehind(ctx, reader, w, branch, head, state.Green); found {
@@ -505,6 +509,7 @@ func headVerdict(ctx context.Context, reader BranchCIReader, w core.ProjectBranc
 		filtered, incomplete := watchedPushChecks(ctx, reader, inv, runs, w, branch, head)
 		v = verdictOf(filtered)
 		v.pending = v.pending || incomplete
+		v.missingActions = !exactBranchActions(w, runs, head)
 	}
 	return v, true
 }
@@ -521,7 +526,7 @@ func recoveredBehind(ctx context.Context, reader BranchCIReader, w core.ProjectB
 			return "", false
 		}
 		v, ok := headVerdict(ctx, reader, w, branch, parent)
-		if !ok || len(v.failed) > 0 {
+		if !ok || v.missingActions || len(v.failed) > 0 {
 			return "", false
 		}
 		if !v.pending && v.passed {
@@ -543,7 +548,7 @@ func newestGreenBehind(ctx context.Context, reader BranchCIReader, w core.Projec
 		if err != nil || parent == "" || parent == lastGreen || ctx.Err() != nil {
 			return "", false
 		}
-		if v, ok := headVerdict(ctx, reader, w, branch, parent); !ok {
+		if v, ok := headVerdict(ctx, reader, w, branch, parent); !ok || v.missingActions {
 			return "", false
 		} else if len(v.failed) == 0 && !v.pending && v.passed {
 			return parent, true
