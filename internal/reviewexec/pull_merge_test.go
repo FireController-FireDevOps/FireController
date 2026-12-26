@@ -187,6 +187,41 @@ func TestCIReviewCheckHoldsOnlyWhenEveryOtherRequiredCheckPassed(t *testing.T) {
 	}
 }
 
+func TestCIReviewCheckDoesNotHideOverlappingReruns(t *testing.T) {
+	const gate = reviewprovider.MergeGateContext
+	current := reviewprovider.ActionsHeadRun{ID: 80, WorkflowID: 100, RunNumber: 12, RunAttempt: 1, Event: "pull_request", Status: "completed", Conclusion: "success"}
+	older := current
+	older.ID, older.RunNumber, older.RunAttempt = 70, 11, 2
+	for _, tc := range []struct{ gate, status, conclusion, want string }{
+		{"failed", "queued", "", "required"},
+		{"pending", "completed", "failure", "required"},
+		{"failed", "completed", "success", "holding"},
+	} {
+		t.Run(tc.gate+"_"+tc.status+"_"+tc.conclusion, func(t *testing.T) {
+			retry := older
+			retry.Status, retry.Conclusion = tc.status, tc.conclusion
+			o := reviewprovider.CIObservation{
+				Authority: reviewprovider.RequiredCheckAuthority{State: "complete", Branch: "main", Checks: []reviewprovider.RequiredCheck{{Context: "build"}, {Context: gate}}},
+				Assessment: reviewprovider.RequiredCIAssessment{State: tc.gate, Checks: []reviewprovider.RequiredCIAssessmentCheck{
+					{Context: "build", State: "satisfied", CheckRunID: 300, RunID: 80},
+					{Context: gate, State: tc.gate},
+				}},
+				Actions: &reviewprovider.ActionsHeadInventory{Runs: []reviewprovider.ActionsHeadRun{retry, current}},
+			}
+			if got := ciReviewCheck(o, "main"); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if o.Assessment.State != tc.gate || o.Assessment.Checks[0].State != "satisfied" {
+				t.Fatal("display rewrote the assessment")
+			}
+			o.Actions.Runs[0].WorkflowID++
+			if got := ciReviewCheck(o, "main"); got != "holding" {
+				t.Fatalf("unrelated workflow affected display: %q", got)
+			}
+		})
+	}
+}
+
 func TestPullMergeReviewClosedNeedsReadableIncomingCount(t *testing.T) {
 	item := RoundProgressItem{Channels: []RoundProgressChannel{{Channel: "cli", Configured: true, Closed: true}}}
 	for _, test := range []struct {

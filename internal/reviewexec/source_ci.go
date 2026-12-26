@@ -360,6 +360,9 @@ func ciReviewCheck(o reviewprovider.CIObservation, baseRef string) string {
 	if others != 0 {
 		return "required" // Not every required check was judged.
 	}
+	if o.HasOverlappingRerun(reviewprovider.MergeGateContext) {
+		return "required"
+	}
 	return "holding"
 }
 

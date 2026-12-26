@@ -304,6 +304,35 @@ func validCIStateFacts(status, conclusion string, start, end time.Time) bool {
 	return true
 }
 
+// HasOverlappingRerun reports whether an apparently passing check other
+// than except still has a competing rerun. Failed and pending assessments
+// retain individual successes, so a display that singles out one blocker
+// must check the evidence behind the other checks separately.
+func (o CIObservation) HasOverlappingRerun(except string) bool {
+	if (o.Assessment.State != "failed" && o.Assessment.State != "pending") || o.Actions == nil || len(o.Actions.Runs) < 2 {
+		return false
+	}
+	selected := make(map[int64]bool)
+	for _, check := range o.Assessment.Checks {
+		if check.Context != except && check.State == "satisfied" && check.RunID != 0 {
+			selected[check.RunID] = true
+		}
+	}
+	// Each selected check already identifies its workflow's latest run.
+	latest := make(map[int64]ActionsHeadRun)
+	for _, run := range o.Actions.Runs {
+		if selected[run.ID] {
+			latest[run.WorkflowID] = run
+		}
+	}
+	for _, run := range o.Actions.Runs {
+		if overlappingNonPassingPRRerun(run, latest[run.WorkflowID]) {
+			return true
+		}
+	}
+	return false
+}
+
 // An Actions PR run records the broad pull_request event, not its action. A
 // newer run might be a real validation or only a metadata edit with a preserved
 // required gate. An older run's nonpassing rerun advancing during or after that
