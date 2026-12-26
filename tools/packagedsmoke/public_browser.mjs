@@ -49,6 +49,7 @@ try {
   // only a new selector and be refused; nothing else private may be requested.
   const adoption = /^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u;
   context.on('response', response => { const url = new URL(response.url()); if (url.origin === config.origin && adoption.test(url.pathname) && response.status() !== 401) privateRequests++; });
+  const headerChecks = [];
   context.on('request', request => {
     const url = new URL(request.url());
     if (url.origin !== config.origin) return;
@@ -60,7 +61,14 @@ try {
     }
     if (request.method() !== 'GET') pageWrites++;
     if (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/v1/public/')) privateRequests++;
-    if (url.pathname.startsWith('/api/v1/public/')) { publicReads++; if (url.pathname === publicPath + '/history') historyReads++; const headers = request.headers(); if (headers.authorization || headers.cookie || headers['x-fc-browser-session'] || headers['x-fc-worker'] || headers['x-fc-instance']) privateRequests++; }
+    if (url.pathname.startsWith('/api/v1/public/')) {
+      publicReads++;
+      if (url.pathname === publicPath + '/history') historyReads++;
+      // request.headers() leaves out Cookie.
+      headerChecks.push(request.allHeaders().then(headers => {
+        if (headers.authorization || headers.cookie || headers['x-fc-browser-session'] || headers['x-fc-worker'] || headers['x-fc-instance']) privateRequests++;
+      }, () => { privateRequests++; }));
+    }
   });
   const pendingGeometry = async target => {
     const shell = target.locator('.public-project-skeleton > .public-layout');
@@ -247,6 +255,7 @@ try {
   await page.goto(`${config.origin}/public/public-smoke/history/1?generation=${first.generation}`);
   await page.getByRole('heading', { name: 'Project unavailable', exact: true }).waitFor();
   need(await page.locator('.public-project').count() === 0);
+  await Promise.all(headerChecks);
   phase = 'privacy-final'; diagnostics = { page_errors: pageErrors, private_requests: privateRequests, page_writes: pageWrites, external_requests: external };
   need(pageErrors === 0 && privateRequests === 0 && pageWrites === 0 && external === 0);
   await context.close(); await browser.close(); browser = undefined; await server.close(); server = undefined;
