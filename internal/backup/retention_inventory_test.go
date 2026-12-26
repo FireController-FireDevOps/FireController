@@ -32,10 +32,89 @@ func TestRetentionReportAcceptsHostedCapturePrune(t *testing.T) {
 
 // A pass that failed at any step must not stop the next start or backup.
 func TestRetentionReportAcceptsEveryStepFailure(t *testing.T) {
-	for _, step := range []string{"review_history", "job_history", "receipts", "named_ci_watches", "diagnostics", "hosted_captures", "review_internals", "incremental_vacuum"} {
+	for _, step := range []string{"review_history", "job_history", "job_files", "receipts", "named_ci_watches", "diagnostics", "hosted_captures", "review_internals", "incremental_vacuum"} {
 		if !validRetentionReport(`{"started_at":"2026-12-04T10:38:31Z","finished_at":"2026-12-04T10:38:36Z","dry_run":false,"deleted":{},"error":"` + step + `_failed"}`) {
 			t.Fatal("report refused after a failed step", step)
 		}
+	}
+}
+
+// Exercise the actual writer. A dry run records zero counters even on an
+// empty table. A failed pass persists its report too. Both must stay usable.
+func TestJobFileRetentionPermitsBackupAndRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		dryRun             bool
+		wantError          string
+		deleted, remaining int64
+	}{
+		{"empty dry run", true, "", 0, 0},
+		{"pruned file", false, "", 1, 0},
+		{"failed deletion", false, "job_files_failed", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRestoreFixture(t)
+			ctx := t.Context()
+			db := f.store.DB()
+			if !tc.dryRun {
+				var id string
+				if err := db.QueryRow("SELECT id FROM jobs WHERE project_id=?", f.project).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				path := "/api/v1/projects/" + f.project + "/jobs/" + id
+				f.request(t, "POST", path+"/files", map[string]any{"caption": "Preview", "data": []byte("<!doctype html><title>Preview</title>")})
+				f.request(t, "PATCH", path, map[string]any{"expected_revision": 1, "status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}})
+			}
+			if tc.wantError != "" {
+				if _, err := db.Exec(`CREATE TRIGGER stop_prune BEFORE DELETE ON job_files BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := maintenance.Passes(f.store, f.dir, retention.Config{DryRun: tc.dryRun, ReviewHistory: retention.DefaultHistory,
+				JobHistory: retention.DefaultHistory, Receipts: retention.DefaultHistory, Diagnostics: retention.DefaultDiagnostics})
+			report, skipped, err := retention.RunPass(ctx, f.store, cfg, time.Now().UTC().Add(retention.JobFiles+time.Hour))
+			if skipped || (err != nil) != (tc.wantError != "") || report.Error != tc.wantError {
+				t.Fatal(report, skipped, err)
+			}
+			if tc.wantError != "" {
+				if _, err := db.Exec("DROP TRIGGER stop_prune"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if n, ok := report.Deleted["job_files"]; n != tc.deleted || (tc.dryRun && !ok) {
+				t.Fatal(report)
+			}
+			var left int64
+			if err := db.QueryRow("SELECT count(*) FROM job_files").Scan(&left); err != nil || left != tc.remaining {
+				t.Fatalf("remaining files = %d, want %d: %v", left, tc.remaining, err)
+			}
+			// Check the complete persisted report so a new counter, failure
+			// code or top-level field cannot silently diverge from the reader.
+			var raw string
+			if err := db.QueryRow("SELECT value FROM metadata WHERE key=?", retention.LastPassKey).Scan(&raw); err != nil || !validRetentionReport(raw) {
+				t.Fatalf("retention wrote an unreadable report %s: %v", raw, err)
+			}
+			if _, err := Inspect(ctx, restoreBundle(t, f).Path); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidateSource(ctx, f.dir); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := core.Open(ctx, f.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			if err := StartupGuard(ctx, reopened); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if validRetentionReport(`{"started_at":"2026-12-04T10:38:31Z","finished_at":"2026-12-04T10:38:36Z","dry_run":true,"deleted":{"unknown_files":1},"error":""}`) {
+		t.Fatal("unknown retention counter accepted")
 	}
 }
 
