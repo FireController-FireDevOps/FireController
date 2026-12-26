@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -97,7 +98,8 @@ func readConditionalSnapshot(file io.Reader, replay bool) (conditionalSnapshot, 
 	if (!legacy && snapshot.Version != conditionalSnapshotVersion) || snapshot.Count < 0 || snapshot.Count > conditionalMaxEntries {
 		return snapshot, nil, bad
 	}
-	if err := decode.Decode(nil); err != nil {
+	// Discard the value the scanner already read, without building it.
+	if err := decode.DecodeValue(reflect.Value{}); err != nil {
 		return snapshot, nil, err
 	}
 	slots := snapshotHeaderSlots
