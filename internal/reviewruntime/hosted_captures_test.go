@@ -406,7 +406,13 @@ func TestHostedCaptureEncodedAndObservationBudgets(t *testing.T) {
 	}
 	_, err := s.Save(context.Background(), id, r)
 	requireCaptureError(t, err, "validation_failed")
+	small := r.Snapshot.Reviews[0]
+	small.Body = "one"
 	r.Snapshot.Reviews = make([]reviewprovider.HostedReview, 10001)
+	for i := range r.Snapshot.Reviews {
+		small.ID = int64(i + 1)
+		r.Snapshot.Reviews[i] = small
+	}
 	_, err = s.Save(context.Background(), id, r)
 	requireCaptureError(t, err, "validation_failed")
 	entries, _ := os.ReadDir(root)
