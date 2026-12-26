@@ -93,7 +93,7 @@ def nonroot_workflow_steps(lines: list[str]) -> set[int]:
 
 
 def direct_step_run(lines: list[str], index: int) -> bool:
-    """Recognize only a direct run key of a job's steps sequence.
+    """Recognize a direct run key of a job's steps sequence, if not disabled.
 
     These workflows use simple block-style jobs and two-space step keys.
     Nested mappings (env/with/defaults), arbitrary lists, flow-style
@@ -126,7 +126,49 @@ def direct_step_run(lines: list[str], index: int) -> bool:
     if job is None or re.fullmatch(r' *[A-Za-z0-9_-]+: *(?:#.*)?', lines[job]) is None:
         return False
     jobs = parent(job)
-    return jobs is not None and indent(lines[jobs]) == 0 and key(lines[jobs], 'jobs')
+    if jobs is None or indent(lines[jobs]) != 0 or not key(lines[jobs], 'jobs'):
+        return False
+
+    def literal_false(value: str) -> bool:
+        # Actions evaluates the if scalar as an expression even without the
+        # interpolation delimiters. Strip YAML scalar quotes only, not
+        # expression-internal quotes (which have different truthiness).
+        scalar = re.split(r'\s+#', value, maxsplit=1)[0].strip()
+        if len(scalar) >= 2 and scalar[0] in ("'", '"') and scalar[-1] == scalar[0]:
+            scalar = scalar[1:-1].strip()
+        return re.fullmatch(r'false|\$\{\{\s*false\s*\}\}', scalar, re.IGNORECASE) is not None
+
+    def disabled(start: int, is_step: bool) -> bool:
+        level = indent(lines[start])
+        child_level = level + 2 if is_step else indent(lines[steps])
+        for i in range(start if is_step else start + 1, len(lines)):
+            line = lines[i]
+            if not line.strip() or line.lstrip().startswith('#'):
+                continue
+            if i != start and indent(line) <= level:
+                break
+            if i == start:
+                entry = re.sub(r'^ *- +', '', line)
+            elif indent(line) == child_level:
+                entry = line.strip()
+            else:
+                continue
+            condition = re.fullmatch(r"(?:if|'if'|\"if\"): *(.*)", entry)
+            if not condition:
+                continue
+            value = condition[1]
+            if re.fullmatch(r'[|>][+-]? *(?:#.*)?', value):
+                block = []
+                for body in lines[i + 1:]:
+                    if body.strip() and indent(body) <= child_level:
+                        break
+                    block.append(body.strip())
+                value = ' '.join(block)
+            if literal_false(value):
+                return True
+        return False
+
+    return not disabled(job, False) and not disabled(step, True)
 
 
 def workflow_commands(text: str) -> list[str]:

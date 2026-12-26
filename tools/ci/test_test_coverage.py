@@ -85,6 +85,52 @@ class TestCoverage(unittest.TestCase):
                 workflow.write_text(text, encoding='utf-8')
                 self.assertEqual(coverage.check(root), [])
 
+    def test_literal_disabled_workflow_steps_and_jobs_are_not_evidence(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({
+            'Makefile': 'check:\n\t' + direct + '\n',
+            '.github/workflows/w.yml': '',
+            'tools/a/test_x.py': '',
+        })
+        workflow = root / '.github/workflows/w.yml'
+        for command in (direct, 'make check'):
+            for condition in (
+                'if: false # disabled',
+                "'if': FALSE",
+                '"if": "false"',
+                "if: 'false'",
+                'if: ${{ false }}',
+                'if: "${{FALSE}}"',
+            ):
+                for text in (
+                    'jobs:\n  fixture:\n    ' + condition + '\n    steps:\n      - run: ' + command + '\n',
+                    'jobs:\n  fixture:\n    steps:\n      - run: ' + command + '\n    ' + condition + '\n',
+                    'jobs:\n  fixture:\n    steps:\n      - ' + condition + '\n        run: ' + command + '\n',
+                    'jobs:\n  fixture:\n    steps:\n      - run: |\n          ' + command + '\n        ' + condition + '\n',
+                ):
+                    with self.subTest(text=text):
+                        workflow.write_text(text, encoding='utf-8')
+                        problems = coverage.check(root)
+                        self.assertEqual(len(problems), 1, problems)
+                        self.assertIn('test_x.py is not run by CI', problems[0])
+            for text in (
+                'jobs:\n  fixture:\n    if: >-\n      ${{ false }}\n    steps:\n      - run: ' + command + '\n',
+                'jobs:\n  fixture:\n    steps:\n      - if: |\n          false\n        run: ' + command + '\n',
+            ):
+                with self.subTest(text=text):
+                    workflow.write_text(text, encoding='utf-8')
+                    self.assertEqual(len(coverage.check(root)), 1)
+            for text in (
+                'jobs:\n  fixture:\n    if: true\n    steps:\n      - if: ${{ always() }}\n        run: ' + command + '\n',
+                'jobs:\n  fixture:\n    env:\n      if: false\n    steps:\n      - run: ' + command + '\n        env:\n          if: false\n',
+                'jobs:\n  fixture:\n    steps:\n      - if: false\n        run: echo unused\n      - run: ' + command + '\n',
+                'jobs:\n  fixture:\n    if: false\n    steps:\n      - run: echo unused\n  enabled:\n    steps:\n      - run: ' + command + '\n',
+                "jobs:\n  fixture:\n    steps:\n      - if: ${{ 'false' }}\n        run: " + command + '\n',
+            ):
+                with self.subTest(text=text):
+                    workflow.write_text(text, encoding='utf-8')
+                    self.assertEqual(coverage.check(root), [])
+
     def test_discover_line_covers_its_folder(self):
         root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n", '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
