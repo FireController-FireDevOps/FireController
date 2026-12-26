@@ -560,7 +560,23 @@ func TestReviewHostedEvidenceRejectsChannelPublicationAndSourceMismatches(t *tes
 			first := v.Capture.Findings[0]
 			v.Capture.Findings = make([]client.ReviewEvidenceFinding, 101)
 			for i := range v.Capture.Findings {
-				v.Capture.Findings[i] = first
+				finding, source := first, *first.Source
+				finding.Finding = int64(i)
+				source.CommentID = int64(i + 21)
+				source.Fingerprint = fmt.Sprintf("%024x", i+1)
+				source.SourceKey = fmt.Sprintf("hosted-comment:%d:%s", source.CommentID, source.Fingerprint)
+				finding.Source = &source
+				v.Capture.Findings[i] = finding
+			}
+			boundary := *v
+			boundary.Capture.Findings = boundary.Capture.Findings[:100]
+			boundary.Capture.ReportedFindings = 100
+			data, err := json.Marshal(boundary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = readControlEvidenceWire(t, data); err != nil {
+				t.Fatalf("valid boundary was rejected: %v", err)
 			}
 			v.Capture.ReportedFindings = 101
 		},
