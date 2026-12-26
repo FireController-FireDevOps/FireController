@@ -538,7 +538,7 @@ func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verif
 	at := stamp(now)
 	for _, issue := range due {
 		if issue.NotifiedAt == "" {
-			sent, err := notify(ctx, tx, ops, issue, "open", noticeBody(issue, "issue opened"))
+			sent, err := notifyIssue(ctx, tx, ops, issue, "open", now)
 			if err != nil {
 				return err
 			}

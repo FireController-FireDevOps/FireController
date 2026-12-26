@@ -70,4 +70,15 @@ func TestOperatorReminderWithoutDeliveryKeepsBudgetAndSpacing(t *testing.T) {
 	check(0, 0, now)
 	poll(now.Add(reminderInterval))
 	check(1, 1, now.Add(reminderInterval))
+
+	// A report can commit before operators are available. The first notice
+	// on a later poll must carry the same evidence as immediate delivery.
+	exec(`INSERT INTO instance_health_issues(id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,
+		resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at)
+		VALUES('delayed','controller_fault','home/worker','warning','open',?,?,1,'fixture_failure','','','',0,'','','')`, opened, opened)
+	poll(now.Add(reminderInterval))
+	var count int
+	if err := store.DB().QueryRow("SELECT count(*) FROM inbox_messages WHERE body LIKE '%Likely cause:%'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("delayed fault notices with triage = %d: %v", count, err)
+	}
 }
