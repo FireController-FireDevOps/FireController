@@ -484,7 +484,7 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 	}
 	result := FindingRoutesPage{ProjectID: scope.ProjectID, PullNumber: targetPR, Items: []FindingRouteSummary{}}
 	err = e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		query := `SELECT id FROM (SELECT id,created_at FROM review_finding_routes WHERE project_id=?1 AND target_pull_number=?2 AND state='active' UNION ALL SELECT id,created_at FROM review_route_entries WHERE project_id=?1 AND target_pull_number=?2)`
+		query := `SELECT id,entry FROM (SELECT id,created_at,0 AS entry FROM review_finding_routes WHERE project_id=?1 AND target_pull_number=?2 AND state='active' UNION ALL SELECT id,created_at,1 FROM review_route_entries WHERE project_id=?1 AND target_pull_number=?2)`
 		args := []any{scope.ProjectID, targetPR}
 		if position != "" {
 			query += ` WHERE (created_at,id)<(?3,?4)`
@@ -496,13 +496,17 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 		if err != nil {
 			return err
 		}
-		var ids []string
+		type routeKey struct {
+			id    string
+			entry bool
+		}
+		var ids []routeKey
 		for rows.Next() {
-			var id string
-			if err = rows.Scan(&id); err != nil {
+			var key routeKey
+			if err = rows.Scan(&key.id, &key.entry); err != nil {
 				break
 			}
-			ids = append(ids, id)
+			ids = append(ids, key)
 		}
 		if err == nil {
 			err = rows.Err()
@@ -511,25 +515,22 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 		if err != nil {
 			return err
 		}
-		for i, id := range ids {
+		for i, key := range ids {
 			if i == limit {
 				result.HasMore = true
 				break
 			}
-			{
-				if isEntry, err := isRouteEntry(ctx, tx, scope.ProjectID, id); err != nil {
+			id := key.id
+			if key.entry {
+				r, err := readRouteEntry(ctx, tx, scope.ProjectID, id)
+				if err != nil {
 					return err
-				} else if isEntry {
-					r, err := readRouteEntry(ctx, tx, scope.ProjectID, id)
-					if err != nil {
-						return err
-					}
-					if r.TargetPullNumber != targetPR {
-						return routeStorageError()
-					}
-					result.Items = append(result.Items, FindingRouteSummary{ID: r.ID, Revision: r.Revision, Entry: true, Title: r.Title, SourcePullNumber: r.OriginPullNumber, TargetPullNumber: r.TargetPullNumber, Disposition: r.Disposition, HasFix: r.FixSHA != "", CreatedAt: r.CreatedAt})
-					continue
 				}
+				if r.TargetPullNumber != targetPR {
+					return routeStorageError()
+				}
+				result.Items = append(result.Items, FindingRouteSummary{ID: r.ID, Revision: r.Revision, Entry: true, Title: r.Title, SourcePullNumber: r.OriginPullNumber, TargetPullNumber: r.TargetPullNumber, Disposition: r.Disposition, HasFix: r.FixSHA != "", CreatedAt: r.CreatedAt})
+				continue
 			}
 			r, err := readFindingRoute(ctx, tx, scope.ProjectID, id)
 			if err != nil {
