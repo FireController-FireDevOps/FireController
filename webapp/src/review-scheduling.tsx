@@ -538,6 +538,11 @@ export function roundsOutcomeText(
   // A longer streak lets a lane that stopped early use the rest of its limit.
   if (stop === 'tapered' && !progress.closed && (change.streak ?? 0) > progress.dry && progress.maximum > taken)
     return `Reviews can start again, up to ${reviewCount(progress.maximum)} in total.`;
+  // The lane may already have the shorter streak. One that was given more
+  // reviews and hasn't finished any since runs one first. A lane still at its
+  // minimum could be that one, and the progress doesn't say.
+  if (!stop && change.streak !== undefined && progress.dry >= change.streak && progress.used >= progress.minimum)
+    return `Saving ${progress.used > progress.minimum ? 'stops' : 'may stop'} new reviews: already ${progress.dry} clean in a row.`;
 }
 
 /** Double-click selects the whole number, wherever in the box it lands. */
@@ -729,6 +734,7 @@ export function ReviewRoundsControl({
                 onDoubleClick={selectNumber}
                 min={current.maximum === '0' ? 0 : 1}
                 max={1000}
+                allowEmpty={current.maximum === ''}
                 value={maximum}
                 onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
                 shown={editEpoch > 0}

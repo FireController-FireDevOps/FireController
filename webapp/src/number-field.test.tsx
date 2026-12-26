@@ -26,6 +26,14 @@ it('gives phones two buttons and a native wheel, with nothing to type in', () =>
   expect(field('1')).toMatch(/aria-label="Decrease"[^>]*disabled/u);
   expect(field('9')).toMatch(/aria-label="Increase"[^>]*disabled/u);
   expect(field('')).toContain('<option value="" selected=""></option>');
+  // A box that may be empty steps back to empty, and keeps it on the wheel.
+  const optional = (value: string) =>
+    renderToStaticMarkup(
+      <PhoneNumberField label="Rounds" min={1} max={9} value={value} onChange={vi.fn()} allowEmpty />,
+    );
+  expect(optional('1')).toContain('<option value=""></option>');
+  expect(optional('1')).not.toContain('disabled');
+  expect(optional('')).toMatch(/aria-label="Decrease"[^>]*disabled/u);
   // Out of sight it carries only its own number.
   expect(field('4', false).match(/<option/gu)).toHaveLength(1);
 });
