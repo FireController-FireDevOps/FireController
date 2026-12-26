@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"time"
 
@@ -169,7 +170,7 @@ func blockedPullsFor(ctx context.Context, tx *sql.Tx, since time.Time, holds []s
 			}
 		}
 	}
-	if err = rows.Close(); err != nil {
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
 	var out []BlockedPull

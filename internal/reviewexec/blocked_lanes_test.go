@@ -51,3 +51,22 @@ func TestBlockedPullsOnlyWhileLaneOwesReview(t *testing.T) {
 		t.Fatalf("closed lane still blocks: %+v", got)
 	}
 }
+
+func TestBlockedPullsReportsInterruptedSelectionScan(t *testing.T) {
+	f := roundFixture(t)
+	// Fail as SQLite steps the cursor, after QueryContext succeeded.
+	f.store.DB().SetMaxOpenConns(1)
+	admissionSQL(t, f, `CREATE TEMP TABLE review_selection_decision_history AS
+		SELECT ?1 project_id,'cli' channel,1 sequence,'selection' phase,'9999' last_seen_at,0 value
+		UNION ALL SELECT ?1,'hosted',2,'selection','9999',-9223372036854775808`, attemptProject)
+	admissionSQL(t, f, `CREATE INDEX temp.selection_order ON review_selection_decision_history(project_id,channel)`)
+	admissionSQL(t, f, `ALTER TABLE temp.review_selection_decision_history ADD COLUMN body TEXT AS (abs(value)) VIRTUAL`)
+	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = BlockedPulls(t.Context(), tx, time.Now()); err == nil || !strings.Contains(err.Error(), "overflow") {
+		t.Fatalf("failed selection scan returned %v", err)
+	}
+}

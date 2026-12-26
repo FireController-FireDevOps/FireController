@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -146,7 +147,7 @@ func (e *Engine) ResolveRoutedThreads(ctx context.Context) int {
 			}
 			ids = append(ids, [2]string{project, id})
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		for _, pair := range ids {
@@ -241,7 +242,7 @@ func (e *Engine) ResolveSettledThreads(ctx context.Context) int {
 			}
 			found = append(found, r)
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		for _, r := range found {
