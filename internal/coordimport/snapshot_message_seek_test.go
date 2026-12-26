@@ -21,30 +21,35 @@ func TestSnapshotMessageMappingPageSeeksCompositeKey(t *testing.T) {
 	if err := EnsureSchema(ctx, store); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := store.DB().QueryContext(ctx, "EXPLAIN QUERY PLAN "+snapshotMessageMappingPageSQL, "project", "source", "middle")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var rangeSeek bool
-	for rows.Next() {
-		var id, parent, aux int
-		var detail string
-		if err := rows.Scan(&id, &parent, &aux, &detail); err != nil {
+	check := func(table, query string) {
+		t.Helper()
+		rows, err := store.DB().QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, "project", "source", "middle")
+		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasPrefix(detail, "SCAN coordination_import_messages") || strings.Contains(detail, "TEMP B-TREE") {
-			t.Fatalf("message page rescans or sorts: %s", detail)
+		defer rows.Close()
+		var rangeSeek bool
+		for rows.Next() {
+			var id, parent, aux int
+			var detail string
+			if err := rows.Scan(&id, &parent, &aux, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(detail, "SCAN "+table) || strings.Contains(detail, "TEMP B-TREE") {
+				t.Fatalf("%s page rescans or sorts: %s", table, detail)
+			}
+			rangeSeek = rangeSeek || strings.HasPrefix(detail, "SEARCH "+table) &&
+				strings.Contains(detail, "(project_id,source,source_key)>")
 		}
-		rangeSeek = rangeSeek || strings.HasPrefix(detail, "SEARCH coordination_import_messages") &&
-			strings.Contains(detail, "(project_id,source,source_key)>")
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !rangeSeek {
+			t.Fatal(table, "page did not seek all three cursor components")
+		}
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if !rangeSeek {
-		t.Fatal("message page did not seek all three cursor components")
-	}
+	check("coordination_import_messages", snapshotMessageMappingPageSQL)
+	check("coordination_import_records", snapshotJobMappingPageSQL)
 }
 
 func TestSnapshotMessageMappingPagePreservesBinaryCursorBoundaries(t *testing.T) {

@@ -16,6 +16,24 @@ type SnapshotReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// Put explicit BINARY collation on the cursor values so SQLite can seek the
+// unadorned indexed columns as one range without changing the ordering.
+const snapshotMappingPage = `
+WHERE (project_id,source,source_key)>(? COLLATE BINARY,? COLLATE BINARY,? COLLATE BINARY)
+ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`
+
+const snapshotJobMappingPageSQL = `SELECT
+	CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128 THEN project_id END,
+	CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200 THEN source END,
+	CASE WHEN typeof(source_key)='text' AND length(CAST(source_key AS BLOB))<=200 THEN source_key END,
+	CASE WHEN length(CAST(job_id AS BLOB))<=128 THEN job_id END,
+	import_revision,
+	CASE WHEN length(CAST(item_sha256 AS BLOB))=64 THEN item_sha256 END,
+	CASE WHEN length(CAST(source_sha256 AS BLOB))=64 THEN source_sha256 END,
+	CASE WHEN length(CAST(item_json AS BLOB))<=262144 THEN item_json END,
+	CASE WHEN length(CAST(created_at AS BLOB))<=64 THEN created_at END
+FROM coordination_import_records` + snapshotMappingPage
+
 // ValidateSnapshot checks provenance and original native rows, not current
 // equality: normal later edits must remain valid and must survive restore.
 func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
@@ -112,7 +130,7 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	}
 	lastProject, lastSource, lastKey := "", "", ""
 	for {
-		rows, err = db.QueryContext(ctx, `SELECT CASE WHEN typeof(project_id)='text' AND length(CAST(project_id AS BLOB))<=128 THEN project_id END,CASE WHEN typeof(source)='text' AND length(CAST(source AS BLOB))<=200 THEN source END,CASE WHEN typeof(source_key)='text' AND length(CAST(source_key AS BLOB))<=200 THEN source_key END,CASE WHEN length(CAST(job_id AS BLOB))<=128 THEN job_id END,import_revision,CASE WHEN length(CAST(item_sha256 AS BLOB))=64 THEN item_sha256 END,CASE WHEN length(CAST(source_sha256 AS BLOB))=64 THEN source_sha256 END,CASE WHEN length(CAST(item_json AS BLOB))<=262144 THEN item_json END,CASE WHEN length(CAST(created_at AS BLOB))<=64 THEN created_at END FROM coordination_import_records WHERE (project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY)>(?,?,?) ORDER BY project_id COLLATE BINARY,source COLLATE BINARY,source_key COLLATE BINARY LIMIT 25`, lastProject, lastSource, lastKey)
+		rows, err = db.QueryContext(ctx, snapshotJobMappingPageSQL, lastProject, lastSource, lastKey)
 		if err != nil {
 			return err
 		}
