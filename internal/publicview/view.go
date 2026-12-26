@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
@@ -55,6 +56,8 @@ type access struct {
 	// RepositoryPublic is whether anyone can read the repository, when a page asks.
 	RepositoryPublic bool
 	shown            shownJobs
+	// Resolves once while filtering a response, including every internal page.
+	workers func() (map[string]bool, error)
 }
 
 // shownJobs are the jobs that visitors may see. Any other job is hidden, also one
@@ -154,10 +157,10 @@ func jobsOn(a access, r *http.Request) bool {
 	return false
 }
 
-func trimJobs(ctx context.Context, s *Service, a access, r *http.Request, in object) error {
+func trimJobs(_ context.Context, _ *Service, a access, r *http.Request, in object) error {
 	status := r.URL.Query().Get("status")
 	if status == "completed" {
-		visible, err := s.visibleWorkers(ctx, a)
+		visible, err := a.workers()
 		if err != nil {
 			return err
 		}
@@ -267,8 +270,8 @@ UNION ALL SELECT pr.worker_id,'' FROM project_roles pr WHERE pr.project_id=?1 AN
 	return out, nil
 }
 
-func trimWorkers(ctx context.Context, s *Service, a access, _ *http.Request, in object) error {
-	visible, err := s.visibleWorkers(ctx, a)
+func trimWorkers(_ context.Context, _ *Service, a access, _ *http.Request, in object) error {
+	visible, err := a.workers()
 	if err != nil {
 		return err
 	}
@@ -276,8 +279,8 @@ func trimWorkers(ctx context.Context, s *Service, a access, _ *http.Request, in 
 	return nil
 }
 
-func trimWorker(ctx context.Context, s *Service, a access, _ *http.Request, in object) error {
-	visible, err := s.visibleWorkers(ctx, a)
+func trimWorker(_ context.Context, _ *Service, a access, _ *http.Request, in object) error {
+	visible, err := a.workers()
 	if err != nil {
 		return err
 	}
@@ -473,6 +476,11 @@ func (s *Service) fill(r *http.Request, wanted read, allowed access, path string
 			found, err = content{}, unavailable()
 		}
 	}()
+	// A list can require ten signed-in pages. Keep one set of worker
+	// decisions for this fill, separate from the incoming alias check.
+	allowed.workers = sync.OnceValues(func() (map[string]bool, error) {
+		return s.visibleWorkers(r.Context(), allowed)
+	})
 	if wanted.item != "" {
 		found.items, err = s.whole(r, wanted, allowed, path, query)
 		return found, err
