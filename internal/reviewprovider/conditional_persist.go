@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/gob"
 	"encoding/hex"
@@ -20,7 +21,15 @@ import (
 // snapshot only restores what a matching 304 may later confirm; it is never an
 // authority on its own and is not part of the backup inventory. Any doubt about
 // the file (version, credential, size, checksum) starts the cache empty.
-const conditionalSnapshotVersion = 1
+const conditionalSnapshotVersion = 2
+
+// A file size alone cannot bound the cost of a gob map of string slices.
+// Empty values take one wire byte, but each needs a string slot in memory.
+const (
+	snapshotMetadataBytes = 64 << 10
+	snapshotEntrySlots    = 4096
+	snapshotHeaderSlots   = conditionalMaxEntries * 128
+)
 
 // Bounded above the in-memory byte cap plus per-entry framing.
 const conditionalSnapshotMaxBytes = conditionalMaxBytes + conditionalMaxEntries*4096
@@ -30,13 +39,14 @@ const conditionalSnapshotMaxBytes = conditionalMaxBytes + conditionalMaxEntries*
 type conditionalSnapshot struct {
 	Version    int
 	Credential string
+	Count      int
 }
 
 type conditionalSnapshotEntry struct {
 	Key              string
 	ETag             string
 	Body             []byte
-	BodyCRC          uint32
+	BodyCRC          uint32 // Only legacy replies used by deploy replay.
 	Headers          http.Header
 	Used             uint64
 	ExpandedSize     int
@@ -51,26 +61,89 @@ func (g *GitHub) conditionalCredential() string {
 	return hex.EncodeToString(digest[:])
 }
 
-func readConditionalSnapshot(file io.Reader) (conditionalSnapshot, []conditionalSnapshotEntry, error) {
-	decoder := gob.NewDecoder(bufio.NewReader(io.LimitReader(file, conditionalSnapshotMaxBytes)))
+// Scan each gob value once without materializing its header collections.
+// Only a bounded record with little metadata may reach the map decoder.
+// Both decoders see exactly the same bytes, including gob type definitions.
+func readConditionalSnapshot(file io.Reader, replay bool) (conditionalSnapshot, []conditionalSnapshotEntry, error) {
 	var snapshot conditionalSnapshot
-	if err := decoder.Decode(&snapshot); err != nil {
+	bad := errors.New("conditional cache snapshot malformed or unsupported")
+	var wire bytes.Buffer
+	limited := &io.LimitedReader{R: io.TeeReader(file, &wire)}
+	input := bufio.NewReader(limited)
+	scan, decode := gob.NewDecoder(input), gob.NewDecoder(&wire)
+	checksum := crc32.NewIEEE()
+	remaining := conditionalSnapshotMaxBytes
+	read := func(value any, limit int) (int, error) {
+		limited.N = int64(min(remaining+1, limit) - input.Buffered())
+		err := scan.Decode(value)
+		// The scanner may read ahead. The second decoder reads a bytes.Buffer
+		// directly, so it consumes only the current value.
+		size := wire.Len() - input.Buffered()
+		if size < 0 || size > remaining || size > limit || err == io.EOF && size != 0 {
+			return 0, bad
+		}
+		if err == nil {
+			remaining -= size
+			checksum.Write(wire.Bytes()[:size])
+		}
+		return size, err
+	}
+	if _, err := read(&snapshot, snapshotMetadataBytes); err != nil {
 		return snapshot, nil, err
 	}
-	if snapshot.Version != conditionalSnapshotVersion {
-		return snapshot, nil, errors.New("conditional cache snapshot has another version")
+	// Replay can still check old bodies offline. Loading a cache for
+	// live requests would also have to trust the unverified ETag and URL.
+	legacy := replay && snapshot.Version == 1 && snapshot.Count == 0
+	if (!legacy && snapshot.Version != conditionalSnapshotVersion) || snapshot.Count < 0 || snapshot.Count > conditionalMaxEntries {
+		return snapshot, nil, bad
 	}
-	var entries []conditionalSnapshotEntry
-	for len(entries) < conditionalMaxEntries {
-		var entry conditionalSnapshotEntry
-		if err := decoder.Decode(&entry); err == io.EOF {
-			break
-		} else if err != nil {
+	if err := decode.Decode(nil); err != nil {
+		return snapshot, nil, err
+	}
+	slots := snapshotHeaderSlots
+	entries := make([]conditionalSnapshotEntry, 0, snapshot.Count)
+	for legacy || len(entries) < snapshot.Count {
+		var probe struct{ Body []byte }
+		n, err := read(&probe, githubMaxBody+snapshotMetadataBytes)
+		if legacy && err == io.EOF {
+			return snapshot, entries, nil
+		}
+		if err != nil || len(entries) >= conditionalMaxEntries || len(probe.Body) > githubMaxBody || n-len(probe.Body) > snapshotMetadataBytes {
+			return snapshot, nil, bad
+		}
+		entry := conditionalSnapshotEntry{Body: probe.Body}
+		if err := decode.Decode(&entry); err != nil {
 			return snapshot, nil, err
+		}
+		if !admitSnapshotHeaders(entry.Headers, &slots) {
+			return snapshot, nil, bad
 		}
 		entries = append(entries, entry)
 	}
+	// The final gob value checks the exact encoding of every preceding byte,
+	// including credential, keys, validators, headers and pagination flags.
+	want := checksum.Sum32()
+	var got uint32
+	if _, err := read(&got, 64); err != nil || got != want {
+		return snapshot, nil, bad
+	}
+	limited.N = 1 // Probe the file beyond the checksum, even at a record boundary.
+	if _, err := input.ReadByte(); err != io.EOF {
+		return snapshot, nil, bad
+	}
 	return snapshot, entries, nil
+}
+
+func admitSnapshotHeaders(headers http.Header, remaining *int) bool {
+	n := len(headers)
+	for _, values := range headers {
+		n += len(values)
+	}
+	if n > snapshotEntrySlots || n > *remaining {
+		return false
+	}
+	*remaining -= n
+	return true
 }
 
 // LoadConditional restores a snapshot written by SaveConditional and remembers
@@ -87,7 +160,7 @@ func (g *GitHub) LoadConditional(path string) int {
 		return 0
 	}
 	defer file.Close()
-	snapshot, entries, err := readConditionalSnapshot(file)
+	snapshot, entries, err := readConditionalSnapshot(file, false)
 	if err != nil || snapshot.Credential != g.conditionalCredential() {
 		return 0
 	}
@@ -98,7 +171,7 @@ func (g *GitHub) LoadConditional(path string) int {
 	cache := make(map[string]conditionalEntry, len(entries))
 	bytes := 0
 	for _, s := range entries {
-		if len(cache) >= conditionalMaxEntries || !strings.HasPrefix(s.Key, prefix) || s.ETag == "" || len(s.ETag) > 1024 || strings.ContainsAny(s.ETag, "\r\n") || s.Body == nil || crc32.ChecksumIEEE(s.Body) != s.BodyCRC || s.ExpandedSize < 0 || s.ExpandedSize > githubMaxBody || (!s.Compressed && len(s.Body) != s.ExpandedSize) {
+		if len(cache) >= conditionalMaxEntries || !strings.HasPrefix(s.Key, prefix) || s.ETag == "" || len(s.ETag) > 1024 || strings.ContainsAny(s.ETag, "\r\n") || s.Body == nil || s.ExpandedSize < 0 || s.ExpandedSize > githubMaxBody || (!s.Compressed && len(s.Body) != s.ExpandedSize) {
 			continue
 		}
 		if _, dup := cache[s.Key]; dup {
@@ -139,16 +212,15 @@ func (g *GitHub) SaveConditional() error {
 		return nil
 	}
 	entries := make([]conditionalSnapshotEntry, 0, len(g.cache))
+	slots := snapshotHeaderSlots
 	for key, entry := range g.cache {
-		if entry.body == nil {
+		// Leave room for gob field lengths and the first entry's type definitions.
+		if entry.body == nil || len(key)+conditionalSize(entry)-len(entry.body) > snapshotMetadataBytes/2 || !admitSnapshotHeaders(entry.headers, &slots) {
 			continue
 		}
 		entries = append(entries, conditionalSnapshotEntry{Key: key, ETag: entry.etag, Body: entry.body, Headers: entry.headers, Used: entry.used, ExpandedSize: entry.expandedSize, Compressed: entry.compressed, FullTerminalPage: entry.fullTerminalPage})
 	}
 	g.cacheMu.Unlock()
-	for i := range entries {
-		entries[i].BodyCRC = crc32.ChecksumIEEE(entries[i].Body)
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -158,10 +230,14 @@ func (g *GitHub) SaveConditional() error {
 	}
 	defer os.Remove(temp.Name())
 	writer := bufio.NewWriter(temp)
-	encoder := gob.NewEncoder(writer)
-	err = encoder.Encode(conditionalSnapshot{Version: conditionalSnapshotVersion, Credential: g.conditionalCredential()})
+	checksum := crc32.NewIEEE()
+	encoder := gob.NewEncoder(io.MultiWriter(writer, checksum))
+	err = encoder.Encode(conditionalSnapshot{Version: conditionalSnapshotVersion, Credential: g.conditionalCredential(), Count: len(entries)})
 	for i := 0; err == nil && i < len(entries); i++ {
 		err = encoder.Encode(&entries[i])
+	}
+	if err == nil {
+		err = encoder.Encode(checksum.Sum32())
 	}
 	if err == nil {
 		err = writer.Flush()

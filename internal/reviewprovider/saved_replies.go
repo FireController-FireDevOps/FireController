@@ -63,13 +63,13 @@ func ReadSavedReplies(ctx context.Context, path string) ([]SavedReplies, error) 
 		return nil, err
 	}
 	defer file.Close()
-	_, entries, err := readConditionalSnapshot(file)
+	snapshot, entries, err := readConditionalSnapshot(file, true)
 	if err != nil {
 		return nil, err
 	}
 	transport := &savedReplyTransport{replies: make(map[string]conditionalEntry, len(entries))}
 	for _, e := range entries {
-		if crc32.ChecksumIEEE(e.Body) == e.BodyCRC {
+		if snapshot.Version == conditionalSnapshotVersion || crc32.ChecksumIEEE(e.Body) == e.BodyCRC {
 			transport.replies[e.Key] = conditionalEntry{body: e.Body, headers: e.Headers, expandedSize: e.ExpandedSize, compressed: e.Compressed}
 		}
 	}
