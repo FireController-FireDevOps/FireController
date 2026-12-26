@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // wholeReplyWait is how long the start of a reply waits for its end, and
@@ -49,7 +51,12 @@ type wholeReply struct {
 }
 
 func (w *wholeReply) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-func (w *wholeReply) Header() http.Header         { return w.header }
+
+// BodyLimitResponseWriter forwards only the body limiter's native server hook.
+func (w *wholeReply) BodyLimitResponseWriter() http.ResponseWriter {
+	return core.BodyLimitResponseWriter(w.ResponseWriter)
+}
+func (w *wholeReply) Header() http.Header { return w.header }
 
 func (w *wholeReply) WriteHeader(status int) {
 	w.mu.Lock()

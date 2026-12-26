@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // Body limits on the proxy listener. Each handler has its own, usually lower,
@@ -35,7 +37,7 @@ func limitProxyBodies(next http.Handler) http.Handler {
 			return
 		}
 		if r.Body != nil && r.Body != http.NoBody {
-			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			r.Body = http.MaxBytesReader(core.BodyLimitResponseWriter(w), r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"golang.org/x/sys/unix"
@@ -38,34 +39,31 @@ func acquireDaemonLock(ctx context.Context, dataDir string) (release func(), wai
 		_ = f.Close()
 		return nil, false, unsafe
 	}
-	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err == nil {
-		return func() { _ = f.Close() }, false, nil
-	} else if !errors.Is(err, unix.EWOULDBLOCK) {
-		_ = f.Close()
-		return nil, false, unsafe
-	}
-	// Another daemon serves from this directory. Wait in a blocking lock so
-	// the handover starts the instant it exits; a cancelled wait leaves the
-	// goroutine to end with the process.
-	locked := make(chan error, 1)
-	go func() {
-		for {
-			err := unix.Flock(fd, unix.LOCK_EX)
-			if !errors.Is(err, unix.EINTR) {
-				locked <- err
-				return
+	shutdown := core.Fail("shutdown_requested", "The daemon stopped while waiting for the previous instance.", 503)
+	// Never leave a syscall waiting on an unowned descriptor after cancellation.
+	// A short nonblocking retry interval keeps handover prompt without retaining
+	// a goroutine or waiting for the old daemon to exit before releasing the fd.
+	const lockRetry = 10 * time.Millisecond
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			if ctx.Err() != nil {
+				_ = f.Close()
+				return nil, waited, shutdown
 			}
+			return func() { _ = f.Close() }, waited, nil
 		}
-	}()
-	select {
-	case err = <-locked:
-		if err != nil {
+		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
 			_ = f.Close()
-			return nil, true, unsafe
+			return nil, waited, unsafe
 		}
-		return func() { _ = f.Close() }, true, nil
-	case <-ctx.Done():
-		return nil, true, core.Fail("shutdown_requested", "The daemon stopped while waiting for the previous instance.", 503)
+		waited = waited || errors.Is(err, unix.EWOULDBLOCK)
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, waited, shutdown
+		case <-time.After(lockRetry):
+		}
 	}
 }
 

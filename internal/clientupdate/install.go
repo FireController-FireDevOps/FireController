@@ -135,7 +135,12 @@ func verifyRelease(directory, revision string) error {
 		return errors.New("the bundle is for another revision or platform")
 	}
 	for _, name := range binaries {
-		digest, err := fileDigest(filepath.Join(directory, "bin", name))
+		program := filepath.Join(directory, "bin", name)
+		info, err := os.Lstat(program)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0 {
+			return fmt.Errorf("the bundled %s is not a regular owner-executable file", name)
+		}
+		digest, err := fileDigest(program)
 		if err != nil || digest != manifest.BinarySHA256[name] {
 			return fmt.Errorf("the bundled %s does not match its recorded SHA-256", name)
 		}
@@ -161,8 +166,14 @@ func fileDigest(path string) (string, error) {
 
 // extract unpacks regular files and folders only, inside directory.
 func extract(ctx context.Context, archive io.Reader, directory string) error {
-	unzipped, err := gzip.NewReader(archive)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	unzipped, err := gzip.NewReader(localArchiveReader{ctx: ctx, reader: archive})
 	if err != nil {
+		if cancelled := ctx.Err(); cancelled != nil {
+			return cancelled
+		}
 		return errors.New("the bundle is not a gzip archive")
 	}
 	defer unzipped.Close()
@@ -174,7 +185,7 @@ func extract(ctx context.Context, archive io.Reader, directory string) error {
 		}
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return ctx.Err()
 		}
 		if err != nil {
 			return fmt.Errorf("the bundle archive is damaged: %w", err)
@@ -204,7 +215,9 @@ func extract(ctx context.Context, archive io.Reader, directory string) error {
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(file, reader)
+		// A single compressed entry can expand to almost the entire
+		// release limit. Check cancellation between decoded reads too.
+		_, err = io.Copy(file, localArchiveReader{ctx: ctx, reader: reader})
 		if closeErr := file.Close(); err == nil {
 			err = closeErr
 		}
@@ -311,8 +324,8 @@ func (i Installation) launcherReferences() map[string]bool {
 			var data []byte
 			switch {
 			case entry.Type()&os.ModeSymlink != 0:
-				// A launcher can pin a release directly. Inspect the link
-				// itself without following it into a program or directory.
+				// A launcher can pin a release directly. Inspect its link
+				// without opening a program or walking a linked directory.
 				target, err := os.Readlink(path)
 				if err != nil {
 					return nil
@@ -321,6 +334,12 @@ func (i Installation) launcherReferences() map[string]bool {
 					target = filepath.Join(filepath.Dir(path), target)
 				}
 				data = []byte(filepath.Clean(target) + "/")
+				// An intermediate launcher alias may hide the revision in
+				// the first link. Resolve its identity without walking into
+				// any linked directory; keep the literal reference as well.
+				if resolved, err := filepath.EvalSymlinks(path); err == nil {
+					data = append(data, []byte("\n"+resolved+"/")...)
+				}
 			case entry.Type().IsRegular():
 				if info, err := entry.Info(); err != nil || info.Size() > 16<<10 {
 					return nil

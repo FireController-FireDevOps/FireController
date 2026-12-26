@@ -698,3 +698,48 @@ func TestFinishPrioritizesBiggestChatOutsideBoundedHoldRoster(t *testing.T) {
 		})
 	}
 }
+
+func TestElapsedQuietGapBreaksCalmWithoutMonitorScan(t *testing.T) {
+	for _, gap := range []int{5, 10} {
+		t.Run(fmt.Sprint(gap), func(t *testing.T) {
+			var r Record
+			step(t, &r, 0, reading(20, 2000), true)
+			old := r.Episode.Started
+			first := r.Pending[0].ID
+			calm := reading(0, 5000)
+			calm.Answers = []Answer{{ID: first, Told: true}}
+			silent(t, step(t, &r, 1, calm, true))
+			remaining := r.Pending[0]
+			// step serializes the retained record between readings, including
+			// the controller-restart case where no monitor scan ran first.
+			returned := gap + 1
+			silent(t, step(t, &r, returned, reading(0, 5000), true))
+			if !r.Held() || r.Episode.Started != old ||
+				!r.Episode.Calm.Equal(start.Add(time.Duration(returned)*time.Minute)) ||
+				len(r.Pending) != 1 || r.Pending[0] != remaining {
+				t.Fatal("quiet gap did not renew calm without changing the episode", r)
+			}
+			silent(t, step(t, &r, returned+2, reading(0, 5000), true))
+			want(t, step(t, &r, returned+3, reading(0, 5000), true), "recovered")
+			if r.Held() || r.Episode != nil || len(r.Pending) != 2 {
+				t.Fatal("fresh calm did not recover the retained recipients", r)
+			}
+		})
+	}
+}
+
+func TestElapsedQuietGapBreaksStallWithoutMonitorScan(t *testing.T) {
+	var r Record
+	stall := reading(60, 5000) // not short of memory; stall counts only when lasting.
+	silent(t, step(t, &r, 0, stall, true))
+	// Exactly QuietAfter, without GoQuiet, must not count as lasting.
+	silent(t, step(t, &r, 5, stall, true))
+	if r.Held() || r.Episode != nil || !r.Stalling.Equal(start.Add(5*time.Minute)) {
+		t.Fatal("stale stall made the first returning report lasting", r)
+	}
+	silent(t, step(t, &r, 9, stall, true)) // gap just below QuietAfter remains continuous.
+	want(t, step(t, &r, 10, stall, true), "very short of memory", "kept stalling for 5 minutes")
+	if !r.Held() || r.State != Worse {
+		t.Fatal("fresh continuing stall did not start an episode", r)
+	}
+}

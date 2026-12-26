@@ -2,7 +2,10 @@ package main
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -11,6 +14,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
 // replyConnection posts to a real handover server. The caller may read the
@@ -403,5 +408,88 @@ func TestWholeReplyStreamingPreservesFinalTrailers(t *testing.T) {
 		response.Header.Get("X-Ordinary") != "initial" || response.Trailer.Get("X-Result") != "complete" ||
 		response.Trailer.Get("X-Late") != "late value" || response.Trailer.Get("X-Removed") != "" {
 		t.Fatalf("streamed trailer or header mismatch: body=%q headers=%v trailers=%v err=%v", rest, response.Header, response.Trailer, err)
+	}
+}
+
+func TestWholeReplyBodyLimitClosesUnfinishedChunkedUpload(t *testing.T) {
+	jsonHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := core.ReadJSON(w, r, &struct{}{}); err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		t.Error("oversized JSON accepted")
+	})
+	proxyHandler := limitProxyBodies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			var limitErr *http.MaxBytesError
+			if !errors.As(err, &limitErr) {
+				t.Errorf("unexpected proxy body error: %v", err)
+			}
+			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		t.Error("oversized proxy body accepted")
+	}))
+	for _, tc := range []struct {
+		name     string
+		handler  http.Handler
+		gzip     bool
+		size     int
+		status   int
+		wantBody string
+	}{
+		{"json", jsonHandler, false, (256 << 10) + 1, http.StatusBadRequest, "validation_failed"},
+		{"gzip-json", core.CompressJSON(jsonHandler), true, (256 << 10) + 1, http.StatusBadRequest, "validation_failed"},
+		{"proxy", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Model arrival on the external listener without relying on a non-loopback test interface.
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("192.0.2.1")}))
+			proxyHandler.ServeHTTP(w, r)
+		}), false, proxyBodyBytes + 1, http.StatusRequestEntityTooLarge, "body too large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(wholeReplies(tc.handler))
+			// The client deadline must precede any server-side body drain timeout.
+			server.Config.ReadTimeout = 15 * time.Second
+			server.Start()
+			defer server.Close()
+			conn, err := net.Dial("tcp", server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			accept := ""
+			if tc.gzip {
+				accept = "Accept-Encoding: gzip\r\n"
+			}
+			// Send only one chunk over the limit. Intentionally leave the upload open,
+			// omitting the terminating zero-size chunk and any remaining request data.
+			if _, err := fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n%s\r\n%x\r\n%s\r\n", accept, tc.size, strings.Repeat("x", tc.size)); err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("size-limit reply not delivered while upload remains open: %v", err)
+			}
+			defer resp.Body.Close()
+			var body io.Reader = resp.Body
+			if tc.gzip {
+				if resp.Header.Get("Content-Encoding") != "gzip" {
+					t.Fatal("response lost gzip encoding")
+				}
+				compressed, err := gzip.NewReader(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer compressed.Close()
+				body = compressed
+			}
+			data, err := io.ReadAll(body)
+			if err != nil || resp.StatusCode != tc.status || !resp.Close || !strings.Contains(string(data), tc.wantBody) {
+				t.Fatalf("size-limit response: status=%d close=%v body=%q err=%v", resp.StatusCode, resp.Close, data, err)
+			}
+		})
 	}
 }

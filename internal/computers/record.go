@@ -241,6 +241,15 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		notices = append(notices, Notice{Body: saw + " " + did})
 	}
 	gone := r.Seen
+	// A report may arrive after a quiet interval but before the monitor
+	// records silence (particularly after a controller restart). Neither
+	// calm nor stalling can be continuous across that unobserved interval.
+	if !gone.IsZero() && now.Sub(gone) >= QuietAfter {
+		r.Stalling = time.Time{}
+		if r.Episode != nil {
+			r.Episode.Calm = time.Time{}
+		}
+	}
 	r.Seen, r.Reading, r.StepsOn = now, report.Reading, steps
 	r.answered(report.Answers)
 	// A lost response can leave requests pending across a pause, retirement

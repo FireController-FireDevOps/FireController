@@ -54,10 +54,12 @@ type Failure struct {
 // reportTarget retains only the local profile reference and exact service
 // report identity. It never retains a credential or bearer.
 type reportTarget struct {
-	Binding    Binding `json:"binding"`
-	InstanceID string  `json:"instance_id"`
-	WorkerID   string  `json:"worker_id"`
-	Identity   string  `json:"identity"`
+	Binding       Binding `json:"binding"`
+	InstanceID    string  `json:"instance_id"`
+	WorkerID      string  `json:"worker_id"`
+	Identity      string  `json:"identity"`
+	Reference     string  `json:"reference,omitempty"`
+	ResolutionKey string  `json:"resolution_key,omitempty"`
 }
 
 // State is kept between checks by whichever program made the last one.
@@ -445,6 +447,10 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 	const kind = "controller_fault"
 	action := ""
 	switch {
+	case failure.ReportTarget != nil && failure.ReportTarget.ResolutionKey != "":
+		// A prior resolution may have committed even though its reply was
+		// lost. Reconcile that exact request before considering a new failure.
+		action = "resolved"
 	case failure.Attempts >= maxAttempts && !failure.Reported:
 		action = "open"
 	case failure.Attempts == 0 && (failure.Reported || failure.ReportTarget != nil):
@@ -471,7 +477,7 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		}
 		binding.ProfilesFile = path
 		context := service.Identity()
-		target = &reportTarget{Binding: binding, InstanceID: context.InstanceID, WorkerID: context.WorkerID, Identity: identity}
+		target = &reportTarget{Binding: binding, InstanceID: context.InstanceID, WorkerID: context.WorkerID, Identity: identity, Reference: reference}
 		// Persist before the first send: a lost reply cannot move this
 		// possibly open report to a different profile on the next check.
 		unlock, err := i.lockHelper()
@@ -506,11 +512,53 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		return
 	}
 	defer reportService.Close()
+	if target.Reference != "" {
+		reference = target.Reference
+	} else {
+		// Older bookkeeping can only recover the reference if the current
+		// candidate still proves the exact retained report identity.
+		identity, err := reportService.HealthReportIdentity(ctx, "", kind, reference)
+		if err != nil || identity != target.Identity {
+			log.Print("client update: retained health report reference unavailable; report remains pending")
+			return
+		}
+	}
 	detail := ""
 	if action == "open" {
 		detail = fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", failure.Revision, host, failure.Reason)
 	}
-	key := fmt.Sprintf("client-update-%s-%s-%d", action, machine[:12], time.Now().UnixNano())
+	key := fmt.Sprintf("client-update-%s-%s-%d", action, reference, time.Now().UnixNano())
+	if action == "resolved" {
+		// Store the exact reference and idempotency key before sending.
+		// A later helper rollback cannot erase the uncertain resolution.
+		unlock, err := i.lockHelper()
+		if err != nil {
+			log.Printf("client update: %v", err)
+			return
+		}
+		current := i.readState()
+		if current.Failure == nil || current.Failure.ReportTarget == nil || *current.Failure.ReportTarget != *target ||
+			(current.Failure.Attempts != 0 && target.ResolutionKey == "") {
+			unlock()
+			return
+		}
+		if target.ResolutionKey != "" {
+			key = target.ResolutionKey
+		} else {
+			candidate := *target
+			candidate.Reference, candidate.ResolutionKey = reference, key
+			current.Failure.ReportTarget = &candidate
+			err = writeJSON(i.statePath(), current)
+			if err == nil {
+				target = &candidate
+			}
+		}
+		unlock()
+		if err != nil {
+			log.Printf("client update: %v", err)
+			return
+		}
+	}
 	if _, err := reportService.ReportHealthIssueForIdentity(ctx, key, "", kind, action, detail, reference, target.Identity); err != nil {
 		log.Printf("client update: health report not sent: %v", err)
 		return
@@ -522,11 +570,12 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		log.Printf("client update: %v", err)
 		return
 	}
-	defer unlock()
 	current := i.readState()
 	if current.Failure == nil || current.Failure.ReportTarget == nil || *current.Failure.ReportTarget != *target {
+		unlock()
 		return
 	}
+	reopen := false
 	if action == "open" {
 		current.Failure.Reported = true
 	} else if current.Failure.Attempts == 0 {
@@ -534,9 +583,18 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 	} else {
 		current.Failure.Reported = false
 		current.Failure.ReportTarget = nil
+		reopen = current.Failure.Attempts >= maxAttempts
 	}
-	if err := writeJSON(i.statePath(), current); err != nil {
+	err = writeJSON(i.statePath(), current)
+	unlock()
+	if err != nil {
 		log.Printf("client update: %v", err)
+		return
+	}
+	if reopen {
+		// The old resolution is now settled. Report the newer exhausted
+		// failure using the current service, not the old report binding.
+		i.report(ctx, service, binding)
 	}
 }
 
