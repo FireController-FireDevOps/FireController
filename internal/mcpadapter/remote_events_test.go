@@ -208,7 +208,10 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	wake("event-refused-again", true, 1)
 
 	// A second grant makes the original implicit selection ambiguous.
-	if _, err := f.store.DB().Exec(`INSERT INTO connector_credentials SELECT credential_id,project_id,? FROM connector_event_subscriptions WHERE id=?`, f.sender, result["id"]); err != nil {
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO connector_credentials SELECT credential_id,project_id,? FROM connector_event_subscriptions WHERE id=?`, f.sender, result["id"])
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if out := rpc("events/unsubscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb"}}`); out["error"] == nil {
