@@ -27,7 +27,7 @@ const session = {
   controller: new AbortController(), actions: new BrowserActionMemory(), worker: null,
   api: {
     browserCapabilities: { allow_writes: true },
-    healthIssues: () => read('banner', list),
+    healthIssues: (_signal, _worker, _all, stuck = true) => read(stuck ? 'banner' : 'base', list),
     healthIssue: () => read('issue', issue),
     resolveHealthIssue: () => { throw new Error('Fixture must not submit the note'); },
   },
@@ -40,6 +40,7 @@ const issue = {
   first_seen_at: stamp, last_seen_at: stamp, occurrences: 1, reminders: 0, detail: 'Restore proof failed.',
 };
 const list = { ...empty, issues: [issue] };
+const baseKey = [...healthQueryKey(session), 'base'];
 const issueKey = [...healthQueryKey(session), 'issue', issue.id];
 function read(scope, value) {
   if (!detail) throw new Error('Unexpected fixture health fetch');
@@ -47,11 +48,14 @@ function read(scope, value) {
   return value;
 }
 client.setQueryData(key, detail ? list : empty);
-if (detail) client.setQueryData(issueKey, issue);
+if (detail) {
+  client.setQueryData(baseKey, list);
+  client.setQueryData(issueKey, issue);
+}
 window.refreshHealth = (scope, shouldFail) => {
   if (shouldFail) failed.add(scope);
   else failed.delete(scope);
-  return client.invalidateQueries({ queryKey: scope === 'banner' ? key : issueKey, exact: true });
+  return client.invalidateQueries({ queryKey: scope === 'base' ? baseKey : issueKey, exact: true });
 };
 window.pollHealth = state => client.setQueryData(key, state === 'hidden'
   ? { ...empty, visible: false, issues: [issue] }
@@ -146,14 +150,14 @@ test('keeps the same resolve input and its draft through temporary reads and rec
       assert.equal(await original.evaluate(node => node.isConnected), true);
     };
     for (const [scope, notice] of [
-      ['banner', 'Could not refresh health issues. Showing the last known list.'],
+      ['base', 'Could not refresh health issues. Showing the last known list.'],
       ['issue', 'Could not refresh this issue. Showing the last known details.'],
     ]) {
       await page.evaluate(value => window.refreshHealth(value, true), scope);
       await expect(page.getByText(notice, { exact: true })).toBeVisible();
       await assertDraft();
     }
-    for (const scope of ['banner', 'issue']) {
+    for (const scope of ['base', 'issue']) {
       await page.evaluate(value => window.refreshHealth(value, false), scope);
     }
     await expect(page.getByText(/Could not refresh/)).toHaveCount(0);

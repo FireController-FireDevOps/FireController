@@ -445,6 +445,7 @@ export function HealthPage() {
     queryKey: [...healthQueryKey(session), 'base'],
     queryFn: ({ signal }) => session.api.healthIssues(signal, session.worker?.id, false, false),
     staleTime: 60000,
+    refetchInterval: refreshEvery(120000),
     retry: retryOverloaded,
   });
   const decoration = useHealthBannerIssues(session);
