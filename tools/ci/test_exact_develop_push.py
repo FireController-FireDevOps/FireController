@@ -19,10 +19,12 @@ def job(**changes):
                  "head_sha": SHA, "status": "completed", "conclusion": "success"}, **changes)
 
 class ExactDevelopProof(unittest.TestCase):
-    def evaluate(self, runs, jobs, expected, repeat=None):
+    def evaluate(self, runs, jobs, expected, repeat=None, direct=None):
         calls = []
         def read(endpoint):
             calls.append(endpoint)
+            if endpoint.endswith("/actions/runs/201"):
+                return direct or next(item for item in runs if item["id"] == 201)
             if len(calls) == 2:
                 key, items = "jobs", jobs
             else:
@@ -45,6 +47,10 @@ class ExactDevelopProof(unittest.TestCase):
         ):
             self.evaluate(original, [job()], False, repeat=repeat)
 
+    def test_a_rerun_the_run_list_does_not_show_yet_is_refused(self):
+        for changed in ({"run_attempt": 3}, {"status": "in_progress", "conclusion": None}, {"head_sha": "b" * 40}):
+            self.evaluate([run(201, 8)], [job()], False, direct=run(201, 8, **changed))
+
     def test_only_current_own_verdict_qualifies(self):
         for changed in ({"run_attempt": 1}, {"head_sha": "b" * 40}, {"name": "stack-tip-validate"},
                         {"status": "in_progress"}, {"conclusion": "cancelled"}, {"conclusion": "failure"}):
@@ -64,7 +70,7 @@ class ExactBatchProof(unittest.TestCase):
     BRANCH = "claude/batch-test-7"
     NO_MAC = {"runner_id": 0, "steps": []}
 
-    def evaluate(self, runs=None, mac=None, validate="success", repeat=None, **other):
+    def evaluate(self, runs=None, mac=None, validate="success", repeat=None, direct=None, **other):
         runs = [run(201, 8, head_branch=self.BRANCH)] if runs is None else runs
         jobs = {name: {"conclusion": "success"} for name in proof.BATCH_JOBS}
         jobs |= {proof.MACOS: mac or {"conclusion": "success"}, "validate": {"conclusion": validate}}
@@ -78,6 +84,8 @@ class ExactBatchProof(unittest.TestCase):
             if "/jobs?" in endpoint:
                 self.assertIn("/actions/runs/201/attempts/2/jobs?", endpoint)
                 return {"total_count": len(jobs), "jobs": jobs}
+            if endpoint.endswith("/actions/runs/201"):
+                return direct or next(item for item in runs if item["id"] == 201)
             chosen = listings.pop(0)
             return {"total_count": len(chosen), "workflow_runs": chosen}
         return proof.exact_batch_push(SHA, read)
@@ -92,6 +100,10 @@ class ExactBatchProof(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.evaluate([dict(own, head_sha="b" * 40)])
         self.assertFalse(self.evaluate(repeat=[own, run(202, 9, head_branch=self.BRANCH)])[0])
+
+    def test_a_rerun_the_run_list_does_not_show_yet_is_refused(self):
+        rerun = run(201, 8, head_branch=self.BRANCH, run_attempt=3, status="queued", conclusion=None)
+        self.assertFalse(self.evaluate(direct=rerun)[0])
 
     def test_every_other_job_must_be_green(self):
         for changes in ({"conclusion": "failure"}, {"conclusion": None, "status": "in_progress"},

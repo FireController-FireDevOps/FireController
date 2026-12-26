@@ -59,6 +59,23 @@ CANONICAL_REPOSITORY_ID = 1418705294
 CANONICAL_CI_WORKFLOW_ID = 384212344
 
 
+def same_push_run(selected, current):
+    """Whether two reads show one run, at one attempt, in one state."""
+    return (
+        all(identifier(current[key]) for key in ("id", "run_number", "run_attempt"))
+        and all(current[key] == selected[key] for key in (
+            "id", "run_number", "run_attempt", "event", "head_branch",
+            "head_sha", "workflow_id", "status", "conclusion",
+        ))
+        and current["path"].partition("@")[0] == WORKFLOW
+        and all(
+            current[key]["id"] == CANONICAL_REPOSITORY_ID
+            and current[key]["full_name"].lower() == CANONICAL_REPOSITORY.lower()
+            for key in ("repository", "head_repository")
+        )
+    )
+
+
 def exact_develop_push_green(source, read):
     """Require a stable newest run and attempt across an exact validate job read."""
     if not sha(source):
@@ -109,9 +126,9 @@ def exact_develop_push_green(source, read):
     ):
         return False
     confirmed = newest_completed()
-    return confirmed is not None and all(
-        confirmed[key] == run[key] for key in ("id", "run_number", "run_attempt", "conclusion")
-    )
+    # GitHub's list of runs can lag behind a rerun, so read the run itself too.
+    return (confirmed is not None and same_push_run(run, confirmed)
+            and same_push_run(run, read(f"{repo}/actions/runs/{run_id}")))
 
 
 BATCH_BRANCH = re.compile(r"claude/batch-test-[A-Za-z0-9._-]+")
@@ -164,8 +181,9 @@ def exact_batch_push(source, read):
     if not unclaimed and (mac["conclusion"] != "success" or verdict is None or verdict["conclusion"] != "success"):
         return False, "not green in run %s: %s" % (run["id"], MACOS if mac["conclusion"] != "success" else "validate")
     confirmed = newest()
-    if confirmed is None or any(confirmed[key] != run[key] for key in ("id", "run_attempt")):
-        return False, "a newer run started; try again"
+    if (confirmed is None or not same_push_run(run, confirmed)
+            or not same_push_run(run, read(f"{repo}/runs/{run['id']}"))):
+        return False, "the run changed or a newer one started; try again"
     return True, "run %s passed%s" % (run["id"], "; let through without %s: no Mac was free" % MACOS if unclaimed else "")
 
 

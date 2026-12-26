@@ -233,6 +233,7 @@ def main(argv: list[str]) -> int:
         invalidate_heads(args.repository, uncertain, 'trigger pull changed or inventory incomplete')
         for head in uncertain:
             by_head.pop(head, None)
+    write_failed = False
     for head, pulls in sorted(by_head.items()):
         state, description, pin = evaluate_group(args.repository, head, pulls)
         if state == 'success':
@@ -244,11 +245,20 @@ def main(argv: list[str]) -> int:
                     state, description = 'failure', 'develop changed while checking this head'
             except READ_ERRORS:
                 state, description = 'failure', 'could not confirm current requirements for this head'
-        post(args.repository, head, state, description)
+        try:
+            post(args.repository, head, state, description)
+        except READ_ERRORS:
+            # Commit statuses are shared by head. One failed or uncertain
+            # POST must not leave every later head with its previous verdict.
+            # Never retry an uncertain mutation; leave this head for a later
+            # scan and keep the overall job observably failed.
+            write_failed = True
+            print(f"Could not update exact head {head[:12]}", file=sys.stderr)
+            continue
         for number, _, base in pulls:
             print(f"#{number} {head[:12]} into {base}: {state} ({description})")
     # The status carries the verdict; this job only fails on its own errors.
-    return int(bool(uncertain) or args.trigger_pull is not None and trigger is None)
+    return int(write_failed or bool(uncertain) or args.trigger_pull is not None and trigger is None)
 
 
 if __name__ == '__main__':

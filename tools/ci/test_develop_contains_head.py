@@ -117,6 +117,36 @@ class SharedHeadStatusTest(unittest.TestCase):
         self.main["state"] = "closed"
         self.assertEqual(self.evaluate([[self.develop]], None, 2)[:2], (0, "success"))
 
+    def test_one_failed_status_post_does_not_leave_later_stale_green(self):
+        second_head = "b" * 40
+        second = {**self.main, "head": {"sha": second_head, "repo": {"full_name": self.REPO}}}
+        pages = [[second, self.develop]]  # scan order is by head, not inventory order
+        statuses = {self.HEAD: "failure", second_head: "success"}
+        posts = []
+
+        def provider(*args):
+            if args[0] == "--paginate":
+                return pages
+            if args[0].endswith("/git/ref/heads/develop"):
+                return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": self.DEVELOP}}
+            if args[0] == f"repos/{self.REPO}/compare/{second_head}...{self.DEVELOP}?per_page=1":
+                return {**self.lacks, "base_commit": {"sha": second_head}}
+            if args[:2] == ("-X", "POST"):
+                head = args[2].rsplit("/", 1)[-1]
+                state = args[4].removeprefix("state=")
+                posts.append((head, state))
+                if head == self.HEAD:
+                    raise OSError("uncertain POST")
+                statuses[head] = state
+                return {}
+            self.fail(f"unexpected provider call {args}")
+
+        with patch.object(check, "gh", side_effect=provider):
+            result = check.main(["--repository", self.REPO])
+        self.assertEqual(result, 1)
+        self.assertEqual(posts, [(self.HEAD, "success"), (second_head, "failure")])
+        self.assertEqual(statuses, {self.HEAD: "failure", second_head: "failure"})
+
     def test_incomplete_or_ambiguous_selected_inventory_posts_failure(self):
         for pages in ([], [[self.main]], [[self.develop, self.develop]]):
             self.assertEqual(self.evaluate(pages, self.contains, 1)[:2], (1, "failure"))
