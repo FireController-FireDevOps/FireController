@@ -602,3 +602,68 @@ func TestSettledConditionalRejectsAmbiguousDateAndReplacedGeneration(t *testing.
 		t.Fatal("exact live matching 304 did not establish settlement")
 	}
 }
+
+func TestSettledConditionalFullTerminalPageRequiresLiveInventory(t *testing.T) {
+	const path = "/repos/owner/repo/actions/runs/1/attempts/1/jobs"
+	cutoff := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name                        string
+		count                       int
+		continues, legacy, reusable bool
+	}{
+		{name: "full-terminal", count: 100},
+		{name: "legacy-full-terminal", count: 100, legacy: true},
+		{name: "short-terminal", count: 99, reusable: true},
+		{name: "full-nonterminal", count: 100, continues: true, reusable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls, conditional atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if r.Header.Get("If-None-Match") != "" {
+					conditional.Add(1)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("Date", cutoff.Add(time.Minute).Format(http.TimeFormat))
+				w.Header().Set("ETag", `"stable"`)
+				total := tc.count
+				if tc.continues || n > 1 {
+					total++
+					w.Header().Set("Link", "<"+serverURL(r)+r.URL.Path+"?page=2&per_page=100>; rel=next")
+				}
+				body, _ := json.Marshal(map[string]any{"total_count": total, "jobs": make([]int, tc.count)})
+				_, _ = w.Write(body)
+			}))
+			defer server.Close()
+			g := testGitHub(server, "synthetic")
+			query := url.Values{"per_page": {"100"}, "page": {"1"}}
+			read := func() http.Header {
+				t.Helper()
+				_, headers, status, err := g.requestBytes(t.Context(), http.MethodGet, path, query, nil)
+				if err != nil || status != http.StatusOK {
+					t.Fatalf("status=%d err=%v", status, err)
+				}
+				return headers
+			}
+			read()
+			if tc.legacy {
+				for key, entry := range g.cache {
+					entry.fullTerminalPage, entry.terminalChecked = false, false
+					g.cache[key] = entry
+				}
+			}
+			_, _, ok := g.settledConditional(path, query, cutoff)
+			if ok != tc.reusable {
+				t.Fatalf("retained settlement=%t, want %t", ok, tc.reusable)
+			}
+			if !ok {
+				if h := read(); h.Get("Link") == "" || calls.Load() != 2 || conditional.Load() != 0 {
+					t.Fatal("full terminal page did not force a fresh successor witness", h, calls.Load(), conditional.Load())
+				}
+			} else if calls.Load() != 1 {
+				t.Fatal("settled short or nonterminal page performed an extra read")
+			}
+		})
+	}
+}
