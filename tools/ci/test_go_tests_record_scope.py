@@ -79,7 +79,9 @@ class RecordScopeTests(unittest.TestCase):
         package = P + "internal/big"
         record = {package: {"seconds":35.0,"tests":{"TestSlow":20.0,"TestA":5.0,"TestB":5.0,"TestC":5.0}}}
         declared = lambda p: {"TestSlow", "TestA", "TestB", "TestC", "TestAdded"}
-        packages, adjusted, skips, extra = GO.predeploy_split([package], record, [package], 10.0, True)
+        inventory = {package: declared(package)}
+        packages, adjusted, skips, extra = GO.predeploy_split(
+            [package], record, [package], 10.0, True, inventory, inventory)
         units = GO.units_for(packages, adjusted, 4, declared, package_skip=skips)
         names = {u["test"] for u in units if "test" in u}
         self.assertEqual(names, {"TestA", "TestB", "TestC", "TestAdded"})
@@ -88,7 +90,8 @@ class RecordScopeTests(unittest.TestCase):
         self.assertIn("TestSlow", remainder["remainder"])
         for call in GO.invocations(units, [], skips):
             self.assertIn("TestSlow", call["skip"])
-        plain, _, plain_skips, plain_units = GO.predeploy_split([package], record, [package], 10.0, False)
+        plain, _, plain_skips, plain_units = GO.predeploy_split(
+            [package], record, [package], 10.0, False, inventory, inventory)
         self.assertEqual(plain, [])
         self.assertEqual(plain_skips, {})
         self.assertEqual(plain_units, [{"package":package,"seconds":20.0,"test":"TestSlow"}])
