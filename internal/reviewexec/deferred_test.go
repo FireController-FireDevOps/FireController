@@ -54,7 +54,7 @@ func TestDeferredFindingClosesAndIsListedUntilRedecided(t *testing.T) {
 	// Later CLI reviews are told about a rejected finding, but not a major one.
 	adjudicationDecide(t, f, evidence.ID, "reject-1", got.Revision+1, 1, "rejected")
 	gaps, err := f.e.KnownRouteGaps(t.Context(), attemptProject, 2, 50)
-	if err != nil || len(gaps) != 2 || gaps[1].Title != evidence.Capture.Review.Findings[1].Title || gaps[0].Status != "decided not to fix" {
+	if err != nil || len(gaps) != 2 || gaps[1].Title != evidence.Capture.Review.Findings[1].Title || gaps[0].Status != rejectedStatus || gaps[1].Status != rejectedStatus {
 		t.Fatal(gaps, err)
 	}
 }
