@@ -259,18 +259,15 @@ var agentOnlyRoutes = map[string]string{
 	"GET reviews/selections/{selection_id}":           "by design: receipts for work an agent started; the PR page shows the outcome",
 	"GET reviews/source-refreshes/{refresh_id}":       "by design: receipts for work an agent started; the PR page shows the outcome",
 	"GET reviews/source/*":                            "by design: receipts for work an agent started; the PR page shows the outcome",
-	"GET map/imports/*":                               "by design: operator set-up and import tools",
 	"GET page-picture":                                "by design: gives agents a picture of a page the user already sees",
 }
 
 // oneSidedOperations are on only one of the CLI and MCP.
 var oneSidedOperations = map[string]string{
-	"PagePicture":             "by design: on a computer with the repository, tools/pageshot takes the picture itself",
-	"EnrollCISuccessNotices":  "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
-	"WatchCIWithFailedTests":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
-	"PreviewMapImport":        "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
-	"PreviewMapImportCompact": "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
-	"WatchCIWithFailedJobs":   "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
+	"PagePicture":            "by design: on a computer with the repository, tools/pageshot takes the picture itself",
+	"EnrollCISuccessNotices": "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
+	"WatchCIWithFailedTests": "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
+	"WatchCIWithFailedJobs":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
 }
 
 // websitePrefixes are projectRoute calls that build or compare a path prefix.

@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,7 +13,8 @@ import (
 // Historical bundles stay byte-identical during inspection and inactive restore;
 // opening an older artifact does not start the live approval backfill.
 func TestProjectMapEditorialBundleRetainsSectionsPositionsAndImportHistory(t *testing.T) {
-	f := mapImportRestoreFixture(t)
+	f := removedRecordsFixture(t)
+	projectmap.Register(f.handler.(*http.ServeMux), f.store, nil)
 	base := "/api/v1/projects/" + f.project + "/map/entries"
 	section := projectmap.Editable{Kind: "section", Title: "Narrative", Description: "# Literal Markdown <tag>", Position: 19}
 	created := f.request(t, "POST", base, section)

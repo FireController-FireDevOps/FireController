@@ -104,7 +104,6 @@ type invocation struct {
 	reviewImport        *reviewImportInvocation
 	subagentReview      *subagentReviewInvocation
 	reviewTransfer      *reviewTransferInvocation
-	mapImport           *mapImportInvocation
 	reviewRun           *reviewRunInvocation
 	rounds              *reviewRoundsInvocation
 	roundAdoption       *roundAdoptionInvocation
@@ -152,11 +151,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.ownerManagement != nil {
 		if err := prepareOwnerManagement(ctx, call.ownerManagement); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
-	if call.mapImport != nil {
-		if err := prepareMapImport(ctx, call.mapImport); err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
 	}
@@ -305,9 +299,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.rounds != nil {
 		return executeReviewRounds(requestCtx, ctx, service, call.rounds, stdout, stderr)
-	}
-	if call.mapImport != nil {
-		return executeMapImport(requestCtx, ctx, service, call.mapImport, stdout, stderr)
 	}
 	if call.publication != nil {
 		return executePublication(requestCtx, ctx, service, call.publication, stdout, stderr)
@@ -685,11 +676,6 @@ func parseInvocation(args []string) (invocation, bool) {
 			call.command = "help"
 			return call, validHelpOptions(call.options)
 		}
-	}
-	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
-		var ok bool
-		call.mapImport, ok = parseMapImport(call.subcommand, operationArgs)
-		return call, ok
 	}
 	if call.command == "publication" {
 		var ok bool

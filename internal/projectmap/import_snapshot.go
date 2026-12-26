@@ -95,7 +95,7 @@ func validateImportInventory(ctx context.Context, tx importInventoryReader) erro
 	return rows.Err()
 }
 func validateImportHistory(ctx context.Context, tx importInventoryReader, project, source string) error {
-	current, err := readImportRecord(ctx, tx, project, source, 0)
+	current, err := readImportRecord(ctx, tx, project, source)
 	if err != nil {
 		return err
 	}

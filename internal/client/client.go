@@ -812,7 +812,7 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	}
 	if status == http.StatusConflict {
 		switch result.Code {
-		case "import_preview_mismatch", "map_import_conflict":
+		case "import_preview_mismatch":
 			result.Message = "The selected content, destination or retained mapping differs from the preview."
 			result.Action = "Read the current destination and obtain a fresh preview of the selected input. Inspect it before applying with a new key. Recover any earlier uncertain apply using its original request, key and binding."
 		}

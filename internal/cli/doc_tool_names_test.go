@@ -173,7 +173,6 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"parseInvocation":               {{"", `call.command + " " + call.subcommand`, token.ILLEGAL}},
 		"ownerManagementOperation":      {{"", "operation", token.ILLEGAL}},
 		"lifecycleOperation":            {{"", "operation", token.ILLEGAL}},
-		"parseMapImport":                {{"map", "operation", token.ILLEGAL}},
 		"parseTracking":                 {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseSettings":                 {{"settings", "operation", token.ILLEGAL}},
 		"parseRoles":                    {{"roles", "operation", token.ILLEGAL}},

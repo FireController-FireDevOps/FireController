@@ -30,7 +30,6 @@ var commandDispatchSelectors = map[string]map[string]string{
 	"parseProfileSetup":             {"command": "profile "},
 	"parseProjectMap":               {`command + " " + operation`: ""},
 	"parseTracking":                 {`command + " " + operation`: ""},
-	"parseMapImport":                {"operation": "map "},
 	"parseNotes":                    {"operation": "notes "},
 	"parsePresentation":             {"operation": "presentation "},
 	"parsePublication":              {"operation": "publication "},

@@ -25,7 +25,6 @@ type existingManagementInput struct {
 	PullNumber       int64           `json:"pull_number,omitempty"`
 	Status           string          `json:"status,omitempty"`
 	ObligationID     string          `json:"obligation_id,omitempty"`
-	SourceKey        string          `json:"source_key,omitempty"`
 	TargetPullNumber *int64          `json:"target_pull_number,omitempty"`
 	Reason           string          `json:"reason,omitempty"`
 }
@@ -65,11 +64,6 @@ var existingManagementSpecs = []existingManagementSpec{
 	{"review_obligations_import_apply", "Apply the exact previewed carried-obligation batch with preview_sha256 and explicit key. Existing source conflicts and evidence requirements remain enforced. Requires project write and a valid project worker.", []string{"document", "preview_sha256", "idempotency_key"}, []string{"document", "preview_sha256", "idempotency_key"}, true, true},
 	{"review_obligation_retarget", "Change the receiving PR of one open carried route with expected_revision, explicit target_pull_number (zero means unassigned backlog), reason and key. Preserves original provenance and open status; no provider work or resolution. Findings/results cannot be retargeted.", []string{"obligation_id", "expected_revision", "target_pull_number", "reason", "idempotency_key"}, []string{"obligation_id", "expected_revision", "target_pull_number", "reason", "idempotency_key"}, true, true},
 	{"review_obligation_resolve", "Resolve one carried obligation using the native {expected_revision,reason,evidence} document and explicit key. Requires a real evidence-backed resolution; grants no review credit.", []string{"obligation_id", "document", "idempotency_key"}, []string{"obligation_id", "document", "idempotency_key"}, true, true},
-	{"map_import_preview", "Preview one strict prepared native project-map import, preserving source provenance and expected entry revisions. Does not apply.", []string{"document"}, []string{"document"}, false, false},
-	{"map_import_apply", "Apply the exact prepared native map-import document with preview_sha256 and explicit key; unchanged source mappings and entry CAS remain enforced.", []string{"document", "preview_sha256", "idempotency_key"}, []string{"document", "preview_sha256", "idempotency_key"}, true, true},
-	{"map_import_read", "Read the current prepared map-import record selected by its source_key.", []string{"source_key"}, []string{"source_key"}, false, false},
-	{"map_import_history", "Read one history page for the selected prepared map-import source_key; no automatic continuation.", []string{"source_key", "limit", "cursor"}, []string{"source_key"}, false, false},
-	{"map_import_revision_read", "Read one exact retained prepared map-import revision for source_key.", []string{"source_key", "revision"}, []string{"source_key", "revision"}, false, false},
 	{"review_queue_edit", "Apply the existing project-scoped queue edit document for selected metadata, explicit defunct/superseded retirement, reactivation or relative ordering. Requires project write. Requires expected_revision, repository_id and source inside document plus explicit key. Preserves evidence and execution policy; routine atomic removal uses review_queue_remove instead.", []string{"document", "idempotency_key"}, []string{"document", "idempotency_key"}, true, true},
 }
 
@@ -194,9 +188,6 @@ func parseExistingManagementArguments(name string, raw json.RawMessage) (*existi
 	if in.ObligationID != "" && client.ValidateAdoptionObligationID(in.ObligationID) != nil {
 		return nil, invalidArguments()
 	}
-	if _, ok := fields["source_key"]; ok && !client.ValidMapImportSourceKey(in.SourceKey) {
-		return nil, invalidArguments()
-	}
 	var err error
 	switch name {
 	case "presentation_replace":
@@ -246,10 +237,6 @@ func parseExistingManagementArguments(name string, raw json.RawMessage) (*existi
 		if err == nil {
 			a.resolution, err = client.NormalizeAdoptionObligationResolution(a.resolution)
 		}
-	case "map_import_preview":
-		err = client.ValidateMapImportDocument(in.Document)
-	case "map_import_apply":
-		err = client.ValidateMapImportApply(in.IdempotencyKey, in.PreviewSHA256, in.Document)
 	case "review_queue_edit":
 		err = client.ValidateReviewQueueEdit(in.IdempotencyKey, in.Document)
 	}
@@ -322,16 +309,6 @@ func executeExistingManagement(ctx context.Context, c *client.Client, a *existin
 		return c.RetargetAdoptionObligation(ctx, in.ObligationID, in.IdempotencyKey, a.retarget)
 	case "review_obligation_resolve":
 		return c.ResolveAdoptionObligation(ctx, in.ObligationID, in.IdempotencyKey, a.resolution)
-	case "map_import_preview":
-		return c.PreviewMapImport(ctx, in.Document)
-	case "map_import_apply":
-		return c.ApplyMapImport(ctx, in.IdempotencyKey, in.PreviewSHA256, in.Document)
-	case "map_import_read":
-		return c.MapImport(ctx, in.SourceKey)
-	case "map_import_history":
-		return c.MapImportHistory(ctx, in.SourceKey, page)
-	case "map_import_revision_read":
-		return c.MapImportRevision(ctx, in.SourceKey, in.Revision)
 	case "review_queue_edit":
 		return c.EditReviewQueue(ctx, in.IdempotencyKey, in.Document)
 	}

@@ -3,17 +3,17 @@ package removed
 import "testing"
 
 func TestRemovedFeaturesAreFoundByEveryOldName(t *testing.T) {
-	for _, name := range []string{"history_collection_read", "coordination_import_apply"} {
+	for _, name := range []string{"history_collection_read", "coordination_import_apply", "map_import_history"} {
 		if f, ok := Tool(name); !ok || f.Message() == "" || f.Action() == "" {
 			t.Error("tool not answered", name)
 		}
 	}
-	for _, c := range [][2]string{{"history", "collect"}, {"history", ""}, {"import", "preview"}} {
+	for _, c := range [][2]string{{"history", "collect"}, {"history", ""}, {"import", "preview"}, {"map", "import-apply"}} {
 		if _, ok := Command(c[0], c[1]); !ok {
 			t.Error("command not answered", c)
 		}
 	}
-	for _, path := range []string{"history/collections", "history/collections/one/pages", "coordination/imports", "coordination/imports/apply"} {
+	for _, path := range []string{"history/collections", "history/collections/one/pages", "coordination/imports", "coordination/imports/apply", "map/import/preview", "map/imports/a/history/1"} {
 		if _, ok := Path("/api/v1/projects/p/" + path); !ok {
 			t.Error("path not answered", path)
 		}
@@ -23,7 +23,7 @@ func TestRemovedFeaturesAreFoundByEveryOldName(t *testing.T) {
 			t.Error("live tool called removed", name)
 		}
 	}
-	for _, c := range [][2]string{{"jobs", "history"}, {"map", "list"}} {
+	for _, c := range [][2]string{{"jobs", "history"}, {"map", "list"}, {"reviews", "import-preview"}} {
 		if _, ok := Command(c[0], c[1]); ok {
 			t.Error("live command called removed", c)
 		}

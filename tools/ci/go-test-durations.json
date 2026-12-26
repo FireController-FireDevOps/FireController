@@ -168,7 +168,7 @@
    }
   },
   "internal/backup": {
-   "seconds": 2788.69,
+   "seconds": 2768.32,
    "tests": {
     "TestActivationCanceledHistoricalLookupRemainsUnavailable": 10.15,
     "TestActivationCannotBootstrapOrActivateOrdinaryInstallation": 4.99,
@@ -360,9 +360,6 @@
     "TestManagedUnregisteredBundleIsRegisteredByTheNextAttempt": 5.61,
     "TestManagedUnresolvedRetentionStopsGrowthOnlyAtBudget": 21.63,
     "TestManagedUnusableReceiptReadSelectsExactManifest": 0.01,
-    "TestMapImportBundlePreservesProvenanceOmissionsAndPrivateState": 7.1,
-    "TestMapImportBundleRejectsResealedMalformedProvenance": 8.07,
-    "TestMapImportBundleRejectsResealedSchemaDrift": 5.2,
     "TestMissingBackupVolumeSetsNothingAsideAndHoldsCreation": 7.02,
     "TestMissingKeeperIsSetAsideAndReplaced": 9.6,
     "TestMissingVolumeHoldsCreationWhenAllCopiesAreSetAside": 3.85,
@@ -537,7 +534,7 @@
    }
   },
   "internal/cli": {
-   "seconds": 195.64,
+   "seconds": 193.89,
    "tests": {
     "TestActionsDiagnosticCLIReadSelectorsAndOfflineHelp": 0.0,
     "TestActionsJobLogCLIExactDecimalInvocation": 0.0,
@@ -628,8 +625,6 @@
     "TestLocalHelpUsesBoundSelectorsWithoutConfigurationOrNetwork": 0.0,
     "TestMalformedUTF8CannotRepairIdentityBytes": 0.0,
     "TestManagementGroupHelpIsStructuredAndLocal": 0.01,
-    "TestMapImportCLIActualPrivateProfilePreviewLostResponseAndOutputRecovery": 1.72,
-    "TestMapImportCLIInvalidArgumentsAndPrivateFileBeforeCredentials": 0.01,
     "TestMessageWaitCommandExtendsOnlyExplicitWaitBudget": 7.48,
     "TestMessageWaitCommandQuietPublicDeliveryTimeoutAndCancellation": 2.79,
     "TestMessageWaitCommandRejectsBeforeProfileOrHTTP": 1.46,
@@ -652,7 +647,6 @@
     "TestOwnerReviewInboxOptionValues": 0.0,
     "TestOwnerReviewPrivateInputDiagnostics": 0.0,
     "TestPRFollowingCLIHelpValidationAndRealBoundPreferences": 1.72,
-    "TestPreparedImportApplyPreservesLiteralMutationKeys": 0.02,
     "TestPresentationCLICommittedMalformedReceiptFailedAndShortOutput": 1.54,
     "TestPresentationCLIFIFOExternallyBounded": 1.06,
     "TestPresentationCLIInvalidArgumentsAndPrivateFilesBeforeCredentials": 0.0,
@@ -810,7 +804,7 @@
    }
   },
   "internal/client": {
-   "seconds": 233.33,
+   "seconds": 224.5,
    "tests": {
     "TestActionsDiagnosticClientBoundPostDefaultsAndNoInvalidInputRequest": 0.0,
     "TestActionsDiagnosticClientDoesNotRetryProviderOrGatewayRefusal": 0.02,
@@ -1008,16 +1002,6 @@
     "TestListProjectsPreservesOpaqueResponseIdentityAndCursor": 0.0,
     "TestLostMutationResponseIsUnknownAndExactKeyRecoversWithoutRetry": 1.5,
     "TestMalformedMutationReceiptIsUnknownAndDeadlinesAreClassified": 0.12,
-    "TestMapImportClientActualServiceReplayHistoryAndManualConflict": 1.68,
-    "TestMapImportClientCollectedAtUTCYearParity": 0.03,
-    "TestMapImportClientLargePlanRefusalRemainsKnown": 4.98,
-    "TestMapImportClientLocalStrictPreflightAndNormalization": 0.22,
-    "TestMapImportClientPositiveRevisionDocumentRetryAndStaleRefusals": 1.73,
-    "TestMapImportClientRetainedReadIdentityShapeAndSinglePage": 0.03,
-    "TestMapImportClientRetainedReasonNeverWidensUpdateOrOtherStalePlan": 0.03,
-    "TestMapImportClientStrictPreviewReceiptsAndBoundPaths": 0.07,
-    "TestMapImportReceiptRespectsSubmittedRevisionGuards": 0.06,
-    "TestMapImportTimePreflightPreservesServerGuard": 0.0,
     "TestMessageEventClientRejectsMalformedOrUnscopedPages": 0.04,
     "TestMessageEventClientUsesBoundRoutesAndTypedPayloads": 0.0,
     "TestMessageReadsSelectedReplyInOneRequestWithoutThread": 2.3,
@@ -2523,15 +2507,11 @@
    }
   },
   "internal/projectmap": {
-   "seconds": 115.05,
+   "seconds": 51.67,
    "tests": {
-    "TestBatchedImportFactsSeekRequestedKeysWithoutStatistics": 12.24,
     "TestEditorialPageSQLProjectionBoundsBodiesBeforeDecoding": 0.02,
     "TestEditorialPageUsesPositionIndexWithoutSortingBodies": 1.48,
     "TestHistoryContinuationUsesRevisionIndexRange": 1.44,
-    "TestImportFingerprintIsolatesProjectAndInstance": 0.01,
-    "TestImportRecordReadsAuthenticV2Encoding": 0.0,
-    "TestImportRecordSQLProjectionBoundsStoredBytesBeforeDecoding": 0.03,
     "TestImportSQLProjectionsDoNotReturnOversizeBodies": 0.04,
     "TestJobWorkstreamIndependentRevisionCapturedMeaningAndReplay": 1.66,
     "TestJobWorkstreamScopeBadTargetsAndAtomicity": 1.7,
@@ -2539,30 +2519,6 @@
     "TestMapEditorialEmptyPage": 1.5,
     "TestMapEditorialOversizedStoredStateReturnsSafeUnavailableWithoutWrites": 6.77,
     "TestMapEditorialPagesFullBodiesAndReadConservation": 1.72,
-    "TestMapImportApplyRechecksConflictsAndRollsBackAllWrites": 2.25,
-    "TestMapImportApprovalMigrationRefusesHistoryGap": 1.89,
-    "TestMapImportConcurrentNewKeysCreateOnlyOneSourceMapping": 1.66,
-    "TestMapImportHTTPPreviewHashBindsInstanceAlone": 1.78,
-    "TestMapImportHashBindsActualWorkerAndPrincipal": 1.54,
-    "TestMapImportHistoryDistinguishesMissingCurrentPointer": 1.54,
-    "TestMapImportHistoryRejectsGapsAcrossPages": 3.56,
-    "TestMapImportLaterNoOpRetainsManualEntryAuthor": 1.69,
-    "TestMapImportLatestUpdatedDocumentNewKeyIsNarrowNoOp": 1.9,
-    "TestMapImportMembershipRefusesMissingSourceProofDuringUpgrade": 1.88,
-    "TestMapImportMissingLatestHistoryReturnsSafeUnavailableWithoutWrites": 2.13,
-    "TestMapImportOmittedBindingMustMatchApprovedRevision": 1.81,
-    "TestMapImportOversizedCapturedEntryHistoryReturnsSafeUnavailableWithoutWrites": 1.73,
-    "TestMapImportPlanQueriesDoNotGrowWithEntries": 2.12,
-    "TestMapImportPreviewBindsSourceRevisionAndKeepsOriginalReplay": 1.61,
-    "TestMapImportPreviewConservationNormalizationAndBinding": 1.82,
-    "TestMapImportPreviewNormalizesOnlyValidOffsets": 1.52,
-    "TestMapImportPreviewRejectsLossyCollectionTimestamp": 1.54,
-    "TestMapImportProvenanceOnlyRevisionAndChangedKeyConflict": 1.77,
-    "TestMapImportRetainedRetryRequiresEveryCapturedTarget": 1.67,
-    "TestMapImportSnapshotRejectsOmittedItemWithoutCatalog": 1.79,
-    "TestMapImportStableMappingProvenanceOmissionReplayAndHistory": 2.21,
-    "TestMapImportStoredNullRecordReturnsSafeUnavailableWithoutWrites": 5.5,
-    "TestMapImportStrictInputAuthorityAndNormalizedWireBounds": 2.46,
     "TestMapLifecycleStablePhasesReplayAndPrivacy": 1.88,
     "TestMapOptionalInputDefaultsAndWholeReplacement": 1.56,
     "TestMapOversizedStoredStateReturnsSafeUnavailableWithoutWrites": 3.08,
@@ -2575,8 +2531,7 @@
     "TestMapPositionCanonicalBytesHistoryAndExactReplay": 1.56,
     "TestMapSectionAndPositionValidation": 1.59,
     "TestMapSnapshotRejectsDamagedLogicalHistory": 10.8,
-    "TestMapValidationScopeAndReadConservation": 1.68,
-    "TestMappedImportRequiresExactCurrentImmutableState": 1.73
+    "TestMapValidationScopeAndReadConservation": 1.68
    }
   },
   "internal/publicsite": {

@@ -194,6 +194,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{"POST", "/api/v1/projects/index-project/reviews/attempts/synthetic/retained-recovery", token, "", 403},
 				{"POST", "/api/v1/projects/index-project/history/collections", token, "", 410}, // removed; older clients still ask
 				{"GET", "/api/v1/projects/index-project/coordination/imports", token, "", 410},
+				{"POST", "/api/v1/projects/index-project/map/import/preview", token, "", 410},
 				{"GET", "/api/v1/operator/deployment-drain", token, "", 403},
 				{"GET", "/api/v1/public/projects/not-published", token, "", 404},
 				{"GET", "/api/v1/public/projects/not-published", "", "", 404},
@@ -232,18 +233,4 @@ func TestDaemonRouteIndex(t *testing.T) {
 	if w.Code != 401 {
 		t.Fatalf("revoked credential: %d", w.Code)
 	}
-	// Import routes stay out of the catalogue, but the daemon still installs
-	// them behind authentication (from #228's selected-import route check).
-	for _, route := range []struct{ method, path string }{
-		{"POST", "map/import/preview"},
-		{"POST", "map/import"},
-		{"GET", "map/imports/source"},
-		{"GET", "map/imports/source/history"},
-		{"GET", "map/imports/source/history/1"},
-	} {
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest(route.method, "/api/v1/projects/index-project/"+route.path, nil))
-		if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
-			t.Fatalf("import route not installed behind authentication: %s %s status=%d", route.method, route.path, w.Code)
-		}
-	}}
+}

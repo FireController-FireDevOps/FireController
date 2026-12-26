@@ -24,7 +24,6 @@ func TestExistingManagementSchemasAndMalformedInputsStayLocal(t *testing.T) {
 		"presentation_replace":    `{"document":{},"idempotency_key":"chosen"}`,
 		"review_import_apply":     `{"document":{},"preview_sha256":"short","idempotency_key":"chosen"}`,
 		"review_obligations_list": `{"status":""}`,
-		"map_import_read":         `{"source_key":"../escape"}`,
 	} {
 		if _, err := parseExistingManagementArguments(name, []byte(raw)); err == nil {
 			t.Fatal("malformed native input accepted", name)

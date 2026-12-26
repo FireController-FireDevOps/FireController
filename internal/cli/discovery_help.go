@@ -13,7 +13,7 @@ var discoveryGroups = map[string]string{
 	"jobs":                      "create list assigned status read revision log history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question file-add file-read file-remove primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",
-	"map":                       "overview list read history revision create replace update import-preview import-apply import-read import-history import-revision",
+	"map":                       "overview list read history revision create replace update",
 	"items":                     "list read history revision create set link unlink upsert",
 	"milestones":                "list read history revision create set",
 	"presentation":              "read history revision replace",
@@ -265,25 +265,13 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "report":
 			args = "controller_fault --state open [--detail TEXT] [--reference ID] [--worker WORKER_ID] [--key KEY]"
 		}
-	case "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply", "map import-preview", "map import-apply":
+	case "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply":
 		out.Documentation = "docs/legacy-adoption.md"
 		semantics = "Privileged prepared import/transfer, not routine worker mutation. Preview validates without applying; apply retains source provenance and requires the exact preview fingerprint and explicit key. No provider acquisition or automatic review request. Preserve the exact file, fingerprint, key and binding after uncertain output."
 		args = "--file ABSOLUTE_PRIVATE_JSON_PATH"
 		if strings.HasSuffix(operation, "apply") {
 			args += " --preview HASH --key KEY"
-			if strings.HasPrefix(operation, "map ") {
-				args = "--file ABSOLUTE_PRIVATE_JSON_PATH --preview-sha256 HASH --key KEY"
-			}
 		}
-	case "map import-read", "map import-history", "map import-revision":
-		args, semantics = "SOURCE_KEY", "Read retained map-import provenance without applying or acquiring source data."
-		if operation == "map import-history" {
-			args += " [--limit N] [--cursor CURSOR]"
-		}
-		if operation == "map import-revision" {
-			args += " REVISION"
-		}
-		out.Documentation = "docs/map-import.md"
 	case "reviews queue-edit":
 		args, semantics = "--file ABSOLUTE_PRIVATE_JSON_PATH --key KEY", "Project-write selected queue metadata/order edit. Preserves omitted entries and retained review history; no provider refresh or review request. Retain the exact file, key and binding after uncertain output."
 		out.Documentation = "docs/review-workspace.md"

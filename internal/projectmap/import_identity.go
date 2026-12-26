@@ -6,8 +6,6 @@ import (
 	"errors"
 )
 
-const insertImportIdentity = `INSERT INTO project_map_import_identities(project_id,source_key,item_key,entry_id) VALUES(?,?,?,?)`
-
 type importIdentityReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
@@ -26,8 +24,6 @@ func readImportIdentity(ctx context.Context, q importIdentityReader, project, so
 	}
 	return id, true, nil
 }
-
-const insertImportMembership = `INSERT INTO project_map_import_membership(project_id,source_key,item_key,entry_id,source_revision) VALUES(?,?,?,?,?)`
 
 func readImportMembership(ctx context.Context, q importIdentityReader, project, source, key string) (string, int64, bool, error) {
 	var id string

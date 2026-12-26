@@ -59,7 +59,7 @@ func TestMapEditorialOversizedStoredStateReturnsSafeUnavailableWithoutWrites(t *
 			if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE project_map_entries SET state_json=? WHERE project_id=? AND id=?`, string(raw), f.project, target.ID); err != nil {
 				t.Fatal(err)
 			}
-			before := f.importState()
+			before := f.storedState()
 			w = f.call("GET", path, f.reader, "", nil)
 			if w.Code != 503 {
 				t.Errorf("oversized editorial state status=%d, want503: %s", w.Code, w.Body.String())
@@ -72,9 +72,63 @@ func TestMapEditorialOversizedStoredStateReturnsSafeUnavailableWithoutWrites(t *
 			expect(t, f.call("GET", f.base()+"/"+valid.ID, f.reader, "", nil), 200)
 			expect(t, f.call("GET", f.base()+"/"+target.ID+"/history/1", f.reader, "", nil), 200)
 			expect(t, f.call("GET", f.base(), f.reader, "", nil), 200)
-			if !reflect.DeepEqual(before, f.importState()) {
+			if !reflect.DeepEqual(before, f.storedState()) {
 				t.Fatal("read changed retained entries, history, receipts, events or other application state")
 			}
 		})
 	}
+}
+
+// storedState reads every table, so a test can show that a read wrote nothing.
+func (f *fixture) storedState() map[string]string {
+	f.t.Helper()
+	tables, err := f.store.DB().Query(`SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	names := []string{}
+	for tables.Next() {
+		var name string
+		if err := tables.Scan(&name); err != nil {
+			f.t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	if err := tables.Err(); err != nil {
+		f.t.Fatal(err)
+	}
+	tables.Close()
+	state := map[string]string{}
+	for _, name := range names {
+		rows, err := f.store.DB().Query(`SELECT * FROM "` + strings.ReplaceAll(name, `"`, `""`) + `"`)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		columns, err := rows.Columns()
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		values := [][]any{}
+		for rows.Next() {
+			row := make([]any, len(columns))
+			dest := make([]any, len(columns))
+			for n := range row {
+				dest[n] = &row[n]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				f.t.Fatal(err)
+			}
+			values = append(values, row)
+		}
+		if err := rows.Err(); err != nil {
+			f.t.Fatal(err)
+		}
+		rows.Close()
+		raw, err := json.Marshal(values)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		state[name] = string(raw)
+	}
+	return state
 }

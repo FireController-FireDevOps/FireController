@@ -206,16 +206,6 @@ func TestMapSectionAndPositionValidation(t *testing.T) {
 	if len(page.Items) != 1 || page.Items[0].ID != created.ID {
 		t.Fatal(page)
 	}
-	doc := importDocument()
-	doc.Entries[0].Entry = v
-	imported := f.applyImport(f.previewImport(doc), "section-import")
-	if imported.Created != 1 {
-		t.Fatal(imported)
-	}
-	record := f.importRecord(0)
-	if record.Document.Entries[0].Entry.Position != 4 || record.Document.Entries[0].Entry.Kind != "section" {
-		t.Fatal(record)
-	}
 	v.Kind = "return_point"
 	expect(t, f.replace(created.ID, "section-kind-change", 1, v), 400)
 	if err := f.validate(); err != nil {

@@ -75,9 +75,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/map/entries/{entry_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/map/entries/{entry_id}/history/{revision}` | client | read | |
-| `GET /api/v1/projects/{project_id}/map/imports/{source_key}` | private | manager | |
-| `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history` | private | manager | |
-| `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history/{revision}` | private | manager | |
 | `GET /api/v1/projects/{project_id}/map/overview` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events/stream` | client | read | A host query parameter requires a native project-management bearer. |
@@ -217,8 +214,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/files` | client | write | |
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/entries` | client | write | |
-| `POST /api/v1/projects/{project_id}/map/import` | private | manager | |
-| `POST /api/v1/projects/{project_id}/map/import/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/messages` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/ack` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/seen` | client | write | |
@@ -401,11 +396,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `map_entry_replace` | write | |
 | `map_entry_revision_read` | read | |
 | `map_entry_update` | write | |
-| `map_import_apply` | manager | |
-| `map_import_history` | manager | |
-| `map_import_preview` | manager | |
-| `map_import_read` | manager | |
-| `map_import_revision_read` | manager | |
 | `map_overview_read` | read | |
 | `milestone_list` | read | |
 | `milestone_read` | read | |

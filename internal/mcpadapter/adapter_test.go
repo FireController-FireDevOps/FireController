@@ -414,6 +414,7 @@ func TestRemovedToolsSayTheyWereRemoved(t *testing.T) {
 var removedToolNames = []string{
 	"history_collection_cancel", "history_collection_capture_read", "history_collection_enqueue", "history_collection_pages", "history_collection_read", "history_collection_resume",
 	"coordination_import_apply", "coordination_import_preview", "coordination_import_read",
+	"map_import_apply", "map_import_history", "map_import_preview", "map_import_read", "map_import_revision_read",
 }
 
 func TestStartupSelectionAndQuietErrors(t *testing.T) {
@@ -682,11 +683,6 @@ func TestOpenJobFilterDiscoveryAndMutationRefusal(t *testing.T) {
 
 // Public management-tool discovery contract, independent of runtime registration.
 var managementDiscoveryContract = map[string]struct{ write, destructive, external bool }{
-	"map_import_apply":                  {true, true, false},
-	"map_import_history":                {false, false, false},
-	"map_import_preview":                {false, false, false},
-	"map_import_read":                   {false, false, false},
-	"map_import_revision_read":          {false, false, false},
 	"presentation_history":              {false, false, false},
 	"presentation_replace":              {true, true, false},
 	"presentation_revision_read":        {false, false, false},

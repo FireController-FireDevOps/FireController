@@ -24,6 +24,10 @@ var features = []Feature{
 		name: "Coordination import", instead: "Nothing replaces it. Create jobs with jobs_create and send messages with inbox_send.",
 		tools: []string{"coordination_import_"}, commands: []string{"import "}, paths: []string{"coordination/imports"},
 	},
+	{
+		name: "Project Map import", instead: "Nothing replaces it. Create or change map entries with map_entry_create and map_entry_replace.",
+		tools: []string{"map_import_"}, commands: []string{"map import-"}, paths: []string{"map/import", "map/imports"},
+	},
 }
 
 // Message says what happened, in one sentence.
