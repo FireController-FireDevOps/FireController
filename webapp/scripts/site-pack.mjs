@@ -246,9 +246,13 @@ try {
             scale: shape.deviceScaleFactor,
             size,
           });
+          // Only the Same list shows one picture. If a version lacks this
+          // page, the viewer opens every available shot, even if their only
+          // difference is vertical movement. The writer deduplicates exact copies.
+          const same = wantedPage.in.length === versions.length && !result.found.length;
           const [first] = result.shots;
           for (const shot of result.shots)
-            shot.full = shot !== first && !result.found.length ? first.full : await pictures.add(shot.full);
+            shot.full = shot !== first && same ? first.full : await pictures.add(shot.full);
           const { in: present, ...about } = wantedPage;
           const id = createHash('sha256').update(`${size} ${signedOut} ${about.address}`).digest('hex').slice(0, 8);
           await writeFile(path.join(views, id), JSON.stringify(small));
