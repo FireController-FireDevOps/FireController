@@ -38,7 +38,7 @@ class MachineLockCancellationTest(unittest.TestCase):
 
     def test_cancelled_workload_observes_lock_before_it_exits(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k != "CI"}
+            env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k not in ("CI", "HEAVY_JOB_RUNNER")}
             env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = str(Path(tmp) / "heavy.lock")
             cmd = [sys.executable, str(TOOL)]
             workload = """

@@ -251,6 +251,34 @@ class ValidateCiTests(unittest.TestCase):
         self.assertEqual(self.gate(**reuse).returncode, 0)
         self.assert_rejected(**{**reuse, "CONTAINER_RESULT": "success"})
 
+    def test_s01_container_is_required_fresh_even_with_exact_older_proof(self):
+        selected = {"S01_CONTAINER_REQUIRED": "true"}
+        self.assertEqual(self.gate(**selected).returncode, 0)
+        for status in ("skipped", "failure", "cancelled", ""):
+            self.assert_rejected(**selected, CONTAINER_RESULT=status)
+        reuse = dict(HEAVY_REUSE="true", MACOS_REUSE="true", LINUX_RESULT="skipped",
+                     QUALIFICATION_RESULT="skipped", NATIVE_RESULT="skipped",
+                     NATIVE_OS='["windows-latest"]', BASE_REF="feature/stack")
+        self.assertEqual(self.gate(**selected, **reuse).returncode, 0)
+        self.assert_rejected(**selected, **reuse, CONTAINER_RESULT="skipped")
+        docs = dict(DOCS_ONLY="true", LINUX_RESULT="skipped", QUALIFICATION_RESULT="skipped",
+                    NATIVE_RESULT="skipped", BASE_REF="feature/stack")
+        self.assertEqual(self.gate(**selected, **docs, CONTAINER_RESULT="skipped").returncode, 0)
+        self.assert_rejected(**selected, **docs, CONTAINER_RESULT="success")
+
+    def test_macos_without_runner_cannot_replace_native_success(self):
+        for result in ("failure", "cancelled", "skipped"):
+            self.assert_rejected(NATIVE_RESULT=result, NATIVE_MACOS_LOST="true")
+
+    def test_develop_push_keeps_both_native_platforms(self):
+        push = dict(EVENT_NAME="push", SAME_REPOSITORY="false", BASE_REF="", SOURCE_REF="refs/heads/develop")
+        self.assertEqual(self.gate(**push).returncode, 0)
+        self.assert_rejected(NATIVE_OS='["windows-latest"]', **push)
+
+    def test_light_pr_into_main_never_satisfies_current_required_gate(self):
+        light = dict(RACE_MODE="light", LINUX_RESULT="skipped", NATIVE_OS='["windows-latest"]', BASE_REF="main", HEAD_REF="claude/slice")
+        self.assert_rejected(**light)
+
 
 if __name__ == "__main__":
     unittest.main()

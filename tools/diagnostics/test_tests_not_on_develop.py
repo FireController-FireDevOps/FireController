@@ -1,0 +1,195 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).with_name("tests-not-on-develop.py")
+
+
+class TestsNotOnDevelopTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.git("init", "-q")
+        self.commit("a_test.go", "func TestShared(t *testing.T) {}\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def git(self, *args):
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+        subprocess.run(["git", *identity, *args], cwd=self.root, env=self.env, check=True)
+
+    def commit(self, name, body):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        self.git("add", name)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", name)
+
+    def run_script(self, *args, cwd=None):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            cwd=self.root if cwd is None else cwd, env=self.env, capture_output=True, text=True,
+        )
+
+    def test_lists_only_what_each_slice_adds(self):
+        self.commit("b_test.go", "func TestLower(t *testing.T) {}\n")
+        self.git("branch", "lower")
+        self.commit("c.test.ts", "  it('upper case', () => {})\n")
+        result = self.run_script("origin/main", "lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "lower: 1 tests, 1 not on develop\n  TestLower\n"
+            "HEAD: 1 tests, 1 not on develop\n  upper case\n",
+        )
+
+    def test_python_top_level_and_indented_names(self):
+        self.commit("test_example.py", "def test_added(): pass\n"
+                    "async def test_async_added(): pass\n"
+                    "class TestMethods:\n"
+                    "    def test_method(self): pass\n"
+                    "\tasync def test_tab_method(self): pass\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         "HEAD: 4 tests, 4 not on develop\n"
+                         "  test_added\n  test_async_added\n"
+                         "  test_method\n  test_tab_method\n")
+
+    def test_bare_python_test_prefix_is_a_valid_unittest_name(self):
+        self.commit("test_bare.py", "import unittest\nclass Example(unittest.TestCase):\n"
+                    "    def test(self): pass\n    def testCamelCase(self): pass\n"
+                    "    def test_(self): pass\n    def test_named(self): pass\n"
+                    "    def other(self): pass\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = ["test", "testCamelCase", "test_", "test_named"]
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n" +
+                         "".join("  " + name + "\n" for name in expected))
+        self.assertEqual(unittest.TestLoader().getTestCaseNames(type("Example", (unittest.TestCase,),
+                         {name: lambda self: None for name in expected + ["other"]})), expected)
+
+    def test_escaped_js_titles_remain_distinct_between_refs(self):
+        self.commit("shared.test.ts", 'it(\'one\\\'shared\', () => {})\ntest("two\\"shared", () => {})\nit(`three\\`shared`, () => {})\n')
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("new.test.tsx", 'it(\'one\\\'new\', () => {})\ntest("two\\"new", () => {})\nit(`three\\`new`, () => {})\nit(\'ordinary title\', () => {})\ntest(\'even\\\\\', () => {})\n')
+        result = self.run_script("lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'HEAD: 5 tests, 5 not on develop\n  even\\\\\n  one\\\'new\n  ordinary title\n  three\\`new\n  two\\"new\n')
+
+    def test_js_horizontal_whitespace_before_escaped_titles(self):
+        self.commit("space.test.ts", "it( \t'one\\'shared', () => {})\n"
+                    'test.skipIf(false)(\t"two\\"shared", () => {})\n'
+                    'it.each([1])(  `three\\`shared`, () => {})\n')
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("space-new.test.tsx", "it(\t 'one\\'new', () => {})\n"
+                    'test.skipIf(false)(  "two\\"new", () => {})\n'
+                    'it.each([1])(\t`three\\`new`, () => {})\n'
+                    "it(  'one\\'shared', () => {})\n")
+        result = self.run_script("lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n"
+                         "  one\\'new\n  three\\`new\n  two\\\"new\n")
+
+    def test_js_modifier_nested_and_quoted_arguments_do_not_supply_titles(self):
+        self.commit("retained.test.ts", "it.each([\"fn()('row')\"])(\"retained actual\", () => {})\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("modifier.test.tsx", "it.each([\"fn()('row')\"])(\"actual title\", () => {})\n"
+                    "test.skipIf(check(\"fn()('fake')\", { nested: [foo()] })) ('actual skip', () => {})\n"
+                    "it.each([`fn()('template row')`, {text:'escaped \\\')('}])('another actual', () => {})\n"
+                    "it.skipIf(/* fake )('comment') */ guard())('comment actual', () => {})\n"
+                    "it.each([\"fn()('other row')\"])(\"retained actual\", () => {})\n")
+        result = self.run_script("lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n  actual skip\n  actual title\n  another actual\n  comment actual\n")
+
+    def test_js_regex_modifiers_do_not_confuse_delimiters_or_division(self):
+        self.commit("regex.test.ts",
+                    r"it.each([/\)/])('regex row', () => {})" "\n"
+                    r"test.each([/[()/]/g, /a\/b/])('regex class and slash', () => {})" "\n"
+                    r"it.skipIf(check(/[(]/, /['\x22]/))('regex skip', () => {})" "\n"
+                    "it.each([count / 2, 4 / 2, obj.return / 2])('division row', () => {})\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n"
+                         "  division row\n  regex class and slash\n  regex row\n  regex skip\n")
+
+    def test_js_modifier_non_null_assertion_and_regex_spread(self):
+        self.commit("operators.test.ts",
+                    "it.each([value! / 2])('non-null assertion division', () => {})\n"
+                    r"it.each([.../\)/.source])('regex spread', () => {})" "\n"
+                    r"it.skipIf(!/\)/.test(value))('prefix not regex', () => {})" "\n"
+                    r"test.skipIf(pattern != /\)/)('not equal regex', () => {})" "\n"
+                    r"test.skipIf(pattern !== /\)/)('strict not equal regex', () => {})" "\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 5 tests, 5 not on develop\n"
+                         "  non-null assertion division\n  not equal regex\n  prefix not regex\n"
+                         "  regex spread\n  strict not equal regex\n")
+
+    def test_node_test_files_compared_across_refs(self):
+        self.commit("tools/pageshot/shared.test.mjs", "test('existing node case', () => {})\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("tools/pageshot/new.test.mjs",
+                    "test('existing node case', () => {})\n"
+                    "test('added node case', () => {})\n")
+        result = self.run_script("lower", "HEAD", cwd=self.root / "tools/pageshot")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 1 tests, 1 not on develop\n  added node case\n")
+
+    def test_bare_go_names_and_existing_suffixes(self):
+        self.commit("bare_test.go", 'func Test(t *testing.T) {}\nfunc Fuzz(f *testing.F) {}\nfunc TestNamed(t *testing.T) {}\nfunc FuzzNamed(f *testing.F) {}\nfunc Other(t *testing.T) {}\n')
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'HEAD: 4 tests, 4 not on develop\n  Fuzz\n  FuzzNamed\n  Test\n  TestNamed\n')
+
+    def test_git_grep_color_configuration_cannot_change_test_names(self):
+        self.git("config", "color.grep", "always")
+        self.commit("test_color.py", "def test_exact_python_name(): pass\n")
+        self.commit("color.test.ts", "it('exact JS title', () => {})\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         "HEAD: 2 tests, 2 not on develop\n"
+                         "  exact JS title\n"
+                         "  test_exact_python_name\n")
+
+    def test_git_grep_position_configuration_cannot_change_test_names(self):
+        self.git("config", "grep.lineNumber", "true")
+        self.git("config", "grep.column", "true")
+        self.commit("position_test.go", "func TestExactPosition(t *testing.T) {}\n")
+        self.commit("test_position.py", "def test_exact_position(): pass\n")
+        self.commit("position.test.ts", "it('exact position title', () => {})\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n"
+                         "  TestExactPosition\n  exact position title\n  test_exact_position\n")
+
+    def test_invocation_from_nested_directory_still_scans_entire_ref(self):
+        self.commit("root_test.go", "func TestRoot(t *testing.T) {}\n")
+        self.commit("internal/feature/deep_test.go", "func TestNested(t *testing.T) {}\n")
+        self.commit("webapp/src/feature.test.tsx", "it('outside tools tree', () => {})\n")
+        self.commit("tools/other/test_feature.py", "def test_other_tool(): pass\n")
+        self.commit("tools/diagnostics/test_local.py", "def test_here(): pass\n")
+        expected = "HEAD: 5 tests, 5 not on develop\n  TestNested\n  TestRoot\n  outside tools tree\n  test_here\n  test_other_tool\n"
+        for cwd in (self.root, self.root / "tools/diagnostics"):
+            with self.subTest(cwd=cwd):
+                result = self.run_script("origin/main", "HEAD", cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
+
+    def test_unknown_ref_fails(self):
+        self.assertNotEqual(self.run_script("no-such-ref").returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

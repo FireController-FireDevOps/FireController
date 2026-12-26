@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Post the "Develop contains head" status on open PRs.
+
+A head shared only by PRs into develop passes. If any open PR with that
+head targets another base, develop must already contain the commit. The
+status is shared by head SHA, so mixed base requirements are checked together
+even when --pull selects one PR. Without --pull, every open head is checked.
+A workflow trigger's exact head is a failure-only fallback when an inventory
+read fails; it never authorizes a success or supplies unknown heads. If a
+global scan fails before discovering any head, it cannot revoke unseen prior
+statuses: it reports failure and a later readable scan must reconcile them.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+
+CONTEXT = 'Develop contains head'
+INTEGRATION = 'develop'
+RETRY_SECONDS = 5
+READ_ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
+
+
+def gh(*args: str) -> object:
+    out = subprocess.run(['gh', 'api', *args], check=True, capture_output=True, text=True, timeout=45).stdout
+    return json.loads(out) if out.strip() else None
+
+
+def read(*args: str) -> object:
+    """Read once more after a failure, so one bad answer can't turn a PR red."""
+    try:
+        return gh(*args)
+    except READ_ERRORS:
+        time.sleep(RETRY_SECONDS)
+        return gh(*args)
+
+
+def decide(base_ref: str, compare: dict | None) -> tuple[str, str]:
+    if base_ref == INTEGRATION:
+        return 'success', 'PR into develop'
+    if compare is not None and type(compare.get('behind_by')) is int and compare['behind_by'] == 0 and compare.get('status') in ('ahead', 'identical'):
+        return 'success', 'develop contains this head'
+    behind = compare.get('behind_by') if compare else None
+    detail = f'{behind} commit(s)' if type(behind) is int else 'commits'
+    return 'failure', f'develop lacks {detail} of this head; merge the head into develop'
+
+
+def pull_identity(pull: dict) -> tuple[int, str, str]:
+    number, head, base = pull['number'], pull['head']['sha'], pull['base']['ref']
+    if (type(number) is not int or number <= 0 or not isinstance(head, str)
+            or re.fullmatch(r'[0-9a-f]{40}', head) is None
+            or not isinstance(base, str) or not base):
+        raise ValueError("invalid pull identity")
+    return number, head, base
+
+
+def groups(pages: list) -> dict[str, list[tuple[int, str, str]]]:
+    """Validate the complete, paginated open inventory before judging heads."""
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        raise ValueError("invalid open pull inventory")
+    by_head = {}
+    seen = set()
+    for page in pages:
+        for pull in page:
+            if not isinstance(pull, dict) or pull.get('state') != 'open':
+                raise ValueError("invalid open pull")
+            identity = pull_identity(pull)
+            number, head, _ = identity
+            if number in seen:
+                raise ValueError("ambiguous open pull inventory")
+            seen.add(number)
+            by_head.setdefault(head, []).append(identity)
+    return by_head
+
+
+def open_groups(repository: str) -> dict[str, list[tuple[int, str, str]]]:
+    return groups(read('--paginate', '--slurp', f'repos/{repository}/pulls?state=open&per_page=100'))
+
+
+def develop_pin(repository: str) -> str:
+    value = read(f'repos/{repository}/git/ref/heads/{INTEGRATION}')
+    if (not isinstance(value, dict) or value.get('ref') != f'refs/heads/{INTEGRATION}'
+            or not isinstance(value.get('object'), dict)
+            or value['object'].get('type') != 'commit'
+            or not isinstance(value['object'].get('sha'), str)
+            or re.fullmatch(r'[0-9a-f]{40}', value['object']['sha']) is None):
+        raise ValueError("invalid develop ref")
+    return value['object']['sha']
+
+
+def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]]) -> tuple[str, str, str | None]:
+    if not pulls or any(item[1] != head for item in pulls):
+        return 'failure', 'could not verify all pull requests sharing this head', None
+    if all(base == INTEGRATION for _, _, base in pulls):
+        return (*decide(INTEGRATION, None), None)
+    # One status is shared by all open PRs on this commit. Even when a
+    # selected PR targets develop, a sibling targeting main/another stack
+    # branch requires actual ancestry. Pin develop before comparing.
+    try:
+        pin = develop_pin(repository)
+        compare = read(f'repos/{repository}/compare/{head}...{pin}?per_page=1')
+    except READ_ERRORS:
+        return 'failure', 'could not verify develop contains this exact head', None
+    if (not isinstance(compare, dict) or not isinstance(compare.get('base_commit'), dict)
+            or compare['base_commit'].get('sha') != head):
+        return 'failure', 'could not verify develop contains this exact head', None
+    if decide('', compare)[0] == 'success' and (
+            not isinstance(compare.get('merge_base_commit'), dict)
+            or compare['merge_base_commit'].get('sha') != head):
+        return 'failure', 'could not verify develop contains this exact head', None
+    return (*decide('', compare), pin)
+
+
+def post(repository: str, sha: str, state: str, description: str) -> None:
+    gh('-X', 'POST', f'repos/{repository}/statuses/{sha}', '-f', f'state={state}', '-f', f'context={CONTEXT}', '-f', f'description={description[:140]}')
+
+
+def positive_pull(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("pull number must be positive") from error
+    if number <= 0:
+        raise argparse.ArgumentTypeError("pull number must be positive")
+    return number
+
+
+def exact_head(value: str) -> str:
+    if re.fullmatch(r'[0-9a-f]{40}', value) is None:
+        raise argparse.ArgumentTypeError("trigger head must be an exact lowercase commit SHA")
+    return value
+
+
+def invalidate_heads(repository: str, heads: set[str], description: str) -> None:
+    """Attempt every known failure-only update even if one status write fails."""
+    for head in sorted(heads):
+        try:
+            post(repository, head, 'failure', description)
+        except READ_ERRORS:
+            print(f"Could not invalidate exact head {head[:12]}", file=sys.stderr)
+    if not heads:
+        print("Open pull inventory unavailable; no exact trigger head to invalidate", file=sys.stderr)
+
+
+def live_trigger(repository: str, number: int) -> tuple[tuple[int, str, str], str]:
+    pull = read(f'repos/{repository}/pulls/{number}')
+    identity = pull_identity(pull)
+    state = pull.get('state')
+    owner = pull.get('head', {}).get('repo')
+    # An input PR number is not itself authority to write a status to a
+    # fork's head. Accept only the same-repository live PR identity.
+    if (identity[0] != number or state not in ('open', 'closed')
+            or not isinstance(owner, dict) or not isinstance(owner.get('full_name'), str)
+            or owner['full_name'].lower() != repository.lower()):
+        raise ValueError("trigger pull identity is not verified")
+    return identity, state
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--repository', required=True)
+    parser.add_argument('--pull', type=positive_pull)
+    parser.add_argument('--trigger-head', type=exact_head,
+                        help='trusted same-repository workflow event head; failure-only fallback')
+    parser.add_argument('--trigger-pull', type=positive_pull,
+                        help='live PR to resolve for failure-only fallback while scanning all heads')
+    args = parser.parse_args(argv)
+    if args.pull is not None and (args.trigger_head is not None or args.trigger_pull is not None):
+        parser.error("--pull selects one head group; trigger arguments are for a full scan")
+    selected = None
+    selected_state = None
+    known_heads = {args.trigger_head} if args.trigger_head is not None else set()
+    trigger = None
+    if args.trigger_pull is not None:
+        try:
+            trigger = live_trigger(args.repository, args.trigger_pull)
+            known_heads.add(trigger[0][1])
+        except READ_ERRORS:
+            # An independent inventory can still be complete; do not make
+            # a failed optional lookup suppress otherwise safe full scans.
+            print("Could not verify the live trigger pull", file=sys.stderr)
+    if args.pull is not None:
+        pull = read(f'repos/{args.repository}/pulls/{args.pull}')
+        selected_state = pull.get('state')
+        selected = pull_identity(pull)
+        if selected[0] != args.pull or selected_state not in ('open', 'closed'):
+            raise ValueError("selected pull identity changed")
+        known_heads.add(selected[1])
+    try:
+        by_head = open_groups(args.repository)
+    except READ_ERRORS:
+        invalidate_heads(args.repository, known_heads, 'could not verify all open pull requests sharing this head')
+        return 1
+    if selected is not None:
+        head = selected[1]
+        group = by_head.get(head, [])
+        selected_heads = {listed_head for listed_head, pulls in by_head.items()
+                          if any(number == selected[0] for number, _, _ in pulls)}
+        if (selected_state == 'open' and selected not in group
+                or selected_state == 'closed' and selected_heads):
+            invalidate_heads(args.repository, {head} | selected_heads, 'selected pull changed or inventory incomplete')
+            return 1
+        # A closed PR may share this head with another still-open PR.
+        # If nobody remains, there is no current comparison to report.
+        by_head = {head: group} if group else {}
+
+    uncertain = set()
+    if trigger is not None:
+        identity, state = trigger
+        group = by_head.get(identity[1], [])
+        listed_heads = {head for head, pulls in by_head.items()
+                        if any(number == identity[0] for number, _, _ in pulls)}
+        if (state == 'open' and identity not in group
+                or state == 'closed' and listed_heads):
+            uncertain.add(identity[1])
+            uncertain.update(listed_heads)
+    elif args.trigger_pull is not None:
+        # A failed live trigger lookup may conceal a just-opened or retargeted
+        # sibling from even an otherwise readable inventory. Refuse the
+        # known event head and any listed head for that exact PR number.
+        if args.trigger_head is not None:
+            uncertain.add(args.trigger_head)
+        uncertain.update(head for head, pulls in by_head.items()
+                         if any(number == args.trigger_pull for number, _, _ in pulls))
+    elif args.trigger_head is not None and args.trigger_head not in by_head:
+        # No matching inventory row or independent live identity.
+        uncertain.add(args.trigger_head)
+    if uncertain:
+        invalidate_heads(args.repository, uncertain, 'trigger pull changed or inventory incomplete')
+        for head in uncertain:
+            by_head.pop(head, None)
+    write_failed = False
+    for head, pulls in sorted(by_head.items()):
+        state, description, pin = evaluate_group(args.repository, head, pulls)
+        if state == 'success':
+            try:
+                confirmed = open_groups(args.repository).get(head, [])
+                if sorted(confirmed) != sorted(pulls):
+                    state, description = 'failure', 'open pull requirements changed while checking this head'
+                elif pin is not None and develop_pin(args.repository) != pin:
+                    state, description = 'failure', 'develop changed while checking this head'
+            except READ_ERRORS:
+                state, description = 'failure', 'could not confirm current requirements for this head'
+        try:
+            post(args.repository, head, state, description)
+        except READ_ERRORS:
+            # Commit statuses are shared by head. One failed or uncertain
+            # POST must not leave every later head with its previous verdict.
+            # Never retry an uncertain mutation; leave this head for a later
+            # scan and keep the overall job observably failed.
+            write_failed = True
+            print(f"Could not update exact head {head[:12]}", file=sys.stderr)
+            continue
+        for number, _, base in pulls:
+            print(f"#{number} {head[:12]} into {base}: {state} ({description})")
+    # The status carries the verdict; this job only fails on its own errors.
+    return int(write_failed or bool(uncertain) or args.trigger_pull is not None and trigger is None)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

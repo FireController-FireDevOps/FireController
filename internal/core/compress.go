@@ -129,15 +129,21 @@ func (w *jsonGzipWriter) close() {
 
 // AcceptsGzip reports whether an Accept-Encoding list prefers gzip at least as
 // much as identity, honouring q=0 exclusions and the wildcard.
-func AcceptsGzip(fields []string) bool {
-	gzipQ, wildcardQ, identityQ := -1, -1, -1
+func AcceptsGzip(fields []string) bool { return acceptsEncoding(fields, "gzip", true) }
+
+// AcceptsBrotli is AcceptsGzip for Brotli, except that a client must name it:
+// a bare wildcard keeps getting gzip.
+func AcceptsBrotli(fields []string) bool { return acceptsEncoding(fields, "br", false) }
+
+func acceptsEncoding(fields []string, coding string, wildcard bool) bool {
+	codingQ, wildcardQ, identityQ := -1, -1, -1
 	for _, field := range fields {
 		for _, item := range strings.Split(field, ",") {
 			parts := strings.Split(item, ";")
 			var quality *int
 			switch strings.ToLower(strings.TrimSpace(parts[0])) {
-			case "gzip":
-				quality = &gzipQ
+			case coding:
+				quality = &codingQ
 			case "*":
 				quality = &wildcardQ
 			case "identity":
@@ -162,8 +168,8 @@ func AcceptsGzip(fields []string) bool {
 			}
 		}
 	}
-	if gzipQ < 0 {
-		gzipQ = wildcardQ
+	if codingQ < 0 && wildcard {
+		codingQ = wildcardQ
 	}
 	if identityQ < 0 {
 		identityQ = 1000
@@ -171,8 +177,8 @@ func AcceptsGzip(fields []string) bool {
 			identityQ = 0
 		}
 	}
-	// Preserve the existing identity fallback when gzip is unavailable.
-	return gzipQ > 0 && identityQ <= gzipQ
+	// Preserve the existing identity fallback when the coding is unavailable.
+	return codingQ > 0 && identityQ <= codingQ
 }
 
 // Parse the HTTP qvalue grammar, not floats (which accept NaN and exponents).

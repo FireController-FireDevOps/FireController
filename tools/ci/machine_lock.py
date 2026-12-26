@@ -13,24 +13,33 @@ holder is printed while waiting. See tools/ci/README.md#machine-lock.
 Nested heavy steps started under the holder (for example go-tests.py inside
 `make check-predeploy`) reuse its lock instead of waiting on themselves. CI
 (CI=true) never takes the lock. FIRECONTROLLER_MACHINE_LOCK=off disables it.
+
+HEAVY_JOB_RUNNER may name a command that this machine runs heavy work through,
+for example to share one turn with other projects. It is optional and is taken
+before this lock, never after it, so the two cannot block each other.
 """
 import contextlib
+import ctypes
+import errno
 import fcntl
 import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 ENV_HOLDER = "FIRECONTROLLER_MACHINE_LOCK_HOLDER"
 ENV_SWITCH = "FIRECONTROLLER_MACHINE_LOCK"
 ENV_PATH = "FIRECONTROLLER_MACHINE_LOCK_PATH"
+ENV_RUNNER = "HEAVY_JOB_RUNNER"
 REPORT_SECONDS = 60
 CANCEL_GRACE_SECONDS = 2
 CHILD_POLL_SECONDS = 0.05
@@ -96,13 +105,253 @@ def _describe(meta):
     return "pid {pid} since {started} in {cwd}: {command}".format(**{k: info.get(k, "?") for k in ("pid", "started", "cwd", "command")})
 
 
+def _runner(path=None):
+    """The machine's own heavy-work command as a list, or None to go without one."""
+    prefix = shlex.split(os.environ.get(ENV_RUNNER, ""))
+    if not prefix or disabled() or _inherited(lock_path() if path is None else path):
+        return None
+    if not shutil.which(prefix[0]):
+        print(f"{ENV_RUNNER} names a command that is not here ({prefix[0]}); continuing without it", file=sys.stderr, flush=True)
+        return None
+    return prefix
+
+
+def enter_runner(command):
+    """Restart this program under the machine's heavy-work command, if there is one."""
+    prefix = _runner()
+    if prefix:
+        # Cleared for the restarted program, so nested steps do not queue again.
+        os.execvpe(prefix[0], [*prefix, *command], {k: v for k, v in os.environ.items() if k != ENV_RUNNER})
+
+
+def _end_with_parent(holder_pid):
+    """A killed holder must not leave its place in the queue behind (Linux only)."""
+    if not sys.platform.startswith("linux"):
+        return
+    with contextlib.suppress(AttributeError, OSError):
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+    # Parent-death signals are not retroactive. If the holder disappeared
+    # before prctl was armed, exit before executing the queued runner.
+    if os.getppid() != holder_pid:
+        os._exit(1)
+
+
+def _watch_runner(read_fd, command):
+    """Linux launch shim: keep group custody after an uncatchable holder exit.
+
+    The holder alone owns the pipe's write end. The detached watcher is a
+    member of this new session's group until it kills that group or is killed
+    by normal holder cleanup. It cannot signal a reused process-group ID.
+    The external runner keeps its original group-leader PID and sees no
+    additional child to wait for.
+    """
+    if os.getpid() != os.getpgrp() or os.getpid() != os.getsid(0):
+        raise RuntimeError("runner watchdog requires its own session")
+    intermediate = os.fork()
+    if intermediate == 0:
+        try:
+            # Establish dispositions before the detached watcher can race with
+            # holder cleanup or the launcher can execute the external runner.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            if os.fork() != 0:
+                os._exit(0)
+            # Do not keep either runner stdio or the Popen error pipe open.
+            for name in os.listdir("/proc/self/fd"):
+                fd = int(name)
+                if fd != read_fd:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+            # EOF is permanent even if the holder PID is subsequently reused.
+            while os.read(read_fd, 1):
+                pass
+        finally:
+            # Never let a setup/read failure silently abandon group custody.
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+            os._exit(1)
+    _, status = os.waitpid(intermediate, 0)
+    if status != 0:
+        raise RuntimeError("could not start runner watchdog")
+    os.close(read_fd)
+    os.execvp(command[0], command)
+
+
 @contextlib.contextmanager
-def held(label, out=sys.stderr, *, path=None):
-    """Hold the machine lock for the duration of the block, waiting as long as needed."""
-    path = lock_path() if path is None else path
+def _runner_turn(path):
+    """Keep a turn while this process does the work itself, as deploy.py does."""
+    prefix = _runner(path)
+    if not prefix:
+        yield None
+        return
+    holder_pid = os.getpid()
+    signals = (signal.SIGINT, signal.SIGTERM)
+    handlers = {signum: signal.getsignal(signum) for signum in signals}
+    phase = "starting"
+    interrupted = None
+    lost = threading.Event()
+    stop_monitor = threading.Event()
+    completion_lock = threading.Lock()
+    turn = None
+    watch_read = watch_write = None
+    failed_readiness = False
+
+    def raise_interrupt(signum):
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise SystemExit(128 + signum)
+
+    def interrupt(signum, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+        # Do not interrupt Popen before it yields the group leader, or group
+        # cleanup before it reaps that leader. Remember those signals instead.
+        if phase == "active":
+            raise_interrupt(signum)
+
+    def prepare_runner():
+        # The child must not inherit the holder's Python cancellation handler
+        # before Linux's parent-death signal is armed.
+        for signum in signals:
+            signal.signal(signum, signal.SIG_DFL)
+        _end_with_parent(holder_pid)
+
+    def close_input():
+        with contextlib.suppress(OSError):
+            turn.stdin.close()
+
+    def runner_failure():
+        status = turn.returncode
+        return SystemExit(status if status is not None and status > 0 else 1)
+
+    try:
+        for signum in signals:
+            signal.signal(signum, interrupt)
+        if interrupted is not None:
+            raise_interrupt(interrupted)
+        command = [*prefix, "sh", "-c", "echo ready; exec cat"]
+        if sys.platform.startswith("linux"):
+            # Only the holder retains the non-inheritable write end. The shim
+            # starts before the configured runner can fork any queue helpers.
+            watch_read, watch_write = os.pipe()
+            command = [sys.executable, str(Path(__file__).resolve()), "_watch_runner", str(watch_read), *command]
+        turn = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                preexec_fn=prepare_runner, start_new_session=True,
+                                pass_fds=() if watch_read is None else (watch_read,))
+        if watch_read is not None:
+            os.close(watch_read)
+            watch_read = None
+        phase = "active"
+        if interrupted is not None:
+            raise_interrupt(interrupted)
+        if turn.stdout.readline() != b"ready\n":
+            failed_readiness = True
+            raise SystemExit(1)
+
+        # Observe exit without reaping. An unreaped leader reserves the
+        # group's identity until _stop_owned can settle all its members.
+        with _child_completion(turn.pid) as ended:
+            def check_ended():
+                with completion_lock:
+                    if not lost.is_set():
+                        try:
+                            if ended():
+                                lost.set()
+                        except OSError:
+                            # Inability to prove a live turn is also a loss.
+                            lost.set()
+                    return lost.is_set()
+
+            def require_turn():
+                if check_ended():
+                    raise SystemExit(1)
+
+            def monitor():
+                while not stop_monitor.is_set():
+                    if check_ended():
+                        # Interrupt only our own holder. _run_owned catches
+                        # SIGTERM and settles its owned workload group; a
+                        # direct held() block unwinds through our handler.
+                        os.kill(holder_pid, signal.SIGTERM)
+                        return
+                    stop_monitor.wait(CHILD_POLL_SECONDS)
+
+            require_turn()
+            watcher = threading.Thread(target=monitor, name="machine-lock-runner", daemon=True)
+            previous = os.environ.pop(ENV_RUNNER)
+            try:
+                watcher.start()
+                yield require_turn
+            finally:
+                phase = "cleanup"
+                stop_monitor.set()
+                if watcher.ident is not None:
+                    watcher.join()
+                check_ended()
+                os.environ[ENV_RUNNER] = previous
+        if lost.is_set():
+            raise SystemExit(1)
+    except BaseException:
+        phase = "cleanup"
+        if turn is not None:
+            close_input()
+            if turn.returncode is None:
+                _stop_owned(turn, signal.SIGTERM)
+            if failed_readiness or lost.is_set():
+                raise runner_failure()
+        raise
+    else:
+        phase = "cleanup"
+        close_input()
+        deadline = time.monotonic() + CANCEL_GRACE_SECONDS
+        try:
+            with _child_completion(turn.pid) as ended:
+                while not (completed := ended()):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(CHILD_POLL_SECONDS, remaining))
+        except OSError:
+            _stop_owned(turn, signal.SIGTERM)
+            raise
+        # EOF can complete the runner while background members still hold
+        # inherited stderr or other resources. Settle the owned group before
+        # reaping even a successful leader, preserving its original status.
+        _stop_owned(turn, signal.SIGTERM)
+        if not completed or turn.returncode != 0:
+            raise runner_failure()
+        if interrupted is not None:
+            raise_interrupt(interrupted)
+    finally:
+        phase = "cleanup"
+        if turn is not None:
+            close_input()
+            turn.stdout.close()
+        for fd in (watch_read, watch_write):
+            if fd is not None:
+                os.close(fd)
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+
+@contextlib.contextmanager
+def held(label, out=sys.stderr, *, path=None, turn=True):
+    """Hold the machine lock for the duration of the block, waiting as long as needed.
+
+    turn=False is for a moment's read: it excludes other holders without
+    queueing for the machine's heavy-work command."""
+    path = lock_path() if path is None else Path(path).resolve()
     if disabled() or _inherited(path):
         yield
         return
+    with _runner_turn(path) if turn else contextlib.nullcontext() as require_turn, _locked(path, label, out):
+        if require_turn is not None:
+            require_turn()
+        yield
+
+
+@contextlib.contextmanager
+def _locked(path, label, out):
     path.parent.mkdir(parents=True, exist_ok=True)
     meta = _metadata_path(path)
     with open(path, "a+") as handle:
@@ -162,16 +411,59 @@ def _child_completion(pid):
             yield lambda: bool(queue.control(None, 1, 0))
 
 
-def _stop_owned(child, signum):
-    with contextlib.suppress(ProcessLookupError):
+def _darwin_group_only_zombies(pid):
+    """Prove the unreaped leader's group has no live processes after EPERM."""
+    try:
+        listing = subprocess.check_output(["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+        leader = False
+        for line in listing.splitlines():
+            if not line.strip():
+                continue
+            process, group, state = line.split()
+            process, group = int(process), int(group)
+            if group != pid:
+                continue
+            if not state.startswith("Z"):
+                return False
+            if process == pid:
+                leader = True
+        # Do not infer an empty or unreadable process listing proves exit.
+        return leader
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def _signal_owned_group(child, signum, *, leader_exited=False):
+    """Signal only an unreaped owned group, tolerating Darwin zombie EPERM."""
+    if child.returncode is not None:
+        raise RuntimeError("cannot signal a reaped owned group")
+    try:
         os.killpg(child.pid, signum)
+    except ProcessLookupError:
+        pass
+    except PermissionError as error:
+        # Darwin can return EPERM when only zombies remain. A live leader or
+        # any live member must still surface the actual signaling failure.
+        if error.errno != errno.EPERM or sys.platform != "darwin" or child.returncode is not None:
+            raise
+        if not leader_exited:
+            try:
+                with _child_completion(child.pid) as ended:
+                    leader_exited = ended()
+            except OSError:
+                raise error
+        if not leader_exited or not _darwin_group_only_zombies(child.pid):
+            raise
+
+
+def _stop_owned(child, signum):
+    _signal_owned_group(child, signum)
     # The leader may finish before the rest of its workload. Keep its PID
     # reserved throughout grace and the final group signal.
     grace_end = time.monotonic() + CANCEL_GRACE_SECONDS
     while (remaining := grace_end - time.monotonic()) > 0:
         time.sleep(remaining)
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(child.pid, signal.SIGKILL)
+    _signal_owned_group(child, signal.SIGKILL)
     child.wait()
 
 
@@ -220,7 +512,12 @@ def _make_jobserver_fds(command):
 
 
 
-def _run_owned(command, pass_fds=()):
+def run_held(command, *, env=None):
+    """Run an owned workload while the caller retains its existing machine turn."""
+    return _run_owned(command, env=env)
+
+
+def _run_owned(command, pass_fds=(), *, env=None):
     """Keep an owned workload group inside the lock through cancellation."""
     interrupted = None
 
@@ -236,7 +533,8 @@ def _run_owned(command, pass_fds=()):
             signal.signal(signum, remember_signal)
         if interrupted is not None:
             return 128 + interrupted
-        child = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds)
+        child = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds,
+                                 **({} if env is None else {"env": env}))
         try:
             with _child_completion(child.pid) as ended:
                 while interrupted is None:
@@ -257,6 +555,9 @@ def _run_owned(command, pass_fds=()):
 
 
 def main(argv):
+    if argv[:1] == ["_watch_runner"] and sys.platform.startswith("linux"):
+        _watch_runner(int(argv[1]), argv[2:])
+        raise AssertionError("runner exec returned")
     if argv[:1] == ["status"]:
         path = lock_path()
         meta = _metadata_path(path)
@@ -274,11 +575,13 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     command = argv[argv.index("--") + 1:]
-    # Inspect inherited descriptors before opening a lock file that could reuse one.
+    # Inspect inherited descriptors before any lock/runner file can reuse one.
     pass_fds = _make_jobserver_fds(command)
     path = None if disabled() else lock_path()
     if path is None or _inherited(path):
         return subprocess.run(command, pass_fds=pass_fds).returncode
+    # Keep the verified recursive-Make descriptors in this process. A
+    # forking external runner would break the original parent identity.
     with held(" ".join(command), path=path):
         return _run_owned(command, pass_fds=pass_fds)
 

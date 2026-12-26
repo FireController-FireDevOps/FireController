@@ -2,7 +2,7 @@
 
 ## Implemented boundary
 
-The loopback API provides a selected worker's compact inbox snapshot and durable incoming-message event replay, with a bounded wait or persistent SSE stream. CLI and MCP expose finite snapshot/replay and bounded waits. The [quiet agent wait](message-wait.md) consumes the persistent transport for one bounded call. HTTP callers can opt into compact job-assignment attention on the incoming message feed. Idle-chat wakeup remains unimplemented. The [architecture](architecture.md#events-and-subscriptions) owns the broader delivery contract.
+The loopback API provides a selected worker's compact inbox snapshot and durable incoming-message event replay, with a bounded wait or persistent SSE stream. CLI and MCP expose finite snapshot/replay and bounded waits. The [quiet agent wait](message-wait.md) consumes the persistent transport for one bounded call. HTTP, typed client, CLI and MCP callers can explicitly opt into compact job-assignment attention on the incoming message feed. Message-only remains the default. Idle-chat wakeup remains unimplemented. The [architecture](architecture.md#events-and-subscriptions) owns the broader delivery contract.
 
 ## Snapshot and replay
 
@@ -35,6 +35,8 @@ The private profile fixes instance, project and recipient worker for these calls
 ```sh
 fc inbox snapshot --unread
 fc inbox events --cursor CURSOR --wait-ms 4000
+fc inbox events --cursor CURSOR --include-assignments
+fc inbox snapshot --assignment-after LAST_PROCESSED_EVENT_CURSOR
 ```
 
 MCP provides `inbox_snapshot` with the same filters/page fields and `inbox_events` with required cursor plus optional limit/wait_ms. Both use the shared typed client and bound worker; invalid tool arguments fail before credential/network work. These are finite explicit reads, not automatic polling or a subscription. See the [MCP guide](mcp.md).
@@ -74,3 +76,5 @@ The embedded browser now consumes this stream; its separate [browser proof](brow
 ## Historical proof records
 
 See the [historical proof records](records/message-events.md) for the original test and qualification checkpoints. They do not establish current release or deployment status.
+
+The typed-client opt-ins are `MessageEventsWithAssignments(ctx, cursor, limit, waitMS)` and `InboxSnapshotWithAssignmentRecovery(ctx, options, filter, assignmentAfter)`. The MCP `inbox_events` opt-in is `include_assignments: true`; `inbox_snapshot` accepts `assignment_after` only without a page cursor. Subsequent inbox pages use their ordinary page cursor, not the recovery argument. Preserve the first page's event cursor, reconcile current worker-filtered jobs and resume with the same assignment selection. Neither interface selects `job.ready` or pause events.

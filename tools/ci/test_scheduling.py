@@ -61,6 +61,7 @@ def inventory(text):
     for name, expected in (
         ('changes', '!cancelled()'), ('static', '!cancelled()'),
         ('linux', RACE_ADMISSION), ('qualification', PACKAGED_ADMISSION),
+        ('container', DOWNSTREAM_ADMISSION),
         ('native-smoke', PACKAGED_ADMISSION),
     ):
         assert job_admission(raw_jobs[name]) == expected, f'{name} unexpected admission'
@@ -72,6 +73,7 @@ def inventory(text):
     assert len(re.findall(r'^concurrency:', header, re.M)) == 1
     assert re.search(r'^      - develop$', header, re.M)
     assert re.search(r'^      - main$', header, re.M)
+    assert "- 'claude/batch-test-*'" in header
     assert '  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n' in header
     # Every job is a block mapping; a flow-style job ("extra: {...}") would
     # hide from the split below, so any other line at job level is refused.
@@ -79,7 +81,7 @@ def inventory(text):
     blocks = re.split(r'^  ([\w-]+):\n', body, flags=re.M)
     jobs = dict(zip(blocks[1::2], blocks[2::2]))
     assert 'workflow_dispatch' not in text
-    assert set(jobs) == {'changes', 'static', 'linux', 'qualification', 'native-smoke', 'validate'}
+    assert set(jobs) == {'changes', 'static', 'linux', 'qualification', 'container', 'native-smoke', 'validate'}
     # Keys are read as text, so a quoted key could hide from these checks.
     assert not re.search(r'''^\s*(- )?['"][^'"]+['"]\s*:''', text, re.M), 'workflow keys must be unquoted'
     # Jobs share no repository-wide lanes; GitHub's account limit admits them.
@@ -88,7 +90,7 @@ def inventory(text):
     assert len(key('concurrency').findall(text)) == 1
     expected_names = {
         'changes': 'Select checks', 'static': 'Source and browser checks', 'linux': 'Go race (${{ matrix.shard }})',
-        'qualification': 'Packaged qualification',
+        'qualification': 'Packaged qualification', 'container': 'Container runtime',
         'native-smoke': 'Native smoke (${{ matrix.os }})', 'validate': STACK_GATE_NAME,
     }
     result = []
@@ -104,6 +106,14 @@ def inventory(text):
             outputs = mandatory.split('    outputs:\n', 1)[1].split('    steps:', 1)[0]
             assert key('docs_only', '      ').findall(outputs) == ['      docs_only:']
             assert PROTECTED_DOCS_ONLY in outputs.splitlines(), 'protected PRs must emit docs_only=false'
+            assert 'FC_CI_DEVELOPMENT: "false"' in mandatory
+            assert 'check-event-merge.sh' not in mandatory
+            # structure() deliberately strips scripts to validate YAML keys,
+            # but this obsolete command must also be absent from run bodies.
+            runs = re.findall(r'(?m)^(?:        |      - )run: ([|>][-+0-9]*[ \t]*\n(?:(?: {10,}[^\n]*|[ \t]*)\n)*|[^\n]+)', raw_jobs[job])
+            for run in runs:
+                assert all('check-event-merge.sh' not in line for line in run.splitlines()
+                           if not line.lstrip().startswith('#')), 'changes must not repeat event merge verification'
             topology = mandatory.split('        id: topology\n', 1)[1].split('      - ', 1)[0]
             assert "          IS_DRAFT: ${{ github.event.pull_request.draft }}\n" in topology
             optional_setup = mandatory.split('        id: race_go\n', 1)[1].split('      - name:', 1)[0]
@@ -115,10 +125,12 @@ def inventory(text):
             if job in ('native-smoke', 'validate'):
                 assert block.removeprefix(mandatory).count('continue-on-error: true') == 1
         if job == 'validate':
-            assert 'needs: [changes, static, linux, qualification, native-smoke]' in mandatory
+            assert 'needs: [changes, static, linux, qualification, container, native-smoke]' in mandatory
             assert 'if: ${{ always() }}' in mandatory
             assert 'run: bash tools/ci/validate-ci.sh' in mandatory
             assert '          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}\n' in mandatory
+            assert '          S01_CONTAINER_REQUIRED: "true"\n' in mandatory
+            assert '          CONTAINER_RESULT: ${{ needs.container.result }}\n' in mandatory
         if job == 'linux':
             timing = block.removeprefix(mandatory)
             assert re.findall(r'^      - name: (.+)$', timing, re.M) == ['Collate race timings', 'Upload race timings']
@@ -163,10 +175,10 @@ def inventory(text):
                 result.append((expected_names[job].replace('${{ matrix.'+axis+' }}', value), job))
         else:
             result.append((expected_names[job], job))
-    assert len(result) == 18
-    assert len({name for name, _ in result}) == 18
+    assert len(result) == 19
+    assert len({name for name, _ in result}) == 19
     assert Counter(family for _, family in result) == {
-        'linux': 12, 'native-smoke': 2, 'static': 1, 'qualification': 1, 'validate': 1, 'changes': 1,
+        'linux': 12, 'native-smoke': 2, 'static': 1, 'qualification': 1, 'container': 1, 'validate': 1, 'changes': 1,
     }
     assert {name for name, family in result if family == 'linux'} == {f'Go race ({i})' for i in range(12)}
     assert {name for name, family in result if family == 'native-smoke'} == {
@@ -209,7 +221,7 @@ class SchedulingTests(unittest.TestCase):
         self.jobs = inventory(self.text)
 
     def test_real_inventory_includes_every_required_context(self):
-        self.assertEqual(len(self.jobs), 18)
+        self.assertEqual(len(self.jobs), 19)
         self.assertIn(('Select checks', 'changes'), self.jobs)
         self.assertIn((STACK_GATE_NAME, 'validate'), self.jobs)
 
@@ -225,6 +237,13 @@ class SchedulingTests(unittest.TestCase):
             self.text.replace('      fail-fast: false\n      matrix:', '      fail-fast: false\n      max-parallel: 6\n      matrix:', 1),
             self.text.replace('    steps:\n', '    steps:\n      - with:\n          ref: main\n', 1),
             self.text.replace(STACK_GATE_NAME, 'renamed'),
+            self.text.replace('S01_CONTAINER_REQUIRED: "true"', 'S01_CONTAINER_REQUIRED: "false"'),
+            self.text.replace('FC_CI_DEVELOPMENT: "false"', 'FC_CI_DEVELOPMENT: "true"'),
+            self.text.replace('        run: |\n',
+                              '        run: |\n          bash tools/ci/check-event-merge.sh\n', 1),
+            self.text.replace('        run: |\n',
+                              '        run: |\n          echo checking\n\n          bash tools/ci/check-event-merge.sh\n', 1),
+            self.text.replace('CONTAINER_RESULT: ${{ needs.container.result }}', 'CONTAINER_RESULT: success'),
             self.text.replace(PROTECTED_DOCS_ONLY, "      docs_only: ${{ steps.select.outputs.docs_only }}"),
             self.text.replace('on:\n', 'on:\n  workflow_dispatch:\n', 1),
             self.text.replace('      - develop\n', ''),

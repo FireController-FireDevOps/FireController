@@ -1,0 +1,65 @@
+name: Develop contains head
+
+# A PR into main or a stack branch may only carry commits develop already
+# has: its head must be an ancestor of develop. Being behind develop is fine.
+# The result is a commit status on the PR head, posted for every open PR
+# whenever develop moves, so a PR turns green as soon as develop takes its
+# head. A pull_request event runs this only when the PR's merge commit has
+# this file, which a PR into main or a stack branch lacks until main gets it,
+# so FireController also dispatches it on develop for each new queued PR head
+# (settings.review.integration_report_workflow). The checker always comes
+# from develop.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, closed]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+    inputs:
+      pull:
+        description: PR number requesting a full open-head report
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  contains:
+    name: develop-contains-head report
+    # Title and body edits cannot change ancestry; only a base retarget can.
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (github.event.action != 'edited' || github.event.changes.base != null)
+    # A head status is shared by every open PR at that exact commit. Serialize
+    # eligible scans across event types; the next scan covers all open heads.
+    # queue: max keeps every waiting run. By default GitHub cancels all but one,
+    # and a cancelled run on a PR's head reads as failed CI there.
+    concurrency:
+      group: develop-contains-head-${{ github.repository }}
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: develop
+          persist-credentials: false
+          sparse-checkout: tools/ci/develop-contains-head.py
+          sparse-checkout-cone-mode: false
+      - name: Post the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          # The trusted same-repository event supplies an exact fallback head
+          # even if the live open-PR inventory becomes unavailable.
+          TRIGGER_HEAD: ${{ github.event.pull_request.head.sha }}
+          TRIGGER_PULL: ${{ github.event.pull_request.number || inputs.pull }}
+        run: |
+          args=(--repository "$REPOSITORY")
+          if [ -n "$TRIGGER_HEAD" ]; then args+=(--trigger-head "$TRIGGER_HEAD"); fi
+          if [ -n "$TRIGGER_PULL" ]; then args+=(--trigger-pull "$TRIGGER_PULL"); fi
+          python3 -I tools/ci/develop-contains-head.py "${args[@]}"

@@ -1,11 +1,21 @@
+import fcntl
+import json
+import contextlib
+import errno
 import os
 import select
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import machine_lock
 
 TOOL = Path(__file__).with_name("machine_lock.py")
 
@@ -14,7 +24,7 @@ class MachineLockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(prefix="machine lock ")
         self.addCleanup(self.dir.cleanup)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k != "CI"}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k not in ("CI", "HEAVY_JOB_RUNNER")}
         self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = str(Path(self.dir.name) / "heavy.lock")
 
     def run_tool(self, *args, **kw):
@@ -83,6 +93,478 @@ class MachineLockTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn(b"busy", err)
 
+    def test_nested_relative_paths_use_actual_lock_files(self):
+        parent = Path(self.dir.name).resolve()
+        original, other = parent / "original", parent / "other"
+        original.mkdir()
+        other.mkdir()
+        nested = (
+            "import json, os, subprocess, sys; from pathlib import Path; "
+            "tool, other = sys.argv[1:]; "
+            "read = 'from pathlib import Path; import sys; print(Path(sys.argv[1]).read_text().strip())'; "
+            "env = dict(os.environ, FIRECONTROLLER_MACHINE_LOCK_PATH='heavy.lock'); "
+            "subprocess.run([sys.executable, tool, 'run', '--', sys.executable, '-c', read, 'heavy.lock.json'], "
+            "cwd=other, env=env, check=True, timeout=10); "
+            "env['FIRECONTROLLER_MACHINE_LOCK_PATH']='../original/heavy.lock'; "
+            "subprocess.run([sys.executable, tool, 'run', '--', sys.executable, '-c', read, '../original/heavy.lock.json'], "
+            "cwd=other, env=env, check=True, timeout=10)"
+        )
+        self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = "heavy.lock"
+        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.resolve()), str(other), cwd=original)
+        out, err = outer.communicate(timeout=25)
+        self.assertEqual(outer.returncode, 0, err)
+        distinct, same = map(json.loads, out.splitlines())
+        self.assertEqual(distinct["cwd"], str(other))
+        self.assertNotEqual(distinct["pid"], outer.pid)
+        self.assertEqual(same["cwd"], str(original))
+        self.assertEqual(same["pid"], outer.pid)
+
+    def test_optional_runner_comes_before_the_lock_and_once(self):
+        # Shell runner prefix quoting is also required for a lock path with spaces.
+        log, runner = Path(self.dir.name) / "log", Path(self.dir.name) / "runner"
+        probe = (
+            "import fcntl, os; "
+            "lock = open(os.environ['FIRECONTROLLER_MACHINE_LOCK_PATH'], 'a+'); "
+            "fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); "
+            "fcntl.flock(lock, fcntl.LOCK_UN); lock.close()"
+        )
+        runner.write_text(f'#!/bin/sh\n{shlex.join([sys.executable, "-c", probe])} || exit $?\n'
+                          f'test -e "{self.dir.name}/heavy.lock.json" && echo locked >> "{log}"\n'
+                          f'echo turn "$1" >> "{log}"\nshift\nexec "$@"\n')
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = f'"{runner}" --quiet'
+        # Prove the runner checks the kernel lock, not merely absent metadata.
+        with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refused = subprocess.run([str(runner), "--quiet", "true"], env=self.env,
+                                     capture_output=True, timeout=5)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse(log.exists())
+        nested_tool = Path(self.dir.name) / "nested tool.py"
+        nested_tool.write_bytes(TOOL.read_bytes())
+        inner = shlex.join([sys.executable, str(nested_tool), "run", "--", "sh", "-c", "exit 5"])
+        proc = self.run_tool("run", "--", "sh", "-c", inner)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, log.read_text()), (5, "turn --quiet\n"), err)
+
+        # A program that holds the lock itself keeps one turn for as long.
+        held = (
+            "import os, subprocess, sys; sys.path.insert(0, sys.argv[1]); import machine_lock\n"
+            "with machine_lock.held('x'): subprocess.run([sys.executable, sys.argv[1] + '/machine_lock.py', 'run', '--', 'true'], check=True)\n"
+            "print(os.environ['HEAVY_JOB_RUNNER'])"
+        )
+        log.unlink()
+        done = subprocess.run([sys.executable, "-c", held, str(TOOL.parent)], env=self.env, stdout=subprocess.PIPE, text=True, timeout=20)
+        self.assertEqual((done.returncode, done.stdout, log.read_text()), (0, f'"{runner}" --quiet\n', "turn --quiet\n"))
+
+        # Parent-death signal is Linux-only. Do not run the /proc fixture elsewhere.
+        if sys.platform.startswith("linux"):
+            self.check_killed_holder_releases_turn(runner, held)
+
+        # A runner that gives up stops the work; a missing one does not.
+        runner.write_text("#!/bin/sh\nexit 75\n")
+        proc = self.run_tool("run", "--", "true")
+        proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 75)
+        self.env["HEAVY_JOB_RUNNER"] = f'"{Path(self.dir.name) / "missing"}"'
+        proc = self.run_tool("run", "--", "true")
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn(b"continuing without it", err)
+
+    def test_momentary_read_does_not_enter_external_runner(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text("#!/bin/sh\nexit 77\n")
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = f'"{runner}"'
+        held = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
+            "with machine_lock.held('read', turn=False): machine_lock.main(['status'])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", held, str(TOOL.parent)],
+            env=self.env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("held:", result.stdout)
+        self.assertIn("read", result.stdout)
+
+    @staticmethod
+    def cleanup_holder(holder):
+        # The child leader remains ours until wait; never signal a reaped PID.
+        if holder.returncode is None:
+            try:
+                os.killpg(holder.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            holder.wait(timeout=5)
+
+    def test_runner_bad_stdout_cannot_hold_stdin_open(self):
+        runner = Path(self.dir.name) / "runner"
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        held = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
+            "with machine_lock.held('bad handshake'): print('must not enter')"
+        )
+        for workload in ('exec "$@"', 'exec sleep 20'):
+            with self.subTest(workload=workload):
+                runner.write_text(f'#!/bin/sh\nprintf "status\\n"\n{workload}\n')
+                runner.chmod(0o755)
+                proc = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)],
+                                        env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        start_new_session=True)
+                self.addCleanup(self.cleanup_tool, proc)
+                out, err = proc.communicate(timeout=8)
+                self.assertEqual(proc.returncode, 1, err)
+                self.assertNotIn(b"must not enter", out)
+                self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
+
+    def test_ctrl_c_while_waiting_for_runner_readiness_stops_owned_turn(self):
+        self.check_signal_while_waiting_for_runner(signal.SIGINT, 130)
+
+    def test_sigterm_while_waiting_for_runner_readiness_stops_owned_turn(self):
+        self.check_signal_while_waiting_for_runner(signal.SIGTERM, 143)
+
+    def check_signal_while_waiting_for_runner(self, signum, expected):
+        runner = Path(self.dir.name) / 'runner'
+        heartbeat = Path(self.dir.name) / 'runner-heartbeat'
+        os.mkfifo(heartbeat)
+        # A live writer retains the write end even if it stops writing ticks.
+        # EOF proves termination, unlike a short interval of heartbeat silence.
+        reader = os.open(heartbeat, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            runner.write_text(
+                f'#!{sys.executable}\n'
+                'import os, signal, time\n'
+                'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                f'fd = os.open({str(heartbeat)!r}, os.O_WRONLY | os.O_NONBLOCK)\n'
+                'while True:\n'
+                '    os.write(fd, b"tick\\n"); time.sleep(0.02)\n'
+            )
+            runner.chmod(0o755)
+            self.env['HEAVY_JOB_RUNNER'] = shlex.join([str(runner)])
+            held = (
+                "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
+                "machine_lock._end_with_parent = lambda holder_pid: None\n"
+                "machine_lock.CANCEL_GRACE_SECONDS = 0.15\n"
+                "try:\n with machine_lock.held('not-ready'): print('must not enter')\n"
+                "except KeyboardInterrupt: sys.exit(130)"
+            )
+            # Disable the Linux parent-death fallback, as on macOS: the
+            # independently owned runner never announces ready.
+            proc = subprocess.Popen([sys.executable, '-c', held, str(TOOL.parent)], env=self.env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            self.addCleanup(self.cleanup_tool, proc)
+            deadline = time.monotonic() + 5
+            first = b''
+            while not first and time.monotonic() < deadline:
+                with contextlib.suppress(BlockingIOError):
+                    first = os.read(reader, 4096)
+                if not first:
+                    time.sleep(0.02)
+            self.assertTrue(first, "runner did not report a tick")
+            proc.send_signal(signum)
+            time.sleep(0.05)
+            if proc.poll() is None:
+                proc.send_signal(signum)
+            self.assertEqual(proc.wait(timeout=3), expected)
+            deadline = time.monotonic() + 3
+            while True:
+                ready, _, _ = select.select([reader], [], [], max(0, deadline - time.monotonic()))
+                self.assertTrue(ready, "runner retained the heartbeat pipe")
+                try:
+                    if not os.read(reader, 4096):
+                        break
+                except BlockingIOError:
+                    pass
+                self.assertLess(time.monotonic(), deadline, "runner still has its heartbeat pipe open")
+            self.assertFalse(Path(self.env['FIRECONTROLLER_MACHINE_LOCK_PATH']).with_suffix('.lock.json').exists())
+        finally:
+            # Closing the only reader also terminates a fixture whose
+            # cancellation failed (its next write raises BrokenPipeError).
+            os.close(reader)
+
+    def runner_that_exits_on_marker(self):
+        runner, exit_now = (Path(self.dir.name) / name for name in ("runner", "exit-now"))
+        runner.write_text(
+            f"#!{sys.executable}\n"
+            "import sys, time; from pathlib import Path\n"
+            "print('ready', flush=True)\n"
+            f"deadline = time.monotonic() + 15\n"
+            f"while not Path({str(exit_now)!r}).exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)\n"
+            "sys.exit(75)\n"
+        )
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        return exit_now
+
+    def test_runner_exit_while_waiting_for_local_lock_never_starts_work(self):
+        exit_now = self.runner_that_exits_on_marker()
+        marker = Path(self.dir.name) / "work-ran"
+        with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proc = self.run_tool("run", "--", sys.executable, "-c",
+                                 "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(marker))
+            self.assertIn(b"machine lock busy, waiting:", self.read_notice(proc.stderr, "busy local lock"))
+            exit_now.touch()
+            _, err = proc.communicate(timeout=8)
+            self.assertEqual(proc.returncode, 75, err)
+            self.assertFalse(marker.exists())
+        self.assertFalse(marker.exists())
+
+    def test_runner_exit_stops_owned_work_group_before_unlock(self):
+        exit_now = self.runner_that_exits_on_marker()
+        workload = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('work-ready', flush=True); time.sleep(20)"
+        )
+        proc = self.run_tool("run", "--", sys.executable, "-c", workload)
+        self.assertEqual(self.read_notice(proc.stdout, "owned workload readiness"), b"work-ready")
+        exit_now.touch()
+        # communicate also requires the owned workload to close its output
+        # pipe; a mere early exit of the holder does not satisfy this test.
+        _, err = proc.communicate(timeout=9)
+        self.assertEqual(proc.returncode, 75, err)
+        with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_runner_exit_interrupts_direct_held_body(self):
+        exit_now = self.runner_that_exits_on_marker()
+        held = (
+            "import sys, time; sys.path.insert(0, sys.argv[1]); import machine_lock\n"
+            "with machine_lock.held('direct body'):\n"
+            "    print('body-ready', flush=True); time.sleep(20); print('must not finish')\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)],
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
+        self.addCleanup(self.cleanup_tool, proc)
+        self.assertEqual(self.read_notice(proc.stdout, "direct body readiness"), b"body-ready")
+        exit_now.touch()
+        out, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 75, err)
+        self.assertNotIn(b"must not finish", out)
+        self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
+
+    def test_runner_failure_after_normal_input_close_is_not_success(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text(f"#!{sys.executable}\nimport sys; print('ready', flush=True); sys.stdin.read(); sys.exit(75)\n")
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", "true")
+        _, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 75, err)
+
+    def test_runner_normal_close_settles_background_stderr_before_reaping(self):
+        root = Path(self.dir.name)
+        runner, marker = root / "runner", root / "helper-ready"
+        helper = (
+            "import signal, sys, time; from pathlib import Path; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "Path(sys.argv[1]).touch(); time.sleep(12)"
+        )
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        for status in (0, 75):
+            with self.subTest(status=status):
+                marker.unlink(missing_ok=True)
+                runner.write_text(
+                    f"#!{sys.executable}\n"
+                    "import subprocess, sys, time; from pathlib import Path\n"
+                    "print('ready', flush=True); sys.stdin.read()\n"
+                    f"subprocess.Popen({[sys.executable, '-c', helper, str(marker)]!r}, "
+                    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+                    f"deadline = time.monotonic() + 3\n"
+                    f"while not Path({str(marker)!r}).exists() and time.monotonic() < deadline:\n"
+                    "    time.sleep(0.02)\n"
+                    f"assert Path({str(marker)!r}).exists()\n"
+                    f"sys.exit({status})\n"
+                )
+                runner.chmod(0o755)
+                proc = self.run_tool("run", "--", "true")
+                # communicate needs EOF on the inherited stderr pipe. Waiting
+                # only on the holder would miss a live background helper.
+                _, err = proc.communicate(timeout=8)
+                self.assertTrue(marker.exists())
+                self.assertEqual(proc.returncode, status, err)
+                with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux holder watchdog")
+    def test_killed_holder_settles_forked_runner_before_queue_admission(self):
+        root = Path(self.dir.name)
+        runner, marker = root / "runner", root / "helper-ready"
+        helper = (
+            "import os, signal, sys, time; from pathlib import Path; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "p = Path(sys.argv[1]); tmp = p.with_suffix('.new'); "
+            "tmp.write_text(str(os.getpid())); tmp.replace(p); time.sleep(12)"
+        )
+        runner.write_text(
+            f"#!{sys.executable}\n"
+            "import subprocess, time\n"
+            f"subprocess.Popen({[sys.executable, '-c', helper, str(marker)]!r}, "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+            "time.sleep(12)\n"
+        )
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", "true")
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(marker.exists(), "forked helper never entered the queue")
+        helper_stat = Path("/proc") / marker.read_text() / "stat"
+        self.assertTrue(helper_stat.exists())
+        proc.kill()
+        # The helper holds inherited stderr and ignores SIGTERM. Its EOF
+        # requires the holder-death watcher to settle the group, not simply
+        # terminate the original runner or the already-dead holder.
+        proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                if helper_stat.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
+                    break
+            except FileNotFoundError:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("forked queue helper remained alive after holder death")
+        self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux parent death signaling")
+    def test_holder_dies_before_child_arms_parent_death_signal(self):
+        root = Path(self.dir.name)
+        child_pid, go, ran, runner = (root / name for name in ('child-pid', 'go', 'ran', 'runner'))
+        runner.write_text(f'#!/bin/sh\nprintf ran > {shlex.quote(str(ran))}\n')
+        runner.chmod(0o755)
+        self.env['HEAVY_JOB_RUNNER'] = shlex.join([str(runner)])
+        held = (
+            "import os, sys, time; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import machine_lock\n"
+            "end_with_parent = machine_lock._end_with_parent\n"
+            "def delayed(holder_pid):\n"
+            "    marker = Path(sys.argv[2]); temporary = marker.with_suffix('.new')\n"
+            "    temporary.write_text(str(os.getpid())); temporary.replace(marker)\n"
+            "    deadline = time.monotonic() + 5\n"
+            "    while not Path(sys.argv[3]).exists():\n"
+            "        if time.monotonic() >= deadline: os._exit(2)\n"
+            "        time.sleep(0.02)\n"
+            "    end_with_parent(holder_pid)\n"
+            "machine_lock._end_with_parent = delayed\n"
+            "with machine_lock.held('not-ready'): raise AssertionError('unexpected admission')\n"
+        )
+        holder = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent), str(child_pid), str(go)],
+                                  env=self.env, start_new_session=True)
+        self.addCleanup(self.cleanup_holder, holder)
+        try:
+            deadline = time.monotonic() + 5
+            while not child_pid.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(child_pid.exists(), "child did not reach preexec")
+            queued = Path("/proc") / child_pid.read_text().strip() / "stat"
+            holder.kill()
+            holder.wait(timeout=5)
+            go.touch()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    if queued.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
+                        break
+                except FileNotFoundError:
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail("child did not exit after losing its holder before prctl")
+            self.assertFalse(ran.exists(), "reparented child executed the queued runner")
+        finally:
+            go.touch()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux procfs pipe identity")
+    def test_forking_runner_preserves_recursive_make_jobserver(self):
+        make = shutil.which("make")
+        if make is None or "GNU Make" not in subprocess.check_output([make, "--version"], text=True):
+            self.skipTest("requires GNU Make")
+        help_text = subprocess.check_output([make, "--help"], text=True)
+        style = ["--jobserver-style=pipe"] if "--jobserver-style" in help_text else []
+        root = Path(self.dir.name)
+        command = shlex.join([sys.executable, str(TOOL.resolve())])
+        (root / "Makefile").write_text(
+            f"outer:\n\t{command} run -- $(MAKE) inner\n"
+            "inner: a b\n"
+            f"a b:\n\t{shlex.quote(sys.executable)} pair.py $@\n"
+        )
+        (root / "pair.py").write_text(
+            "import sys, time; from pathlib import Path\n"
+            "name = sys.argv[1]; Path(name).touch()\n"
+            'other = Path("b" if name == "a" else "a")\n'
+            "deadline = time.monotonic() + 4\n"
+            "while not other.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)\n"
+            'assert other.exists(), "recursive make lost parallel scheduling"\n'
+        )
+        runner = root / "runner"
+        # Deliberately forks instead of exec-replacing itself; the caller's
+        # recursive-Make descriptors must remain in the original holder.
+        runner.write_text('#!/bin/sh\nprintf ran > runner-entered\n"$@"\nexit $?\n')
+        runner.chmod(0o755)
+        env = {k: v for k, v in self.env.items() if k not in
+               ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "GNUMAKEFLAGS")}
+        env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        result = subprocess.run([make, *style, "-j2", "outer"], cwd=root, env=env,
+                                capture_output=True, text=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("jobserver unavailable", result.stderr)
+        self.assertTrue((root / "runner-entered").exists())
+
+    def test_killed_holder_gets_a_separate_termination_deadline(self):
+        runner = Path(self.dir.name) / 'runner'
+        waiting = Path(self.dir.name) / 'waiting'
+        waiting.write_text('1234')
+        holder = mock.Mock(returncode=-9)
+        states = iter(('S', 'S', 'Z', 'Z'))
+        original_read = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path == Path('/proc/1234/stat'):
+                return '1234 (fixture) ' + next(states)
+            return original_read(path, *args, **kwargs)
+
+        # Readiness used the first ten seconds. Its deadline must not limit
+        # the newly killed holder's runner termination check.
+        with mock.patch.object(subprocess, 'Popen', return_value=holder), \
+             mock.patch.object(Path, 'read_text', read), \
+             mock.patch.object(time, 'monotonic', side_effect=[0, 10.1, 10.2, 10.3]), \
+             mock.patch.object(time, 'sleep'):
+            self.check_killed_holder_releases_turn(runner, 'inert fixture')
+        holder.kill.assert_called_once()
+        holder.wait.assert_called_once_with(timeout=5)
+
+    def check_killed_holder_releases_turn(self, runner, held):
+        waiting = Path(self.dir.name) / "waiting"
+        runner.write_text(f'#!/bin/sh\necho $$ > "{waiting}.new"\nmv "{waiting}.new" "{waiting}"\nexec sleep 20\n')
+        holder = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)], env=self.env, start_new_session=True)
+        self.addCleanup(self.cleanup_holder, holder)
+        deadline = time.monotonic() + 10
+        while not waiting.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(waiting.exists(), "runner did not report its PID")
+        queued = Path("/proc") / waiting.read_text().strip()
+        holder.kill()
+        holder.wait(timeout=5)
+        deadline = time.monotonic() + 10
+
+        def still_running():
+            try:
+                return (queued / "stat").read_text().split(") ", 1)[1].split()[0] != "Z"
+            except (FileNotFoundError, ProcessLookupError):
+                return False
+
+        while still_running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(still_running())
+
     def test_status_and_exit_code(self):
         proc = self.run_tool("run", "--", sys.executable, "-c", "raise SystemExit(3)")
         proc.communicate(timeout=10)
@@ -90,6 +572,57 @@ class MachineLockTest(unittest.TestCase):
         status = self.run_tool("status")
         out, _ = status.communicate(timeout=10)
         self.assertEqual(out.strip(), b"free")
+
+
+
+class OwnedGroupSignalTests(unittest.TestCase):
+    def test_darwin_eperm_requires_exact_unreaped_zombie_only_group(self):
+        child = mock.Mock(pid=1234, returncode=None)
+        eperm = PermissionError(errno.EPERM, "not permitted")
+        for name, listing, allowed in [
+            ("zombies", "1234 1234 Z+\n1235 1234 Z\n7777 7777 S\n", True),
+            ("live-member", "1234 1234 Z\n1235 1234 S\n", False),
+            ("live-leader", "1234 1234 R\n", False),
+            ("missing-leader", "1235 1234 Z\n", False),
+            ("wrong-group", "1234 9999 Z\n", False),
+            ("empty", "", False),
+            ("malformed", "1234 1234 Z\nunknown\n", False),
+            ("unreadable", OSError("ps failure"), False),
+            ("timeout", subprocess.TimeoutExpired("ps", 5), False),
+        ]:
+            with self.subTest(name=name), mock.patch.object(machine_lock.sys, "platform", "darwin"), mock.patch.object(machine_lock.os, "killpg", side_effect=eperm) as kill, mock.patch.object(machine_lock.subprocess, "check_output", side_effect=listing if isinstance(listing, Exception) else None, return_value=listing) as census:
+                if allowed:
+                    machine_lock._signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+                else:
+                    with self.assertRaises(PermissionError) as error:
+                        machine_lock._signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+                    self.assertIs(error.exception, eperm)
+                kill.assert_called_once_with(1234, signal.SIGKILL)
+                census.assert_called_once_with(["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+                child.wait.assert_not_called()
+
+    def test_live_or_unknown_leader_and_non_darwin_eperm_fail_closed(self):
+        child = mock.Mock(pid=1234, returncode=None)
+        eperm = PermissionError(errno.EPERM, "not permitted")
+        for platform, ended in [("darwin", False), ("linux", True)]:
+            with self.subTest(platform=platform), mock.patch.object(machine_lock.sys, "platform", platform), mock.patch.object(machine_lock.os, "killpg", side_effect=eperm), mock.patch.object(machine_lock, "_child_completion", return_value=contextlib.nullcontext(lambda: ended)), mock.patch.object(machine_lock.subprocess, "check_output") as census:
+                with self.assertRaises(PermissionError):
+                    machine_lock._signal_owned_group(child, signal.SIGKILL)
+                census.assert_not_called()
+        with mock.patch.object(machine_lock.os, "killpg", side_effect=ProcessLookupError):
+            machine_lock._signal_owned_group(child, signal.SIGKILL)
+        child.returncode = 0
+        with mock.patch.object(machine_lock.os, "killpg") as kill:
+            with self.assertRaises(RuntimeError):
+                machine_lock._signal_owned_group(child, signal.SIGKILL)
+            kill.assert_not_called()
+
+    def test_cancel_reaps_leader_after_final_zombie_eperm(self):
+        child = mock.Mock(pid=1234, returncode=None)
+        with mock.patch.object(machine_lock.sys, "platform", "darwin"), mock.patch.object(machine_lock.os, "killpg", side_effect=[None, PermissionError(errno.EPERM, "not permitted")]) as kill, mock.patch.object(machine_lock, "CANCEL_GRACE_SECONDS", 0), mock.patch.object(machine_lock, "_child_completion", return_value=contextlib.nullcontext(lambda: True)), mock.patch.object(machine_lock.subprocess, "check_output", return_value="1234 1234 Z\n"):
+            machine_lock._stop_owned(child, signal.SIGTERM)
+        self.assertEqual(kill.call_args_list, [mock.call(1234, signal.SIGTERM), mock.call(1234, signal.SIGKILL)])
+        child.wait.assert_called_once_with()
 
 
 if __name__ == "__main__":
