@@ -103,13 +103,12 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		}
 		// Apply visibility after the suffix limit, before parsing recipients
 		// and joining worker state. A quiet worker cannot extend the scan.
-		rows, err := tx.QueryContext(ctx, `WITH recent AS (
- SELECT sequence,event_type,resource_id,created_at,revision,payload_json
- FROM events WHERE project_id=? ORDER BY sequence DESC LIMIT ?),
- attention AS MATERIALIZED (
+		rows, err := tx.QueryContext(ctx, `WITH attention AS (
  SELECT sequence,event_type,resource_id,created_at,revision,
  json_extract(payload_json,'$.recipient_worker_id') AS recipient,json_extract(payload_json,'$.sender_worker_id') AS sender
- FROM recent WHERE event_type='job.ready' OR (? AND event_type='message.sent'))
+ FROM events WHERE project_id=? AND sequence>=coalesce((
+   SELECT sequence FROM events WHERE project_id=? ORDER BY sequence DESC LIMIT 1 OFFSET ?),0)
+ AND (event_type='job.ready' OR (? AND event_type='message.sent')))
  SELECT e.event_type,e.resource_id,e.created_at,
  coalesce(e.recipient,''),coalesce(e.sender,''),
  coalesce(w.name,''),coalesce(l.kind,''),coalesce(l.host,''),coalesce(l.target,''),coalesce(p.paused,0),r.worker_id IS NOT NULL,
@@ -127,7 +126,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  LEFT JOIN inbox_messages m ON m.project_id=w.project_id AND m.id=e.resource_id AND e.event_type='message.sent'
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
  LEFT JOIN inbox_branch_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
- ORDER BY e.sequence DESC`, scope.ProjectID, fleetWakeScanLimit, manager, scope.ProjectID, scope.ProjectID)
+ ORDER BY e.sequence DESC`, scope.ProjectID, scope.ProjectID, fleetWakeScanLimit-1, manager, scope.ProjectID, scope.ProjectID)
 		if err != nil {
 			return err
 		}
