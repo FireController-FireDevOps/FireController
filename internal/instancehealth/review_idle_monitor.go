@@ -49,8 +49,8 @@ type reviewIdleCursor struct {
 // active pulls per tick and independently revisit a bounded batch of open
 // owner-idle episodes, including episodes for pulls no longer in the queue.
 // No provider I/O, proposal writes, timers, or new storage belongs here.
-func (m *Monitor) collectReviewIdle(ctx context.Context, tx *sql.Tx, now time.Time, f *finding) error {
-	open, err := openIssues(ctx, tx, reviewIdleKind)
+func (m *Monitor) collectReviewIdle(ctx context.Context, tx *sql.Tx, now time.Time, f *finding, scan issueScan) error {
+	open, err := scan.open(ctx, tx, reviewIdleKind)
 	if err != nil {
 		return err
 	}
@@ -69,7 +69,7 @@ func (m *Monitor) collectReviewIdle(ctx context.Context, tx *sql.Tx, now time.Ti
 	}
 
 	m.mu.Lock()
-	cursor, openOffset := m.reviewIdleCursor, m.reviewIdleOpenOffset
+	cursor := m.reviewIdleCursor
 	m.mu.Unlock()
 	rows, err := tx.QueryContext(ctx, `SELECT p.project_id,p.number FROM review_current_pulls p
 JOIN review_pull_memberships m ON m.project_id=p.project_id AND m.number=p.number AND m.start_revision=p.start_revision
@@ -100,11 +100,7 @@ ORDER BY p.project_id,p.number LIMIT ?`, cursor.project, cursor.pull, reviewIdle
 	if len(refs) == reviewIdleBatch {
 		next = refs[len(refs)-1]
 	}
-	if openOffset >= len(episodes) {
-		openOffset = 0
-	}
-	end := min(len(episodes), openOffset+reviewIdleBatch)
-	for _, issue := range episodes[openOffset:end] {
+	for _, issue := range episodes {
 		if ref, ok := reviewIdleRef(issue); ok {
 			refs = append(refs, ref)
 		}
@@ -140,7 +136,7 @@ ORDER BY p.project_id,p.number LIMIT ?`, cursor.project, cursor.pull, reviewIdle
 		}
 	}
 	m.mu.Lock()
-	m.reviewIdleCursor, m.reviewIdleOpenOffset = next, end
+	m.reviewIdleCursor = next
 	m.mu.Unlock()
 	return nil
 }

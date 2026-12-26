@@ -18,12 +18,12 @@ import (
 // issue per PR, or per project for its settings, and clears the issues of the
 // PRs that nothing holds any more. FireController's own repairs are reported
 // by the review engine itself and clear the same way.
-func (m *Monitor) unreadableRecords(ctx context.Context) (finding, error) {
+func (m *Monitor) unreadableRecords(ctx context.Context, scan issueScan) (finding, error) {
 	f := finding{kind: "controller_fault", ok: true, resolveOnly: map[string]bool{}}
 	open := map[string]Issue{}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		clear(open)
-		issues, err := openIssues(ctx, tx, f.kind)
+		issues, err := scan.open(ctx, tx, f.kind)
 		for _, issue := range issues {
 			open[issue.Subject] = issue
 		}

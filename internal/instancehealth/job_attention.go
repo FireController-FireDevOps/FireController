@@ -47,7 +47,7 @@ const missingStartupQuery = ` FROM worker_startup_receipts s
 	AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=l.project_id)
 	AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=l.project_id AND r.worker_id=l.worker_id)`
 
-func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Time) ([]finding, error) {
+func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Time, scan issueScan) ([]finding, error) {
 	quiet := finding{kind: jobQuietKind, ok: true}
 	startup := finding{kind: workerStartupKind, ok: true}
 	var startupTargets []jobAttention
@@ -64,11 +64,11 @@ func (m *Monitor) findJobAttention(ctx context.Context, tx *sql.Tx, now time.Tim
 	}
 	// Check existing conditions by exact keys even when intake is bounded.
 	// This stops reminders immediately on the first evaluation after a recovery.
-	quietOpen, err := openIssues(ctx, tx, jobQuietKind)
+	quietOpen, err := scan.open(ctx, tx, jobQuietKind)
 	if err != nil {
 		return nil, err
 	}
-	startupOpen, err := openIssues(ctx, tx, workerStartupKind)
+	startupOpen, err := scan.open(ctx, tx, workerStartupKind)
 	if err != nil {
 		return nil, err
 	}

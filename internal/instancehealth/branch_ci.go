@@ -296,7 +296,7 @@ type branchNotice struct {
 // branchCI reads every watched branch head and returns the branch_ci_failed
 // finding. A branch that cannot be read or is still running keeps its issue
 // as it is; only a finished green head or a branch no longer watched clears it.
-func (m *Monitor) branchCI(ctx context.Context) finding {
+func (m *Monitor) branchCI(ctx context.Context, scan issueScan) finding {
 	f := finding{kind: branchCIKind, keep: map[string]bool{}}
 	var watches []core.ProjectBranchWatch
 	var unreadable map[string]bool
@@ -315,7 +315,7 @@ func (m *Monitor) branchCI(ctx context.Context) finding {
 			}
 		}
 		scheduled = nil
-		open, err := openIssues(ctx, tx, branchCIKind)
+		open, err := scan.open(ctx, tx, branchCIKind)
 		if err != nil {
 			return err
 		}

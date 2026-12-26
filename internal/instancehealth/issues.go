@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -199,6 +200,10 @@ func noticeBody(issue Issue, lead string) string {
 // reconcile applies detector findings in one transaction: opens, bumps,
 // escalates, reminds and resolves issues, and sends operator notices.
 func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []finding) error {
+	return newIssueScan(nil).reconcile(ctx, tx, now, findings)
+}
+
+func (scan issueScan) reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []finding) error {
 	ops, err := readOperators(ctx, tx)
 	if err != nil {
 		return err
@@ -252,11 +257,10 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 			}
 			f.keep = keep
 		}
-		open, err := openIssues(ctx, tx, f.kind)
+		open, err := scan.open(ctx, tx, f.kind)
 		if err != nil {
 			return err
 		}
-		cleared := 0
 		for _, issue := range open {
 			if present[issue.Subject] || heldBranchSubject(issue.Subject, held) || f.resolveOnly != nil && !f.resolveOnly[issue.Subject] {
 				continue
@@ -271,23 +275,71 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 			if err = resolve(ctx, tx, ops, issue, at, "cleared"); err != nil {
 				return err
 			}
-			// Bound writes, not the search. Persisting early subjects must
-			// never prevent a later cleared condition from being seen.
-			cleared++
-			if cleared == 200 {
-				break
-			}
 		}
 	}
 	return remind(ctx, tx, ops, now, verifiedIdle, verifiedJobAttention)
 }
 
-func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND kind=? ORDER BY subject`, kind)
+// issueScan belongs to one monitor pass. A detector and the writer
+// must check the same episodes, even if reports arrived between reads.
+type issueScan struct {
+	after   map[string]string
+	checked map[string][]string
+}
+
+func newIssueScan(after map[string]string) issueScan {
+	scan := issueScan{after: map[string]string{}, checked: map[string][]string{}}
+	maps.Copy(scan.after, after)
+	return scan
+}
+
+func (scan issueScan) open(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
+	const query = `SELECT ` + issueColumns + ` FROM instance_health_issues WHERE state='open' AND kind=?`
+	if ids, ok := scan.checked[kind]; ok {
+		if len(ids) == 0 {
+			return nil, nil
+		}
+		keys, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		// Start with the checked IDs so a long queue does not require a full scan.
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM
+   (SELECT value AS checked_id FROM json_each(?)) CROSS JOIN instance_health_issues
+   WHERE id=checked_id AND state='open' AND kind=? ORDER BY subject`, string(keys), kind)
+		if err != nil {
+			return nil, err
+		}
+		return scanIssues(rows)
+	}
+	limit := 200
+	if kind == reviewIdleKind {
+		limit = reviewIdleBatch
+	}
+	// Empty subjects are valid, so the first page includes them.
+	op, after := ">=", scan.after[kind]
+	if after != "" {
+		op = ">"
+	}
+	rows, err := tx.QueryContext(ctx, query+" AND subject"+op+"? ORDER BY subject LIMIT ?", kind, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	return scanIssues(rows)
+	issues, err := scanIssues(rows)
+	if err != nil {
+		return nil, err
+	}
+	delete(scan.after, kind)
+	if len(issues) > limit {
+		issues = issues[:limit]
+		scan.after[kind] = issues[limit-1].Subject
+	}
+	ids := make([]string, len(issues))
+	for i, issue := range issues {
+		ids[i] = issue.ID
+	}
+	scan.checked[kind] = ids
+	return issues, nil
 }
 
 func readOpenIssue(ctx context.Context, tx *sql.Tx, kind, subject string) (Issue, error) {

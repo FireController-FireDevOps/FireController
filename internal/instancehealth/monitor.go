@@ -129,7 +129,7 @@ type Monitor struct {
 	branchCooldown       map[BranchCIReader]time.Time
 	normalPushAfter      string // process-local progress past held normal notices
 	reviewIdleCursor     reviewIdleCursor
-	reviewIdleOpenOffset int
+	issueAfter           map[string]string
 	stuckCheckMu         sync.Mutex
 	stuckAfterCursor     stuckDiscoveryCursor
 }
@@ -197,6 +197,9 @@ func (m *Monitor) reportAlive(ctx context.Context) {
 
 // Check runs every detector once, records the result and sends due pushes.
 func (m *Monitor) Check(ctx context.Context) error {
+	m.mu.Lock()
+	scan := newIssueScan(m.issueAfter)
+	m.mu.Unlock()
 	now := m.config.Now().UTC()
 	limits := readThresholds(ctx, m.store)
 	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now), githubLimit(now, reviewprovider.GitHubCoreLimit), ciReadFailures(now, reviewprovider.CIReadFaults)}
@@ -207,7 +210,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 		findings = append(findings, m.deployWait(ctx, now))
 	}
 	if m.config.BranchCI != nil {
-		findings = append(findings, m.branchCI(ctx))
+		findings = append(findings, m.branchCI(ctx, scan))
 	}
 	// The owner-idle scan reads stored review results for many PRs. Do it in
 	// a read snapshot so the single writer is held only for reconciliation.
@@ -216,7 +219,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 	idle := finding{kind: reviewIdleKind}
 	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		idle = finding{kind: reviewIdleKind}
-		return m.collectReviewIdle(ctx, tx, now, &idle)
+		return m.collectReviewIdle(ctx, tx, now, &idle, scan)
 	}); err != nil {
 		return err
 	}
@@ -229,7 +232,7 @@ func (m *Monitor) Check(ctx context.Context) error {
 	}
 	findings = append(findings, chat)
 	if m.config.UnreadableRecords != nil {
-		damaged, err := m.unreadableRecords(ctx)
+		damaged, err := m.unreadableRecords(ctx, scan)
 		if err != nil {
 			return err
 		}
@@ -286,12 +289,12 @@ func (m *Monitor) Check(ctx context.Context) error {
 			return err
 		}
 		all := append([]finding{local, stuck, blocked, quiet, contacts, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
-		jobAttention, err := m.findJobAttention(ctx, tx, now)
+		jobAttention, err := m.findJobAttention(ctx, tx, now, scan)
 		if err != nil {
 			return err
 		}
 		all = append(all, jobAttention...)
-		if err = reconcile(ctx, tx, now, all); err != nil {
+		if err = scan.reconcile(ctx, tx, now, all); err != nil {
 			return err
 		}
 		// Reported issues are not re-observed here; escalate them by age.
@@ -307,6 +310,9 @@ func (m *Monitor) Check(ctx context.Context) error {
 	})
 	if err == nil {
 		m.stuckAfterCursor = nextStuckAfter
+		m.mu.Lock()
+		m.issueAfter = scan.after
+		m.mu.Unlock()
 	}
 	m.stuckCheckMu.Unlock()
 	if err != nil {
