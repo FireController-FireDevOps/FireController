@@ -149,11 +149,12 @@ export async function compareInPage({ shots, scale, size }) {
     const { main } = shots[index];
     if (!main) return [[0, 0, width, height]];
     const inside = (value, most) => Math.max(0, Math.min(most, Math.round(value * scale)));
-    const [left, right] = [inside(main.left, width), inside(main.right, width)];
+    // Keep the side margins. Cropping each main to its own bounds would
+    // hide a shifted column and discard anything drawn beside it.
     const [top, bottom] = [inside(main.top, height), inside(main.bottom, height)];
     return [
       [0, 0, width, top],
-      [left, top, right, bottom],
+      [0, top, width, bottom],
       [0, bottom, width, height],
     ];
   };
