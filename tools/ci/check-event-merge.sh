@@ -2,8 +2,8 @@
 # A pull_request run must test the recorded PR head against the recorded base.
 # GitHub can keep an older test merge after a PR's base moves; that merge is
 # accepted only when it is provably the same comparison: its base parent has
-# the same tree as the recorded base, and the head has the same merge base
-# with both, so a three-way merge has identical inputs. See
+# the same tree as the recorded base, and the head has the same unique merge
+# base with both, so a three-way merge has identical inputs. See
 # tools/ci/README.md#rerun-ci-on-base-change.
 #
 # Environment: GITHUB_SHA (the event merge commit, checked out), PR_BASE_SHA,
@@ -40,6 +40,16 @@ read -r base_sha base_tree base_merge_base <<<"$base_facts"
 if [ "$old_sha" = "$old" ] && [ "$base_sha" = "$PR_BASE_SHA" ] &&
    [[ "$old_tree" =~ $sha && "$old_merge_base" =~ $sha ]] &&
    [ "$old_tree" = "$base_tree" ] && [ "$old_merge_base" = "$base_merge_base" ]; then
+  # Compare exposes only one merge base, not the complete set. A head that
+  # is itself that base is uniquely ancestral to both base commits. Otherwise
+  # require complete local history and check *all* merge bases with Git.
+  if [ "$old_merge_base" != "$PR_HEAD_SHA" ]; then
+    shallow="$(git rev-parse --is-shallow-repository)" || fail
+    [ "$shallow" = false ] || fail
+    old_bases="$(timeout 20s git --no-replace-objects merge-base --all "$old" "$PR_HEAD_SHA")" || fail
+    new_bases="$(timeout 20s git --no-replace-objects merge-base --all "$PR_BASE_SHA" "$PR_HEAD_SHA")" || fail
+    [ "$old_bases" = "$old_merge_base" ] && [ "$new_bases" = "$base_merge_base" ] || fail
+  fi
   echo "GitHub's test merge is on $old, which has the same content as the PR base $PR_BASE_SHA; it is the same comparison."
   exit 0
 fi

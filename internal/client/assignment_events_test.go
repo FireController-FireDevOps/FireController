@@ -65,6 +65,8 @@ func TestAssignmentEventsActualQuietWaitFiniteReplayReassignmentAndCancellation(
 	}()
 	select {
 	case <-ready:
+	case result := <-finished:
+		t.Fatal("quiet wait ended before it established readiness", result)
 	case <-ctx.Done():
 		t.Fatal("quiet wait never established")
 	}
@@ -123,23 +125,38 @@ func TestAssignmentEventsActualQuietWaitFiniteReplayReassignmentAndCancellation(
 		}
 	}
 	before, providerCalls := f.eventCount(t), f.providerCalls.Load()
-	ctxCancel, stop := context.WithCancel(t.Context())
+	ctxCancel, stop := context.WithTimeout(t.Context(), 4*time.Second)
 	defer stop()
 	go func() {
 		p, e := receiver.WaitForMessagesWithAssignments(ctxCancel, advanced.Cursor, 20, 3)
 		finished <- result{p, e}
 	}()
 	// This cursor precedes unassignment, so consume that attention first.
-	first := <-finished
+	var first result
+	select {
+	case first = <-finished:
+	case <-ctxCancel.Done():
+		t.Fatal("assignment readiness backlog did not return")
+	}
 	if first.err != nil || len(first.page.Items) != 1 || first.page.Items[0].Type != "job.unassigned" {
 		t.Fatal("assignment readiness page did not return relevant backlog", first)
 	}
-	<-ready
+	select {
+	case <-ready:
+	case <-ctxCancel.Done():
+		t.Fatal("assignment backlog never established readiness")
+	}
 	go func() {
 		p, e := receiver.WaitForMessagesWithAssignments(ctxCancel, first.page.Cursor, 20, 3)
 		finished <- result{p, e}
 	}()
-	<-ready
+	select {
+	case <-ready:
+	case result := <-finished:
+		t.Fatal("assignment wait ended before cancellation readiness", result)
+	case <-ctxCancel.Done():
+		t.Fatal("assignment cancellation wait never established readiness")
+	}
 	stop()
 	select {
 	case result := <-finished:

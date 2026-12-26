@@ -1,3 +1,4 @@
+import fcntl
 import json
 import contextlib
 import errno
@@ -120,9 +121,24 @@ class MachineLockTest(unittest.TestCase):
     def test_optional_runner_comes_before_the_lock_and_once(self):
         # Shell runner prefix quoting is also required for a lock path with spaces.
         log, runner = Path(self.dir.name) / "log", Path(self.dir.name) / "runner"
-        runner.write_text(f'#!/bin/sh\ntest -e "{self.dir.name}/heavy.lock.json" && echo locked >> "{log}"\necho turn "$1" >> "{log}"\nshift\nexec "$@"\n')
+        probe = (
+            "import fcntl, os; "
+            "lock = open(os.environ['FIRECONTROLLER_MACHINE_LOCK_PATH'], 'a+'); "
+            "fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); "
+            "fcntl.flock(lock, fcntl.LOCK_UN); lock.close()"
+        )
+        runner.write_text(f'#!/bin/sh\n{shlex.join([sys.executable, "-c", probe])} || exit $?\n'
+                          f'test -e "{self.dir.name}/heavy.lock.json" && echo locked >> "{log}"\n'
+                          f'echo turn "$1" >> "{log}"\nshift\nexec "$@"\n')
         runner.chmod(0o755)
         self.env["HEAVY_JOB_RUNNER"] = f'"{runner}" --quiet'
+        # Prove the runner checks the kernel lock, not merely absent metadata.
+        with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refused = subprocess.run([str(runner), "--quiet", "true"], env=self.env,
+                                     capture_output=True, timeout=5)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse(log.exists())
         nested_tool = Path(self.dir.name) / "nested tool.py"
         nested_tool.write_bytes(TOOL.read_bytes())
         inner = shlex.join([sys.executable, str(nested_tool), "run", "--", "sh", "-c", "exit 5"])

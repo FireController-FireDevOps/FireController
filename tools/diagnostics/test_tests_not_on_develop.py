@@ -59,6 +59,13 @@ class TestsNotOnDevelopTest(unittest.TestCase):
                          "  test_added\n  test_async_added\n"
                          "  test_method\n  test_tab_method\n")
 
+    def test_bare_python_test_prefix_is_a_valid_unittest_name(self):
+        self.commit("test_bare.py", "import unittest\nclass Example(unittest.TestCase):\n    def test_(self): pass\n    def test_named(self): pass\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 2 tests, 2 not on develop\n  test_\n  test_named\n")
+        self.assertEqual(unittest.TestLoader().getTestCaseNames(type("Example", (unittest.TestCase,), {"test_": lambda self: None})), ["test_"])
+
     def test_escaped_js_titles_remain_distinct_between_refs(self):
         self.commit("shared.test.ts", 'it(\'one\\\'shared\', () => {})\ntest("two\\"shared", () => {})\nit(`three\\`shared`, () => {})\n')
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")

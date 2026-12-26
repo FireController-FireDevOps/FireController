@@ -119,6 +119,22 @@ class TestCoverage(unittest.TestCase):
         (root / '.github/workflows/w.yml').write_text('run: make ci local\n')
         self.assertEqual(coverage.check(root), [])
 
+    def test_quoted_and_escaped_shell_separators_do_not_reach_make_goals(self):
+        root = self.repo({
+            'Makefile': "ci:\n\techo '&&' $(MAKE) local\n\tpython3 -m unittest discover -s tools/a -p 'test_ci.py'\n"
+                        "local:\n\tpython3 -m unittest discover -s tools/a -p 'test_local.py'\n",
+            '.github/workflows/w.yml': 'run: make ci\n',
+            'tools/a/test_ci.py': '', 'tools/a/test_local.py': '',
+        })
+        for command in ("echo '&&' make local", r"echo \; make local", "echo ignored # ; make local"):
+            with self.subTest(command=command):
+                (root / '.github/workflows/w.yml').write_text('run: make ci && ' + command + '\n')
+                problems = coverage.check(root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn('test_local.py is not run by CI', problems[0])
+        (root / '.github/workflows/w.yml').write_text('run: make ci && make local\n')
+        self.assertEqual(coverage.check(root), [])
+
     def test_uninvoked_makefile_and_non_command_workflow_fields_do_not_count(self):
         root = self.repo({
             'Makefile': "local:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n",

@@ -106,7 +106,8 @@ class PrePushCheckTest(unittest.TestCase):
 
 
 
-    def run_hook(self, source, *, ref="refs/heads/topic", missing_base=False, other_commit=False, deletion=False):
+    def run_hook(self, source, *, ref="refs/heads/topic", missing_base=False, other_commit=False, deletion=False,
+                 annotated_tag=False, remote_tag=False, non_commit_tag=False):
         # Invoke the hook against synthetic local refs, without pushing or
         # contacting a remote. Copy the checker so its normal path is used.
         hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
@@ -132,13 +133,26 @@ class PrePushCheckTest(unittest.TestCase):
                 git("add", "a.go")
                 git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
                     "commit", "-qm", "formatted checkout")
+            local_ref, local_object, remote_object = "refs/heads/topic", head, zero
+            if annotated_tag:
+                target = git("rev-parse", head + "^{tree}").stdout.strip() if non_commit_tag else head
+                git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "tag.gpgsign=false",
+                    "tag", "-a", "-m", "fixture tag", "test", target)
+                local_ref = "refs/tags/test"
+                local_object = git("rev-parse", local_ref).stdout.strip()
+                self.assertNotEqual(local_object, target)
+            if remote_tag:
+                git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "tag.gpgsign=false",
+                    "tag", "-a", "-m", "old fixture tag", "old", base)
+                remote_object = git("rev-parse", "refs/tags/old").stdout.strip()
+                self.assertNotEqual(remote_object, base)
             checker = Path(root, "tools", "ci", SCRIPT.name)
             checker.parent.mkdir(parents=True)
             shutil.copy2(SCRIPT, checker)
-            local = zero if deletion else head
+            local = zero if deletion else local_object
             return subprocess.run(
                 [str(hook), "origin", "unused-local-only"], cwd=root, env=env,
-                input=f"refs/heads/topic {local} {ref} {zero}\n",
+                input=f"{local_ref} {local} {ref} {remote_object}\n",
                 capture_output=True, text=True,
             )
 
@@ -151,6 +165,28 @@ class PrePushCheckTest(unittest.TestCase):
         missing = self.run_hook("package a\nfunc  A(){}\n", missing_base=True)
         self.assertEqual(missing.returncode, 1, missing.stderr)
         self.assertIn("no merge base", missing.stderr)
+
+    def test_hook_peels_annotated_tags_to_exact_source_commit(self):
+        formatted = "package a\n\nfunc A() {}\n"
+        unformatted = "package a\nfunc  A(){}\n"
+        for remote_tag in (False, True):
+            with self.subTest(remote_tag=remote_tag):
+                kwargs = dict(ref="refs/tags/test", annotated_tag=True,
+                              remote_tag=remote_tag, missing_base=remote_tag)
+                good = self.run_hook(formatted, **kwargs)
+                self.assertEqual(good.returncode, 0, good.stderr)
+                bad = self.run_hook(unformatted, **kwargs)
+                self.assertEqual(bad.returncode, 1, bad.stderr)
+                self.assertIn("a.go", bad.stderr)
+                mismatch = self.run_hook(unformatted, other_commit=True, **kwargs)
+                self.assertEqual(mismatch.returncode, 1, mismatch.stderr)
+                self.assertIn("check out", mismatch.stderr)
+        tree_tag = self.run_hook(formatted, ref="refs/tags/test", annotated_tag=True, non_commit_tag=True)
+        self.assertEqual(tree_tag.returncode, 1, tree_tag.stderr)
+        self.assertIn("does not identify a commit", tree_tag.stderr)
+        deleted = self.run_hook(formatted, ref="refs/tags/test", annotated_tag=True,
+                                deletion=True, missing_base=True)
+        self.assertEqual(deleted.returncode, 0, deleted.stderr)
 
     def test_hook_every_push_requires_exact_checkout_but_deletion_has_no_source(self):
         source = "package a\nfunc  A(){}\n"

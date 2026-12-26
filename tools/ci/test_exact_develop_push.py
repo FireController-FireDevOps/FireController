@@ -237,7 +237,7 @@ class ExactBatchProof(unittest.TestCase):
             latest[:-2] + [dict(latest[-2], id=99)] + latest[-1:],
             latest[:-2] + [dict(latest[-2], conclusion="failure")] + latest[-1:],
             latest[:-2] + [dict(latest[-2], run_attempt=1)] + latest[-1:],
-            [{k: v for k, v in latest[0].items() if k != "run_attempt"}] + latest[1:],
+            [dict(latest[0], run_attempt=None)] + latest[1:],
         ):
             with self.assertRaises(ValueError):
                 evaluate(current, bad)
@@ -255,6 +255,56 @@ class ExactBatchProof(unittest.TestCase):
         older[index] = dict(old, conclusion="success")
         renewed["conclusion"] = "failure"
         self.assertFalse(evaluate(numbered, older + [renewed] + numbered, selected_run=third)[0][0])
+
+    def test_missing_retained_attempt_is_bound_only_by_complete_numbered_history(self):
+        own = run(201, 8, head_branch=self.BRANCH, run_attempt=3)
+        older = [job(id=i, name=name, run_attempt=1)
+                 for i, name in enumerate(sorted(proof.BATCH_JOBS), 1)
+                 if name not in (proof.MACOS, "validate")]
+        older += [job(id=40, name=proof.MACOS, run_attempt=1, conclusion="failure")]
+        second = [job(id=50, name="Container runtime", run_attempt=2)]
+        current = [job(id=60, name=proof.MACOS, run_attempt=3), job(id=61, name="validate", run_attempt=3)]
+        without_attempt = lambda item: {k:v for k,v in item.items() if k != "run_attempt"}
+        history = [without_attempt(item) for item in older + second + current]
+
+        def evaluate(rows=history, first=older, later=second, direct=own, first_count=None, selected=own):
+            calls = []
+            def read(endpoint):
+                calls.append(endpoint)
+                if "/attempts/1/jobs?" in endpoint:
+                    return {"total_count": len(first) if first_count is None else first_count, "jobs": first}
+                if "/attempts/2/jobs?" in endpoint:
+                    return {"total_count": len(later), "jobs": later}
+                if f"/attempts/{selected['run_attempt']}/jobs?" in endpoint:
+                    return {"total_count": len(current), "jobs": [dict(item,run_attempt=selected['run_attempt']) for item in current]}
+                if "/jobs?filter=all" in endpoint:
+                    return {"total_count": len(rows), "jobs": rows}
+                if endpoint.endswith("/actions/runs/201"):
+                    return direct
+                return {"total_count": 1, "workflow_runs": [selected]}
+            return proof.exact_batch_push(SHA, read), calls
+
+        result, calls = evaluate(first=[without_attempt(item) for item in older], later=[without_attempt(item) for item in second])
+        self.assertTrue(result[0], result)
+        self.assertEqual(len(calls), 7)  # newest, current jobs, all history, prior 1/2 jobs, final newest/direct
+        self.assertFalse(evaluate(direct=dict(own,run_attempt=4))[0][0])
+        # The most recent numbered occurrence of a carried job is what counts.
+        failed = dict(second[0], conclusion="failure")
+        failed_history = [without_attempt(failed) if item["id"] == failed["id"] else item for item in history]
+        self.assertFalse(evaluate(rows=failed_history, later=[failed])[0][0])
+        for changes in (
+            {"first_count": len(older)+1},  # partial numbered inventory
+            {"first": older[1:]},  # omission from numbered history
+            {"rows": history[1:]},  # omission from filter=all history
+            {"first": [dict(older[0],head_sha="b"*40)] + older[1:]},
+            {"later": [dict(second[0],id=older[0]["id"])]},
+            {"later": [dict(second[0],conclusion="failure")]},
+            {"rows": [dict(history[0],run_attempt=2)] + history[1:]},
+            {"rows": [dict(history[0],run_attempt=None)] + history[1:]},
+            {"selected": dict(own,run_attempt=101)},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                evaluate(**changes)
 
     def test_jobs_must_belong_to_exact_attempt_and_complete(self):
         self.assertFalse(self.evaluate(Container_runtime={"status": "in_progress"})[0])

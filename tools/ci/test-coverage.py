@@ -78,22 +78,11 @@ def make_goals(command: str, recursive: bool = False) -> set[str]:
     goals = set()
     # The repository's conventional continuation joins do not alter targets.
     for line in command.replace('\\\n', ' ').splitlines():
-        if line.lstrip().startswith('#'):
-            continue
-        try:
-            lex = shlex.shlex(line.lstrip('@+-'), posix=True, punctuation_chars=';&|')
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError:
-            continue
-        # Find shell command starts, not mentions inside echo/printf strings.
-        segments = [[]]
-        for token in tokens:
-            if token in (';', '&&', '||', '|', '&'):
-                segments.append([])
-            else:
-                segments[-1].append(token)
-        for words in segments:
+        for segment in shell_segments(line.lstrip('@+-')):
+            try:
+                words = shlex.split(segment)
+            except ValueError:
+                continue
             while words and (ASSIGNMENT.match(words[0]) or words[0] in ('env', 'then', 'do')):
                 words.pop(0)
             if recursive and words and words[0] == '$(CHECK_MACHINE_LOCK)':

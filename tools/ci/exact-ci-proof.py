@@ -154,6 +154,34 @@ def exact_job_inventory(response, run_id, source, attempt, *, retained=False):
     return by_name
 
 
+def bind_numbered_job_history(read, endpoint, run_id, source, attempt, current, history):
+    """Bind omitted historical attempt fields only with exact earlier endpoints.
+
+    The already bounded all-jobs inventory and every numbered inventory must
+    agree in both directions. No job gains an attempt from list position or
+    mere absence from the newest numbered attempt. Limit the extra fanout as
+    well as the shared per-operation read deadline.
+    """
+    if attempt > 100:
+        raise ValueError("numbered job history exceeds evidence budget")
+    all_rows = {job["id"]: job for job in history}
+    owners = {}
+    for number in range(1, attempt + 1):
+        numbered = current if number == attempt else exact_job_inventory(
+            read(f"{endpoint}/attempts/{number}/jobs?per_page=100"), run_id, source, number)
+        for name, row in numbered.items():
+            job_id = row["id"]
+            historical = all_rows.get(job_id)
+            if (job_id in owners or historical is None or historical["name"] != name
+                    or not exact_job_owner(historical, run_id, source, number)
+                    or any(historical[key] != row[key] for key in ("status", "conclusion"))):
+                raise ValueError("job history contradicts the numbered attempt")
+            owners[job_id] = number
+    if set(owners) != set(all_rows):
+        raise ValueError("job history lacks exact numbered attempt identity")
+    return owners
+
+
 # The workflow's single '*' matches zero or more non-slash characters.
 # With this fixed prefix, Git's remaining ref restrictions are on the suffix:
 # forbidden characters, '..', '@{', and a terminal dot or '.lock'.
@@ -216,6 +244,9 @@ def exact_batch_push(source, read):
         history = complete_items(
             read(f"{endpoint}/jobs?filter=all&per_page=100"), "jobs")
         current_ids = {job["id"]: name for name, job in by_name.items()}
+        numbered_owners = {}
+        if any(job["id"] not in current_ids and "run_attempt" not in job for job in history):
+            numbered_owners = bind_numbered_job_history(read, endpoint, run_id, source, attempt, by_name, history)
         seen_current = set()
         seen_name_attempt = set()
         latest = {}
@@ -232,9 +263,10 @@ def exact_batch_push(source, read):
                 observed = attempt  # current endpoint authoritatively binds omission
                 seen_current.add(job["id"])
             else:
-                observed = job.get("run_attempt")
-                # An old history row has no independently numbered witness;
-                # require explicit positive earlier attempt identity.
+                # For older rows, explicit positive identity is accepted.
+                # Omission is only resolved by a complete numbered witness;
+                # explicit null or malformed values are never inferred.
+                observed = job.get("run_attempt", numbered_owners.get(job["id"]))
                 if not identifier(observed) or observed >= attempt:
                     raise ValueError("job history contradicts the numbered attempt")
             if (name, observed) in seen_name_attempt:

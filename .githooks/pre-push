@@ -9,21 +9,26 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     [[ "$local_sha" == "$zero" ]] && continue # a delete pushes no files
     # The checks read files from the checkout, so they can vouch only for the
     # checked-out commit. Every non-deletion needs that exact checkout.
-    if [[ "$(git rev-parse HEAD)" != "$local_sha" ]]; then
+    # Git gives the tag object ID for annotated tags, not the commit ID.
+    # Peel both endpoints to commits; non-commit objects cannot be vouched for.
+    if ! local_commit=$(git rev-parse --verify "$local_sha^{commit}" 2>/dev/null); then
+        echo "pre-push: $local_ref does not identify a commit to check" >&2
+        status=1
+        continue
+    fi
+    if [[ "$(git rev-parse HEAD)" != "$local_commit" ]]; then
         echo "pre-push: check out $local_ref before pushing it to $remote_ref, so its files can be checked" >&2
         status=1
         continue
     fi
-    if [[ "$remote_sha" == "$zero" ]] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    if [[ "$remote_sha" == "$zero" ]] || ! base=$(git rev-parse --verify "$remote_sha^{commit}" 2>/dev/null); then
         # No usable remote tip: use the intended stack base. If it cannot
         # be located, fail instead of silently treating the whole push as empty.
-        if ! base=$(git merge-base "$local_sha" origin/develop 2>/dev/null); then
+        if ! base=$(git merge-base "$local_commit" origin/develop 2>/dev/null); then
             echo "pre-push: no merge base with origin/develop for $local_ref; fetch or specify the correct checkout base" >&2
             status=1
             continue
         fi
-    else
-        base=$remote_sha
     fi
     PRE_PUSH_COMMITTED=1 tools/ci/pre-push-check.sh "$base" || status=1
 done

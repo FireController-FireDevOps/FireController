@@ -18,6 +18,7 @@ class DevelopmentChecksTests(unittest.TestCase):
     def setUp(self):
         # Both direct Git and selector subprocesses operate on their own repos.
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
