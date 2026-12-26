@@ -207,7 +207,7 @@ A schema change whose derived data must cover rows that already exist runs that 
 - Reads stay correct throughout: a reader trusts derived data for a key only when `core.BackfillCovered` says the backfill is complete or already past that key, read in the same transaction, and otherwise derives the answer from the source rows as the previous release did. Batches must be idempotent per key, because live writers and retention change rows while the backfill runs.
 - Remove the backfill, its marker handling and the readers' fallback once it completed live, like a live upgrade step.
 
-`fcd migrate --backfills` runs pending backfills to completion in the foreground, for planned maintenance on a stopped instance or a copy. Deploy rehearsal does not pass it, so a pending backfill never lengthens a deploy. Backups and the startup source validation accept a pending marker.
+`fcd migrate --backfills` runs pending backfills to completion in the foreground, for planned maintenance on a stopped instance or a copy. It waits 100 ms between reductions in batch size, then retries a single key with increasing delays and returns the error on its fifth consecutive failure. Deploy rehearsal does not pass it, so a pending backfill never lengthens a deploy. Backups and the startup source validation accept a pending marker.
 
 ### Catalog compatibility and recovery
 

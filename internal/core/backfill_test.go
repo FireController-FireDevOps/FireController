@@ -510,3 +510,19 @@ func TestCheckBackfillsFailsClosedOnUnknownMarkers(t *testing.T) {
 		t.Fatal("runner with nothing pending did not stop")
 	}
 }
+
+func TestBackfillForegroundRetryDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newSyntheticStore(t, 1)
+		terminal := errors.New("persistent batch failure")
+		synthetic := &syntheticBackfill{hook: func(int) error { return terminal }}
+		start := time.Now()
+		err := store.CompleteBackfills(t.Context(), []Backfill{synthetic.backfill(DefaultBackfillBatchSize)}, nil)
+		if !errors.Is(err, terminal) {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed > 25*time.Second {
+			t.Fatalf("foreground retries slept for %v", elapsed)
+		}
+	})
+}
