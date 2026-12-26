@@ -158,6 +158,23 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 	if len(tried) != before+1 {
 		t.Fatal("a parent_pending head was retried before the short retry")
 	}
+	// The same head on a new branch needs a new attempt. A conflict
+	// on that branch must not be reported against the previous one.
+	set(settingsmodel.IntegrationBranch, "next", 1)
+	result = IntegrationOutcome{Outcome: "conflict", Tip: strings.Repeat("d", 40)}
+	tried = nil
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 2 || tried[0].Branch != "next" || tried[0].ReportWorkflow == "" || len(blocked()) != 2 {
+		t.Fatal("new branch inherited old decisions", tried, blocked())
+	}
+	set(settingsmodel.IntegrationBranch, "develop", 2)
+	if len(blocked()) != 0 {
+		t.Fatal("old branch conflict remained", blocked())
+	}
+	f.e.restackPass(t.Context(), io.Discard)
+	if len(tried) != 3 || tried[2].UnchangedTip != "" || tried[2].ReportWorkflow == "" {
+		t.Fatal("old conflict suppressed the new branch", tried)
+	}
 	// Auto-restack off stops integration too.
 	set(settingsmodel.AutoRestack, "off", 1)
 	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("6", 40), "main")

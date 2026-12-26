@@ -80,6 +80,7 @@ func (e *Engine) SetIntegrator(capabilityID string, i Integrator) {
 }
 
 type integrationRecord struct {
+	branch       string
 	outcome      IntegrationOutcome
 	projectName  string
 	at           time.Time
@@ -219,6 +220,7 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 		restacks.mu.Lock()
 		record, tried := integrations.last[integrationKey(project, p.number, p.head)]
 		restacks.mu.Unlock()
+		tried = tried && record.branch == branch
 		if !tried || record.outcome.Outcome == "failed" {
 			// A failed attempt started nothing, so it reports on its retry.
 			target.ReportWorkflow = report.Value
@@ -296,7 +298,8 @@ func (e *Engine) recordIntegration(c integrationCandidate, outcome IntegrationOu
 	}
 	key := integrationKey(c.target.ProjectID, c.target.PullNumber, c.target.Head)
 	previous, had := integrations.last[key]
-	record := integrationRecord{outcome: outcome, projectName: c.projectName, at: time.Now()}
+	had = had && previous.branch == c.target.Branch
+	record := integrationRecord{branch: c.target.Branch, outcome: outcome, projectName: c.projectName, at: time.Now()}
 	switch {
 	case outcome.Outcome == "failed" && had && previous.outcome.Outcome == "conflict":
 		// Keep the owner's conflict notice; only a new result replaces it.
@@ -329,7 +332,7 @@ func (e *Engine) integrationStillWanted(ctx context.Context, c integrationCandid
 
 // integrationBlocked lists PR heads the integration branch could not take,
 // for the owner: a conflict at once, a repeated failure after an hour.
-func integrationBlocked(now time.Time, enabled func(string) bool) []BlockedPull {
+func integrationBlocked(now time.Time) []BlockedPull {
 	restacks.mu.Lock()
 	defer restacks.mu.Unlock()
 	var out []BlockedPull
@@ -337,7 +340,7 @@ func integrationBlocked(now time.Time, enabled func(string) bool) []BlockedPull 
 		project, rest, _ := strings.Cut(key, "#")
 		number, head, _ := strings.Cut(rest, "@")
 		var pull int64
-		if _, err := fmt.Sscan(number, &pull); err != nil || !enabled(project) {
+		if _, err := fmt.Sscan(number, &pull); err != nil {
 			continue
 		}
 		var text string
@@ -353,7 +356,7 @@ func integrationBlocked(now time.Time, enabled func(string) bool) []BlockedPull 
 		default:
 			continue
 		}
-		out = append(out, BlockedPull{ProjectID: project, ProjectName: record.projectName, PullNumber: pull, Head: head, Reason: "integration_blocked", RestackConflict: text})
+		out = append(out, BlockedPull{ProjectID: project, ProjectName: record.projectName, PullNumber: pull, Head: head, Reason: "integration_blocked", RestackConflict: text, integrationBranch: record.branch})
 	}
 	return out
 }
