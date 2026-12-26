@@ -9,6 +9,7 @@ local checks use it to fill every core. See tools/ci/README.md.
 """
 import argparse
 import concurrent.futures
+import contextlib
 import importlib
 import math
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -317,7 +319,7 @@ def clean_stale_temp(root=None, now=None, age=STALE_SECONDS):
     return removed
 
 
-def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None):
+def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None, owner=None):
     command = [go, "test", "-json", *([] if cache else ["-count=1"]), f"-timeout={timeout}", "-run", call["run"]]
     if race:
         command.append("-race")
@@ -326,8 +328,9 @@ def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None):
     command.append(call["package"])
     log = Path(log_dir) / f"{index:04}.json"
     started = time.monotonic()
-    with log.open("w", encoding="utf-8") as output:
-        code = subprocess.run(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, env=env).returncode
+    with log.open("x", encoding="utf-8") as output:
+        code = (owner.run(command, stdout=output, stderr=subprocess.STDOUT, env=env)
+                if owner else subprocess.run(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT, env=env).returncode)
     return code, time.monotonic() - started, log
 
 
@@ -335,18 +338,51 @@ def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None):
 RETRY_MAX_TESTS = 5
 
 
-def failed_tests(log):
-    """Top-level test names that failed in a go test -json log."""
-    names = set()
-    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        test = event.get("Test")
-        if event.get("Action") == "fail" and test and "/" not in test and NAME.fullmatch(test):
-            names.add(test)
-    return sorted(names)
+def retryable_failed_tests(log, package, code):
+    """Retry only a complete, ordinary failed invocation of this package.
+
+    A named failure followed by a crash, unfinished test or missing package
+    terminal event is not evidence that rerunning those names covers the call.
+    """
+    if code != 1:
+        return []
+    running, finished, failed = set(), set(), set()
+    started, terminal = False, False
+    try:
+        lines = log.read_text(encoding="utf-8").splitlines()
+    except UnicodeError:
+        return []
+    for line in lines:
+        event = read_event(line)
+        if not event or event.get("Package") != package or terminal:
+            return []
+        action, test = event.get("Action"), event.get("Test")
+        if action == "start" and test is None and not started:
+            started = True
+        elif not started:
+            return []
+        elif action == "run" and isinstance(test, str) and test not in running and test not in finished:
+            running.add(test)
+        elif action in ("pass", "fail", "skip") and test is not None:
+            if not isinstance(test, str) or test not in running:
+                return []
+            running.remove(test)
+            finished.add(test)
+            if action == "fail" and "/" not in test:
+                if not NAME.fullmatch(test):
+                    return []
+                failed.add(test)
+        elif action in ("pass", "fail", "skip") and test is None:
+            if action != "fail" or running:
+                return []
+            terminal = True
+        elif action == "output":
+            output = event.get("Output", "")
+            if not isinstance(output, str) or re.search(r"(?m)^(?:panic:|fatal error:|WARNING: DATA RACE|runtime:|exit status [2-9][0-9]*\b)", output):
+                return []
+        elif action not in ("pause", "cont", "bench"):
+            return []
+    return sorted(failed) if terminal else []
 
 
 def failure_text(log):
@@ -503,14 +539,28 @@ def balance(log_dir, warn=BALANCE_WARN_MINUTES):
     return lines
 
 
+def is_fixed_ci_command(argv):
+    if not argv:
+        return False
+    command = argv[0]
+    options = {}
+    for index, arg in enumerate(argv[1:], 1):
+        if not arg.startswith("--"):
+            continue
+        name, sep, value = arg.partition("=")
+        options[name] = value if sep else (argv[index + 1] if index + 1 < len(argv) else "")
+    return (command in ("pr-race-scope", "changed") or
+            command == "run" and "--logs" in options or
+            command == "record" and "--run-id" in options or
+            command == "plan" and "--shard" in options and
+            ("--packages" not in options or options["--packages"].startswith(MODULE)) and
+            not options.keys() & {"--jobs", "--race", "--no-race", "--run", "--skip", "--durations",
+                                  "--changed-since", "--predeploy-base", "--slow-seconds"})
+
+
 def main():
     argv = sys.argv[1:]
-    if argv and (argv[0] in ("pr-race-scope", "changed") or
-                 argv[0] == "run" and "--logs" in argv or
-                 argv[0] == "record" and "--run-id" in argv or
-                 argv[0] == "plan" and "--shard" in argv and
-                 ("--packages" not in argv or argv.index("--packages") + 1 < len(argv) and argv[argv.index("--packages") + 1].startswith(MODULE)) and
-                 not any(option in argv for option in ("--jobs", "--race", "--no-race", "--run", "--skip", "--durations", "--changed-since", "--predeploy-base"))):
+    if is_fixed_ci_command(argv):
         return ci_main()
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -599,34 +649,117 @@ def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import machine_lock
     machine_lock.enter_runner([sys.executable, *sys.argv])
+    inherited = machine_lock._inherited(machine_lock.lock_path())
     with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])):
-        placement = TempPlacement(enabled=not args.disk_temp, shm=SHM)
+        with LocalRunOwner(machine_lock, inherited) as owner:
+            placement = TempPlacement(enabled=not args.disk_temp, shm=SHM)
+            try:
+                result = run_workers(go, args, jobs, workers, skip, placement, owner)
+            finally:
+                placement.close()
+            return owner.status() or result
+
+
+class LocalRunOwner:
+    """Stop new calls on cancellation and settle admitted children before unlock.
+
+    Direct runs own each group. Under a verified ancestor holder, keep children
+    in the wrapper's group so its TERM/KILL still reaches the entire workload.
+    A signal aimed at only that nested runner stops new calls and waits for its
+    active calls; it cannot safely signal an ancestor's group itself.
+    """
+    def __init__(self, machine_lock, inherited):
+        self.machine_lock = machine_lock
+        self.inherited = inherited
+        self.interrupted = None
+
+    def __enter__(self):
+        self.handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+        for sig in self.handlers:
+            signal.signal(sig, self.remember)
+        return self
+
+    def __exit__(self, *_):
+        for sig, handler in self.handlers.items():
+            signal.signal(sig, handler)
+
+    def remember(self, signum, _frame):
+        if self.interrupted is None:
+            self.interrupted = signum
+
+    def status(self):
+        return 128 + self.interrupted if self.interrupted is not None else None
+
+    def run(self, command, **kwargs):
+        if self.interrupted is not None:
+            return self.status()
+        child = subprocess.Popen(command, cwd=ROOT, start_new_session=not self.inherited, **kwargs)
+        if self.inherited:
+            return child.wait()
         try:
-            return run_workers(go, args, jobs, workers, skip, placement)
-        finally:
-            placement.close()
+            with self.machine_lock._child_completion(child.pid) as ended:
+                while self.interrupted is None:
+                    if ended():
+                        break
+                    time.sleep(self.machine_lock.CHILD_POLL_SECONDS)
+        except BaseException:
+            self.machine_lock._stop_owned(child, self.interrupted or signal.SIGTERM)
+            raise
+        if self.interrupted is not None:
+            self.machine_lock._stop_owned(child, self.interrupted)
+            return self.status()
+        # The leader is still unreaped. A normal Go command waits for its
+        # children, but do not let a leftover process in this exact owned
+        # group survive completion or a signal racing the final reap.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
+        return child.wait()
 
 
-def run_workers(go, args, jobs, workers, skip, placement=None):
+def fresh_log_dir(path):
+    """Preserve previous evidence; never mix a new call with stale run logs."""
+    path.mkdir(parents=True, exist_ok=True)
+    if any(path.iterdir()):
+        raise ValueError("test log directory must be empty; choose a new directory")
+
+
+def run_workers(go, args, jobs, workers, skip, placement=None, owner=None):
     mode = "race" if args.race else "plain"
+    if args.keep_logs:
+        try:
+            fresh_log_dir(args.keep_logs)
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 1
+    if owner and owner.status() is not None:
+        return owner.status()
     all_packages = sorted({call["package"] for calls in workers for call in calls})
     print(f"Building {len(all_packages)} {mode} test packages", flush=True)
     build = [go, "test", "-count=1", "-run", "^$", f"-p={jobs}", *(["-race"] if args.race else []), *all_packages]
-    if subprocess.run(build, cwd=ROOT, stdout=subprocess.DEVNULL).returncode != 0:
-        subprocess.run(build, cwd=ROOT)
+    code = (owner.run(build, stdout=subprocess.DEVNULL) if owner else
+            subprocess.run(build, cwd=ROOT, stdout=subprocess.DEVNULL).returncode)
+    if owner and owner.status() is not None:
+        return owner.status()
+    if code != 0:
+        if owner:
+            owner.run(build)
+            if owner.status() is not None:
+                return owner.status()
+        else:
+            subprocess.run(build, cwd=ROOT)
         return 1
     temp_dir = None if args.keep_logs else Path(tempfile.mkdtemp(prefix="fc-go-tests-"))
     log_dir = args.keep_logs or temp_dir
     try:
-        return run_logged(go, args, jobs, workers, skip, mode, log_dir, placement)
+        return run_logged(go, args, jobs, workers, skip, mode, log_dir, placement, owner)
     finally:
         # Logs are only read during the run; a kept directory is the caller's.
         if temp_dir:
             shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None):
-    log_dir.mkdir(parents=True, exist_ok=True)
+def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None, owner=None):
+    fresh_log_dir(log_dir)
     started = time.monotonic()
     failed = []
     counter = iter(range(1_000_000))
@@ -634,8 +767,10 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None):
     def worker(calls):
         results = []
         for call in calls:
+            if owner and owner.status() is not None:
+                break
             env = placement.env() if placement else None
-            code, seconds, log = run_call(go, call, args.race, args.timeout, log_dir, next(counter), args.cache, env)
+            code, seconds, log = run_call(go, call, args.race, args.timeout, log_dir, next(counter), args.cache, env, owner)
             label = call["package"][len(PREFIX):] + ("" if call["run"] == "." and len(call["skip"]) <= len(skip) else " (slice)")
             print(f"{'ok  ' if code == 0 else 'FAIL'} {label} {seconds:.0f}s", flush=True)
             results.append((code, call, log))
@@ -643,7 +778,9 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         for results in pool.map(worker, workers):
-            failed += [(call, log) for code, call, log in results if code != 0]
+            failed += [(code, call, log) for code, call, log in results if code != 0]
+    if owner and owner.status() is not None:
+        return owner.status()
     # --retry-failed: run each failed test once more, alone. One that passes
     # is reported as flaky rather than failing the whole check; it is never
     # hidden. More than RETRY_MAX_TESTS failures in a call, or a failure with
@@ -651,31 +788,39 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None):
     flaky = []
     if args.retry_failed and failed:
         still = []
-        for call, log in failed:
-            names = failed_tests(log)
+        for code, call, log in failed:
+            if owner and owner.status() is not None:
+                return owner.status()
+            names = retryable_failed_tests(log, call["package"], code)
             if not names or len(names) > RETRY_MAX_TESTS:
-                still.append((call, log))
+                still.append((code, call, log))
                 continue
             retry = dict(call, run=anchored(names), skip=skip)
             env = placement.env() if placement else None
-            code, seconds, retry_log = run_call(go, retry, args.race, args.timeout, log_dir, next(counter), False, env)
+            code, seconds, retry_log = run_call(go, retry, args.race, args.timeout, log_dir, next(counter), False, env, owner)
+            if owner and owner.status() is not None:
+                return owner.status()
             label = call["package"][len(PREFIX):]
             print(f"{'flaky' if code == 0 else 'FAIL '} retry {label} {' '.join(names)} {seconds:.0f}s", flush=True)
             if code == 0:
                 flaky.append((call, log, names))
             else:
-                still.append((call, retry_log))
+                still.append((code, call, retry_log))
         failed = still
     for call, log, names in flaky:
         print(f"\n--- flaky (failed, then passed on retry): {call['package']} {' '.join(names)}", flush=True)
         sys.stdout.write(failure_text(log))
-    for call, log in failed:
+    for _, call, log in failed:
         print(f"\n--- output of failed {call['package']} -run {call['run'][:200]}", flush=True)
         sys.stdout.write(failure_text(log))
     flaky_note = f", {len(flaky)} flaky (passed on retry)" if flaky else ""
     print(f"\n{mode} tests: {sum(map(len, workers)) - len(failed) - len(flaky)} calls passed{flaky_note}, {len(failed)} failed, {time.monotonic() - started:.0f}s on {jobs} workers")
+    if owner and owner.status() is not None:
+        return owner.status()
     if args.record and not failed and not flaky:
         record(log_dir, args.durations)
+    if owner and owner.status() is not None:
+        return owner.status()
     return 1 if failed else 0
 
 
@@ -995,11 +1140,11 @@ def read_event(line):
 
 
 def run_shard(go, calls, log_dir):
-    log_dir.mkdir(parents=True, exist_ok=True)
+    fresh_log_dir(log_dir)
     failed = False
     for index, call in enumerate(calls):
         command = call.command(go)
-        with (log_dir / f"{index:03}.json").open("w", encoding="utf-8") as log:
+        with (log_dir / f"{index:03}.json").open("x", encoding="utf-8") as log:
             with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as child:
                 for line in child.stdout:
                     event = read_event(line)

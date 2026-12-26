@@ -18,7 +18,7 @@ class BatchGateTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.home, self.repo = Path(work.name) / "home", Path(work.name) / "repo"
         self.repo.mkdir()
-        self.env = {**os.environ, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "MAKEFLAGS": ""}
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "MAKEFLAGS": ""}
         self.env.pop("MAKE", None)
         self.git("init", "-q")
         self.commit("first")
@@ -36,7 +36,7 @@ class BatchGateTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def gate(self, hosted=None, *argv):
-        with patch.object(Path, "home", return_value=self.home), patch.dict(os.environ, self.env), \
+        with patch.object(Path, "home", return_value=self.home), patch.dict(os.environ, self.env, clear=True), \
                 patch.object(batch_gate, "hosted_run", hosted), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
             return batch_gate.main(list(argv)), errors.getvalue()
@@ -63,6 +63,29 @@ class BatchGateTest(unittest.TestCase):
         self.git("checkout", "-q", "file")
         self.assertEqual(self.gate(lambda _: (True, ""))[0], 0)
         self.assertEqual(self.passed(), [second, first])
+
+    def test_untracked_files_refuse_hosted_and_local_receipts(self):
+        self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
+        (self.repo / "new-source.go").write_text("package fixture")
+        hosted = unittest.mock.Mock(return_value=(True, "green"))
+        with self.assertRaisesRegex(SystemExit, "untracked files"):
+            self.gate(hosted)
+        hosted.assert_not_called()
+        with self.assertRaisesRegex(SystemExit, "untracked files"):
+            self.gate(None, "--local")
+        self.assertEqual(self.passed(), [])
+
+    def test_untracked_files_created_during_local_gate_refuse_receipt(self):
+        self.commit("check-predeploy build:\n\t@true\nbrowser-smoke:\n\t@touch new-source.go\n", "Makefile")
+        with self.assertRaisesRegex(SystemExit, "untracked files"):
+            self.gate(None, "--local")
+        self.assertEqual(self.passed(), [])
+
+    def test_fixture_git_index_is_not_redirected_by_outer_environment(self):
+        outside = self.home / "outside-index"
+        with patch.dict(os.environ, {"GIT_INDEX_FILE": str(outside)}):
+            self.assertEqual(self.gate(lambda _: (True, ""))[0], 0)
+        self.assertFalse(outside.exists())
 
     def test_unreadable_github_is_not_a_pass(self):
         with patch.object(batch_gate.subprocess, "run", side_effect=OSError("GitHub is down")):

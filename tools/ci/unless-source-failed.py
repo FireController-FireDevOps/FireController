@@ -20,11 +20,13 @@ import os
 import signal
 import subprocess
 import sys
+import time
 import urllib.request
 
 SOURCE_JOB = 'Source and browser checks'
 POLL_SECONDS = 30
 STOP_GRACE_SECONDS = 10
+STOP_KILL_WAIT_SECONDS = 5
 
 
 def watching(env: dict) -> bool:
@@ -69,14 +71,23 @@ def read_jobs(env: dict) -> list:
 
 
 def stop(process: subprocess.Popen) -> None:
+    # Popen created this session; do not signal after its leader has been
+    # reaped (the numeric pgid could have been reused). Keep the leader
+    # unreaped throughout the grace interval, even if it exits on TERM,
+    # because its descendants may still be running in the original group.
+    if process.returncode is not None:
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=STOP_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
     except ProcessLookupError:
-        process.wait()
+        pass
+    else:
+        time.sleep(STOP_GRACE_SECONDS)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.wait(timeout=STOP_KILL_WAIT_SECONDS)
 
 
 def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
@@ -98,11 +109,12 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
                 failed = False
             if failed:
                 print(f'{SOURCE_JOB} failed in this run; stopping this step early.', file=sys.stderr, flush=True)
-                stop(process)
-                return 1
+                break
     except BaseException:
         stop(process)
         raise
+    stop(process)
+    return 1
 
 
 def main(argv: list) -> int:

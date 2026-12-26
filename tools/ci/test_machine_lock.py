@@ -1,6 +1,8 @@
 import json
 import os
 import select
+import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -116,7 +118,9 @@ class MachineLockTest(unittest.TestCase):
         runner.write_text(f'#!/bin/sh\ntest -e "{self.dir.name}/heavy.lock.json" && echo locked >> "{log}"\necho turn "$1" >> "{log}"\nshift\nexec "$@"\n')
         runner.chmod(0o755)
         self.env["HEAVY_JOB_RUNNER"] = f'"{runner}" --quiet'
-        inner = f"{sys.executable} {TOOL} run -- sh -c 'exit 5'"
+        nested_tool = Path(self.dir.name) / "nested tool.py"
+        nested_tool.write_bytes(TOOL.read_bytes())
+        inner = shlex.join([sys.executable, str(nested_tool), "run", "--", "sh", "-c", "exit 5"])
         proc = self.run_tool("run", "--", "sh", "-c", inner)
         _, err = proc.communicate(timeout=20)
         self.assertEqual((proc.returncode, log.read_text()), (5, "turn --quiet\n"), err)
@@ -163,20 +167,52 @@ class MachineLockTest(unittest.TestCase):
         self.assertIn("held:", result.stdout)
         self.assertIn("read", result.stdout)
 
+    @staticmethod
+    def cleanup_holder(holder):
+        # The child leader remains ours until wait; never signal a reaped PID.
+        if holder.returncode is None:
+            try:
+                os.killpg(holder.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            holder.wait(timeout=5)
+
+    def test_runner_bad_stdout_cannot_hold_stdin_open(self):
+        runner = Path(self.dir.name) / "runner"
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        held = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
+            "with machine_lock.held('bad handshake'): print('must not enter')"
+        )
+        for workload in ('exec "$@"', 'exec sleep 20'):
+            with self.subTest(workload=workload):
+                runner.write_text(f'#!/bin/sh\nprintf "status\\n"\n{workload}\n')
+                runner.chmod(0o755)
+                proc = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)],
+                                        env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        start_new_session=True)
+                self.addCleanup(self.cleanup_tool, proc)
+                out, err = proc.communicate(timeout=8)
+                self.assertEqual(proc.returncode, 1, err)
+                self.assertNotIn(b"must not enter", out)
+                self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
+
     def check_killed_holder_releases_turn(self, runner, held):
         waiting = Path(self.dir.name) / "waiting"
         runner.write_text(f'#!/bin/sh\necho $$ > "{waiting}.new"\nmv "{waiting}.new" "{waiting}"\nexec sleep 20\n')
-        holder = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)], env=self.env)
+        holder = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)], env=self.env, start_new_session=True)
+        self.addCleanup(self.cleanup_holder, holder)
         deadline = time.monotonic() + 10
         while not waiting.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
+        self.assertTrue(waiting.exists(), "runner did not report its PID")
         queued = Path("/proc") / waiting.read_text().strip()
         holder.kill()
         holder.wait()
         def still_running():
             try:
                 return (queued / "stat").read_text().split(") ", 1)[1].split()[0] != "Z"
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 return False
 
         while still_running() and time.monotonic() < deadline:

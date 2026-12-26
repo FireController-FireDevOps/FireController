@@ -3,6 +3,8 @@ import io
 import json
 import sys
 import time
+import tempfile
+import signal
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -19,8 +21,46 @@ FAILED = [{'id': 23, 'run_id': 1, 'run_attempt': 2, 'name': 'Source and browser 
 class UnlessSourceFailedTests(unittest.TestCase):
     def test_stops_the_step_once_source_checks_fail(self):
         started = time.monotonic()
-        self.assertEqual(wrapper.run(SLEEP, ENV, read=lambda env: FAILED, poll=0.1), 1)
+        with patch.object(wrapper, "STOP_GRACE_SECONDS", 0.1):
+            self.assertEqual(wrapper.run(SLEEP, ENV, read=lambda env: FAILED, poll=0.1), 1)
         self.assertLess(time.monotonic() - started, 10)
+
+    def test_termination_kills_descendant_even_if_group_leader_exits_on_term(self):
+        with tempfile.TemporaryDirectory() as temp:
+            heartbeat = Path(temp) / "heartbeat"
+            child = (
+                "import signal,time,sys; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "f=open(sys.argv[1], 'a', buffering=1); "
+                "exec('for _ in range(150):\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
+            )
+            leader = (
+                "import subprocess,sys,time; "
+                "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); "
+                "time.sleep(30)"
+            )
+            def read(_):
+                return FAILED if heartbeat.exists() and heartbeat.stat().st_size else []
+            with patch.object(wrapper, "STOP_GRACE_SECONDS", 0.15):
+                self.assertEqual(wrapper.run([sys.executable, "-c", leader, child, str(heartbeat)],
+                                             ENV, read=read, poll=0.05), 1)
+            before = heartbeat.read_bytes()
+            time.sleep(0.15)
+            self.assertEqual(heartbeat.read_bytes(), before)
+
+    def test_reaped_leader_is_never_signaled(self):
+        with patch.object(wrapper.os, "killpg") as kill:
+            process = unittest.mock.Mock(returncode=0, pid=123)
+            wrapper.stop(process)
+            kill.assert_not_called()
+
+    def test_stop_wait_is_bounded_after_kill(self):
+        with patch.object(wrapper.os, "killpg") as kill, patch.object(wrapper.time, "sleep"):
+            process = unittest.mock.Mock(returncode=None, pid=123)
+            wrapper.stop(process)
+            self.assertEqual(kill.call_args_list, [
+                unittest.mock.call(123, signal.SIGTERM), unittest.mock.call(123, signal.SIGKILL)])
+            process.wait.assert_called_once_with(timeout=wrapper.STOP_KILL_WAIT_SECONDS)
 
     def test_keeps_the_command_result_otherwise(self):
         pending = [{'name': 'Source and browser checks', 'conclusion': None}, {'name': 'other', 'conclusion': 'failure'}]

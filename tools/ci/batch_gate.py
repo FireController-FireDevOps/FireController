@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a release candidate before develop gets it, and remember it on this machine.
 
-`make batch-gate` runs this from a checkout with clean tracked files. It passes when
+`make batch-gate` runs this from a checkout with no tracked changes or untracked files. It passes when
 CI's newest full run on a claude/batch-test-* branch is green for exactly this commit.
 `make batch-gate-local` runs the checks here instead, for an urgent live fix that
 can't wait for CI. deploy.py only deploys a commit recorded here.
@@ -42,8 +42,8 @@ def clean_head():
     def git(*args):
         return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
 
-    if git("status", "--porcelain", "--untracked-files=no"):
-        raise SystemExit("batch gate: tracked files have changes; commit them first, so the gate covers one exact commit")
+    if git("status", "--porcelain", "--untracked-files=all"):
+        raise SystemExit("batch gate: tracked changes or untracked files exist; commit or remove them first, so the gate covers one exact commit")
     return git("rev-parse", "HEAD")
 
 

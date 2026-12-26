@@ -136,9 +136,17 @@ def _runner_turn(path):
         yield
         return
     with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          preexec_fn=_end_with_parent) as turn:
+                          preexec_fn=_end_with_parent, start_new_session=True) as turn:
         if turn.stdout.readline() != b"ready\n":
-            raise SystemExit(turn.wait() or 1)
+            # A noisy or failed runner has not proved admission. Close its
+            # input before waiting: the sentinel may already be in cat.
+            turn.stdin.close()
+            try:
+                status = turn.wait(timeout=CANCEL_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                _stop_owned(turn, signal.SIGTERM)
+                status = turn.returncode
+            raise SystemExit(status if status > 0 else 1)
         previous = os.environ.pop(ENV_RUNNER)
         try:
             yield

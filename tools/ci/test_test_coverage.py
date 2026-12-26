@@ -1,8 +1,10 @@
 import importlib.util
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('test_coverage', HERE / 'test-coverage.py')
@@ -11,6 +13,14 @@ spec.loader.exec_module(coverage)
 
 
 class TestCoverage(unittest.TestCase):
+    def setUp(self):
+        # Both fixture Git commands and coverage.check must use the fixture's
+        # own index, not an inherited index/worktree from a parent Git hook.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        environment = patch.dict(os.environ, env, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def repo(self, files: dict[str, str]) -> Path:
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
