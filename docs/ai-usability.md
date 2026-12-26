@@ -57,4 +57,4 @@ See the [historical proof records](records/ai-usability.md) for the original tes
 
 ## Local discovery before service calls
 
-Use the installed executable's local help to inspect selected operation syntax before gathering credentials or opening data files. The private file form for authored job and message text avoids shell-quoting and escaping errors without changing the request or replay identity. For prepared map imports, compact preview returns only the plan and fingerprint, not a copy of the selected document. This defines the interface, not a measured token or latency saving.
+Use the installed executable's local help to inspect selected operation syntax before gathering credentials or opening data files. The private file form for authored job and message text avoids shell-quoting and escaping errors without changing the request or replay identity. This defines the interface, not a measured token or latency saving.
