@@ -1,6 +1,6 @@
 import type { ReviewAttemptSummary } from './types';
 import {
-  roundProgressStop,
+  reviewLaneWork,
   roundProgressStopDetail,
   roundProgressStopReason,
   validActivityEvidence,
@@ -9,12 +9,7 @@ import {
   type ReviewActivityEvidence,
   type ReviewRoundProgress,
 } from './review-progress';
-import {
-  formatReviewReason,
-  hasUnclassifiedClosedPending,
-  reviewFixesPending,
-  type ReviewChannelPosition,
-} from './next-reviews';
+import { formatReviewReason, reviewFixesPending, type ReviewChannelPosition } from './next-reviews';
 
 export interface ReviewAttemptStatus {
   text: string;
@@ -299,7 +294,7 @@ export function isRetainedActiveAttempt(
     attempt.head_sha === currentHead &&
     progress?.configured &&
     progress.channel === attempt.channel &&
-    progress.pending_execution === 0 &&
+    reviewLaneWork(progress).execution === 0 &&
     !activeAttemptStatus(attempt, progress).activity?.evidence,
   );
 }
@@ -361,9 +356,10 @@ export function reviewAttemptStatus(
       description: `${hostedImportIncomplete(attempt) ? 'Reconcile the attempt before retrying.' : 'The provider outcome is unconfirmed. Reconcile it before retrying.'} ${diagnostic}`,
     };
   }
+  const work = reviewLaneWork(progress);
   const retainedActive = isRetainedActiveAttempt(attempt, progress, currentHead);
   if (
-    progress?.retained_adjudication_pending &&
+    work.retained &&
     (retainedActive ||
       !(attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)))
   )
@@ -371,8 +367,8 @@ export function reviewAttemptStatus(
       text: 'Needs adjudication',
       description: 'Retained partial findings need decisions. No completed review round is claimed.',
     };
-  const roundStop = roundProgressStop(progress);
-  if (progress?.wait && !roundStop && (!progress.source_retry || progress.wait.paused)) return undefined; // Render the actual retained wait badge.
+  const roundStop = work.stop;
+  if (work.wait) return undefined; // Render the actual retained wait badge.
   if (retainedActive)
     return {
       text: 'Retained attempt',
@@ -382,28 +378,28 @@ export function reviewAttemptStatus(
   if (attempt && !attempt.finished_at && ['preparing', 'prepared', 'posting', 'active'].includes(attempt.state)) {
     return activeAttemptStatus(attempt, progress, now);
   }
-  if (hasUnclassifiedClosedPending(progress) && !progress?.fixes_pending)
+  if (roundStop && work.unclassified && !work.fixes)
     return {
       text: 'Pending',
       description: 'New rounds are closed, but the stage of existing pending reviews is unavailable.',
     };
+  const owed = (work.decisions ?? 0) > 0 ? { text: 'Needs adjudication' } : work.fixes ? reviewFixesPending : undefined;
   if (progress?.configured && progress.closed) {
-    if ((progress.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };
-    if (progress.fixes_pending) return reviewFixesPending;
+    if (owed) return owed;
     if (roundStop === 'exhausted') return exhaustedRounds;
     if (roundStop === 'tapered') return taperStop(progress);
     return { text: 'Closed' };
   }
-  if (!roundStop && progress?.source_retry && !progress.wait?.paused) return { text: 'Queued' };
+  if (!roundStop && work.sourceRetry) return { text: 'Queued' };
   const githubHold = stopped && isGitHubPreparationHold(attempt.reason);
   const priorSourceWait = stopped && attempt.reason === sourceRateLimitWait;
-  if ((githubHold || priorSourceWait) && (progress?.pending_execution ?? 0) > 0) return { text: 'Queued' };
-  if ((progress?.pending_execution ?? 0) > 0 && progress?.deployment_draining)
+  if ((githubHold || priorSourceWait) && work.executing) return { text: 'Queued' };
+  if (work.executing && work.draining)
     return {
       text: 'Waiting for FireController update',
       description: 'FireController is updating to a new version. This review starts when the update finishes.',
     };
-  if ((progress?.pending_execution ?? 0) > 0)
+  if (work.executing)
     return {
       text: 'Queued',
       cause: undefined,
@@ -412,11 +408,10 @@ export function reviewAttemptStatus(
           ? `A review request is pending after the stopped attempt. This does not establish that a provider review has started. ${diagnostic}`
           : undefined,
     };
-  if ((progress?.pending_adjudication ?? 0) > 0) return { text: 'Needs adjudication' };
-  if (progress?.fixes_pending) return reviewFixesPending;
+  if (owed) return owed;
   // Older servers expose only a combined pending count. It cannot prove a
   // retry, a running provider, or that the previous failure was resolved.
-  if ((progress?.pending ?? 0) > 0)
+  if (work.pending > 0)
     return {
       text: 'Pending',
       description: [
@@ -431,8 +426,8 @@ export function reviewAttemptStatus(
   if (
     attempt?.state === 'held' &&
     progress?.channel === attempt.channel &&
-    progress.pending_execution === 0 &&
-    progress.pending_adjudication === 0 &&
+    work.execution === 0 &&
+    work.decisions === 0 &&
     validCancelledWait(cancelled) &&
     cancelled.baseline_attempt_id === attempt.source_attempt_id &&
     cancelled.head_sha === attempt.head_sha &&

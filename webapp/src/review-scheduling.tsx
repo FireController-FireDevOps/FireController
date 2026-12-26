@@ -20,7 +20,7 @@ import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRound
 import type { ReviewPullSummary } from './types';
 import {
   heldReviews,
-  waitsForCodeRabbit,
+  reviewLaneWork,
   roundProgressHasMore,
   roundProgressStop,
   roundProgressStopReason,
@@ -511,11 +511,12 @@ const reviewCount = (count: number) => (count === 1 ? '1 review' : `${count} rev
 
 /** Where the lane stands, without the limit: the boxes below show that. */
 export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
-  const awaiting = progress.pending_adjudication ?? progress.pending - (progress.pending_execution ?? 0);
+  const work = reviewLaneWork(progress);
+  const awaiting = work.decisions ?? work.pending - (work.execution ?? 0);
   // Runs that hold no round, such as reviews from before the limit was set.
   const uncounted = runs === undefined ? 0 : runs - progress.used - awaiting;
-  const parts = [`${progress.used} done`, ...heldReviews(progress)];
-  const asking = waitsForCodeRabbit(progress);
+  const parts = [`${progress.used} done`, ...heldReviews(progress, work)];
+  const { asking } = work;
   if (asking) parts.push(asking);
   if (uncounted > 0) parts.push(`${uncounted} earlier not counted`);
   if (progress.maximum_unbounded) parts.push('no limit');
@@ -529,9 +530,10 @@ export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
  */
 export function moreReviewsLabel(progress?: ReviewRoundProgress) {
   if (!progress) return 'More reviews';
-  const held = heldReviews(progress);
+  const work = reviewLaneWork(progress);
+  const held = heldReviews(progress, work);
   const after = !held.length ? '' : ` after ${held.length === 1 ? `the ${held[0]}` : `those ${progress.pending}`}`;
-  const asking = roundProgressHasMore(progress) ? waitsForCodeRabbit(progress) : undefined;
+  const asking = roundProgressHasMore(progress) ? work.asking : undefined;
   return `More reviews${after}${asking ? `, including the ${asking}` : ''}`;
 }
 

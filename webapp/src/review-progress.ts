@@ -1,3 +1,4 @@
+import type { ReviewRoundProgress as WireRound } from './generated/api-types';
 import { sessionExpiry } from './browser-session';
 import { validOperationWait, type ReviewOperationWait, type ReviewQueueDetails } from './review-operation-wait';
 import type { ReviewAttemptSummary } from './types';
@@ -47,42 +48,17 @@ export interface ReviewSubmissionEvidence {
   trigger_id: string;
   submitted_at: string;
 }
-export interface ReviewRoundProgress {
+// Keep the generated server fields. Narrow only the values checked by the browser.
+export interface ReviewRoundProgress extends WireRound {
   channel: 'hosted' | 'cli';
-  configured: boolean;
-  revision: number;
-  epoch: number;
-  closed: boolean;
-  minimum: number;
-  maximum: number;
-  maximum_unbounded?: boolean;
-  taper: number;
-  used: number;
-  dry: number;
-  tapered: boolean;
-  pending: number;
-  pending_execution?: number;
-  pending_adjudication?: number;
-  fixes_pending?: boolean;
-  retained_adjudication_pending?: boolean;
-  unread_reviews?: boolean;
   wait?: ReviewOperationWait;
   queue?: ReviewQueueDetails;
-  /** The lane's place among the PRs waiting for a review, requested or not. */
-  place?: number;
-  /** The waiting PR right before it. */
-  place_behind?: number;
   cancelled_wait?: ReviewCancelledWait;
   activity_evidence?: ReviewActivityEvidence;
   abandoned_hosted_activity?: ReviewActivityEvidence[];
   submission_evidence?: ReviewSubmissionEvidence;
-  /** The wait is for CodeRabbit’s chat limit, not its review limit. */
-  wait_chat_limit?: boolean;
   source_retry?: ReviewSourceRetry;
   reply_wait?: ReviewReplyWait;
-  queued_since?: string;
-  /** The queued request waits only because the controller is draining dispatch for a deploy. */
-  deployment_draining?: boolean;
 }
 export interface HostedLaneHold {
   pull_number: number;
@@ -444,44 +420,96 @@ export function roundProgressStop(c?: ReviewRoundProgress): 'tapered' | 'exhaust
   if (c.closed) return 'closed';
 }
 
-type HeldStage = Extract<keyof ReviewRoundProgress, `pending_${string}`>;
-/** A new pending_ count from the service doesn't compile until it has its words here. */
-const heldStageWords: Record<HeldStage, (c: ReviewRoundProgress, count: number) => string> = {
+// A lane can owe work on a previous result while a new request is waiting.
+// Only execution and unfinalized results reserve rounds. Keep a missing split
+// distinct from a confirmed zero, especially on a stopped lane.
+export function reviewLaneWork(c?: ReviewRoundProgress) {
+  const execution = c?.pending_execution;
+  const decisions = c?.pending_adjudication;
+  const pending = c?.pending ?? 0;
+  const stop = roundProgressStop(c);
+  const sourceRetry = c?.wait?.paused ? undefined : c?.source_retry;
+  const retained = !!c?.retained_adjudication_pending;
+  const fixes = !!c?.fixes_pending;
+  const needsDecision = retained || (decisions ?? 0) > 0;
+  const waiting = !!(
+    c?.wait ||
+    c?.queue ||
+    c?.place !== undefined ||
+    c?.queued_since ||
+    c?.source_retry ||
+    c?.deployment_draining
+  );
+  return {
+    execution,
+    decisions,
+    pending,
+    stop,
+    retained,
+    fixes,
+    needsDecision,
+    owesWork: needsDecision || fixes,
+    executing: (execution ?? 0) > 0,
+    unclassified: pending > 0 && execution === undefined && decisions === undefined,
+    waiting,
+    unstarted: !!(c?.queued_since || c?.wait),
+    sourceRetry,
+    wait: stop || sourceRetry ? undefined : c?.wait,
+    stoppedWait: stop && !c?.closed && pending > 0 ? c?.wait : undefined,
+    draining: !!c?.deployment_draining,
+    unread: !!c?.unread_reviews,
+    // A held allowance query reserves no round, even if another review is pending.
+    asking: c && c.reply_wait?.state === 'waiting' ? '1 waiting for CodeRabbit’s answer' : undefined,
+  };
+}
+
+type HeldStage = Extract<keyof WireRound, `pending_${string}`>;
+type LaneWork = ReturnType<typeof reviewLaneWork>;
+
+// The queue and PR use the same lane. A current result can supply a more
+// precise count than the lane, which may also carry older work.
+export function laneObligations(
+  work: LaneWork,
+  current: { showDecisions: boolean; undecided?: number; fixesDue?: number; earlierFixes: boolean },
+) {
+  const { undecided = 0, fixesDue = 0, earlierFixes } = current;
+  const count = work.decisions ?? 0;
+  const adjudication =
+    current.showDecisions && (undecided > 0 || work.needsDecision)
+      ? undecided > 0 && count <= 1
+        ? `${undecided} ${undecided === 1 ? 'finding' : 'findings'} to adjudicate`
+        : count > 0
+          ? `${count} ${count === 1 ? 'review' : 'reviews'} to adjudicate`
+          : 'Needs adjudication'
+      : undefined;
+  const owedFirst = !!adjudication || fixesDue > 0;
+  const hasObligation = owedFirst || earlierFixes;
+  return {
+    adjudication,
+    owedFirst,
+    hasObligation,
+    showEarlierFixes: !hasObligation && work.fixes && work.executing,
+    showReplyWait: owedFirst && !!work.asking,
+  };
+}
+
+const heldStageWords: Record<HeldStage, (work: LaneWork, count: number) => string> = {
   pending_adjudication: () => 'waiting for decisions',
-  // Queued and waiting for its turn, a limit or a retry, or taken by a run
-  // that is preparing, asking, running or unconfirmed.
-  pending_execution: (c, count) => {
-    const waiting =
-      c.wait || c.queue || c.place !== undefined || c.queued_since || c.source_retry || c.deployment_draining;
-    if (!waiting) return 'in progress';
-    return count > 1 ? 'queued or in progress' : 'queued';
-  },
+  pending_execution: ({ waiting }, count) =>
+    waiting ? (count > 1 ? 'queued or in progress' : 'queued') : 'in progress',
 };
 
-/**
- * Every review that takes up a round but isn't done, in words: "1 queued".
- * What the service counts without saying its stage is named too, so the parts
- * always add up to `pending`.
- */
-export function heldReviews(c: ReviewRoundProgress): string[] {
+/** Include legacy totals even when the service cannot name their stage. */
+export function heldReviews(c: ReviewRoundProgress, work = reviewLaneWork(c)): string[] {
   const parts: string[] = [];
-  let unnamed = c.pending;
+  let unnamed = work.pending;
   for (const stage of Object.keys(heldStageWords) as HeldStage[]) {
     const count = c[stage] ?? 0;
-    if (count > 0) parts.push(`${count} ${heldStageWords[stage](c, count)}`);
+    if (count > 0) parts.push(`${count} ${heldStageWords[stage](work, count)}`);
     unnamed -= count;
   }
   if (unnamed > 0) parts.push(`${unnamed} not finished`);
   return parts;
-}
-
-/**
- * A request that holds no round yet: it waits for CodeRabbit to say whether a
- * review may start, and FireController files it again after that. The service
- * stores it as held, outside `pending`, so its round is still among the ones left.
- */
-export function waitsForCodeRabbit(c: ReviewRoundProgress): string | undefined {
-  return c.reply_wait?.state === 'waiting' ? '1 waiting for CodeRabbit’s answer' : undefined;
 }
 
 // Whether the lane can still take a review beyond those already pending.

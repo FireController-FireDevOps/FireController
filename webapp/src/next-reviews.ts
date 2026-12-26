@@ -1,7 +1,7 @@
 import type { ReviewPullSummary } from './types';
 import {
   roundProgressHasMore,
-  roundProgressStop,
+  reviewLaneWork,
   type ReviewProgressItem,
   type ReviewRoundProgress,
 } from './review-progress';
@@ -46,18 +46,6 @@ export interface ReviewQueueBadge {
   text: string;
   description: string;
 }
-// A closed lane stops new rounds; an aggregate without a stage does not
-// establish that its already-pending work has finished.
-export function hasUnclassifiedClosedPending(lane?: ReviewRoundProgress): boolean {
-  return (
-    !!lane?.configured &&
-    !!roundProgressStop(lane) &&
-    lane.pending > 0 &&
-    lane.pending_execution === undefined &&
-    lane.pending_adjudication === undefined
-  );
-}
-
 export interface ReviewChannelPosition {
   text: string;
   description?: string;
@@ -131,8 +119,8 @@ const firstInLineUnchecked =
 // the last round taken by a finished review awaiting adjudication (#144 Hosted
 // showed "Queued" beside "No further reviews", 12 Dec 2026). A pending request
 // still to run keeps its place.
-function noReviewToQueue(rounds?: ReviewRoundProgress): boolean {
-  return !!rounds && !roundProgressHasMore(rounds) && !((rounds.pending_execution ?? 0) > 0);
+function noReviewToQueue(rounds: ReviewRoundProgress | undefined, executing: boolean): boolean {
+  return !!rounds && !roundProgressHasMore(rounds) && !executing;
 }
 
 function cliAccountPosition(next: NextReviewChannel, now: number): ReviewChannelPosition {
@@ -199,25 +187,24 @@ export function reviewChannelPosition(
   // is doing, so the lane always says why it waits.
   const lane =
     progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
-  if (lane?.unread_reviews) {
+  const work = reviewLaneWork(lane);
+  if (work.unread) {
     const hold = laneHolds.get('hosted_capture_needs_attention');
     if (hold) return hold;
   }
   const next = nextReviews.channels.find((item) => item.channel === channel);
   if (!next) return undefined;
   // A lane with no rounds left waits on nobody; its findings show on its cards.
-  if (noReviewToQueue(lane)) {
+  if (noReviewToQueue(lane, work.executing)) {
     // An older response may supply the pending total without proving its stage.
     // Report the stored order separately, not a waiting link or a start state.
     if (
       lane?.configured &&
-      !roundProgressStop(lane) &&
-      lane.pending > 0 &&
-      lane.pending_execution === undefined &&
+      !work.stop &&
+      work.unclassified &&
       !lane.wait &&
       !lane.source_retry &&
-      !lane.fixes_pending &&
-      !lane.retained_adjudication_pending &&
+      !work.owesWork &&
       !next.account_wait &&
       !next.file_limit_holds?.some((hold) => matchesPriority(pull, hold)) &&
       next.selection !== 'manual' &&
@@ -398,8 +385,8 @@ export function reviewQueueBadge(
   // snapshot that happens to be loading. Missing controls never mean closed.
   // Closed lanes only stop new rounds: while findings still need a decision
   // or an accepted fix, the PR is still open work rather than closed.
-  if (selected.length === 0 || !selected.every((channel) => !!roundProgressStop(control(channel)))) return undefined;
-  const lanes = selected.map(control);
+  const lanes = selected.map((channel) => reviewLaneWork(control(channel)));
+  if (!lanes.length || !lanes.every((lane) => lane.stop)) return undefined;
   const incoming = progress?.incoming_routes_pending ?? 0;
   if (incoming > 0)
     return {
@@ -409,19 +396,14 @@ export function reviewQueueBadge(
         'Review rounds are used up, but findings routed here from other PRs still need a decision, and a fix if accepted.',
     };
   // Closing a lane stops new rounds, not a review already running on it.
-  if (lanes.some((lane) => (lane?.pending_execution ?? 0) > 0))
+  if (lanes.some((lane) => lane.executing))
     return {
       kind: 'running',
       text: 'Review running',
       description: 'Review rounds are closed, but a review already started is still running.',
     };
-  if (
-    lanes.some(
-      (lane) => (lane?.pending_adjudication ?? 0) > 0 || lane?.retained_adjudication_pending || lane?.fixes_pending,
-    )
-  )
-    return undefined;
-  if (lanes.some(hasUnclassifiedClosedPending))
+  if (lanes.some((lane) => lane.owesWork)) return undefined;
+  if (lanes.some((lane) => lane.unclassified))
     return {
       kind: 'unknown',
       text: 'Review status unknown',

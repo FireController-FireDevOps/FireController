@@ -71,6 +71,25 @@ func TestRoundProgressStagesExecutionAdjudicationAndFinalization(t *testing.T) {
 	assertProgressStages(t, progressStageChannel(t, f, "view=stages", 1), 1, 0)
 }
 
+// Closing a lane releases only requests that have not been dispatched.
+// A started review and a captured review still occupy separate rounds.
+func TestClosedRoundProgressKeepsBothStages(t *testing.T) {
+	f := roundFixture(t)
+	roundGrant(t, f, 2, "cli", 0, 0, 8, "grant-closed-stages")
+	roundCapture(t, f, 600, true)
+	active := f.enqueue(t, attemptProject, "active-closed-stages", "cli", 2, 1)
+	attempt := f.start(t, attemptProject, active)
+	if _, err := f.e.Admit(t.Context(), attemptProject, attempt.ID, attempt.Revision, attemptAnchor(attemptProject, 2), ""); err != nil {
+		t.Fatal(err)
+	}
+	roundClose(t, f, f.scope(t, attemptProject, f.admin, true), 1, "close-stages")
+	got := progressStageChannel(t, f, "view=stages", 1)
+	if got["closed"] != true {
+		t.Fatal("expected a closed lane", got)
+	}
+	assertProgressStages(t, got, 1, 1)
+}
+
 func TestRoundProgressQueuedSinceOnlyWhileUndispatched(t *testing.T) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 0, 8, "grant-queued-since")

@@ -93,8 +93,8 @@ import {
   type ReviewProgressViewProps,
 } from './review-progress-view';
 import {
-  roundProgressStop,
-  waitsForCodeRabbit,
+  reviewLaneWork,
+  laneObligations,
   roundProgressHasMore,
   type HostedLaneHold,
   type ReviewActivityEvidence,
@@ -1938,9 +1938,7 @@ export function ReviewPullView() {
   const currentPull = snapshot === undefined && value?.pull.state === 'open' ? value.pull : undefined;
   const progress = useReviewProgress(currentPull ? [currentPull] : []);
   const currentProgress = progress.data?.items.find((item) => item.pull_number === number);
-  const sourceRetries = currentProgress?.channels.flatMap((channel) =>
-    channel.source_retry && !channel.wait?.paused ? [channel.source_retry] : [],
-  );
+  const sourceRetries = currentProgress?.channels.flatMap((channel) => reviewLaneWork(channel).sourceRetry ?? []);
   const currentNext = value ? currentNextReviews(value.snapshot_id, [value.pull], nextReviews.data) : undefined;
   const channels = nextReviews.data?.configured
     ? nextReviews.data.channels.map((channel) => channel.channel)
@@ -2727,11 +2725,9 @@ function ReviewLane({
         : status;
   const paused = !historical && pauseReason !== undefined;
   const pauseOnly = paused && !activeAttempt && attempt?.state !== 'uncertain';
-  const roundStop = roundProgressStop(progress);
-  const waiting =
-    paused || historical || roundStop || (progress?.source_retry && !progress.wait?.paused)
-      ? undefined
-      : progress?.wait;
+  const work = reviewLaneWork(progress);
+  const roundStop = work.stop;
+  const waiting = paused || historical ? undefined : work.wait;
   const laneIdle = (gate: boolean | undefined) =>
     gate &&
     !historical &&
@@ -2965,23 +2961,19 @@ function ReviewLane({
     currentResult && reviewRunPillStatus(currentResult) === 'Needs adjudication'
       ? currentResult.retained_undecided
       : undefined;
-  const adjudicationCount = progress?.pending_adjudication ?? 0;
-  const ownAdjudication =
-    !!progress &&
-    !historical &&
-    !paused &&
-    !activeAttempt &&
-    !attemptPill &&
-    ((undecided ?? 0) > 0 || adjudicationCount > 0 || progress?.retained_adjudication_pending)
-      ? (undecided ?? 0) > 0 && adjudicationCount <= 1
-        ? `${undecided} ${undecided === 1 ? 'finding' : 'findings'} to adjudicate`
-        : adjudicationCount > 0
-          ? `${adjudicationCount} ${adjudicationCount === 1 ? 'review' : 'reviews'} to adjudicate`
-          : 'Needs adjudication'
-      : undefined;
-  // Fixes still due from an earlier commit's review, so no count is known here.
   const earlierFixes = !fixesDue && badge?.text === 'Fixes pending';
-  const currentObligation = !!ownAdjudication || (fixesDue ?? 0) > 0 || earlierFixes;
+  const {
+    adjudication: ownAdjudication,
+    hasObligation: currentObligation,
+    owedFirst,
+    showReplyWait,
+    showEarlierFixes,
+  } = laneObligations(work, {
+    showDecisions: !!progress && !historical && !paused && !activeAttempt && !attemptPill,
+    undecided,
+    fixesDue,
+    earlierFixes,
+  });
   const nextTarget = `#${blockedBy}${channelName && !waitingForParent && !stackWaitOn ? ` ${channelName}` : ''}`;
   const nextAfter =
     // No "next review" when the pending ones already use the last rounds.
@@ -3001,11 +2993,7 @@ function ReviewLane({
   // Decisions or fixes on line 1 replace the wait that line 1 would show.
   // A stopped lane keeps what it already asked for, but line 1 leaves its wait
   // out. A closed one shows no countdown, only the count of what is pending.
-  const stoppedWait =
-    roundStop && !progress?.closed && !paused && !historical && (progress?.pending ?? 0) > 0
-      ? progress?.wait
-      : undefined;
-  const owedFirst = !!ownAdjudication || (fixesDue ?? 0) > 0;
+  const stoppedWait = paused || historical ? undefined : work.stoppedWait;
   const coveredWait = !nextAfter && owedFirst && waiting ? waiting : stoppedWait;
   const rateLimit = !waitIsProviderRetry
     ? sharedWait
@@ -3024,13 +3012,13 @@ function ReviewLane({
     });
   }
   if (placeWait && !rateLimit) after.push(placeWait);
-  if (owedFirst && progress && waitsForCodeRabbit(progress))
+  if (showReplyWait)
     after.push({
       text: 'Waiting for CodeRabbit',
       detail: 'FireController asked CodeRabbit whether a review may start and is waiting for the answer.',
     });
   // A queued review takes line 1, so fixes from an earlier commit follow it.
-  if (!historical && !paused && !currentObligation && progress?.fixes_pending && (progress.pending_execution ?? 0) > 0)
+  if (!historical && !paused && showEarlierFixes)
     after.push({ text: 'Fixes due', detail: 'An earlier review still has fixes due.' });
   if (nextAfter) after.push(nextAfter);
   const currentStatus = (paused || (!providerPill && (placed || waiting || badge || waitingOnHosted))) && (

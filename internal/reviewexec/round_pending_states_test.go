@@ -13,7 +13,7 @@ import (
 // roundPendingStates, so a new state must be placed here before it can go
 // unnoticed there. A held operation is not finished while its Hosted reply wait
 // runs: the website names that one from the lane's reply_wait instead
-// (waitsForCodeRabbit in webapp/src/review-progress.ts).
+// (reviewLaneWork in webapp/src/review-progress.ts).
 func TestEveryOperationStateHasItsPlaceInTheRounds(t *testing.T) {
 	mayGoOn := []string{"held"}
 	finished := []string{"failed", "completed", "cancelled", "rate_limited"}

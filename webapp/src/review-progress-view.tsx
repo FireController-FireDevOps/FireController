@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { signalFor, useWorkspace, type Session } from './workspace';
 import {
   roundProgressAllowance,
-  roundProgressStop,
+  reviewLaneWork,
   roundProgressStopDetail,
   roundProgressStopReason,
   type ReviewProgress,
@@ -131,6 +131,7 @@ function laneSummary(
   showingFixes: boolean,
   showingAdjudication: boolean,
 ) {
+  const work = reviewLaneWork(value);
   const stopReason = roundProgressStopReason(value);
   const allowance = roundProgressAllowance(value);
   // With fixes due on line 1, a stopped lane leads line 2 with its count
@@ -138,13 +139,13 @@ function laneSummary(
   // only from roundProgressAllowance.
   const lead = showingFixes
     ? stopReason
-      ? value.pending > 0
-        ? `No more after ${value.pending > 1 ? 'these' : 'this'}`
+      ? work.pending > 0
+        ? `No more after ${work.pending > 1 ? 'these' : 'this'}`
         : 'No more reviews'
       : allowance
     : (stopReason ?? allowance);
-  const held = value.pending > 0 ? ` and ${value.pending} pending` : '';
-  const beyond = value.pending > 0 ? ' "After this" counts beyond the rounds pending.' : '';
+  const held = work.pending > 0 ? ` and ${work.pending} pending` : '';
+  const beyond = work.pending > 0 ? ' "After this" counts beyond the rounds pending.' : '';
   const leadDetail = stopReason
     ? roundProgressStopDetail(value)
     : value.maximum_unbounded
@@ -161,19 +162,18 @@ function laneSummary(
       detail: `${value.dry} ${value.dry === 1 ? 'review' : 'reviews'} in a row with no accepted findings. This can end reviews once the minimum is met.`,
     });
   let awaitingResult: { text: string } | undefined;
-  if (value.pending_execution !== undefined && value.pending_adjudication !== undefined) {
+  if (work.execution !== undefined && work.decisions !== undefined) {
     // A wait is named beside the lane's status, except on a closed lane.
-    if (!queued && (!value.wait || value.closed) && value.pending_execution > 0) {
+    if (!queued && (!value.wait || value.closed) && work.execution > 0) {
       // queued_since names a request that no attempt has taken yet.
-      const unstarted = (!!value.queued_since || !!value.wait) && !started;
-      awaitingResult = { text: `${value.pending_execution} ${unstarted ? 'queued' : 'awaiting review result'}` };
+      const unstarted = work.unstarted && !started;
+      awaitingResult = { text: `${work.execution} ${unstarted ? 'queued' : 'awaiting review result'}` };
       rest.push(awaitingResult);
     }
-    if (!showingAdjudication && value.pending_adjudication > 0)
-      rest.push({ text: `${value.pending_adjudication} awaiting adjudication` });
-  } else if (!queued && !value.wait && value.pending > 0) rest.push({ text: `${value.pending} review pending` });
+    if (!showingAdjudication && work.decisions > 0) rest.push({ text: `${work.decisions} awaiting adjudication` });
+  } else if (!queued && !value.wait && work.pending > 0) rest.push({ text: `${work.pending} review pending` });
   // A met limit reads as done; a manual close is idle.
-  return { stopped: !!stopReason && roundProgressStop(value) !== 'closed', lead, leadDetail, rest, awaitingResult };
+  return { stopped: !!stopReason && work.stop !== 'closed', lead, leadDetail, rest, awaitingResult };
 }
 
 export type ReviewProgressViewProps = {

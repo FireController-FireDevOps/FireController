@@ -2,10 +2,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from './detail-markup.test-support';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReviewRoundProgress as WireRound } from './generated/api-types';
+import { roundsStatusText } from './review-scheduling';
+import { reviewChannelPosition, reviewQueueBadge, type ReviewQueueBadge } from './next-reviews';
 import { ReviewRunsView, reviewRunPillStatus } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewAttemptSummary, ReviewRunSummary } from './types';
-import type { HostedLaneHold, ReviewProgressItem, ReviewRoundProgress } from './review-progress';
+import {
+  validRoundProgress,
+  type HostedLaneHold,
+  type ReviewProgressItem,
+  type ReviewRoundProgress,
+} from './review-progress';
 
 const sizing = vi.hoisted(() => ({ capacity: 6 }));
 vi.mock('./review-pill-capacity', () => ({
@@ -1413,4 +1421,183 @@ describe('queue position, provider retry, and current decisions are independent'
     expect(last).toContain('No more after this');
     expect(last).not.toContain('after #138');
   });
+});
+
+// Each server field that changes unfinished work must be exercised on all
+// three surfaces. Only identity, counters and separate history are exempt.
+type LaneSignal = Exclude<
+  keyof WireRound,
+  | 'channel'
+  | 'revision'
+  | 'epoch'
+  | 'configured'
+  | 'minimum'
+  | 'maximum_unbounded'
+  | 'used'
+  | 'dry'
+  | 'taper'
+  | 'abandoned_hosted_activity'
+  | 'cancelled_wait'
+  | 'submission_evidence'
+  | 'activity_evidence'
+  | 'place_behind'
+  | 'wait_chat_limit'
+>;
+type LaneExample<K extends LaneSignal> = {
+  given: Partial<ReviewRoundProgress> & Required<Pick<ReviewRoundProgress, K>>;
+  popup: RegExp;
+  queue: ReviewQueueBadge['kind'] | undefined;
+  page: RegExp;
+};
+
+it('agrees about outstanding work in the popup, queue and PR lane', () => {
+  const pull = {
+    number: 78,
+    title: 'Review',
+    state: 'open' as const,
+    head_sha: head,
+    base_sha: 'b'.repeat(40),
+    base_ref: 'main',
+    ci_state: 'unknown' as const,
+    mergeability: 'unknown' as const,
+    complete: false,
+    run_count: 0,
+    run_counts: { cli: 0, hosted: 0, subagent: 0, manual: 0 },
+    attempt_count: 0,
+    recent_runs: [],
+    latest_attempts: [],
+  };
+  const request = { pending: 1, pending_execution: 1 };
+  const stopped = { closed: true };
+  const decision = { pending: 1, pending_adjudication: 1 };
+  const examples = {
+    pending: {
+      given: { ...stopped, pending: 1, pending_execution: undefined, pending_adjudication: undefined },
+      popup: /1 not finished/u,
+      queue: 'unknown',
+      page: /1 review pending/u,
+    },
+    pending_execution: {
+      given: { ...stopped, ...request },
+      popup: /1 in progress/u,
+      queue: 'running',
+      page: /1 awaiting review result/u,
+    },
+    pending_adjudication: {
+      given: { ...stopped, ...decision },
+      popup: /1 waiting for decisions/u,
+      queue: undefined,
+      page: /1 review to adjudicate/u,
+    },
+    retained_adjudication_pending: {
+      given: { ...stopped, retained_adjudication_pending: true },
+      popup: /^Closed manually. 1 done[.]$/u,
+      queue: undefined,
+      page: /Needs adjudication/u,
+    },
+    fixes_pending: {
+      given: { ...stopped, fixes_pending: true },
+      popup: /^Closed manually. 1 done[.]$/u,
+      queue: undefined,
+      page: /Fixes due/u,
+    },
+    closed: { given: stopped, popup: /Closed manually/u, queue: 'closed', page: /Closed manually/u },
+    maximum: { given: { maximum: 1 }, popup: /Rounds used up/u, queue: 'closed', page: /Rounds used up/u },
+    tapered: {
+      given: { tapered: true, dry: 2 },
+      popup: /Clean streak met/u,
+      queue: 'closed',
+      page: /Clean streak met/u,
+    },
+    wait: { given: { ...request, wait: { paused: true } }, popup: /1 queued/u, queue: undefined, page: /paused/iu },
+    queued_since: {
+      given: { ...request, queued_since: stamp },
+      popup: /1 queued/u,
+      queue: undefined,
+      page: /queued/iu,
+    },
+    queue: {
+      given: { ...request, queue: { ahead: [20] } },
+      popup: /1 queued/u,
+      queue: undefined,
+      page: /2nd in CLI queue/u,
+    },
+    place: {
+      given: { ...request, place: 2, place_behind: 20 },
+      popup: /1 queued/u,
+      queue: undefined,
+      page: /2nd in CLI queue/u,
+    },
+    deployment_draining: {
+      given: { ...request, queued_since: stamp, deployment_draining: true },
+      popup: /1 queued/u,
+      queue: undefined,
+      page: /FireController update/u,
+    },
+    source_retry: {
+      given: {
+        ...request,
+        source_retry: {
+          attempt_id: attempt.source_attempt_id,
+          observed_at: stamp,
+          retry_not_before: stamp,
+          sequence: 1,
+        },
+      },
+      popup: /1 queued/u,
+      queue: undefined,
+      page: /Queued/u,
+    },
+    reply_wait: {
+      given: {
+        ...decision,
+        channel: 'hosted',
+        reply_wait: {
+          operation_id: 'review_operation_' + 'a'.repeat(32),
+          attempt_id: attempt.source_attempt_id,
+          state: 'waiting',
+          checks: 1,
+          deadline_at: stamp,
+          next_check_at: stamp,
+        },
+      },
+      popup: /1 waiting for CodeRabbit’s answer/u,
+      queue: undefined,
+      page: /Waiting for CodeRabbit/u,
+    },
+    unread_reviews: {
+      given: { channel: 'hosted', unread_reviews: true },
+      popup: /^1 done[.]$/u,
+      queue: undefined,
+      page: /Couldn’t read/u,
+    },
+  } satisfies { [K in LaneSignal]: LaneExample<K> };
+  for (const [field, example] of Object.entries(examples)) {
+    const lane = { ...progress, ...example.given };
+    expect.soft(validRoundProgress(JSON.parse(JSON.stringify(lane)), lane.channel), field).toBe(true);
+    const item = { pull_number: pull.number, channels: [lane] };
+    const badge = reviewQueueBadge(pull, item);
+    const position = reviewChannelPosition(
+      pull,
+      'snapshot',
+      lane.channel,
+      {
+        project_id: 'project',
+        configured: true,
+        repository_id: 1,
+        configuration_revision: 1,
+        policy_revision: 1,
+        snapshot_id: 'snapshot',
+        queue: [pull.number],
+        channels: [],
+      },
+      item,
+    );
+    expect.soft(roundsStatusText(lane), field).toMatch(example.popup);
+    expect.soft(badge?.kind, field).toBe(example.queue);
+    const box = markup([], [], lane, position)
+      .split(`aria-label="Current ${lane.channel} round limits"`)[1]
+      .split('review-pill')[0];
+    expect.soft(box.replace(/<[^>]+>/gu, ' '), field).toMatch(example.page);
+  }
 });
