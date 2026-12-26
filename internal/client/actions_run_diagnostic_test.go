@@ -233,3 +233,29 @@ func TestActionsRunDiagnosticClientSendsWaitAndAcceptsTimeoutOnlyForOne(t *testi
 		}
 	}
 }
+
+func TestActionsRunDiagnosticRejectsChangedWireShape(t *testing.T) {
+	raw, err := json.Marshal(actionsRunSample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, replacement := range []string{"", `"conclusion":"","conclusion":"",`, `"conclusion":"","extra":0,`} {
+		body := strings.Replace(string(raw), `"conclusion":"",`, replacement, 1)
+		var calls atomic.Int64
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/instance" {
+				handshake(w)
+				return
+			}
+			calls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		got, err := newClient(t, server).ActionsRun(t.Context(), client.ActionsRunDiagnosticOptions{RunID: 50, RunAttempt: 2})
+		server.Close()
+		checkError(t, err, "invalid_response")
+		if calls.Load() != 1 || !reflect.DeepEqual(got, client.ActionsRunDiagnostic{}) {
+			t.Fatal(got, calls.Load())
+		}
+	}
+}

@@ -6,7 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
-	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 const ActionsDiagnosticBudget = 25 * time.Second
@@ -15,33 +16,8 @@ type ActionsDiagnosticOptions struct {
 	AgeHours int `json:"age_hours,omitempty"`
 	Limit    int `json:"limit,omitempty"`
 }
-type ActionsDiagnosticRun struct {
-	ID           int64  `json:"id"`
-	CheckSuiteID int64  `json:"check_suite_id"`
-	WorkflowID   int64  `json:"workflow_id"`
-	RunNumber    int64  `json:"run_number"`
-	RunAttempt   int64  `json:"run_attempt"`
-	HeadSHA      string `json:"head_sha"`
-	Event        string `json:"event"`
-	Status       string `json:"status"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-}
-
-type ActionsDiagnostic struct {
-	ProjectID    string                 `json:"project_id"`
-	Repository   string                 `json:"repository"`
-	RepositoryID int64                  `json:"repository_id"`
-	ObservedAt   string                 `json:"observed_at"`
-	AgeHours     int                    `json:"age_hours"`
-	Limit        int                    `json:"limit"`
-	Scanned      int                    `json:"scanned"`
-	Aged         int                    `json:"aged"`
-	Omitted      int                    `json:"omitted"`
-	Capacity     string                 `json:"capacity"`
-	Completeness string                 `json:"completeness"`
-	Runs         []ActionsDiagnosticRun `json:"runs"`
-}
+type ActionsDiagnosticRun = cimodel.ActionsDiagnosticRun
+type ActionsDiagnostic = cimodel.ActionsDiagnostic
 
 func ValidateActionsDiagnosticOptions(options ActionsDiagnosticOptions) error {
 	if options.AgeHours < 0 || options.AgeHours > 720 || options.Limit < 0 || options.Limit > 20 {
@@ -84,7 +60,7 @@ func validActionsDiagnostic(out ActionsDiagnostic, project string, options Actio
 	for _, run := range out.Runs {
 		created, a := time.Parse(time.RFC3339Nano, run.CreatedAt)
 		updated, b := time.Parse(time.RFC3339Nano, run.UpdatedAt)
-		if run.ID <= 0 || seen[run.ID] || numbers[[2]int64{run.WorkflowID, run.RunNumber}] || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || run.RunAttempt <= 0 || !controlHex(run.HeadSHA, 40) || !actionsDiagnosticEvent(run.Event) || a != nil || b != nil || created.IsZero() || updated.Before(created) || updated.After(observed) || observed.Sub(updated) < time.Duration(options.AgeHours)*time.Hour || !previous.IsZero() && (updated.Before(previous) || updated.Equal(previous) && run.ID <= previousID) {
+		if run.ID <= 0 || seen[run.ID] || numbers[[2]int64{run.WorkflowID, run.RunNumber}] || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || run.RunAttempt <= 0 || !controlHex(run.HeadSHA, 40) || !cimodel.ValidDiagnosticEvent(run.Event) || a != nil || b != nil || created.IsZero() || updated.Before(created) || updated.After(observed) || observed.Sub(updated) < time.Duration(options.AgeHours)*time.Hour || !previous.IsZero() && (updated.Before(previous) || updated.Equal(previous) && run.ID <= previousID) {
 			return false
 		}
 		switch run.Status {
@@ -96,18 +72,6 @@ func validActionsDiagnostic(out ActionsDiagnostic, project string, options Actio
 		numbers[[2]int64{run.WorkflowID, run.RunNumber}] = true
 		previous = updated
 		previousID = run.ID
-	}
-	return true
-}
-
-func actionsDiagnosticEvent(value string) bool {
-	if len(value) == 0 || len(value) > 64 || !utf8.ValidString(value) {
-		return false
-	}
-	for _, r := range value {
-		if r < 0x21 || r == 0x7f {
-			return false
-		}
 	}
 	return true
 }
