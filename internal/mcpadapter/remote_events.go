@@ -258,9 +258,16 @@ func (d *eventDispatcher) unsubscribe(ctx context.Context, raw json.RawMessage, 
 	}
 	target, err := d.store.ConnectorEventTarget(ctx, token, args.Project, args.WorkerID)
 	if err != nil {
-		// Without current access the subscription is already undeliverable
-		// and the dispatcher drops it; unsubscribe stays idempotent.
-		return map[string]any{}, nil
+		// The dispatcher drops subscriptions without access. Ambiguity
+		// and storage failures can leave an active subscription in place.
+		var denied *core.Error
+		if errors.As(err, &denied) {
+			switch denied.Status {
+			case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+				return map[string]any{}, nil
+			}
+		}
+		return nil, eventTargetFailure(err)
 	}
 	id := subscriptionID(target, params.Delivery.URL)
 	if err := d.store.DeleteConnectorEventSubscription(ctx, target.CredentialID, id); err != nil {

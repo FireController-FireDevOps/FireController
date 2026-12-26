@@ -207,7 +207,14 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	}
 	wake("event-refused-again", true, 1)
 
-	if out := rpc("events/unsubscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb"}}`); out["result"] == nil {
+	// A second grant makes the original implicit selection ambiguous.
+	if _, err := f.store.DB().Exec(`INSERT INTO connector_credentials SELECT credential_id,project_id,? FROM connector_event_subscriptions WHERE id=?`, f.sender, result["id"]); err != nil {
+		t.Fatal(err)
+	}
+	if out := rpc("events/unsubscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb"}}`); out["error"] == nil {
+		t.Fatalf("ambiguous unsubscribe reported success: %v", out)
+	}
+	if out := rpc("events/unsubscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`","worker_id":"`+f.recipient+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb"}}`); out["result"] == nil {
 		t.Fatalf("unsubscribe failed: %v", out)
 	}
 	wakeFailures(t, f.store, f.project+"/"+f.recipient, 0)
