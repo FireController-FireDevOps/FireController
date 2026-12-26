@@ -126,6 +126,33 @@ func (l *hostWakeLedger) accept(cursor string, items []client.HostWakeAttentionI
 	return delta, l.persist(next)
 }
 
+// Restore job hints after an accepted wake ran out of usage. Preserve the
+// current cursor, newer hints and any replacement claim. Delivery still
+// checks whether each job is ready for this worker.
+func (l *hostWakeLedger) retryJobs(claim client.HostWakeClaim, batch wakeBatch) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	next := l.withAcknowledgements()
+	work, exists := next.Claims[claim.WorkerID]
+	if exists && work.Claim != claim {
+		return nil
+	}
+	work.Claim = claim
+	work.Sequence = max(work.Sequence, batch.hostSequence)
+	work.Jobs = maps.Clone(work.Jobs)
+	if work.Jobs == nil {
+		work.Jobs = make(map[string]int64)
+	}
+	for id, seq := range batch.hostJobs {
+		work.Jobs[id] = max(seq, work.Jobs[id])
+	}
+	next.Claims[claim.WorkerID] = work
+	if len(work.Jobs) > maxHostReadyJobsPerClaim || len(next.Claims) > maxHostWakeClaims {
+		return errors.New("pending job retry exceeds host wake limits")
+	}
+	return l.persist(next)
+}
+
 func (l *hostWakeLedger) acknowledge(claim client.HostWakeClaim, batch wakeBatch) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

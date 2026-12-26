@@ -496,6 +496,26 @@ func usageLowText(left int, resets time.Time) string {
 		"Keep Codex for the work that needs it. If it runs out, Codex chats wait until it is back and you are told.", left, whenText(resets))
 }
 
+func usageRetryKey(worker string) string { return "usage-retry/" + worker }
+
+// A queued turn has already advanced the stream checkpoint. Inbox reminders
+// can recover messages, but job-only wakes need their hints saved again.
+func (n *notifier) retryTurn(batch wakeBatch) {
+	if batch.jobs > 0 {
+		var err error
+		if n.hostRetryJobs != nil {
+			err = n.hostRetryJobs(batch)
+		} else if n.state != nil {
+			err = n.state.replace(usageRetryKey(n.worker.key), strconv.Itoa(batch.jobs))
+		}
+		if err != nil {
+			log.Printf("worker %s: job wake retry not saved: %v", n.worker.name(), err)
+		}
+	}
+	batch.messages = max(batch.messages, 1)
+	n.observe(batch)
+}
+
 // watchTurn checks how the turn that takes a Codex wake ends. A turn that
 // fails because Codex is out of usage did not deliver the wake: its counts go
 // back into the pending wake and Codex wakes are held. A newer wake to the
@@ -510,7 +530,6 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 	watch := n.turnWatch
 	n.mu.Unlock()
 	sent := time.Now().Unix()
-	retry := wakeBatch{messages: max(batch.messages, 1), jobs: batch.jobs}
 	go func() {
 		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
 			time.Sleep(g.every)
@@ -530,7 +549,7 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 				cancel()
 				log.Printf("worker %s: Codex chat %s ran out of usage, the wake was not delivered", n.worker.name(), thread)
 				g.limitHit(thread)
-				n.observe(retry)
+				n.retryTurn(batch)
 				return
 			}
 			// A turn that was running when the wake was queued has ended; the

@@ -392,6 +392,39 @@ func TestWakeTurnOutOfUsageIsNotDelivered(t *testing.T) {
 	}
 }
 
+func TestWakeTurnJobSurvivesUsageHoldRestart(t *testing.T) {
+	r, restart := newUsageRig(t)
+	r.gate.every = time.Millisecond
+	r.gate.turn = func(context.Context, string) (codexTurn, error) {
+		done := time.Now().Unix() + 1
+		turn := codexTurn{Status: "failed", CompletedAt: &done}
+		_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
+		return turn, nil
+	}
+	worker := &Worker{key: "test/job-only"}
+	n := newNotifier(r.config, worker, r.gate.store)
+	n.usage = r.gate
+	n.watchTurn("chat", wakeBatch{jobs: 1})
+	deadline := time.Now().Add(5 * time.Second)
+	for !n.outstanding() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !n.outstanding() {
+		t.Fatal("failed turn was never requeued")
+	}
+	restart()
+	n = newNotifier(r.config, worker, r.gate.store)
+	if got := n.take(); got.jobs != 1 {
+		t.Fatalf("job wake lost on restart: %+v", got)
+	} else {
+		n.finish(got, false)
+	}
+	restart()
+	if newNotifier(r.config, worker, r.gate.store).outstanding() {
+		t.Fatal("completed job wake replayed twice")
+	}
+}
+
 func TestWakeTurnThatCompletesIsDelivered(t *testing.T) {
 	r, _ := newUsageRig(t)
 	r.fine(100)

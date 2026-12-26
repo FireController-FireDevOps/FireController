@@ -288,6 +288,7 @@ func followHostWake(ctx context.Context, config *Config, identity profile.Contex
 				}
 				return recheckJobReady(ctx, reader, claim.WorkerID, ids)
 			}
+			n.hostRetryJobs = func(batch wakeBatch) error { return ledger.retryJobs(claim, batch) }
 			n.hostDone = func(batch wakeBatch) {
 				if err := ledger.acknowledge(claim, batch); err != nil {
 					log.Printf("host wake checkpoint: acknowledgement not yet saved: %s", describe(err))

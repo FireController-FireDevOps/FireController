@@ -9,6 +9,48 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
+func TestHostWakeLedgerRestoresFailedTurnJobsWithoutDisplacingNewerWork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cursor.json")
+	ledger, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := client.HostWakeAttentionItem{WorkerID: "one", Kind: "codex", Target: "chat-one", ClaimGeneration: 1, Sequence: 2, EventType: "job.ready", JobID: "job-one"}
+	accept := func(cursor string) hostWakeWork {
+		t.Helper()
+		delta, err := ledger.accept(cursor, []client.HostWakeAttentionItem{job}, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return delta["one"]
+	}
+	sent := accept("c2")
+	if err := ledger.acknowledge(sent.Claim, sent.batch()); err != nil {
+		t.Fatal(err)
+	}
+	job.JobID, job.Sequence = "job-two", 3
+	accept("c3")
+	if err := ledger.retryJobs(sent.Claim, sent.batch()); err != nil {
+		t.Fatal(err)
+	}
+	ledger, err = openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := ledger.snapshot()
+	if jobs := state.Claims["one"].Jobs; state.Cursor != "c3" || jobs["job-one"] != 2 || jobs["job-two"] != 3 {
+		t.Fatalf("job lost after restart: %+v", state)
+	}
+	job.ClaimGeneration, job.Sequence = 2, 4
+	accept("c4")
+	if err := ledger.retryJobs(sent.Claim, sent.batch()); err != nil {
+		t.Fatal(err)
+	}
+	if work := ledger.snapshot().Claims["one"]; work.Claim.ClaimGeneration != 2 || len(work.Jobs) != 1 || work.Jobs["job-two"] != 4 {
+		t.Fatalf("old turn overwrote a new claim: %+v", work)
+	}
+}
+
 func TestHostWakeLedgerKeepsOnlyUnacknowledgedClaimsAcrossRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cursor.json")
 	stored := openCursorStore(path)

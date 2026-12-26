@@ -44,10 +44,11 @@ func (b *wakeBatch) add(other wakeBatch) {
 type notifier struct {
 	// hostLookup is used only by enrolled project host streams.
 	// Inbox reads use the manager's existing project read permission.
-	hostLookup  func(context.Context) (client.WakeLocation, error)
-	inboxLookup func(context.Context) (client.WakeInboxDigest, error)
-	hostReady   func(context.Context, []string) (bool, error)
-	hostDone    func(wakeBatch)
+	hostLookup    func(context.Context) (client.WakeLocation, error)
+	inboxLookup   func(context.Context) (client.WakeInboxDigest, error)
+	hostReady     func(context.Context, []string) (bool, error)
+	hostDone      func(wakeBatch)
+	hostRetryJobs func(wakeBatch) error
 
 	config *Config
 	worker *Worker
@@ -81,6 +82,9 @@ func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
 	if state != nil {
 		n.lastRoutineAttempt, _ = time.Parse(time.RFC3339Nano, state.get(routineWakeKey(w.key)))
 		n.lastReminder, _ = time.Parse(time.RFC3339Nano, state.get(inboxReminderKey(w.key)))
+		if jobs, _ := strconv.Atoi(state.get(usageRetryKey(w.key))); jobs > 0 {
+			n.signal(0, jobs)
+		}
 	}
 	return n
 }
@@ -188,6 +192,9 @@ func (n *notifier) finish(batch wakeBatch, retry bool) {
 		}
 		n.pending.add(batch)
 		return
+	}
+	if batch.jobs > 0 && n.pending.jobs == 0 && n.state != nil {
+		n.state.set(usageRetryKey(n.worker.key), "")
 	}
 	if n.pending.empty() {
 		n.saveCursor(n.cursor)
