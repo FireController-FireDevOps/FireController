@@ -215,3 +215,40 @@ func TestFleetWakeReportClientRetainedWorkerIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestFleetWakeReportClientEscapedRetainedWorkerIDs(t *testing.T) {
+	until := time.Now().UTC()
+	limited := false
+	report := client.FleetWakeReport{
+		ProjectID: "project-one", Since: until.Add(-time.Hour).Format(time.RFC3339Nano), Until: until.Format(time.RFC3339Nano),
+		ScanLimited: &limited, Coverage: []string{"Retained source only."},
+	}
+	for i := range 100 {
+		report.Items = append(report.Items, client.FleetWakeReportItem{
+			WorkerID:   strings.Repeat("<", 4093) + fmt.Sprintf("%03d", i),
+			WorkerName: "Retained worker", Cause: "wake_location", Source: "wake_location",
+			Configured: true, Kind: "codex", Host: "host", Target: "chat", Flags: []string{},
+		})
+	}
+	raw, err := json.Marshal(report)
+	if err != nil || len(raw) <= 512<<10 {
+		t.Fatal("fixture does not exceed previous report budget", len(raw), err)
+	}
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		if r.URL.Path == "/api/v1/projects/project-one" {
+			write(w, http.StatusOK, client.ProjectSummary{ID: "project-one", Handle: "project-one", Name: "Project", RepositoryID: 1, Repository: "owner/repository"})
+			return
+		}
+		write(w, http.StatusOK, report)
+	}))
+	defer service.Close()
+	c := newClient(t, service)
+	got, err := c.FleetWakeReport(t.Context(), client.FleetWakeReportOptions{Hours: 1, Limit: 100})
+	if err != nil || !reflect.DeepEqual(got, report) {
+		t.Fatalf("valid %d-byte retained wake report refused: %v", len(raw), err)
+	}
+}
