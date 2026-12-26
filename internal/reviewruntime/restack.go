@@ -34,24 +34,21 @@ func NewRestacker(provider *reviewprovider.GitHub, manager *reviewworkspace.Mana
 		}
 		var outcome reviewexec.RestackOutcome
 		var retarget string
-		parent, err := provider.ParentPull(ctx, repo.FullName, pull.BaseRef)
-		switch {
-		case err == nil && parent.State == "open" && !parent.Merged && parent.HeadRef == pull.BaseRef:
-			outcome.Parent, outcome.NewBase = parent.Number, parent.HeadSHA
-		default:
-			merged, found, mergedErr := provider.MergedParentPull(ctx, repo.FullName, pull.BaseRef)
-			if mergedErr != nil {
-				return reviewexec.RestackOutcome{}, mergedErr
-			}
-			if !found {
-				return reviewexec.RestackOutcome{Outcome: "skipped"}, nil
-			}
-			target, err := provider.BranchHead(ctx, repo.FullName, merged.BaseRef)
+		parent, found, err := restackParent(ctx, provider, repo.FullName, pull.BaseRef)
+		if err != nil {
+			return reviewexec.RestackOutcome{}, err
+		}
+		if !found {
+			return reviewexec.RestackOutcome{Outcome: "skipped"}, nil
+		}
+		outcome.Parent, outcome.NewBase = parent.Number, parent.HeadSHA
+		if parent.Merged {
+			target, err := provider.BranchHead(ctx, repo.FullName, parent.BaseRef)
 			if err != nil {
 				return reviewexec.RestackOutcome{}, err
 			}
-			outcome.Parent, outcome.NewBase = merged.Number, target
-			retarget = merged.BaseRef
+			outcome.NewBase = target
+			retarget = parent.BaseRef
 		}
 		if outcome.NewBase == pull.BaseSHA && retarget == "" {
 			return reviewexec.RestackOutcome{Outcome: "skipped"}, nil
@@ -81,6 +78,24 @@ func NewRestacker(provider *reviewprovider.GitHub, manager *reviewworkspace.Mana
 		outcome.Outcome, outcome.NewHead, outcome.Conflicts = result.Outcome, result.NewHead, result.Conflicts
 		return outcome, nil
 	}
+}
+
+type restackParentReader interface {
+	reviewexec.ParentReader
+	MergedParentPull(context.Context, string, string) (reviewprovider.Pull, bool, error)
+}
+
+// Only a successful empty inventory rules out an open parent. A branch
+// can have a previous merged PR even while a new parent is open.
+func restackParent(ctx context.Context, provider restackParentReader, repository, branch string) (reviewprovider.Pull, bool, error) {
+	parent, err := provider.ParentPull(ctx, repository, branch)
+	if err != nil {
+		return reviewprovider.Pull{}, false, err
+	}
+	if parent.Number != 0 {
+		return parent, parent.State == "open" && !parent.Merged && parent.HeadRef == branch, nil
+	}
+	return provider.MergedParentPull(ctx, repository, branch)
 }
 
 // retargetBeforePush runs the retarget only once the restack is admitted, and
