@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gorilla/securecookie"
@@ -15,40 +17,54 @@ import (
 // A family belongs to a single sign-in, across renewals, adoptions and
 // project switches. Its random ID is never the public tab or login selector.
 const browserMaximumAge = 90 * 24 * time.Hour
-const browserRevocationsSchema = `CREATE TABLE IF NOT EXISTS browser_revocations(
+
+// browserRevocationsTable lists the browser sign-ins that Sign out ended.
+const browserRevocationsTable = `CREATE TABLE browser_revocations(
  family TEXT PRIMARY KEY,
  expires_at INTEGER NOT NULL
 ) WITHOUT ROWID`
 
-func (s *Store) initBrowserRevocations(ctx context.Context, conn *sql.Conn) error {
-	// Like named CI watches, this is additive on the installed baseline.
-	if _, err := conn.ExecContext(ctx, browserRevocationsSchema); err != nil {
-		return storageError(err)
+// browserRevocationsStep upgrades oauth v1 to v2, so Sign out ends a sign-in on
+// the server. It joins an existing domain because a release that doesn't know a
+// new one would start on this database and accept signed-out sessions. The time
+// lets cookies from before the upgrade last out their day (decodeBrowserCookie).
+// Remove it after it is live.
+func browserRevocationsStep(now time.Time) []string {
+	return []string{
+		browserRevocationsTable,
+		`INSERT INTO metadata(key,value) VALUES('browser_cutover','` + strconv.FormatInt(now.Unix(), 10) + `')`,
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT OR IGNORE INTO metadata(key,value) VALUES('browser_cutover',?)`, time.Now().Unix()); err != nil {
-		return storageError(err)
-	}
-	if err := conn.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='browser_cutover'`).Scan(&s.browserCutover); err != nil {
+}
+
+// loadBrowserCutover reads when sign-out moved to the server. A database made
+// since then has no such time, and accepts no older cookies.
+func (s *Store) loadBrowserCutover(ctx context.Context) error {
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='browser_cutover'`).Scan(&s.browserCutover)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return storageError(err)
 	}
 	return nil
 }
 
-// Old cookies have no family or birth time. For one idle window, pin their
-// deadline to the first upgrade and group all renewals of the same selector.
-// A late response from the old service then cannot undo a new sign-out.
+// decodeBrowserCookie also accepts a cookie from before the upgrade, for the
+// day it can still last. It has no family or birth time, so its deadline runs
+// from the upgrade and all renewals of one selector share a family. A late
+// response from the old service then cannot undo a new sign-out.
 func (s *Store) decodeBrowserCookie(codec *securecookie.SecureCookie, name, value string, claims *browserSessionClaims) bool {
-	if codec.Decode(name, value, claims) == nil {
-		return claims.Picture || (claims.Family != "" && claims.ExpiresAt <= claims.Deadline)
-	}
 	cutover := time.Unix(s.browserCutover, 0)
+	oldest := cutover.Add(browserMaximumAge).Unix()
+	if codec.Decode(name, value, claims) == nil {
+		// A sign-in from before the cutover was made by this release and then
+		// rolled back, which dropped the record of what was signed out.
+		return claims.Picture || (claims.Family != "" && claims.ExpiresAt <= claims.Deadline && claims.Deadline >= oldest)
+	}
 	if !time.Now().Before(cutover.Add(browserSessionLifetime)) || s.browserCodec("v1").Decode(name, value, claims) != nil {
 		return false
 	}
 	mac := hmac.New(sha256.New, s.signingKey)
 	mac.Write([]byte("firecontroller/browser-family/v1/" + claims.CredentialHash + "/" + claims.SessionID))
 	claims.Family = hex.EncodeToString(mac.Sum(nil)[:16])
-	claims.Deadline = cutover.Add(browserMaximumAge).Unix()
+	claims.Deadline = oldest
 	return true
 }
 

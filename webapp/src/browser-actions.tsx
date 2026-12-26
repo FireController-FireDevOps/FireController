@@ -100,8 +100,52 @@ export class BrowserActionMemory {
 export type DetachedBrowserActionRecovery = {
   project: { id: string; handle?: string };
   instanceId: string;
+  /** The login that made them. Another login neither sees nor retries them. */
+  login: string | undefined;
   actions: BrowserActionMemory;
 };
+
+// Actions kept for the logins this tab had, at most one entry for each. `shown`
+// belongs to the login that lost access last. The others stay out of sight
+// until their login signs in again.
+export type KeptBrowserActions = {
+  shown: DetachedBrowserActionRecovery | null;
+  others: DetachedBrowserActionRecovery[];
+};
+export const nothingKept: KeptBrowserActions = { shown: null, others: [] };
+
+function unresolvedKept(kept: KeptBrowserActions): DetachedBrowserActionRecovery[] {
+  return [...(kept.shown ? [kept.shown] : []), ...kept.others].filter((entry) => entry.actions.unresolved > 0);
+}
+
+export function keptActionCount(kept: KeptBrowserActions): number {
+  return unresolvedKept(kept).reduce((sum, entry) => sum + entry.actions.unresolved, 0);
+}
+
+/** A login lost access: show what it left, if anything, and hide the rest. */
+export function keepActions(
+  kept: KeptBrowserActions,
+  login: string | undefined,
+  left: DetachedBrowserActionRecovery | null,
+): KeptBrowserActions {
+  const all = unresolvedKept(kept);
+  return {
+    shown: left ?? all.find((entry) => entry.login === login) ?? null,
+    others: all.filter((entry) => entry.login !== login),
+  };
+}
+
+export function keptActionsOf(
+  kept: KeptBrowserActions,
+  login: string | undefined,
+): DetachedBrowserActionRecovery | null {
+  return unresolvedKept(kept).find((entry) => entry.login === login) ?? null;
+}
+
+/** A login signed in and took its own actions back. */
+export function takeKeptActions(kept: KeptBrowserActions, login: string | undefined): KeptBrowserActions {
+  return { shown: null, others: unresolvedKept(kept).filter((entry) => entry.login !== login) };
+}
 
 // When access ends, pending or uncertain actions stay in this tab so they can
 // be retried with their original keys. The old connection and its
@@ -111,13 +155,14 @@ export function detachBrowserActions(session: DetachedBrowserActionRecovery): De
     ? {
         project: { id: session.project.id, handle: session.project.handle },
         instanceId: session.instanceId,
+        login: session.login,
         actions: session.actions,
       }
     : null;
 }
 
-// A new connection adopts retained actions only for the same project and
-// service, and only with changes enabled.
+// A new connection adopts its own login's retained actions only for the same
+// project and service, and only with changes enabled.
 export function recoverBrowserActions(
   recovery: DetachedBrowserActionRecovery | null,
   projectID: string,
@@ -190,12 +235,25 @@ export function DetachedActionNotice({
     <section className="notice" role="status" aria-label="Actions waiting after access ended">
       <p>
         Access ended, but {actions.unresolved} action{actions.unresolved === 1 ? ' is' : 's are'} still running or
-        {actions.unresolved === 1 ? ' has' : ' have'} an unknown result in this tab. Connect to the same project with
-        changes enabled, then retry from the original view. Nothing is sent automatically.
+        {actions.unresolved === 1 ? ' has' : ' have'} an unknown result in this tab. Sign in to the same project with
+        the same login and changes enabled, then retry from the original view. Nothing is sent automatically.
       </p>
       <ActionRecoveryDetails actions={actions} projectID={recovery.project.id} instanceID={recovery.instanceId} />
       <button type="button" onClick={discard}>
         Discard these actions
+      </button>
+    </section>
+  );
+}
+
+/** Tells the login that is signed in that another one left something, never what. */
+export function OtherLoginActionNotice({ kept, discard }: { kept: KeptBrowserActions; discard(): void }) {
+  if (!keptActionCount(kept)) return null;
+  return (
+    <section className="notice" role="status" aria-label="Actions waiting for another login">
+      <p>Another login left a change with an unknown result in this tab. Sign in with that login to finish it.</p>
+      <button type="button" onClick={discard}>
+        Discard it
       </button>
     </section>
   );

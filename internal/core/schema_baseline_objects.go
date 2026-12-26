@@ -86,11 +86,6 @@ func MatchesBaselineSchema(ctx context.Context, q interface {
 		want = maps.Clone(want)
 		delete(want, "inbox_forwarded_delivery")
 	}
-	// Pre-sign-out snapshots lack the additive WITHOUT ROWID table.
-	if _, ok := got["browser_revocations"]; !ok {
-		want = maps.Clone(want)
-		delete(want, "browser_revocations")
-	}
 	// Only a pre-watch snapshot can omit all three watch schema objects.
 	// An incomplete or modified watch schema is not a canonical snapshot.
 	watchObjects := [...]string{"named_ci_watches", "sqlite_autoindex_named_ci_watches_1", "named_ci_watch_pending"}

@@ -8,6 +8,12 @@ import {
   MessageComposer,
   actionEndsAccess,
   detachBrowserActions,
+  keepActions,
+  keptActionCount,
+  keptActionsOf,
+  nothingKept,
+  OtherLoginActionNotice,
+  takeKeptActions,
   recoverBrowserActions,
 } from './browser-actions';
 import type { InboxItem, Message } from './types';
@@ -331,6 +337,7 @@ describe('actions kept after access ends', () => {
     const recovery = detachBrowserActions({
       project: { id: 'project_one', handle: 'one' },
       instanceId: 'instance_one',
+      login: 'login_one',
       actions,
     });
     expect(recovery).not.toBeNull();
@@ -357,8 +364,41 @@ describe('actions kept after access ends', () => {
 
   it('has nothing to keep when every action finished', () => {
     const actions = new BrowserActionMemory();
-    expect(detachBrowserActions({ project: { id: 'project_one' }, instanceId: 'instance_one', actions })).toBeNull();
+    expect(
+      detachBrowserActions({ project: { id: 'project_one' }, instanceId: 'instance_one', login: 'login_one', actions }),
+    ).toBeNull();
     expect(recoverBrowserActions(null, 'project_one', 'instance_one', true)).toBeUndefined();
+  });
+
+  it('keeps each login its own actions and never offers them to another', async () => {
+    const left = async (login: string, body: string) => {
+      const actions = new BrowserActionMemory(() => 'key_' + login);
+      const lost = async () => {
+        throw new ApiError('connection_failed', 'lost', 0, true);
+      };
+      await actions.run('slot', { body }, lost, new AbortController().signal).catch(() => {});
+      return detachBrowserActions({ project: { id: 'project_one' }, instanceId: 'instance_one', login, actions })!;
+    };
+    const one = await left('one', 'Text of one');
+    const two = await left('two', 'Text of two');
+    let kept = keepActions(nothingKept, 'one', one);
+    expect(kept.shown).toBe(one);
+    // Login two signs in: it gets nothing, and only hears that something waits.
+    expect(keptActionsOf(kept, 'two')).toBeNull();
+    kept = takeKeptActions(kept, 'two');
+    expect(kept).toEqual({ shown: null, others: [one] });
+    const html = render(<OtherLoginActionNotice kept={kept} discard={vi.fn()} />);
+    expect(html).toContain('Another login left a change');
+    expect(html).not.toMatch(/Text of one|key_one|slot/);
+    // Two loses access with its own unknown result, then without any.
+    expect(keepActions(kept, 'two', two)).toEqual({ shown: two, others: [one] });
+    expect(keptActionCount(keepActions(kept, 'two', two))).toBe(2);
+    expect(keepActions(kept, 'two', null)).toEqual({ shown: null, others: [one] });
+    // One signs in again and takes back exactly its own.
+    kept = keepActions(kept, 'two', two);
+    expect(keptActionsOf(kept, 'one')).toBe(one);
+    expect(takeKeptActions(kept, 'one')).toEqual({ shown: null, others: [two] });
+    expect(render(<OtherLoginActionNotice kept={nothingKept} discard={vi.fn()} />)).toBe('');
   });
 
   it('shows the kept action without the old connection error', async () => {
@@ -373,7 +413,12 @@ describe('actions kept after access ends', () => {
         new AbortController().signal,
       )
       .catch(() => {});
-    const recovery = detachBrowserActions({ project: { id: 'project_one' }, instanceId: 'instance_one', actions })!;
+    const recovery = detachBrowserActions({
+      project: { id: 'project_one' },
+      instanceId: 'instance_one',
+      login: 'login_one',
+      actions,
+    })!;
     const html = render(<DetachedActionNotice recovery={recovery} discard={vi.fn()} />);
     expect(html).toContain('Access ended');
     expect(html).toContain('retained_key');

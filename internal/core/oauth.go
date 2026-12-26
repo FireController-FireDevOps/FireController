@@ -33,9 +33,13 @@ const (
 	oauthHashMarker   = "oauth:"
 )
 
-// EnsureOAuthSchema installs the OAuth tables used by remote MCP sign-in.
+// EnsureOAuthSchema checks the tables for sign-ins: OAuth for remote MCP, and
+// the browser sign-ins that were ended.
 func (s *Store) EnsureOAuthSchema(ctx context.Context) error {
-	return s.EnsureSchema(ctx, "oauth")
+	if err := s.EnsureSchema(ctx, "oauth", browserRevocationsStep(time.Now())); err != nil {
+		return err
+	}
+	return s.loadBrowserCutover(ctx)
 }
 
 // bearerHash keeps static credentials on their unchanged digest lookup and

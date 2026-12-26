@@ -24,7 +24,19 @@ Each new sign-in gets a random family ID inside the encrypted cookie. Renewal, p
 
 Sign out records the families of all validly signed cookies this browser presents to this instance in one transaction before clearing them. A late renewal or project switch cannot make those families usable again. The table stores only family IDs and their absolute deadlines. Sign out prunes expired entries. A separate browser using the same credential keeps its own sign-in. The server cannot identify a family for which the browser sends no cookie.
 
-The first upgraded database open adds the table and records the cutover time. For 24 hours, a pre-upgrade cookie can still resume within its signed lifetime. Its credential and selector determine a stable family across old renewals. Its 90-day limit starts at cutover. New cookies use a different signing purpose, so a rollback requires signing in again for those sessions. An unguarded old build ignores revocations and may still accept old cookie copies. Use a build with the revocation check to preserve that protection.
+The upgrade step raises the `oauth` domain to 2: it adds the `browser_revocations` table and records the time as `browser_cutover`. For the next 24 hours, a cookie from before the upgrade still works within its signed lifetime, so nobody is signed out by the upgrade. Its credential and selector determine one family across its old renewals, and its 90 days start at the upgrade. A new database has no such time and accepts no older cookies.
+
+**Going back to release 39 or older** needs that step undone, because an older release doesn't start on this version. Stop the service, take a backup and run this first:
+
+```sql
+BEGIN IMMEDIATE;
+DROP TABLE browser_revocations;
+DELETE FROM metadata WHERE key='browser_cutover';
+UPDATE metadata SET value='1' WHERE key='schema:oauth';
+COMMIT;
+```
+
+Everyone who signed in or used the site since the upgrade signs in again, because an older release can't read their new cookies. Sign out then clears only the browser's cookies again. If you go back within a day of the upgrade, a saved copy of a cookie from before it works until its own 24 hours are over, even after Sign out; revoke the login if that matters. Upgrading again starts fresh: sessions from the first time stay refused, signed out or not.
 
 ## Proof boundary
 

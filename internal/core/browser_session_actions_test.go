@@ -85,6 +85,7 @@ func TestBrowserSessionWriteScopeReauthorizesInsideMutationAndReplay(t *testing.
 
 func TestBrowserSessionOldCookieCannotGainWriteCapability(t *testing.T) {
 	s, _, _ := streamFixture(t)
+	s.browserCutover = time.Now().Unix() // an upgraded database
 	id, original := browserCoreSession(t, s)
 	if _, err := s.DB().Exec(`UPDATE grants SET can_write=1 WHERE credential_id='credential'`); err != nil {
 		t.Fatal(err)

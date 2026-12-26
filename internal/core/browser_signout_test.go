@@ -49,11 +49,12 @@ func TestBrowserRenewalAcrossDeployAndRollback(t *testing.T) {
 		earlier := oldCookie()
 		time.Sleep(time.Minute)
 		late := oldCookie()
-		// Simulate the old database, then start the new service twice.
-		multiConnectorExec(t, s, "DROP TABLE IF EXISTS browser_revocations; DELETE FROM metadata WHERE key='browser_cutover'")
-		if ok, err := MatchesBaselineSchema(t.Context(), s.DB()); err != nil || !ok {
-			t.Fatal("pre-upgrade snapshot", ok, err)
+		// The steps docs/browser-session-renewal.md gives for going back.
+		rollBack := func() {
+			multiConnectorExec(t, s, "DROP TABLE browser_revocations; DELETE FROM metadata WHERE key='browser_cutover'; UPDATE metadata SET value='1' WHERE key='schema:oauth'")
 		}
+		// Simulate the old database, then start the new service twice.
+		rollBack()
 		restart := func() {
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
@@ -62,6 +63,12 @@ func TestBrowserRenewalAcrossDeployAndRollback(t *testing.T) {
 			s, err = Open(t.Context(), s.dataDir)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if err = s.EnsureOAuthSchema(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := MatchesBaselineSchema(t.Context(), s.DB()); err != nil || !ok {
+				t.Fatal("upgraded schema differs from a new database's", ok, err)
 			}
 		}
 		restart()
@@ -91,7 +98,39 @@ func TestBrowserRenewalAcrossDeployAndRollback(t *testing.T) {
 			_, err = s.CurrentBrowserSession(browserCoreRequest(s, id, copy))
 			browserCoreCode(t, err, "unauthorized")
 		}
+		// Going back drops the record of that sign-out. Upgrading again must
+		// not bring this release's sessions back to life.
+		rollBack()
+		time.Sleep(time.Second)
+		restart()
+		for _, copy := range []*http.Cookie{renewed, again} {
+			_, err = s.CurrentBrowserSession(browserCoreRequest(s, id, copy))
+			browserCoreCode(t, err, "unauthorized")
+		}
 	})
+}
+
+// Only an upgraded database has a cutover, so a new one takes no old cookie.
+func TestNewDatabaseRefusesOldBrowserCookies(t *testing.T) {
+	s, _, _ := streamFixture(t)
+	if err := s.EnsureOAuthSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	id, c := browserCoreSession(t, s)
+	if _, err := s.CurrentBrowserSession(browserCoreRequest(s, id, c)); err != nil {
+		t.Fatal(err)
+	}
+	var claims browserSessionClaims
+	if err := s.browserSessionCodec().Decode(c.Name, c.Value, &claims); err != nil {
+		t.Fatal(err)
+	}
+	old := *c
+	var err error
+	if old.Value, err = oldBrowserCodec(s).Encode(c.Name, claims); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.CurrentBrowserSession(browserCoreRequest(s, id, &old))
+	browserCoreCode(t, err, "unauthorized")
 }
 
 func TestBrowserSignOutRevokesOtherProjectWithoutItsCookie(t *testing.T) {

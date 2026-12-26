@@ -225,9 +225,6 @@ func (s *Store) initialize(ctx context.Context, dir string) error {
 	if _, err = conn.ExecContext(ctx, namedCIWatchPendingIndex); err != nil {
 		return storageError(err)
 	}
-	if err = s.initBrowserRevocations(ctx, conn); err != nil {
-		return err
-	}
 	var key string
 	if err = conn.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='instance_id'").Scan(&s.instanceID); err != nil {
 		return Fail("schema_invalid", "Required instance metadata is unavailable.", 500)

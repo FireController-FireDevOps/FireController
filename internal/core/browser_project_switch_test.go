@@ -71,6 +71,7 @@ func browserSwitchProjects(t *testing.T, out BrowserSession, ids ...string) {
 
 func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *testing.T) {
 	s := browserSwitchFixture(t)
+	s.browserCutover = time.Now().Unix() // an upgraded database
 	id := strings.Repeat("a", 32)
 	legacy, legacyCookie := browserSwitchLogin(t, s, "project", id, false)
 	if legacy.Projects != nil || renewalClaims(t, s, legacyCookie).ProjectGrants != "" {

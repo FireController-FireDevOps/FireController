@@ -37,9 +37,14 @@ import {
   ActionRecoveryDetails,
   BrowserActionMemory,
   DetachedActionNotice,
+  OtherLoginActionNotice,
   detachBrowserActions,
+  keepActions,
+  keptActionCount,
+  keptActionsOf,
+  nothingKept,
   recoverBrowserActions,
-  type DetachedBrowserActionRecovery,
+  takeKeptActions,
 } from './browser-actions';
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import './work-style.css';
@@ -280,11 +285,11 @@ function PrivateApp() {
   const current = useRef<Session | null>(null);
   // Actions whose result is unknown outlive a connection that lost access, so
   // they can still be retried with their original keys after reconnecting.
-  const recovery = useRef<DetachedBrowserActionRecovery | null>(null);
-  const [detached, setDetached] = useState<DetachedBrowserActionRecovery | null>(null);
-  const discardDetached = useCallback(() => {
-    recovery.current = null;
-    setDetached(null);
+  const recovery = useRef(nothingKept);
+  const [detached, setDetached] = useState(nothingKept);
+  const setKept = useCallback((kept: typeof nothingKept) => {
+    recovery.current = kept;
+    setDetached(kept);
     notifyBrowserUpdateSafety();
   }, []);
   const switching = useRef<{ api: Api; controller: AbortController; routeKey: string } | null>(null);
@@ -298,7 +303,7 @@ function PrivateApp() {
         Boolean(
           (!current.current && hasBrowserDrafts()) ||
           current.current?.actions.unresolved ||
-          recovery.current?.actions.unresolved ||
+          keptActionCount(recovery.current) ||
           switching.current ||
           disconnecting.current,
         ),
@@ -309,10 +314,11 @@ function PrivateApp() {
     notifyBrowserUpdateSafety();
   }, [switchBusy, disconnectBusy]);
   useEffect(() => {
-    if (!detached) return;
-    const stop = detached.actions.subscribe(notifyBrowserUpdateSafety);
+    const all = [...(detached.shown ? [detached.shown] : []), ...detached.others];
+    if (!all.length) return;
+    const stops = all.map((entry) => entry.actions.subscribe(() => setDetached((kept) => ({ ...kept }))));
     const guard = (event: BeforeUnloadEvent) => {
-      if (detached.actions.unresolved > 0) {
+      if (keptActionCount(detached) > 0) {
         event.preventDefault();
         event.returnValue = '';
       }
@@ -320,7 +326,7 @@ function PrivateApp() {
     window.addEventListener('beforeunload', guard);
     notifyBrowserUpdateSafety();
     return () => {
-      stop();
+      for (const stop of stops) stop();
       window.removeEventListener('beforeunload', guard);
       notifyBrowserUpdateSafety();
     };
@@ -362,6 +368,7 @@ function PrivateApp() {
         signedOut.current = true;
         clearAllBrowserSessions();
         clearBrowserDrafts();
+        setKept(nothingKept);
       } else if (why === 'refused') {
         clearBrowserSession();
         setSignIn(true);
@@ -374,10 +381,9 @@ function PrivateApp() {
       const old = current.current;
       // Access ended without the person choosing to leave: keep this tab's
       // unresolved actions, never the old connection or its authorization.
-      const retained = why === 'refused' && old ? detachBrowserActions(old) : null;
-      if (retained) {
-        recovery.current = retained;
-        setDetached(retained);
+      if (why === 'refused' && old) {
+        const login = old.binding.login;
+        setKept(keepActions(recovery.current, login, detachBrowserActions({ ...old, login })));
       }
       current.current = null;
       appearanceAcceptor.current = null;
@@ -396,7 +402,7 @@ function PrivateApp() {
       setRestoring(false);
       setNotice(message);
     },
-    [queryClient],
+    [queryClient, setKept],
   );
   const refused = useCallback(
     (error: unknown) => {
@@ -404,7 +410,7 @@ function PrivateApp() {
       clear(errorText(error), 'refused');
       // A live feed reports it by code alone, inside an answer that had begun.
       if (!known || !(error instanceof ApiError) || (error.status !== 401 && error.code !== 'unauthorized')) return;
-      if (recovery.current?.actions.unresolved || performance.now() - lookedAt.current < 60_000) return;
+      if (recovery.current.shown?.actions.unresolved || performance.now() - lookedAt.current < 60_000) return;
       lookedAt.current = performance.now();
       setRestoring(true);
       setReconnect((value) => value + 1);
@@ -414,7 +420,7 @@ function PrivateApp() {
   // The data router asks before it unmounts this private workspace, including
   // Back navigation and transitions to the separate public application.
   const blocker = useBlocker(({ nextLocation }) => {
-    const live = current.current ?? recovery.current;
+    const live = current.current ?? recovery.current.shown;
     return Boolean(
       live &&
       live.actions.unresolved > 0 &&
@@ -424,11 +430,12 @@ function PrivateApp() {
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
     if (window.confirm(discardActionWarning)) {
+      const wasShown = !current.current;
       clear();
-      discardDetached();
+      if (wasShown) setKept({ ...recovery.current, shown: null });
       blocker.proceed();
     } else blocker.reset();
-  }, [blocker, clear, discardDetached]);
+  }, [blocker, clear, setKept]);
   useEffect(() => {
     if (current.current && !projectMatches(current.current.project, routeProject))
       clear('Connect to open this project.');
@@ -468,7 +475,7 @@ function PrivateApp() {
     setChecked(routeProject);
     // Retained actions need a deliberate connection with changes enabled, not
     // an automatic restore of a possibly read-only session.
-    if (current.current || pending.current || recovery.current?.actions.unresolved) return;
+    if (current.current || pending.current || recovery.current.shown?.actions.unresolved) return;
     const binding =
       saved.current &&
       (saved.current.projectID === routeProject ||
@@ -597,7 +604,7 @@ function PrivateApp() {
           selectedworkerID: worker?.id ?? '',
         };
         const recovered = recoverBrowserActions(
-          recovery.current,
+          keptActionsOf(recovery.current, binding.login),
           project.id,
           api.instanceId!,
           !restored && api.browserCapabilities.allow_writes,
@@ -621,7 +628,7 @@ function PrivateApp() {
         };
         pending.current = null;
         current.current = next;
-        discardDetached();
+        setKept(takeKeptActions(recovery.current, binding.login));
         appearanceAcceptor.current = createAppearanceAcceptor(
           project.id,
           () =>
@@ -948,7 +955,7 @@ function PrivateApp() {
       !live ||
       disconnecting.current ||
       switching.current ||
-      (live.actions.unresolved > 0 && !window.confirm(discardActionWarning))
+      ((live.actions.unresolved > 0 || keptActionCount(recovery.current) > 0) && !window.confirm(discardActionWarning))
     )
       return;
     disconnecting.current = true;
@@ -1087,11 +1094,19 @@ function PrivateApp() {
           {switchNotice}
         </p>
       )}
-      {!connected && detached && (
+      {!connected && detached.shown && (
         <DetachedActionNotice
-          recovery={detached}
+          recovery={detached.shown}
           discard={() => {
-            if (window.confirm(discardActionWarning)) discardDetached();
+            if (window.confirm(discardActionWarning)) setKept({ ...recovery.current, shown: null });
+          }}
+        />
+      )}
+      {connected && (
+        <OtherLoginActionNotice
+          kept={detached}
+          discard={() => {
+            if (window.confirm(discardActionWarning)) setKept(nothingKept);
           }}
         />
       )}
