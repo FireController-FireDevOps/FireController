@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 // Registrar is implemented by both ServeMux and the production Recorder.
@@ -103,7 +104,15 @@ type Recorder struct {
 
 func New() *Recorder { return &Recorder{mux: http.NewServeMux()} }
 
-func (r *Recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.mux.ServeHTTP(w, req) }
+// ServeHTTP answers older clients that still ask for a removed feature, then
+// serves the mounted routes. The answer contains only static feature metadata.
+func (r *Recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if feature, ok := removed.Path(req.URL.Path); ok {
+		core.WriteError(w, core.Fail(removed.Code, feature.Message()+" "+feature.Action(), http.StatusGone))
+		return
+	}
+	r.mux.ServeHTTP(w, req)
+}
 
 func (r *Recorder) Handle(pattern string, handler http.Handler) { r.register(pattern, handler, "") }
 func (r *Recorder) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {

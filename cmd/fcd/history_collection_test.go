@@ -5,15 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"io"
-	"net"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -142,57 +138,34 @@ func historyCollectionDaemonCounts(t *testing.T, dir string) {
 	}
 }
 
-func TestHistoryCollectionDaemonDefaultDisabledAndEnabledEmptyQueueJoin(t *testing.T) {
+func TestRetiredHistoryCollectionDaemonReady(t *testing.T) {
 	f := historyCollectionDaemonSource(t)
-	for _, enabled := range []bool{false, true} {
-		name := "disabled"
-		if enabled {
-			name = "enabled"
-		}
-		t.Run(name, func(t *testing.T) {
-			var args []string
-			if enabled {
-				tokenFile := filepath.Join(t.TempDir(), "selected.token")
-				if err := os.WriteFile(tokenFile, []byte("synthetic-history-provider-token\n"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				args = []string{"--history-collection", "--github-token-file", tokenFile}
-			}
-			base, stop := historyCollectionDaemonStart(t, f, args...)
-			status, _ := activationHTTP(t, base, "GET", "/readyz", f.token, f.instance, f.worker, nil)
-			if status != 200 {
-				t.Fatal("history mode prevented readiness", status)
-			}
-			path := "/api/v1/projects/" + f.project + "/history/collections"
-			if !enabled {
-				status, response := activationHTTP(t, base, "POST", path, f.token, f.instance, f.worker, map[string]any{"pull_numbers": []int{47}})
-				if status != 409 || response["error"].(map[string]any)["code"] != "collection_unavailable" {
-					t.Fatal("disabled history API missing or admitted work", status)
-				}
-			}
-			status, _ = activationHTTP(t, base, "GET", path+"/history_collection_"+strings.Repeat("a", 32), f.token, f.instance, f.worker, nil)
-			if status != 404 {
-				t.Fatal("history authenticated read route missing", status)
-			}
-			stop()
-			historyCollectionDaemonCounts(t, f.dir)
-		})
+	base, stop := historyCollectionDaemonStart(t, f)
+	status, _ := activationHTTP(t, base, "GET", "/readyz", f.token, f.instance, f.worker, nil)
+	if status != 200 {
+		t.Fatal("retirement prevented readiness", status)
 	}
+	path := "/api/v1/projects/" + f.project + "/history/collections"
+	for _, call := range []struct{ method, path string }{{"POST", path}, {"GET", path + "/history_collection_" + strings.Repeat("a", 32)}} {
+		status, response := activationHTTP(t, base, call.method, call.path, f.token, f.instance, f.worker, nil)
+		if status != 410 || response["error"].(map[string]any)["code"] != "feature_removed" {
+			t.Fatal("retired history admitted work or omitted explanation", status)
+		}
+	}
+	stop()
+	historyCollectionDaemonCounts(t, f.dir)
 }
-
-func TestHistoryCollectionDaemonRecoveryHoldIgnoresOptInAndCredentialCatalog(t *testing.T) {
+func TestRetiredHistoryCollectionDaemonRecoveryHold(t *testing.T) {
 	f := newActivationCommandFixture(t)
 	var activated backup.ActivationSummary
 	if json.Unmarshal(runBackupResult(t, f.args()...), &activated) != nil || !activated.ProvidersHeld {
 		t.Fatal("fixture is not a genuine provider-held recovery")
 	}
 	before := activationWorkRows(t, f.dir)
-	base, stop := historyCollectionDaemonStart(t, f, "--history-collection",
-		"--review-catalog", filepath.Join(f.dir, "must-not-read-catalog"),
-		"--github-token-file", filepath.Join(f.dir, "must-not-read-token"))
+	base, stop := historyCollectionDaemonStart(t, f, "--review-catalog", filepath.Join(f.dir, "must-not-read-catalog"), "--github-token-file", filepath.Join(f.dir, "must-not-read-token"))
 	status, response := activationHTTP(t, base, "POST", "/api/v1/projects/"+f.project+"/history/collections", f.token, f.instance, f.worker, map[string]any{"pull_numbers": []int{47}})
-	if status != 409 || response["error"].(map[string]any)["code"] != "collection_unavailable" {
-		t.Fatal("provider-held history admitted acquisition", status)
+	if status != 410 || response["error"].(map[string]any)["code"] != "feature_removed" {
+		t.Fatal("provider-held retired history admitted acquisition", status)
 	}
 	stop()
 	if after := activationWorkRows(t, f.dir); !reflect.DeepEqual(before, after) {
@@ -201,117 +174,11 @@ func TestHistoryCollectionDaemonRecoveryHoldIgnoresOptInAndCredentialCatalog(t *
 	historyCollectionDaemonCounts(t, f.dir)
 }
 
-func TestHistoryCollectionDaemonInvalidReaderRefusesBeforeCreatingState(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "selected.token")
-	if err := os.WriteFile(path, []byte("PRIVATE_INVALID_HISTORY_TOKEN\x00"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(root, "must-not-create")
-	var out, diagnostics bytes.Buffer
-	code := run(t.Context(), []string{"--data-dir", dir, "--listen", "127.0.0.1:0", "--history-collection", "--github-token-file", path}, &out, &diagnostics)
-	if code != 3 || out.Len() != 0 || !strings.Contains(diagnostics.String(), `"code":"configuration_invalid"`) || strings.Contains(diagnostics.String(), path) || strings.Contains(diagnostics.String(), "PRIVATE_INVALID_HISTORY_TOKEN") {
-		t.Fatal("invalid enabled history reader was adopted or disclosed")
-	}
-	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
-		t.Fatal("invalid enabled reader created persistent state")
-	}
-}
+// The fixture uses the retired implementation only to create a legitimate
+// queued record; no provider method can call outside the test process.
+type retiredHistoryEnqueueOnly struct{ historycollect.Provider }
 
-func TestHistoryCollectionDaemonStopsWhenAcquisitionLaneFails(t *testing.T) {
-	f := historyCollectionDaemonSource(t)
-	store, err := core.Open(t.Context(), f.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = historycollect.EnsureSchema(t.Context(), store); err != nil {
-		_ = store.Close()
-		t.Fatal(err)
-	}
-	// Deliberately corrupt a queued local row in the stopped fixture. This is
-	// failure injection into storage, not a manufactured acquisition success.
-	// The worker rejects selection JSON before any provider read can begin.
-	_, err = store.DB().Exec(`INSERT INTO history_collections(id,project_id,repository_id,actor_id,worker_id,reader_fingerprint,selection_json,state,revision,reason,position_json,pass_number,page_count,record_count,created_at,updated_at) VALUES(?,?,123,'invalid-fixture',?,?,'{}','queued',1,'',?,1,0,0,?,?)`, "history_collection_"+strings.Repeat("a", 32), f.project, f.worker, strings.Repeat("a", 64), `{"pull_index":0,"resource":"pull","page":1}`, "2026-10-17T00:00:00Z", "2026-10-17T00:00:00Z")
-	_ = store.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Give cold schema initialization its own startup budget, including for
-	// race builds. The acquisition failure budget starts after listening.
-	ctx, cancel := context.WithCancel(t.Context())
-	out, diagnostics := &output{ready: make(chan struct{})}, &output{ready: make(chan struct{})}
-	done := make(chan int, 1)
-	go func() {
-		done <- run(ctx, []string{"--data-dir", f.dir, "--listen", "127.0.0.1:0", "--history-collection"}, out, diagnostics)
-	}()
-	joined := false
-	t.Cleanup(func() {
-		cancel()
-		if !joined {
-			select {
-			case <-done:
-			case <-time.After(8 * time.Second):
-				t.Error("history failure fixture did not join its daemon and owned workers")
-			}
-		}
-	})
-	started := time.Now()
-	startup := time.NewTimer(historyCollectionStartupBudget)
-	defer startup.Stop()
-	code := 0
-	select {
-	case <-out.ready:
-	case code = <-done:
-		joined = true
-	case <-startup.C:
-		t.Fatal("history failure fixture exceeded its startup budget before listening")
-	}
-	var listening struct {
-		Event      string `json:"event"`
-		Address    string `json:"address"`
-		InstanceID string `json:"instance_id"`
-	}
-	if json.Unmarshal([]byte(out.String()), &listening) != nil || listening.Event != "listening" || listening.Address == "" || listening.InstanceID != f.instance {
-		t.Fatalf("history failure fixture exited before listening, exit=%d owner_cancelled=%t", code, ctx.Err() != nil)
-	}
-	t.Logf("history failure fixture listening after %s", time.Since(started))
-	failedAt := time.Now()
-	if !joined {
-		failure := time.NewTimer(3 * time.Second)
-		defer failure.Stop()
-		select {
-		case code = <-done:
-			joined = true
-		case <-failure.C:
-			t.Fatal("listening daemon did not terminate within the acquisition failure budget")
-		}
-	}
-	var failure struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	decoded := json.Unmarshal([]byte(diagnostics.String()), &failure) == nil
-	if code != 3 || ctx.Err() != nil || !decoded || failure.Error.Code != "storage_unavailable" {
-		t.Fatalf("acquisition failure settlement after %s: exit=%d owner_cancelled=%t diagnostic_decoded=%t diagnostic_code=%s", time.Since(failedAt), code, ctx.Err() != nil, decoded, failure.Error.Code)
-	}
-	if strings.Contains(out.String(), f.token) || strings.Contains(diagnostics.String(), f.token) {
-		t.Fatal("history failure fixture disclosed authority")
-	}
-	// run returns only after its HTTP server and owned workers have joined.
-	// Verify the original listener is closed while its owner is still live.
-	if conn, err := net.DialTimeout("tcp", listening.Address, time.Second); err == nil {
-		_ = conn.Close()
-		t.Fatal("daemon listener remained open after acquisition failure settlement")
-	}
-
-}
-
-// This provider is an enqueue-only fixture: acquisition is never started and
-// no provider method has an implementation capable of external work.
-type historyCollectionEnqueueOnly struct{ historycollect.Provider }
-
-func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
+func TestRetiredHistoryCollectionPreservesQueuedRecords(t *testing.T) {
 	f := historyCollectionDaemonSource(t)
 	store, err := core.Open(t.Context(), f.dir)
 	if err != nil {
@@ -321,198 +188,92 @@ func TestHistoryCollectionDaemonShutdownDetachesPendingGET(t *testing.T) {
 	if err = historycollect.EnsureSchema(t.Context(), store); err != nil {
 		t.Fatal(err)
 	}
-	engine, err := historycollect.New(store, historyCollectionEnqueueOnly{}, strings.Repeat("a", 64))
+	engine, err := historycollect.New(store, retiredHistoryEnqueueOnly{}, strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := server.New(store)
 	engine.Register(mux)
-	r := httptest.NewRequest("POST", "/api/v1/projects/"+f.project+"/history/collections", strings.NewReader(`{"pull_numbers":[47]}`))
-	r.SetPathValue("project_id", f.project)
+	path := "/api/v1/projects/" + f.project + "/history/collections"
+	r := httptest.NewRequest("POST", path, strings.NewReader(`{"pull_numbers":[47]}`))
 	r.Header.Set("Authorization", "Bearer "+f.token)
 	r.Header.Set("X-FC-Instance", f.instance)
 	r.Header.Set("X-FC-Worker", f.worker)
-	r.Header.Set("Idempotency-Key", "shutdown-seed")
+	r.Header.Set("Idempotency-Key", "retired-history-seed")
 	r.Header.Set("Prefer", "wait=0")
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
-	var receipt historycollect.Receipt
-	if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil {
-		t.Fatal("canonical queued seed failed", w.Code)
+	if w.Code != 202 {
+		t.Fatal("queued seed failed", w.Code, w.Body.String())
 	}
-	snapshot := func() string {
-		var values []string
-		for _, table := range []string{"history_collections", "history_collection_pages", "history_collection_seen", "receipts", "events"} {
-			rows, err := store.DB().Query("SELECT * FROM " + table + " ORDER BY 1,2")
+	snapshot := func(db *sql.DB) string {
+		var result []string
+		for _, table := range []string{"history_collections", "history_collection_pages", "history_collection_seen", "receipts"} {
+			rows, err := db.Query("SELECT * FROM " + table + " ORDER BY 1,2")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer rows.Close()
-			columns, err := rows.Columns()
+			cols, err := rows.Columns()
 			if err != nil {
+				rows.Close()
 				t.Fatal(err)
 			}
 			for rows.Next() {
-				v := make([]any, len(columns))
-				dest := make([]any, len(v))
-				for i := range v {
-					dest[i] = &v[i]
+				vals := make([]any, len(cols))
+				dest := make([]any, len(cols))
+				for i := range vals {
+					dest[i] = &vals[i]
 				}
 				if err = rows.Scan(dest...); err != nil {
+					rows.Close()
 					t.Fatal(err)
 				}
-				b, err := json.Marshal(v)
+				b, err := json.Marshal(vals)
 				if err != nil {
+					rows.Close()
 					t.Fatal(err)
 				}
-				values = append(values, table+string(b))
+				result = append(result, table+string(b))
 			}
 			if err = rows.Err(); err != nil {
+				rows.Close()
 				t.Fatal(err)
 			}
 			rows.Close()
 		}
-		return strings.Join(values, "\n")
+		return strings.Join(result, "\n")
 	}
-	before := snapshot()
+	before := snapshot(store.DB())
+	if !strings.Contains(before, "queued") {
+		t.Fatal("fixture lacks queued state")
+	}
 	if err = store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The actual daemon starts with collection disabled, preserving this queued
-	// work without launching a provider lane. Its real HTTP request remains open.
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stdout, stderr := &output{ready: make(chan struct{})}, &output{ready: make(chan struct{})}
-	done := make(chan int, 1)
-	go func() { done <- run(ctx, []string{"--data-dir", f.dir, "--listen", "127.0.0.1:0"}, stdout, stderr) }()
-	joined := false
-	t.Cleanup(func() {
-		cancel()
-		if !joined {
-			select {
-			case <-done:
-				joined = true
-			case <-time.After(8 * time.Second):
-				t.Error("owned daemon did not join cleanup")
-			}
-		}
-	})
-	select {
-	case <-stdout.ready:
-	case code := <-done:
-		joined = true
-		t.Fatal("daemon startup failed", code)
-	case <-time.After(historyCollectionStartupBudget):
-		t.Fatal("daemon startup deadline")
+	base, stop := historyCollectionDaemonStart(t, f)
+	status, _ := activationHTTP(t, base, "POST", path, f.token, f.instance, f.worker, map[string]any{"pull_numbers": []int{47}})
+	if status != 410 {
+		t.Fatal("retired history admitted new work", status)
 	}
-	var listening map[string]string
-	if json.Unmarshal([]byte(stdout.String()), &listening) != nil || listening["instance_id"] != f.instance {
-		t.Fatal("daemon identity changed")
-	}
-	clientCtx, cancelClient := context.WithCancel(t.Context())
-	defer cancelClient()
-	request, err := http.NewRequestWithContext(clientCtx, "GET", "http://"+listening["address"]+"/api/v1/projects/"+f.project+"/history/collections/"+receipt.ID, nil)
+	stop()
+	afterStore, err := core.Open(t.Context(), f.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header = r.Header.Clone()
-	request.Header.Set("Prefer", "wait=900")
-	type result struct {
-		status    int
-		err       error
-		settledAt time.Time
+	defer afterStore.Close()
+	if after := snapshot(afterStore.DB()); after != before {
+		t.Fatal("retired boot or call changed archived collection rows/receipts")
 	}
-	responseDone := make(chan result, 1)
-	go func() {
-		resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(request)
-		if err != nil {
-			responseDone <- result{err: err, settledAt: time.Now()}
-			return
-		}
-		defer resp.Body.Close()
-		_, err = io.Copy(io.Discard, resp.Body)
-		responseDone <- result{status: resp.StatusCode, err: err, settledAt: time.Now()}
-	}()
-	clientJoined := false
-	t.Cleanup(func() {
-		cancelClient()
-		if !clientJoined {
-			select {
-			case <-responseDone:
-				clientJoined = true
-			case <-time.After(8 * time.Second):
-				t.Error("owned collection client did not join cleanup")
-			}
-		}
-	})
-	// An in-process server stack parked in the History Wait select is
-	// evidence the Pending read finished; writing the request is not.
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	admissionDeadline := time.NewTimer(3 * time.Second)
-	defer admissionDeadline.Stop()
-	stacks := make([]byte, 256<<10)
-	admitted := func() bool {
-		for {
-			n := runtime.Stack(stacks, true)
-			if n < len(stacks) {
-				for _, stack := range bytes.Split(stacks[:n], []byte("\n\n")) {
-					header, frames, _ := bytes.Cut(stack, []byte("\n"))
-					top, _, _ := bytes.Cut(frames, []byte("\n"))
-					if bytes.Contains(header, []byte("[select]")) &&
-						bytes.Contains(top, []byte("/internal/historycollect.(*Engine).waitWithReadAdmission(")) &&
-						bytes.Contains(frames, []byte("/internal/historycollect.(*Engine).readHTTP(")) {
-						return true
-					}
-				}
-				return false
-			}
-			if len(stacks) >= 1<<20 {
-				t.Fatal("goroutine census exceeded test observation bound")
-			}
-			stacks = make([]byte, 2*len(stacks))
-		}
+}
+
+func TestRetiredHistoryCollectionFlagCannotActivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "must-not-create")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"--data-dir", dir, "--listen", "127.0.0.1:0", "--history-collection"}, &stdout, &stderr)
+	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "history-collection") {
+		t.Fatal("obsolete collection activation flag was accepted", code)
 	}
-	for !admitted() {
-		select {
-		case got := <-responseDone:
-			clientJoined = true
-			t.Fatal("pending GET returned before shutdown", got.status, got.err)
-		case <-admissionDeadline.C:
-			t.Fatal("server did not reach the admitted pending History GET")
-		case <-tick.C:
-		}
-	}
-	started := time.Now()
-	cancel()
-	var code int
-	select {
-	case code = <-done:
-		joined = true
-	case <-time.After(8 * time.Second):
-		t.Fatal("daemon did not join")
-	}
-	var got result
-	select {
-	case got = <-responseDone:
-		clientJoined = true
-	case <-time.After(time.Second):
-		t.Fatal("GET client did not join")
-	}
-	detachElapsed := got.settledAt.Sub(started)
-	store, err = core.Open(t.Context(), f.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if snapshot() != before {
-		t.Fatal("shutdown mutated collection, captures, receipts or events")
-	}
-	t.Logf("actual daemon shutdown: exit=%d elapsed=%s HTTP=%d transport_error=%t retained_rows_unchanged=true", code, detachElapsed, got.status, got.err != nil)
-	if code != 0 || stderr.String() != "" {
-		t.Fatal("pending collection GET forced daemon shutdown", code)
-	}
-	if detachElapsed < 0 || detachElapsed > 2*time.Second || got.err != nil || got.status != 503 {
-		t.Fatal("observer did not detach promptly with nonterminal error", got.status, got.err)
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatal("obsolete activation flag created persistent state", err)
 	}
 }
