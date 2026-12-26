@@ -898,12 +898,6 @@
   font-size: inherit;
   white-space: normal;
 }
-.review-rounds-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px;
-}
 .review-rounds-status {
   display: flex;
   align-items: baseline;

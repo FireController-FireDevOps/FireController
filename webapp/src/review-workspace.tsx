@@ -2988,7 +2988,8 @@ function ReviewLane({
       ? { text: `after ${nextTarget}`, detail: `The next review waits for ${nextTarget}.` }
       : undefined;
   const after: { text: string; detail: string }[] = [];
-  const showNextQueue = !nextAfter && ownAdjudication && queued && !roundStop;
+  // Line 1 names what is owed now, so a review queued behind it is named here.
+  const showNextQueue = !nextAfter && currentObligation && queued && !roundStop;
   if (showNextQueue) {
     const text = queueLabel(progress?.queue);
     after.push({ text, detail: queueDescription ?? text });
@@ -2996,15 +2997,19 @@ function ReviewLane({
   // Its own wait can end before the limit that holds the whole lane.
   const laneOutlasts =
     waitIsProviderRetry && Date.parse(hostedCooldownUntil ?? '') > Date.parse(waiting?.retry_not_before ?? '');
+  // Decisions or fixes on line 1 replace the wait that line 1 would show.
+  const coveredWait = !nextAfter && (ownAdjudication || (fixesDue ?? 0) > 0) ? waiting : undefined;
   const rateLimit = !waitIsProviderRetry
-    ? sharedWait && { ...sharedWait, chatLimit: hostedCooldownChatLimit }
+    ? sharedWait
+      ? { ...sharedWait, chatLimit: hostedCooldownChatLimit }
+      : coveredWait && { ...coveredWait, chatLimit: progress?.wait_chat_limit }
     : laneOutlasts
       ? { paused: false, retry_not_before: hostedCooldownUntil, chatLimit: hostedCooldownChatLimit }
       : waiting && { ...waiting, chatLimit: progress?.wait_chat_limit };
   const retryNow = useReviewWaitNow(rateLimit?.retry_not_before);
   if (rateLimit) {
     after.push({
-      text: operationWaitLabel(rateLimit, retryNow, channel),
+      text: rateLimit.paused ? 'Next review paused' : operationWaitLabel(rateLimit, retryNow, channel),
       detail: [operationWaitDescription(rateLimit, retryNow, channel), showNextQueue ? undefined : queueDescription]
         .filter(Boolean)
         .join(' '),

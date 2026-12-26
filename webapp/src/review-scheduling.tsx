@@ -19,6 +19,7 @@ import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePr
 import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
 import type { ReviewPullSummary } from './types';
 import {
+  heldReviews,
   roundProgressHasMore,
   roundProgressStop,
   roundProgressStopReason,
@@ -261,38 +262,43 @@ function ProjectSchedulingEditor({
           />
         )}
         {needsAuthorizer && selected && <p>Authorizing worker: {session.worker?.name}</p>}
-        <button
-          type="submit"
-          disabled={
-            action.busy || (needsAuthorizer && !authorizer) || (!action.locked && !automatic && !value.automatic_hosted)
-          }
-        >
-          {action.busy
-            ? 'Saving…'
-            : action.locked
-              ? 'Retry Exact Scheduling Change'
-              : automatic === value.automatic_hosted
-                ? automatic
-                  ? 'Save Authorization'
-                  : 'Save Scheduling'
-                : `${automatic ? 'Enable' : 'Disable'} Automatic Hosted`}
-        </button>
-        {Boolean(action.error) && !action.locked && (
+        <div className="popup-buttons">
+          {Boolean(action.error) && !action.locked && (
+            <button
+              type="button"
+              onClick={() =>
+                void reload().then((updated) => {
+                  if (updated) {
+                    setObservedRevision(updated.revision);
+                    setDesired(updated.automatic_hosted);
+                    setSavedDraft({ automatic: updated.automatic_hosted, worker });
+                  }
+                })
+              }
+            >
+              Reload Current Settings
+            </button>
+          )}
           <button
-            type="button"
-            onClick={() =>
-              void reload().then((updated) => {
-                if (updated) {
-                  setObservedRevision(updated.revision);
-                  setDesired(updated.automatic_hosted);
-                  setSavedDraft({ automatic: updated.automatic_hosted, worker });
-                }
-              })
+            className="primary"
+            type="submit"
+            disabled={
+              action.busy ||
+              (needsAuthorizer && !authorizer) ||
+              (!action.locked && !automatic && !value.automatic_hosted)
             }
           >
-            Reload Current Settings
+            {action.busy
+              ? 'Saving…'
+              : action.locked
+                ? 'Retry Exact Scheduling Change'
+                : automatic === value.automatic_hosted
+                  ? automatic
+                    ? 'Save Authorization'
+                    : 'Save Scheduling'
+                  : `${automatic ? 'Enable' : 'Disable'} Automatic Hosted`}
           </button>
-        )}
+        </div>
         <ActionNotice error={action.error} done={action.done} />
       </form>
     </SchedulingDetails>
@@ -438,30 +444,33 @@ function PullSchedulingEditor({
           />
         </label>
       )}
-      <button
-        type="submit"
-        disabled={action.busy || !observed || new TextEncoder().encode(input?.reason ?? reason).byteLength > 256}
-      >
-        {action.busy
-          ? 'Saving…'
-          : action.locked
-            ? 'Retry Exact Pause Change'
-            : paused
-              ? 'Pause Reviews'
-              : 'Resume Reviews'}
-      </button>
-      {(Boolean(error) || (Boolean(action.error) && !action.locked)) && (
+      <div className="popup-buttons">
+        {(Boolean(error) || (Boolean(action.error) && !action.locked)) && (
+          <button
+            type="button"
+            onClick={() =>
+              void reload().then((updated) => {
+                if (updated) setObserved(updated);
+              })
+            }
+          >
+            Reload Current Settings
+          </button>
+        )}
         <button
-          type="button"
-          onClick={() =>
-            void reload().then((updated) => {
-              if (updated) setObserved(updated);
-            })
-          }
+          className="primary"
+          type="submit"
+          disabled={action.busy || !observed || new TextEncoder().encode(input?.reason ?? reason).byteLength > 256}
         >
-          Reload Current Settings
+          {action.busy
+            ? 'Saving…'
+            : action.locked
+              ? 'Retry Exact Pause Change'
+              : paused
+                ? 'Pause Reviews'
+                : 'Resume Reviews'}
         </button>
-      )}
+      </div>
       <ActionNotice error={action.error} done={action.done} />
     </form>
   );
@@ -501,19 +510,21 @@ const reviewCount = (count: number) => (count === 1 ? '1 review' : `${count} rev
 
 /** Where the lane stands, without the limit: the boxes below show that. */
 export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
-  // Execution counts every request holding a round, including one still
-  // queued behind a retry or rate-limit wait, so it is not always running.
-  const requested = progress.pending_execution ?? 0;
-  const awaiting = progress.pending_adjudication ?? progress.pending - requested;
+  const awaiting = progress.pending_adjudication ?? progress.pending - (progress.pending_execution ?? 0);
   // Runs that hold no round, such as reviews from before the limit was set.
   const uncounted = runs === undefined ? 0 : runs - progress.used - awaiting;
-  const parts = [`${progress.used} done`];
-  if (awaiting > 0) parts.push(`${awaiting} waiting for decisions`);
-  if (requested > 0) parts.push(`${requested} ${progress.wait ? 'queued' : 'queued or running'}`);
+  const parts = [`${progress.used} done`, ...heldReviews(progress)];
   if (uncounted > 0) parts.push(`${uncounted} earlier not counted`);
   if (progress.maximum_unbounded) parts.push('no limit');
   const stop = progress.configured ? roundProgressStopReason(progress) : 'No limit set yet';
   return `${stop ? `${stop}. ` : ''}${parts.join(', ')}.`;
+}
+
+/** What the number counts from: a review that is queued, running or undecided already has its round. */
+export function moreReviewsLabel(progress?: ReviewRoundProgress) {
+  const held = progress ? heldReviews(progress) : [];
+  if (!progress || !held.length) return 'More reviews';
+  return `More reviews after ${held.length === 1 ? `the ${held[0]}` : `those ${progress.pending}`}`;
 }
 
 /** The early stop in one line, for its closed bar. */
@@ -674,7 +685,6 @@ export function ReviewRoundsControl({
   const max = Number(maximum),
     min = Number(minimum),
     streak = Number(streakText);
-  const held = progress?.pending ?? 0;
   const whole = (value: number, from: number, to: number) =>
     Number.isSafeInteger(value) && value >= from && value <= to;
   const grantValid = maximum !== '' && minimum !== '' && whole(max, 1, 1000) && whole(min, 0, max);
@@ -718,9 +728,16 @@ export function ReviewRoundsControl({
             <p>{progress ? roundsStatusText(progress, runs) : 'Loading…'}</p>
           </div>
           {retained ? (
-            <button type="button" disabled={action.busy} onClick={() => void action.run(retained)}>
-              {action.busy ? 'Saving…' : 'Try Again'}
-            </button>
+            <div className="popup-buttons">
+              <button
+                className="primary"
+                type="button"
+                disabled={action.busy}
+                onClick={() => void action.run(retained)}
+              >
+                {action.busy ? 'Saving…' : 'Try Again'}
+              </button>
+            </div>
           ) : (
             <form
               onSubmit={(event) => {
@@ -729,7 +746,7 @@ export function ReviewRoundsControl({
               }}
             >
               <NumberField
-                label={held > 0 ? 'More reviews after that' : 'More reviews'}
+                label={moreReviewsLabel(progress)}
                 inputMode="numeric"
                 onDoubleClick={selectNumber}
                 min={current.maximum === '0' ? 0 : 1}
@@ -765,15 +782,15 @@ export function ReviewRoundsControl({
                 </div>
               </details>
               {outcome && <p role="status">{outcome}</p>}
-              <div className="review-rounds-buttons">
-                <button className="primary" type="submit" disabled={!savable}>
-                  Save
-                </button>
+              <div className="popup-buttons">
                 {!progress?.closed && (
                   <button type="button" disabled={blocked} onClick={() => run([{ action: 'close' }])}>
                     Close {name} Reviews
                   </button>
                 )}
+                <button className="primary" type="submit" disabled={!savable}>
+                  Save
+                </button>
               </div>
             </form>
           )}
@@ -842,9 +859,11 @@ function CloseReviewRounds({ number, progress }: { number: number; progress?: Re
       >
         <strong>Close reviews for PR #{number}?</strong>
         <p>No new Hosted or CLI reviews will start. Reviews already running can finish.</p>
-        <button type="submit" disabled={busy || (!retries && (closed || unavailable))}>
-          {busy ? 'Closing…' : retries ? 'Retry Exact Close' : closed ? 'Reviews Closed' : 'Close Both Lanes'}
-        </button>
+        <div className="popup-buttons">
+          <button className="primary" type="submit" disabled={busy || (!retries && (closed || unavailable))}>
+            {busy ? 'Closing…' : retries ? 'Retry Exact Close' : closed ? 'Reviews Closed' : 'Close Both Lanes'}
+          </button>
+        </div>
       </form>
       {Boolean(hosted.error) && <strong>Hosted</strong>}
       <ActionNotice error={hosted.error} />

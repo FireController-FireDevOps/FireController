@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,13 +13,14 @@ import {
   agreedGrant,
   remainingGrant,
   earlyStopText,
+  moreReviewsLabel,
   roundsOutcomeText,
   roundsStatusText,
   sendRoundChanges,
   reviewSchedulingKey,
 } from './review-scheduling';
 import { ApiError, type ReviewRoundChange } from './api';
-import type { ReviewRoundProgress } from './review-progress';
+import { heldReviews, type ReviewRoundProgress } from './review-progress';
 
 function fixture(writes: boolean, manager: boolean) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -344,18 +346,81 @@ describe('per-card Scheduling block', () => {
       pending_execution: 1,
       pending_adjudication: 2,
     };
-    expect(roundsStatusText(busy, 33)).toBe(
-      '29 done, 2 waiting for decisions, 1 queued or running, 2 earlier not counted.',
-    );
-    expect(roundsStatusText(busy, 31)).toBe('29 done, 2 waiting for decisions, 1 queued or running.');
+    expect(roundsStatusText(busy, 33)).toBe('29 done, 2 waiting for decisions, 1 in progress, 2 earlier not counted.');
+    expect(roundsStatusText(busy, 31)).toBe('29 done, 2 waiting for decisions, 1 in progress.');
     // The number counts beyond the reviews already holding a round, and says so.
     const html = block(true, ['hosted'], [busy]);
-    expect(html).toMatch(/More reviews after that<input[^>]*value="1"/u);
+    expect(html).toMatch(/More reviews after those 3<input[^>]*value="1"/u);
     // A request held behind a retry wait is queued, not running.
     const wait = { paused: false, retry_not_before: '2026-12-06T07:30:00Z' };
     expect(roundsStatusText({ ...busy, pending: 1, pending_adjudication: 0, wait })).toBe('29 done, 1 queued.');
     expect(roundsStatusText({ ...busy, used: 0, pending: 0, pending_execution: 0, pending_adjudication: 0 })).toBe(
       '0 done.',
+    );
+  });
+  // FireMUD #3651, 26 Dec 2026: the box said 0 while its last allowed review
+  // was queued, and nothing beside the number said that review was counted.
+  it('accounts for every review that holds a round beside the number', () => {
+    const held = {
+      ...lane('hosted'),
+      maximum: 9,
+      used: 2,
+      pending: 1,
+      pending_execution: 1,
+      pending_adjudication: 0,
+    };
+    const wait = { paused: false, retry_not_before: '2026-12-26T07:30:00Z' };
+    const stamp = '2026-12-26T04:40:00Z';
+    for (const [extra, words] of [
+      [{ wait }, '1 queued'],
+      [{ queue: { ahead_count: 0 } }, '1 queued'],
+      [{ place: 2 }, '1 queued'],
+      [{ queued_since: stamp }, '1 queued'],
+      [{ deployment_draining: true }, '1 queued'],
+      [{}, '1 in progress'],
+      [{ pending: 2, pending_execution: 2 }, '2 in progress'],
+      [{ pending: 2, pending_execution: 2, wait }, '2 queued or in progress'],
+      [{ pending_execution: 0, pending_adjudication: 1 }, '1 waiting for decisions'],
+      // Neither a missing nor a partly named stage leaves a review out.
+      [{ pending_execution: undefined, pending_adjudication: undefined }, '1 not finished'],
+    ] as [Partial<ReviewRoundProgress>, string][]) {
+      const progress = { ...held, ...extra };
+      expect(roundsStatusText(progress)).toBe(`2 done, ${words}.`);
+      expect(moreReviewsLabel(progress)).toBe(`More reviews after the ${words}`);
+      expect(roundsOutcomeText(progress, { maximum: 4 })).toBe(`Up to ${6 + progress.pending} reviews in total.`);
+    }
+    for (const execution of [undefined, 0, 1, 2])
+      for (const adjudication of [undefined, 0, 1, 2])
+        for (const unnamed of [0, 1]) {
+          const pending = (execution ?? 0) + (adjudication ?? 0) + unnamed;
+          const parts = heldReviews({
+            ...held,
+            pending,
+            pending_execution: execution,
+            pending_adjudication: adjudication,
+          });
+          expect(parts.reduce((sum, part) => sum + parseInt(part, 10), 0)).toBe(pending);
+        }
+    expect(moreReviewsLabel({ ...held, pending: 0, pending_execution: 0 })).toBe('More reviews');
+    expect(moreReviewsLabel()).toBe('More reviews');
+    const full = { ...held, maximum: 3, wait };
+    expect(block(true, ['hosted'], [full])).toMatch(/More reviews after the 1 queued<input[^>]*value="0"/u);
+  });
+  // Ben, 26 Dec 2026: Save sat bottom left, and alone there on a closed PR.
+  it('puts the main button last in every popup, in one colour', () => {
+    const source = readFileSync(new URL('./review-scheduling.tsx', import.meta.url), 'utf8');
+    const rows = source.split('<div className="popup-buttons">').slice(1);
+    expect(rows).toHaveLength(5);
+    for (const row of rows) {
+      const last = row.slice(0, row.indexOf('</div>')).split('<button').at(-1);
+      expect(last).toContain('className="primary"');
+    }
+    expect(source.match(/className="primary"/gu)).toHaveLength(rows.length);
+    expect(source.match(/type="submit"/gu)).toHaveLength(rows.length - 1);
+    const saveLast = /<button class="primary" type="submit"[^>]*>Save<\/button><\/div>/u;
+    expect(block(true, ['hosted'], [{ ...lane('hosted'), closed: true }])).toMatch(saveLast);
+    expect(block(true, ['hosted'], [{ ...lane('hosted'), closed: false }])).toMatch(
+      /Close Hosted Reviews<\/button><button class="primary" type="submit"[^>]*>Save</u,
     );
   });
   it('says what saving would lead to in one total', () => {

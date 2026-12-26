@@ -117,6 +117,16 @@ html.review-dialog-open {
 .review-scheduling-editor button {
   font-size: var(--text-s);
 }
+/* The main button is always last, at the bottom right; another keeps to the left. */
+.popup-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.popup-buttons > :not(:last-child) {
+  margin-right: auto;
+}
 .review-row-footer-controls {
   display: flex;
   justify-content: flex-end;

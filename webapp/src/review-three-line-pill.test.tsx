@@ -1302,6 +1302,51 @@ describe('queue position, provider retry, and current decisions are independent'
     expect(lane(false)).toContain('Waiting for #3596 CLI');
   });
 
+  it('names every unfinished review beside whatever is owed now', () => {
+    const wait = { paused: false, retry_not_before: new Date(Date.now() + 42 * 60_000).toISOString() };
+    const queued_since = new Date(Date.now() - 60_000).toISOString();
+    const source_retry = {
+      attempt_id: `review_attempt_${'c'.repeat(32)}`,
+      observed_at: queued_since,
+      retry_not_before: wait.retry_not_before,
+      sequence: 1,
+    };
+    const missing: string[] = [];
+    for (const channel of ['hosted', 'cli'] as const)
+      for (const [owed, run, shown] of [
+        ['nothing', completed, /./u],
+        ['fixes', { ...completed, current_pending_fixes: 1, fixed: 0 }, /1 fix due/u],
+        ['decisions', completed, /1 review to adjudicate/u],
+      ] as [string, ReviewRunSummary, RegExp][])
+        for (const [state, extra, named] of [
+          ['queued', { queue: { ahead_count: 1, ahead: [138] } }, /2nd in \w+ queue/u],
+          ['requested', { queued_since }, /\bqueued\b|in \w+ queue/iu],
+          ['rate limited', { wait }, /retry in|Quota wait · in 42m/u],
+          ['paused', { wait: { paused: true } }, /paused/iu],
+          ['behind another PR', { wait: { paused: false, queue_ahead_pull_number: 138 } }, /#138|Waiting/u],
+          ['updating', { queued_since, deployment_draining: true }, /queued|update/iu],
+          // GitHub's own request limit holds it back.
+          ['retrying', { source_retry }, /GitHub|awaiting review result/u],
+          // No attempt is known yet, so it still reads as queued.
+          ['just taken', {}, /queued/iu],
+        ] as [string, Partial<ReviewRoundProgress>, RegExp][]) {
+          const pending_adjudication = owed === 'decisions' ? 1 : 0;
+          const box = markup([{ ...run, channel }], [], {
+            ...progress,
+            channel,
+            pending: 1 + pending_adjudication,
+            pending_execution: 1,
+            pending_adjudication,
+            ...extra,
+          })
+            .split(`aria-label="Current ${channel} round limits"`)[1]
+            .split('review-pill')[0];
+          if (!named.test(box) || !shown.test(box))
+            missing.push(`${channel}, ${owed}, ${state}: ${box.replace(/<[^>]*>/gu, ' ')}`);
+        }
+    expect(missing).toEqual([]);
+  });
+
   // FireMUD #3634, 25 Dec 2026: a push moved the head past a review that still
   // owed two fixes, and the closed lane's bar said only "Closed manually".
   it.each(

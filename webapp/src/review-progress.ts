@@ -444,6 +444,37 @@ export function roundProgressStop(c?: ReviewRoundProgress): 'tapered' | 'exhaust
   if (c.closed) return 'closed';
 }
 
+type HeldStage = Extract<keyof ReviewRoundProgress, `pending_${string}`>;
+/** A new pending_ count from the service doesn't compile until it has its words here. */
+const heldStageWords: Record<HeldStage, (c: ReviewRoundProgress, count: number) => string> = {
+  pending_adjudication: () => 'waiting for decisions',
+  // Queued and waiting for its turn, a limit or a retry, or taken by a run
+  // that is preparing, asking, running or unconfirmed.
+  pending_execution: (c, count) => {
+    const waiting =
+      c.wait || c.queue || c.place !== undefined || c.queued_since || c.source_retry || c.deployment_draining;
+    if (!waiting) return 'in progress';
+    return count > 1 ? 'queued or in progress' : 'queued';
+  },
+};
+
+/**
+ * Every review that takes up a round but isn't done, in words: "1 queued".
+ * What the service counts without saying its stage is named too, so the parts
+ * always add up to `pending`.
+ */
+export function heldReviews(c: ReviewRoundProgress): string[] {
+  const parts: string[] = [];
+  let unnamed = c.pending;
+  for (const stage of Object.keys(heldStageWords) as HeldStage[]) {
+    const count = c[stage] ?? 0;
+    if (count > 0) parts.push(`${count} ${heldStageWords[stage](c, count)}`);
+    unnamed -= count;
+  }
+  if (unnamed > 0) parts.push(`${unnamed} not finished`);
+  return parts;
+}
+
 // Whether the lane can still take a review beyond those already pending.
 export function roundProgressHasMore(c?: ReviewRoundProgress): boolean {
   if (!c?.configured) return true;
