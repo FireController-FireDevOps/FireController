@@ -216,3 +216,43 @@ func closeLanes(t *testing.T, f *attemptFixture, number int64) {
 		}
 	}
 }
+
+func fullCIQueueFixture(t *testing.T, queue ...int64) (*attemptFixture, func() []FullCITarget) {
+	t.Helper()
+	f := queueEnrollmentFixture(t)
+	configureQueue(t, f, 0, queue...)
+	setFullCISetting(t, f, settingsmodel.FullCIWorkflow, "ci.yml")
+	setFullCISetting(t, f, settingsmodel.FullCILabel, "full-ci")
+	setFullCISetting(t, f, settingsmodel.FullCIStatus, "Full CI")
+	t.Cleanup(func() {
+		restacks.mu.Lock()
+		defer restacks.mu.Unlock()
+		clear(fullCI.last)
+		clear(fullCI.labelled)
+	})
+	var calls []FullCITarget
+	f.e.SetFullCIRunner("test-capability", func(_ context.Context, target FullCITarget) (FullCIOutcome, error) {
+		calls = append(calls, target)
+		return FullCIOutcome{Outcome: "not_pending"}, nil
+	})
+	return f, func() []FullCITarget {
+		calls = nil
+		var diag strings.Builder
+		f.e.fullCIPass(t.Context(), &diag)
+		if diag.Len() != 0 {
+			t.Fatal(diag.String())
+		}
+		return calls
+	}
+}
+
+func TestFullCIExcludesRemovedPR(t *testing.T) {
+	f, pass := fullCIQueueFixture(t, 2, 4, 6)
+	publishQueueTopology(t, f)
+	closeLanes(t, f, 4)
+	closeLanes(t, f, 6)
+	removeFromQueue(t, f, attemptProject, 4, "defunct")
+	if calls := pass(); len(calls) != 1 || calls[0].PullNumber != 6 {
+		t.Fatalf("wanted only enrolled PR 6, got %+v", calls)
+	}
+}

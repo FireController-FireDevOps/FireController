@@ -170,7 +170,9 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha FROM review_current_pulls c
  JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
  JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
- WHERE c.project_id=? AND v.state='open' ORDER BY c.position,c.number LIMIT 100`, project)
+ WHERE c.project_id=? AND v.state='open'
+ AND c.number IN (SELECT value FROM json_each(?))
+ ORDER BY c.position,c.number LIMIT 100`, project, encoded(config.Queue))
 	if err != nil {
 		return nil, err
 	}
