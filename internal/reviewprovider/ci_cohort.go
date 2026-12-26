@@ -98,9 +98,13 @@ func (c *CIGateCohort) ObserveCIGate(ctx context.Context, target CITarget, gateR
 		}
 		return row.Observation, row.Err
 	}
+	// A later member consumes the earlier shared authority, even when the
+	// first member originally read it live. A first member can also use cache.
+	reusedAuthority := !c.started.IsZero()
 	if c.started.IsZero() {
 		started := time.Now().UTC()
-		authority, err := c.g.RequiredCheckAuthority(readCtx, target.Repository, gateRef)
+		authority, err, reused := c.g.initialRequiredCheckAuthorityWithReuse(readCtx, target.Repository, gateRef)
+		reusedAuthority = reused
 		if callerErr := ctx.Err(); callerErr != nil && c.ctx.Err() == nil && errors.Is(err, callerErr) {
 			// This member consumed its slot, but this failure is not shared authority.
 			return CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: started, ObservedAt: time.Now().UTC()}, &ciCollectionError{stage: "authority", cause: err}
@@ -109,7 +113,12 @@ func (c *CIGateCohort) ObserveCIGate(ctx context.Context, target CITarget, gateR
 		c.initial, c.initialErr = &authority, err
 	}
 	if c.initialErr != nil {
-		return CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: c.started, ObservedAt: time.Now().UTC()}, &ciCollectionError{stage: "authority", cause: c.initialErr}
+		observed := time.Now().UTC()
+		// An actual classified provider failure still belongs to this member
+		// if its context ends after that failure. The tracker ignores genuine
+		// cancellation and deadline errors itself.
+		recordCIRead(target, "authority", c.initialErr, observed)
+		return CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: c.started, ObservedAt: observed}, &ciCollectionError{stage: "authority", cause: c.initialErr}
 	}
-	return c.g.observeCIWithInitialAuthority(readCtx, target, gateRef, c.initial, c.started)
+	return c.g.observeCIWithAuthorityReuse(readCtx, target, gateRef, c.initial, c.started, reusedAuthority)
 }

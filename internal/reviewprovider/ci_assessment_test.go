@@ -530,3 +530,209 @@ func TestRequiredCIWorkflowLifecycleMovementIsNotMalformedProviderData(t *testin
 		t.Fatal("different attempt identity treated as lifecycle movement", err)
 	}
 }
+
+// A bare retained AppID is not an immutable origin witness. Old collectors
+// populated it from creator-login/slug lookup; fresh REST leaves it unset.
+func TestAssessRequiredCIRejectsUnverifiedStatusAppCredit(t *testing.T) {
+	for _, tc := range []struct {
+		state, want string
+		app         int64
+	}{
+		{"success", "unproven", 400}, {"failure", "unproven", 400}, {"pending", "unproven", 400},
+		{"success", "unproven", 0}, {"success", "unproven", 401},
+	} {
+		f := requiredCIFixture()
+		f.Inventory.Checks = []CICheckRun{}
+		addCIStatus(&f, 7, tc.state)
+		f.Inventory.Statuses[0].AppID = tc.app
+		v, err := f.assess()
+		if err != nil || v.Checks[0].State != tc.want || v.Checks[0].StatusID != 7 {
+			t.Fatalf("%s by app %d: %+v %v", tc.state, tc.app, v, err)
+		}
+	}
+}
+
+func TestAssessRequiredCIExactCheckAppIndependentOfRetainedStatusApp(t *testing.T) {
+	for _, app := range []int64{0, 400, 401} {
+		f := requiredCIFixture()
+		addCIStatus(&f, 7, "success")
+		f.Inventory.Statuses[0].AppID = app
+		before := string(fixtureJSON(t, f))
+		got, err := f.assess()
+		if err != nil || got.State != "satisfied" || len(got.Checks) != 1 || got.Checks[0].CheckRunID != 300 || got.Checks[0].StatusID != 7 {
+			t.Fatalf("matching check witness lost with status AppID %d: %+v %v", app, got, err)
+		}
+		if string(fixtureJSON(t, f)) != before {
+			t.Fatal("retained input rewritten")
+		}
+		for _, state := range []string{"pending", "failure"} {
+			f.Inventory.Statuses[0].State = state
+			want := state
+			if state == "failure" {
+				want = "failed"
+			}
+			got, err = f.assess()
+			if err != nil || got.State != want || got.Checks[0].StatusID != 7 {
+				t.Fatalf("status barrier lost: %+v %v", got, err)
+			}
+		}
+	}
+}
+
+func TestValidRetainedRequiredCIAssessmentPreservesLegacyAppStatusHold(t *testing.T) {
+	for _, tc := range []struct {
+		name                                     string
+		requiredApp, statusApp                   int64
+		statusState, currentState, currentReason string
+		legacyHold                               bool
+	}{
+		{"matching-app", 400, 400, "success", "unproven", "ci_required_check_missing", true},
+		{"matching-app-pending", 400, 400, "pending", "unproven", "ci_required_check_missing", true},
+		{"matching-app-failure", 400, 400, "failure", "unproven", "ci_required_check_missing", true},
+		{"other-app", 400, 401, "success", "unproven", "ci_required_check_missing", true},
+		{"unknown-app", 400, 0, "success", "unproven", "ci_required_check_missing", true},
+		{"unrestricted-app", 0, 400, "success", "satisfied", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := requiredCIFixture()
+			f.Authority.Checks[0].AppID = tc.requiredApp
+			f.Inventory.Checks = []CICheckRun{}
+			f.Actions.Runs = []ActionsHeadRun{}
+			f.Attempts = []ActionsAttempt{}
+			f.Inventory.Statuses = []CICommitStatus{{ID: 12, Context: "build", AppID: tc.statusApp, State: tc.statusState, CreatedAt: f.Inventory.ObservedAt, UpdatedAt: f.Inventory.ObservedAt}}
+			current, err := f.assess()
+			if err != nil || current.State != tc.currentState || len(current.Checks) != 1 || current.Checks[0].State != tc.currentState || current.Checks[0].Reason != tc.currentReason || current.Checks[0].StatusID != 12 {
+				t.Fatalf("current App provenance changed: %+v %v", current, err)
+			}
+			valid := func(a RequiredCIAssessment) bool {
+				return ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, a)
+			}
+			if !valid(current) {
+				t.Fatal("exact current assessment rejected")
+			}
+			hold := RequiredCIAssessment{Repository: f.Inventory.Repository, HeadSHA: f.Inventory.HeadSHA, State: "unproven", Reason: "ci_required_checks_unproven", Checks: []RequiredCIAssessmentCheck{{Context: "build", AppID: tc.requiredApp, State: "unproven", Reason: "ci_status_origin_unproven", StatusID: 12}}}
+			if got := valid(hold); got != tc.legacyHold {
+				t.Fatalf("exact old conservative hold acceptance=%t want %t: %+v", got, tc.legacyHold, hold)
+			}
+			positive := hold
+			positive.Checks = append([]RequiredCIAssessmentCheck(nil), hold.Checks...)
+			positive.State, positive.Reason = "satisfied", ""
+			positive.Checks[0].State, positive.Checks[0].Reason = "satisfied", ""
+			if got := valid(positive); got != (tc.currentState == "satisfied") {
+				t.Fatalf("unsupported historical positive accepted=%t", got)
+			}
+			hold.Checks[0].StatusID = 13
+			if valid(hold) {
+				t.Fatal("moved status ID accepted")
+			}
+			hold.Checks[0].StatusID = 12
+			hold.Checks[0].AppID++
+			if valid(hold) {
+				t.Fatal("moved required App ID accepted")
+			}
+		})
+	}
+}
+
+func TestAssessRequiredCIOverlappingRerunRefusesSatisfiedCheckInMixedAssessment(t *testing.T) {
+	for _, tc := range []struct{ lintStatus, lintState, lintReason string }{
+		{"pending", "pending", "ci_status_pending"},
+		{"failure", "failed", "ci_status_failed"},
+		{"unknown", "unproven", "ci_status_unknown"},
+	} {
+		for _, olderState := range []string{"queued", "completed"} {
+			t.Run(tc.lintStatus+"/"+olderState, func(t *testing.T) {
+				f := requiredCIFixture()
+				older := f.Actions.Runs[0]
+				older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
+				older.CreatedAt = older.CreatedAt.Add(-time.Hour)
+				older.Status, older.Conclusion = olderState, ""
+				if olderState == "completed" {
+					older.Conclusion = "failure"
+				}
+				f.Actions.Runs = append(f.Actions.Runs, older)
+				f.Authority.Checks = append(f.Authority.Checks, RequiredCheck{Context: "lint"})
+				f.Inventory.Statuses = append(f.Inventory.Statuses, CICommitStatus{ID: 61, Context: "lint", State: tc.lintStatus, CreatedAt: f.Inventory.ObservedAt, UpdatedAt: f.Inventory.ObservedAt})
+				before := string(fixtureJSON(t, f))
+				// The older reduction does not classify cross-run overlap. This
+				// reproduces the previously hidden positive build in a mixed gate.
+				legacy, err := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, false, false, true)
+				if err != nil || legacy.Checks[0].State != "satisfied" || legacy.State != tc.lintState {
+					t.Fatalf("unexpected older reduction: %+v %v", legacy, err)
+				}
+				got, err := f.assess()
+				if err != nil || got.State != "unproven" || got.Reason != "ci_required_checks_unproven" || len(got.Checks) != 2 || got.Checks[0].State != "unproven" || got.Checks[0].Reason != "ci_later_rerun_unproven" || got.Checks[0].CheckRunID != 300 || got.Checks[0].RunID != 80 || got.Checks[0].RunAttempt != 2 || got.Checks[1].State != tc.lintState || got.Checks[1].Reason != tc.lintReason || got.Checks[1].StatusID != 61 {
+					t.Fatalf("mixed rerun assessment: %+v %v", got, err)
+				}
+				if string(fixtureJSON(t, f)) != before {
+					t.Fatal("immutable inventory rewritten")
+				}
+				if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, got) {
+					t.Fatal("exact current mixed hold rejected")
+				}
+			})
+		}
+	}
+}
+
+func TestValidRetainedRequiredCIAssessmentRejectsUnsupportedPositiveInLegacyHold(t *testing.T) {
+	for _, parentOnly := range []bool{false, true} {
+		t.Run(map[bool]string{false: "origin-hold", true: "parent-ambiguity"}[parentOnly], func(t *testing.T) {
+			f := requiredCIFixture()
+			f.Authority.Checks = append(f.Authority.Checks, RequiredCheck{Context: "lint", AppID: 401})
+			f.Inventory.Statuses = append(f.Inventory.Statuses, CICommitStatus{ID: 61, Context: "lint", AppID: 401, State: "success", CreatedAt: f.Inventory.ObservedAt, UpdatedAt: f.Inventory.ObservedAt})
+			if parentOnly {
+				lint := f.Inventory.Checks[0]
+				lint.ID, lint.AppID, lint.Name = 302, 401, "lint"
+				f.Inventory.Checks = append(f.Inventory.Checks, lint)
+				old := lint
+				old.ID, old.Conclusion = 303, "failure"
+				old.CompletedAt = old.CompletedAt.Add(-time.Hour)
+				old.StartedAt = old.CompletedAt.Add(-time.Minute)
+				f.Inventory.Checks = append(f.Inventory.Checks, old)
+				job := f.Attempts[0].Jobs[0]
+				job.ID, job.CheckRunID = 502, 302
+				f.Attempts[0].Jobs = append(f.Attempts[0].Jobs, job)
+			}
+			legacy, err := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, true, parentOnly, true)
+			wantLint := "ci_status_origin_unproven"
+			if parentOnly {
+				wantLint = "ci_check_ambiguous"
+			}
+			if err != nil || legacy.State != "unproven" || legacy.Checks[0].State != "satisfied" || legacy.Checks[1].Reason != wantLint {
+				t.Fatalf("legacy mixed fixture: %+v %v", legacy, err)
+			}
+			if parentOnly {
+				origin, _ := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, true, false, true)
+				if reflect.DeepEqual(origin, legacy) {
+					t.Fatal("fixture did not require parent-only fallback")
+				}
+			}
+			valid := func(value RequiredCIAssessment) bool {
+				return ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, value)
+			}
+			if !valid(legacy) {
+				t.Fatal("legitimate conservative hold with supported positive rejected")
+			}
+			older := f.Actions.Runs[0]
+			older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
+			older.CreatedAt = older.CreatedAt.Add(-time.Hour)
+			older.Conclusion = "failure"
+			f.Actions.Runs = append(f.Actions.Runs, older)
+			stillLegacy, err := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, true, parentOnly, true)
+			if err != nil || !reflect.DeepEqual(stillLegacy, legacy) {
+				t.Fatalf("legacy reducer did not reproduce unsupported member: %+v %v", stillLegacy, err)
+			}
+			current, err := f.assess()
+			if err != nil || current.State != "unproven" || current.Checks[0].Reason != "ci_later_rerun_unproven" {
+				t.Fatalf("current overlapping outcome: %+v %v", current, err)
+			}
+			if valid(legacy) {
+				t.Fatal("aggregate legacy hold hid unsupported positive build")
+			}
+			if !valid(current) {
+				t.Fatal("exact current conservative result rejected")
+			}
+		})
+	}
+}

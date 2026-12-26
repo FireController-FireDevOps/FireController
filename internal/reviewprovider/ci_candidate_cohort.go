@@ -13,6 +13,8 @@ import (
 type ciCandidateCohortResult struct {
 	Candidate CICandidate
 	Err       error
+	// The member produced a reader fault before account-stop cancellation.
+	faultBeforeStop bool
 }
 
 func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, commits []map[string]githubCIMerge) ([]ciCandidateCohortResult, error) {
@@ -37,7 +39,13 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 	for i, t := range targets {
 		states[i] = newCICandidatePhases(t.Repository, t.RepositoryID, t.PullNumber, t.HeadSHA)
 	}
-	stampDone := func(s *ciCandidatePhases) {
+	faultsBeforeStop := make(map[*ciCandidatePhases]bool)
+	stampDone := func(s *ciCandidatePhases, readLive bool) {
+		// Preserve the originating member's completed reader fault before
+		// account-stop cancellation. Never attribute cancellation to a peer.
+		if readLive && ciReadFaultCause("candidate", s.err) != "" {
+			faultsBeforeStop[s] = true
+		}
 		noteCIBatchFailure(ctx, s.err)
 		if s.phase == ciCandidateDone && s.result.ObservedAt.IsZero() {
 			s.result.ObservedAt = time.Now().UTC()
@@ -50,7 +58,7 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 		if ctx.Err() != nil {
 			s.err = providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
 			s.phase = ciCandidateDone
-			stampDone(s)
+			stampDone(s, false)
 			return true
 		}
 		return false
@@ -60,6 +68,7 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 		if cancelPending(s) {
 			return
 		}
+		live := ctx.Err() == nil
 		var p githubCIPull
 		_, err := g.actionsRead(ctx, "/repos/"+targets[i].Repository+"/pulls/"+strconv.FormatInt(targets[i].PullNumber, 10), nil, &budgets[i], &p)
 		if closing {
@@ -67,7 +76,7 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 		} else {
 			s.acceptFirst(p, err)
 		}
-		stampDone(s)
+		stampDone(s, live)
 	}
 	for i := range states {
 		readPull(i, false)
@@ -93,9 +102,10 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 				}
 				continue
 			}
+			live := ctx.Err() == nil
 			var budget actionsBudget
 			branch, matches, err := g.readCICandidateBranch(ctx, targets[0].Repository, ref, &budget)
-			for _, i := range members {
+			for j, i := range members {
 				s := states[i]
 				budgets[i].bytes += budget.bytes
 				memberErr := err
@@ -107,7 +117,9 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 				} else {
 					s.acceptAfter(branch, matches, memberErr)
 				}
-				stampDone(s)
+				// A shared response belongs to its first reader; a separate
+				// member-local aggregate validation can still own its own fault.
+				stampDone(s, live && (j == 0 || err == nil))
 			}
 		}
 	}
@@ -121,6 +133,7 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 		if !reused {
 			object, reused = g.mergeObjects.get(targets[i].Repository, sha)
 		}
+		live := ctx.Err() == nil
 		fetched := !reused
 		var err error
 		if fetched {
@@ -130,7 +143,7 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 		if fetched && err == nil && s.phase == ciCandidateAfter && object.SHA == sha {
 			g.mergeObjects.put(targets[i].Repository, object)
 		}
-		stampDone(s)
+		stampDone(s, live)
 	}
 	branchPhase(ciCandidateAfter)
 	for i, s := range states {
@@ -140,7 +153,7 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 	}
 	out := make([]ciCandidateCohortResult, len(states))
 	for i, s := range states {
-		out[i] = ciCandidateCohortResult{Candidate: s.result, Err: s.err}
+		out[i] = ciCandidateCohortResult{Candidate: s.result, Err: s.err, faultBeforeStop: faultsBeforeStop[s]}
 	}
 	return out, nil
 }

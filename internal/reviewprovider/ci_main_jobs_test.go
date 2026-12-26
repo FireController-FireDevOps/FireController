@@ -160,3 +160,40 @@ func TestLatestMainJobRunsChecksUnknownAssociationOnlyForRequestedWorkflows(t *t
 		t.Fatalf("unrelated malformed run avoided structural validation: %+v, %v", got.Runs, err)
 	}
 }
+
+func TestCIMainJobProjectionPinsAttemptAndNeverInfersJobSuccess(t *testing.T) {
+	now := time.Now().UTC()
+	run := ActionsHeadRun{ID: 123, WorkflowID: 67, CheckSuiteID: 89, RunNumber: 9, RunAttempt: 2, RepositoryID: 99, Repository: "owner/repo", HeadSHA: candidateMerge, Event: "pull_request", Status: "in_progress", CreatedAt: now, UpdatedAt: now}
+	selector := CIMainJobSelector{WorkflowID: 67, Name: "Smoke"}
+	job := ActionsJob{ID: 80, CheckRunID: 81, Name: "Smoke", HeadSHA: run.HeadSHA, Status: "completed", StartedAt: now, CompletedAt: now}
+	for _, tc := range []struct {
+		name, conclusion, status string
+		staleAttempt, duplicate  bool
+		jobID                    int64
+	}{
+		{name: "successful completed job", conclusion: "success", status: "completed", jobID: 80},
+		{name: "failed completed job", conclusion: "failure", status: "completed", jobID: 80},
+		{name: "canceled completed job", conclusion: "cancelled", status: "completed", jobID: 80},
+		{name: "earlier attempt same run", conclusion: "success", staleAttempt: true, status: "not_observed"},
+		{name: "two jobs with the same exact name", conclusion: "success", duplicate: true, status: "not_observed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job.Conclusion = tc.conclusion
+			attempt := ActionsAttempt{State: "complete", Repository: run.Repository, RepositoryID: run.RepositoryID, HeadSHA: run.HeadSHA,
+				CheckSuiteID: run.CheckSuiteID, RunID: run.ID, RunNumber: run.RunNumber, WorkflowID: run.WorkflowID,
+				RunAttempt: run.RunAttempt, Event: run.Event, Status: run.Status, ObservedAt: now, Jobs: []ActionsJob{job}}
+			if tc.staleAttempt {
+				attempt.RunAttempt--
+			}
+			if tc.duplicate {
+				other := job
+				other.ID, other.CheckRunID = 82, 83
+				attempt.Jobs = append(attempt.Jobs, other)
+			}
+			got := projectCIMainJob(run, attempt, selector)
+			if got.Status != tc.status || got.JobID != tc.jobID || got.RunID != run.ID || got.RunAttempt != run.RunAttempt || got.CIMainJobSelector != selector {
+				t.Fatalf("unexpected informational job projection: %+v", got)
+			}
+		})
+	}
+}

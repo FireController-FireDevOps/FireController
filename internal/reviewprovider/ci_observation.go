@@ -67,25 +67,37 @@ func (g *GitHub) observeCI(ctx context.Context, target CITarget, gateRef string)
 	return g.observeCIWithInitialAuthority(ctx, target, gateRef, nil, time.Time{})
 }
 
-func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITarget, gateRef string, initial *RequiredCheckAuthority, started time.Time) (out CIObservation, err error) {
+func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITarget, gateRef string, initial *RequiredCheckAuthority, started time.Time) (CIObservation, error) {
+	return g.observeCIWithAuthorityReuse(ctx, target, gateRef, initial, started, false)
+}
+
+// An explicit earlier cohort authority must carry its own reuse flag. Named
+// watches supply a fresh initial read and retain their independent brackets.
+func (g *GitHub) observeCIWithAuthorityReuse(ctx context.Context, target CITarget, gateRef string, initial *RequiredCheckAuthority, started time.Time, reusedAuthority bool) (out CIObservation, err error) {
 	if ctx == nil || !validRepositorySelector(target.Repository) || target.RepositoryID <= 0 || !validPullNumber(target.PullNumber) || !lowerCISHA(target.HeadSHA) || !lowerCISHA(target.BaseSHA) || !validRequiredBranch(target.BaseRef) || !validRequiredBranch(gateRef) {
 		return CIObservation{}, invalidSelector()
 	}
 	out = CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: time.Now().UTC()}
+	if !started.IsZero() {
+		out.StartedAt = started
+	}
 	stage := "authority"
+	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
+	defer cancel()
 	defer func() {
 		out.ObservedAt = time.Now().UTC()
+		// The observation may return an explanatory nil-error result after
+		// cancellation. Only a completed read clears a fault streak. Check
+		// before our own deferred cancel; preserve classified provider faults.
+		if err != nil || ctx.Err() == nil {
+			recordCIRead(target, stage, err, out.ObservedAt)
+		}
 		if err != nil {
 			err = &ciCollectionError{stage: stage, cause: err}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
-	defer cancel()
-	if !started.IsZero() {
-		out.StartedAt = started
-	}
 	if initial == nil {
-		out.Authority, err = g.RequiredCheckAuthority(ctx, target.Repository, gateRef)
+		out.Authority, err, reusedAuthority = g.initialRequiredCheckAuthorityWithReuse(ctx, target.Repository, gateRef)
 	} else {
 		out.Authority = *initial
 		out.Authority.Checks = slices.Clone(initial.Checks)
@@ -97,8 +109,13 @@ func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITar
 		out.Reason = "ci_required_context_capacity"
 		return out, nil
 	}
+	// Ordinary observations retain independent, fresh immutable and mutable
+	// witnesses. Only the explicit optimized gate/cohort paths reuse commits.
 	stage = "candidate"
-	candidate, err := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
+	candidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, nil)
+	if err == nil {
+		candidate, err = g.provenPreviousBase(ctx, candidate)
+	}
 	out.Candidate, out.MergeState = &candidate, candidate.MergeState
 	if err != nil {
 		out.Reason = "ci_source_unavailable"
@@ -116,118 +133,33 @@ func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITar
 		}
 		return out, nil
 	}
-	if len(out.Authority.Checks) == 0 {
-		// Absence is proven by complete authority, not fabricated result facts.
-		assessment, assessErr := AssessRequiredCI(out.Authority, CIResultInventory{Repository: target.Repository, HeadSHA: target.HeadSHA}, ActionsHeadInventory{}, nil)
-		if assessErr != nil {
-			return out, assessErr
-		}
-		out.Assessment = assessment
-		out.State, out.Reason = assessment.State, assessment.Reason
-	} else {
-		if candidate.MergeState == "verified" {
-			stage = "merge_results"
-			merge, readErr := g.CIResults(ctx, target.Repository, candidate.MergeSHA)
-			if readErr != nil {
-				out.Reason = "ci_merge_results_unavailable"
-				return out, readErr
-			}
-			out.TestMergeResults = &merge
-			if len(merge.Checks) != 0 || len(merge.Statuses) != 0 {
-				out.SelectedCommitSHA, out.Selection, out.Results = candidate.MergeSHA, "test_merge", &merge
-			}
-		}
-		if out.Results == nil {
-			out.SelectedCommitSHA, out.Selection = target.HeadSHA, "head"
-			stage = "head_results"
-			results, readErr := g.CIResults(ctx, target.Repository, target.HeadSHA)
-			if readErr != nil {
-				out.Reason = "ci_results_unavailable"
-				return out, readErr
-			}
-			out.Results = &results
-		}
-		stage = "actions"
-		actions, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, out.SelectedCommitSHA)
-		if readErr != nil {
-			out.Reason = "ci_actions_unavailable"
-			return out, readErr
-		}
-		out.Actions = &actions
-		stage = "workflow_identity"
-		latest, readErr := LatestActionsRuns(actions)
-		if readErr != nil {
-			return out, readErr
-		}
-		relevant := relevantCIWorkflows(out.Authority.Checks, *out.Results, actions)
-		if len(relevant) > 16 {
-			out.Reason = "ci_workflow_capacity"
-			return out, nil
-		}
-		out.Attempts = []ActionsAttempt{}
-		for _, run := range latest.Runs {
-			if !relevant[run.WorkflowID] {
-				continue
-			}
-			stage = "attempt"
-			attempt, readErr := g.CurrentActionsAttempt(ctx, target.Repository, out.SelectedCommitSHA, run.CheckSuiteID)
-			if readErr != nil {
-				out.Reason = "ci_attempt_unavailable"
-				return out, readErr
-			}
-			out.Attempts = append(out.Attempts, attempt)
-		}
-		stage = "assessment"
-		assessment, assessErr := AssessRequiredCI(out.Authority, *out.Results, actions, out.Attempts)
-		if assessErr != nil {
-			return out, assessErr
-		}
-		out.Assessment = assessment
-		out.State, out.Reason = assessment.State, assessment.Reason
+	if err = g.collectCIBody(ctx, candidate, &out, &stage); err != nil {
+		return out, err
 	}
-	if out.State != "satisfied" && out.State != "not_required" {
-		return out, nil
+	if reusedAuthority && out.State == "failed" {
+		err = g.recheckFailedAuthority(ctx, gateRef, &out, &stage)
+		return out, err
 	}
-	// A green result is provisional until these independently bounded reads
-	// still agree. Status order is semantic: the provider's first context wins.
+	err = g.finishCIProof(ctx, gateRef, candidate, nil, &out, &stage)
+	return out, err
+}
+
+// A cached or earlier shared requirement could have been removed since it
+// was read. Retain the provisional assessment but do not emit a terminal
+// failure until the branch's independent authority read still matches.
+func (g *GitHub) recheckFailedAuthority(ctx context.Context, gateRef string, out *CIObservation, stage *string) error {
+	failedReason := out.Reason
 	out.State, out.Reason = "unproven", "ci_observation_changed"
-	stage = "authority_recheck"
-	authority, err := g.RequiredCheckAuthority(ctx, target.Repository, gateRef)
+	*stage = "authority_recheck"
+	authority, err := g.RequiredCheckAuthority(ctx, out.Target.Repository, gateRef)
 	if err != nil || !sameCIAuthority(out.Authority, authority) {
-		return out, err
-	}
-	stage = "candidate_recheck"
-	finalCandidate, err := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
-	if err != nil || !sameCICandidate(candidate, finalCandidate) || !matchesCITarget(finalCandidate, target) && !NonstrictHeadCICandidate(finalCandidate, target, out.Authority) {
-		return out, err
-	}
-	if out.Results != nil {
-		stage = "results_recheck"
-		results, readErr := g.CIResults(ctx, target.Repository, out.SelectedCommitSHA)
-		if readErr != nil || !sameCIResults(*out.Results, results) {
-			return out, readErr
-		}
-		stage = "actions_recheck"
-		actions, readErr := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, out.SelectedCommitSHA)
-		if readErr != nil || !sameCIActions(*out.Actions, actions) {
-			return out, readErr
-		}
-		if out.TestMergeResults != nil && out.Selection == "head" {
-			stage = "merge_results_recheck"
-			merge, readErr := g.CIResults(ctx, target.Repository, candidate.MergeSHA)
-			if readErr != nil || !sameCIResults(*out.TestMergeResults, merge) {
-				return out, readErr
-			}
-		}
+		return err
 	}
 	if ctx.Err() != nil {
-		return out, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
+		return providerTransportError(ctx, nil, false)
 	}
-	out.State, out.Reason = "satisfied", ""
-	if len(out.Authority.Checks) == 0 {
-		out.State = "not_required"
-	}
-	return out, nil
+	out.State, out.Reason = "failed", failedReason
+	return nil
 }
 
 // NonstrictHeadCICandidate permits only head CI under complete non-strict
@@ -257,7 +189,11 @@ func relevantCIWorkflows(required []RequiredCheck, results CIResultInventory, ac
 	relevant := map[int64]bool{}
 	for _, check := range results.Checks {
 		for _, need := range required {
-			if check.Name == need.Context && (need.AppID == 0 || check.AppID == need.AppID) && suites[check.SuiteID] > 0 {
+			name := check.Name
+			if check.IdentityName != "" {
+				name = check.IdentityName
+			}
+			if name == need.Context && (need.AppID == 0 || check.AppID == need.AppID) && suites[check.SuiteID] > 0 {
 				relevant[suites[check.SuiteID]] = true
 			}
 		}
@@ -283,7 +219,7 @@ func sameCIResults(a, b CIResultInventory) bool {
 func sameCIActions(a, b ActionsHeadInventory) bool {
 	a.ObservedAt, b.ObservedAt = time.Time{}, time.Time{}
 	a.Runs, b.Runs = slices.Clone(a.Runs), slices.Clone(b.Runs)
-	// Branch attribution is only used by the watched-branch health read.
+	// Branch attribution is only used by watched-branch health; named-pull attribution is only used by the named watch.
 	for i := range a.Runs {
 		a.Runs[i].HeadBranch = ""
 		a.Runs[i].namedPull = namedRunPull{}

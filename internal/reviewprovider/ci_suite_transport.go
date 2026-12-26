@@ -34,8 +34,7 @@ func (g *GitHub) boundedWitnessGraphQLPage(ctx context.Context, body []byte, met
 		_, _, err := beginGitHubRead(ctx, "/graphql", time.Now(), g.httpClient.Timeout)
 		return nil, nil, 0, err
 	}
-	if err := g.admitRead(ctx); err != nil {
-		g.quota.observe(ctx, time.Now(), "/graphql", nil, false, true)
+	if err := g.checkSourceReadGate(ctx, "/graphql"); err != nil {
 		return nil, nil, 0, err
 	}
 	if err := g.quota.suiteGraphQLReadGate(time.Now()); err != nil {
@@ -61,7 +60,7 @@ func (g *GitHub) boundedWitnessGraphQLPage(ctx context.Context, body []byte, met
 	defer func() { finish(resultErr) }()
 	phase := "headers"
 	defer func() { g.quota.observeReadCompletion(ctx, time.Now(), "/graphql", started, phase, resultErr) }()
-	response, err := g.httpClient.Do(request.WithContext(requestCtx))
+	response, err := doGitHubRead(g.httpClient, request, requestCtx)
 	g.quota.observe(ctx, time.Now(), "/graphql", response, false, false)
 	var costHeader http.Header
 	var costBody []byte
