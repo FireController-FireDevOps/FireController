@@ -44,11 +44,6 @@ type summaryReplacement struct {
 	Title               string `json:"title"`
 	Body                string `json:"body"`
 }
-type summaryPage struct {
-	Items   []SummaryRevision `json:"items"`
-	Cursor  string            `json:"cursor,omitempty"`
-	HasMore bool              `json:"has_more"`
-}
 
 func validSummary(title, body string) bool {
 	if title == "" && body == "" {
@@ -165,29 +160,8 @@ func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, j
 	return core.AppendEvent(ctx, tx, scope, "job.summary_replaced", id, revision, map[string]any{"job_id": id, "summary_revision": revision})
 }
 
-func getSummary(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		var out Summary
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			out, err = ReadSummary(ctx, tx, scope.ProjectID, r.PathValue("job_id"))
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, out)
-	}
+func getSummary(ctx context.Context, tx *sql.Tx, project string, r *http.Request) (Summary, error) {
+	return ReadSummary(ctx, tx, project, r.PathValue("job_id"))
 }
 
 func replaceSummary(store *core.Store) http.HandlerFunc {
@@ -253,75 +227,16 @@ func replaceSummary(store *core.Store) http.HandlerFunc {
 }
 
 func summaryHistory(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
+	const query = `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=?`
+	return jobRecordHistory(store, "job-summary", "revision", query, func(rows *sql.Rows, item *SummaryRevision, jobRevision int64) (int64, error) {
+		if err := rows.Scan(&item.JobID, &item.JobRevision, &item.Revision, &item.Title, &item.Body, &item.ActorID, &item.WorkerID, &item.CreatedAt); err != nil {
+			return 0, err
 		}
-		if _, err = core.QueryKeys(r, "invalid_query", "limit", "cursor"); err != nil {
-			core.WriteError(w, err)
-			return
+		if !validSummaryRevision(*item, jobRevision) {
+			return 0, summaryUnavailable()
 		}
-		limit, err := core.PageLimit(r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		id := r.PathValue("job_id")
-		filter := "job-summary:" + scope.ProjectID + ":" + id + ":revision-desc"
-		before, err := progressCursor(store, scope, filter, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		out := summaryPage{Items: make([]SummaryRevision, 0, limit)}
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			current, err := readJob(ctx, tx, scope.ProjectID, id)
-			if err != nil {
-				return err
-			}
-			query := `SELECT job_id,job_revision,revision,title,body,actor_id,worker_id,created_at FROM job_summary_history WHERE project_id=? AND job_id=?`
-			args := []any{scope.ProjectID, id}
-			if before > 0 {
-				query += ` AND revision<?`
-				args = append(args, before)
-			}
-			query += ` ORDER BY revision DESC LIMIT ?`
-			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				if len(out.Items) == limit {
-					out.HasMore = true
-					break
-				}
-				var item SummaryRevision
-				if err := rows.Scan(&item.JobID, &item.JobRevision, &item.Revision, &item.Title, &item.Body, &item.ActorID, &item.WorkerID, &item.CreatedAt); err != nil {
-					return err
-				}
-				if !validSummaryRevision(item, current.Revision) {
-					return summaryUnavailable()
-				}
-				out.Items = append(out.Items, item)
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if out.HasMore {
-				out.Cursor = store.Cursor(scope, filter, strconv.FormatInt(out.Items[len(out.Items)-1].Revision, 10))
-			}
-			return nil
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		writeProgressJSON(w, out, maxProgressHistory)
-	}
+		return item.Revision, nil
+	})
 }
 func getSummaryRevision(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

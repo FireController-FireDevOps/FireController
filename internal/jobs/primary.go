@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -38,11 +37,6 @@ type primaryJobEntry struct {
 	ActorWorkerID string `json:"actor_worker_id"`
 	Reason        string `json:"reason"`
 	CreatedAt     string `json:"created_at"`
-}
-type primaryJobPage struct {
-	Items   []primaryJobEntry `json:"items"`
-	Cursor  string            `json:"cursor,omitempty"`
-	HasMore bool              `json:"has_more"`
 }
 
 func validPrimaryID(value string) bool {
@@ -104,37 +98,6 @@ func readPrimaryJob(ctx context.Context, tx *sql.Tx, project, worker string) (pr
 		}
 	}
 	return value, nil
-}
-func getPrimaryJob(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		worker := r.PathValue("worker_id")
-		if !validPrimaryID(worker) {
-			core.WriteError(w, core.Fail("validation_failed", "Select a valid worker identity.", 400))
-			return
-		}
-		var result primaryJob
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-				return err
-			}
-			result, err = readPrimaryJob(ctx, tx, scope.ProjectID, worker)
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, result)
-	}
 }
 func replacePrimaryJob(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -245,73 +208,11 @@ func clearReassignedPrimary(ctx context.Context, tx *sql.Tx, scope core.Scope, c
 	return err
 }
 func primaryJobHistory(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
+	const query = `SELECT worker_id,revision,COALESCE(job_id,''),actor_id,actor_worker_id,reason,created_at FROM worker_primary_job_history WHERE project_id=? AND worker_id=?`
+	return workerHistory(store, "worker-primary-job", query, func(rows *sql.Rows, entry *primaryJobEntry) (int64, error) {
+		if err := rows.Scan(&entry.WorkerID, &entry.Revision, &entry.JobID, &entry.ActorID, &entry.ActorWorkerID, &entry.Reason, &entry.CreatedAt); err != nil {
+			return 0, err
 		}
-		if _, err = core.QueryKeys(r, "invalid_query", "limit", "cursor"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		worker := r.PathValue("worker_id")
-		if !validPrimaryID(worker) {
-			core.WriteError(w, core.Fail("validation_failed", "Select a valid worker identity.", 400))
-			return
-		}
-		limit, err := core.PageLimit(r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		filter := "worker-primary-job:" + scope.ProjectID + ":" + worker + ":revision-desc"
-		before, err := progressCursor(store, scope, filter, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		result := primaryJobPage{Items: make([]primaryJobEntry, 0, limit)}
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-				return err
-			}
-			query := `SELECT worker_id,revision,COALESCE(job_id,''),actor_id,actor_worker_id,reason,created_at FROM worker_primary_job_history WHERE project_id=? AND worker_id=?`
-			args := []any{scope.ProjectID, worker}
-			if before > 0 {
-				query += ` AND revision<?`
-				args = append(args, before)
-			}
-			query += ` ORDER BY revision DESC LIMIT ?`
-			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				if len(result.Items) == limit {
-					result.HasMore = true
-					break
-				}
-				var entry primaryJobEntry
-				if err = rows.Scan(&entry.WorkerID, &entry.Revision, &entry.JobID, &entry.ActorID, &entry.ActorWorkerID, &entry.Reason, &entry.CreatedAt); err != nil {
-					return err
-				}
-				result.Items = append(result.Items, entry)
-			}
-			if err = rows.Err(); err != nil {
-				return err
-			}
-			if result.HasMore {
-				result.Cursor = store.Cursor(scope, filter, strconv.FormatInt(result.Items[len(result.Items)-1].Revision, 10))
-			}
-			return nil
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		writeProgressJSON(w, result, maxProgressHistory)
-	}
+		return entry.Revision, nil
+	})
 }

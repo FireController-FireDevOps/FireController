@@ -1,13 +1,11 @@
 package jobs
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"strconv"
 
-	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -32,11 +30,6 @@ type fullUpdate struct {
 	Evidence    []string `json:"evidence"`
 	CreatedAt   string   `json:"created_at"`
 }
-type updatePage struct {
-	Items   []fullUpdate `json:"items"`
-	Cursor  string       `json:"cursor,omitempty"`
-	HasMore bool         `json:"has_more"`
-}
 
 func validateUpdate(req updateRequest) error {
 	if req.ExpectedJobRevision < 1 {
@@ -58,75 +51,17 @@ func validateUpdate(req updateRequest) error {
 	return nil
 }
 func updateHistory(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
+	const query = `SELECT id,project_id,job_id,job_revision,sequence,actor_id,worker_id,body,evidence_json,created_at FROM job_updates WHERE project_id=? AND job_id=?`
+	return jobRecordHistory(store, "job-updates", "sequence", query, func(rows *sql.Rows, item *fullUpdate, _ int64) (int64, error) {
+		var evidence string
+		if err := rows.Scan(&item.ID, &item.ProjectID, &item.JobID, &item.JobRevision, &item.Sequence, &item.ActorID, &item.WorkerID, &item.Body, &evidence, &item.CreatedAt); err != nil {
+			return 0, err
 		}
-		if _, err = core.QueryKeys(r, "invalid_query", "limit", "cursor"); err != nil {
-			core.WriteError(w, err)
-			return
+		if strictjson.Decode([]byte(evidence), &item.Evidence) != nil || item.Evidence == nil || validateUpdate(updateRequest{ExpectedJobRevision: item.JobRevision, Body: item.Body, Evidence: item.Evidence}) != nil {
+			return 0, core.Fail("storage_unavailable", "Stored job update is unavailable.", http.StatusInternalServerError)
 		}
-		limit, err := core.PageLimit(r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		jobID := r.PathValue("job_id")
-		filter := "job-updates:" + scope.ProjectID + ":" + jobID + ":sequence-desc"
-		before, err := progressCursor(store, scope, filter, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		response := updatePage{Items: make([]fullUpdate, 0, limit)}
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := readJob(ctx, tx, scope.ProjectID, jobID); err != nil {
-				return err
-			}
-			query := `SELECT id,project_id,job_id,job_revision,sequence,actor_id,worker_id,body,evidence_json,created_at FROM job_updates WHERE project_id=? AND job_id=?`
-			args := []any{scope.ProjectID, jobID}
-			if before > 0 {
-				query += ` AND sequence<?`
-				args = append(args, before)
-			}
-			query += ` ORDER BY sequence DESC LIMIT ?`
-			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				if len(response.Items) == limit {
-					response.HasMore = true
-					break
-				}
-				var item fullUpdate
-				var evidence string
-				if err = rows.Scan(&item.ID, &item.ProjectID, &item.JobID, &item.JobRevision, &item.Sequence, &item.ActorID, &item.WorkerID, &item.Body, &evidence, &item.CreatedAt); err != nil {
-					return err
-				}
-				if strictjson.Decode([]byte(evidence), &item.Evidence) != nil || item.Evidence == nil || validateUpdate(updateRequest{ExpectedJobRevision: item.JobRevision, Body: item.Body, Evidence: item.Evidence}) != nil {
-					return core.Fail("storage_unavailable", "Stored job update is unavailable.", http.StatusInternalServerError)
-				}
-				response.Items = append(response.Items, item)
-			}
-			if err = rows.Err(); err != nil {
-				return err
-			}
-			if response.HasMore {
-				response.Cursor = store.Cursor(scope, filter, strconv.FormatInt(response.Items[len(response.Items)-1].Sequence, 10))
-			}
-			return nil
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		writeProgressJSON(w, response, maxProgressHistory)
-	}
+		return item.Sequence, nil
+	})
 }
 func progressCursor(store *core.Store, scope core.Scope, filter string, r *http.Request) (int64, error) {
 	value, err := store.ParseCursor(scope, filter, r.URL.Query().Get("cursor"))

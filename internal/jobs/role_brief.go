@@ -46,33 +46,6 @@ func readRoleBrief(ctx context.Context, tx *sql.Tx, project, worker string) (rol
 	return result, nil
 }
 
-func getRoleBrief(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		worker, ok := wakeLocationWorker(w, r)
-		if !ok {
-			return
-		}
-		var result roleBrief
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-				return err
-			}
-			result, err = readRoleBrief(ctx, tx, scope.ProjectID, worker)
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, result)
-	}
-}
-
 func replaceRoleBrief(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)
@@ -80,7 +53,7 @@ func replaceRoleBrief(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		worker, ok := wakeLocationWorker(w, r)
+		worker, ok := workerTarget(w, r)
 		if !ok {
 			return
 		}

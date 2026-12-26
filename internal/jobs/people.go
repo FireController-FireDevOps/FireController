@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
@@ -61,26 +60,9 @@ func projectPeople(ctx context.Context, tx *sql.Tx, project string, limit int) (
 	return out, rows.Err()
 }
 
-func listPeople(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err == nil {
-			_, err = core.QueryKeys(r, "invalid_query")
-		}
-		out := peopleList{ProjectID: scope.ProjectID}
-		if err == nil {
-			err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-				var err error
-				out.Items, err = projectPeople(ctx, tx, scope.ProjectID, peopleListed)
-				return err
-			})
-		}
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, out)
-	}
+func listPeople(ctx context.Context, tx *sql.Tx, project string, _ *http.Request) (peopleList, error) {
+	items, err := projectPeople(ctx, tx, project, peopleListed)
+	return peopleList{ProjectID: project, Items: items}, err
 }
 
 // findPerson finds someone on the project by name or ID. A refusal names who is
