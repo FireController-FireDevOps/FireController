@@ -1,4 +1,4 @@
-import { readDraft, saveDraft, useBrowserDraft } from './browser-drafts';
+import { type DraftOwner, draftConfirmation, readDraft, saveDraft, useBrowserDraft } from './browser-drafts';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -58,6 +58,7 @@ export class BrowserActionMemory {
     input: T,
     execute: (input: T, key: string, signal: AbortSignal) => Promise<R>,
     signal: AbortSignal,
+    owner?: DraftOwner,
   ): Promise<R> {
     let action = this.get<T>(slot);
     if (action?.running) return action.promise as Promise<R>;
@@ -69,6 +70,7 @@ export class BrowserActionMemory {
       this.actions.set(slot, action);
     }
     const retained = action;
+    const confirmDraft = draftConfirmation(owner, slot);
     retained.running = true;
     retained.error = undefined;
     this.changed();
@@ -77,6 +79,7 @@ export class BrowserActionMemory {
       .then(
         (value) => {
           retained.running = false;
+          confirmDraft?.();
           this.actions.delete(slot);
           this.changed();
           return value;
@@ -336,6 +339,7 @@ export function useBrowserAction<T, R>(
       input,
       execute,
       outlivesView ? session.controller.signal : signalFor(session, controller.current.signal),
+      session.binding,
     );
     try {
       const result = await pending;
@@ -394,7 +398,7 @@ export function MessageComposer({
   const worker = sender.worker_id;
   const slot = JSON.stringify([worker, 'send', reply?.id ?? 'new']);
   const [open, setOpen] = useState(() => Boolean(readDraft(session.binding, slot)));
-  const [recipient, setRecipient] = useBrowserDraft(session.binding, slot + '-recipient');
+  const [recipient, setRecipient] = useState(() => readDraft(session.binding, slot + '-recipient'));
   const [body, setBody] = useBrowserDraft(session.binding, slot);
   const [savedRecipient, setSavedRecipient] = useState('');
   const [workerNotice, setWorkerNotice] = useState('');
@@ -411,7 +415,6 @@ export function MessageComposer({
     async (receipt) => {
       setOpen(true);
       setBody('');
-      saveDraft(session.binding, slot + '-recipient', '');
       setSavedRecipient(recipient);
       setWorkerNotice(receipt.worker_notice?.message ?? '');
       await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] });
@@ -449,7 +452,10 @@ export function MessageComposer({
               Recipient worker ID
               <input
                 value={input?.recipient ?? recipient}
-                onChange={(event) => setRecipient(event.target.value)}
+                onChange={(event) => {
+                  setRecipient(event.target.value);
+                  saveDraft(session.binding, slot + '-recipient', event.target.value);
+                }}
                 disabled={action.locked}
                 required
                 maxLength={128}
