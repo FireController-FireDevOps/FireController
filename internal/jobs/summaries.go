@@ -256,9 +256,6 @@ func getSummaryRevision(store *core.Store) http.HandlerFunc {
 		}
 		var out SummaryRevision
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := readJob(ctx, tx, scope.ProjectID, r.PathValue("job_id")); err != nil {
-				return err
-			}
 			var err error
 			out, err = ReadSummaryRevision(ctx, tx, scope.ProjectID, r.PathValue("job_id"), revision)
 			return err
