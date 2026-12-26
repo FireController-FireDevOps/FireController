@@ -48,10 +48,13 @@ type githubDispatchContext struct {
 }
 
 func (c githubDispatchContext) Value(key any) any {
-	if value := c.Context.Value(key); value != nil {
+	// A collection may refine an inherited caller value. WithoutCancel
+	// hides its cancellation bookkeeping from context.Cause and children,
+	// which must continue to observe the actual request budget/lifetime.
+	if value := c.values.Value(key); value != nil {
 		return value
 	}
-	return c.values.Value(key)
+	return c.Context.Value(key)
 }
 
 func (g *GitHub) checkSourceReadGate(ctx context.Context, path string) error {
@@ -107,7 +110,7 @@ func beginGitHubRead(ctx context.Context, path string, started time.Time, limit 
 	}
 	deadline, hasDeadline := ctx.Deadline()
 	remaining := deadline.Sub(started)
-	return githubDispatchContext{requestCtx, ctx}, func(err error) {
+	return githubDispatchContext{requestCtx, context.WithoutCancel(ctx)}, func(err error) {
 		stop()
 		cancel()
 		elapsed := time.Since(started)
