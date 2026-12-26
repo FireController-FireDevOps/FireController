@@ -362,7 +362,7 @@ func (c *Client) ProjectMapEditorial(ctx context.Context, options PageOptions) (
 		options.Limit = 5
 	}
 	if options.Limit < 1 || options.Limit > 10 || options.Cursor != "" && !validOpaqueCursor(options.Cursor) {
-		return Page[ProjectMapEntry]{}, validation()
+		return Page[ProjectMapEntry]{}, fail("validation_failed", "The editorial read requires valid bounded pagination options.", "Use a limit from 1 to 10 and only a valid editorial cursor.", 400)
 	}
 	q, err := pageQuery(options)
 	if err != nil {
