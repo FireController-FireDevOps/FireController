@@ -4,7 +4,7 @@ package core
 
 import "os"
 
-func writeOut(*os.File) (stop func()) { return func() {} }
+func writeOut(*os.File) (stop func() error) { return func() error { return nil } }
 
 // DropCached gives back the memory that caches a file's written pages, where
 // the system offers that.

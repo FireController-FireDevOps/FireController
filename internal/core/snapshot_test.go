@@ -211,9 +211,44 @@ func TestWriteOutLeavesAGrowingFileUnchanged(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	stop()
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
 	got, err := os.ReadFile(file.Name())
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("write-out changed the file: %v", err)
+	}
+}
+
+func TestSnapshotRejectsObservedWritebackFailure(t *testing.T) {
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	parent := filepath.Join(t.TempDir(), "staging")
+	if err = os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(parent, "failed.sqlite")
+	stopCalled := false
+	err = snapshotDatabase(t.Context(), store.db, destination, func(file *os.File) func() error {
+		return func() error {
+			stopCalled = true
+			if info, err := file.Stat(); err != nil || info.Size() == 0 {
+				t.Fatalf("VACUUM did not produce a snapshot: %v", err)
+			}
+			if err := file.Sync(); err != nil {
+				t.Fatalf("fixture final sync did not succeed: %v", err)
+			}
+			return errors.New("previous writeback error")
+		}
+	})
+	var failure *Error
+	if !stopCalled || !errors.As(err, &failure) || failure.Code != "backup_unavailable" {
+		t.Fatalf("snapshot accepted observed writeback failure: stopCalled=%t err=%v", stopCalled, err)
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		t.Fatal("failed snapshot retained its partial destination", err)
 	}
 }

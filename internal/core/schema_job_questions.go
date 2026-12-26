@@ -125,16 +125,27 @@ var PeopleStep = []string{
 	`UPDATE user_logins SET user_id=(SELECT s.user_id FROM split_logins s WHERE s.principal_id=user_logins.principal_id) WHERE principal_id IN (SELECT principal_id FROM split_logins)`,
 	`UPDATE user_devices SET user_id=(SELECT s.user_id FROM split_logins s WHERE s.principal_id=user_devices.principal_id) WHERE principal_id IN (SELECT principal_id FROM split_logins)`,
 	`DROP TABLE split_logins`,
-	`CREATE TEMP TABLE new_names AS WITH RECURSIVE
+	// Index the original names and stop scanning suffixes for each base as
+	// soon as that base has enough free ones. Each occupied name can block
+	// at most one candidate across all bases (the final decimal suffix).
+	`CREATE TEMP TABLE occupied_names(name TEXT PRIMARY KEY) WITHOUT ROWID`,
+	`INSERT INTO occupied_names SELECT DISTINCT lower(name) FROM users`,
+	`CREATE TEMP TABLE new_names(id TEXT PRIMARY KEY,name TEXT NOT NULL) WITHOUT ROWID`,
+	`INSERT INTO new_names WITH RECURSIVE
 	 ranked AS (SELECT id,rowid AS place,name,row_number() OVER (PARTITION BY lower(name) ORDER BY rowid) AS n FROM users),
 	 again AS (SELECT id,place,CASE WHEN length(CAST(name AS BLOB))<=72 THEN name ELSE rtrim(substr(name,1,18)) END AS base FROM ranked WHERE n>1 OR lower(name)='everyone'),
 	 placed AS (SELECT id,base,row_number() OVER (PARTITION BY lower(base) ORDER BY place) AS k FROM again),
-	 numbers(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM numbers WHERE n<=2*(SELECT count(*) FROM users)),
-	 free AS (SELECT b.base,n,row_number() OVER (PARTITION BY b.base ORDER BY n) AS k FROM (SELECT DISTINCT lower(base) AS base FROM again) b,numbers
-	  WHERE NOT EXISTS(SELECT 1 FROM users u WHERE lower(u.name)=b.base||' '||n))
-	 SELECT p.id,p.base||' '||f.n AS name FROM placed p JOIN free f ON f.base=lower(p.base) AND f.k=p.k`,
+	 wanted AS (SELECT lower(base) AS base,count(*) AS needed FROM again GROUP BY lower(base)),
+	 candidates(base,needed,n,k,available) AS (
+	  SELECT base,needed,1,0,0 FROM wanted
+	  UNION ALL
+	  SELECT c.base,c.needed,c.n+1,c.k+(o.name IS NULL),o.name IS NULL
+	  FROM candidates c LEFT JOIN occupied_names o ON o.name=c.base||' '||(c.n+1)
+	  WHERE c.k<c.needed
+	 )
+	 SELECT p.id,p.base||' '||f.n FROM placed p JOIN candidates f ON f.base=lower(p.base) AND f.k=p.k AND f.available=1`,
 	`UPDATE users SET name=(SELECT n.name FROM new_names n WHERE n.id=users.id) WHERE id IN (SELECT id FROM new_names)`,
-	`DROP TABLE new_names`,
+	`DROP TABLE new_names`, `DROP TABLE occupied_names`,
 	`CREATE TEMP TABLE old_questions AS SELECT * FROM job_questions`,
 	`CREATE TEMP TABLE old_replies AS SELECT * FROM job_question_replies`,
 	`CREATE TEMP TABLE old_pushes AS SELECT * FROM question_pushes`,
@@ -145,7 +156,7 @@ var PeopleStep = []string{
 	jobRequestersTableSQL,
 	`INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,taken_by,question,detail,options_json,recommended,held_step,blocker_id,state,withdraw_reason,revision,created_at,updated_at)
 	 SELECT q.project_id,q.id,q.job_id,q.worker_id,q.actor_id,CASE WHEN q.state IN ('open','replied') THEN NULL ELSE q.user_id END,
-	 (SELECT coalesce((SELECT l.user_id FROM user_logins l WHERE l.principal_id=r.actor_id),r.user_id) FROM old_replies r WHERE r.project_id=q.project_id AND r.question_id=q.id AND r.writer='user' ORDER BY r.sequence DESC LIMIT 1),
+	 (SELECT coalesce((SELECT l.user_id FROM user_logins l WHERE l.principal_id=r.actor_id),r.user_id) FROM old_replies r WHERE r.project_id=q.project_id AND r.question_id=q.id AND r.writer='user' ORDER BY r.sequence ASC LIMIT 1),
 	 q.question,q.detail,q.options_json,q.recommended,q.held_step,q.blocker_id,q.state,q.withdraw_reason,q.revision,q.created_at,q.updated_at FROM old_questions q`,
 	`INSERT INTO job_question_replies(sequence,project_id,question_id,writer,user_id,worker_id,actor_id,body,message_id,created_at)
 	 SELECT sequence,project_id,question_id,writer,CASE writer WHEN 'user' THEN coalesce((SELECT l.user_id FROM user_logins l WHERE l.principal_id=actor_id),user_id) ELSE '' END,worker_id,actor_id,body,message_id,created_at FROM old_replies`,

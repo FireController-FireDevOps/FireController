@@ -105,9 +105,6 @@ func WriteError(w http.ResponseWriter, err error) {
 	if !errors.As(err, &failure) {
 		failure = &Error{Code: "internal_error", Message: "The operation could not be completed.", Status: 500}
 	}
-	if failure.Code == "overloaded" && failure.Status == http.StatusServiceUnavailable {
-		observeOverloadedResponse(w, err)
-	}
 	if w.Header().Get("X-Request-ID") == "" {
 		w.Header().Set("X-Request-ID", NewID("request"))
 	}
@@ -130,6 +127,9 @@ func WriteError(w http.ResponseWriter, err error) {
 			w.Header().Set("X-Request-ID", requestID)
 			data, _ = json.Marshal(envelope{fallback, requestID})
 		}
+	}
+	if failure.Code == "overloaded" && status == http.StatusServiceUnavailable {
+		observeOverloadedResponse(w, err)
 	}
 	logMutationOverload(err, requestID)
 	writeJSONBytes(w, status, data)
