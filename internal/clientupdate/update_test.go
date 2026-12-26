@@ -62,7 +62,7 @@ func newRelease(revision string) *release {
 	head := "#!/bin/sh\n# revision " + revision + "\n"
 	return &release{revision: revision, programs: map[string]string{
 		"fc":      head + `case "$*" in version) echo '{"source_revision":"` + revision + `"}';; *doctor) echo '{"verified":true}';; *) exit 2;; esac` + "\n",
-		"fcmcp":   head + `read -r request && echo '{"jsonrpc":"2.0","id":1,"result":{}}'` + "\n",
+		"fcmcp":   head + `read -r request && echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}'` + "\n",
 		"fc-wake": head + `test "$1" = -verify && echo '{"source_revision":"` + revision + `"}'` + "\n",
 	}}
 }
@@ -310,7 +310,11 @@ func TestBadReleaseLeavesTheMachineAsItWas(t *testing.T) {
 		"entry outside":         func(r *release) { r.entries = []tar.Header{{Name: "../outside", Typeflag: tar.TypeReg}} },
 		"fc does not start":     func(r *release) { r.programs["fc"] = broken },
 		"fcmcp does not answer": func(r *release) { r.programs["fcmcp"] = broken },
-		"fc-wake refuses":       func(r *release) { r.programs["fc-wake"] = broken },
+		"fcmcp null result": func(r *release) {
+			r.programs["fcmcp"] = "#!/bin/sh\nread -r request && echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":null}'\n"
+		},
+		"fcmcp exits after replying": func(r *release) { r.programs["fcmcp"] += "exit 5\n" },
+		"fc-wake refuses":            func(r *release) { r.programs["fc-wake"] = broken },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)

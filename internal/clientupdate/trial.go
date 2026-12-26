@@ -115,15 +115,28 @@ func tryHandshake(ctx context.Context, program string, args []string) error {
 		return err
 	}
 	_, writeErr := input.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"firecontroller-client-update","version":"1"}}}` + "\n"))
+	// A child inheriting stdout must not keep the trial blocked after timeout.
+	stop := context.AfterFunc(ctx, func() { _ = output.Close() })
 	line, readErr := bufio.NewReader(output).ReadBytes('\n')
+	stop()
 	_ = input.Close()
 	waitErr := command.Wait()
 	var reply struct {
-		ID     int             `json:"id"`
-		Result json.RawMessage `json:"result"`
+		JSONRPC string          `json:"jsonrpc"`
+		ID      int             `json:"id"`
+		Error   json.RawMessage `json:"error"`
+		Result  struct {
+			ProtocolVersion string                     `json:"protocolVersion"`
+			Capabilities    map[string]json.RawMessage `json:"capabilities"`
+			ServerInfo      struct {
+				Name string `json:"name"`
+			} `json:"serverInfo"`
+		} `json:"result"`
 	}
-	if json.Unmarshal(line, &reply) == nil && reply.ID == 1 && len(reply.Result) > 0 {
+	if writeErr == nil && readErr == nil && waitErr == nil && ctx.Err() == nil &&
+		json.Unmarshal(line, &reply) == nil && reply.JSONRPC == "2.0" && reply.ID == 1 && reply.Error == nil &&
+		reply.Result.ProtocolVersion != "" && reply.Result.Capabilities != nil && reply.Result.ServerInfo.Name != "" {
 		return nil
 	}
-	return trialFailure(ctx, errors.Join(errors.New("no reply"), writeErr, readErr, waitErr), problem.String())
+	return trialFailure(ctx, errors.Join(errors.New("no successful initialize reply"), writeErr, readErr, waitErr), problem.String())
 }
