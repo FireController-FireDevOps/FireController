@@ -418,15 +418,13 @@ func TestCIReadFaultsPreviousBaseAccountFailureOriginRecordedOnce(t *testing.T) 
 				}
 				if path, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/repo/compare/"); ok {
 					n := compares.Add(1)
-					if !final || n > 2 {
+					if !final || n > 4 {
 						refused.Store(true)
 						w.WriteHeader(http.StatusForbidden)
 						return true
 					}
 					base, _, _ := strings.Cut(path, "...")
-					_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
-						"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
-						"merge_base_commit": map[string]any{"sha": base}})
+					writeSharedMergeBase(w, base)
 					return true
 				}
 				return false

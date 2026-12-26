@@ -157,6 +157,18 @@ func TestPreparedPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
 	}
 }
 
+// writeSharedMergeBase answers a comparison from base when every base shares
+// one merge base with the head, which takes four reads to prove.
+func writeSharedMergeBase(w http.ResponseWriter, base string) {
+	common, behind := strings.Repeat("8", 40), 1
+	if base == common {
+		behind = 0
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"ahead_by": 1, "behind_by": behind,
+		"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
+		"merge_base_commit": map[string]any{"sha": common}})
+}
+
 func TestOrdinaryPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
 	for _, collector := range []string{"required", "gate"} {
 		for _, final := range []bool{false, true} {
@@ -176,16 +188,14 @@ func TestOrdinaryPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
 						return true
 					}
 					if path, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/repo/compare/"); ok {
-						if n := compares.Add(1); !final || n > 2 {
+						if n := compares.Add(1); !final || n > 4 {
 							refused.Store(true)
 							w.Header().Set("Retry-After", "120")
 							w.WriteHeader(http.StatusTooManyRequests)
 							return true
 						}
 						base, _, _ := strings.Cut(path, "...")
-						_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
-							"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
-							"merge_base_commit": map[string]any{"sha": base}})
+						writeSharedMergeBase(w, base)
 						return true
 					}
 					return false
