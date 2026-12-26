@@ -294,3 +294,23 @@ func TestFullCIRerunRefusalKeepsLabelForCleanup(t *testing.T) {
 		t.Fatalf("lost label or retry: %+v", calls)
 	}
 }
+
+func TestFullCIReopenStopsOverdueNotice(t *testing.T) {
+	f, _ := fullCIQueueFixture(t, 2)
+	target := FullCITarget{ProjectID: attemptProject, PullNumber: 2, Head: strings.Repeat("a", 40), Status: "Full CI", Label: "full-ci"}
+	c := fullCICandidate{target: target}
+	f.e.recordFullCI(c, FullCIOutcome{Outcome: "started", State: "pending"}, nil, io.Discard)
+	overdue := time.Now().Add(5 * time.Hour)
+	if len(fullCIBlocked(overdue)) != 1 {
+		t.Fatal("missing overdue report before reopening")
+	}
+	f.e.recordFullCI(c, FullCIOutcome{Outcome: "unlabelled", State: "pending"}, nil, io.Discard)
+	if got := fullCIBlocked(overdue); len(got) != 0 {
+		t.Fatalf("reopened PR still reported: %+v", got)
+	}
+	restacks.mu.Lock()
+	defer restacks.mu.Unlock()
+	if fullCI.last[fullCIKey(attemptProject, 2, target.Head, target.Status)].startedAt.IsZero() {
+		t.Fatal("lost rerun guard")
+	}
+}

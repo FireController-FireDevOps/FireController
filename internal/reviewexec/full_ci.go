@@ -366,7 +366,14 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 		}
 	case "unlabelled":
 		delete(fullCI.labelled, pull)
-		if outcome.State != "pending" {
+		// A reopened review no longer owes a run. Preserve startedAt
+		// so closing it again cannot rerun the same head twice.
+		record.eligibleSince = time.Time{}
+		switch outcome.State {
+		case "pending":
+		case "":
+			record.outcome = "no_status"
+		default:
 			record.outcome = "not_pending"
 		}
 	case "stale_merge":
@@ -393,7 +400,7 @@ func fullCIBlocked(now time.Time) []BlockedPull {
 		}
 		var text string
 		switch {
-		case record.outcome == "not_pending" || record.outcome == "no_status":
+		case record.outcome == "not_pending" || record.outcome == "no_status" || record.outcome == "unlabelled":
 			continue
 		case record.startedAt.IsZero() && !record.eligibleSince.IsZero() && now.Sub(record.eligibleSince) >= fullCIStartOverdue:
 			why := "its newest CI run on this head has not finished, or there is none"
