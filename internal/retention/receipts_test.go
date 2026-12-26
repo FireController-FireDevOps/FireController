@@ -96,3 +96,56 @@ func TestReceiptRetentionReopensExpiredMutationKey(t *testing.T) {
 		t.Fatalf("expired key was not a new authorized request: calls=%d response=%s err=%v", calls, fresh, err)
 	}
 }
+
+func TestReceiptRetentionPreservesAutoEnrollmentAcrossRetirement(t *testing.T) {
+	ctx := t.Context()
+	store, err := core.Open(ctx, filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cutoff := time.Now().UTC()
+	at := core.ReceiptTimestamp(cutoff.Add(-time.Hour))
+	for _, q := range []string{
+		`INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'test/retention')`,
+		`INSERT INTO review_snapshots VALUES('p','snapshot',1,1,'fixture','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',printf('%064d',1))`,
+		`INSERT INTO review_pull_versions(project_id,number,version_revision,title,state,head_sha,base_ref,base_sha,ci_state,mergeability,complete,run_count,attempt_count,recent_runs_json,latest_attempts_json)
+ VALUES('p',7,1,'current','open',printf('%040d',1),'main',printf('%040d',2),'','',0,0,0,'[]','[]')`,
+		`INSERT INTO review_pull_memberships VALUES('p',7,1,NULL,1,0)`,
+		`INSERT INTO review_current_pulls VALUES('p',7,1,0)`,
+		// Retired PR 8 has no current row, but restore will reuse its controls.
+		`INSERT INTO review_retired_versions VALUES('p',8,1,'defunct')`,
+		`INSERT INTO review_round_changes VALUES('p',8,'cli',1,1,'close','{}','worker')`,
+		`INSERT INTO review_round_controls VALUES('p',8,'cli',1,1,1,1,0,1,1,0,0,0,0,0,'','','',0,'worker','at','at')`,
+	} {
+		if _, err := store.DB().ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"auto-enroll:7:42", "auto-enroll:8:42", "auto-enroll:70:42", "ordinary"} {
+		if _, err := store.DB().ExecContext(ctx, `INSERT INTO receipts(instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json,created_at) VALUES(?,'p','p','reviews.queue.add','configuration',?,'test','{}',?)`, store.InstanceID(), key, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dry := range []bool{true, false} {
+		p := &pass{store: store, dryRun: dry, deleted: map[string]int64{}}
+		if err := pruneReceipts(ctx, p, cutoff); err != nil || p.deleted["receipts"] != 2 {
+			t.Fatalf("dry=%v counts=%v err=%v", dry, p.deleted, err)
+		}
+	}
+	var keys string
+	if err := store.DB().QueryRow("SELECT group_concat(key) FROM (SELECT key FROM receipts ORDER BY key)").Scan(&keys); err != nil || keys != "auto-enroll:7:42,auto-enroll:8:42" {
+		t.Fatal(keys, err)
+	}
+	// No current or restorable PR remains. The old controls by themselves
+	// must not keep a receipt forever.
+	for _, q := range []string{"DELETE FROM review_current_pulls", "DELETE FROM review_retired_versions"} {
+		if _, err := store.DB().ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &pass{store: store, deleted: map[string]int64{}}
+	if err := pruneReceipts(ctx, p, cutoff); err != nil || p.deleted["receipts"] != 2 {
+		t.Fatalf("untracked receipts: counts=%v err=%v", p.deleted, err)
+	}
+}
