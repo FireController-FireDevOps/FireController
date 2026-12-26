@@ -15,6 +15,15 @@ import (
 )
 
 func TestExpiredHostedReplyWaitRecordsCurrentReviewOwnerNotice(t *testing.T) {
+	for outcome, phrase := range map[string]string{"no_reply": "through the reply wait and its one re-ask", reviewexec.HostedReplySourceReadFailed: "abandon_reply_wait"} {
+		t.Run(outcome, func(t *testing.T) {
+			checkExpiredReplyOwnerNotice(t, outcome, phrase)
+		})
+	}
+}
+
+func checkExpiredReplyOwnerNotice(t *testing.T, outcome, phrase string) {
+	t.Helper()
 	f := setup(t)
 	f.route()
 	owner := f.create("/api/v1/projects/"+f.other+"/workers", map[string]any{"name": "Review owner"})
@@ -53,7 +62,7 @@ func TestExpiredHostedReplyWaitRecordsCurrentReviewOwnerNotice(t *testing.T) {
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO review_hosted_reply_waits
 			(operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,outcome,updated_at)
-			VALUES ('op-unanswered',?,'',7,?,'',1,'expired',3,?,?,'no_reply',?)`, f.other, head, at, at, at)
+			VALUES ('op-unanswered',?,'',7,?,'',1,'expired',3,?,?,?,?)`, f.other, head, at, at, outcome, at)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -71,7 +80,7 @@ func TestExpiredHostedReplyWaitRecordsCurrentReviewOwnerNotice(t *testing.T) {
 	var all, owned int
 	if err := f.store.DB().QueryRow(`SELECT count(*),coalesce(sum(recipient_worker_id=?),0)
 		FROM inbox_messages WHERE project_id=? AND instr(body,'PR #7 at aaaaaaaaaaaa')>0
-		AND instr(body,'through the reply wait and its one re-ask')>0`, owner, f.other).Scan(&all, &owned); err != nil {
+		AND instr(body,?)>0`, owner, f.other, phrase).Scan(&all, &owned); err != nil {
 		t.Fatal(err)
 	}
 	if all != 1 || owned != 1 {

@@ -38,7 +38,7 @@ func TestHostedReplyReadFailureHoldDoesNotBlockOtherHeadsOrPulls(t *testing.T) {
 	seen := HostedReplyObservation{SourceReadFailed: true, SourceRetryNotBefore: floor,
 		Open: true, CurrentHeadSHA: head, Replied: true} // source failure overrides every affirmative field
 	got, err := f.e.RecordHostedReplyCheck(t.Context(), HostedReplyCheck{ProjectID: attemptProject, OperationID: o.ID, HeadSHA: head}, seen)
-	if err != nil || got.State != "expired" || got.Outcome != hostedReplySourceReadFailed || got.ReplacementOperationID != "" ||
+	if err != nil || got.State != "expired" || got.Outcome != HostedReplySourceReadFailed || got.ReplacementOperationID != "" ||
 		got.NextCheckAt != floor.Format(time.RFC3339Nano) || got.DeadlineAt != deadline.Format(time.RFC3339Nano) {
 		t.Fatalf("verified floor must end bounded polling, not unlock or extend it: %+v %v", got, err)
 	}

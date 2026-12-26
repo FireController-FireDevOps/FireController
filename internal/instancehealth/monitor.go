@@ -979,7 +979,9 @@ func blockedReviews(ctx context.Context, tx *sql.Tx, now time.Time) (finding, er
 		if p.Reason == "target_changed" {
 			detail = fmt.Sprintf("%s PR #%d: your %s review request was for head %s, but the PR moved to a new head before the review started, so it was not run. If you still want it, ask again for the current head; nothing else will.", p.ProjectName, p.PullNumber, lanes, p.Head[:12])
 		}
-		if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplyCooldownElapsed {
+		if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplySourceReadFailed {
+			detail += " FireController could not verify the reply to its allowance query. Check the original query and any retry deadline. If a new request is still needed on this head, use abandon_reply_wait on the held operation first."
+		} else if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplyCooldownElapsed {
 			detail += " CodeRabbit replied with a cooldown that left no time for a follow-up before the deadline. No review started. Check CodeRabbit, then make one fresh Hosted review request."
 		} else if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplyReplacementRequestCapacity {
 			detail += " The Hosted wait expired, and FireController could not queue its replacement because review request capacity was full. If you still want the review, make one fresh Hosted review request after capacity frees up."

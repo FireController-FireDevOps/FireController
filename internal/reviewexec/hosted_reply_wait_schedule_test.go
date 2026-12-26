@@ -94,11 +94,11 @@ func TestHostedReplyWaitHealthyProjectionSerializesOnlyReadMetadata(t *testing.T
 	// check in the read model. No provider call or replay is needed to inspect it.
 	if _, err := f.store.DB().ExecContext(t.Context(), `UPDATE review_hosted_reply_waits
 		SET state='expired',outcome=?,updated_at=? WHERE operation_id=?`,
-		hostedReplySourceReadFailed, deadline, op.ID); err != nil {
+		HostedReplySourceReadFailed, deadline, op.ID); err != nil {
 		t.Fatal(err)
 	}
 	common["state"] = "expired"
-	common["outcome"] = hostedReplySourceReadFailed
+	common["outcome"] = HostedReplySourceReadFailed
 	delete(common, "next_check_at")
 	assertMetadata(read(), common)
 }

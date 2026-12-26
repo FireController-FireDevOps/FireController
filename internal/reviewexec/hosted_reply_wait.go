@@ -37,7 +37,7 @@ const (
 	hostedReplyReaskWait = 30 * time.Minute
 	// hostedReplyReasked marks an unanswered wait that filed its one re-ask.
 	hostedReplyReasked          = "no_reply_reasked"
-	hostedReplySourceReadFailed = "source_read_failed"
+	HostedReplySourceReadFailed = "source_read_failed"
 	hostedReplyWaitBatch        = 16
 )
 
@@ -358,7 +358,7 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 				// The existing window stops automatic polling, not custody
 				// of an unanswered same-head query. A proved newer head or
 				// authorized explicit abandonment can retire it.
-				result.State, result.Outcome = "expired", hostedReplySourceReadFailed
+				result.State, result.Outcome = "expired", HostedReplySourceReadFailed
 				if floor.After(now) {
 					result.NextCheckAt = floor.UTC().Format(time.RFC3339Nano)
 				}
@@ -366,7 +366,7 @@ func (e *Engine) RecordHostedReplyCheck(ctx context.Context, check HostedReplyCh
 					return err
 				}
 				_, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET next_check_at=? WHERE operation_id=? AND state='expired' AND outcome=?`,
-					retainedHostedReplyFloor(result.NextCheckAt, deadline), check.OperationID, hostedReplySourceReadFailed)
+					retainedHostedReplyFloor(result.NextCheckAt, deadline), check.OperationID, HostedReplySourceReadFailed)
 				return err
 			}
 			next := nextReplyCheck(checks+1, now, end)
@@ -579,7 +579,7 @@ func requireNoHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, p
 	var operation, waitHead, next, deadline, state string
 	err := tx.QueryRowContext(ctx, `SELECT operation_id,head_sha,next_check_at,deadline_at,state FROM review_hosted_reply_waits
  WHERE project_id=? AND pull_number=? AND (state='waiting' OR (state='expired' AND outcome=?))
- ORDER BY (head_sha=?) DESC,(state='waiting') DESC,operation_id LIMIT 1`, project, pull, hostedReplySourceReadFailed, head).Scan(&operation, &waitHead, &next, &deadline, &state)
+ ORDER BY (head_sha=?) DESC,(state='waiting') DESC,operation_id LIMIT 1`, project, pull, HostedReplySourceReadFailed, head).Scan(&operation, &waitHead, &next, &deadline, &state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -596,7 +596,7 @@ func requireNoHostedReplyWait(ctx context.Context, tx *sql.Tx, project string, p
 	}
 	if state == "expired" {
 		return &core.Error{Code: "hosted_allowance_reply_waiting", Message: "The source could not be read before the allowance query window ended. This same head is still held; check the original query, then use the existing abandon reply wait control to request another review.", Status: 409,
-			Details: map[string]string{"operation_id": operation, "reason": hostedReplySourceReadFailed, "deadline_at": deadline}}
+			Details: map[string]string{"operation_id": operation, "reason": HostedReplySourceReadFailed, "deadline_at": deadline}}
 	}
 	return &core.Error{Code: "hosted_allowance_reply_waiting", Message: "This PR's earlier CodeRabbit allowance query is still waiting for a reply. FireController rechecks it automatically and files the review when CodeRabbit answers; no new query is posted.", Status: 409,
 		Details: map[string]string{"operation_id": operation, "next_check_at": next, "deadline_at": deadline}}
@@ -615,7 +615,7 @@ func (e *Engine) abandonHostedReplyWait(ctx context.Context, tx *sql.Tx, scope c
 	}
 	changed, err := tx.ExecContext(ctx, `UPDATE review_hosted_reply_waits SET state='abandoned',outcome='agent_abandoned',updated_at=? WHERE operation_id=?
  AND (state='waiting' OR (state='expired' AND outcome=? AND (next_check_at=deadline_at OR `+hostedReplyCreatedOrder("next_check_at")+`<=`+hostedReplyCreatedOrder("?")+`)))`,
-		now.Format(time.RFC3339Nano), o.ID, hostedReplySourceReadFailed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+		now.Format(time.RFC3339Nano), o.ID, HostedReplySourceReadFailed, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return OperationControlReceipt{}, err
 	}
@@ -625,13 +625,13 @@ func (e *Engine) abandonHostedReplyWait(ctx context.Context, tx *sql.Tx, scope c
 		}
 		var next, deadline string
 		readErr := tx.QueryRowContext(ctx, `SELECT next_check_at, deadline_at FROM review_hosted_reply_waits WHERE operation_id=? AND state='expired' AND outcome=?`,
-			o.ID, hostedReplySourceReadFailed).Scan(&next, &deadline)
+			o.ID, HostedReplySourceReadFailed).Scan(&next, &deadline)
 		if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
 			return OperationControlReceipt{}, readErr
 		}
 		if readErr == nil && next != deadline && replyWaitTime(next).After(now) {
 			return OperationControlReceipt{}, &core.Error{Code: "hosted_allowance_reply_waiting", Message: "The original query is held until the provider's verified retry time. Check it after that time before abandoning the wait.", Status: 409,
-				Details: map[string]string{"operation_id": o.ID, "retry_not_before": next, "reason": hostedReplySourceReadFailed}}
+				Details: map[string]string{"operation_id": o.ID, "retry_not_before": next, "reason": HostedReplySourceReadFailed}}
 		}
 		return OperationControlReceipt{}, core.Fail("review_reply_wait_absent", "This operation has no active CodeRabbit reply wait.", 409)
 	}
