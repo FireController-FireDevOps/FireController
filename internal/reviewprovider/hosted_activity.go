@@ -161,6 +161,9 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 		if r.App.ID != selector.AppID || r.HeadSHA != head || !strings.EqualFold(r.Name, "CodeRabbit") {
 			continue
 		}
+		if !selector.TriggerAt.IsZero() && selector.CheckID != 0 && r.ID != selector.CheckID {
+			continue
+		}
 		if r.Status == "in_progress" && slices.Contains(selector.EndedCheckIDs, r.ID) {
 			continue
 		}
@@ -184,9 +187,8 @@ func (g *GitHub) ObserveHostedActivity(ctx context.Context, repository, head str
 				finish = start
 			}
 		}
-		if !selector.TriggerAt.IsZero() {
-			if selector.CheckID != 0 && r.ID != selector.CheckID ||
-				selector.CheckID == 0 && (start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore)) {
+		if !selector.TriggerAt.IsZero() && selector.CheckID == 0 {
+			if start.IsZero() || start.Before(selector.TriggerAt) || !selector.StartedBefore.IsZero() && !start.Before(selector.StartedBefore) {
 				continue
 			}
 			if matched {

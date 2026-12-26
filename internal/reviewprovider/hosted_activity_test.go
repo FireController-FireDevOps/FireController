@@ -588,6 +588,12 @@ func TestHostedActivitySeparatesSameHeadReviewChecks(t *testing.T) {
 	if got := read(selector); got.SourceID != 150968086711 || got.CheckStatus != "completed" || got.Conclusion != "success" {
 		t.Fatal("newer check not bound", got)
 	}
+	selector.CheckID = 150968086711
+	old["started_at"] = "not a date"
+	if got := read(selector); got.SourceID != selector.CheckID || got.State != "idle" {
+		t.Fatal("another run's timestamp hid the selected run", got)
+	}
+	old["started_at"] = "2026-12-13T05:20:00Z"
 	selector = activitySelector("check_run")
 	selector.EndedCheckIDs = []int64{150944546255}
 	if got := read(selector); got.State != "active" || got.SourceID != 150999706536 {
