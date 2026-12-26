@@ -313,3 +313,26 @@ func TestAutoEnrollRuleEditCannotReleaseClosedPR(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoEnrollGrantRollsBackBothLanesOnFailure(t *testing.T) {
+	f, source, pass := enrolledClosedPR(t)
+	source.commits[7][0].AuthorID = enrollHuman
+	admissionSQL(t, f, `CREATE TRIGGER refuse_second_grant BEFORE INSERT ON review_round_changes WHEN NEW.channel='hosted' AND NEW.action='grant' BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END`)
+	if err := pass(); err == nil {
+		t.Fatal("expected grant failure")
+	}
+	for _, channel := range []string{"cli", "hosted"} {
+		if !roundRead(t, f, 7, channel).Closed {
+			t.Fatalf("partial grant committed: %s", channel)
+		}
+	}
+	admissionSQL(t, f, `DROP TRIGGER refuse_second_grant`)
+	if err := pass(); err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range []string{"cli", "hosted"} {
+		if roundRead(t, f, 7, channel).Closed {
+			t.Fatalf("grant did not recover: %s", channel)
+		}
+	}
+}

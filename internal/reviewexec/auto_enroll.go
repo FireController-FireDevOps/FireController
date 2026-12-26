@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -385,7 +386,7 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 		}
 		if foreign := foreignCommit(commits, p.rule.AuthorID, pull.HeadSHA); foreign != "" {
 			if authorized {
-				errs = append(errs, e.autoEnrollReview(ctx, scope, pull, p.rule, foreign))
+				errs = append(errs, e.autoEnrollReview(ctx, scope, record.Revision, pull, p.rule, foreign))
 			}
 			continue
 		}
@@ -460,45 +461,73 @@ func (e *Engine) autoEnrollRetire(ctx context.Context, scope core.Scope, number 
 
 // autoEnrollReview turns on the project's normal enrollment rounds for every
 // channel the rule closed, and tells the PR's follower why.
-func (e *Engine) autoEnrollReview(ctx context.Context, scope core.Scope, pull reviewprovider.MergeGatePull, rule settingsmodel.AutoEnrollRule, foreign string) error {
-	var defaults RoundDefaults
-	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		effective, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
-		if err == nil {
-			defaults = applyEnrollmentTiers(effective.Fallback, effective.Tiers, enrollmentFileCount(ctx, tx, scope.ProjectID, pull.Number))
-		}
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	for _, channel := range []string{"cli", "hosted"} {
-		if !rule.Rounds[channel].Closed {
-			continue
-		}
-		bounds := defaults.CLI
-		if channel == "hosted" {
-			bounds = defaults.Hosted
-		}
-		var current RoundControl
-		if current, err = e.ReadRoundControl(ctx, scope, pull.Number, channel); err != nil {
-			return err
-		}
-		revision, minimum, maximum := current.Revision, bounds.Minimum, bounds.Maximum
-		key := fmt.Sprintf("auto-enroll-review:%d:%s:%s", pull.Number, pull.HeadSHA, channel)
-		if _, err = e.ConfigureRoundControl(ctx, scope, key, pull.Number, channel, RoundControlRequest{ExpectedRevision: &revision, Action: "grant", Minimum: &minimum, Maximum: &maximum}); err != nil {
-			return err
-		}
-	}
+// A partial grant would make the next pass consider the PR reviewed and
+// never finish the remaining lane or notify its follower.
+func (e *Engine) autoEnrollReview(ctx context.Context, scope core.Scope, revision int64, pull reviewprovider.MergeGatePull, rule settingsmodel.AutoEnrollRule, foreign string) error {
 	login := rule.Login
 	if login == "" {
 		login = "account " + strconv.FormatInt(rule.AuthorID, 10)
 	}
 	body := fmt.Sprintf("PR #%d is being reviewed because it now has a commit (%s) that %s did not make. It was opened by %s and added to the queue without reviews; a commit from anyone else, including an Update branch click, turns its normal reviews on.", pull.Number, foreign[:12], login, login)
-	return e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	key := fmt.Sprintf("auto-enroll-review:%d:%s", pull.Number, pull.HeadSHA)
+	_, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.auto_enroll.review", Target: strconv.FormatInt(pull.Number, 10), Key: key, Request: foreign}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		current, err := readAutoEnroll(ctx, tx, scope.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if current.Revision != revision {
+			return nil, conflict()
+		}
+		config, _, err := readConfiguration(ctx, tx, scope.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(config.Queue, pull.Number) {
+			return nil, conflict()
+		}
+		effective, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		defaults := applyEnrollmentTiers(effective.Fallback, effective.Tiers, enrollmentFileCount(ctx, tx, scope.ProjectID, pull.Number))
+		for _, channel := range []string{"cli", "hosted"} {
+			if !rule.Rounds[channel].Closed {
+				continue
+			}
+			before, err := readRoundRecord(ctx, tx, scope.ProjectID, pull.Number, channel)
+			if err != nil {
+				return nil, err
+			}
+			if !before.Closed {
+				return nil, conflict()
+			}
+			bounds := defaults.CLI
+			if channel == "hosted" {
+				bounds = defaults.Hosted
+			}
+			input, err := normalizeRoundControlRequest(RoundControlRequest{ExpectedRevision: &before.Revision, Action: "grant", Minimum: &bounds.Minimum, Maximum: &bounds.Maximum})
+			if err != nil {
+				return nil, err
+			}
+			if _, _, err = e.applyRoundControl(ctx, tx, scope, pull.Number, channel, input); err != nil {
+				return nil, err
+			}
+			after, err := readRoundRecord(ctx, tx, scope.ProjectID, pull.Number, channel)
+			if err != nil {
+				return nil, err
+			}
+			if err = notifyRoundChange(ctx, tx, scope, pull.Number, channel, before, after); err != nil {
+				return nil, err
+			}
+		}
 		notice := core.Scope{ProjectID: scope.ProjectID, PrincipalID: autoEnrollService}
-		return reviews.PublishFollowerNotice(ctx, tx, notice, pull.Number, "auto-enroll-review:"+strconv.FormatInt(pull.Number, 10)+":"+foreign, body)
+		err = reviews.PublishFollowerNotice(ctx, tx, notice, pull.Number, "auto-enroll-review:"+strconv.FormatInt(pull.Number, 10)+":"+foreign, body)
+		return Receipt{ID: scope.ProjectID, State: "granted", Revision: revision}, err
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return err
 }
 
 // noticeAutoEnrollStopped tells the project coordinator once per rules revision
