@@ -222,9 +222,10 @@ func (s *Store) SnapshotBeforeProjectDeletion(ctx context.Context, handle string
 }
 
 // DeleteProjectRows permanently removes every row that belongs to a project,
-// found from the live schema so new tables are covered. Retention triggers
-// that forbid deletes are dropped and recreated with their exact SQL inside
-// this transaction. Credentials left with no active grant are revoked.
+// found from the live schema so new tables are covered. Triggers on deletes are
+// dropped and recreated with their exact SQL inside this transaction: some
+// forbid deletes, others write records about the deleted ones, which would
+// outlive the project. Credentials left with no active grant are revoked.
 func DeleteProjectRows(ctx context.Context, tx *sql.Tx, project, keepCredential string) (int64, error) {
 	var home bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='instance_health_settings')`).Scan(&home); err != nil {
@@ -244,7 +245,7 @@ func DeleteProjectRows(ctx context.Context, tx *sql.Tx, project, keepCredential 
 	}
 	type trigger struct{ name, sql string }
 	var triggers []trigger
-	rows, err := tx.QueryContext(ctx, `SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND upper(sql) LIKE '%BEFORE DELETE%'`)
+	rows, err := tx.QueryContext(ctx, `SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND (upper(sql) LIKE '%BEFORE DELETE%' OR upper(sql) LIKE '%AFTER DELETE%')`)
 	if err != nil {
 		return 0, storageError(err)
 	}

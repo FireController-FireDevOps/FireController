@@ -90,7 +90,7 @@ func TestDeleteProjectRowsMatchesWholeForeignKeys(t *testing.T) {
 		`INSERT INTO projects VALUES('one','One',1,'owner/one'),('two','Two',2,'owner/two')`,
 		`INSERT INTO review_execution_config SELECT id,1,'{}' FROM projects`,
 		`INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at)
-		 SELECT 'op-'||id,id,'actor','worker',1,1,'hosted','head','done',1,'','attempt-'||id,'now','now' FROM projects`,
+		 SELECT 'op-'||id,id,'actor','worker',1,1,'hosted','head','completed',1,'','attempt-'||id,'now','now' FROM projects`,
 		`INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id)
 		 SELECT attempt_id,id,project_id,'hosted','account','done',1,'{}','','' FROM review_operations`,
 		`INSERT INTO review_hosted_observations SELECT 'obs-'||id,project_id,id,operation_id,1,'shared',1,'{}' FROM review_execution_attempts`,
@@ -105,14 +105,24 @@ func TestDeleteProjectRowsMatchesWholeForeignKeys(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
+	const triggers = `SELECT group_concat(name||sql) FROM (SELECT name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name)`
+	var before, after string
+	if err := tx.QueryRowContext(ctx, triggers).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := DeleteProjectRows(ctx, tx, "one", ""); err != nil {
 		t.Fatal(err)
+	}
+	if err := tx.QueryRowContext(ctx, triggers).Scan(&after); err != nil || after != before {
+		t.Fatal("triggers changed", err)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
 		`SELECT count(*)=1 AND min(id)='two' FROM projects`,
+		// Its delete triggers mark a completed review's proof again once that is gone.
+		`SELECT count(*)=1 AND min(project_id)='two' FROM review_comparison_proofs`,
 		`SELECT count(*)=1 AND min(attempt_id)='attempt-two' FROM review_hosted_capture_releases`,
 		`SELECT count(*)=1 AND min(src)='two' AND min(dst)='two' FROM extra_links`,
 	} {

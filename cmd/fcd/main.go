@@ -466,6 +466,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	pictureListener, err := pagePictures.Listen(*dataDir)
 	if err != nil {
 		diagnostic(stderr, "page_pictures_socket_failed", err.Error())
+		err = nil // Pictures are optional; a later check must not stop on this.
 	}
 	if pictureListener != nil {
 		defer pictureListener.Close()

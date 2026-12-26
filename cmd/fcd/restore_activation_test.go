@@ -386,6 +386,34 @@ func TestRestoreActivationCommandCoordinationAndHeldRestart(t *testing.T) {
 	}
 }
 
+// Page pictures are optional: a socket that can't open must not keep a rescued
+// service down.
+func TestRestoredServiceStartsWithoutPagePictures(t *testing.T) {
+	f := newActivationCommandFixture(t)
+	runBackupResult(t, f.args()...)
+	if err := os.WriteFile(filepath.Join(f.dir, "page-pictures"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out, diagnostics := &output{ready: make(chan struct{})}, &output{ready: make(chan struct{})}
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"--data-dir", f.dir, "--listen", "127.0.0.1:0", "--page-picture-service", "socket", "--page-picture-origin", "http://127.0.0.1"}, out, diagnostics)
+	}()
+	select {
+	case <-out.ready:
+	case code := <-done:
+		t.Fatal("did not start", code, diagnostics.String())
+	case <-time.After(30 * time.Second):
+		t.Fatal("start deadline")
+	}
+	cancel()
+	if code := <-done; code != 0 || !strings.Contains(diagnostics.String(), "page_pictures_socket_failed") {
+		t.Fatal(code, diagnostics.String())
+	}
+}
+
 type activationFailWriter struct{}
 
 func (activationFailWriter) Write([]byte) (int, error) {
