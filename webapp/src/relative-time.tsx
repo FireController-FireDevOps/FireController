@@ -33,13 +33,29 @@ export function exactTime(stamp: number): string | undefined {
   return Number.isFinite(stamp) ? new Date(stamp).toLocaleString() : undefined;
 }
 
-/** Re-renders the caller once a minute while active, for times written into labels. */
+// All the ages in a long list tick together. The last unmount stops
+// the clock, so server rendering and pages without ages need no timer.
+const minuteListeners = new Set<() => void>();
+let minuteTimer: ReturnType<typeof setInterval> | undefined;
+
+export function subscribeMinute(listener: () => void) {
+  minuteListeners.add(listener);
+  minuteTimer ??= setInterval(() => {
+    for (const refresh of minuteListeners) refresh();
+  }, 60000);
+  return () => {
+    minuteListeners.delete(listener);
+    if (!minuteListeners.size) {
+      clearInterval(minuteTimer);
+      minuteTimer = undefined;
+    }
+  };
+}
+
 export function useMinuteRefresh(active: boolean) {
   const [, refresh] = useState(0);
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(() => refresh((tick) => tick + 1), 60000);
-    return () => clearInterval(timer);
+    if (active) return subscribeMinute(() => refresh((tick) => tick + 1));
   }, [active]);
 }
 
@@ -55,11 +71,7 @@ export function UpcomingTime({ value }: { value: string }) {
 }
 
 export function RelativeTime({ value, label }: { value: string; label?: string }) {
-  const [, refresh] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => refresh((tick) => tick + 1), 60000);
-    return () => clearInterval(timer);
-  }, []);
+  useMinuteRefresh(true);
   const stamp = retainedTimestampMillis(value);
   const age = relativeAgeFromStamp(stamp, Date.now());
   // The exact time belongs in the hover text (docs/design-rules/gui.md).

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RelativeTime, UpcomingTime, exactTime, relativeAge, relativeMoment } from './relative-time';
+import { RelativeTime, UpcomingTime, exactTime, relativeAge, relativeMoment, subscribeMinute } from './relative-time';
 const now = Date.parse('2026-10-19T08:00:00Z');
 describe('relative review ages', () => {
   it('uses a valid HTML instant for retained spellings and no time element for invalid dates', () => {
@@ -66,4 +66,24 @@ it('keeps every other page from writing its own clock times', () => {
   ]);
   const oauth = readFileSync(new URL('oauth.tsx', folder), 'utf8');
   expect(oauth.match(/\bwhen\(/gu)).toHaveLength(1 + (oauth.match(/title=\{when\(/gu)?.length ?? 0));
+});
+
+it('shares one minute timer across a full page and stops when the page closes', () => {
+  vi.useFakeTimers();
+  const ticks = Array<number>(100).fill(0);
+  const leave = ticks.map((_, i) => subscribeMinute(() => ticks[i]++));
+  try {
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(60_000);
+    expect(ticks.every((count) => count === 1)).toBe(true);
+    leave[0]();
+    vi.advanceTimersByTime(60_000);
+    expect(ticks[0]).toBe(1);
+    expect(ticks.slice(1).every((count) => count === 2)).toBe(true);
+    for (const unsubscribe of leave) unsubscribe();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    for (const unsubscribe of leave) unsubscribe();
+    vi.useRealTimers();
+  }
 });
