@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -84,4 +85,49 @@ func TestWriteOutStopReportsWritebackFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUncachedReaderDiscardsOnlyConsumedPages(t *testing.T) {
+	const batch = 8 << 20
+	page := os.Getpagesize()
+	var r UncachedReader
+	type cacheRange struct{ offset, length int64 }
+	var ranges []cacheRange
+	discard := func(offset, length int64) {
+		ranges = append(ranges, cacheRange{offset, length})
+	}
+	check := func(want ...cacheRange) {
+		t.Helper()
+		if len(ranges) != len(want) {
+			t.Fatalf("discarded ranges %v, want %v", ranges, want)
+		}
+		for i := range want {
+			if ranges[i] != want[i] {
+				t.Fatalf("discarded ranges %v, want %v", ranges, want)
+			}
+		}
+	}
+	// A short read across the batch boundary must not evict the unfinished
+	// page, much less the unread remainder of the file.
+	r.discardRead(batch-1, nil, discard)
+	check()
+	r.discardRead(2, nil, discard)
+	first := cacheRange{0, batch}
+	check(first)
+
+	// Data arriving together with an error still counts as consumed. Only
+	// full pages can be given back, including bytes retained by prior reads.
+	r.discardRead(page+13, errors.New("read error"), discard)
+	second := cacheRange{batch, int64(page)}
+	check(first, second)
+	r.discardRead(0, io.EOF, discard)
+	check(first, second)
+
+	// The earlier partial page is not lost if reading resumes; repeated EOF
+	// must never issue a zero-length whole-file discard.
+	r.discardRead(page-14, io.EOF, discard)
+	third := cacheRange{batch + int64(page), int64(page)}
+	check(first, second, third)
+	r.discardRead(0, io.EOF, discard)
+	check(first, second, third)
 }

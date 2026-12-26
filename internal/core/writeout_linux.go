@@ -87,18 +87,33 @@ func writeOutChunks(done <-chan struct{}, sent, size int64, flush func(offset, l
 // DropCached gives back the memory that caches a file's written pages.
 func DropCached(file *os.File) { _ = unix.Fadvise(int(file.Fd()), 0, 0, unix.FADV_DONTNEED) }
 
-// UncachedReader reads a file from its start without leaving it in the page
-// cache, for bulk reads that would push out a live database's pages.
+// UncachedReader reads a file sequentially from its start, giving back
+// consumed pages for bulk reads that would push out a live database's pages.
 type UncachedReader struct {
-	File *os.File
-	read int
+	File      *os.File
+	consumed  int64
+	discarded int64
 }
 
 func (r *UncachedReader) Read(p []byte) (int, error) {
 	n, err := r.File.Read(p)
-	if r.read += n; err != nil || r.read >= 8<<20 {
-		DropCached(r.File)
-		r.read = 0
-	}
+	r.discardRead(n, err, func(offset, length int64) {
+		_ = unix.Fadvise(int(r.File.Fd()), offset, length, unix.FADV_DONTNEED)
+	})
 	return n, err
+}
+
+func (r *UncachedReader) discardRead(n int, err error, discard func(offset, length int64)) {
+	r.consumed += int64(n)
+	if err == nil && r.consumed-r.discarded < 8<<20 {
+		return
+	}
+	// Linux ignores partial pages for DONTNEED. Retain the unfinished page
+	// and never advise a range extending into the unread portion of the file.
+	page := int64(os.Getpagesize())
+	end := r.consumed - r.consumed%page
+	if end > r.discarded {
+		discard(r.discarded, end-r.discarded)
+		r.discarded = end
+	}
 }
