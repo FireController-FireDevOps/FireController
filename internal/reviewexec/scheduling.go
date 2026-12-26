@@ -300,12 +300,16 @@ func configureSchedulingTx(ctx context.Context, tx *sql.Tx, store *core.Store, s
 	if old.Revision != *input.ExpectedRevision {
 		return Receipt{}, conflict()
 	}
+	automaticHosted := old.AutomaticHosted
+	if input.AutomaticHosted != nil {
+		automaticHosted = *input.AutomaticHosted
+	}
 	automaticCLI := old.AutomaticCLI
 	if input.AutomaticCLI != nil {
 		automaticCLI = *input.AutomaticCLI
 	}
 	credential := ""
-	if *input.AutomaticHosted || automaticCLI {
+	if automaticHosted || automaticCLI {
 		if err := core.CheckActiveWorker(ctx, tx, scope.ProjectID, scope.WorkerID); err != nil {
 			return Receipt{}, err
 		}
@@ -326,12 +330,12 @@ func configureSchedulingTx(ctx context.Context, tx *sql.Tx, store *core.Store, s
 		return Receipt{}, err
 	}
 	authorizerChanged := old.actor != scope.PrincipalID || old.AuthorizingWorkerID != scope.WorkerID || old.credential != credential
-	hostedChanged, cliChanged := old.AutomaticHosted != *input.AutomaticHosted, old.AutomaticCLI != automaticCLI
+	hostedChanged, cliChanged := old.AutomaticHosted != automaticHosted, old.AutomaticCLI != automaticCLI
 	// A write changing only the other channel is not a new intent here.
 	// Reasserting unchanged settings remains an intentional rearm of the
-	// supplied channels; omitted CLI retains its basis, just like its bit.
+	// supplied channels; an omitted channel retains its basis and bit.
 	reassert := !hostedChanged && !cliChanged
-	if authorizerChanged || hostedChanged || reassert {
+	if authorizerChanged || hostedChanged || reassert && input.AutomaticHosted != nil {
 		hostedBasis = old.Revision + 1
 	}
 	if authorizerChanged || cliChanged || reassert && input.AutomaticCLI != nil {
@@ -339,11 +343,11 @@ func configureSchedulingTx(ctx context.Context, tx *sql.Tx, store *core.Store, s
 	}
 	at := stamp()
 	worker := scope.WorkerID
-	_, err = tx.ExecContext(ctx, `INSERT INTO review_scheduling(project_id,revision,automatic_hosted,automatic_cli,actor_id,worker_id,credential_id,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,automatic_hosted=excluded.automatic_hosted,automatic_cli=excluded.automatic_cli,actor_id=excluded.actor_id,worker_id=excluded.worker_id,credential_id=excluded.credential_id,updated_at=excluded.updated_at`, scope.ProjectID, old.Revision+1, *input.AutomaticHosted, automaticCLI, scope.PrincipalID, worker, credential, at)
+	_, err = tx.ExecContext(ctx, `INSERT INTO review_scheduling(project_id,revision,automatic_hosted,automatic_cli,actor_id,worker_id,credential_id,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,automatic_hosted=excluded.automatic_hosted,automatic_cli=excluded.automatic_cli,actor_id=excluded.actor_id,worker_id=excluded.worker_id,credential_id=excluded.credential_id,updated_at=excluded.updated_at`, scope.ProjectID, old.Revision+1, automaticHosted, automaticCLI, scope.PrincipalID, worker, credential, at)
 	if err != nil {
 		return Receipt{}, err
 	}
-	if err = core.AppendEvent(ctx, tx, scope, "review.scheduling_updated", scope.ProjectID, old.Revision+1, map[string]any{"automatic_hosted": *input.AutomaticHosted, "automatic_cli": automaticCLI, "hosted_basis_revision": hostedBasis, "cli_basis_revision": cliBasis}); err != nil {
+	if err = core.AppendEvent(ctx, tx, scope, "review.scheduling_updated", scope.ProjectID, old.Revision+1, map[string]any{"automatic_hosted": automaticHosted, "automatic_cli": automaticCLI, "hosted_basis_revision": hostedBasis, "cli_basis_revision": cliBasis}); err != nil {
 		return Receipt{}, err
 	}
 	return Receipt{ID: scope.ProjectID, State: "scheduling_configured", Revision: old.Revision + 1}, nil

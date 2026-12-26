@@ -12,6 +12,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 func schedulingCLIEnable(t *testing.T, f *attemptFixture, revision int64, on bool) {
@@ -396,8 +397,21 @@ func TestSchedulingOtherChannelChangeKeepsCancelledIntent(t *testing.T) {
 				if snapshotTable(t, f, "review_selections")+snapshotTable(t, f, "review_operations")+snapshotTable(t, f, "review_automatic_selections") != before {
 					t.Fatal("other channel recreated cancelled intent")
 				}
+				// Reasserting just the other channel in the settings store
+				// must also leave the cancelled intent alone.
+				key, value := settingsmodel.AutomaticCLI, settingsmodel.On
+				if channel == "cli" {
+					key = settingsmodel.AutomaticHosted
+				}
+				if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+					_, err := f.e.writeSchedulingSetting(ctx, tx, scope, key, &value, 5)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				generate(t, f, false)
 				// Reasserting the current settings deliberately rearms supplied channels.
-				configure(5, true, true)
+				configure(6, true, true)
 				generate(t, f, true)
 			})
 		}

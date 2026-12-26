@@ -130,12 +130,8 @@ func readSchedulingSetting(ctx context.Context, tx *sql.Tx, project, key string)
 }
 
 func (e *Engine) writeSchedulingSetting(ctx context.Context, tx *sql.Tx, scope core.Scope, key string, value *string, expected int64) (int64, error) {
-	old, err := readScheduling(ctx, tx, scope.ProjectID)
-	if err != nil {
-		return 0, err
-	}
 	on := value != nil && *value == settingsmodel.On
-	input := SchedulingRequest{ExpectedRevision: &expected, AutomaticHosted: &old.AutomaticHosted}
+	input := SchedulingRequest{ExpectedRevision: &expected}
 	if key == settingsmodel.AutomaticCLI {
 		input.AutomaticCLI = &on
 	} else {
