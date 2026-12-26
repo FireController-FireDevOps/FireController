@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,7 @@ func TestIntegrationMergesMissingHeadsAndReportsConflicts(t *testing.T) {
 	})
 	stacked, other := strings.Repeat("a", 40), strings.Repeat("c", 40)
 	seedOpenPull(t, f, attemptProject, 2, stacked, "main")
-	seedOpenPull(t, f, attemptProject, 3, other, "develop")
+	seedOpenPull(t, f, attemptProject, 4, other, "develop")
 	mux := http.NewServeMux()
 	opvars.Register(mux, f.store)
 	set := func(key, value string, revision int) {
@@ -213,5 +214,41 @@ func TestIntegrationHeadCI(t *testing.T) {
 		if got := IntegrationHeadCI(tc.runs); got != tc.want {
 			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestIntegrationQueueMembershipAtSelectionAndPush(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	admissionSQL(t, f, `UPDATE projects SET github_repository_id=1 WHERE id=?`, attemptProject)
+	setFullCISetting(t, f, settingsmodel.AutoRestack, "on")
+	setFullCISetting(t, f, settingsmodel.IntegrationBranch, "develop")
+	t.Cleanup(func() {
+		restacks.mu.Lock()
+		defer restacks.mu.Unlock()
+		clear(restacks.push)
+		clear(integrations.last)
+	})
+	for _, n := range []int64{2, 3, 4} {
+		seedOpenPull(t, f, attemptProject, n, fmt.Sprintf("%040d", n), "main")
+	}
+	// Only 2 and 4 are queued. Drop 4 during preparation.
+	f.e.SetRestackPermission("test-capability", func(context.Context, int64) (bool, error) { return true, nil })
+	f.e.SetRestacker("test-capability", func(context.Context, RestackTarget) (RestackOutcome, error) { return RestackOutcome{}, nil })
+	var tried, pushed []int64
+	f.e.SetIntegrator("test-capability", func(ctx context.Context, target IntegrationTarget) (IntegrationOutcome, error) {
+		tried = append(tried, target.PullNumber)
+		if target.PullNumber == 4 {
+			removeFromQueue(t, f, attemptProject, 4, "defunct")
+		}
+		if !target.BeforePush(ctx) {
+			return IntegrationOutcome{Outcome: "disabled"}, nil
+		}
+		pushed = append(pushed, target.PullNumber)
+		return IntegrationOutcome{Outcome: "pushed"}, nil
+	})
+	f.e.restackPass(t.Context(), io.Discard)
+	if !slices.Equal(tried, []int64{2, 4}) || !slices.Equal(pushed, []int64{2}) {
+		t.Fatalf("tried %v, pushed %v", tried, pushed)
 	}
 }

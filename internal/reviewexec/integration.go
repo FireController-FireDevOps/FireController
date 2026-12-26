@@ -140,12 +140,15 @@ type integrationPull struct {
 	head, base string
 }
 
-// integrationPulls lists the project's queued open PRs not based on branch.
-func integrationPulls(ctx context.Context, tx *sql.Tx, project, branch string) ([]integrationPull, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha,v.base_ref FROM review_current_pulls c
+// The current snapshot also holds observations retained after unenrollment.
+const integrationEligible = ` FROM review_current_pulls c
  JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
  JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
- WHERE c.project_id=? AND v.state='open' AND v.base_ref<>? AND v.base_ref<>'' ORDER BY c.position,c.number LIMIT 200`, project, branch)
+ WHERE c.project_id=? AND v.state='open' AND v.base_ref<>? AND v.base_ref<>''
+ AND c.number IN (SELECT value FROM json_each(?))`
+
+func integrationPulls(ctx context.Context, tx *sql.Tx, project, branch string, queue []int64) ([]integrationPull, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha,v.base_ref`+integrationEligible+` ORDER BY c.position,c.number LIMIT 200`, project, branch, encoded(queue))
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +173,7 @@ type integrationCandidate struct {
 }
 
 // integrationCandidates lists due attempts for one enabled project.
-func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repository int64, capability string, now time.Time) ([]integrationCandidate, error) {
+func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repository int64, capability string, queue []int64, now time.Time) ([]integrationCandidate, error) {
 	branch, err := integrationBranch(ctx, tx, project)
 	if err != nil || branch == "" {
 		return nil, err
@@ -183,7 +186,7 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 	if err = tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, project).Scan(&name); err != nil {
 		return nil, err
 	}
-	pulls, err := integrationPulls(ctx, tx, project, branch)
+	pulls, err := integrationPulls(ctx, tx, project, branch, queue)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +236,7 @@ func (e *Engine) integrationPass(ctx context.Context, due []integrationCandidate
 		}
 		project := c.target.ProjectID
 		c.target.BeforePush = func(ctx context.Context) bool {
-			return e.restackStillEnabled(ctx, project, diagnostics) && e.integrationStillWanted(ctx, project, c.target.Branch)
+			return e.restackStillEnabled(ctx, project, diagnostics) && e.integrationStillWanted(ctx, c)
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		outcome, err := integrator(attemptCtx, c.target)
@@ -284,14 +287,21 @@ func (e *Engine) recordIntegration(c integrationCandidate, outcome IntegrationOu
 	integrations.last[key] = record
 }
 
-func (e *Engine) integrationStillWanted(ctx context.Context, project, branch string) bool {
-	var current string
+func (e *Engine) integrationStillWanted(ctx context.Context, c integrationCandidate) bool {
+	t := c.target
+	var wanted bool
 	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		current, err = integrationBranch(ctx, tx, project)
-		return err
+		branch, err := integrationBranch(ctx, tx, t.ProjectID)
+		if err != nil || branch != t.Branch {
+			return err
+		}
+		config, _, err := readConfiguration(ctx, tx, t.ProjectID)
+		if err != nil || config.CapabilityID != c.capability {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+integrationEligible+` AND c.number=? AND v.head_sha=?)`, t.ProjectID, t.Branch, encoded(config.Queue), t.PullNumber, t.Head).Scan(&wanted)
 	})
-	return err == nil && current == branch
+	return err == nil && wanted
 }
 
 // integrationBlocked lists PR heads the integration branch could not take,

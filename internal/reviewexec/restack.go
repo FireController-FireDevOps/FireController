@@ -224,6 +224,7 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 		capability string
 	}
 	type projectState struct {
+		queue      []int64
 		enabled    bool
 		repository int64
 		capability string
@@ -266,6 +267,7 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 			if enabled {
 				if config, _, err := readConfiguration(ctx, tx, project); err == nil && config.CapabilityID != "" {
 					state.capability = config.CapabilityID
+					state.queue = config.Queue
 					active++
 				}
 			}
@@ -305,7 +307,7 @@ func (e *Engine) restackPass(ctx context.Context, diagnostics io.Writer) {
 			if state.capability == "" {
 				continue
 			}
-			found, err := integrationCandidates(ctx, tx, project, state.repository, state.capability, now)
+			found, err := integrationCandidates(ctx, tx, project, state.repository, state.capability, state.queue, now)
 			if err != nil {
 				unreadDiagnostic(diagnostics, "Integration could not list candidates for project %s: %v", project, err)
 				continue
