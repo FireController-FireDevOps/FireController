@@ -27,8 +27,8 @@ const webhookHintAdmissionBudget = 30 * time.Second
 
 type webhookHintQueue struct {
 	mu      sync.Mutex
-	pending []githubhook.Hint
-	index   map[string]int
+	pending []string // FIFO of stable keys, so popping one never reindexes the rest
+	byKey   map[string]githubhook.Hint
 	workers int
 	idle    sync.WaitGroup
 }
@@ -57,8 +57,9 @@ func (e *Engine) QueueGitHubHint(ctx context.Context, hint githubhook.Hint) erro
 	q := &e.webhookHints
 	key := webhookHintKey(hint)
 	q.mu.Lock()
-	if i, ok := q.index[key]; ok {
-		q.pending[i].Started = q.pending[i].Started && hint.Started
+	if prior, ok := q.byKey[key]; ok {
+		prior.Started = prior.Started && hint.Started
+		q.byKey[key] = prior
 		q.mu.Unlock()
 		return nil
 	}
@@ -66,12 +67,12 @@ func (e *Engine) QueueGitHubHint(ctx context.Context, hint githubhook.Hint) erro
 		q.mu.Unlock()
 		return lifecycleHintUnavailable()
 	}
-	if q.index == nil {
-		q.index = map[string]int{}
+	if q.byKey == nil {
+		q.byKey = make(map[string]githubhook.Hint)
 	}
 	hint.PullNumbers = slices.Clone(hint.PullNumbers)
-	q.index[key] = len(q.pending)
-	q.pending = append(q.pending, hint)
+	q.byKey[key] = hint
+	q.pending = append(q.pending, key)
 	q.idle.Add(1)
 	start := q.workers < cap(webhookHintSlots)
 	if start {
@@ -84,6 +85,16 @@ func (e *Engine) QueueGitHubHint(ctx context.Context, hint githubhook.Hint) erro
 	return nil
 }
 
+// pop removes the oldest pending hint while the queue lock is held.
+func (q *webhookHintQueue) pop() githubhook.Hint {
+	key := q.pending[0]
+	q.pending[0] = ""
+	q.pending = q.pending[1:]
+	hint := q.byKey[key]
+	delete(q.byKey, key)
+	return hint
+}
+
 // runWebhookHints admits queued hints in arrival order until none wait.
 func (e *Engine) runWebhookHints() {
 	q := &e.webhookHints
@@ -94,13 +105,7 @@ func (e *Engine) runWebhookHints() {
 			q.mu.Unlock()
 			return
 		}
-		hint := q.pending[0]
-		q.pending[0] = githubhook.Hint{}
-		q.pending = q.pending[1:]
-		clear(q.index)
-		for i, h := range q.pending {
-			q.index[webhookHintKey(h)] = i
-		}
+		hint := q.pop()
 		q.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), webhookHintAdmissionBudget)
 		if err := e.HintGitHub(ctx, hint); err != nil {

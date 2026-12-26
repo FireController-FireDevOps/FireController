@@ -52,3 +52,43 @@ func TestQueuedWebhookHintsAcceptWhileBusyAndMerge(t *testing.T) {
 		t.Fatal("merged hint lost its finished check, or was admitted more than once", wanted)
 	}
 }
+
+func TestQueuedWebhookHintOrderAfterMergeAndReadmission(t *testing.T) {
+	f, _, _ := lifecycleFixture(t)
+	q := &f.e.webhookHints
+	// Hold admission so this test controls exactly when each hint leaves.
+	q.workers = cap(webhookHintSlots)
+	add := func(repo int64, started bool, pulls ...int64) {
+		t.Helper()
+		if err := f.e.QueueGitHubHint(t.Context(), githubhook.Hint{
+			RepositoryID: repo, CI: true, Started: started, PullNumbers: pulls,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(1, true)
+	add(2, true, 2, 3)
+	add(3, true)
+	take := func(repo int64, started bool) {
+		t.Helper()
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if len(q.pending) == 0 {
+			t.Fatal("lost a hint")
+		}
+		got := q.pop()
+		q.idle.Done()
+		if got.RepositoryID != repo || got.Started != started {
+			t.Fatalf("got %+v, want repo %d started=%t", got, repo, started)
+		}
+	}
+	take(1, true)
+	add(2, false, 3, 2)
+	add(1, false)
+	take(2, false)
+	take(3, true)
+	take(1, false)
+	if len(q.pending) != 0 || len(q.byKey) != 0 {
+		t.Fatal("the drained queue retained a hint")
+	}
+}
