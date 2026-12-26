@@ -424,6 +424,13 @@ describe('per-card Scheduling block', () => {
     // Nothing is left for it, so the 0 can't include it; the line above still names it.
     expect(moreReviewsLabel({ ...asking, maximum: 2 })).toBe('More reviews');
     expect(roundsStatusText({ ...asking, closed: true })).toContain('1 waiting for CodeRabbit’s answer');
+    const cooldown = {
+      ...asking,
+      reply_wait: { ...asking.reply_wait, outcome: 'reply_cooldown_window_elapsed', next_check_at: stamp },
+    };
+    expect(roundsStatusText(cooldown)).toBe('2 done. CodeRabbit replied. No time left for another check.');
+    expect(moreReviewsLabel(cooldown)).toBe('More reviews');
+    expect(remainingGrant(cooldown)).toEqual(remainingGrant(asking));
     const answered = { ...asking, reply_wait: { ...asking.reply_wait, state: 'replied' as const } };
     expect(roundsStatusText(answered)).toBe('2 done.');
     expect(moreReviewsLabel(answered)).toBe('More reviews');

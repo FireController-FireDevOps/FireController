@@ -516,12 +516,13 @@ export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
   // Runs that hold no round, such as reviews from before the limit was set.
   const uncounted = runs === undefined ? 0 : runs - progress.used - awaiting;
   const parts = [`${progress.used} done`, ...heldReviews(progress, work)];
-  const { asking } = work;
-  if (asking) parts.push(asking);
+  const { reply } = work;
+  if (reply && 'count' in reply) parts.push(reply.count);
   if (uncounted > 0) parts.push(`${uncounted} earlier not counted`);
   if (progress.maximum_unbounded) parts.push('no limit');
   const stop = progress.configured ? roundProgressStopReason(progress) : 'No limit set yet';
-  return `${stop ? `${stop}. ` : ''}${parts.join(', ')}.`;
+  const status = `${stop ? `${stop}. ` : ''}${parts.join(', ')}.`;
+  return reply && 'notice' in reply ? `${status} ${reply.notice}` : status;
 }
 
 /**
@@ -533,7 +534,7 @@ export function moreReviewsLabel(progress?: ReviewRoundProgress) {
   const work = reviewLaneWork(progress);
   const held = heldReviews(progress, work);
   const after = !held.length ? '' : ` after ${held.length === 1 ? `the ${held[0]}` : `those ${progress.pending}`}`;
-  const asking = roundProgressHasMore(progress) ? work.asking : undefined;
+  const asking = work.reply && 'count' in work.reply && roundProgressHasMore(progress) ? work.reply.count : undefined;
   return `More reviews${after}${asking ? `, including the ${asking}` : ''}`;
 }
 

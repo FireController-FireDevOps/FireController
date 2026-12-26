@@ -2966,7 +2966,7 @@ function ReviewLane({
     adjudication: ownAdjudication,
     hasObligation: currentObligation,
     owedFirst,
-    showReplyWait,
+    coveredReply,
     showEarlierFixes,
   } = laneObligations(work, {
     showDecisions: !!progress && !historical && !paused && !activeAttempt && !attemptPill,
@@ -3012,11 +3012,7 @@ function ReviewLane({
     });
   }
   if (placeWait && !rateLimit) after.push(placeWait);
-  if (!historical && !paused && showReplyWait)
-    after.push({
-      text: 'Waiting for CodeRabbit',
-      detail: 'FireController asked CodeRabbit whether a review may start and is waiting for the answer.',
-    });
+  if (!historical && !paused && coveredReply) after.push(coveredReply);
   // A queued review takes line 1, so fixes from an earlier commit follow it.
   if (!historical && !paused && showEarlierFixes)
     after.push({ text: 'Fixes due', detail: 'An earlier review still has fixes due.' });

@@ -420,6 +420,20 @@ export function roundProgressStop(c?: ReviewRoundProgress): 'tapered' | 'exhaust
   if (c.closed) return 'closed';
 }
 
+// The service keeps a known reply in the waiting state until the deadline,
+// even when the cooldown rules out another check.
+export const replyCooldownElapsed = 'reply_cooldown_window_elapsed';
+export const replyCooldown = {
+  text: 'Allowance cooldown reaches deadline',
+  detail: 'CodeRabbit replied, but there is no time left for another check before the deadline. No review has started.',
+  notice: 'CodeRabbit replied. No time left for another check.',
+};
+const awaitingReply = {
+  text: 'Waiting for CodeRabbit',
+  detail: 'FireController asked CodeRabbit whether a review may start and is waiting for the answer.',
+  count: '1 waiting for CodeRabbit’s answer',
+};
+
 // A lane can owe work on a previous result while a new request is waiting.
 // Only execution and unfinalized results reserve rounds. Keep a missing split
 // distinct from a confirmed zero, especially on a stopped lane.
@@ -459,7 +473,12 @@ export function reviewLaneWork(c?: ReviewRoundProgress) {
     draining: !!c?.deployment_draining,
     unread: !!c?.unread_reviews,
     // A held allowance query reserves no round, even if another review is pending.
-    asking: c && c.reply_wait?.state === 'waiting' ? '1 waiting for CodeRabbit’s answer' : undefined,
+    reply:
+      c && c.reply_wait?.state === 'waiting'
+        ? c.reply_wait.outcome === replyCooldownElapsed
+          ? replyCooldown
+          : awaitingReply
+        : undefined,
   };
 }
 
@@ -490,7 +509,7 @@ export function laneObligations(
     hasObligation,
     showEarlierFixes: !hasObligation && work.fixes && work.executing,
     // The obligation or stop takes the first line, hiding the request.
-    showReplyWait: (hasObligation || !!work.stop) && !!work.asking,
+    coveredReply: hasObligation || work.stop ? work.reply : undefined,
   };
 }
 

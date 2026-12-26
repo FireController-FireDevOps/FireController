@@ -1393,6 +1393,11 @@ describe('queue position, provider retry, and current decisions are independent'
       expect(box).toContain('Waiting for CodeRabbit');
       expect(box).toMatch(/Fixes due|Closed manually|Rounds used up|Clean streak met/u);
       expect(roundsStatusText(lane)).toContain('1 waiting for CodeRabbit’s answer');
+      const cooldown = { ...lane, reply_wait: { ...reply_wait, outcome: 'reply_cooldown_window_elapsed' } };
+      const answered = markup([], [], cooldown);
+      expect(answered).toContain('Allowance cooldown reaches deadline');
+      expect(answered).not.toContain('Waiting for CodeRabbit');
+      expect(roundsStatusText(cooldown)).toContain('CodeRabbit replied.');
     }
   });
 

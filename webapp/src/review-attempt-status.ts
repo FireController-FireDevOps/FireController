@@ -1,6 +1,8 @@
 import type { ReviewAttemptSummary } from './types';
 import {
   reviewLaneWork,
+  replyCooldown,
+  replyCooldownElapsed,
   roundProgressStopDetail,
   roundProgressStopReason,
   validActivityEvidence,
@@ -147,13 +149,9 @@ function replyWaitStatus(
         'The Hosted wait expired without queuing a replacement. Once capacity frees up, you can make one fresh Hosted review request.',
     };
   }
-  if (wait.outcome === 'reply_cooldown_window_elapsed' && (wait.state === 'waiting' || wait.state === 'expired')) {
+  if (wait.outcome === replyCooldownElapsed && (wait.state === 'waiting' || wait.state === 'expired')) {
     return wait.state === 'waiting'
-      ? {
-          text: 'Allowance cooldown reaches deadline',
-          description:
-            'CodeRabbit replied, but there is no time left for another check before the deadline. No review has started.',
-        }
+      ? { text: replyCooldown.text, description: replyCooldown.detail }
       : {
           text: 'Allowance cooldown outlasted the check window',
           kind: 'attention',
