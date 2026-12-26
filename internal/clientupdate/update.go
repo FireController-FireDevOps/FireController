@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -76,14 +77,37 @@ type State struct {
 func (i Installation) bindingPath() string { return filepath.Join(i.Root, "auto-update.json") }
 func (i Installation) statePath() string   { return filepath.Join(i.Root, "update-state.json") }
 
-// readState treats unreadable bookkeeping as none: the worst case is one more
-// check.
-func (i Installation) readState() State {
+// loadState treats only a missing file as empty. An inaccessible or malformed
+// file may hold an unresolved report and must never authorize overwriting it.
+func (i Installation) loadState() (State, error) {
 	var state State
-	if _, err := readJSON(i.statePath(), &state); err != nil {
-		return State{}
+	data, err := os.ReadFile(i.statePath())
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
 	}
-	return state
+	if err != nil {
+		return State{}, err
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return State{}, fmt.Errorf("invalid update state: %w", err)
+	}
+	return state, nil
+}
+
+func (i Installation) readStateLocked() (State, error) {
+	if err := i.recoverHelperRollback(); err != nil {
+		return State{}, err
+	}
+	return i.loadState()
+}
+
+func (i Installation) readStateForUpdate() (State, error) {
+	unlock, err := i.lockHelper()
+	if err != nil {
+		return State{}, err
+	}
+	defer unlock()
+	return i.readStateLocked()
 }
 
 // Only the updater writes the check and update times. While it holds
@@ -96,7 +120,11 @@ func (i Installation) writeState(state State) error {
 		return err
 	}
 	defer unlock()
-	if current := i.readState(); current.Rollbacks != state.Rollbacks {
+	current, err := i.readStateLocked()
+	if err != nil {
+		return err
+	}
+	if current.Rollbacks != state.Rollbacks {
 		state.Rollbacks, state.LastRollbackTrial, state.Failure = current.Rollbacks, current.LastRollbackTrial, current.Failure
 	}
 	return writeJSON(i.statePath(), state)
@@ -155,7 +183,10 @@ func (i Installation) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	state := i.readState()
+	state, err := i.loadState()
+	if err != nil {
+		return Status{}, err
+	}
 	status := Status{Root: i.Root, SourceRevision: i.Current(), HelperRevision: helperRevision, HelperOnTrial: helperTrial, AutoUpdate: binding != nil, Failure: state.Failure}
 	if binding != nil {
 		status.FollowedProfile = binding.Profile
@@ -198,7 +229,10 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 		if err != nil {
 			return Result{}, err
 		}
-		state := i.readState()
+		state, err := i.readStateForUpdate()
+		if err != nil {
+			return Result{}, err
+		}
 		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, false, func(ctx context.Context, path string) error {
 			return stageLocalArchive(ctx, bundle.Archive, path, bundle.SHA256)
 		})
@@ -284,7 +318,10 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 		return Result{}, profileErr
 	}
 	// Recorded first, so an unreachable service is asked no more often.
-	state := i.readState()
+	state, err := i.readStateForUpdate()
+	if err != nil {
+		return Result{}, err
+	}
 	state.CheckedAt = time.Now()
 	if err := i.writeState(state); err != nil {
 		return Result{}, err
@@ -307,7 +344,11 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if !ok {
 		return Result{State: "none_offered", SourceRevision: i.Current()}, nil
 	}
-	if automatic && i.readState().exhausted(manifest.SourceRevision) {
+	latest, err := i.readStateForUpdate()
+	if err != nil {
+		return Result{}, err
+	}
+	if automatic && latest.exhausted(manifest.SourceRevision) {
 		return Result{State: "unchanged", SourceRevision: i.Current()}, nil
 	}
 	result, err := i.move(ctx, manifest.SourceRevision, &binding, false, automatic, func(ctx context.Context, path string) error {
@@ -456,7 +497,11 @@ func boundedHealthReportDetail(detail string) string {
 // A pending report always follows its original authenticated destination,
 // not whichever service happens to offer the next client release.
 func (i Installation) report(ctx context.Context, service *client.Client, binding Binding) {
-	state := i.readState()
+	state, err := i.readStateForUpdate()
+	if err != nil {
+		log.Printf("client update: %v", err)
+		return
+	}
 	failure := state.Failure
 	if failure == nil {
 		return
@@ -506,7 +551,12 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 			log.Printf("client update: %v", err)
 			return
 		}
-		current := i.readState()
+		current, readErr := i.readStateLocked()
+		if readErr != nil {
+			unlock()
+			log.Printf("client update: %v", readErr)
+			return
+		}
 		if current.Rollbacks != state.Rollbacks || current.Failure == nil || current.Failure.ReportTarget != nil ||
 			current.Failure.Reported || current.Failure.Attempts < maxAttempts {
 			unlock()
@@ -557,7 +607,12 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 			log.Printf("client update: %v", err)
 			return
 		}
-		current := i.readState()
+		current, readErr := i.readStateLocked()
+		if readErr != nil {
+			unlock()
+			log.Printf("client update: %v", readErr)
+			return
+		}
 		if current.Failure == nil || current.Failure.ReportTarget == nil || *current.Failure.ReportTarget != *target ||
 			(current.Failure.Attempts != 0 && target.ResolutionKey == "") {
 			unlock()
@@ -591,7 +646,12 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		log.Printf("client update: %v", err)
 		return
 	}
-	current := i.readState()
+	current, readErr := i.readStateLocked()
+	if readErr != nil {
+		unlock()
+		log.Printf("client update: %v", readErr)
+		return
+	}
 	if current.Failure == nil || current.Failure.ReportTarget == nil || *current.Failure.ReportTarget != *target {
 		unlock()
 		return
@@ -630,7 +690,11 @@ func (i Installation) Check(ctx context.Context) (Result, error) {
 	if err != nil || binding == nil {
 		return idle, err
 	}
-	if since := time.Since(i.readState().CheckedAt); since >= 0 && since < checkEvery {
+	state, err := i.readStateForUpdate()
+	if err != nil {
+		return idle, err
+	}
+	if since := time.Since(state.CheckedAt); since >= 0 && since < checkEvery {
 		return idle, nil
 	}
 	release, held, err := i.lock()
@@ -639,7 +703,11 @@ func (i Installation) Check(ctx context.Context) (Result, error) {
 	}
 	defer release()
 	// Another program may have checked while this one looked.
-	if since := time.Since(i.readState().CheckedAt); since >= 0 && since < checkEvery {
+	state, err = i.readStateForUpdate()
+	if err != nil {
+		return idle, err
+	}
+	if since := time.Since(state.CheckedAt); since >= 0 && since < checkEvery {
 		return idle, nil
 	}
 	i.removeStaged()

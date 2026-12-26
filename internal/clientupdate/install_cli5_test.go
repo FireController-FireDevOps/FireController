@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -130,5 +131,134 @@ func TestSameRevisionInstallRepairsLostOwnerExecuteBit(t *testing.T) {
 		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o100 == 0 {
 			t.Fatal("program is not owner-executable after repair", info, err)
 		}
+	}
+}
+
+// Header-only directory entries still expose the PAX size to archive/tar's
+// caller, but have no body to write. Exercise the extractor's own budget
+// without allocating or writing a release-sized payload.
+func TestExtractRejectsNegativeAndOverflowingPAXSizes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers []*tar.Header
+	}{
+		{"negative", []*tar.Header{{Name: "refused", Typeflag: tar.TypeDir, Size: -1, Mode: 0o755, Format: tar.FormatPAX}}},
+		{"overflow", []*tar.Header{
+			{Name: "one", Typeflag: tar.TypeDir, Size: 1, Mode: 0o755, Format: tar.FormatPAX},
+			{Name: "refused", Typeflag: tar.TypeDir, Size: math.MaxInt64, Mode: 0o755, Format: tar.FormatPAX},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var archive bytes.Buffer
+			zipped := gzip.NewWriter(&archive)
+			writer := tar.NewWriter(zipped)
+			for _, header := range tc.headers {
+				if err := writer.WriteHeader(header); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := zipped.Close(); err != nil {
+				t.Fatal(err)
+			}
+			// Verify the malicious size really survives decoding.
+			unzipped, err := gzip.NewReader(bytes.NewReader(archive.Bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unzipped.Close()
+			reader := tar.NewReader(unzipped)
+			for _, expected := range tc.headers {
+				h, err := reader.Next()
+				if err != nil || h.Size != expected.Size {
+					t.Fatalf("fixture did not preserve directory size: %v %v", h, err)
+				}
+				if (expected.Size < 0 || expected.Size == math.MaxInt64) && h.PAXRecords["size"] != fmt.Sprint(expected.Size) {
+					t.Fatal("fixture did not use a PAX size record")
+				}
+			}
+			dir := t.TempDir()
+			if err := extract(t.Context(), bytes.NewReader(archive.Bytes()), dir); err == nil {
+				t.Fatal("accepted invalid archive size")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "refused")); !os.IsNotExist(err) {
+				t.Fatal("created refused archive entry", err)
+			}
+		})
+	}
+}
+
+func TestExtractEntryCountBoundary(t *testing.T) {
+	for _, count := range []int{maxInstalledFiles, maxInstalledFiles + 1} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			var archive bytes.Buffer
+			zipped := gzip.NewWriter(&archive)
+			writer := tar.NewWriter(zipped)
+			for n := range count {
+				// Repeated directory entries exercise the actual count limit
+				// without creating 50,000 files/directories on the host.
+				name := "same"
+				if n == maxInstalledFiles {
+					name = "refused"
+				}
+				if err := writer.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := zipped.Close(); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			err := extract(t.Context(), bytes.NewReader(archive.Bytes()), dir)
+			if count == maxInstalledFiles && err != nil || count > maxInstalledFiles && err == nil {
+				t.Fatalf("unexpected result for %d archive entries: %v", count, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "refused")); !os.IsNotExist(err) {
+				t.Fatal("created entry beyond the count limit", err)
+			}
+		})
+	}
+}
+
+func TestExtractByteCountBoundary(t *testing.T) {
+	for _, size := range []int64{maxInstalledBytes, maxInstalledBytes + 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			var archive bytes.Buffer
+			zipped := gzip.NewWriter(&archive)
+			writer := tar.NewWriter(zipped)
+			// A bodyless entry lets the actual production byte budget be
+			// tested at 1 GiB without creating a 1 GiB file.
+			if err := writer.WriteHeader(&tar.Header{Name: "boundary", Typeflag: tar.TypeDir, Size: size, Mode: 0o755, Format: tar.FormatPAX}); err != nil {
+				t.Fatal(err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := zipped.Close(); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			err := extract(t.Context(), bytes.NewReader(archive.Bytes()), dir)
+			if size == maxInstalledBytes {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info, err := os.Stat(filepath.Join(dir, "boundary")); err != nil || !info.IsDir() {
+					t.Fatal("exact byte boundary did not create directory", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatal("accepted byte budget overflow")
+				}
+				if _, err := os.Stat(filepath.Join(dir, "boundary")); !os.IsNotExist(err) {
+					t.Fatal("created entry beyond byte limit", err)
+				}
+			}
+		})
 	}
 }

@@ -600,7 +600,7 @@ func TestLocalInstallFailureDistinguishesSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := f.Install(t.Context(), f.local(newRelease(revisionB)), false)
-	if err == nil || after.State != "updated" || after.SourceRevision != revisionB || after.PreviousRevision != revisionA || f.Current() != revisionB {
+	if err == nil || after.State != "" || f.Current() != revisionA {
 		t.Fatal(after, err, f.Current())
 	}
 }
@@ -650,4 +650,12 @@ func TestLocalInstallResolvesOnlyItsFailedRevision(t *testing.T) {
 	if f.readState().Failure != nil {
 		t.Fatal("unreported matching failure was not cleared")
 	}
+}
+
+func (i Installation) readState() State {
+	state, err := i.loadState()
+	if err != nil {
+		panic(err)
+	}
+	return state
 }

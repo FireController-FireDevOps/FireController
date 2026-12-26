@@ -194,9 +194,13 @@ func extract(ctx context.Context, archive io.Reader, directory string) error {
 		if !filepath.IsLocal(name) || header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeDir {
 			return errors.New("the bundle holds an unexpected entry")
 		}
-		if total += header.Size; total > maxInstalledBytes || files > maxInstalledFiles {
+		// Directory PAX headers can expose negative sizes even though
+		// archive/tar treats them as bodyless. Check against the remaining
+		// budget before addition so no header can reduce or overflow it.
+		if header.Size < 0 || header.Size > maxInstalledBytes-total || files >= maxInstalledFiles {
 			return errors.New("the bundle is larger than a client release can be")
 		}
+		total += header.Size
 		path := filepath.Join(directory, name)
 		if header.Typeflag == tar.TypeDir {
 			if err := os.MkdirAll(path, 0o755); err != nil {

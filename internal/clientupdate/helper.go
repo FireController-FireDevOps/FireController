@@ -26,6 +26,7 @@ type helperTrial struct {
 	Starts         int    `json:"starts"`
 	BeforeRevision string `json:"before_revision,omitempty"`
 	BeforeStarts   int    `json:"before_starts,omitempty"`
+	Rollback       bool   `json:"rollback,omitempty"`
 }
 
 // A trial identity distinguishes retries of one failed rename from a later
@@ -65,10 +66,8 @@ func (i Installation) lockHelper() (func(), error) {
 	}
 }
 
-// activeHelperTrial resolves a prepared transition by the binary actually
-// installed. If the update stopped before the rename, the earlier trial is
-// still in force (including its start count and settled rollback file).
-func (i Installation) activeHelperTrial() (helperTrial, bool, error) {
+// readHelperTrial validates the complete prepared transition journal.
+func (i Installation) readHelperTrial() (helperTrial, bool, error) {
 	var trial helperTrial
 	data, err := os.ReadFile(i.helperTrialPath())
 	if errors.Is(err, os.ErrNotExist) {
@@ -83,8 +82,20 @@ func (i Installation) activeHelperTrial() (helperTrial, bool, error) {
 	if !clientbundlemodel.ValidRevision(trial.Revision) || trial.Starts < 0 || trial.Starts > helperStarts ||
 		trial.BeforeRevision != "" && (!clientbundlemodel.ValidRevision(trial.BeforeRevision) || trial.BeforeStarts < 0 || trial.BeforeStarts > helperStarts) ||
 		trial.BeforeRevision == "" && (trial.BeforeStarts != 0 || trial.BeforeID != "") ||
-		!validHelperTrialID(trial.ID) || !validHelperTrialID(trial.BeforeID) || trial.ID != "" && trial.ID == trial.BeforeID {
+		!validHelperTrialID(trial.ID) || !validHelperTrialID(trial.BeforeID) || trial.ID != "" && trial.ID == trial.BeforeID ||
+		trial.Rollback && (trial.Starts != helperStarts || trial.BeforeRevision != "") {
 		return helperTrial{}, false, errors.New("invalid wake helper trial journal")
+	}
+	return trial, true, nil
+}
+
+// activeHelperTrial resolves a prepared transition by the binary actually
+// installed. If the update stopped before the rename, the earlier trial is
+// still in force (including its start count and settled rollback file).
+func (i Installation) activeHelperTrial() (helperTrial, bool, error) {
+	trial, found, err := i.readHelperTrial()
+	if err != nil || !found {
+		return helperTrial{}, false, err
 	}
 	installed := i.HelperRevision()
 	if installed == "" || installed == "unknown" {
@@ -109,7 +120,11 @@ func (i Installation) installHelper(release, revision string, automatic bool) (b
 	}
 	defer unlock()
 	// A rollback may have happened during the download or trial.
-	if automatic && i.readState().exhausted(revision) {
+	state, err := i.readStateLocked()
+	if err != nil {
+		return false, err
+	}
+	if automatic && state.exhausted(revision) {
 		return false, nil
 	}
 	open, unproven, err := i.activeHelperTrial()
@@ -179,6 +194,7 @@ func (i Installation) startHelper(revision string, rename func(string, string) e
 		return false, err
 	}
 	defer unlock()
+	recoverErr := i.recoverHelperRollback()
 	trial, found, err := i.activeHelperTrial()
 	if err != nil {
 		// Let wakes continue, but retain uncertain bookkeeping: an update must
@@ -187,7 +203,7 @@ func (i Installation) startHelper(revision string, rename func(string, string) e
 		return false, err
 	}
 	if !found || trial.Revision != revision {
-		return false, nil
+		return false, recoverErr
 	}
 	trial.Starts++
 	if trial.Starts <= helperStarts {
@@ -196,46 +212,89 @@ func (i Installation) startHelper(revision string, rename func(string, string) e
 		}
 		return false, writeJSON(i.helperTrialPath(), trial)
 	}
-	// Upgrade an already exhausted legacy journal before recording any
-	// failure generation. The ID must survive failed rename or interruption.
+	// Persist the exact failed trial before restoring the old binary. A
+	// separate state write may fail or a process may die after the rename.
 	if trial.ID == "" {
 		trial.ID = rand.Text()
-		trial.Starts = helperStarts
-		if err := writeJSON(i.helperTrialPath(), trial); err != nil {
-			// Do not strand the broken helper if the journal is unwritable.
-			return i.rollbackHelper(trial, rename, err)
-		}
 	}
-	return i.rollbackHelper(trial, rename, nil)
+	trial.Starts, trial.Rollback = helperStarts, true
+	trialErr := writeJSON(i.helperTrialPath(), trial)
+	return i.rollbackHelper(trial, rename, trialErr)
+}
+
+func (i Installation) recordRollback(trial helperTrial) error {
+	state, err := i.loadState()
+	if err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("the new fc-wake stopped %d times without settling", helperStarts)
+	if trial.ID != "" && state.LastRollbackTrial == trial.ID {
+		return nil
+	}
+	if trial.ID == "" && state.Failure != nil && state.Failure.Revision == trial.Revision &&
+		state.Failure.Attempts == maxAttempts && state.Failure.Reason == reason {
+		return nil // Legacy exhausted journal without a durable ID.
+	}
+	state.Rollbacks++
+	state.LastRollbackTrial = trial.ID
+	failure := state.failureFor(trial.Revision)
+	failure.Attempts, failure.Reason = maxAttempts, reason
+	state.Failure = failure
+	return writeJSON(i.statePath(), state)
 }
 
 func (i Installation) rollbackHelper(trial helperTrial, rename func(string, string) error, trialErr error) (bool, error) {
-	// Record the failed starts before the old helper takes over. It cannot
-	// infer the failure from a trial for another revision. We already hold
-	// .helper.lock and never wait for an updater's service requests.
-	state := i.readState()
-	recordErr := trialErr
-	reason := fmt.Sprintf("the new fc-wake stopped %d times without settling", helperStarts)
-	alreadyRecorded := state.LastRollbackTrial == trial.ID
+	// Record the failure before the old helper takes over where possible.
+	// If the journal write failed, use the retained legacy identity so a
+	// failed rename and retry cannot create a new generation every time.
 	if trialErr != nil {
-		// Legacy ID could not be saved. Preserve a known matching failure
-		// rather than creating a fresh generation on every failed rename.
-		alreadyRecorded = state.Failure != nil && state.Failure.Revision == trial.Revision &&
-			state.Failure.Attempts == maxAttempts && state.Failure.Reason == reason
+		if persisted, found, err := i.activeHelperTrial(); err == nil && found {
+			trial.ID = persisted.ID
+		}
 	}
-	if !alreadyRecorded {
-		state.Rollbacks++
-		state.LastRollbackTrial = trial.ID
-		failure := state.failureFor(trial.Revision)
-		failure.Attempts, failure.Reason = maxAttempts, reason
-		state.Failure = failure
-		recordErr = errors.Join(recordErr, writeJSON(i.statePath(), state))
-	}
+	recordErr := i.recordRollback(trial)
 	// A bookkeeping error must not strand the broken helper.
 	if err := rename(i.previousHelper(), i.helper()); err != nil {
-		return false, errors.Join(recordErr, fmt.Errorf("the previous fc-wake could not be put back: %w", err))
+		return false, errors.Join(trialErr, recordErr, fmt.Errorf("the previous fc-wake could not be put back: %w", err))
 	}
-	return true, errors.Join(recordErr, os.Remove(i.helperTrialPath()))
+	if recordErr != nil {
+		return true, errors.Join(trialErr, recordErr) // Retain evidence for reconciliation.
+	}
+	return true, errors.Join(trialErr, os.Remove(i.helperTrialPath()))
+}
+
+// recoverHelperRollback runs under .helper.lock before state may be consumed
+// or changed. The previous pathname being absent distinguishes a completed
+// rollback rename from a prepared transition. An exhausted legacy journal
+// also carries enough evidence if persisting the explicit marker failed.
+func (i Installation) recoverHelperRollback() error {
+	trial, found, err := i.readHelperTrial()
+	if err != nil || !found {
+		return err
+	}
+	if !trial.Rollback && trial.Starts != helperStarts {
+		if trial.BeforeStarts != helperStarts {
+			return nil
+		}
+		if i.HelperRevision() == trial.Revision {
+			return nil
+		}
+		trial = helperTrial{Revision: trial.BeforeRevision, ID: trial.BeforeID, Starts: trial.BeforeStarts}
+	}
+	installed := i.HelperRevision()
+	if installed == "" || installed == "unknown" {
+		return errors.New("installed wake helper revision is unknown")
+	}
+	if installed == trial.Revision {
+		return nil
+	}
+	if _, err := os.Lstat(i.previousHelper()); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := i.recordRollback(trial); err != nil {
+		return err
+	}
+	return os.Remove(i.helperTrialPath())
 }
 
 // ConfirmHelper ends the trial of a helper that runs and reaches the service.
@@ -245,6 +304,9 @@ func (i Installation) ConfirmHelper(revision string) error {
 		return err
 	}
 	defer unlock()
+	if err := i.recoverHelperRollback(); err != nil {
+		return err
+	}
 	trial, found, err := i.activeHelperTrial()
 	if err != nil || !found || trial.Revision != revision {
 		return err

@@ -4,8 +4,10 @@ package clientupdate
 
 import (
 	"bytes"
+	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -124,6 +126,19 @@ func TestHealthReportRetainsUnreachableOrReboundOriginalAndLegacy(t *testing.T) 
 func TestHealthReportExpectedIdentityRefusesBeforeMutation(t *testing.T) {
 	f := setup(t)
 	target := f.openUpdateFailure(t)
+	// Observe mutations only after the fixture has opened its real report.
+	// A no-op resolution for an unrelated reference would leave issue counts
+	// unchanged, so count the wire requests independently.
+	var puts atomic.Int64
+	prior := f.handler.Load()
+	observed := http.NewServeMux()
+	observed.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts.Add(1)
+		}
+		prior.ServeHTTP(w, r)
+	})
+	f.handler.Store(observed)
 	bound, profileErr := profile.LoadBinding(f.binding.ProfilesFile, f.binding.Profile)
 	if profileErr != nil {
 		t.Fatal(profileErr)
@@ -140,5 +155,8 @@ func TestHealthReportExpectedIdentityRefusesBeforeMutation(t *testing.T) {
 	failure, ok := err.(*client.Error)
 	if !ok || failure.Code != "health_report_target_changed" || f.issues("open") != 1 || f.issues("resolved") != 0 {
 		t.Fatal("mismatched retained identity was not refused", err)
+	}
+	if got := puts.Load(); got != 0 {
+		t.Fatalf("mismatched retained identity sent %d PUT requests", got)
 	}
 }

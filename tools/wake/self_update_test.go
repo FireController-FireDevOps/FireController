@@ -14,7 +14,10 @@ import (
 )
 
 func TestHelperVerificationDoesNotCreateStateOrContactService(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(root, "not-created")
 	t.Setenv("XDG_STATE_HOME", state)
 	if err := verifyHostConfiguration("", ""); err != nil {
