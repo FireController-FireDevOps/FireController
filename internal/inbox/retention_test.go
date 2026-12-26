@@ -46,3 +46,26 @@ func TestPruneAcknowledgedConversationsDeletesOnlyFullyAcknowledged(t *testing.T
 		t.Fatal("pruned inbox fails snapshot validation", err)
 	}
 }
+
+func TestPruneRequiresProofOfAge(t *testing.T) {
+	f := setup(t)
+	sent := f.send(f.a, f.clientA, f.sender, f.recipient, "report", "", "")
+	f.transition(f.a, f.clientA, f.recipient, sent.ID, "ack", "")
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		created string
+		want    int64
+	}{
+		{"unknown", 0},
+		{"2026-01-01T00:00:00,001Z", 0},
+		{"2025-12-31T23:59:59,999Z", 1},
+	} {
+		if _, err := f.store.DB().Exec("UPDATE inbox_messages SET created_at=? WHERE project_id=? AND id=?", tc.created, f.a, sent.ID); err != nil {
+			t.Fatal(err)
+		}
+		n, err := inbox.PruneAcknowledgedConversations(t.Context(), f.store, cutoff, true)
+		if err != nil || n["inbox_messages"] != tc.want {
+			t.Errorf("created %q: got %v %v, want %d", tc.created, n, err, tc.want)
+		}
+	}
+}
