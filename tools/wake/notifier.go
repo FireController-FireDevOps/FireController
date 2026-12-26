@@ -7,6 +7,7 @@ import (
 	"log"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,6 +55,8 @@ type notifier struct {
 	now    func() time.Time
 	send   func(context.Context, *Config, client.WakeLocation, string) error
 	kick   chan struct{}
+	// usage holds Codex wakes while Codex is out of usage; nil never holds.
+	usage *usageGate
 
 	mu             sync.Mutex
 	pending        wakeBatch
@@ -64,6 +67,7 @@ type notifier struct {
 	lastWake       time.Time
 	lastReminder   time.Time
 	stuckTimer     *time.Timer
+	turnWatch      int
 
 	// Only the notifier goroutine reads and writes routine timing.
 	lastRoutineAttempt time.Time
@@ -73,7 +77,7 @@ type notifier struct {
 }
 
 func newNotifier(config *Config, w *Worker, state *cursorStore) *notifier {
-	n := &notifier{config: config, worker: w, state: state, now: time.Now, send: deliver, kick: make(chan struct{}, 1)}
+	n := &notifier{config: config, worker: w, state: state, now: time.Now, send: deliver, kick: make(chan struct{}, 1), usage: codexUsageGate}
 	if state != nil {
 		n.lastRoutineAttempt, _ = time.Parse(time.RFC3339Nano, state.get(routineWakeKey(w.key)))
 		n.lastReminder, _ = time.Parse(time.RFC3339Nano, state.get(inboxReminderKey(w.key)))
@@ -326,6 +330,12 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 				return routineWakeRecheck
 			}
 		}
+		if n.usage != nil && location.Kind == "codex" && strings.EqualFold(location.Host, n.config.Host) {
+			if wait := n.usage.admit(ctx, location.Target); wait > 0 {
+				n.finish(batch, true)
+				return wait
+			}
+		}
 		n.lastWake = n.now()
 		callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		location, err = n.sendWake(callCtx, location, message)
@@ -476,6 +486,9 @@ func (n *notifier) reportDelivery(location client.WakeLocation, batch wakeBatch,
 		}
 		n.saveLastChat(location)
 		openProblems.wakeDelivered(w)
+		if location.Kind == "codex" {
+			n.watchTurn(location.Target, batch)
+		}
 		if location.Kind == "codex" && n.hostLookup == nil {
 			n.watchCodex(location.Target)
 		}

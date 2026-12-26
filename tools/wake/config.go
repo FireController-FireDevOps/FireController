@@ -38,6 +38,9 @@ type Config struct {
 	// OutageMinutes tells project coordinators when FireController has not
 	// answered for this long, and when it is back. Zero, the default, is off.
 	OutageMinutes int `json:"outage_minutes,omitempty"`
+	// CodexSpendCredits lets Codex wakes go on when the plan's usage is used
+	// up but the account still has credits. Off by default: wakes are held.
+	CodexSpendCredits bool `json:"codex_spend_credits,omitempty"`
 	// Host names this machine in wake locations (default: the hostname).
 	Host string `json:"host,omitempty"`
 	// RoutineTokens maps a claude.ai routine id (trig_...) to its API token file.

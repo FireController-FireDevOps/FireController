@@ -95,6 +95,7 @@ func main() {
 	}
 
 	cursors = openCursorStore(filepath.Join(home, ".local", "state", "fc-wake", "cursors.json"))
+	codexUsageGate = newUsageGate(config, cursors)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var wg sync.WaitGroup
@@ -126,6 +127,10 @@ func main() {
 
 // cursors is the helper's saved event position per worker.
 var cursors *cursorStore
+
+// codexUsageGate holds Codex wakes while Codex is out of usage. Notifiers
+// made before it is set, as in tests, never hold.
+var codexUsageGate *usageGate
 
 func environ() map[string]string {
 	env := map[string]string{}
@@ -195,6 +200,13 @@ func oneShot(config *Config, check bool, name string) int {
 				code = 1
 			}
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		if usage, err := readCodexUsage(ctx); err != nil {
+			fmt.Printf("codex usage: not readable, Codex wakes go as normal: %v\n", err)
+		} else {
+			fmt.Printf("codex usage: %s\n", usage.describe(config.CodexSpendCredits))
+		}
+		cancel()
 		for _, outage := range outageWatches(config, nil) {
 			chats, err := outage.lookup(context.Background())
 			if err != nil {

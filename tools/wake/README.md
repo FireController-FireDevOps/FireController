@@ -27,6 +27,7 @@ With a [manager login](../../docs/worker-wake.md#host-enrollment-without-a-worke
   "routine_runs": ["trig_..."],
   "skip": ["my-paused-profile"],
   "outage_minutes": 10,
+  "codex_spend_credits": false,
   "host_wake_profiles": ["my-existing-project-manager"],
   "command_status": ["/home/me/bin/my-runner", "result", "{id}"],
   "command_unfinished_exit": 76
@@ -36,6 +37,8 @@ With a [manager login](../../docs/worker-wake.md#host-enrollment-without-a-worke
 `host` overrides the machine name (default `hostname`), and `skip` lists profile names not to watch. Quiet hours use the machine's local time zone.
 
 `outage_minutes` tells project coordinators when FireController has not answered for that long, and when it is back. It is off when left out. `-check` lists the chats it would tell. [When FireController is down](../../docs/worker-wake.md#when-firecontroller-is-down) has the details.
+
+Codex wakes wait while Codex is out of usage, even when the account has credits. `codex_spend_credits` set to true lets them spend credits instead. [When Codex is out of usage](../../docs/worker-wake.md#when-codex-is-out-of-usage) has the details.
 
 `command_status` lets [workers sleep while a command runs](../../docs/worker-wake.md#commands-that-workers-wait-for). It is the command that looks one up: an absolute program path and its arguments, one of them exactly `{id}`. It runs without a shell. It must exit with `command_unfinished_exit` while the command still runs, and with the command's own exit status once it has ended.
 

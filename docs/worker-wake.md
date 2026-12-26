@@ -104,6 +104,18 @@ FireController can't tell anybody that it is down, so the wake helper can. Set `
 
 A routine in `routine_runs` gets its stored prompt instead of the message, so that prompt has to say what to do when FireController doesn't answer. Nobody is told while the helper's machine is off. People are alerted by the [outside monitor](alerts.md#lanes), which doesn't use the helper.
 
+### When Codex is out of usage
+
+A wake queued in a Codex chat that is out of usage starts a turn that fails at once, so the messages it was about look handled when nobody read them. The helper holds those wakes instead. Claude Code chats and routines are not affected.
+
+- **Reading:** before each Codex wake the helper asks the shared Codex app-server for the account's usage (`account/rateLimits/read`) and keeps the answer for a minute. Codex counts as out when the backend says ordinary usage is not allowed, or, when it doesn't say, when a usage window is at 100% or a limit is reported as reached. Credits are not spent on wakes unless `codex_spend_credits` is on in the [helper's configuration](../tools/wake/README.md#configuration). Usage that can't be read, for example with no shared app-server, changes nothing: the wake goes as normal.
+- **Held:** the wake and its messages stay pending, as for a failed wake, and are found again after a helper restart from the saved event position and the inbox reminders. While held the helper reads usage again every 15 minutes, so an early reset is noticed, and again soon after the time Codex gave for the reset.
+- **Told:** each project's [coordinator](project-roles.md) is told once that Codex is out of usage, when it is back and that messages wait, and once when it is back. A coordinator that lives in Codex can't read the first notice and isn't sent it. The coordinators are found as for [outage notices](#when-firecontroller-is-down), without needing `outage_minutes`. Once a week, when 15% of the weekly allowance is left, every coordinator is told.
+- **Back:** the chats that waited are woken a few at a time, the longest waiting first: three at once, then one more every two minutes. A chat whose wake is no longer pending after 20 minutes is passed over. The order and the notices survive a restart (`codex-usage` in the state file).
+- **Turn check:** for 30 minutes after a Codex wake the helper checks how the chat's turn ends. A turn that fails because Codex is out of usage counts as not delivered: the wake is pending again and Codex wakes are held until the next reading.
+
+`fc-wake -check` shows the current reading.
+
 ### Routine wake interval
 
 Each worker with a `routine` claim gets at least 15 minutes between automatic wakes by default. Messages and ready jobs that arrive during the hold join the next wake. The helper saves the time of each automatic routine attempt across restarts and retains the pending events on delivery failure. It waits the configured interval before retrying, with at least 30 seconds of backoff on failures.

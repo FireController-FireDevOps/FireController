@@ -1,0 +1,541 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+)
+
+// When Codex is out of usage, a wake queued in a Codex chat starts a turn that
+// fails at once, and the messages it was about look handled. The helper reads
+// the account's usage before each Codex wake and holds the wake instead. See
+// docs/worker-wake.md#when-codex-is-out-of-usage.
+const (
+	usageFresh       = time.Minute
+	usageHeldRecheck = 15 * time.Minute
+	usageAfterReset  = 2 * time.Minute
+	usageWarnLeft    = 15
+	releaseFirst     = 3
+	releaseEvery     = 2 * time.Minute
+	releaseStale     = 20 * time.Minute
+	usageChatRefresh = 5 * time.Minute
+	turnWatchEvery   = 30 * time.Second
+	turnWatchFor     = 30 * time.Minute
+)
+
+const usageStateKey = "codex-usage"
+
+// codexUsage is what the helper needs from one usage reading.
+type codexUsage struct {
+	out          bool      // the plan's own usage is used up
+	credits      bool      // credits could pay instead
+	resetsAt     time.Time // when usage is back, zero when unknown
+	weeklyLeft   int       // percent of the weekly allowance left, -1 when unknown
+	weeklyResets time.Time
+}
+
+type rateWindow struct {
+	UsedPercent        int    `json:"usedPercent"`
+	WindowDurationMins *int64 `json:"windowDurationMins"`
+	ResetsAt           *int64 `json:"resetsAt"`
+}
+
+type rateLimitsReply struct {
+	// OrdinaryUsageAllowed is the backend's own answer; null means unknown,
+	// and then the percentages decide.
+	OrdinaryUsageAllowed *bool `json:"ordinaryUsageAllowed"`
+	RateLimits           struct {
+		Primary   *rateWindow `json:"primary"`
+		Secondary *rateWindow `json:"secondary"`
+		Credits   *struct {
+			Balance    *string `json:"balance"`
+			HasCredits bool    `json:"hasCredits"`
+			Unlimited  bool    `json:"unlimited"`
+		} `json:"credits"`
+		RateLimitReachedType *string `json:"rateLimitReachedType"`
+	} `json:"rateLimits"`
+}
+
+func (r rateLimitsReply) usage() codexUsage {
+	limits := r.RateLimits
+	u := codexUsage{weeklyLeft: -1}
+	var latest time.Time
+	weekly := int64(0)
+	for _, window := range []*rateWindow{limits.Primary, limits.Secondary} {
+		if window == nil {
+			continue
+		}
+		var resets time.Time
+		if window.ResetsAt != nil {
+			resets = time.Unix(*window.ResetsAt, 0).UTC()
+		}
+		latest = maxTime(latest, resets)
+		if window.UsedPercent >= 100 {
+			u.out = true
+			u.resetsAt = maxTime(u.resetsAt, resets)
+		}
+		if window.WindowDurationMins != nil && *window.WindowDurationMins >= 7*24*60 && *window.WindowDurationMins > weekly {
+			weekly = *window.WindowDurationMins
+			u.weeklyLeft = max(100-window.UsedPercent, 0)
+			u.weeklyResets = resets
+		}
+	}
+	if limits.RateLimitReachedType != nil {
+		u.out = true
+	}
+	if r.OrdinaryUsageAllowed != nil {
+		u.out = !*r.OrdinaryUsageAllowed
+	}
+	if u.out && u.resetsAt.IsZero() {
+		u.resetsAt = latest
+	}
+	if c := limits.Credits; c != nil {
+		balance := 1.0
+		if c.Balance != nil {
+			balance, _ = strconv.ParseFloat(*c.Balance, 64)
+		}
+		u.credits = c.Unlimited || c.HasCredits && balance > 0
+	}
+	return u
+}
+
+// describe is the -check line.
+func (u codexUsage) describe(spendCredits bool) string {
+	weekly := "weekly allowance unknown"
+	if u.weeklyLeft >= 0 {
+		weekly = fmt.Sprintf("%d%% of the weekly allowance left, resets at %s", u.weeklyLeft, whenText(u.weeklyResets))
+	}
+	switch {
+	case !u.out:
+		return weekly
+	case spendCredits && u.credits:
+		return "out of usage, credits pay for Codex wakes; " + weekly
+	default:
+		return "out of usage until " + whenText(u.resetsAt) + ", Codex wakes are held; " + weekly
+	}
+}
+
+// readCodexUsage asks the shared Codex app-server for the account's usage.
+func readCodexUsage(ctx context.Context) (codexUsage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	rpc, err := dialAppServer(ctx, codexControlSocket())
+	if err != nil {
+		return codexUsage{}, err
+	}
+	defer rpc.Close()
+	var reply rateLimitsReply
+	if err := rpc.call("account/rateLimits/read", nil, &reply); err != nil {
+		return codexUsage{}, err
+	}
+	return reply.usage(), nil
+}
+
+// codexTurn is the last turn of a Codex chat.
+type codexTurn struct {
+	ID          string `json:"id"`
+	Status      string `json:"status"`
+	CompletedAt *int64 `json:"completedAt"`
+	Error       *struct {
+		CodexErrorInfo json.RawMessage `json:"codexErrorInfo"`
+	} `json:"error"`
+}
+
+func (t codexTurn) outOfUsage() bool {
+	return t.Error != nil && strings.Trim(string(t.Error.CodexErrorInfo), `"`) == "usageLimitExceeded"
+}
+
+func latestCodexTurn(ctx context.Context, thread string) (codexTurn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	rpc, err := dialAppServer(ctx, codexControlSocket())
+	if err != nil {
+		return codexTurn{}, err
+	}
+	defer rpc.Close()
+	var turns struct {
+		Data []codexTurn `json:"data"`
+	}
+	if err := rpc.call("thread/turns/list", map[string]any{"threadId": thread, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"}, &turns); err != nil {
+		return codexTurn{}, err
+	}
+	if len(turns.Data) == 0 {
+		return codexTurn{}, errors.New("chat has no turns")
+	}
+	return turns.Data[0], nil
+}
+
+// usageWaiter is one Codex chat whose wake is held.
+type usageWaiter struct {
+	Chat  string    `json:"chat"`
+	Since time.Time `json:"since"`
+	Asked time.Time `json:"asked"`
+}
+
+// usageState is saved, so a restart neither repeats a notice nor loses the
+// order in which held chats are woken.
+type usageState struct {
+	HeldSince time.Time     `json:"held_since,omitzero"`
+	ResetsAt  time.Time     `json:"resets_at,omitzero"`
+	Told      []outageChat  `json:"told,omitempty"` // told Codex is out, not yet that it is back
+	WarnedFor time.Time     `json:"warned_for,omitzero"`
+	BackSince time.Time     `json:"back_since,omitzero"` // the staged release started
+	Released  []string      `json:"released,omitempty"`
+	Waiting   []usageWaiter `json:"waiting,omitempty"`
+}
+
+// usageGate is shared by every notifier on this machine: there is one Codex
+// account and one shared app-server.
+type usageGate struct {
+	config *Config
+	store  *cursorStore
+	now    func() time.Time
+	read   func(context.Context) (codexUsage, error)
+	lookup func(context.Context) ([]outageChat, error)
+	send   func(context.Context, *Config, client.WakeLocation, string) error
+	turn   func(context.Context, string) (codexTurn, error)
+	queued func(context.Context, string) (bool, error)
+	every  time.Duration // how often a delivered wake's turn is checked
+
+	mu       sync.Mutex
+	state    usageState
+	reading  codexUsage
+	readErr  error
+	readAt   time.Time
+	forced   bool // a wake's turn ran out of usage; hold until the next reading
+	chats    []outageChat
+	chatsAt  time.Time
+	gaveUp   map[outageChat]bool
+	errShown string
+}
+
+func newUsageGate(config *Config, store *cursorStore) *usageGate {
+	g := &usageGate{
+		config: config, store: store, now: time.Now, read: readCodexUsage, send: deliver,
+		turn: latestCodexTurn, queued: codexWakeWaiting, every: turnWatchEvery, gaveUp: map[outageChat]bool{},
+		lookup: func(ctx context.Context) ([]outageChat, error) { return allCoordinatorChats(ctx, config) },
+	}
+	if store != nil {
+		_ = json.Unmarshal([]byte(store.get(usageStateKey)), &g.state)
+	}
+	return g
+}
+
+func (g *usageGate) save() {
+	if g.store == nil {
+		return
+	}
+	data, err := json.Marshal(g.state)
+	if err == nil {
+		err = g.store.replace(usageStateKey, string(data))
+	}
+	if err != nil {
+		log.Printf("codex usage: state not saved: %v", err)
+	}
+}
+
+// admit says how long a wake for this Codex chat must wait; zero sends it now.
+func (g *usageGate) admit(ctx context.Context, chat string) time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	u, ok := g.current(ctx, now)
+	if !ok {
+		return 0 // usage can't be read: wake as normal
+	}
+	if g.holding(u) {
+		g.hold(ctx, u, now)
+		g.wait(chat, now)
+		g.save()
+		return g.heldWait(now)
+	}
+	g.warn(ctx, u)
+	if !g.state.HeldSince.IsZero() {
+		g.back(ctx, now)
+	}
+	if g.state.BackSince.IsZero() {
+		return 0
+	}
+	return g.release(chat, now)
+}
+
+func (g *usageGate) holding(u codexUsage) bool {
+	return g.forced || u.out && !(g.config.CodexSpendCredits && u.credits)
+}
+
+// current returns a reading no older than a minute; while held, no older
+// than 15 minutes, so an early reset is noticed, and read again soon after
+// the expected reset.
+func (g *usageGate) current(ctx context.Context, now time.Time) (codexUsage, bool) {
+	if g.stale(now) {
+		g.reading, g.readErr = g.read(ctx)
+		g.readAt = now
+		g.forced = false
+		if g.readErr != nil && g.readErr.Error() != g.errShown {
+			log.Printf("codex usage: not readable, Codex wakes go as normal: %v", g.readErr)
+		}
+		g.errShown = ""
+		if g.readErr != nil {
+			g.errShown = g.readErr.Error()
+		}
+	}
+	return g.reading, g.readErr == nil || g.forced
+}
+
+func (g *usageGate) stale(now time.Time) bool {
+	if g.readAt.IsZero() {
+		return true
+	}
+	age := now.Sub(g.readAt)
+	if g.state.HeldSince.IsZero() {
+		return age >= usageFresh
+	}
+	if resets := g.state.ResetsAt; !resets.IsZero() && !now.Before(resets) {
+		return g.readAt.Before(resets) || age >= usageAfterReset
+	}
+	return age >= usageHeldRecheck
+}
+
+func (g *usageGate) heldWait(now time.Time) time.Duration {
+	wait := usageHeldRecheck - now.Sub(g.readAt)
+	if resets := g.state.ResetsAt; !resets.IsZero() {
+		if until := resets.Sub(now); until <= 0 {
+			wait = usageAfterReset - now.Sub(g.readAt)
+		} else if until < wait {
+			wait = until + 5*time.Second
+		}
+	}
+	return max(wait, time.Second)
+}
+
+// hold starts or continues a hold and tells coordinators once.
+func (g *usageGate) hold(ctx context.Context, u codexUsage, now time.Time) {
+	if g.state.HeldSince.IsZero() {
+		g.state.HeldSince = now
+		g.state.Told = nil
+		clear(g.gaveUp)
+		log.Printf("codex usage: out of usage until %s, holding Codex wakes", whenText(u.resetsAt))
+	}
+	if !u.resetsAt.IsZero() {
+		g.state.ResetsAt = u.resetsAt
+	}
+	// A hold during a staged release stops it; the order is kept.
+	g.state.BackSince, g.state.Released = time.Time{}, nil
+	for _, chat := range g.coordinators(ctx) {
+		// A coordinator that lives in Codex can't read the notice now.
+		if chat.Kind == "codex" || slices.Contains(g.state.Told, chat) || g.gaveUp[chat] {
+			continue
+		}
+		if g.tell(ctx, chat, usageOutText(g.state.ResetsAt)) {
+			g.state.Told = append(g.state.Told, chat)
+		}
+	}
+}
+
+// back ends a hold, tells the coordinators that were told, and starts the
+// staged release.
+func (g *usageGate) back(ctx context.Context, now time.Time) {
+	log.Printf("codex usage: back, held since %s; waking %d held Codex chats a few at a time", g.state.HeldSince.UTC().Format(time.RFC3339), len(g.state.Waiting))
+	for _, chat := range g.state.Told {
+		g.tell(ctx, chat, usageBackText())
+	}
+	g.state.HeldSince, g.state.ResetsAt, g.state.Told = time.Time{}, time.Time{}, nil
+	g.state.BackSince, g.state.Released = now, nil
+	if len(g.state.Waiting) == 0 {
+		g.state.BackSince = time.Time{}
+	}
+	g.save()
+}
+
+// warn tells every coordinator once a week when little usage is left.
+func (g *usageGate) warn(ctx context.Context, u codexUsage) {
+	if u.out || u.weeklyLeft < 0 || u.weeklyLeft > usageWarnLeft || g.state.WarnedFor.Equal(u.weeklyResets) {
+		return
+	}
+	g.state.WarnedFor = u.weeklyResets
+	g.save()
+	log.Printf("codex usage: %d%% of the weekly allowance left, telling coordinators", u.weeklyLeft)
+	for _, chat := range g.coordinators(ctx) {
+		g.tell(ctx, chat, usageLowText(u.weeklyLeft, u.weeklyResets))
+	}
+}
+
+func (g *usageGate) wait(chat string, now time.Time) {
+	for i := range g.state.Waiting {
+		if g.state.Waiting[i].Chat == chat {
+			g.state.Waiting[i].Asked = now
+			return
+		}
+	}
+	g.state.Waiting = append(g.state.Waiting, usageWaiter{Chat: chat, Since: now, Asked: now})
+	log.Printf("codex usage: wake for Codex chat %s held until usage is back", chat)
+}
+
+// release lets three held chats go at once and one more every two minutes,
+// the longest held first. A chat whose helper stopped asking is passed over.
+func (g *usageGate) release(chat string, now time.Time) time.Duration {
+	if slices.Contains(g.state.Released, chat) {
+		return 0
+	}
+	g.wait(chat, now)
+	slices.SortStableFunc(g.state.Waiting, func(a, b usageWaiter) int {
+		if c := a.Since.Compare(b.Since); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Chat, b.Chat)
+	})
+	ahead := 0
+	for _, w := range g.state.Waiting {
+		if w.Chat == chat {
+			break
+		}
+		if now.Sub(w.Asked) < releaseStale {
+			ahead++
+		}
+	}
+	slots := releaseFirst + int(now.Sub(g.state.BackSince)/releaseEvery) - len(g.state.Released)
+	if ahead >= slots {
+		g.save()
+		next := g.state.BackSince.Add(releaseEvery * time.Duration(len(g.state.Released)+ahead-releaseFirst+1))
+		return min(max(next.Sub(now), time.Second), time.Minute)
+	}
+	g.state.Waiting = slices.DeleteFunc(g.state.Waiting, func(w usageWaiter) bool { return w.Chat == chat })
+	g.state.Released = append(g.state.Released, chat)
+	log.Printf("codex usage: woke held Codex chat %s", chat)
+	if !slices.ContainsFunc(g.state.Waiting, func(w usageWaiter) bool { return now.Sub(w.Asked) < releaseStale }) {
+		g.state.BackSince, g.state.Released, g.state.Waiting = time.Time{}, nil, nil
+	}
+	g.save()
+	return 0
+}
+
+// limitHit records a wake whose turn failed because Codex is out of usage:
+// Codex wakes are held until the next reading.
+func (g *usageGate) limitHit(chat string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	g.forced, g.readAt = true, now
+	g.reading.out = true
+	if g.state.HeldSince.IsZero() {
+		g.state.HeldSince = now
+		g.state.Told = nil
+		clear(g.gaveUp)
+		log.Printf("codex usage: a wake's turn in Codex chat %s ran out of usage, holding Codex wakes", chat)
+	}
+	g.state.BackSince, g.state.Released = time.Time{}, nil
+	g.wait(chat, now)
+	g.save()
+}
+
+func (g *usageGate) coordinators(ctx context.Context) []outageChat {
+	if g.chatsAt.IsZero() || g.now().Sub(g.chatsAt) >= usageChatRefresh {
+		chats, err := g.lookup(ctx)
+		if err != nil {
+			log.Printf("codex usage: coordinators not read: %s", describe(err))
+		} else {
+			g.chats, g.chatsAt = chats, g.now()
+		}
+	}
+	return g.chats
+}
+
+func (g *usageGate) tell(ctx context.Context, chat outageChat, text string) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	err := g.send(ctx, g.config, client.WakeLocation{Kind: chat.Kind, Host: chat.Host, Target: chat.Target}, text)
+	if err != nil {
+		if permanent(err) || errors.Is(err, errNoChat) || errors.Is(err, errElsewhere) {
+			g.gaveUp[chat] = true
+		}
+		log.Printf("codex usage: %s %s not told: %v", chat.Kind, chat.Target, err)
+		return false
+	}
+	log.Printf("codex usage: told %s %s", chat.Kind, chat.Target)
+	return true
+}
+
+func whenText(at time.Time) string {
+	if at.IsZero() {
+		return "an unknown time"
+	}
+	return at.UTC().Format("15:04 UTC on Monday 2 January")
+}
+
+func usageOutText(resets time.Time) string {
+	back := "It is not known when it is back."
+	if !resets.IsZero() {
+		back = "It is back at " + whenText(resets) + "."
+	}
+	return "[FireController wake] Codex is out of usage. " + back + " " +
+		"Codex chats are not woken until then; their messages wait in the inbox and nothing is lost. " +
+		"When it is back you get one message, and the waiting chats are woken a few at a time. " +
+		"Carry on with work that doesn't need Codex. Message the user only if you need something from them."
+}
+
+func usageBackText() string {
+	return "[FireController wake] Codex has usage again. The Codex chats that waited are being woken now, a few at a time, the longest waiting first."
+}
+
+func usageLowText(left int, resets time.Time) string {
+	return fmt.Sprintf("[FireController wake] Codex has %d%% of this week's usage left. It resets at %s. "+
+		"Keep Codex for the work that needs it. If it runs out, Codex chats wait until it is back and you are told.", left, whenText(resets))
+}
+
+// watchTurn checks how the turn that takes a Codex wake ends. A turn that
+// fails because Codex is out of usage did not deliver the wake: its counts go
+// back into the pending wake and Codex wakes are held. A newer wake to the
+// same chat replaces the watch.
+func (n *notifier) watchTurn(thread string, batch wakeBatch) {
+	g := n.usage
+	if g == nil {
+		return
+	}
+	n.mu.Lock()
+	n.turnWatch++
+	watch := n.turnWatch
+	n.mu.Unlock()
+	sent := time.Now().Unix()
+	retry := wakeBatch{messages: max(batch.messages, 1), jobs: batch.jobs}
+	go func() {
+		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
+			time.Sleep(g.every)
+			n.mu.Lock()
+			current := n.turnWatch == watch
+			n.mu.Unlock()
+			if !current {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			turn, err := g.turn(ctx, thread)
+			if err != nil || turn.Status == "inProgress" || turn.CompletedAt == nil || *turn.CompletedAt < sent {
+				cancel()
+				continue
+			}
+			if turn.outOfUsage() {
+				cancel()
+				log.Printf("worker %s: Codex chat %s ran out of usage, the wake was not delivered", n.worker.name(), thread)
+				g.limitHit(thread)
+				n.observe(retry)
+				return
+			}
+			// A turn that was running when the wake was queued has ended; the
+			// wake's own turn is still to come.
+			waiting, err := g.queued(ctx, thread)
+			cancel()
+			if err == nil && waiting {
+				continue
+			}
+			return
+		}
+	}()
+}

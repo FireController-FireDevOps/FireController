@@ -68,6 +68,26 @@ func outageWatches(config *Config, store *cursorStore) []*outageWatch {
 	if config.OutageMinutes == 0 {
 		return nil
 	}
+	order, bindings := instanceBindings(config)
+	var watches []*outageWatch
+	for _, id := range order {
+		own := bindings[id]
+		o := &outageWatch{
+			config: config, instance: id, store: store, now: time.Now, send: deliver, gaveUp: map[outageChat]bool{},
+			ready:  func(ctx context.Context) bool { return serviceReady(ctx, own[0].Context.ServerURL) },
+			online: func(ctx context.Context) bool { return answers(ctx, outsideSite) },
+			lookup: func(ctx context.Context) ([]outageChat, error) { return coordinatorChats(ctx, own) },
+		}
+		if store != nil {
+			_ = json.Unmarshal([]byte(store.get(o.key())), &o.state)
+		}
+		watches = append(watches, o)
+	}
+	return watches
+}
+
+// instanceBindings groups this machine's logins by the FireController they use.
+func instanceBindings(config *Config) ([]string, map[string][]profile.Binding) {
 	var refs []profileRef
 	refs = append(refs, config.hostWakeSources...)
 	for _, w := range config.Workers {
@@ -86,21 +106,26 @@ func outageWatches(config *Config, store *cursorStore) []*outageWatch {
 		}
 		bindings[id] = append(bindings[id], binding)
 	}
-	var watches []*outageWatch
+	return order, bindings
+}
+
+// allCoordinatorChats reads the coordinator chats of every FireController
+// this machine's logins use.
+func allCoordinatorChats(ctx context.Context, config *Config) ([]outageChat, error) {
+	order, bindings := instanceBindings(config)
+	var chats []outageChat
 	for _, id := range order {
-		own := bindings[id]
-		o := &outageWatch{
-			config: config, instance: id, store: store, now: time.Now, send: deliver, gaveUp: map[outageChat]bool{},
-			ready:  func(ctx context.Context) bool { return serviceReady(ctx, own[0].Context.ServerURL) },
-			online: func(ctx context.Context) bool { return answers(ctx, outsideSite) },
-			lookup: func(ctx context.Context) ([]outageChat, error) { return coordinatorChats(ctx, own) },
+		found, err := coordinatorChats(ctx, bindings[id])
+		if err != nil {
+			return nil, err
 		}
-		if store != nil {
-			_ = json.Unmarshal([]byte(store.get(o.key())), &o.state)
+		for _, chat := range found {
+			if !slices.Contains(chats, chat) {
+				chats = append(chats, chat)
+			}
 		}
-		watches = append(watches, o)
 	}
-	return watches
+	return chats, nil
 }
 
 func (o *outageWatch) key() string { return "outage/" + o.instance }

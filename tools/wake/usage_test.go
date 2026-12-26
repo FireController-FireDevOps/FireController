@@ -1,0 +1,386 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/client"
+)
+
+// The reply logged on 27 December 2026, when the weekly allowance ran out.
+const usedUpReply = `{"rateLimits":{"limitId":"codex","primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1798845486},"secondary":null,"credits":{"hasCredits":false,"unlimited":false,"balance":"0"},"planType":"prolite","rateLimitReachedType":"rate_limit_reached"}}`
+
+func parseUsage(t *testing.T, reply string) codexUsage {
+	t.Helper()
+	var r rateLimitsReply
+	if err := json.Unmarshal([]byte(reply), &r); err != nil {
+		t.Fatal(err)
+	}
+	return r.usage()
+}
+
+func TestCodexUsageReading(t *testing.T) {
+	u := parseUsage(t, usedUpReply)
+	if !u.out || u.credits || u.weeklyLeft != 0 || !u.resetsAt.Equal(time.Unix(1798845486, 0)) || !u.weeklyResets.Equal(u.resetsAt) {
+		t.Fatalf("used up: %+v", u)
+	}
+	u = parseUsage(t, `{"rateLimits":{"primary":{"usedPercent":86,"windowDurationMins":10080,"resetsAt":1798845486},"secondary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":1798000000},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.5"}}}`)
+	if u.out || !u.credits || u.weeklyLeft != 14 {
+		t.Fatalf("low: %+v", u)
+	}
+	// The five-hour window running out holds wakes too, until it resets.
+	u = parseUsage(t, `{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":1798845486},"secondary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":1798000000}}}`)
+	if !u.out || !u.resetsAt.Equal(time.Unix(1798000000, 0)) || u.weeklyLeft != 60 {
+		t.Fatalf("five hours used: %+v", u)
+	}
+	// The backend's own answer wins over the percentages.
+	u = parseUsage(t, `{"ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1798845486}}}`)
+	if u.out {
+		t.Fatalf("allowed: %+v", u)
+	}
+	u = parseUsage(t, `{"ordinaryUsageAllowed":false,"rateLimits":{"primary":{"usedPercent":90,"windowDurationMins":10080,"resetsAt":1798845486}}}`)
+	if !u.out || !u.resetsAt.Equal(time.Unix(1798845486, 0)) {
+		t.Fatalf("not allowed: %+v", u)
+	}
+}
+
+type usageRig struct {
+	gate    *usageGate
+	now     time.Time
+	usage   codexUsage
+	readErr error
+	reads   int
+	sent    []string
+	config  *Config
+}
+
+func newUsageRig(t *testing.T) (*usageRig, func()) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cursors.json")
+	r := &usageRig{now: time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC), config: &Config{Host: "pc"}}
+	restart := func() {
+		g := newUsageGate(r.config, openCursorStore(path))
+		g.now = func() time.Time { return r.now }
+		g.read = func(context.Context) (codexUsage, error) { r.reads++; return r.usage, r.readErr }
+		g.lookup = func(context.Context) ([]outageChat, error) {
+			return []outageChat{{Kind: "claude", Host: "pc", Target: "coord"}, {Kind: "codex", Host: "pc", Target: "codex-coord"}}, nil
+		}
+		g.send = func(_ context.Context, _ *Config, l client.WakeLocation, text string) error {
+			what := "other"
+			switch {
+			case strings.Contains(text, "out of usage"):
+				what = "out"
+			case strings.Contains(text, "usage again"):
+				what = "back"
+			case strings.Contains(text, "usage left"):
+				what = "low"
+			}
+			r.sent = append(r.sent, l.Target+" "+what)
+			return nil
+		}
+		// Tests that watch a turn set their own; none reaches a real Codex.
+		g.turn = func(context.Context, string) (codexTurn, error) { return codexTurn{}, errors.New("no chat") }
+		g.queued = func(context.Context, string) (bool, error) { return false, nil }
+		r.gate = g
+	}
+	restart()
+	return r, restart
+}
+
+func (r *usageRig) out(resets time.Time) {
+	r.usage = codexUsage{out: true, resetsAt: resets, weeklyLeft: 0, weeklyResets: resets}
+}
+
+func (r *usageRig) fine(left int) {
+	r.usage = codexUsage{weeklyLeft: left, weeklyResets: r.now.Add(7 * 24 * time.Hour)}
+}
+
+func (r *usageRig) admit(t *testing.T, chat string) time.Duration {
+	t.Helper()
+	return r.gate.admit(t.Context(), chat)
+}
+
+func (r *usageRig) takeSent() string {
+	sent := strings.Join(r.sent, ", ")
+	r.sent = nil
+	return sent
+}
+
+func TestUsageHoldTellsOnceAndNoticesEarlyReset(t *testing.T) {
+	r, restart := newUsageRig(t)
+	resets := r.now.Add(5 * 24 * time.Hour)
+	r.out(resets)
+	if wait := r.admit(t, "a"); wait != usageHeldRecheck {
+		t.Fatalf("held wait = %v, want %v", wait, usageHeldRecheck)
+	}
+	// Only the coordinator outside Codex can read the notice now.
+	if got := r.takeSent(); got != "coord out" {
+		t.Fatalf("first hold told %q", got)
+	}
+	r.now = r.now.Add(time.Minute)
+	if wait := r.admit(t, "b"); wait <= 0 || r.takeSent() != "" || r.reads != 1 {
+		t.Fatalf("second chat: wait %v, reads %d", wait, r.reads)
+	}
+	// A restart neither repeats the notice nor forgets the held chats.
+	restart()
+	if wait := r.admit(t, "a"); wait <= 0 || r.takeSent() != "" {
+		t.Fatalf("after restart: wait %v", wait)
+	}
+	if len(r.gate.state.Waiting) != 2 {
+		t.Fatalf("waiting = %+v", r.gate.state.Waiting)
+	}
+	reads := r.reads
+	r.now = r.now.Add(10 * time.Minute)
+	r.admit(t, "a")
+	if r.reads != reads {
+		t.Fatal("read again before 15 minutes")
+	}
+	// Usage comes back days early; the next 15-minute reading sees it.
+	r.fine(100)
+	r.now = r.now.Add(5 * time.Minute)
+	if wait := r.admit(t, "a"); wait != 0 {
+		t.Fatalf("after early reset: wait %v", wait)
+	}
+	if got := r.takeSent(); got != "coord back" {
+		t.Fatalf("back told %q", got)
+	}
+	if !r.gate.state.HeldSince.IsZero() || len(r.gate.state.Told) != 0 {
+		t.Fatalf("state after back: %+v", r.gate.state)
+	}
+}
+
+func TestUsageHoldRereadsAtTheReset(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.out(r.now.Add(10 * time.Minute))
+	if wait := r.admit(t, "a"); wait != 10*time.Minute+5*time.Second {
+		t.Fatalf("wait to reset = %v", wait)
+	}
+	r.now = r.now.Add(10*time.Minute + 5*time.Second)
+	reads := r.reads
+	r.admit(t, "a")
+	if r.reads != reads+1 {
+		t.Fatal("not read again at the reset")
+	}
+}
+
+func TestUsageReleaseIsStagedOldestFirst(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.out(r.now.Add(time.Hour))
+	for _, chat := range []string{"c1", "c2", "c3", "c4", "c5"} {
+		r.admit(t, chat)
+		r.now = r.now.Add(time.Second)
+	}
+	// Held chats ask again at least every 15 minutes.
+	for range 3 {
+		r.now = r.now.Add(15 * time.Minute)
+		for _, chat := range []string{"c1", "c2", "c3", "c4", "c5"} {
+			r.admit(t, chat)
+		}
+	}
+	r.now = r.now.Add(15 * time.Minute)
+	r.fine(100)
+	// The youngest asks first and waits behind the three oldest.
+	if wait := r.admit(t, "c5"); wait <= 0 {
+		t.Fatal("youngest went first")
+	}
+	for _, chat := range []string{"c2", "c1", "c3"} {
+		if wait := r.admit(t, chat); wait != 0 {
+			t.Fatalf("%s held: %v", chat, wait)
+		}
+	}
+	if wait := r.admit(t, "c5"); wait <= 0 {
+		t.Fatal("c5 went before c4")
+	}
+	if wait := r.admit(t, "c4"); wait <= 0 || wait > releaseEvery {
+		t.Fatalf("c4 wait = %v", wait)
+	}
+	// A released chat with a second wake is not held again.
+	if wait := r.admit(t, "c1"); wait != 0 {
+		t.Fatalf("released chat held: %v", wait)
+	}
+	r.now = r.now.Add(releaseEvery)
+	if r.admit(t, "c5") <= 0 || r.admit(t, "c4") != 0 {
+		t.Fatal("second slot not c4")
+	}
+	r.now = r.now.Add(releaseEvery)
+	if wait := r.admit(t, "c5"); wait != 0 {
+		t.Fatalf("third slot: %v", wait)
+	}
+	if !r.gate.state.BackSince.IsZero() || len(r.gate.state.Waiting) != 0 {
+		t.Fatalf("release not finished: %+v", r.gate.state)
+	}
+	// A new wake after the release goes at once.
+	if wait := r.admit(t, "c9"); wait != 0 {
+		t.Fatalf("after release: %v", wait)
+	}
+}
+
+func TestUsageReleasePassesOverChatsThatStoppedAsking(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.out(r.now.Add(time.Hour))
+	for _, chat := range []string{"gone1", "gone2", "gone3", "live"} {
+		r.admit(t, chat)
+	}
+	r.now = r.now.Add(time.Hour)
+	r.fine(100)
+	if wait := r.admit(t, "live"); wait != 0 {
+		t.Fatalf("live chat held behind chats nobody asks for: %v", wait)
+	}
+	if !r.gate.state.BackSince.IsZero() {
+		t.Fatal("release not finished")
+	}
+}
+
+func TestUsageUnreadableWakesAsNormal(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.readErr = errors.New("no shared Codex app-server")
+	if wait := r.admit(t, "a"); wait != 0 || r.takeSent() != "" {
+		t.Fatalf("unreadable held %v", wait)
+	}
+}
+
+func TestUsageCreditsOnlyWhenAllowed(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.out(r.now.Add(time.Hour))
+	r.usage.credits = true
+	if wait := r.admit(t, "a"); wait == 0 {
+		t.Fatal("credits spent without the setting")
+	}
+	r2, _ := newUsageRig(t)
+	r2.config.CodexSpendCredits = true
+	r2.out(r2.now.Add(time.Hour))
+	r2.usage.credits = true
+	if wait := r2.admit(t, "a"); wait != 0 {
+		t.Fatalf("held with credits allowed: %v", wait)
+	}
+}
+
+func TestUsageWarnsOnceAWeekWhenLow(t *testing.T) {
+	r, restart := newUsageRig(t)
+	r.fine(40)
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "" {
+		t.Fatalf("warned at 40%%: %q", got)
+	}
+	r.fine(15)
+	r.now = r.now.Add(time.Minute)
+	if wait := r.admit(t, "a"); wait != 0 {
+		t.Fatalf("held while low: %v", wait)
+	}
+	if got := r.takeSent(); got != "coord low, codex-coord low" {
+		t.Fatalf("low warning told %q", got)
+	}
+	restart()
+	r.now = r.now.Add(time.Minute)
+	r.usage.weeklyLeft = 10
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "" {
+		t.Fatalf("warned twice: %q", got)
+	}
+	r.fine(12) // a new week
+	r.now = r.now.Add(time.Minute)
+	r.admit(t, "a")
+	if got := r.takeSent(); got != "coord low, codex-coord low" {
+		t.Fatalf("new week told %q", got)
+	}
+}
+
+func TestCodexWakeHeldWhileOutOfUsage(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.out(r.now.Add(time.Hour))
+	target := "chat"
+	var woke []string
+	n := hostNotifier(t, nil, &fakeReporter{}, &target, func(chat, _ string) error { woke = append(woke, chat); return nil })
+	n.usage = r.gate
+	n.signal(1, 0)
+	if wait := n.fire(t.Context()); wait <= 0 || len(woke) != 0 || !n.outstanding() {
+		t.Fatalf("held wake: wait %v woke %q outstanding %v", wait, woke, n.outstanding())
+	}
+	r.now = r.now.Add(time.Hour + time.Minute)
+	r.fine(100)
+	if n.fire(t.Context()); len(woke) != 1 || n.outstanding() {
+		t.Fatalf("after reset: woke %q outstanding %v", woke, n.outstanding())
+	}
+}
+
+func TestWakeTurnOutOfUsageIsNotDelivered(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.fine(100)
+	var mu sync.Mutex
+	turn := codexTurn{Status: "inProgress"}
+	r.gate.every = time.Millisecond
+	r.gate.turn = func(context.Context, string) (codexTurn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return turn, nil
+	}
+	r.gate.queued = func(context.Context, string) (bool, error) { return false, nil }
+	target := "chat"
+	n := hostNotifier(t, nil, &fakeReporter{}, &target, func(string, string) error { return nil })
+	n.usage = r.gate
+	n.signal(2, 0)
+	n.fire(t.Context())
+	if n.outstanding() {
+		t.Fatal("wake not sent")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n.outstanding() {
+		t.Fatal("a running turn counted as failed")
+	}
+	done := time.Now().Unix() + 1
+	mu.Lock()
+	turn = codexTurn{Status: "failed", CompletedAt: &done}
+	_ = json.Unmarshal([]byte(`{"codexErrorInfo":"usageLimitExceeded"}`), &turn.Error)
+	mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for !n.outstanding() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !n.outstanding() {
+		t.Fatal("wake whose turn ran out of usage counted as delivered")
+	}
+	r.gate.mu.Lock()
+	held := !r.gate.state.HeldSince.IsZero() && slices.ContainsFunc(r.gate.state.Waiting, func(w usageWaiter) bool { return w.Chat == "chat" })
+	r.gate.mu.Unlock()
+	if !held {
+		t.Fatal("Codex wakes not held after the failed turn")
+	}
+	// The retried wake is held, not sent into the same failure.
+	if wait := n.fire(t.Context()); wait <= 0 || !n.outstanding() {
+		t.Fatalf("retry after failed turn: wait %v", wait)
+	}
+}
+
+func TestWakeTurnThatCompletesIsDelivered(t *testing.T) {
+	r, _ := newUsageRig(t)
+	r.fine(100)
+	done := time.Now().Unix() + 1
+	calls := 0
+	var mu sync.Mutex
+	r.gate.every = time.Millisecond
+	r.gate.turn = func(context.Context, string) (codexTurn, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return codexTurn{Status: "completed", CompletedAt: &done}, nil
+	}
+	r.gate.queued = func(context.Context, string) (bool, error) { return false, nil }
+	target := "chat"
+	n := hostNotifier(t, nil, &fakeReporter{}, &target, func(string, string) error { return nil })
+	n.usage = r.gate
+	n.signal(1, 0)
+	n.fire(t.Context())
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if n.outstanding() || calls != 1 {
+		t.Fatalf("completed turn: outstanding %v, checked %d times", n.outstanding(), calls)
+	}
+}
