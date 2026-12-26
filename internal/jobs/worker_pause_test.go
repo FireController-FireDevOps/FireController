@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
@@ -448,4 +449,37 @@ func TestJobReceiptTellsSenderAboutUnreachableWorker(t *testing.T) {
 	write("PATCH", "/jobs/"+id, "reassign", map[string]any{"expected_revision": 1, "worker_id": worker}, "")
 	a.askNotice = true
 	write("POST", "/jobs", "old-client", job("parked", worker), "paused")
+}
+
+func TestReachableOnlyWhileLaunchCanStart(t *testing.T) {
+	a, p, _, w, _, job, _ := primaryFixture(t)
+	now := time.Now().Unix()
+	db := a.store.DB()
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO worker_launches(project_id,id,instance_id,worker_id,job_id,host,kind,state,launch_json,created_unix) VALUES(?,'test',?,?,?,'host','codex','pending','{}',?)`, p, a.store.InstanceID(), w, job, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO worker_startup_receipts(project_id,launch_id,deadline_unix) VALUES(?,'test',?)`, p, now+600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		state, instance string
+		want            bool
+	}{
+		{"pending", a.store.InstanceID(), true},
+		{"unknown", a.store.InstanceID(), true},
+		{"failed", a.store.InstanceID(), false},
+		{"pending", "old-instance", false},
+	} {
+		if _, err := tx.Exec(`UPDATE worker_launches SET state=?,instance_id=? WHERE project_id=? AND id='test'`, c.state, c.instance, p); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := core.WorkerReachable(t.Context(), tx, p, w); err != nil || got != c.want {
+			t.Errorf("state %s current instance %t: reachable %t want %t, err %v", c.state, c.instance == a.store.InstanceID(), got, c.want, err)
+		}
+	}
 }

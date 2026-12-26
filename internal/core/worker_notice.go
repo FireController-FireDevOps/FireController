@@ -114,6 +114,8 @@ func WorkerReachable(ctx context.Context, tx *sql.Tx, project, worker string) (b
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM worker_wake_locations WHERE project_id=?1 AND worker_id=?2)
  OR EXISTS(SELECT 1 FROM connector_event_subscriptions WHERE project_id=?1 AND worker_id=?2 AND unixepoch(expires_at)>?3)
  OR EXISTS(SELECT 1 FROM worker_launches l JOIN worker_startup_receipts s ON s.project_id=l.project_id AND s.launch_id=l.id
-  WHERE l.project_id=?1 AND l.worker_id=?2 AND s.received_unix=0 AND s.deadline_unix>?3)`, project, worker, time.Now().Unix()).Scan(&reachable)
+  WHERE l.project_id=?1 AND l.worker_id=?2 AND l.state<>'failed'
+  AND l.instance_id=(SELECT value FROM metadata WHERE key='instance_id')
+  AND s.received_unix=0 AND s.deadline_unix>?3)`, project, worker, time.Now().Unix()).Scan(&reachable)
 	return reachable, err
 }
