@@ -2189,11 +2189,15 @@ class PinnedSource(unittest.TestCase):
             subprocess.run(git + ["commit", "-qm", "validated"], check=True)
             source = subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
             a = SimpleNamespace(dry_run=True, settings_values={})
+            run_held = Mock(side_effect=lambda command, *, env: subprocess.run(command, env=env).returncode)
             with patch.object(deploy, "REPO", repo), patch.object(deploy, "develop_after_wait", return_value=source), \
                     patch.object(deploy.tempfile, "gettempdir", return_value=str(temp_alias)), \
-                    patch.object(deploy, "local_machine_lock", return_value=SimpleNamespace(held=lambda _: contextlib.nullcontext())), \
+                    patch.object(deploy, "local_machine_lock", return_value=SimpleNamespace(held=lambda _: contextlib.nullcontext(), run_held=run_held)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(deploy.run_pinned(a, source, ["--dry-run"], None), 0)
+            self.assertEqual(run_held.call_count, 1)
+            self.assertEqual(run_held.call_args.kwargs["env"][deploy.PINNED_ENV], source)
+            self.assertEqual(run_held.call_args.kwargs["env"][deploy.PHASE_ENV], "build")
             self.assertEqual(report.read_text(), "validated " + source + " --dry-run")
             worktrees = subprocess.run(git + ["worktree", "list"], check=True, capture_output=True, text=True).stdout
             self.assertEqual(len(worktrees.splitlines()), 1, worktrees)
