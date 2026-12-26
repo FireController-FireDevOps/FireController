@@ -133,7 +133,9 @@ export async function refreshProjectMetadata(
   signal: AbortSignal,
 ): Promise<void> {
   const all = page === undefined;
-  const items = page?.items ?? [];
+  // On a replay, apply every event rule once at domain scope. A normal
+  // event narrows record reads to its own resource.
+  const items = page?.items ?? [{ event_type: '', resource_id: '' }];
   const prefixes = new Map<string, QueryKey>();
   const add = (...parts: string[]) => {
     const prefix = [...key, ...parts];
@@ -151,163 +153,134 @@ export async function refreshProjectMetadata(
       add('operator-settings', setting);
   };
   if (all) {
-    for (const domain of [
-      'delivery',
-      'map-editorial',
-      'map-overview',
-      'map',
-      records.mapEntry.key,
-      historyPages.map.key,
-      records.workstream.key,
-      'job-workstream-history',
-      'jobs',
-      records.job.key,
-      'job-summary',
-      'changes',
-      'workers',
-      'worker-inboxes',
-      'worker-retirement',
-      'project-roles',
-      historyPages.role.key,
-      records.worker.key,
-      records.brief.key,
-      'worker-wake',
-      records.pause.key,
-      historyPages.pause.key,
-      records.primary.key,
-      historyPages.primary.key,
-      'notes',
-      records.note.key,
-      historyPages.note.key,
-      records.checklist.key,
-      historyPages.checklist.key,
-      'checkpoint-latest',
-      'checkpoints',
-      'job-updates',
-      'job-log',
-      'inbox',
-      'thread',
-      'my-questions',
-      'page-questions',
-      'review-queue-priority',
-    ])
-      add(domain);
-    add('reviews', 'current');
-    add('reviews', 'policy-assessment');
-    add('review-scheduling');
-    add('review-lane-runs');
-    addPolicySettings();
+    // These views have no individual event in this feed.
+    add(historyPages.role.key);
+    add(records.brief.key);
+    add('inbox');
+    add('thread');
   }
   for (const { event_type: type, resource_id: id } of items) {
-    if (type === 'project.presentation_changed') {
+    const record = (domain: string) => (all ? add(domain) : add(domain, id));
+    if (all || type === 'project.presentation_changed') {
       add('workers');
       add('delivery');
       add('reviews', 'current');
-    } else if (type.startsWith('map.')) {
+    }
+    if (all || type.startsWith('map.')) {
       add('map-editorial');
       add('map-overview');
       add('map');
-      add(records.mapEntry.key, id);
-      add(historyPages.map.key, id);
+      record(records.mapEntry.key);
+      record(historyPages.map.key);
       // An entry rename/archive affects recorded references in current views.
       add(records.workstream.key);
-    } else if (type === 'job.created' || type === 'job.updated') {
+    }
+    if (all || type === 'job.created' || type === 'job.updated') {
       add('delivery');
       add('map-overview');
       add('jobs');
-      add(records.job.key, id);
-      add('job-summary', id);
+      record(records.job.key);
+      record('job-summary');
       // Captured revision labels must be compared with the new job revision.
-      add(records.checklist.key, id);
-      add('checkpoint-latest', id);
-      add('job-log', id);
+      record(records.checklist.key);
+      record('checkpoint-latest');
+      record('job-log');
       // Who a message from the job page goes to is its current worker.
       add('page-questions');
       // Assigned-job note lists depend on the job's current worker.
       add('notes');
-    } else if (type === 'job.summary_replaced') {
+    }
+    if (all || type === 'job.summary_replaced') {
       add('delivery');
-      add('job-summary', id);
+      record('job-summary');
       add('changes');
-    } else if (type === 'job.workstream_changed') {
-      add(records.workstream.key, id);
-      add('job-workstream-history', id);
-    } else if (type === 'job.checkpointed') {
+    }
+    if (all || type === 'job.workstream_changed') {
+      record(records.workstream.key);
+      record('job-workstream-history');
+    }
+    if (all || type === 'job.checkpointed') {
       // Append events identify the new record, not its owning job. Refresh only
       // this domain's active views; do not expand every job's private context.
       add('delivery');
       add('checkpoint-latest');
       add('checkpoints');
-    } else if (type === 'job.update_appended') {
+    }
+    if (all || type === 'job.update_appended') {
       add('delivery');
       add('job-updates');
-    } else if (type === 'job.checklist_replaced') {
+    }
+    if (all || type === 'job.checklist_replaced') {
       add('delivery');
-      add(records.job.key, id);
-      add(records.checklist.key, id);
-      add(historyPages.checklist.key, id);
-    } else if (type === 'workers.renamed') {
-      add('delivery');
-      add('workers');
-      add('worker-inboxes');
-      add(records.worker.key, id);
-    } else if (type === 'workers.created' || type === 'workers.retired') {
+      record(records.job.key);
+      record(records.checklist.key);
+      record(historyPages.checklist.key);
+    }
+    if (all || type === 'workers.renamed' || type === 'workers.created' || type === 'workers.retired') {
       add('delivery');
       add('workers');
       add('worker-inboxes');
-      add(records.worker.key, id);
-      add('worker-retirement', id);
-      if (type === 'workers.retired') add('project-roles');
-    } else if (type === 'worker.pause_changed') {
+      record(records.worker.key);
+      if (type !== 'workers.renamed') record('worker-retirement');
+      if (all || type === 'workers.retired') add('project-roles');
+    }
+    if (all || type === 'worker.pause_changed') {
       add('delivery');
-      add(records.pause.key, id);
-      add(historyPages.pause.key, id);
-    } else if (type === 'worker.wake_location_changed') {
-      add('worker-wake', id);
-    } else if (type === 'worker.primary_job_changed') {
+      record(records.pause.key);
+      record(historyPages.pause.key);
+    }
+    if (all || type === 'worker.wake_location_changed') {
+      record('worker-wake');
+    }
+    if (all || type === 'worker.primary_job_changed') {
       add('delivery');
-      add(records.primary.key, id);
-      add(historyPages.primary.key, id);
-    } else if (type === 'note.created' || type === 'note.updated') {
+      record(records.primary.key);
+      record(historyPages.primary.key);
+    }
+    if (all || type === 'note.created' || type === 'note.updated') {
       add('notes');
       add(records.job.key);
-      add(records.note.key, id);
-      add(historyPages.note.key, id);
-    } else if (type === 'page_question.changed') {
+      record(records.note.key);
+      record(historyPages.note.key);
+    }
+    if (all || type === 'page_question.changed') {
       add('page-questions');
       add('my-questions');
-    } else if (type === 'job.question_changed') {
+    }
+    if (all || type === 'job.question_changed') {
       add('job-log');
-      add(records.job.key, id);
+      record(records.job.key);
       add('my-questions');
-    } else if (type === 'job.file_changed') {
-      add(records.job.key, id);
+    }
+    if (all || type === 'job.file_changed') {
+      record(records.job.key);
       add('my-questions');
-    } else if (type === 'project.question_user_changed') {
+    }
+    if (all || type === 'project.question_user_changed') {
       add(records.job.key);
       add('my-questions');
-    } else if (type === 'review.activity_observed') {
+    }
+    if (all || type === 'review.queue_priority_changed') add('review-queue-priority');
+    if (all || type === 'reviews.policy_configured') addPolicySettings();
+    // Decisions, fixes and routes can change an older run's counts without
+    // changing the key of its queue lane pill.
+    if (all || type.startsWith('review.route.') || type.startsWith('review.evidence.')) add('review-lane-runs');
+    const scheduling = type === 'review.scheduling_updated' || type === 'review.pull_scheduling_updated';
+    if (all || scheduling) add('review-scheduling');
+
+    if (type === 'review.activity_observed') {
       add('reviews', 'current', 'round-progress');
-    } else if (type === 'review.scheduling_updated' || type === 'review.pull_scheduling_updated') {
-      add('review-scheduling');
+    } else if (scheduling) {
       add('reviews', 'current', 'next');
-    } else if (type === 'review.queue_priority_changed') {
-      add('review-queue-priority');
-      add('reviews', 'current');
-    } else if (type === 'review.merge_updated') {
+    } else if (type === 'review.queue_priority_changed' || type === 'review.merge_updated') {
       add('reviews', 'current');
     } else if (type === 'review.requested' || type === 'review.operation_updated') {
       add('reviews', 'current', 'round-progress');
       add('reviews', 'current', 'next');
       add('reviews', 'policy-assessment');
-    } else if (type.startsWith('review.') || type.startsWith('reviews.')) {
+    } else if (all || type.startsWith('review.') || type.startsWith('reviews.')) {
       add('reviews', 'current');
       add('reviews', 'policy-assessment');
-      if (type === 'reviews.policy_configured') addPolicySettings();
-      // Queue lane pills are keyed by run content, not snapshot. Decisions,
-      // fixes and routes can change an older run's counts without changing
-      // that key, so these events refresh the lanes explicitly.
-      if (type.startsWith('review.route.') || type.startsWith('review.evidence.')) add('review-lane-runs');
     }
   }
   // Prefixes within a page can overlap (for example a map rename and job
