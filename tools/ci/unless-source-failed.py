@@ -15,15 +15,21 @@ stop the command.
 Usage: unless-source-failed.py -- COMMAND [ARGS...]
 """
 
-import contextlib
+import importlib.util
 import json
 import os
-import select
 import signal
 import subprocess
 import sys
 import time
 import urllib.request
+from pathlib import Path
+
+# CI invokes this file with Python -I. Resolve the trusted sibling directly
+# rather than adding an ambient working directory to module search.
+_lock_spec = importlib.util.spec_from_file_location("machine_lock", Path(__file__).resolve().with_name("machine_lock.py"))
+machine_lock = importlib.util.module_from_spec(_lock_spec)
+_lock_spec.loader.exec_module(machine_lock)
 
 SOURCE_JOB = 'Source and browser checks'
 POLL_SECONDS = 30
@@ -73,26 +79,6 @@ def read_jobs(env: dict) -> list:
     return jobs
 
 
-@contextlib.contextmanager
-def _child_completion(pid):
-    """Observe leader exit without freeing its process-group identity."""
-    waitid = getattr(os, 'waitid', None)
-    if waitid is not None:
-        yield lambda: waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-        return
-    # macOS Python versions without os.waitid use a non-reaping process event.
-    with select.kqueue() as queue:
-        event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
-                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                              fflags=select.KQ_NOTE_EXIT)
-        try:
-            queue.control([event], 0, 0)
-        except ProcessLookupError:
-            yield lambda: True
-        else:
-            yield lambda: bool(queue.control(None, 1, 0))
-
-
 def stop(process: subprocess.Popen) -> None:
     # Popen created this session; do not signal after its leader has been
     # reaped (the numeric pgid could have been reused). Keep the leader
@@ -100,16 +86,9 @@ def stop(process: subprocess.Popen) -> None:
     # because its descendants may still be running in the original group.
     if process.returncode is not None:
         return
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    else:
-        time.sleep(STOP_GRACE_SECONDS)
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    machine_lock._signal_owned_group(process, signal.SIGTERM)
+    time.sleep(STOP_GRACE_SECONDS)
+    machine_lock._signal_owned_group(process, signal.SIGKILL)
     process.wait(timeout=STOP_KILL_WAIT_SECONDS)
 
 
@@ -143,7 +122,7 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
         try:
             watch = watching(env)
             next_read = time.monotonic() + poll
-            with _child_completion(process.pid) as ended:
+            with machine_lock._child_completion(process.pid) as ended:
                 while not interrupted:
                     if ended():
                         # Commit to normal completion only after observing exit.

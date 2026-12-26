@@ -1,3 +1,4 @@
+import errno
 import importlib.util
 import io
 import json
@@ -188,6 +189,42 @@ class UnlessSourceFailedTests(unittest.TestCase):
             self.assertEqual(kill.call_args_list, [
                 unittest.mock.call(123, signal.SIGTERM), unittest.mock.call(123, signal.SIGKILL)])
             process.wait.assert_called_once_with(timeout=wrapper.STOP_KILL_WAIT_SECONDS)
+
+    def test_darwin_zombie_only_group_permission_error_still_reaps(self):
+        process = unittest.mock.Mock(returncode=None, pid=123)
+        denied = PermissionError(errno.EPERM, 'operation not permitted')
+        with patch.object(wrapper.os, 'killpg', side_effect=[None, denied]) as kill, \
+             patch.object(wrapper.machine_lock.sys, 'platform', 'darwin'), \
+             patch.object(wrapper.machine_lock, '_child_completion') as observe, \
+             patch.object(wrapper.machine_lock.subprocess, 'check_output', return_value='123 123 Z\n124 123 Z\n'), \
+             patch.object(wrapper.time, 'sleep') as sleep:
+            observe.return_value.__enter__.return_value.return_value = True
+            wrapper.stop(process)
+        self.assertEqual(kill.call_args_list, [unittest.mock.call(123, signal.SIGTERM),
+                                               unittest.mock.call(123, signal.SIGKILL)])
+        sleep.assert_called_once_with(wrapper.STOP_GRACE_SECONDS)
+        process.wait.assert_called_once_with(timeout=wrapper.STOP_KILL_WAIT_SECONDS)
+
+    def test_darwin_live_or_unproven_group_permission_error_is_not_suppressed(self):
+        for exited, listing in ((False, '123 123 S\n'), (True, '123 123 Z\n124 123 S\n'),
+                                (True, ''), (True, 'malformed')):
+            with self.subTest(exited=exited, listing=listing):
+                process = unittest.mock.Mock(returncode=None, pid=123)
+                denied = PermissionError(errno.EPERM, 'operation not permitted')
+                with patch.object(wrapper.os, 'killpg', side_effect=[None, denied]), \
+                     patch.object(wrapper.machine_lock.sys, 'platform', 'darwin'), \
+                     patch.object(wrapper.machine_lock, '_child_completion') as observe, \
+                     patch.object(wrapper.machine_lock.subprocess, 'check_output', return_value=listing), \
+                     patch.object(wrapper.time, 'sleep'):
+                    observe.return_value.__enter__.return_value.return_value = exited
+                    with self.assertRaises(PermissionError):
+                        wrapper.stop(process)
+                process.wait.assert_not_called()
+
+    def test_isolated_cli_loads_sibling_and_preserves_child_result(self):
+        result = subprocess.run([sys.executable, '-I', str(Path(wrapper.__file__)), '--',
+                                 sys.executable, '-c', 'raise SystemExit(7)'], timeout=5)
+        self.assertEqual(result.returncode, 7)
 
     def test_keeps_the_command_result_otherwise(self):
         pending = [{'name': 'Source and browser checks', 'conclusion': None}, {'name': 'other', 'conclusion': 'failure'}]
