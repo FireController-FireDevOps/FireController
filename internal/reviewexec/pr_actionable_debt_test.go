@@ -166,7 +166,8 @@ func TestPRActionableDebtKeepsFindingsAndRoutesAcrossComparisonChanges(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := readPRDebt(t, f, 4); !got.RoutesComplete || got.IncomingRoutes != 1 || got.IncomingRouteSince.Format(time.RFC3339Nano) != record.UpdatedAt {
+		wanted, ok := routeTimestamp(record.UpdatedAt)
+		if got := readPRDebt(t, f, 4); !ok || !got.RoutesComplete || got.IncomingRoutes != 1 || !got.IncomingRouteSince.Equal(wanted) {
 			t.Fatal("missed route entry", got, record)
 		}
 		if revision == 1 {
