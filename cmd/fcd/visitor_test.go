@@ -485,3 +485,22 @@ func TestVisitorSeesAJobOnlyWhileItsAgentAllowsIt(t *testing.T) {
 		t.Fatal("a hidden job's note still shows")
 	}
 }
+
+func TestVisitorCannotReuseAnotherRepositorysPublicAnswer(t *testing.T) {
+	f := newVisitorFixture(t)
+	f.publish(true, everySwitch)
+	queue := f.pages()["queue"]
+	if code, _ := f.visit(queue); code != http.StatusOK {
+		t.Fatalf("public queue answered %d", code)
+	}
+	f.sql("UPDATE projects SET github_repository_id=42 WHERE id=?", visitorProject)
+	if code, body := f.visit(queue); code != http.StatusNotFound {
+		t.Fatalf("queue of replacement repository answered %d: %s", code, body)
+	}
+	if code, body := f.visit(""); code != http.StatusOK || strings.Contains(body, "open/source") || !strings.Contains(body, `"reviews":false`) || !strings.Contains(body, `"jobs":true`) {
+		t.Fatalf("index after replacement: %d %s", code, body)
+	}
+	if code, body := f.visit("/map/overview"); code != http.StatusOK || strings.Contains(body, "pulls") || !strings.Contains(body, "Shown goal") || strings.Contains(body, "PRIVATE") {
+		t.Fatalf("overview after replacement: %d %s", code, body)
+	}
+}

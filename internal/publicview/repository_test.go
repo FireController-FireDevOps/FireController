@@ -57,3 +57,21 @@ func TestRepositoryMustStayPublic(t *testing.T) {
 		t.Fatal("public without asking anyone")
 	}
 }
+
+func TestRepositoryChecksEveryCallerAgainstGitHubID(t *testing.T) {
+	for _, first := range []int64{7, 8} {
+		calls := 0
+		r := &repositories{now: time.Now, answers: map[string]*repositoryAnswer{}, read: func(context.Context, string) (int64, bool, error) {
+			calls++
+			return 7, true, nil
+		}}
+		for _, id := range []int64{first, 15 - first} {
+			if got := r.public(t.Context(), "owner/repository", id); got != (id == 7) {
+				t.Errorf("after %d, ID %d public = %v", first, id, got)
+			}
+		}
+		if calls != 1 {
+			t.Fatalf("checked the same name %d times", calls)
+		}
+	}
+}

@@ -23,9 +23,16 @@ type RepositoryPublic func(ctx context.Context, repository string) (id int64, pu
 
 type repositoryAnswer struct {
 	public    bool
+	id        int64
 	confirmed time.Time // when GitHub last gave an answer
 	next      time.Time // when to ask again
 	asking    chan struct{}
+}
+
+// The name can be reused. A cached or in-flight answer belongs only to
+// the repository GitHub identified, regardless of which caller asked first.
+func (a *repositoryAnswer) allows(id int64, now time.Time) bool {
+	return a.public && a.id == id && now.Sub(a.confirmed) < repositoryTrust
 }
 
 // repositories remembers which projects' repositories are public. PR pages show
@@ -38,7 +45,7 @@ type repositories struct {
 }
 
 func (r *repositories) public(ctx context.Context, repository string, id int64) bool {
-	if r.read == nil || repository == "" {
+	if r.read == nil || repository == "" || id <= 0 {
 		return false
 	}
 	r.mu.Lock()
@@ -53,10 +60,10 @@ func (r *repositories) public(ctx context.Context, repository string, id int64) 
 	now := r.now()
 	if answer.asking == nil && !now.Before(answer.next) {
 		answer.asking = make(chan struct{})
-		go r.ask(answer, repository, id)
+		go r.ask(answer, repository)
 	}
 	asking := answer.asking
-	trusted := answer.public && now.Sub(answer.confirmed) < repositoryTrust
+	trusted := answer.allows(id, now)
 	r.mu.Unlock()
 	if trusted || asking == nil {
 		return trusted
@@ -68,10 +75,10 @@ func (r *repositories) public(ctx context.Context, repository string, id int64) 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return answer.public && r.now().Sub(answer.confirmed) < repositoryTrust
+	return answer.allows(id, r.now())
 }
 
-func (r *repositories) ask(answer *repositoryAnswer, repository string, id int64) {
+func (r *repositories) ask(answer *repositoryAnswer, repository string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	found, public, err := r.read(ctx, repository)
@@ -81,7 +88,8 @@ func (r *repositories) ask(answer *repositoryAnswer, repository string, id int64
 	defer r.mu.Unlock()
 	now := r.now()
 	if err == nil || gone {
-		answer.public, answer.confirmed, answer.next = err == nil && public && found == id, now, now.Add(repositoryFresh)
+		answer.id, answer.public = found, err == nil && public
+		answer.confirmed, answer.next = now, now.Add(repositoryFresh)
 	} else {
 		answer.next = now.Add(repositoryRetry)
 	}
