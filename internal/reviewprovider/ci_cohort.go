@@ -114,9 +114,10 @@ func (c *CIGateCohort) ObserveCIGate(ctx context.Context, target CITarget, gateR
 	}
 	if c.initialErr != nil {
 		observed := time.Now().UTC()
-		if readCtx.Err() == nil {
-			recordCIRead(target, "authority", c.initialErr, observed)
-		}
+		// An actual classified provider failure still belongs to this member
+		// if its context ends after that failure. The tracker ignores genuine
+		// cancellation and deadline errors itself.
+		recordCIRead(target, "authority", c.initialErr, observed)
 		return CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: c.started, ObservedAt: observed}, &ciCollectionError{stage: "authority", cause: c.initialErr}
 	}
 	return c.g.observeCIWithAuthorityReuse(readCtx, target, gateRef, c.initial, c.started, reusedAuthority)

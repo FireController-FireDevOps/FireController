@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -408,7 +410,7 @@ func TestConditionalRevalidationTracksDateByteDelta(t *testing.T) {
 		}
 	}
 	date := "Sun, 06 Nov 1994 08:49:37 GMT"
-	g.revalidatedConditional(req, date)
+	g.revalidatedConditional(req, g.cache[key], http.Header{"Date": {date}})
 	assertSize()
 	if got := g.cache[key].headers.Get("Date"); got != date {
 		t.Fatal("304 did not update Date", got)
@@ -420,7 +422,7 @@ func TestConditionalRevalidationTracksDateByteDelta(t *testing.T) {
 	old.headers.Add("Date", "Sunday, 06-Nov-94 08:49:37 GMT")
 	g.cache[key] = old
 	g.cacheBytes = conditionalSize(old) + len(key)
-	g.revalidatedConditional(req, date)
+	g.revalidatedConditional(req, g.cache[key], http.Header{"Date": {date}})
 	assertSize()
 	if len(g.cache[key].headers.Values("Date")) != 1 {
 		t.Fatal("304 retained obsolete duplicate Date values")
@@ -437,11 +439,166 @@ func TestConditionalRevalidationDoesNotExceedRetainedByteCap(t *testing.T) {
 	entry := conditionalEntry{etag: `"stable"`, headers: http.Header{}}
 	entry.body = make([]byte, conditionalMaxBytes-otherSize-conditionalSize(entry)-len(key))
 	g := &GitHub{cache: map[string]conditionalEntry{key: entry, otherKey: other}, cacheBytes: conditionalMaxBytes}
-	g.revalidatedConditional(req, "Sun, 06 Nov 1994 08:49:37 GMT")
+	g.revalidatedConditional(req, g.cache[key], http.Header{"Date": {"Sun, 06 Nov 1994 08:49:37 GMT"}})
 	if _, ok := g.cache[key]; ok || g.cacheBytes != otherSize || len(g.cache) != 1 {
 		t.Fatalf("304 growth exceeded cap or corrupted remaining cache accounting: entries=%d bytes=%d", len(g.cache), g.cacheBytes)
 	}
 	if got := g.cache[otherKey]; got.etag != other.etag {
 		t.Fatal("unrelated cache entry was lost", got.etag)
+	}
+}
+
+func TestConditionalImplicitFirstTerminalPageRefreshesLinks(t *testing.T) {
+	for _, envelope := range []bool{false, true} {
+		for _, legacy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("envelope=%t/legacy=%t", envelope, legacy), func(t *testing.T) {
+				rows := make([]int, githubPageSize)
+				body, _ := json.Marshal(rows)
+				if envelope {
+					body, _ = json.Marshal(map[string]any{"total_count": githubPageSize, "workflow_runs": rows})
+				}
+				var calls, conditional atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("per_page") != "100" || r.URL.Query().Has("page") {
+						t.Error("expected implicit first page")
+					}
+					n := calls.Add(1)
+					if r.Header.Get("If-None-Match") != "" {
+						conditional.Add(1)
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("ETag", `"stable"`)
+					if n > 1 {
+						w.Header().Set("Link", "<"+serverURL(r)+r.URL.Path+"?page=2&per_page=100>; rel=next")
+					}
+					_, _ = w.Write(body)
+				}))
+				defer server.Close()
+				g := testGitHub(server, "synthetic")
+				query := url.Values{"per_page": {"100"}}
+				read := func() http.Header {
+					t.Helper()
+					_, h, status, err := g.requestBytes(t.Context(), http.MethodGet, "/inventory", query, nil)
+					if err != nil || status != http.StatusOK {
+						t.Fatalf("status=%d err=%v", status, err)
+					}
+					return h
+				}
+				if h := read(); h.Get("Link") != "" {
+					t.Fatal("fixture was not terminal")
+				}
+				for key, entry := range g.cache {
+					if !entry.fullTerminalPage || !entry.terminalChecked {
+						t.Fatal("implicit full page not classified")
+					}
+					if legacy {
+						entry.fullTerminalPage, entry.terminalChecked = false, false
+						g.cache[key] = entry
+					}
+				}
+				if h := read(); h.Get("Link") == "" || calls.Load() != 2 || conditional.Load() != 0 {
+					t.Fatal("full terminal page exposed stale continuation", h, calls.Load(), conditional.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestSettledConditionalRequiresLiveDateBeyondProviderSecond(t *testing.T) {
+	const path = "/repos/owner/repo/actions/runs/1/attempts/1/jobs"
+	// HTTP Date has whole-second precision even though the provider identity
+	// may have stopped changing later in that same second.
+	notBefore := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	var served atomic.Int64
+	served.Store(notBefore.Unix())
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Date", time.Unix(served.Load(), 0).UTC().Format(http.TimeFormat))
+		w.Header().Set("ETag", `"stable"`)
+		if r.Header.Get("If-None-Match") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+	query := url.Values{"per_page": {"100"}, "page": {"1"}}
+	g := testGitHub(server, "synthetic")
+	snapshot := filepath.Join(t.TempDir(), "cache")
+	g.LoadConditional(snapshot)
+	read := func(g *GitHub) {
+		t.Helper()
+		if _, _, code, err := g.requestBytes(t.Context(), http.MethodGet, path, query, nil); err != nil || code != http.StatusOK {
+			t.Fatalf("status=%d err=%v", code, err)
+		}
+	}
+	settled := func(g *GitHub, after time.Time) bool {
+		t.Helper()
+		_, _, ok := g.settledConditional(path, query, after)
+		return ok
+	}
+	read(g)
+	if settled(g, notBefore) {
+		t.Fatal("same provider second was accepted as settled")
+	}
+	served.Store(notBefore.Add(time.Second).Unix())
+	read(g)
+	if !settled(g, notBefore) || settled(g, notBefore.Add(500*time.Millisecond)) {
+		t.Fatal("later 304 did not establish the exact whole-second margin")
+	}
+	if err := g.SaveConditional(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := testGitHub(server, "synthetic")
+	if reopened.LoadConditional(snapshot) != 1 || settled(reopened, notBefore) {
+		t.Fatal("disk header alone proved live settled authority")
+	}
+	read(reopened)
+	if !settled(reopened, notBefore) || calls.Load() != 3 {
+		t.Fatal("live 304 did not restore settled authority", calls.Load())
+	}
+}
+
+func TestSettledConditionalRejectsAmbiguousDateAndReplacedGeneration(t *testing.T) {
+	const path = "/jobs"
+	query := url.Values{}
+	g := &GitHub{token: "synthetic", baseURL: "https://example.invalid"}
+	req := httptest.NewRequest(http.MethodGet, g.baseURL+path+"?", nil)
+	cutoff := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	date := cutoff.Add(time.Minute).Format(http.TimeFormat)
+	response := func(dates ...string) *http.Response {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Etag": {"\"stable\""}, "Date": dates}}
+	}
+	settled := func() bool {
+		_, _, ok := g.settledConditional(path, query, cutoff)
+		return ok
+	}
+	for _, dates := range [][]string{{date, date}, {time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}} {
+		g.rememberConditional(req, response(dates...), []byte("{}"))
+		if settled() {
+			t.Fatal("ambiguous or future provider Date proved settlement", dates)
+		}
+	}
+	g.rememberConditional(req, response(cutoff.Format(http.TimeFormat)), []byte("{}"))
+	inFlight, ok := g.conditionalRequest(req)
+	if !ok {
+		t.Fatal("missing in-flight conditional request")
+	}
+	// Even a matching opaque ETag does not identify the exact in-flight cache
+	// generation; a newer 200 may retain different pagination metadata.
+	g.rememberConditional(req, response(cutoff.Format(http.TimeFormat)), []byte("{}"))
+	g.revalidatedConditional(req, inFlight, http.Header{"Date": {date}})
+	if settled() {
+		t.Fatal("in-flight 304 promoted a replacement cache entry")
+	}
+	current, ok := g.conditionalRequest(req)
+	if !ok {
+		t.Fatal("missing current conditional request")
+	}
+	g.revalidatedConditional(req, current, http.Header{"Date": {date}})
+	if !settled() {
+		t.Fatal("exact live matching 304 did not establish settlement")
 	}
 }

@@ -159,9 +159,10 @@ func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) (CICandi
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return c, err
 		}
-		if ctx.Err() != nil {
-			return c, providerTransportError(ctx, nil, false)
-		}
+		// The admitted read can return a real provider refusal as the
+		// collection ends. Record that evidence even if its context has
+		// already been canceled; non-backoff failures retain cancellation
+		// semantics below.
 		noteCIBatchFailure(ctx, err)
 		if ctx.Err() != nil {
 			if GitHubBackoffEligible(err) {
