@@ -2,10 +2,12 @@ package reviewprovider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -453,5 +455,112 @@ func TestCIReadFaultsOrdinaryCanceledCapacityKeepsStreak(t *testing.T) {
 	}
 	if after, ok := trackedCIRead(t, tracker, target); ok {
 		t.Fatalf("completed nil-error result did not clear fault: %+v", after)
+	}
+}
+
+// Both earlier-base comparison phases can originate an account refusal. A
+// prepared cohort is discarded, but the actual 403 still owns one diagnostic
+// sample; its canceled peer must neither be counted nor erased.
+func TestCIReadFaultsPreviousBaseAccountFailureOriginRecordedOnce(t *testing.T) {
+	for _, final := range []bool{false, true} {
+		t.Run(fmt.Sprintf("final=%t", final), func(t *testing.T) {
+			tracker := isolatedCIReadTracker(t)
+			sameMergeContents.Lock()
+			clear(sameMergeContents.known)
+			sameMergeContents.Unlock()
+			var branches, compares, after atomic.Int32
+			var refused atomic.Bool
+			newLive := strings.Repeat("7", 40)
+			g, targets, _ := fullCountCohortFixtureHook(t, "same_merge_content", func(w http.ResponseWriter, r *http.Request) bool {
+				if refused.Load() {
+					after.Add(1)
+				}
+				if r.URL.Path == candidateBranchPath && final && branches.Add(1) > 2 {
+					_ = json.NewEncoder(w).Encode(map[string]any{"name": "main", "commit": map[string]any{"sha": newLive}})
+					return true
+				}
+				if path, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/repo/compare/"); ok {
+					n := compares.Add(1)
+					if !final || n > 2 {
+						refused.Store(true)
+						w.WriteHeader(http.StatusForbidden)
+						return true
+					}
+					base, _, _ := strings.Cut(path, "...")
+					_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+						"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
+						"merge_base_commit": map[string]any{"sha": base}})
+					return true
+				}
+				return false
+			})
+			tracker.record(targets[1], "candidate", invalidResponse(false, http.StatusOK), time.Now())
+			peerBefore, _ := trackedCIRead(t, tracker, targets[1])
+			batch, err := g.NewCIGateCohort(t.Context(), targets, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer batch.Close()
+			err = batch.PrepareBatched(t.Context())
+			if _, ok := err.(*CIBatchAccountFailure); !ok || batch.batched != nil || !refused.Load() || after.Load() != 0 {
+				t.Fatalf("comparison refusal did not discard preparation: %v compared=%d branches=%d later=%d", err, compares.Load(), branches.Load(), after.Load())
+			}
+			streak, ok := trackedCIRead(t, tracker, targets[0])
+			if !ok || streak.count != 1 || streak.cause != "ci_provider_unauthorized" {
+				t.Fatalf("origin should be recorded once: %+v present=%v", streak, ok)
+			}
+			if peer, ok := trackedCIRead(t, tracker, targets[1]); !ok || peer != peerBefore {
+				t.Fatalf("untouched peer's fault changed: %+v present=%v", peer, ok)
+			}
+		})
+	}
+}
+
+// Both prepared inventory phases collect real provider reads before the
+// per-member reader sees its result. A 403 must retain exactly the origin's
+// diagnostic and must not erase a peer's previously observed fault.
+func TestCIReadFaultsInventoryPrefetchAccountFailureOriginRecordedOnce(t *testing.T) {
+	for _, final := range []bool{false, true} {
+		for _, origin := range []int{0, 1} {
+			t.Run(fmt.Sprintf("final=%t/origin=%d", final, origin), func(t *testing.T) {
+				tracker := isolatedCIReadTracker(t)
+				var checks, after atomic.Int32
+				var refused atomic.Bool
+				failAt := int32(1 + origin)
+				if final {
+					failAt += 2
+				}
+				g, targets, _ := fullCountCohortFixtureHook(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+					if refused.Load() {
+						after.Add(1)
+					}
+					if strings.HasSuffix(r.URL.Path, "/check-runs") && checks.Add(1) == failAt {
+						refused.Store(true)
+						w.WriteHeader(http.StatusForbidden)
+						return true
+					}
+					return false
+				})
+				peer := targets[1-origin]
+				tracker.record(peer, "candidate", invalidResponse(false, http.StatusOK), time.Now())
+				peerBefore, _ := trackedCIRead(t, tracker, peer)
+				batch, err := g.NewCIGateCohort(t.Context(), targets, "main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer batch.Close()
+				err = batch.PrepareBatched(t.Context())
+				if _, ok := err.(*CIBatchAccountFailure); !ok || batch.batched != nil || !refused.Load() || after.Load() != 0 {
+					t.Fatalf("inventory refusal did not discard preparation: %v checks=%d later=%d", err, checks.Load(), after.Load())
+				}
+				streak, ok := trackedCIRead(t, tracker, targets[origin])
+				if !ok || streak.count != 1 || streak.cause != "ci_provider_unauthorized" {
+					t.Fatalf("inventory origin should be recorded once: %+v present=%v", streak, ok)
+				}
+				if got, ok := trackedCIRead(t, tracker, peer); !ok || got != peerBefore {
+					t.Fatalf("untouched peer's fault changed: %+v present=%v", got, ok)
+				}
+			})
+		}
 	}
 }

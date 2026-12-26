@@ -404,12 +404,12 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			break
 		}
 	}
-	// A commit status may carry separately established App identity. A REST
-	// creator login alone is insufficient; otherwise even a successful status
-	// needs its own current App-bound check/workflow proof first.
+	// Retained status App IDs can come from historical creator-login/slug
+	// inference. Neither those IDs nor fresh REST statuses identify the App
+	// that posted this status. Require current App-bound check/workflow proof.
+	// Keep the retained status as an independent success/failure barrier.
 	status, hasStatus := facts.statuses[required.Context]
-	appStatus := hasStatus && required.AppID > 0 && status.AppID == required.AppID
-	if !retainedStatusOrigin && required.AppID > 0 && count == 0 && out.State == "satisfied" && !appStatus {
+	if !retainedStatusOrigin && required.AppID > 0 && count == 0 && out.State == "satisfied" {
 		out.State, out.Reason = "unproven", "ci_required_check_missing"
 	}
 	if hasStatus {
