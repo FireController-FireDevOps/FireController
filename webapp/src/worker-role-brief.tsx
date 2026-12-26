@@ -13,7 +13,6 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const queryKey = [...key, records.brief.key, workerId];
-  const brief = useRecord(records.brief, workerId, { refetchOnMount: 'always' });
   const [draft, setDraft] = useState<{ expectedRevision: number; body: string }>();
   const action = useBrowserAction<EditInput, { id: string; revision: number; outcome: string }>(
     JSON.stringify(['worker-role-brief', workerId]),
@@ -26,6 +25,8 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   );
   const input = action.retained?.input ?? draft;
   const conflict = action.error instanceof ApiError && action.error.code === 'role_brief_revision_conflict';
+  // The conflict effect below already requests a fresh read.
+  const brief = useRecord(records.brief, workerId, { refetchOnMount: conflict ? false : 'always' });
   const newer = input && brief.data?.revision !== input.expectedRevision ? brief.data : undefined;
   const unread = !newer && Boolean(brief.error) && !brief.isFetching;
   const refetch = brief.refetch;

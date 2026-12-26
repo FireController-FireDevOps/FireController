@@ -61,6 +61,7 @@ const server = await createServer({
           "      api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true },",
           "        worker: async () => pauseRead ? new Promise(resolve => { pendingRead = resolve; }) : target,",
           "        watchMessages: async (_, opts, feed) => { window.reconnect = feed.snapshot; feed.snapshot(); },",
+          "        workerWakeLocation: async () => ({ worker_id: target.id, revision: 0 }),"
           "        workerPause: async () => ({ worker_id: target.id, revision: 1, paused: false, reason: '' }),",
           "        workerPrimary: async () => ({ worker_id: target.id, revision: 1, job_id: '' }),",
           "        workerRoleBrief: async () => ({ worker_id: target.id, revision: 1, body: 'Stored brief' }),",
