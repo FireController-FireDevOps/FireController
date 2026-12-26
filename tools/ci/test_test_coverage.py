@@ -238,6 +238,56 @@ class TestCoverage(unittest.TestCase):
         })
         self.assertEqual(len(coverage.check(root)), 1)
 
+    def test_conditional_make_assignment_does_not_replace_a_defined_variable(self):
+        recipe = "\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n"
+        tail = "ci: $(CHECKS)\ninert:\n\ttrue\ntests:\n" + recipe
+        root = self.repo({
+            'Makefile': tail,
+            '.github/workflows/w.yml': 'run: make ci\n',
+            'tools/a/test_x.py': '',
+        })
+        for definition in ("CHECKS = inert\nCHECKS ?= tests\n",
+                           "CHECKS := inert\nCHECKS ?= tests\n",
+                           "CHECKS =\nCHECKS ?= tests\n",
+                           "CHECKS = unsupported/path\nCHECKS ?= tests\n"):
+            with self.subTest(definition=definition):
+                (root / 'Makefile').write_text(definition + tail)
+                self.assertEqual(len(coverage.check(root)), 1)
+        for definition in ("CHECKS ?= tests\n",
+                           "CHECKS ?= inert\nCHECKS = tests\n",
+                           "CHECKS = tests\nCHECKS ?= inert\n"):
+            with self.subTest(definition=definition):
+                (root / 'Makefile').write_text(definition + tail)
+                self.assertEqual(coverage.check(root), [])
+
+    def test_directory_change_does_not_credit_root_relative_commands(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({
+            'Makefile': 'ci:\n\t' + direct + '\n',
+            '.github/workflows/w.yml': '',
+            'tools/a/test_x.py': '',
+            'tools/other/tools/a/test_x.py': '',
+        })
+        workflow = root / '.github/workflows/w.yml'
+        for invocation in (direct, 'make ci'):
+            for prefix in ('cd tools/other\n', 'cd tools/other; ', 'cd tools/other && ',
+                           'P=1 cd tools/other; ', 'builtin cd tools/other; ',
+                           'command cd tools/other; ', 'pushd tools/other; ', 'popd; '):
+                with self.subTest(invocation=invocation, prefix=prefix):
+                    script = prefix + invocation
+                    workflow.write_text('run: |\n' + '\n'.join('  ' + line for line in script.splitlines()) + '\n')
+                    problems = coverage.check(root)
+                    self.assertEqual(len(problems), 2, problems)
+        # Each workflow step and ordinary Make recipe line has an independent
+        # shell; neither a separate cd nor a printed example changes its cwd.
+        workflow.write_text('steps:\n  - run: cd tools/other\n  - run: ' + direct + '\n')
+        self.assertEqual(len(coverage.check(root)), 1)
+        workflow.write_text('run: echo "cd tools/other" && ' + direct + '\n')
+        self.assertEqual(len(coverage.check(root)), 1)
+        workflow.write_text('run: make ci\n')
+        (root / 'Makefile').write_text('ci:\n\tcd tools/other\n\t' + direct + '\n')
+        self.assertEqual(len(coverage.check(root)), 1)
+
     def test_this_repository_passes(self):
         self.assertEqual(coverage.check(HERE.parents[1]), [])
 

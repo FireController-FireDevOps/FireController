@@ -145,7 +145,7 @@ func migrationQuickCheck(ctx context.Context, db *sql.DB) (string, error) {
 // resolve provider credentials, listen, or start workers.
 func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fcd migrate", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard) // Parser errors can reflect private argument values.
 	dataDir := flags.String("data-dir", "", "private stopped data directory or migration copy (required)")
 	timeout := flags.Duration("timeout", 10*time.Minute, "maximum migration time (positive, at most 24h)")
 	domainTimeout := flags.Duration("domain-timeout", core.DefaultSchemaMigrationTimeout, "per-domain schema deadline, as at daemon startup")

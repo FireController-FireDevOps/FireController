@@ -37,7 +37,8 @@ GOAL = re.compile(r'^[A-Za-z0-9_.][A-Za-z0-9_.-]*$')
 ASSIGNMENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
 RUN = re.compile(r'^(\s*)(?:-\s+)?run:\s*(.*)$')
 MAKE_RULE = re.compile(r'^([A-Za-z0-9_. -]+):(?!=)(.*)$')
-SIMPLE_VAR = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\s*(?::=|\?=|=)\s*([A-Za-z0-9_. $()\t-]+)$')
+MAKE_VAR = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(:::=|::=|:=|\+=|\?=|!=|=)\s*(.*)$')
+SIMPLE_VAR_VALUE = re.compile(r'^[A-Za-z0-9_. $()\t-]*$')
 VAR = re.compile(r'\$\(([A-Za-z_][A-Za-z0-9_]*)\)')
 
 
@@ -111,6 +112,7 @@ def make_recipes(text: str) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
     dependencies: dict[str, set[str]] = {}
     recipes: dict[str, list[str]] = {}
     variables: dict[str, str] = {}
+    defined: set[str] = set()
     current: list[str] = []
     for line in text.replace('\\\n', ' ').splitlines():
         if line.startswith('\t'):
@@ -122,9 +124,18 @@ def make_recipes(text: str) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
         if not line.strip():
             continue
         current = []
-        variable = SIMPLE_VAR.fullmatch(line)
+        variable = MAKE_VAR.fullmatch(line)
         if variable:
-            variables[variable.group(1)] = variable.group(2)
+            name, operator, value = variable.groups()
+            # Make's conditional assignment tests whether the variable was
+            # defined, not whether its value was nonempty or simple enough
+            # for our parser. Unsupported definitions cannot prove a goal.
+            if operator != '?=' or name not in defined:
+                defined.add(name)
+                if operator in ('=', ':=', '?=') and SIMPLE_VAR_VALUE.fullmatch(value):
+                    variables[name] = value
+                else:
+                    variables.pop(name, None)
             continue
         rule = MAKE_RULE.fullmatch(line)
         if not rule:
@@ -186,7 +197,8 @@ def python_list_discovery(source: str) -> list[tuple[str, str]]:
 # success chains for the fixed CI setup, not arbitrary conditional commands.
 SHELL_COMPOUND = frozenset(('if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until',
                             'do', 'done', 'case', 'esac', 'select', 'function', 'coproc',
-                            'exit', 'exec', 'return', 'eval', 'source', '.', 'break', 'continue'))
+                            'exit', 'exec', 'return', 'eval', 'source', '.', 'break', 'continue',
+                            'cd', 'pushd', 'popd', 'builtin', 'command'))
 MAKE_COMMAND_VARS = ('$(MAKE)', '${MAKE}', '$(CHECK_MACHINE_LOCK)')
 
 
@@ -236,6 +248,11 @@ def shell_segments(command: str) -> list[str]:
             except ValueError:
                 unsupported_control = True
                 continue
+            while words and ASSIGNMENT.match(words[0]):
+                words.pop(0)
+            # Directory-changing builtins can affect later sequential
+            # commands, not just their own && list. Reject the whole block:
+            # an unknown working directory cannot prove root-relative CI.
             if words and words[0] in SHELL_COMPOUND:
                 unsupported_control = True
         if not unsupported and all(supported_and_predecessor(item) for item in group[:-1]):

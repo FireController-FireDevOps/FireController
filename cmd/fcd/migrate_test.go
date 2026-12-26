@@ -98,6 +98,30 @@ func TestMigrateRejectsInvalidArgumentsBeforeState(t *testing.T) {
 	}
 }
 
+func TestMigrateInvalidFlagDoesNotExposeArgumentValue(t *testing.T) {
+	const sentinel = "SYNTHETIC_INVALID_DURATION"
+	const usage = "Use: fcd migrate --data-dir DIR [--timeout DURATION] [--domain-timeout DURATION] [--validate-source] [--backfills]."
+	for _, flag := range []string{"--timeout", "--domain-timeout"} {
+		t.Run(flag, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "not-created")
+			code, _, output := migrationResult(t, t.Context(), "--data-dir", dir, flag, sentinel)
+			var diagnostic struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if code != 2 || strings.Contains(output, sentinel) || json.Unmarshal([]byte(output), &diagnostic) != nil ||
+				diagnostic.Error.Code != "configuration_invalid" || diagnostic.Error.Message != usage {
+				t.Fatal("invalid flag did not return only the fixed diagnostic", code, output)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("invalid flag created state: %v", err)
+			}
+		})
+	}
+}
+
 func TestMigrateCancelledBeforeState(t *testing.T) {
 	for _, mode := range []string{"cancelled", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
