@@ -460,3 +460,47 @@ func TestPauseAndResumeReachTheWakeFeed(t *testing.T) {
 	pause(dispatch, 6, false, "")
 	expect("short pause", cursor, true, "worker.resumed", "job.ready")
 }
+
+// The cursor follows claims, even when none of the first hundred needs a wake.
+func TestHostWakeBacklogContinuesAfterQuietClaims(t *testing.T) {
+	a, project, _, scout, _, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	db := a.store.DB()
+	if _, err := db.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100)
+ INSERT INTO workers SELECT ?,printf('quiet_%03d',n),printf('Quiet %d',n) FROM seq`, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO worker_wake_locations
+ SELECT project_id,id,1,'codex','desktop',id,'actor',id,'2026-01-01T00:00:00Z' FROM workers WHERE project_id=? AND (id GLOB 'quiet_*' OR id=?)`, project, scout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO worker_host_wake_claims SELECT project_id,worker_id,1 FROM worker_wake_locations WHERE project_id=?`, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := inbox.PublishControllerMessage(ctx, tx, core.Scope{ProjectID: project, PrincipalID: "service-lifecycle-sync"}, "wake-after-page", scout, "Older message")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE inbox_messages SET created_at=? WHERE project_id=?", time.Now().Add(-2*time.Hour).UTC().Format(time.RFC3339Nano), project); err != nil {
+		t.Fatal(err)
+	}
+	read := func(after string) client.HostWakeBacklogPage {
+		t.Helper()
+		r := a.call("GET", "/api/v1/projects/"+project+"/wake/backlog?host=desktop&after="+after, a.admin, "", nil)
+		progressOK(t, r, 200)
+		var page client.HostWakeBacklogPage
+		decodeResponse(t, r, &page)
+		return page
+	}
+	first := read("")
+	if len(first.Items) != 0 || first.NextAfter != "quiet_100" {
+		t.Fatalf("quiet claims: %+v", first)
+	}
+	if next := read(first.NextAfter); len(next.Items) != 1 || next.Items[0].WorkerID != scout || next.NextAfter != "" {
+		t.Fatalf("next claims: %+v", next)
+	}
+}

@@ -46,28 +46,24 @@ func getHostWakeBacklog(store *core.Store) http.HandlerFunc {
 		page := hostWakeBacklogPage{Items: []hostWakeBacklogItem{}}
 		now := time.Now()
 		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			rows, err := tx.QueryContext(ctx, `SELECT h.worker_id,h.generation,l.kind,l.target`+hostWakeEligible+
+			firstReminder, reminderEvery := inbox.ReminderCadence(ctx, tx, scope.ProjectID)
+			rows, err := tx.QueryContext(ctx, `SELECT h.worker_id,h.generation,l.kind,l.target,`+inbox.OldestHostWakeSQL+hostWakeEligible+
 				` AND h.worker_id>? ORDER BY h.worker_id LIMIT ?`, scope.ProjectID, host, after, hostWakeBacklogWorkers)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
-			var claims []hostWakeClaim
+			// Page all eligible claims, including those without a due reminder.
+			count := 0
 			for rows.Next() {
 				var claim hostWakeClaim
-				if err := rows.Scan(&claim.WorkerID, &claim.ClaimGeneration, &claim.Kind, &claim.Target); err != nil {
+				var raw string
+				if err := rows.Scan(&claim.WorkerID, &claim.ClaimGeneration, &claim.Kind, &claim.Target, &raw); err != nil {
 					return err
 				}
-				claims = append(claims, claim)
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			firstReminder, reminderEvery := inbox.ReminderCadence(ctx, tx, scope.ProjectID)
-			for _, claim := range claims {
-				raw, err := inbox.OldestWakeMessage(ctx, tx, scope.ProjectID, claim.WorkerID)
-				if err != nil {
-					return err
+				count++
+				if count == hostWakeBacklogWorkers {
+					page.NextAfter = claim.WorkerID
 				}
 				if raw == "" {
 					continue
@@ -80,10 +76,7 @@ func getHostWakeBacklog(store *core.Store) http.HandlerFunc {
 					page.Items = append(page.Items, hostWakeBacklogItem{hostWakeClaim: claim, OldestAt: oldest, ReminderFirstSeconds: int(firstReminder / time.Second), ReminderEverySeconds: int(reminderEvery / time.Second)})
 				}
 			}
-			if len(claims) == hostWakeBacklogWorkers {
-				page.NextAfter = claims[len(claims)-1].WorkerID
-			}
-			return nil
+			return rows.Err()
 		})
 		if err != nil {
 			core.WriteError(w, err)

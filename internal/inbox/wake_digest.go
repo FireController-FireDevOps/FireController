@@ -88,14 +88,11 @@ func (e WakeDigestEntry) PreviewLine() string {
 	return fmt.Sprintf("%s: %q", sender, e.Preview)
 }
 
-// OldestWakeMessage reads only the oldest pending timestamp for host discovery.
+// OldestHostWakeSQL selects the oldest audible delivery for host claim h.
 // Imported messages may use offsets or decimal commas in their timestamps.
-func OldestWakeMessage(ctx context.Context, q queryer, project, worker string) (string, error) {
-	var oldest string
-	err := q.QueryRowContext(ctx, `SELECT coalesce((SELECT m.created_at`+wakeInboxJoin+wakePendingRows+` AND `+wakeActive+wakeAudible+`
- ORDER BY julianday(replace(m.created_at,',','.')),m.sequence LIMIT 1),'')`, project, worker).Scan(&oldest)
-	return oldest, err
-}
+var OldestHostWakeSQL = `coalesce((SELECT m.created_at` + wakeInboxJoin + `
+ WHERE m.project_id=h.project_id AND m.recipient_worker_id=h.worker_id AND ` + deliveryPending + ` AND ` + wakeActive + wakeAudible + `
+ ORDER BY julianday(replace(m.created_at,',','.')),m.sequence LIMIT 1),'')`
 
 type WakeSummary struct {
 	Pending, OverHour, OpenQuestions int
