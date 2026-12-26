@@ -134,6 +134,7 @@ type HostWakeClaim struct {
 	ClaimGeneration int64  `json:"claim_generation"`
 }
 type HostWakeAttentionItem struct {
+	JobID string `json:"job_id,omitempty"`
 	HostWakeClaim
 	Sequence  int64  `json:"sequence"`
 	EventType string `json:"event_type"`
@@ -145,6 +146,7 @@ type HostWakeAttentionPage struct {
 }
 
 type hostWakeAttentionItemWire struct {
+	JobID           string `json:"job_id,omitempty"`
 	WorkerID        string `json:"worker_id"`
 	Kind            string `json:"kind"`
 	Target          string `json:"target"`
@@ -171,7 +173,7 @@ func decodeHostWakeAttention(data []byte, dst any) error {
 	for i, item := range wire.Items {
 		page.Items[i] = HostWakeAttentionItem{
 			HostWakeClaim: HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration},
-			Sequence:      item.Sequence, EventType: item.EventType,
+			Sequence:      item.Sequence, EventType: item.EventType, JobID: item.JobID,
 		}
 	}
 	*dst.(*HostWakeAttentionPage) = page
@@ -314,7 +316,7 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 			return invalidResponse()
 		}
 		for _, item := range p.Items {
-			if !c.validHostWakeClaim(host, item.HostWakeClaim) || item.Sequence <= sequence || item.Sequence <= item.ClaimGeneration || item.EventType != "message.sent" && item.EventType != "job.ready" {
+			if !c.validHostWakeClaim(host, item.HostWakeClaim) || item.Sequence <= sequence || item.Sequence <= item.ClaimGeneration || item.EventType != "message.sent" && item.EventType != "job.ready" || !validHostWakeJobIdentity(item) {
 				return invalidResponse()
 			}
 			sequence = item.Sequence
@@ -322,5 +324,16 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 		if e = deliver(p); e != nil {
 			return e
 		}
+	}
+}
+
+func validHostWakeJobIdentity(item HostWakeAttentionItem) bool {
+	switch item.EventType {
+	case "message.sent", "worker.pause_requested", "worker.resumed":
+		return item.JobID == ""
+	case "job.ready":
+		return item.JobID == "" || validID(item.JobID)
+	default:
+		return false
 	}
 }

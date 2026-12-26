@@ -420,6 +420,7 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
 type sourceWaitOptions struct {
+	workerLaunch                                       bool
 	operationWait                                      bool
 	queuedCause                                        *string
 	ciWatchChange, ciWorkflowDetails, ciMainJobDetails bool
@@ -626,6 +627,13 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		return failure
 	}
 	media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if wait != nil && wait.workerLaunch && response.StatusCode == http.StatusNotFound && err == nil && media == "text/plain" && response.Header.Get("Content-Encoding") == "" {
+		body, readErr := io.ReadAll(io.LimitReader(response.Body, 64))
+		if readErr == nil && string(body) == "404 page not found\n" {
+			return workerLaunchRouteUnavailable()
+		}
+		return invalidResponse()
+	}
 	if err != nil || media != "application/json" || response.Header.Get("Content-Encoding") != "" {
 		if response.StatusCode >= 500 && response.StatusCode < 600 {
 			if mutation {
@@ -699,7 +707,11 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 		if mutation {
 			return unknownRequest("unexpected_status", operation, "returned an unexpected status", response.StatusCode)
 		}
-		failure, _ := c.serviceWaitError(data, response.StatusCode, historyRead, false)
+		failure, valid := c.serviceWaitError(data, response.StatusCode, historyRead, false)
+		if valid && wait != nil && wait.workerLaunch && response.StatusCode == http.StatusNotFound &&
+			failure.Code == "not_found" && workerLaunchRouterRefusal(data) {
+			return workerLaunchRouteUnavailable()
+		}
 		retiredServiceRefusal(failure, segments)
 		if preserveWakeReadStatus {
 			failure.Status = response.StatusCode
