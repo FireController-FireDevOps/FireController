@@ -46,6 +46,7 @@ func ValidateSnapshot(ctx context.Context, q Query) error {
 			return unavailable()
 		}
 	}
+	sources := sourceCache{}
 	project, namespace := "", ""
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT project_id,namespace FROM review_adoption_sources WHERE (project_id,namespace)>(?,?) ORDER BY project_id,namespace LIMIT 64`, project, namespace)
@@ -68,7 +69,7 @@ func ValidateSnapshot(ctx context.Context, q Query) error {
 			return err
 		}
 		for _, pair := range pairs {
-			if err = validateSource(ctx, q, pair[0], pair[1]); err != nil {
+			if err = validateSource(ctx, q, pair[0], pair[1], sources); err != nil {
 				return err
 			}
 			project, namespace = pair[0], pair[1]
@@ -99,7 +100,7 @@ func ValidateSnapshot(ctx context.Context, q Query) error {
 			return err
 		}
 		for _, pair := range pairs {
-			detail, err := readDetail(ctx, q, pair[1], pair[0])
+			detail, err := readDetailWithSources(ctx, q, pair[1], pair[0], sources)
 			if err != nil {
 				return snapshotReadError(err)
 			}
@@ -125,8 +126,8 @@ func snapshotReadError(err error) error {
 	return retainedSourceReadError(err)
 }
 
-func validateSource(ctx context.Context, q Query, project, namespace string) error {
-	source, err := ReadSource(ctx, q, project, namespace)
+func validateSource(ctx context.Context, q Query, project, namespace string, sources sourceCache) error {
+	source, err := sources.read(ctx, q, project, namespace)
 	if err != nil {
 		return snapshotReadError(err)
 	}
@@ -149,7 +150,7 @@ func validateSource(ctx context.Context, q Query, project, namespace string) err
 			if err = q.QueryRowContext(ctx, `SELECT id FROM review_adoption_obligations WHERE project_id=? AND namespace=? AND source_key=?`, project, namespace, item.SourceKey).Scan(&id); err != nil {
 				return retainedSourceReadError(err)
 			}
-			d, err := readDetail(ctx, q, project, id)
+			d, err := readDetailWithSources(ctx, q, project, id, sources)
 			if err != nil {
 				return snapshotReadError(err)
 			}

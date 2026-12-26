@@ -214,3 +214,25 @@ func TestHasOpenStopsAfterValidatedOpenButFalseChecksEveryOriginal(t *testing.T)
 		t.Fatal("late corrupt resolution incorrectly established clearance", open, err)
 	}
 }
+
+func TestSnapshotSourceCacheSeparatesProjectsAndRechecksEachSnapshot(t *testing.T) {
+	f := fresh(t)
+	b := batch()
+	f.apply(b, "first")
+	other := strings.Replace(base, "project_one", "project_two", 1)
+	b.Source.RepositoryID = 18
+	preview := decode[m.Preview](t, f.call("POST", other+"/preview", f.token, "worker_two", "", b), 200)
+	decode[m.Receipt](t, f.call("POST", other+"/apply", f.token, "worker_two", "second", m.ApplyRequest{Batch: b, PreviewSHA256: preview.PreviewSHA256}), 200)
+	q := &obligationCountingQuery{DB: f.store.DB()}
+	if err := h.ValidateSnapshot(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	want := 2 * 2 * len(b.Obligations) // both passes over both projects
+	if q.source != 2 || q.project != 2 || q.originals != want || q.targets != want || q.resolutions != want {
+		t.Fatalf("unexpected snapshot reads: %+v", q)
+	}
+	f.exec(`UPDATE projects SET github_repository_id=19 WHERE id='project_two'`)
+	if err := h.ValidateSnapshot(t.Context(), q); err == nil {
+		t.Fatal("snapshot reused the previous project's binding")
+	}
+}

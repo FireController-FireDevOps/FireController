@@ -142,14 +142,32 @@ func ReadDetail(ctx context.Context, q Query, project, id string) (m.Detail, err
 	return readDetail(ctx, q, project, id)
 }
 
-// A facts read may reuse successfully validated namespaces within its current
-// transaction. Originals, target lists and resolutions remain individually checked.
+// Reuse only validated sources within a single list, facts read or snapshot.
+// The same namespace can occur in different projects. Each original, target
+// list and resolution is still checked independently.
+type sourceCache map[[2]string]cachedSourceState
+
 type cachedSourceState struct {
 	m.SourceState
 	version string
 }
 
-func readDetailWithSources(ctx context.Context, q Query, project, id string, sources map[string]cachedSourceState) (m.Detail, error) {
+func (sources sourceCache) read(ctx context.Context, q Query, project, namespace string) (cachedSourceState, error) {
+	key := [2]string{project, namespace}
+	if state, ok := sources[key]; ok {
+		return state, nil
+	}
+	var state cachedSourceState
+	var err error
+	state.SourceState, err = readSourceWithVersion(ctx, q, project, namespace, &state.version)
+	// Bound per-read memory. Overflow namespaces are revalidated normally.
+	if err == nil && sources != nil && len(sources) < 64 {
+		sources[key] = state
+	}
+	return state, err
+}
+
+func readDetailWithSources(ctx context.Context, q Query, project, id string, sources sourceCache) (m.Detail, error) {
 	var d m.Detail
 	var namespace, body, sha, key string
 	var idValue, projectValue, namespaceValue, sourceRevisionValue, bodyValue, shaValue, statusValue, revisionValue, actorValue, workerValue, createdValue, keyValue any
@@ -170,16 +188,9 @@ func readDetailWithSources(ctx context.Context, q Query, project, id string, sou
 	if err != nil || string(encode(normalized)) != body {
 		return d, projectStateUnavailable()
 	}
-	state, found := sources[namespace]
-	if !found {
-		state.SourceState, err = readSourceWithVersion(ctx, q, project, namespace, &state.version)
-		if err != nil {
-			return d, retainedSourceReadError(err)
-		}
-		// Bound per-read memory; overflow namespaces are revalidated normally.
-		if sources != nil && len(sources) < 64 {
-			sources[namespace] = state
-		}
+	state, err := sources.read(ctx, q, project, namespace)
+	if err != nil {
+		return d, retainedSourceReadError(err)
 	}
 	d.Source = state.Source
 	if d.SourceRevision < 1 || d.SourceRevision > state.Revision {
@@ -252,7 +263,7 @@ func readFacts(ctx context.Context, q Query, project string, number int64, stopA
 		return facts, invalid()
 	}
 	after := ""
-	sources := map[string]cachedSourceState{}
+	sources := sourceCache{}
 	for {
 		rows, err := q.QueryContext(ctx, `SELECT obligation_id FROM review_adoption_targets WHERE project_id=? AND pull_number=? AND obligation_id>? ORDER BY obligation_id LIMIT 64`, project, number, after)
 		if err != nil {
@@ -425,12 +436,13 @@ func (s *Service) List(ctx context.Context, scope core.Scope, number int64, stat
 		if err != nil {
 			return err
 		}
+		sources := sourceCache{}
 		for i, id := range ids {
 			if i == limit {
 				out.NextCursor = s.store.Cursor(scope, filter, ids[i-1])
 				break
 			}
-			d, err := readDetail(ctx, tx, scope.ProjectID, id)
+			d, err := readDetailWithSources(ctx, tx, scope.ProjectID, id, sources)
 			if err != nil {
 				return err
 			}
