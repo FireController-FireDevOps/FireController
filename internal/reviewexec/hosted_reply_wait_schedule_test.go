@@ -409,3 +409,37 @@ func TestHostedReplyWaitExpiredReplacementCapacitySettlement(t *testing.T) {
 		})
 	}
 }
+
+func TestHostedReplyWaitSurvivesQueryReadError(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	op := f.enqueue(t, attemptProject, "query-read-failure", "hosted", 2, 1)
+	a := f.start(t, attemptProject, op)
+	if _, err := f.e.Advance(t.Context(), attemptProject, a.ID, a.Revision, "held", HostedReplyWaitReason, ""); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	admissionSQL(t, f, `INSERT INTO review_hosted_reply_waits
+ (operation_id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,generation,state,checks,next_check_at,deadline_at,updated_at)
+ SELECT id,project_id,attempt_id,pull_number,head_sha,capability_fingerprint,0,'waiting',0,?,?,? FROM review_operations WHERE id=?`,
+		now.Add(-time.Minute).Format(time.RFC3339Nano), now.Add(time.Minute).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano), op.ID)
+	// A failed SQL read is distinct from a successful read finding no query.
+	admissionSQL(t, f, "ALTER TABLE review_hosted_allowance_queries RENAME TO hidden_queries")
+	if _, err := f.e.DueHostedReplyChecks(t.Context(), "test-capability"); err == nil {
+		t.Error("query read failure was hidden")
+	}
+	state := func() string {
+		var s string
+		if err := f.store.DB().QueryRow("SELECT state FROM review_hosted_reply_waits WHERE operation_id=?", op.ID).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := state(); s != "waiting" {
+		t.Fatalf("lost wait on failed read: %s", s)
+	}
+	admissionSQL(t, f, "ALTER TABLE hidden_queries RENAME TO review_hosted_allowance_queries")
+	if _, err := f.e.DueHostedReplyChecks(t.Context(), "test-capability"); err != nil || state() != "expired" {
+		t.Fatalf("missing query state=%s err=%v", state(), err)
+	}
+}

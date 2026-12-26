@@ -114,7 +114,7 @@ func (e *Engine) adoptHostedReplyWaits(ctx context.Context, tx *sql.Tx, now time
 		}
 		found = append(found, c)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	for _, c := range found {
@@ -241,7 +241,7 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 			w.next, w.deadline = replyWaitTime(next), replyWaitTime(deadline)
 			all = append(all, w)
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		settled := 0
@@ -276,6 +276,10 @@ func (e *Engine) DueHostedReplyChecks(ctx context.Context, capabilityID string) 
 				return err
 			}
 			query, err := readHostedQuery(ctx, tx, a, o)
+			// A failed local read is not proof that the query is absent.
+			if err != nil && !storedAllowanceUnavailable(allowanceDependencyError(err)) {
+				return err
+			}
 			if err != nil || query.Comment == nil {
 				// Without a retained posted query there is nothing to recheck.
 				if endErr := endHostedReplyWait(ctx, tx, o.ID, "expired", "query_unavailable", "", now); endErr != nil {
@@ -543,7 +547,7 @@ func (e *Engine) hostedReplyScope(ctx context.Context, tx *sql.Tx, o Operation) 
 		}
 		ids = append(ids, id)
 	}
-	if err := rows.Close(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return core.Scope{}, err
 	}
 	last := error(core.Fail("forbidden", "The original requester is no longer authorized.", 403))
