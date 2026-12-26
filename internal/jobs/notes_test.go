@@ -619,6 +619,11 @@ func TestNotesCurrentReadsDoNotExpandArchiveAndClockIsStructural(t *testing.T) {
 	if n := noteRead(t, a, path+"/history/2", token); n.RecordedAt != earlier {
 		t.Fatal("history inferred wall chronology")
 	}
+	if _, err := a.store.DB().Exec(`UPDATE note_revisions SET revision=3 WHERE note_id=? AND revision=2`, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	noteError(t, noteCall(a, "GET", path+"/history/3", token, "", "", nil), 500, "storage_unavailable")
+
 	// Current reads own only current state; an unavailable archive is not an
 	// implicit read dependency. Operator backup validates full history separately.
 	if _, err := a.store.DB().Exec(`DROP TABLE note_revisions`); err != nil {

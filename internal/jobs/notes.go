@@ -394,7 +394,7 @@ func getNoteRevision(store *core.Store) http.HandlerFunc {
 				return err
 			}
 			n, err = readNoteRevision(ctx, tx, scope.ProjectID, id, revision)
-			if err == nil && n.CreatedAt != current.CreatedAt {
+			if err == nil && (n.CreatedAt != current.CreatedAt || revision > current.Revision) {
 				return noteUnavailable()
 			}
 			return err
