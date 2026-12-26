@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
 
 func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
@@ -313,4 +316,83 @@ func TestFleetWakeReportReaderDoesNotDisclosePrivateSuffixOverflow(t *testing.T)
 	if hidden.ScanLimited != nil || hidden.EventsScanned != 0 || hidden.Omitted != 0 || len(hidden.Items) != 0 {
 		t.Fatalf("private event suffix disclosed: %+v", hidden)
 	}
+}
+
+func TestFleetWakeReportRetainedLongWorkerAfterStartup(t *testing.T) {
+	a := setupAPI(t)
+	project := a.createProject("retained-report", "owner/retained-report")
+	token := a.grant(project, "retained-report-writer", "read", "write")
+	manager := a.grant(project, "retained-report-manager", "manage")
+	reader := a.grant(project, "retained-report-reader", "read")
+	recipient, jobOwner, source := strings.Repeat("w", 129), strings.Repeat("j", 300), "retained source"
+	for _, id := range []string{recipient, jobOwner, source} {
+		if _, err := a.store.DB().ExecContext(t.Context(), "INSERT INTO workers(project_id,id,name) VALUES(?,?,?)", project, id, "Retained "+id[:1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Reopen the existing supported database, rather than relying only on a
+	// post-startup insertion into the workers table.
+	var dbPath string
+	if err := a.store.DB().QueryRowContext(t.Context(), "SELECT file FROM pragma_database_list WHERE name='main'").Scan(&dbPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := core.Open(t.Context(), filepath.Dir(dbPath))
+	if err != nil {
+		t.Fatal("startup rejected retained worker", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	a.store = store
+	if err := jobs.EnsureSchema(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.EnsureSchema(t.Context(), store); err != nil {
+		t.Fatal(err)
+	}
+	a.mux = http.NewServeMux()
+	jobs.Register(a.mux, store)
+	inbox.Register(a.mux, store)
+	base := "/api/v1/projects/" + project
+	progressOK(t, a.callWorker("POST", base+"/messages", token, source, "retained-report-message",
+		map[string]any{"recipient_worker_id": recipient, "body": "PRIVATE message"}), 201)
+	// A retained recipient is valid without expanding the sender-header contract.
+	progressOK(t, a.callWorker("POST", base+"/messages", token, recipient, "retained-report-refused-sender",
+		map[string]any{"recipient_worker_id": source, "body": "Refused attribution"}), 400)
+	progressOK(t, a.call("POST", base+"/jobs", a.admin, "retained-report-job",
+		map[string]any{"title": "Retained owner active job", "worker_id": jobOwner, "status": "active"}), 201)
+	for _, tc := range []struct {
+		token, query string
+		want         int
+	}{
+		{manager, "", 2},
+		{manager, "?worker_id=" + url.QueryEscape(recipient), 1},
+		{manager, "?worker_id=" + url.QueryEscape(jobOwner), 1},
+		{reader, "?worker_id=" + url.QueryEscape(recipient), 0},
+		{reader, "?worker_id=" + url.QueryEscape(jobOwner), 1},
+	} {
+		response := a.call("GET", base+"/wake/report"+tc.query, tc.token, "", nil)
+		progressOK(t, response, 200)
+		var report client.FleetWakeReport
+		decodeResponse(t, response, &report)
+		if len(report.Items) != tc.want || strings.Contains(response.Body.String(), "PRIVATE") {
+			t.Fatal("retained evidence cardinality or privacy changed", report)
+		}
+		for _, item := range report.Items {
+			switch item.WorkerID {
+			case recipient:
+				if item.Cause != "message.sent" || item.Count != 1 || item.SourceWorkerID != source || tc.token != manager {
+					t.Fatal("retained recipient or source changed", item)
+				}
+			case jobOwner:
+				if item.Cause != "job.ready" || item.Count != 1 || item.RelatedKind != "job" {
+					t.Fatal("retained job owner changed", item)
+				}
+			default:
+				t.Fatal("unexpected worker row", item)
+			}
+		}
+	}
+	progressOK(t, a.call("GET", base+"/wake/report?worker_id="+strings.Repeat("x", 129), manager, "", nil), 404)
 }

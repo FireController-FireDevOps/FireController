@@ -2,9 +2,11 @@ package client_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -51,12 +53,32 @@ func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 	if _, err := c.FleetWakeReport(t.Context(), options); err != nil {
 		t.Fatal("branch related work refused", err)
 	}
+	// A historical Codex target with a leading hyphen can be read for
+	// maintenance but must never be accepted for new enrollment/delivery.
+	retained := sample
+	retained.Items = append([]client.FleetWakeReportItem(nil), sample.Items...)
+	retained.Items[0].Target = "-chat"
+	retained.Items = append(retained.Items, client.FleetWakeReportItem{
+		WorkerID: "worker-one", WorkerName: "Worker", Cause: "wake_location",
+		Source: "wake_location", Configured: true, Kind: "codex", Host: "host", Target: "-chat",
+		Flags: []string{},
+	})
+	response = retained
+	if got, err := c.FleetWakeReport(t.Context(), options); err != nil || !reflect.DeepEqual(got, retained) {
+		t.Fatalf("retained attention and location evidence refused: %+v %v", got, err)
+	}
+	if client.ValidateWakeLocationClaim(client.WakeLocationClaim{Kind: "codex", Host: "host", Target: "-chat"}) == nil {
+		t.Fatal("retained target became eligible for enrollment")
+	}
 	for _, change := range []struct {
 		name  string
 		apply func(*client.FleetWakeReport)
 	}{
 		{"project", func(v *client.FleetWakeReport) { v.ProjectID = "foreign" }},
 		{"manager-unknown-scan", func(v *client.FleetWakeReport) { v.ScanLimited = nil }},
+		{"stored-invalid-target", func(v *client.FleetWakeReport) { v.Items[0].Target = "unsafe target" }},
+		{"stored-invalid-host", func(v *client.FleetWakeReport) { v.Items[0].Host = "bad/host" }},
+		{"stored-invalid-kind", func(v *client.FleetWakeReport) { v.Items[0].Kind = "unknown" }},
 		{"worker", func(v *client.FleetWakeReport) { v.Items[0].WorkerID = "foreign" }},
 		{"window", func(v *client.FleetWakeReport) { v.Since = v.Until }},
 		{"negative", func(v *client.FleetWakeReport) { v.Items[0].Count = -1 }},
@@ -145,5 +167,35 @@ func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 	}
 	if reads.Load() != before {
 		t.Fatal("invalid selectors sent a read")
+	}
+}
+
+func TestFleetWakeReportClientRetainedWorkerIDs(t *testing.T) {
+	for _, id := range []string{strings.Repeat("w", 129), strings.Repeat("w", 300)} {
+		t.Run(fmt.Sprint(len(id)), func(t *testing.T) {
+			until := time.Now().UTC()
+			limited := false
+			report := client.FleetWakeReport{
+				ProjectID: "project-one", Since: until.Add(-time.Hour).Format(time.RFC3339Nano), Until: until.Format(time.RFC3339Nano),
+				Items:         []client.FleetWakeReportItem{{WorkerID: id, WorkerName: "Retained worker", Cause: "job.ready", Source: "job.ready", SourceWorkerID: "retained source", RelatedKind: "job", RelatedID: "job-one", SampleResourceID: "job-one", Count: 1, FirstAt: until.Format(time.RFC3339Nano), LastAt: until.Format(time.RFC3339Nano), Flags: []string{}}},
+				EventsScanned: 1, ScanLimited: &limited, Coverage: []string{"Retained source only."},
+			}
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				if r.URL.Path != "/api/v1/projects/project-one/wake/report" || r.URL.Query().Get("worker_id") != id || r.Header.Get("X-FC-Worker") != "worker-one" {
+					t.Error("retained selector changed the bound worker or query")
+				}
+				write(w, http.StatusOK, report)
+			}))
+			defer service.Close()
+			c := newClient(t, service)
+			got, err := c.FleetWakeReport(t.Context(), client.FleetWakeReportOptions{Hours: 1, WorkerID: id})
+			if err != nil || !reflect.DeepEqual(got, report) {
+				t.Fatal("retained worker report was refused", got, err)
+			}
+		})
 	}
 }

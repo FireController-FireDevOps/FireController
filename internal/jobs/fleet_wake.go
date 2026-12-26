@@ -39,7 +39,7 @@ func getFleetWakeReport(store *core.Store) http.HandlerFunc {
 			limit, err = strconv.Atoi(q.Get("limit"))
 		}
 		worker := q.Get("worker_id")
-		if err != nil || q.Has("hours") && strconv.Itoa(hours) != q.Get("hours") || q.Has("limit") && strconv.Itoa(limit) != q.Get("limit") || hours < 1 || hours > 168 || limit < 1 || limit > 100 || q.Has("worker_id") && !validPrimaryID(worker) {
+		if err != nil || q.Has("hours") && strconv.Itoa(hours) != q.Get("hours") || q.Has("limit") && strconv.Itoa(limit) != q.Get("limit") || hours < 1 || hours > 168 || limit < 1 || limit > 100 || q.Has("worker_id") && !workermodel.ValidFleetWakeWorkerSelector(worker) {
 			core.WriteError(w, core.Fail("invalid_query", "Use hours 1–168, limit 1–100 and an optional worker ID.", 400))
 			return
 		}
@@ -158,7 +158,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			if at.Before(since) || at.After(now) || !audible || item.WorkerID == "" || item.WorkerName == "" || worker != "" && item.WorkerID != worker {
 				continue
 			}
-			if !validPrimaryID(item.WorkerID) || !validPrimaryID(item.SampleResourceID) || item.SourceWorkerID != "" && !validPrimaryID(item.SourceWorkerID) || len(item.WorkerName) > 240 {
+			if !workermodel.ValidFleetWakeWorkerID(item.WorkerID) || !validPrimaryID(item.SampleResourceID) || item.SourceWorkerID != "" && !workermodel.ValidFleetWakeWorkerID(item.SourceWorkerID) || len(item.WorkerName) > 240 {
 				rows.Close()
 				return core.Fail("storage_unavailable", "Stored wake report identity is unavailable.", 500)
 			}
@@ -267,6 +267,9 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				break
 			}
 			locations++
+			if !workermodel.ValidFleetWakeWorkerID(item.WorkerID) {
+				return core.Fail("storage_unavailable", "Stored wake report identity is unavailable.", 500)
+			}
 			if !manager {
 				item.Kind, item.Host, item.Target = "", "", ""
 			}

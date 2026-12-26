@@ -89,9 +89,12 @@ This reads at most the newest 10,000 retained project events and 10,000 current
 wake locations. Managers receive a true/false `scan_limited` value; project readers
 receive null (unknown) unless the visible wake-location limit was exceeded, so
 private event volume is not disclosed. `omitted` counts only ranked rows within
-the scan. The report never advances event cursors, changes approvals, touches
-presence, marks receipts, or attempts delivery. Current state is not evidence
-of historical eligibility. Attempted and delivered counts and next fire are
+the scan. The report never advances event cursors, changes approvals, marks
+receipts, or attempts delivery. As with other authorized project requests, an
+eligible bound worker request may update the service's bounded in-memory
+contact tracker (last seen and attachment for the request lifetime). That
+contact observation is not wake or delivery evidence. Current state is not
+evidence of historical eligibility. Attempted and delivered counts and next fire are
 explicitly unknown. Project readers see job-ready counts and current worker
 configuration status only; project managers additionally see retained attention
 metadata and destination details, never message bodies or pause reasons.
