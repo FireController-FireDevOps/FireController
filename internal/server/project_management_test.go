@@ -155,8 +155,11 @@ func TestProjectManagerChangesExistingGrantWithExactPermissionCAS(t *testing.T) 
 		t.Fatal("stale conflict omitted safe permission detail or leaked credential hash")
 	}
 	// Equivalent normalized requests replay without changing the grant or its audit.
-	require(t, request(f.handler, "PUT", path, manager, "retain-identity-promote", "", `{"expected_permissions":["read","write"],"permissions":["read","write","manage"]}`), 200)
 	audits := count(t, f.store, "events")
+	require(t, request(f.handler, "PUT", path, manager, "retain-identity-promote", "", `{"expected_permissions":["read","write"],"permissions":["read","write","manage"]}`), 200)
+	if count(t, f.store, "events") != audits {
+		t.Fatal("normalized replay added an audit event")
+	}
 	unchanged := require(t, request(f.handler, "PUT", path, manager, "already-same-role", "", `{"expected_permissions":["manage"],"permissions":["read","write","manage"]}`), 200)
 	if unchanged["outcome"] != "unchanged" || count(t, f.store, "events") != audits {
 		t.Fatal("equivalent permission set manufactured a change")
