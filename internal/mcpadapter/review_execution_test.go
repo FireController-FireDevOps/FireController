@@ -244,6 +244,17 @@ func TestReviewExecutionStdioConfiguredReadsAndQueuedReplayNoProviders(t *testin
 	defer service.Close()
 	session := reviewControlsStdio(t, reviewControlsProfile(t, f, service.URL), "chosen")
 	beforeProviders := f.providers.Load()
+	// The fixture has already completed a review. Count every additional
+	// operation, including one that an erroneous replay gave a different ID.
+	operations := func() int {
+		t.Helper()
+		var count int
+		if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations WHERE project_id=?`, f.project).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := operations()
 	var config client.ReviewExecutionOutput
 	decodeResult(t, call(t, session, "review_execution_read", nil), &config)
 	if config.ProjectID != f.project || config.Revision != 1 || config.CapabilityID != "fixture" || config.Scheduling.ProjectID != f.project || config.Scheduling.Revision != 0 || config.Scheduling.AutomaticHosted {
@@ -264,9 +275,8 @@ func TestReviewExecutionStdioConfiguredReadsAndQueuedReplayNoProviders(t *testin
 	}
 	args["head_sha"] = strings.Repeat("b", 40)
 	diagnosticResult(t, call(t, session, "review_request", args), "idempotency_conflict", false)
-	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations WHERE project_id=?`, f.project).Scan(&count); err != nil || count != 1 || posts.Load() != 3 || reads.Load() != 3 || schedulingReads.Load() != 1 || f.providers.Load() != beforeProviders {
-		t.Fatal("execution controls polled, repeated effect or called providers", err)
+	if added := operations() - before; added != 1 || posts.Load() != 3 || reads.Load() != 3 || schedulingReads.Load() != 1 || f.providers.Load() != beforeProviders {
+		t.Fatal("execution controls polled, repeated effect or called providers", added, posts.Load(), reads.Load(), schedulingReads.Load(), f.providers.Load()-beforeProviders)
 	}
 }
 
