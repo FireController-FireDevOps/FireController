@@ -344,15 +344,26 @@ func validAppSlug(slug string) bool {
 	return true
 }
 
-// statusAppID resolves an App slug to its ID. Slugs and IDs are stable, so
-// answers (including "not visible", cached as 0) live for the process.
+// Positive App identities are stable. A 404 may mean temporarily missing
+// access, so a negative result is reusable only for this bounded interval.
+const statusAppNegativeTTL = time.Minute
+
+type statusAppEntry struct {
+	id         int64
+	retryAfter time.Time
+}
+
+// statusAppID resolves an App slug to its ID. Never reuse expired negative
+// attribution as proof, and do not spend another provider read while it is
+// still within the negative cache interval.
 func (g *GitHub) statusAppID(ctx context.Context, slug string, budget *actionsBudget) (int64, error) {
 	g.cacheMu.Lock()
-	id, known := g.statusApps[slug]
-	g.cacheMu.Unlock()
-	if known {
-		return id, nil
+	entry, known := g.statusApps[slug]
+	if known && (entry.id > 0 || time.Now().Before(entry.retryAfter)) {
+		g.cacheMu.Unlock()
+		return entry.id, nil
 	}
+	g.cacheMu.Unlock()
 	budget.pages++
 	if budget.pages > githubMaxPages {
 		return 0, invalidResponse(false, http.StatusOK)
@@ -371,12 +382,25 @@ func (g *GitHub) statusAppID(ctx context.Context, slug string, budget *actionsBu
 		return 0, invalidResponse(false, http.StatusOK)
 	}
 	g.cacheMu.Lock()
+	defer g.cacheMu.Unlock()
 	if g.statusApps == nil {
-		g.statusApps = map[string]int64{}
+		g.statusApps = map[string]statusAppEntry{}
 	}
-	g.statusApps[slug] = app.ID
-	g.cacheMu.Unlock()
-	return app.ID, nil
+	// A delayed 404 must never overwrite a positive identity already
+	// established by another reader. Conflicting positive identities fail
+	// closed rather than silently changing the proof.
+	if prior := g.statusApps[slug]; prior.id > 0 {
+		if app.ID > 0 && prior.id != app.ID {
+			return 0, invalidResponse(false, http.StatusOK)
+		}
+		return prior.id, nil
+	}
+	entry = statusAppEntry{id: app.ID}
+	if app.ID == 0 {
+		entry.retryAfter = time.Now().Add(statusAppNegativeTTL)
+	}
+	g.statusApps[slug] = entry
+	return entry.id, nil
 }
 
 func normalizeCICheck(raw githubCICheck, head string) (CICheckRun, bool) {
