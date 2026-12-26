@@ -752,3 +752,16 @@ func TestActionsJobsReadGitHubRealReplies(t *testing.T) {
 		t.Fatalf("jobs without a machine: %v", noRunner)
 	}
 }
+
+func TestActionsTimeRefusesYearsThatCannotBeStored(t *testing.T) {
+	for value, want := range map[string]bool{
+		"2026-12-26T08:00:00+13:00": true,
+		"9999-12-31T23:59:59Z":      true,
+		"9999-12-31T23:59:59-01:00": false,
+		"0000-01-01T00:00:00+01:00": false,
+	} {
+		if got, ok := actionsTime(value); ok != want {
+			t.Errorf("%s: %v %t", value, got, ok)
+		}
+	}
+}

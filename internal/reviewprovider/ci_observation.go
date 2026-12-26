@@ -181,12 +181,15 @@ func sameCIResults(a, b CIResultInventory) bool {
 func sameCIActions(a, b ActionsHeadInventory) bool {
 	a.ObservedAt, b.ObservedAt = time.Time{}, time.Time{}
 	a.Runs, b.Runs = slices.Clone(a.Runs), slices.Clone(b.Runs)
-	// Named-pull attribution is only used by the named watch.
+	// Neither the branch name nor named-pull attribution is CI evidence: only
+	// branch health and the named watch use them.
 	for i := range a.Runs {
+		a.Runs[i].HeadBranch = ""
 		a.Runs[i].namedPull = namedRunPull{}
 		a.Runs[i].mainJobPull = 0
 	}
 	for i := range b.Runs {
+		b.Runs[i].HeadBranch = ""
 		b.Runs[i].namedPull = namedRunPull{}
 		b.Runs[i].mainJobPull = 0
 	}
