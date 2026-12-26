@@ -49,8 +49,8 @@ type mergeGateWatch struct {
 	// busyUntil asks for full passes while a recheck runs.
 	busyUntil time.Time
 	waiting   bool
-	// landed is when FireController last merged a PR here. A pass that began
-	// earlier judged the branch as it was before.
+	// landed is when FireController last merged a PR here, or last asked GitHub
+	// to. A pass that began earlier judged the branch as it was before.
 	landed time.Time
 	// approvedSince is when a waiting merge first saw the gate pass.
 	approvedSince map[string]time.Time
@@ -114,6 +114,25 @@ func (e *Engine) MergeGateWithdrawn(ctx context.Context, project string, numbers
 	})
 }
 
+// mergeSending runs just before a pressed merge goes to GitHub. It can land
+// well before the answer comes back, or without one.
+func (e *Engine) mergeSending(project, base string) {
+	e.mergeGates.mu.Lock()
+	defer e.mergeGates.mu.Unlock()
+	if watch := e.mergeGates.projects[project]; watch != nil && watch.branch == base {
+		watch.landed = time.Now()
+	}
+}
+
+// branchMovedSince says a pass that began at started may have judged the branch
+// before another merge landed on it.
+func (e *Engine) branchMovedSince(project string, started time.Time) bool {
+	e.mergeGates.mu.Lock()
+	defer e.mergeGates.mu.Unlock()
+	watch := e.mergeGates.projects[project]
+	return watch != nil && started.Before(watch.landed)
+}
+
 // mergeLanded runs after FireController merged a PR: the branch moved, so every
 // other approval on it is about to be withdrawn. Saying so now keeps the other
 // rows from offering a Ready that GitHub would refuse.
@@ -140,7 +159,7 @@ func (e *Engine) mergeLanded(ctx context.Context, project string, merged int64, 
 // has nil states: it can only let a wait run out.
 func (e *Engine) MergeGateChecked(ctx context.Context, project string, started time.Time, states map[int64]MergeGateState) error {
 	// Cleared before the read, so a press from here on sets it again.
-	landed := e.setMergesWaiting(project, false)
+	e.setMergesWaiting(project, false)
 	left := true
 	defer func() {
 		if left {
@@ -171,11 +190,11 @@ func (e *Engine) MergeGateChecked(ctx context.Context, project string, started t
 	for i, w := range queue {
 		// A pass that began before the press, or before another merge, may have
 		// judged older facts.
-		if states != nil && (started.Before(w.request.RequestedAt) || started.Before(landed)) {
+		if states != nil && (started.Before(w.request.RequestedAt) || e.branchMovedSince(project, started)) {
 			left = true
 			continue
 		}
-		done, merged := e.advanceMerge(ctx, project, w.number, w.request, states)
+		done, merged := e.advanceMerge(ctx, project, w.number, w.request, started, states)
 		if merged {
 			// The others need a fresh pass on the moved branch first.
 			left = left || i < len(queue)-1
@@ -186,15 +205,12 @@ func (e *Engine) MergeGateChecked(ctx context.Context, project string, started t
 	return nil
 }
 
-// setMergesWaiting returns when FireController last merged into the branch.
-func (e *Engine) setMergesWaiting(project string, waiting bool) (landed time.Time) {
+func (e *Engine) setMergesWaiting(project string, waiting bool) {
 	e.mergeGates.mu.Lock()
 	defer e.mergeGates.mu.Unlock()
 	if watch := e.mergeGates.projects[project]; watch != nil {
 		watch.waiting = waiting
-		landed = watch.landed
 	}
-	return landed
 }
 
 func (e *Engine) settleRechecks(ctx context.Context, project string, started time.Time, states map[int64]MergeGateState) error {
@@ -353,7 +369,7 @@ func (e *Engine) cancelMerge(ctx context.Context, scope core.Scope, number int64
 
 // advanceMerge moves one waiting merge on: it merges, drops the request with
 // its reason, or leaves it waiting. An unreadable answer always waits.
-func (e *Engine) advanceMerge(ctx context.Context, project string, number int64, request reviews.StoredMergeRequest, states map[int64]MergeGateState) (done, merged bool) {
+func (e *Engine) advanceMerge(ctx context.Context, project string, number int64, request reviews.StoredMergeRequest, started time.Time, states map[int64]MergeGateState) (done, merged bool) {
 	state, judged := states[number]
 	drop := func(reason string) (bool, bool) {
 		reason = "Not merged. " + reason
@@ -459,6 +475,10 @@ func (e *Engine) advanceMerge(ctx context.Context, project string, number int64,
 		}
 		e.publishMergeTarget(ctx, scope, binding, target.Repository, pull, "")
 		return drop("FireController’s recheck passed, but GitHub still blocks the merge. Open the PR on GitHub to see what it needs.")
+	}
+	// Somebody can have merged another PR directly while this one was read.
+	if e.branchMovedSince(project, started) {
+		return false, false
 	}
 	updated, err := provider.ChangePullMerge(ctx, target, "merge", request.ID)
 	if err != nil {

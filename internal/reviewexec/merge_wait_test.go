@@ -277,14 +277,23 @@ type manyMergeFixture struct {
 	pullMergeFixture
 	pulls  map[int64]*reviewprovider.Pull
 	merged []int64
+	// onRead runs after a PR was read, onSend while GitHub handles its merge.
+	onRead, onSend func(number int64)
 }
 
 func (f *manyMergeFixture) ReadPullMergeTarget(_ context.Context, _ string, _, number int64) (reviewprovider.PullMergeTarget, error) {
-	return reviewprovider.PullMergeTarget{Pull: *f.pulls[number], Repository: f.target.Repository}, nil
+	target := reviewprovider.PullMergeTarget{Pull: *f.pulls[number], Repository: f.target.Repository}
+	if f.onRead != nil {
+		f.onRead(number)
+	}
+	return target, nil
 }
 
 func (f *manyMergeFixture) ChangePullMerge(_ context.Context, target reviewprovider.PullMergeTarget, _, _ string) (reviewprovider.Pull, error) {
 	pull := f.pulls[target.Pull.Number]
+	if f.onSend != nil {
+		f.onSend(pull.Number)
+	}
 	pull.State, pull.Merged, pull.MergedAt = "closed", true, "2026-12-26T00:00:00Z"
 	f.merged = append(f.merged, pull.Number)
 	for number, other := range f.pulls {
@@ -295,7 +304,15 @@ func (f *manyMergeFixture) ChangePullMerge(_ context.Context, target reviewprovi
 	return *pull, nil
 }
 
-func TestSeveralMergePressesGoThroughOneRecheckAtATime(t *testing.T) {
+// severalMerges has PRs 2, 4 and 6 on one gated branch, all passed and ready.
+type severalMerges struct {
+	*attemptFixture
+	t        *testing.T
+	provider *manyMergeFixture
+	states   map[int64]MergeGateState
+}
+
+func newSeveralMerges(t *testing.T) *severalMerges {
 	f := queueEnrollmentFixture(t)
 	configureQueue(t, f, 0, 2, 4, 6)
 	topology := publishQueueTopology(t, f)
@@ -315,32 +332,46 @@ func TestSeveralMergePressesGoThroughOneRecheckAtATime(t *testing.T) {
 			}
 		}
 	}
-	press := func(number int64, want string) {
-		t.Helper()
-		res := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+string(rune('0'+number))+"/merge", f.writer, "press-"+want, encoded(pullMergeRequest{Action: "merge", HeadSHA: provider.pulls[number].HeadSHA, BaseRef: "main"}))
-		if res.Code != 200 || !strings.Contains(res.Body.String(), want) {
-			t.Fatalf("#%d: HTTP %d %s", number, res.Code, res.Body.String())
+	return &severalMerges{f, t, provider, states}
+}
+
+func (f *severalMerges) press(number int64, want string) {
+	f.t.Helper()
+	res := f.request(http.MethodPost, "/api/v1/projects/"+attemptProject+"/reviews/pulls/"+string(rune('0'+number))+"/merge", f.writer, "press-"+want, encoded(pullMergeRequest{Action: "merge", HeadSHA: f.provider.pulls[number].HeadSHA, BaseRef: "main"}))
+	if res.Code != 200 || !strings.Contains(res.Body.String(), want) {
+		f.t.Fatalf("#%d: HTTP %d %s", number, res.Code, res.Body.String())
+	}
+}
+
+// pass runs a full gate pass on the branch as it is now.
+func (f *severalMerges) pass(want ...int64) {
+	f.t.Helper()
+	for number, pull := range f.provider.pulls {
+		if pull.Merged {
+			delete(f.states, number)
+		} else {
+			pull.MergeStateStatus = "CLEAN"
 		}
 	}
+	f.finish(time.Now(), want...)
+}
+
+func (f *severalMerges) finish(started time.Time, want ...int64) {
+	f.t.Helper()
+	if err := f.e.MergeGateChecked(f.t.Context(), attemptProject, started, f.states); err != nil {
+		f.t.Fatal(err)
+	}
+	if !slices.Equal(f.provider.merged, want) {
+		f.t.Fatalf("merged %v, want %v", f.provider.merged, want)
+	}
+}
+
+func TestSeveralMergePressesGoThroughOneRecheckAtATime(t *testing.T) {
+	f := newSeveralMerges(t)
+	press, pass := f.press, f.pass
 	press(2, `"merged"`)
 	press(6, `"waiting"`)
 	press(4, `"waiting"`)
-	pass := func(want ...int64) {
-		t.Helper()
-		for number, pull := range provider.pulls {
-			if pull.Merged {
-				delete(states, number)
-			} else {
-				pull.MergeStateStatus = "CLEAN"
-			}
-		}
-		if err := f.e.MergeGateChecked(t.Context(), attemptProject, time.Now(), states); err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(provider.merged, want) {
-			t.Fatalf("merged %v, want %v", provider.merged, want)
-		}
-	}
 	pass(2, 6) // In the order they were pressed, one per pass.
 	if !f.e.MergeGateBusy(attemptProject) {
 		t.Fatal("the last waiting merge no longer asks for a pass")
@@ -349,4 +380,38 @@ func TestSeveralMergePressesGoThroughOneRecheckAtATime(t *testing.T) {
 	if f.e.MergeGateBusy(attemptProject) {
 		t.Fatal("nothing waits any more")
 	}
+}
+
+// A pass that judged the branch before a direct merge must not merge a waiting
+// PR after it, however late in the pass the other merge happens.
+func TestWaitingMergeNeedsAFreshPassAfterADirectMerge(t *testing.T) {
+	t.Run("landed while the waiting PR was read", func(t *testing.T) {
+		f := newSeveralMerges(t)
+		f.provider.pulls[4].MergeStateStatus = "BLOCKED"
+		f.press(4, `"waiting"`)
+		f.provider.onRead = func(number int64) {
+			if number == 4 {
+				f.provider.onRead = nil
+				f.press(2, `"merged"`)
+			}
+		}
+		f.pass(2)
+		if !f.e.MergeGateBusy(attemptProject) {
+			t.Fatal("the waiting merge no longer asks for a pass")
+		}
+		f.pass(2, 4)
+	})
+	t.Run("GitHub has not answered yet", func(t *testing.T) {
+		f := newSeveralMerges(t)
+		f.provider.pulls[4].MergeStateStatus = "BLOCKED"
+		f.press(4, `"waiting"`)
+		started := time.Now()
+		f.provider.pulls[4].MergeStateStatus = "CLEAN"
+		f.provider.onSend = func(number int64) {
+			f.provider.onSend = nil
+			f.finish(started)
+		}
+		f.press(2, `"merged"`)
+		f.pass(2, 4)
+	})
 }
