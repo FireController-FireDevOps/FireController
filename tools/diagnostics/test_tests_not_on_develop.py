@@ -68,6 +68,21 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'HEAD: 5 tests, 5 not on develop\n  even\\\\\n  one\\\'new\n  ordinary title\n  three\\`new\n  two\\"new\n')
 
+    def test_js_horizontal_whitespace_before_escaped_titles(self):
+        self.commit("space.test.ts", "it( \t'one\\'shared', () => {})\n"
+                    'test.skipIf(false)(\t"two\\"shared", () => {})\n'
+                    'it.each([1])(  `three\\`shared`, () => {})\n')
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("space-new.test.tsx", "it(\t 'one\\'new', () => {})\n"
+                    'test.skipIf(false)(  "two\\"new", () => {})\n'
+                    'it.each([1])(\t`three\\`new`, () => {})\n'
+                    "it(  'one\\'shared', () => {})\n")
+        result = self.run_script("lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n"
+                         "  one\\'new\n  three\\`new\n  two\\\"new\n")
+
     def test_bare_go_names_and_existing_suffixes(self):
         self.commit("bare_test.go", 'func Test(t *testing.T) {}\nfunc Fuzz(f *testing.F) {}\nfunc TestNamed(t *testing.T) {}\nfunc FuzzNamed(f *testing.F) {}\nfunc Other(t *testing.T) {}\n')
         result = self.run_script("origin/main", "HEAD")

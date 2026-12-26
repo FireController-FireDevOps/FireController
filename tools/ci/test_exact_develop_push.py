@@ -19,10 +19,12 @@ def job(**changes):
                  "head_sha": SHA, "status": "completed", "conclusion": "success"}, **changes)
 
 class ExactDevelopProof(unittest.TestCase):
-    def evaluate(self, runs, jobs, expected, repeat=None):
+    def evaluate(self, runs, jobs, expected, repeat=None, direct=None):
         calls = []
         def read(endpoint):
             calls.append(endpoint)
+            if endpoint.endswith("/actions/runs/201"):
+                return max(runs, key=lambda item: item["run_number"]) if direct is None else direct
             if len(calls) == 2:
                 key, items = "jobs", jobs
             else:
@@ -52,6 +54,18 @@ class ExactDevelopProof(unittest.TestCase):
         ):
             self.evaluate(original, [job()], False, repeat=repeat)
 
+    def test_stale_inventory_cannot_hide_a_direct_run_rerun(self):
+        original = run(201, 8)
+        for changes in (
+            {"run_attempt": 3, "status": "queued", "conclusion": None},
+            {"run_attempt": 3, "status": "in_progress", "conclusion": None},
+            {"run_attempt": 3, "status": "completed", "conclusion": "success"},
+            {"head_sha": "b" * 40}, {"id": 202}, {"run_number": 9},
+            {"head_branch": "main"}, {"workflow_id": 1},
+            {"head_repository": {"id": 1, "full_name": "fork/repo"}},
+        ):
+            self.evaluate([original], [job()], False, direct=dict(original, **changes))
+
     def test_only_current_own_verdict_qualifies(self):
         for changed in ({"run_attempt": 1}, {"head_sha": "b" * 40}, {"name": "stack-tip-validate"},
                         {"status": "in_progress"}, {"conclusion": "cancelled"}, {"conclusion": "failure"}):
@@ -71,7 +85,7 @@ class ExactBatchProof(unittest.TestCase):
     BRANCH = "claude/batch-test-7"
     NO_MAC = {"runner_id": 0, "steps": []}
 
-    def evaluate(self, runs=None, mac=None, validate="success", repeat=None, latest=None, **other):
+    def evaluate(self, runs=None, mac=None, validate="success", repeat=None, latest=None, direct=None, **other):
         runs = [run(201, 8, head_branch=self.BRANCH)] if runs is None else runs
         jobs = {name: {"conclusion": "success"} for name in proof.BATCH_JOBS}
         jobs |= {proof.MACOS: mac or {"conclusion": "success"}, "validate": {"conclusion": validate}}
@@ -90,6 +104,9 @@ class ExactBatchProof(unittest.TestCase):
                     self.assertIn("/actions/runs/201/attempts/2/jobs?", endpoint)
                     items = jobs
                 return {"total_count": len(items), "jobs": items}
+            if endpoint.endswith("/actions/runs/201"):
+                return max((item for item in runs if proof.BATCH_BRANCH.fullmatch(item["head_branch"])),
+                           key=lambda item: item["run_number"]) if direct is None else direct
             chosen = listings.pop(0)
             return {"total_count": len(chosen), "workflow_runs": chosen}
         return proof.exact_batch_push(SHA, read)
@@ -147,6 +164,18 @@ class ExactBatchProof(unittest.TestCase):
         for change in ({"status": "in_progress"}, {"conclusion": "failure"}):
             self.assertFalse(self.evaluate(runs=[dict(own, **change)])[0])
 
+    def test_stale_batch_inventory_cannot_hide_direct_run_rerun(self):
+        own = run(201, 8, head_branch=self.BRANCH)
+        for changes in (
+            {"run_attempt": 3, "status": "queued", "conclusion": None},
+            {"run_attempt": 3, "status": "in_progress", "conclusion": None},
+            {"run_attempt": 3, "status": "completed", "conclusion": "success"},
+            {"head_sha": "b" * 40}, {"id": 202}, {"run_number": 9},
+            {"head_branch": "claude/batch-test-other"}, {"workflow_id": 1},
+            {"repository": {"id": 1, "full_name": "fork/repo"}},
+        ):
+            self.assertFalse(self.evaluate([own], direct=dict(own, **changes))[0])
+
     def test_numbered_batch_jobs_allow_omitted_attempt_fields(self):
         own = run(201, 8, head_branch=self.BRANCH)
         current = [job(id=i, name=name) for i, name in enumerate(sorted(proof.BATCH_JOBS), 1)]
@@ -157,9 +186,11 @@ class ExactBatchProof(unittest.TestCase):
             calls.append(endpoint)
             if "/attempts/2/jobs?" in endpoint:
                 return {"total_count": len(current), "jobs": current}
+            if endpoint.endswith("/actions/runs/201"):
+                return own
             return {"total_count": 1, "workflow_runs": [own]}
         self.assertTrue(proof.exact_batch_push(SHA, read)[0])
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 4)
 
     def test_failed_only_rerun_uses_effective_successful_jobs_and_current_validate(self):
         own = run(201, 8, head_branch=self.BRANCH)
@@ -181,13 +212,15 @@ class ExactBatchProof(unittest.TestCase):
                     return {"total_count": len(numbered), "jobs": numbered}
                 if "/jobs?filter=all" in endpoint:
                     return {"total_count": len(effective), "jobs": effective}
+                if endpoint.endswith("/actions/runs/201"):
+                    return selected_run
                 selected = selected_run if len(calls) == 1 or repeat is None else repeat
                 return {"total_count": 1, "workflow_runs": [selected]}
             result = proof.exact_batch_push(SHA, read)
             return result, calls
         result, calls = evaluate(current, latest)
         self.assertTrue(result[0], result)
-        self.assertEqual(len(calls), 4)
+        self.assertEqual(len(calls), 5)
         # No old validate, no missing or failed carried job, and no stale
         # publication when the provider starts a newer attempt.
         self.assertFalse(evaluate(current[:1], latest)[0][0])

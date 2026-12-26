@@ -380,7 +380,7 @@ def retryable_failed_tests(log, package, code):
             terminal = True
         elif action == "output":
             output = event.get("Output", "")
-            if not isinstance(output, str) or re.search(r"(?m)^(?:panic:|fatal error:|WARNING: DATA RACE|runtime:|exit status [2-9][0-9]*\b)", output):
+            if not isinstance(output, str) or re.search(r"(?m)^(?:panic:|fatal error:|WARNING: DATA RACE|runtime:|signal:|exit status [2-9][0-9]*\b)", output):
                 return []
         elif action not in ("pause", "cont", "bench"):
             return []

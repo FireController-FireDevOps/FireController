@@ -121,6 +121,47 @@ func TestMigrateCancelledBeforeState(t *testing.T) {
 	}
 }
 
+func TestMigrationQuickCheckDistinguishesInterruptedQueryFromIntegrityFailure(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if check, err := migrationQuickCheck(t.Context(), db); err != nil || check != "ok" {
+		t.Fatalf("healthy quick check: %q %v", check, err)
+	}
+	assertDiagnostic := func(ctx context.Context, wantCode, wantMessage string) {
+		t.Helper()
+		check, err := migrationQuickCheck(ctx, db)
+		var diagnostic bytes.Buffer
+		diagnosticError(&diagnostic, err)
+		if check != "" || err == nil || !strings.Contains(diagnostic.String(), `"code":"`+wantCode+`"`) || !strings.Contains(diagnostic.String(), wantMessage) || strings.Contains(diagnostic.String(), "PRIVATE_FIXTURE") {
+			t.Fatalf("quick check: result %q err %v diagnostic %s", check, err, diagnostic.String())
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assertDiagnostic(ctx, "overloaded", "deadline or cancellation prevented completion")
+	// Hold the only connection to ensure the actual submitted query waits
+	// until its caller deadline; no clock race with a tiny in-memory scan.
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 20*time.Millisecond)
+	assertDiagnostic(ctx, "overloaded", "deadline or cancellation prevented completion")
+	cancel()
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// An actual SQLite CHECK violation is reported by a completed quick_check.
+	if _, err = db.Exec(`CREATE TABLE PRIVATE_FIXTURE(value INTEGER CHECK (value > 0)); PRAGMA ignore_check_constraints=ON; INSERT INTO PRIVATE_FIXTURE VALUES (-1); PRAGMA ignore_check_constraints=OFF;`); err != nil {
+		t.Fatal(err)
+	}
+	assertDiagnostic(t.Context(), "storage_unavailable", "failed its integrity check")
+}
+
 func TestMigrateRefusesUnknownAndUnsupportedLineage(t *testing.T) {
 	for _, version := range []int{0, 7, 99} {
 		t.Run(strconv.Itoa(version), func(t *testing.T) {

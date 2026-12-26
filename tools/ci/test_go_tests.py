@@ -1,4 +1,5 @@
 import contextlib
+from functools import partial
 import importlib.util
 import inspect
 import io
@@ -734,6 +735,8 @@ class LocalRunnerSafetyTests(unittest.TestCase):
                 (named + [event("run", "TestExited"), terminal], 1, []),
                 (named + [event("output", Output="panic: fixture"), terminal], 1, []),
                 (named + [event("output", Output="WARNING: DATA RACE"), terminal], 1, []),
+                (named + [event("output", Output="signal: killed\n"), terminal], 1, []),
+                (named + [event("output", Output="signal: terminated\n"), terminal], 1, []),
                 (named + [terminal], 2, []),
                 (named + [terminal, event("output", Output="late")], 1, []),
                 (named + [{**terminal, "Package": P + "other"}], 1, []),
@@ -991,7 +994,8 @@ class RunEndToEndTests(unittest.TestCase):
         env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI" and not k.startswith("GIT_")}
         for patcher in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(GO, "ROOT", self.module),
                         mock.patch.object(GO, "PREFIX", "example.com/fixture/"), mock.patch.object(GO, "SHM", self.shm),
-                        mock.patch.object(GO, "SHM_MIN_FREE", 0), mock.patch.object(GO, "clean_stale_temp", lambda *a, **k: 0)):
+                        mock.patch.object(GO, "TempPlacement", partial(GO.TempPlacement, min_free=0)),
+                        mock.patch.object(GO, "clean_stale_temp", lambda *a, **k: 0)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -1116,6 +1120,44 @@ func TestAbnormalExit(t *testing.T) {{ os.Exit(1) }}
         self.assertEqual(code, 1, output)
         self.assertTrue(marker.exists(), output)
         self.assertIn("named failure", output)
+        self.assertNotIn("flaky retry", output)
+        self.assertNotIn("FAIL  retry", output)
+
+    def test_named_failure_followed_by_signal_cannot_retry_to_green(self):
+        broken = self.module / "killed"
+        broken.mkdir()
+        marker = self.root / "named-failed"
+        (broken / "fixture_test.go").write_text(f"""package killed
+
+import (
+    "os"
+    "testing"
+)
+
+func TestNamedFailure(t *testing.T) {{
+    if _, err := os.Stat({json.dumps(str(marker))}); err != nil {{
+        if err := os.WriteFile({json.dumps(str(marker))}, nil, 0o600); err != nil {{
+            t.Fatal(err)
+        }}
+        t.Fatal("named failure")
+    }}
+}}
+func TestMain(m *testing.M) {{
+    code := m.Run()
+    if code != 0 {{
+        // Only terminate this disposable test binary, never another process.
+        self, err := os.FindProcess(os.Getpid())
+        if err != nil {{ panic(err) }}
+        if err := self.Signal(os.Kill); err != nil {{ panic(err) }}
+    }}
+    os.Exit(code)
+}}
+""")
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./killed/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertTrue(marker.exists(), output)
+        self.assertIn("named failure", output)
+        self.assertIn("signal: killed", output)
         self.assertNotIn("flaky retry", output)
         self.assertNotIn("FAIL  retry", output)
 

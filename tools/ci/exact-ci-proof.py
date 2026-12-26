@@ -59,6 +59,24 @@ CANONICAL_REPOSITORY_ID = 1418705294
 CANONICAL_CI_WORKFLOW_ID = 384212344
 
 
+def same_completed_push_run(selected, current):
+    """An independently read run must still identify the selected exact success."""
+    return (
+        all(identifier(current[key]) for key in ("id", "run_number", "run_attempt"))
+        and current["status"] == "completed" and current["conclusion"] == "success"
+        and all(current[key] == selected[key] for key in (
+            "id", "run_number", "run_attempt", "event", "head_branch",
+            "head_sha", "workflow_id", "status", "conclusion",
+        ))
+        and current["path"].partition("@")[0] == WORKFLOW
+        and all(
+            current[key]["id"] == CANONICAL_REPOSITORY_ID
+            and current[key]["full_name"].lower() == CANONICAL_REPOSITORY.lower()
+            for key in ("repository", "head_repository")
+        )
+    )
+
+
 def exact_develop_push_green(source, read):
     """Require a stable newest run and attempt across an exact validate job read."""
     if not sha(source):
@@ -108,9 +126,11 @@ def exact_develop_push_green(source, read):
     ):
         return False
     confirmed = newest_completed()
-    return confirmed is not None and all(
-        confirmed[key] == run[key] for key in ("id", "run_number", "run_attempt", "conclusion")
-    )
+    if confirmed is None or not same_completed_push_run(run, confirmed):
+        return False
+    # An independently scoped run read catches a rerun that has not yet
+    # appeared in the workflow inventory.
+    return same_completed_push_run(run, read(f"{repo}/actions/runs/{run_id}"))
 
 
 def exact_job_owner(job, run_id, source, attempt, *, retained=False):
@@ -231,7 +251,8 @@ def exact_batch_push(source, read):
     if red:
         return False, "not green in run %s: %s" % (run["id"], ", ".join(red))
     confirmed = newest()
-    if confirmed is None or any(confirmed[key] != run[key] for key in ("id", "run_number", "run_attempt", "status", "conclusion")):
+    if (confirmed is None or not same_completed_push_run(run, confirmed)
+            or not same_completed_push_run(run, read(endpoint))):
         return False, "the run changed; try again"
     return True, "run %s passed" % run["id"]
 

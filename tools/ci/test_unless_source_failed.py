@@ -226,6 +226,17 @@ class UnlessSourceFailedTests(unittest.TestCase):
                                  sys.executable, '-c', 'raise SystemExit(7)'], timeout=5)
         self.assertEqual(result.returncode, 7)
 
+    def test_isolated_cli_translates_actual_child_signal_status(self):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(sig=sig):
+                env = dict(os.environ)
+                env.pop("GH_TOKEN", None)
+                result = subprocess.run([sys.executable, '-I', str(Path(wrapper.__file__)), '--',
+                                         sys.executable, '-c',
+                                         'import os, sys; os.kill(os.getpid(), int(sys.argv[1]))',
+                                         str(int(sig))], env=env, timeout=5)
+                self.assertEqual(result.returncode, 128 + sig)
+
     def test_keeps_the_command_result_otherwise(self):
         pending = [{'name': 'Source and browser checks', 'conclusion': None}, {'name': 'other', 'conclusion': 'failure'}]
         command = [sys.executable, '-c', 'import time, sys; time.sleep(0.5); sys.exit(3)']
@@ -257,10 +268,25 @@ class UnlessSourceFailedTests(unittest.TestCase):
             request = read.call_args.args[0]
             self.assertIn('/actions/runs/1/attempts/2/jobs?', request.full_url)
             self.assertEqual(request.get_header('Authorization'), 'Bearer t')
+        missing_attempt = dict(FAILED[0])
+        del missing_attempt['run_attempt']
+        # Only the exact numbered transport boundary can establish the
+        # omitted attempt label; an arbitrary injected reader cannot.
+        self.assertFalse(wrapper.source_failed([missing_attempt], ENV))
+        with patch.object(wrapper.urllib.request, 'urlopen',
+                          return_value=io.BytesIO(json.dumps({'total_count': 1, 'jobs': [missing_attempt]}).encode())):
+            jobs = wrapper.read_jobs(ENV)
+            self.assertEqual(jobs, FAILED)
+            self.assertTrue(wrapper.source_failed(jobs, ENV))
+            self.assertNotIn('run_attempt', missing_attempt)
         for bad in ({'total_count': 2, 'jobs': FAILED},
                     {'total_count': 2, 'jobs': FAILED * 2},
                     {'total_count': 1, 'jobs': [dict(FAILED[0], run_id=9)]},
-                    {'total_count': 1, 'jobs': [dict(FAILED[0], run_attempt=1)]}):
+                    {'total_count': 1, 'jobs': [dict(FAILED[0], run_attempt=1)]},
+                    {'total_count': 1, 'jobs': [dict(FAILED[0], run_attempt=None)]},
+                    {'total_count': 1, 'jobs': [dict(FAILED[0], run_attempt="2")]},
+                    {'total_count': 1, 'jobs': [dict(missing_attempt, run_id=True)]},
+                    {'total_count': 1, 'jobs': [dict(missing_attempt, run_id=9)]}):
             with patch.object(wrapper.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(bad).encode())):
                 with self.assertRaises(ValueError):
                     wrapper.read_jobs(ENV)
