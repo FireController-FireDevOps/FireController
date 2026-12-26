@@ -1107,6 +1107,43 @@ describe('truthful stored review presentation', () => {
     expect(closed).toContain('>Review closed</span>');
     expect(closed).not.toContain('current review state');
   });
+  it('keeps a finished row closed without the next-reviews read, and under incoming findings', () => {
+    // #3547 and #3436 lost "Review closed" while that read failed (12 Dec 2026).
+    const row = (closed: boolean, incoming_routes_pending?: number) =>
+      markup(<ReviewQueueView />, queue([pull(3)]), undefined, {
+        progress: [
+          {
+            pull_number: 3,
+            incoming_routes_pending,
+            channels: (['hosted', 'cli'] as const).map((channel) => ({
+              channel,
+              configured: true,
+              revision: 1,
+              epoch: 1,
+              closed,
+              minimum: 0,
+              maximum: 5,
+              taper: 2,
+              used: 1,
+              dry: 0,
+              tapered: false,
+              pending: 0,
+              pending_execution: 0,
+              pending_adjudication: 0,
+            })),
+          },
+        ],
+      });
+    expect(row(true)).toContain('>Review closed</span>');
+    expect(row(true)).not.toContain('review-status-incoming');
+    expect(row(true, 2)).toContain('review-status-incoming');
+    expect(row(true, 2)).toContain('review-rail-incoming-closed');
+    expect(row(true, 2)).toContain('2 incoming findings');
+    for (const incoming of [undefined, 2]) {
+      expect(row(false, incoming)).not.toContain('>Review closed</span>');
+      expect(row(false, incoming)).not.toContain('review-rail-incoming-closed');
+    }
+  });
   it('resolves only exact row anchors already present in the loaded queue', () => {
     const items = [pull(1, 'merged'), pull(2)];
     expect(reviewQueueHashTarget(undefined, '#review-pr-2')).toBeUndefined();

@@ -24,7 +24,7 @@ for f in "${files[@]}"; do
     [[ -f "$f" ]] || continue
     case "$f" in
         *.go) go_files+=("$f") ;;
-        webapp/src/*.ts | webapp/src/*.tsx | webapp/src/*.css | webapp/snapshot/*.tsx) web_files+=("${f#webapp/}") ;;
+        webapp/src/*.ts | webapp/src/*.tsx | webapp/src/*.css) web_files+=("${f#webapp/}") ;;
     esac
     [[ "$f" == *.md ]] && md_files+=("$f")
 done

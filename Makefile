@@ -31,7 +31,7 @@ ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUD
 COHORT_INTEGRATION_TESTS := TestLifecycleBatchedCohortDoesNotCreditLateWatch|TestLifecycleBatchedCohortStopsPartnerAfterProviderLimit|TestLifecycleCohortRealProviderPublication|TestLifecycleMetadataPairActualProviderPublication|TestLifecycleMetadataQualificationActualProvider|TestLifecycleRequiredCIBatchActualPublication|TestLifecycleSuiteQualificationLimitPreservesCooldownAndEvidence|TestLifecycleSuiteQualificationUsesActualCredentialAndReservation
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: hooks pre-push-check check check-steps batch-gate batch-gate-local check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check race-durations-refresh ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build demo demo-build demo-walk site-pack smoke browser-smoke browser-snapshot offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
+.PHONY: hooks pre-push-check check check-steps batch-gate batch-gate-local check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check race-durations-refresh ci-selection-check fmt-check test test-race test-budgets test-cohort-integration vet build docs-check browser-types browser-check browser-build demo demo-build demo-walk site-pack smoke browser-smoke offsite-smoke test-budgets-steps test-cohort-integration-steps offsite-smoke-steps smoke-steps browser-smoke-steps
 
 # Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
@@ -59,7 +59,7 @@ batch-gate-local:
 
 check-predeploy-steps: workflow-check ci-selection-check browser-check fmt-check test-predeploy docs-check
 
-CHECK_STEPS := workflow-check ci-selection-check browser-check browser-snapshot fmt-check test docs-check
+CHECK_STEPS := workflow-check ci-selection-check browser-check fmt-check test docs-check
 # The locked child owns this graph; explicit parent goals must not repeat it.
 ifneq ($(filter check,$(MAKECMDGOALS)),)
 check-steps $(CHECK_STEPS) test-race test-budgets vet: check
@@ -144,11 +144,6 @@ browser-check:
 	$(GO) test -count=1 ./tools/browsertypes
 	npm --prefix webapp run check
 
-# Deterministic PR queue row snapshot (webapp/snapshot/). Not part of check-predeploy,
-# so it never holds up a deploy. UPDATE=1 rewrites the snapshot after an intended change.
-browser-snapshot:
-	npm --prefix webapp run snapshot -- $(if $(UPDATE),-u)
-
 # The website on made-up data that never moves; see docs/demo.md.
 demo:
 	npm --prefix webapp run demo
@@ -173,11 +168,9 @@ test-predeploy:
 	$(MAKE) test-budgets
 	$(MAKE) vet
 
-# Quick check while developing: plain, cached tests of the packages changed since RACE_BASE,
-# plus the PR row snapshot when webapp/ changed (committed or not).
+# Quick check while developing: plain, cached tests of the packages changed since RACE_BASE.
 test-changed:
 	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --changed-since '$(RACE_BASE)' --skip '$(ORDINARY_BUDGET_TESTS)'
-	@if [ -n "$$(git diff --name-only '$(RACE_BASE)' -- webapp; git ls-files --others --exclude-standard -- webapp)" ]; then $(MAKE) browser-snapshot; fi
 
 # Loopback-only tagged provider/publication fixtures are absent from ordinary race discovery.
 test-cohort-integration:

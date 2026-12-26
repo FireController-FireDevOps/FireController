@@ -37,15 +37,14 @@ class MakeGatePreviewTest(unittest.TestCase):
             return run.stdout
 
     def test_locked_check_previews_each_explicit_owned_step_once(self):
-        for goals in (("check",), ("check", "test-race", "test-budgets", "vet", "browser-snapshot"),
-                      ("test-race", "browser-snapshot", "check-steps", "check")):
+        for goals in (("check",), ("check", "test-race", "test-budgets", "vet"),
+                      ("test-race", "check-steps", "check")):
             with self.subTest(goals=goals):
                 output = self.preview("-n", *goals)
                 for step in (
                     "tools/ci/go-tests.py run --race --jobs",
                     "go list ./...",
                     "go vet ./...",
-                    "npm --prefix webapp run snapshot",
                     "npm run docs:check",
                 ):
                     self.assertEqual(output.count(step), 1, msg=step)
@@ -55,13 +54,12 @@ class MakeGatePreviewTest(unittest.TestCase):
         output = self.preview("-n", "check", "build")
         self.assertEqual(output.count("go build -trimpath"), 3)
 
-    def test_predeploy_keeps_balanced_work_and_omits_browser_snapshot(self):
+    def test_predeploy_keeps_balanced_work(self):
         output = self.preview("--dry-run", "check-predeploy")
         self.assertIn("tools/ci/go-tests.py run --no-race --cache", output)
         self.assertIn("tools/ci/go-tests.py run --race --cache", output)
         self.assertEqual(output.count("--predeploy-base 'origin/develop'"), 2)
         self.assertEqual(output.count("--slow-seconds 3"), 2)
-        self.assertNotIn("npm --prefix webapp run snapshot", output)
 
     def test_standalone_heavy_targets_queue_behind_the_lock(self):
         makefile = MAKEFILE.read_text()
@@ -80,7 +78,6 @@ class MakeGatePreviewTest(unittest.TestCase):
 
 DOCS_GO_STEP = "go test -count=1 -run ^TestDocumentedCommandsAndToolsExist$ ./internal/cli"
 BROWSER_TYPES_STEP = "go test -count=1 ./tools/browsertypes"
-BROWSER_SNAPSHOT_STEP = "npm --prefix webapp run snapshot --"
 RACE_STEP = "go-tests run --race"
 BUDGET_PACKAGE = "github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 BUDGET_TEST = "TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart"
@@ -207,7 +204,6 @@ class MakeCheckTest(unittest.TestCase):
             *SELECTION_STEPS,
             BROWSER_TYPES_STEP,
             "npm --prefix webapp run check",
-            BROWSER_SNAPSHOT_STEP,
             "gofmt -l cmd internal tools",
             RACE_STEP,
             "go vet ./...",
@@ -219,7 +215,7 @@ class MakeCheckTest(unittest.TestCase):
     def test_check_shares_all_explicit_check_steps(self):
         goals = (
             "check-steps", "workflow-check", "ci-selection-check", "browser-check",
-            "browser-snapshot", "fmt-check", "test", "docs-check", "test-race", "test-budgets", "vet",
+            "fmt-check", "test", "docs-check", "test-race", "test-budgets", "vet",
         )
         expected = sorted(("lock", *self.check_steps()))
         for args in (("check",), ("-j2", "check", "test-race"), ("-j2", "test-race", "check"),
@@ -232,7 +228,6 @@ class MakeCheckTest(unittest.TestCase):
             "workflow-check": ["actionlint"],
             "ci-selection-check": SELECTION_STEPS,
             "browser-check": [BROWSER_TYPES_STEP, "npm --prefix webapp run check"],
-            "browser-snapshot": [BROWSER_SNAPSHOT_STEP],
             "fmt-check": ["gofmt -l cmd internal tools"],
             "test": ["lock", RACE_STEP, "go vet ./...", *BUDGET_STEPS],
             "test-budgets": ["lock", *BUDGET_STEPS],

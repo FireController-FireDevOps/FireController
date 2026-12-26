@@ -1039,6 +1039,14 @@ describe('every waiting lane shows its place, then what it waits for', () => {
     expect(card('hosted', { place: 1 }, { text: 'Up next' })).toContain('1st in Hosted queue');
   });
 
+  it('names a FireController update that holds the queue', () => {
+    const queued = { pending: 1, pending_execution: 1, queued_since: new Date().toISOString() };
+    for (const channel of ['hosted', 'cli'] as const) {
+      expect(card(channel, { ...queued, deployment_draining: true })).toContain('Waiting for FireController update');
+      expect(card(channel, queued)).not.toContain('FireController update');
+    }
+  });
+
   it('names a running review only before CodeRabbit confirms it', () => {
     const hold = { pull_number: 87, attempt: running };
     expect(card('hosted', { place: 1 }, undefined, hold)).toMatch(/1st in Hosted queue[\s\S]*after #87 Hosted/u);

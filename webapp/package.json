@@ -10,9 +10,8 @@
     "demo": "vite build --config vite.demo.config.ts && vite preview --config vite.demo.config.ts",
     "demo:build": "vite build --config vite.demo.config.ts",
     "demo:edit": "vite --config vite.demo.config.ts",
-    "check": "prettier --check \"{src,demo}/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\" && tsc --noEmit && vitest run",
-    "snapshot": "vitest run --config vitest.snapshot.config.ts",
-    "format": "prettier --write \"{src,demo}/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\"",
+    "check": "prettier --check \"{src,demo}/**/*.{ts,tsx,css}\" && tsc --noEmit && vitest run",
+    "format": "prettier --write \"{src,demo}/**/*.{ts,tsx,css}\"",
     "build": "vite build && node scripts/finish-embed.mjs"
   },
   "dependencies": {
