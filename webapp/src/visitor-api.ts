@@ -36,6 +36,11 @@ export async function visitorParts(slug: string, signal: AbortSignal): Promise<V
 export const visitorCanLook = (value: VisitorParts): boolean =>
   value.project || value.reviews || value.changes || value.jobs || value.workers;
 
+export const visitorAccessChanged = (before: VisitorParts, after: VisitorParts): boolean =>
+  before.slug !== after.slug ||
+  before.repository !== after.repository ||
+  parts.some((part) => before[part] !== after[part]);
+
 const pageLimit = 20;
 
 /**

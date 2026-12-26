@@ -6,7 +6,7 @@ import { newPublicManifest } from './publication-model';
 import { CompactReviewFinding } from './review-finding-display';
 import type { JobSummary, ProjectMapOverview, ReviewFinding, WorkerInboxes } from './types';
 import { visitorTabs } from './project-tabs';
-import { VisitorApi, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
+import { VisitorApi, visitorAccessChanged, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
 import { VisitorWorkspace, type Visit } from './visitor';
 import { BrowserActionMemory } from './browser-actions';
 import { WorkspaceContext } from './workspace';
@@ -122,6 +122,17 @@ function draw(path: string, parts: VisitorParts = all, active = [job('Add offlin
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('visitor access on refresh', () => {
+  it('invalidates an open session when a single switch turns off and others stay on', () => {
+    expect(visitorAccessChanged(all, { ...all })).toBe(false);
+    for (const key of Object.keys(all)) {
+      const changed = { ...all, [key]: typeof all[key as keyof VisitorParts] === 'boolean' ? false : 'changed' };
+      expect(visitorCanLook(changed)).toBe(true);
+      expect(visitorAccessChanged(all, changed)).toBe(true);
+    }
+  });
+});
 
 describe('the pages a visitor gets', () => {
   const home = '/projects/lantern';

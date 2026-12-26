@@ -22,7 +22,7 @@ import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
 import { ReviewPullView, ReviewQueueView, ReviewRunView } from './review-workspace';
 import type { JobSummary, Presentation, WorkerInbox } from './types';
-import { VisitorApi, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
+import { VisitorApi, visitorAccessChanged, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
 import { rolesLine } from './worker-inboxes';
 import { WorkerChooser } from './worker-list';
 import { WorkerPage, WorkerSwitch } from './worker-page';
@@ -121,9 +121,14 @@ export function useVisit(address: string | undefined, isSlug = false): VisitStat
         close();
         return;
       }
+      // The switches take effect even if the following content read fails.
+      if (open && visitorAccessChanged(open.session.visitor, parts)) {
+        close();
+        show({ status: 'loading' });
+      }
       const page = await new PublicSiteApi(slug).snapshot(signal);
       if (signal.aborted) return;
-      if (open && JSON.stringify([open.session.visitor, open.content]) === JSON.stringify([parts, page.content])) {
+      if (open && JSON.stringify(open.content) === JSON.stringify(page.content)) {
         const { session } = open;
         const key = ['fc', session.nonce, session.instanceId, session.project.id, ''];
         void refreshSessionProjectQueries(client, key, session.controller.signal).catch(() => {});
