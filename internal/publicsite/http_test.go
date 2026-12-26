@@ -24,6 +24,7 @@ func TestPublicationStrictHTTPAndScopedPreview(t *testing.T) {
 	base := f.base() + "/publication"
 	for _, body := range []string{
 		`{"expected_revision":0,"enabled":true,"manifest":null}`,
+		`{"expected_revision":0,"enabled":true,"manifest":` + strings.Replace(string(manifest), `"number":7`, `"number":7.00000000000000001`, 1) + `}`,
 		`{"expected_revision":null,"enabled":true,"manifest":` + string(manifest) + `}`,
 		`{"expected_revision":0,"enabled":null,"manifest":` + string(manifest) + `}`,
 		`{"expected_revision":0,"enabled":true,"manifest":` + string(manifest) + `,"preview_sha256":null}`,

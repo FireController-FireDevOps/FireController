@@ -78,14 +78,14 @@ func (s *Service) configurationHTTP(w http.ResponseWriter, r *http.Request) {
 func readInput(w http.ResponseWriter, r *http.Request, apply bool) (Approved, string, error) {
 	var revision *int64
 	var enabled *bool
-	var manifest any
+	var manifest json.RawMessage
 	preview := ""
 	if apply {
 		var body struct {
-			ExpectedRevision *int64  `json:"expected_revision"`
-			Enabled          *bool   `json:"enabled"`
-			Manifest         any     `json:"manifest"`
-			PreviewSHA256    *string `json:"preview_sha256"`
+			ExpectedRevision *int64          `json:"expected_revision"`
+			Enabled          *bool           `json:"enabled"`
+			Manifest         json.RawMessage `json:"manifest"`
+			PreviewSHA256    *string         `json:"preview_sha256"`
 		}
 		if err := core.ReadJSON(w, r, &body); err != nil {
 			return Approved{}, "", err
@@ -96,9 +96,9 @@ func readInput(w http.ResponseWriter, r *http.Request, apply bool) (Approved, st
 		revision, enabled, manifest, preview = body.ExpectedRevision, body.Enabled, body.Manifest, *body.PreviewSHA256
 	} else {
 		var body struct {
-			ExpectedRevision *int64 `json:"expected_revision"`
-			Enabled          *bool  `json:"enabled"`
-			Manifest         any    `json:"manifest"`
+			ExpectedRevision *int64          `json:"expected_revision"`
+			Enabled          *bool           `json:"enabled"`
+			Manifest         json.RawMessage `json:"manifest"`
 		}
 		if err := core.ReadJSON(w, r, &body); err != nil {
 			return Approved{}, "", err
@@ -108,11 +108,9 @@ func readInput(w http.ResponseWriter, r *http.Request, apply bool) (Approved, st
 	if revision == nil || enabled == nil || manifest == nil {
 		return Approved{}, "", invalid()
 	}
-	raw, err := json.Marshal(manifest)
-	if err != nil {
-		return Approved{}, "", invalid()
-	}
-	m, err := DecodeManifest(raw)
+	// Preserve integer tokens for strict validation. A float64 round trip
+	// could turn a fractional revision or PR number into an integer.
+	m, err := DecodeManifest(manifest)
 	if err != nil {
 		return Approved{}, "", invalid()
 	}
