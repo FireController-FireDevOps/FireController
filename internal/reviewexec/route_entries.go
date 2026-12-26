@@ -37,6 +37,10 @@ type RouteEntryRequest struct {
 
 const maxRouteEntryDetail = 16 << 10
 
+// Stored JSON may escape one byte as six. Allow the full detail, title,
+// routing and decision reasons, proof, and the bounded identity fields.
+const maxRouteEntryJSON = 6*(maxRouteEntryDetail+reviewprovider.MaxFindingTitleBytes+3*2048) + 4096
+
 func (r RouteEntry) pending() bool {
 	return r.Disposition == "unadjudicated" || r.Disposition == "accepted" && r.FixSHA == ""
 }
@@ -88,7 +92,7 @@ func readRouteEntry(ctx context.Context, q EvidenceQuery, project, id string) (R
 	if err != nil {
 		return entry, err
 	}
-	if len(body) > 64<<10 || strictjson.Decode([]byte(body), &entry) != nil || !validRouteEntry(entry) || encoded(entry) != body || !current.Valid || current.String != body || entry.ID != id || entry.ProjectID != project || entry.OriginPullNumber != origin || entry.TargetPullNumber != target || entry.Revision != revision || entry.pending() != pending || entry.CreatedAt != created {
+	if len(body) > maxRouteEntryJSON || strictjson.Decode([]byte(body), &entry) != nil || !validRouteEntry(entry) || encoded(entry) != body || !current.Valid || current.String != body || entry.ID != id || entry.ProjectID != project || entry.OriginPullNumber != origin || entry.TargetPullNumber != target || entry.Revision != revision || entry.pending() != pending || entry.CreatedAt != created {
 		return RouteEntry{}, routeStorageError()
 	}
 	return entry, nil

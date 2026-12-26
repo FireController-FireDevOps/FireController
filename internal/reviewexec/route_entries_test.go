@@ -136,3 +136,14 @@ func TestRouteEntriesShowInRoutedFindingsView(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteEntryEscapedDetailRoundTrip(t *testing.T) {
+	f, _, _ := routeFixture(t, 1)
+	detail := strings.Repeat(">", maxRouteEntryDetail)
+	entry := routeEntryCreate(t, f, "escaped", RouteEntryRequest{Title: "Quoted markup", Detail: detail, TargetPullNumber: 4, Reason: "Handle full detail"})
+	got, err := f.e.ReadRouteEntry(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), entry.ID)
+	if err != nil || got.Detail != detail {
+		t.Fatal("escaped detail", len(got.Detail), err)
+	}
+	routeDecision(t, f, entry.ID, "decide-escaped", 1, "accepted")
+}
