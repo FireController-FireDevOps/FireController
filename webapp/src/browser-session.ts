@@ -1,6 +1,9 @@
 // This per-tab record contains only public binding metadata. Session authority
 // is retained in a nonce-specific HttpOnly cookie, never in this record.
 export const browserSessionKey = 'firecontroller.browser-session.v1';
+// The login this tab last connected with. It outlives a refused session, so
+// the tab never opens as another login until someone signs in or out in it.
+export const browserLoginKey = 'firecontroller.browser-login.v1';
 export const browserRecoveryKey = 'firecontroller.browser-recovery.v1';
 export type BrowserSessionBinding = {
   version: 1;
@@ -143,6 +146,7 @@ export function clearAllBrowserSessions(target = storage(), recovery = recoveryS
   for (const store of [target, recovery]) {
     try {
       store?.removeItem(browserSessionKey);
+      store?.removeItem(browserLoginKey);
       store?.removeItem(browserRecoveryKey);
     } catch {
       /* storage may be disabled */
@@ -179,6 +183,8 @@ function retainBrowserSession(
   }
   try {
     target.setItem(browserSessionKey, JSON.stringify(binding));
+    if (binding.login) target.setItem(browserLoginKey, binding.login);
+    else target.removeItem(browserLoginKey);
   } catch {
     clearBrowserSession(target, recovery);
     return false;
@@ -196,8 +202,8 @@ function retainBrowserSession(
   return true;
 }
 
-// Only expiry changes on renewal, and an older record learns its login. Keep the currently selected worker and
-// refuse another tab/project/instance without touching its stored metadata.
+// Only expiry changes on renewal, and an older record learns its login. Keep
+// the currently selected worker and refuse another tab/project/instance without touching its stored metadata.
 export function renewedBrowserSessionBinding(
   binding: BrowserSessionBinding,
   renewed: { session_id: string; instance_id: string; project_id: string; expires_at: string; login?: string },
@@ -212,15 +218,19 @@ export function renewedBrowserSessionBinding(
     return null;
   return { ...binding, expiresAt: renewed.expires_at, ...(renewed.login ? { login: renewed.login } : {}) };
 }
-/** The login this tab last used, also while it shows a project that login can't open. */
+/** The login this tab last connected with. A record it only picked up from another tab doesn't count. */
 export function browserTabLogin(target = storage()): string | undefined {
-  return readTab(target)?.login;
+  try {
+    const login = target?.getItem(browserLoginKey);
+    return sessionSelector(login) ? login : undefined;
+  } catch {
+    return undefined;
+  }
 }
 // The tab's own session for the project, or the one another tab recorded for
 // it. Leaving a project ends nothing: other tabs may be using that session.
 export function loadBrowserSession(
   projectID: string | undefined,
-  login?: string,
   target = storage(),
   recovery = recoveryStorage(),
 ): BrowserSessionBinding | null {
@@ -235,7 +245,7 @@ export function loadBrowserSession(
       /* storage may be disabled */
     }
   }
-  const wanted = login ?? value?.login;
+  const wanted = browserTabLogin(target);
   const candidates = recoveryBindings(recovery).filter(
     (binding) => matchesProject(binding, projectID) && (wanted === undefined || binding.login === wanted),
   );

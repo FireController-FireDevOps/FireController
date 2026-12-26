@@ -17,10 +17,10 @@ try {
  const pages=[];let failNextRenewal=false;
  const binding=async page=>JSON.parse(await page.evaluate(key=>sessionStorage.getItem(key),key));
  const current=async(page,b)=>page.evaluate(async({prefix,b})=>{const r=await fetch(prefix+'/browser-session',{headers:{'X-FC-Instance':b.instanceID,'X-FC-Browser-Session':b.sessionID},credentials:'same-origin',signal:AbortSignal.timeout(5000)});return r.status;},{prefix,b});
- phase='three tabs';let adoptionRefusals=0,refuseAdoption=true;
+ phase='three tabs';let adoptionRefusals=0,refuseAdoption=true,heldLook;
  for(let index=0;index<3;index++){
   const page=await context.newPage();pages.push(page);page.setDefaultTimeout(5000);page.setDefaultNavigationTimeout(5000);page.on('pageerror',()=>errors++);
-  await page.route('**/*',async route=>{const r=route.request(),url=new URL(r.url());if(url.origin!==config.origin){external++;await route.abort();return;}if(url.pathname.startsWith('/api/'))requests++;if(refuseAdoption&&r.method()==='POST'&&/^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u.test(url.pathname)){adoptionRefusals++;await route.fulfill({status:401,contentType:'application/json',body:JSON.stringify({error:{code:'unauthorized',message:'Synthetic independent tab.'}})});return;}if(r.method()==='POST'&&url.pathname===prefix+'/browser-session/renew'){renewals++;if(index===1&&failNextRenewal){failNextRenewal=false;failedRenewals++;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'provider_unavailable',message:'Synthetic transient renewal failure.'}})});return;}}if(r.method()==='DELETE'&&url.pathname===prefix+'/browser-session')logouts++;if(!['GET','HEAD'].includes(r.method())&&!url.pathname.includes('/browser-session')){domainWrites++;await route.abort();return;}await route.continue();});
+  await page.route('**/*',async route=>{const r=route.request(),url=new URL(r.url());if(url.origin!==config.origin){external++;await route.abort();return;}if(url.pathname.startsWith('/api/'))requests++;if(heldLook&&page===pages[0]&&r.method()==='POST'&&url.pathname.endsWith('/browser-session/adopt')){heldLook.looking=true;await heldLook.gate;}if(refuseAdoption&&r.method()==='POST'&&/^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u.test(url.pathname)){adoptionRefusals++;await route.fulfill({status:401,contentType:'application/json',body:JSON.stringify({error:{code:'unauthorized',message:'Synthetic independent tab.'}})});return;}if(r.method()==='POST'&&url.pathname===prefix+'/browser-session/renew'){renewals++;if(index===1&&failNextRenewal){failNextRenewal=false;failedRenewals++;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'provider_unavailable',message:'Synthetic transient renewal failure.'}})});return;}}if(r.method()==='DELETE'&&url.pathname===prefix+'/browser-session')logouts++;if(!['GET','HEAD'].includes(r.method())&&!url.pathname.includes('/browser-session')){domainWrites++;await route.abort();return;}await route.continue();});
   page.on('response',r=>{if(r.status()!==200)return;const path=new URL(r.url()).pathname;if(path===prefix+'/project-events/stream')streamCounts[index].project++;if(path===prefix+'/message-events/stream')streamCounts[index].message++;});
   // Deliberately establish independent credentials: ordinary new tabs adopt
   // the browser-wide sign-in, so refuse adoption here to ask for a login.
@@ -51,13 +51,22 @@ try {
  phase='live credential revocation';
  // The refused tabs may really look for another session now. The browser still holds the reader's, a different login.
  refuseAdoption=false;
+ // Going Back within the project while the first tab looks must not leave it on its loading picture.
+ await detail.getByRole('navigation',{name:'Project navigation'}).getByRole('link',{name:'Jobs',exact:true}).click();await detail.waitForURL(config.origin+home+'/jobs');
+ heldLook={};let release;heldLook.gate=new Promise(resolve=>release=resolve);
  await call('DELETE','/credentials/'+config.writer_credential_id,{});
- for(const page of [detail,inbox]){
+ await expect.poll(()=>heldLook.looking,{timeout:5000}).toBe(true);await detail.goBack();need(new URL(detail.url()).pathname===home+'/jobs/'+job.id);release();heldLook=undefined;
+ for(const page of [detail,inbox,detail,inbox]){
   await expect(page.getByLabel('Project credential',{exact:true})).toBeVisible({timeout:5000});need(await binding(page)===null);const html=await page.content();need(!['Second session private brief','Second session private message','Second session private job',admin,reader,writer].some(value=>html.includes(value)));need(await page.getByRole('button',{name:'Sign out',exact:true}).count()===0);
+  await page.reload();
  }
  need(await current(detail,bindings[0])===401&&await current(inbox,bindings[1])===401);need(await current(unaffected,bindings[2])===200);
  need(JSON.stringify(await binding(unaffected))===JSON.stringify(bindings[2]));
- checks.push('Public credential revocation clears both connected tabs through live authorization, removes private DOM and metadata, denies their current-session API reads and never moves them to the other login in the browser');
+ // A new tab that finds only a dead record belongs to no login yet, so it opens with the one that works.
+ const fresh=await context.newPage();fresh.setDefaultTimeout(5000);fresh.setDefaultNavigationTimeout(5000);fresh.on('pageerror',()=>errors++);
+ await unaffected.evaluate(b=>localStorage.setItem('firecontroller.browser-recovery.v1',JSON.stringify([b])),bindings[0]);
+ await fresh.goto(config.origin+home+'/jobs/'+job.id);await expect(fresh.getByText('Second session private brief',{exact:true})).toBeVisible();need((await binding(fresh)).login===bindings[2].login&&bindings[2].login!==bindings[0].login);await fresh.close();
+ checks.push('Public credential revocation clears both connected tabs through live authorization, removes private DOM and metadata, denies their current-session API reads and never moves them to the other login in the browser, also after Back and a reload; a new tab with a dead record opens with the working login');
  phase='unaffected live update';
  await call('POST','/jobs',{title:'Independent reader remains live',brief:'Independent reader update',worker_id:config.worker},201);await expect(unaffected.getByRole('link',{name:'Independent reader remains live',exact:true})).toBeVisible();need(await current(unaffected,bindings[2])===200);const logout=unaffected.waitForResponse(r=>r.request().method()==='DELETE'&&new URL(r.url()).pathname===prefix+'/browser-session');await unaffected.locator('.header-menu > summary').click();await unaffected.getByRole('button',{name:'Sign out',exact:true}).click();need((await logout).status()===200);await expect(unaffected.getByLabel('Project credential',{exact:true})).toBeVisible();need(await binding(unaffected)===null);need(!(await context.cookies()).some(c=>bindings.some(b=>c.name.endsWith(b.sessionID))));
  checks.push('The independent credential keeps live job updates and valid access after revocation, then signs out without leaving any test session cookie');

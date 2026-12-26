@@ -262,6 +262,8 @@ function PrivateApp() {
   const match = useMatch('/projects/:projectId/*');
   const conversationMatch = useMatch('/projects/:projectId/inbox/:conversationId');
   const routeProject = match?.params.projectId;
+  const openProject = useRef(routeProject);
+  openProject.current = routeProject;
   const publishedHistory = useMatch('/projects/:projectId/published/history/:revision');
   const [signIn, setSignIn] = useState(() => new URLSearchParams(location.search).has('signin'));
   const publicRoute = Boolean(
@@ -319,7 +321,10 @@ function PrivateApp() {
       notifyBrowserUpdateSafety();
     };
   }, [detached]);
-  const pending = useRef<{ api: Api; controller: AbortController; projectId: string; routeKey: string } | null>(null);
+  // here: whether the page still wants the connection that is being made.
+  const pending = useRef<{ api: Api; controller: AbortController; projectId: string; here: () => boolean } | null>(
+    null,
+  );
   const choosing = useRef<{ controller: AbortController; routeKey: string } | null>(null);
   const saved = useRef<BrowserSessionBinding | null>(null);
   const [resumable, setResumable] = useState<BrowserSessionBinding | null>(null);
@@ -337,7 +342,6 @@ function PrivateApp() {
   const renewal = useRef<BrowserSessionRenewal<BrowserSessionView> | null>(null);
   const [metadataRetry, setMetadataRetry] = useState<{ lifetime: AbortController; attempt: number }>();
   // A refused tab looks for its login's other session at most once a minute.
-  const lookAs = useRef<string>(undefined);
   const lookedAt = useRef(-Infinity);
   // Other tabs may share this tab's session, so only 'signed out' ends it, for
   // the whole browser. 'left' keeps the tab's record, and 'refused' drops it.
@@ -388,12 +392,12 @@ function PrivateApp() {
   );
   const refused = useCallback(
     (error: unknown) => {
-      const login = saved.current?.login;
+      const known = saved.current?.login;
       clear(errorText(error), 'refused');
-      if (!login || !(error instanceof ApiError) || error.status !== 401) return;
+      // A live feed reports it by code alone, inside an answer that had begun.
+      if (!known || !(error instanceof ApiError) || (error.status !== 401 && error.code !== 'unauthorized')) return;
       if (recovery.current?.actions.unresolved || performance.now() - lookedAt.current < 60_000) return;
       lookedAt.current = performance.now();
-      lookAs.current = login;
       setRestoring(true);
       setReconnect((value) => value + 1);
     },
@@ -420,8 +424,8 @@ function PrivateApp() {
   useEffect(() => {
     if (current.current && !projectMatches(current.current.project, routeProject))
       clear('Connect to open this project.');
-    const attempt = choosing.current ?? pending.current;
-    if (attempt && location.key !== attempt.routeKey) clear('Connect to open this project.');
+    if (choosing.current ? location.key !== choosing.current.routeKey : pending.current && !pending.current.here())
+      clear('Connect to open this project.');
     if (switching.current && location.key !== switching.current.routeKey) {
       switching.current.controller.abort();
       switching.current.api.close();
@@ -462,20 +466,19 @@ function PrivateApp() {
       (saved.current.projectID === routeProject ||
         (saved.current.projectHandle !== undefined && saved.current.projectHandle === routeProject))
         ? saved.current
-        : loadBrowserSession(routeProject, lookAs.current);
-    const login = lookAs.current ?? browserTabLogin();
-    lookAs.current = undefined;
+        : loadBrowserSession(routeProject);
     saved.current = binding;
     setResumable(binding);
     setRestoring(Boolean(binding));
     if (binding) void connect(binding.projectID, undefined, binding);
-    else void adopt(routeProject, login);
+    else void adopt(routeProject);
   }, [routeProject, reconnect]);
   // A tab without its own session opens from the browser-wide sign-in, if any.
   // Refusal is the ordinary signed-out state and shows the sign-in form. A tab
-  // that had a login keeps to it, even when the browser holds another.
-  async function adopt(project: string | undefined, login: string | undefined) {
-    const routeKey = location.key;
+  // that had a login keeps to it, even when the browser holds another. Moving
+  // within the project doesn't stop the look; moving to another starts its own.
+  async function adopt(project: string | undefined) {
+    const wanted = () => openProject.current === project && !current.current && !pending.current && !signedOut.current;
     if (signedOut.current) {
       setRestoring(false);
       return;
@@ -483,8 +486,8 @@ function PrivateApp() {
     setRestoring(true);
     try {
       await withBrowserCookieLock(undefined, async (lease) => {
-        if (route.current.key !== routeKey || current.current || pending.current || signedOut.current) return;
-        const adopted = await Api.adoptBrowserSession(project, login, undefined, lease);
+        if (!wanted()) return;
+        const adopted = await Api.adoptBrowserSession(project, browserTabLogin(), undefined, lease);
         const binding: BrowserSessionBinding = {
           version: 1,
           projectID: adopted.project_id,
@@ -495,13 +498,13 @@ function PrivateApp() {
           ...(adopted.login ? { login: adopted.login } : {}),
         };
         // An unused session stays, and opens the project next time.
-        if (route.current.key !== routeKey || current.current || pending.current || signedOut.current) return;
+        if (!wanted()) return;
         saved.current = binding;
         setResumable(binding);
         await connect(binding.projectID, undefined, binding);
       });
     } catch {
-      if (route.current.key === routeKey && !current.current && !pending.current) setRestoring(false);
+      if (wanted()) setRestoring(false);
     }
   }
   async function connect(projectId: string, token?: string, restored?: BrowserSessionBinding) {
@@ -539,12 +542,14 @@ function PrivateApp() {
       return;
     }
     const controller = new AbortController();
-    const attempt = { api, controller, projectId, routeKey: location.key };
+    // Restoring a sign-in goes on while the person moves within the project.
+    const [from, key] = [openProject.current, route.current.key];
+    const here = () => (restored ? openProject.current === from : route.current.key === key);
+    const attempt = { api, controller, projectId, here };
     pending.current = attempt;
     setConnecting(true);
     setNotice('');
-    const active = () =>
-      pending.current === attempt && !controller.signal.aborted && route.current.key === attempt.routeKey;
+    const active = () => pending.current === attempt && !controller.signal.aborted && here();
     const connectAndAdopt = async (lease?: BrowserCookieLease) => {
       try {
         // A restored tab reads the presentation alongside its connection checks.

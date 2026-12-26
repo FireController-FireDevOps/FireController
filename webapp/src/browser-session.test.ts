@@ -3,6 +3,7 @@ import {
   browserSessionKey,
   browserRecoveryKey,
   browserTabLogin,
+  clearAllBrowserSessions,
   clearBrowserSession,
   hasBrowserSession,
   loadBrowserSession,
@@ -47,15 +48,15 @@ describe('per-tab browser session binding', () => {
     tab.values.clear();
     expect(hasBrowserSession('firemud', tab, recovery)).toBe(true);
     expect(tab.values.size).toBe(0); // first paint is read-only
-    expect(loadBrowserSession('other-project', undefined, tab, recovery)).toBeNull();
-    expect(loadBrowserSession(undefined, undefined, tab, recovery)).toBeNull();
-    expect(loadBrowserSession('firemud', undefined, tab, recovery)).toEqual(friendly);
+    expect(loadBrowserSession('other-project', tab, recovery)).toBeNull();
+    expect(loadBrowserSession(undefined, tab, recovery)).toBeNull();
+    expect(loadBrowserSession('firemud', tab, recovery)).toEqual(friendly);
     expect(JSON.parse(tab.getItem(browserSessionKey)!)).toEqual(friendly);
     expect(JSON.parse(recovery.getItem(browserRecoveryKey)!)).toEqual([friendly]);
     expect(recovery.getItem(browserRecoveryKey)).not.toMatch(/credential|token|allow_writes|can_edit_presentation/u);
     clearBrowserSession(tab, recovery);
     expect(hasBrowserSession('firemud', tab, recovery)).toBe(false);
-    expect(loadBrowserSession('firemud', undefined, tab, recovery)).toBeNull();
+    expect(loadBrowserSession('firemud', tab, recovery)).toBeNull();
   });
 
   it('keeps existing tab identities authoritative and other project recovery independent', () => {
@@ -66,15 +67,15 @@ describe('per-tab browser session binding', () => {
     const other = { ...binding, projectID: 'project_two', projectHandle: 'other', sessionID: 'c'.repeat(32) };
     saveBrowserSession(binding, one, recovery);
     saveBrowserSession(newer, two, recovery);
-    expect(loadBrowserSession(binding.projectID, undefined, one, recovery)).toEqual(binding);
+    expect(loadBrowserSession(binding.projectID, one, recovery)).toEqual(binding);
     clearBrowserSession(one, recovery); // an older tab cannot erase a newer login's hint
-    expect(loadBrowserSession(binding.projectID, undefined, one, recovery)).toEqual(newer);
+    expect(loadBrowserSession(binding.projectID, one, recovery)).toEqual(newer);
     saveBrowserSession(other, two, recovery);
     clearBrowserSession(one, recovery);
     one.values.clear();
     two.values.clear();
-    expect(loadBrowserSession(binding.projectID, undefined, one, recovery)).toBeNull();
-    expect(loadBrowserSession('other', undefined, two, recovery)).toEqual(other);
+    expect(loadBrowserSession(binding.projectID, one, recovery)).toBeNull();
+    expect(loadBrowserSession('other', two, recovery)).toEqual(other);
   });
 
   it('does not let an older tab replace the recovery record of a newer sign-in', () => {
@@ -110,8 +111,8 @@ describe('per-tab browser session binding', () => {
     expect(retained).toHaveLength(8);
     expect(retained[0].projectID).toBe('project_2');
     tab.values.clear();
-    expect(loadBrowserSession('project_0', undefined, tab, recovery)).toBeNull();
-    expect(loadBrowserSession('project_9', undefined, tab, recovery)?.projectID).toBe('project_9');
+    expect(loadBrowserSession('project_0', tab, recovery)).toBeNull();
+    expect(loadBrowserSession('project_9', tab, recovery)?.projectID).toBe('project_9');
     const denied = {
       getItem() {
         throw new Error('blocked');
@@ -124,7 +125,7 @@ describe('per-tab browser session binding', () => {
       },
     };
     expect(saveBrowserSession(binding, tab, denied)).toBe(true);
-    expect(loadBrowserSession(binding.projectID, undefined, tab, denied)).toEqual(binding);
+    expect(loadBrowserSession(binding.projectID, tab, denied)).toEqual(binding);
     for (const raw of [
       '{',
       'x'.repeat(16385),
@@ -134,7 +135,7 @@ describe('per-tab browser session binding', () => {
       tab.values.clear();
       recovery.setItem(browserRecoveryKey, raw);
       expect(hasBrowserSession(binding.projectID, tab, recovery)).toBe(false);
-      expect(loadBrowserSession(binding.projectID, undefined, tab, recovery)).toBeNull();
+      expect(loadBrowserSession(binding.projectID, tab, recovery)).toBeNull();
     }
   });
 
@@ -146,9 +147,9 @@ describe('per-tab browser session binding', () => {
     expect(JSON.parse(saved)).toEqual(binding);
     expect(saved).not.toContain('credential');
     expect(saved).not.toContain('token');
-    expect(loadBrowserSession('project_one', undefined, storage)).toEqual(binding);
+    expect(loadBrowserSession('project_one', storage)).toEqual(binding);
     // A reload/unmount alone does not call the explicit clear operation.
-    expect(loadBrowserSession('project_one', undefined, storage)).toEqual(binding);
+    expect(loadBrowserSession('project_one', storage)).toEqual(binding);
     clearBrowserSession(storage);
     expect(storage.values.size).toBe(0);
   });
@@ -162,15 +163,29 @@ describe('per-tab browser session binding', () => {
     saveBrowserSession(two, memoryStorage(), recovery);
     saveBrowserSession(one, tab, recovery);
     saveBrowserSession({ ...two, login: other }, memoryStorage(), recovery);
-    expect(loadBrowserSession('project_two', undefined, tab, recovery)).toBeNull();
+    expect(loadBrowserSession('project_two', tab, recovery)).toBeNull();
     expect(browserTabLogin(tab)).toBe(mine); // the tab still knows whose it is
     saveBrowserSession(two, memoryStorage(), recovery);
-    expect(loadBrowserSession('project_two', undefined, tab, recovery)).toEqual(two);
-    expect(loadBrowserSession('project_one', undefined, tab, recovery)).toEqual(one);
+    expect(loadBrowserSession('project_two', tab, recovery)).toEqual(two);
+    expect(loadBrowserSession('project_one', tab, recovery)).toEqual(one);
     saveBrowserSession({ ...two, login: other }, memoryStorage(), recovery);
+    // Refused, reloaded or on another project, the tab keeps to its login.
     clearBrowserSession(tab, recovery);
-    expect(loadBrowserSession('project_two', mine, tab, recovery)).toBeNull();
-    expect(loadBrowserSession('project_two', undefined, tab, recovery)?.login).toBe(other); // a new tab takes the last one
+    expect(loadBrowserSession('project_one', tab, recovery)).toBeNull();
+    expect(loadBrowserSession('project_two', tab, recovery)).toBeNull();
+    expect(browserTabLogin(tab)).toBe(mine);
+    // A new tab takes the last one, and is bound to it only once it connects.
+    const fresh = memoryStorage();
+    const found = loadBrowserSession('project_two', fresh, recovery)!;
+    expect(found.login).toBe(other);
+    expect(browserTabLogin(fresh)).toBeUndefined();
+    updateBrowserSession(found, fresh, recovery);
+    expect(browserTabLogin(fresh)).toBe(other);
+    // Signing in, or out, in the refused tab lets go of the old login.
+    saveBrowserSession({ ...one, login: other }, tab, recovery);
+    expect(browserTabLogin(tab)).toBe(other);
+    clearAllBrowserSessions(tab, recovery);
+    expect(tab.values.size + recovery.values.size).toBe(0);
   });
 
   it('restores a friendly alias only with the same per-tab immutable session identity', () => {
@@ -180,8 +195,8 @@ describe('per-tab browser session binding', () => {
     const other = { ...binding, projectID: 'project_two', projectHandle: 'firecontroller', sessionID: 'b'.repeat(32) };
     expect(saveBrowserSession(friendly, one)).toBe(true);
     expect(saveBrowserSession(other, two)).toBe(true);
-    expect(loadBrowserSession('firemud', undefined, one)).toEqual(friendly);
-    expect(loadBrowserSession(binding.projectID, undefined, one)).toEqual(friendly);
+    expect(loadBrowserSession('firemud', one)).toEqual(friendly);
+    expect(loadBrowserSession(binding.projectID, one)).toEqual(friendly);
     expect(
       renewedBrowserSessionBinding(friendly, {
         session_id: binding.sessionID,
@@ -190,9 +205,9 @@ describe('per-tab browser session binding', () => {
         expires_at: binding.expiresAt,
       }),
     ).toEqual(friendly);
-    expect(loadBrowserSession('firecontroller', undefined, one)).toBeNull();
-    expect(loadBrowserSession('firecontroller', undefined, two)).toEqual(other);
-    expect(loadBrowserSession(undefined, undefined, two)).toBeNull();
+    expect(loadBrowserSession('firecontroller', one)).toBeNull();
+    expect(loadBrowserSession('firecontroller', two)).toEqual(other);
+    expect(loadBrowserSession(undefined, two)).toBeNull();
   });
 
   it('clears corrupt, malformed, unknown-field and secret-bearing records', () => {
@@ -215,20 +230,20 @@ describe('per-tab browser session binding', () => {
     for (const value of invalid) {
       const storage = memoryStorage();
       storage.setItem(browserSessionKey, JSON.stringify(value));
-      expect(loadBrowserSession('project_one', undefined, storage)).toBeNull();
+      expect(loadBrowserSession('project_one', storage)).toBeNull();
       expect(storage.values.size).toBe(0);
     }
     for (const raw of ['{', 'x'.repeat(2049)]) {
       const storage = memoryStorage();
       storage.setItem(browserSessionKey, raw);
-      expect(loadBrowserSession('project_one', undefined, storage)).toBeNull();
+      expect(loadBrowserSession('project_one', storage)).toBeNull();
       expect(storage.values.size).toBe(0);
     }
     for (const projectID of ['project_two', undefined]) {
       const storage = memoryStorage();
       saveBrowserSession(binding, storage);
-      expect(loadBrowserSession(projectID, undefined, storage)).toBeNull();
-      expect(loadBrowserSession(binding.projectID, undefined, storage)).toEqual(binding);
+      expect(loadBrowserSession(projectID, storage)).toBeNull();
+      expect(loadBrowserSession(binding.projectID, storage)).toEqual(binding);
     }
     expect(sessionExpiry('2026-10-16T12:00:00.123456789Z')).toBe(true);
   });
@@ -249,11 +264,11 @@ describe('per-tab browser session binding', () => {
         vi.setSystemTime(now + offsetMinutes * 60 * 1000);
         const storage = memoryStorage();
         expect(saveBrowserSession(serverBinding, storage)).toBe(true);
-        expect(loadBrowserSession(binding.projectID, undefined, storage)).toEqual(serverBinding);
+        expect(loadBrowserSession(binding.projectID, storage)).toEqual(serverBinding);
         const renewed = renewedBrowserSessionBinding(current, renewal);
         expect(renewed).toEqual(current);
         expect(saveBrowserSession(renewed!, storage)).toBe(true);
-        expect(loadBrowserSession(binding.projectID, undefined, storage)).toEqual(current);
+        expect(loadBrowserSession(binding.projectID, storage)).toEqual(current);
         expect(JSON.parse(storage.getItem(browserSessionKey)!)).toEqual(current);
       }
     } finally {
@@ -270,7 +285,7 @@ describe('per-tab browser session binding', () => {
       { code: 'overloaded', status: 503 },
     ]) {
       if (terminalBrowserSession(error)) clearBrowserSession(storage);
-      expect(loadBrowserSession('project_one', undefined, storage)).toEqual(binding);
+      expect(loadBrowserSession('project_one', storage)).toEqual(binding);
     }
     for (const error of [
       { code: 'unauthorized', status: 401 },
@@ -293,7 +308,7 @@ describe('per-tab browser session binding', () => {
       },
     };
     expect(saveBrowserSession(binding, denied)).toBe(false);
-    expect(loadBrowserSession('project_one', undefined, denied)).toBeNull();
+    expect(loadBrowserSession('project_one', denied)).toBeNull();
     expect(() => clearBrowserSession(denied)).not.toThrow();
   });
 
@@ -313,7 +328,7 @@ describe('per-tab browser session binding', () => {
     expect(renewed).toEqual({ ...current, expiresAt: reply.expires_at });
     expect(saveBrowserSession(renewed, storage)).toBe(true);
     expect(JSON.parse(storage.getItem(browserSessionKey)!)).toEqual(renewed);
-    expect(loadBrowserSession(binding.projectID, undefined, storage)).toEqual(renewed);
+    expect(loadBrowserSession(binding.projectID, storage)).toEqual(renewed);
     for (const invalid of [
       { ...reply, session_id: 'b'.repeat(32) },
       { ...reply, instance_id: 'instance_other' },
@@ -321,7 +336,7 @@ describe('per-tab browser session binding', () => {
       { ...reply, expires_at: '2026-02-30T12:00:00Z' },
     ]) {
       expect(renewedBrowserSessionBinding(current, invalid)).toBeNull();
-      expect(loadBrowserSession(binding.projectID, undefined, storage)).toEqual(renewed);
+      expect(loadBrowserSession(binding.projectID, storage)).toEqual(renewed);
     }
   });
 
@@ -330,7 +345,7 @@ describe('per-tab browser session binding', () => {
     const later = Date.parse(binding.expiresAt) + 48 * 60 * 60 * 1000;
     const selected = { ...binding, selectedworkerID: 'worker_two' };
     expect(saveBrowserSession(selected, storage)).toBe(true);
-    expect(loadBrowserSession(binding.projectID, undefined, storage)).toEqual(selected);
+    expect(loadBrowserSession(binding.projectID, storage)).toEqual(selected);
     expect(Object.keys(JSON.parse(storage.getItem(browserSessionKey)!))).toEqual(Object.keys(binding));
     expect(saveBrowserSession({ ...selected, expiresAt: '9999-12-31T23:59:59Z' }, storage)).toBe(true);
     expect(storage.values.size).toBe(1);
@@ -347,6 +362,6 @@ describe('per-tab browser session binding', () => {
       },
     };
     expect(saveBrowserSession({ ...binding, selectedworkerID: 'worker_two' }, failedWrite)).toBe(false);
-    expect(loadBrowserSession('project_one', undefined, storage)).toBeNull();
+    expect(loadBrowserSession('project_one', storage)).toBeNull();
   });
 });

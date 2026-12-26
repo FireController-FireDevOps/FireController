@@ -635,7 +635,7 @@ describe('finite existing-cookie renewal', () => {
       await expect(original.renewBrowserSession()).rejects.toMatchObject({ code: 'connection_failed' });
       original.close();
       vi.setSystemTime(initial + 120000);
-      const past = loadBrowserSession(project.id, undefined, storage)!;
+      const past = loadBrowserSession(project.id, storage)!;
       expect(past).toEqual(binding);
       const resumed = Api.resume(past.projectID, past.sessionID, past.instanceID);
       clients.push(resumed);
@@ -657,7 +657,7 @@ describe('finite existing-cookie renewal', () => {
         const failure = await resumed.connect().catch((error) => error);
         expect(failure).toMatchObject({ code: 'unauthorized', status: 401 });
         if (terminalBrowserSession(failure)) clearBrowserSession(storage);
-        expect(loadBrowserSession(project.id, undefined, storage)).toBeNull();
+        expect(loadBrowserSession(project.id, storage)).toBeNull();
         expect(resumed.browserSession).toBeUndefined();
         expect(resumed.instanceId).toBeUndefined();
       } else {
@@ -667,7 +667,7 @@ describe('finite existing-cookie renewal', () => {
         expect(recovered.expiresAt).toBe(cookieExpiry);
         expect(recovered.selectedworkerID).toBe('worker_one');
         expect(saveBrowserSession(recovered, storage)).toBe(true);
-        expect(loadBrowserSession(project.id, undefined, storage)).toEqual(recovered);
+        expect(loadBrowserSession(project.id, storage)).toEqual(recovered);
         authoritative.expires_at = 'private mutation';
         authoritative.allow_writes = false;
         expect(resumed.browserSession?.expires_at).toBe(cookieExpiry);

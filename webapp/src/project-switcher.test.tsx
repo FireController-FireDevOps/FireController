@@ -495,8 +495,8 @@ describe('project selector and local safety', () => {
     expect(saveBrowserSession(source, tab, recovery)).toBe(true);
     expect(saveBrowserSession(other, otherTab, recovery)).toBe(true);
     expect(saveBrowserSession(next, tab, recovery)).toBe(true);
-    expect(loadBrowserSession('two', undefined, tab, recovery)).toEqual(next);
-    expect(loadBrowserSession('one', undefined, otherTab, recovery)).toEqual(other);
+    expect(loadBrowserSession('two', tab, recovery)).toEqual(next);
+    expect(loadBrowserSession('one', otherTab, recovery)).toEqual(other);
     expect(JSON.parse(recovery.values.get(browserRecoveryKey)!)).toEqual([other, next]);
     expect(Object.keys(JSON.parse(tab.values.get(browserSessionKey)!)).sort()).toEqual(Object.keys(next).sort());
     expect(tab.values.get(browserSessionKey)).not.toMatch(

@@ -672,9 +672,9 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Only Sign out signs other tabs out
 
-- **Rule.** Leaving a project in one tab, by a link, its address or the project switcher, never [signs out another tab](browser-guide.md#connect-and-navigate). Sign out ends every sign-in in the browser, those of projects left earlier included. A tab whose sign-in is refused looks once for the same login's other session before it shows the public page, and never moves to a different login.
+- **Rule.** Leaving a project in one tab, by a link, its address or the project switcher, never [signs out another tab](browser-guide.md#connect-and-navigate). Sign out ends every sign-in in the browser, those of projects left earlier included. A tab whose sign-in is refused looks once for the same login's other session before it shows the public page, and never moves to a different login until someone signs in or out in that tab.
 - **Origin.** The user, 26 Dec 2026, whose main tabs were signed out after opening public links. How a tab finds its session again was our choice.
-- **Pinned by.** `internal/server/browser_project_switch_test.go`: `TestBrowserTabsShareOneSessionPerLoginAndProject`, `TestBrowserSignInIsSharedByTabsAndSignOutEndsAll`; `webapp/src/browser-session.test.ts`; `tools/packagedsmoke/project_switch_browser_test.go`.
+- **Pinned by.** `internal/server/browser_project_switch_test.go`: `TestBrowserTabsShareOneSessionPerLoginAndProject`, `TestBrowserSignInIsSharedByTabsAndSignOutEndsAll`; `webapp/src/browser-session.test.ts`; `tools/packagedsmoke/project_switch_browser_test.go`; `TestPackagedSessionFailureBrowserSmoke`.
 
 ### Visitors can look round, and never see anything private
 
