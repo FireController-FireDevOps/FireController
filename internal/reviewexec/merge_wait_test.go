@@ -283,6 +283,8 @@ type manyMergeFixture struct {
 	// lost, once, merges a PR without GitHub's answer arriving and before its
 	// other answers know that the branch moved.
 	lost bool
+	// refused is GitHub's answer to merging that PR, every time.
+	refused map[int64]string
 }
 
 func (f *manyMergeFixture) ReadPullMergeTarget(_ context.Context, _ string, _, number int64) (reviewprovider.PullMergeTarget, error) {
@@ -297,6 +299,9 @@ func (f *manyMergeFixture) ChangePullMerge(_ context.Context, target reviewprovi
 	pull := f.pulls[target.Pull.Number]
 	if f.onSend != nil {
 		f.onSend(pull.Number)
+	}
+	if message := f.refused[pull.Number]; message != "" {
+		return reviewprovider.Pull{}, &reviewprovider.Error{Code: "github_merge_refused", Message: message}
 	}
 	pull.State, pull.Merged, pull.MergedAt = "closed", true, "2026-12-26T00:00:00Z"
 	f.merged = append(f.merged, pull.Number)
@@ -470,6 +475,36 @@ func TestWaitingMergeNeedsAFreshPassAfterALostAnswer(t *testing.T) {
 	f.pass(2)
 	f.pass(2) // Finds #2 merged.
 	f.pass(2, 4)
+}
+
+// A PR that GitHub keeps refusing must not hold up the ones behind it. When the
+// refusal says the branch moved, they do need a fresh pass.
+func TestRefusedWaitingMergeDoesNotHoldUpTheNext(t *testing.T) {
+	for name, test := range map[string]struct {
+		message string
+		first   []int64
+	}{
+		"the check is missing": {`Required status check "` + reviewprovider.MergeGateContext + `" is expected.`, []int64{4}},
+		"the branch moved":     {"Base branch was modified. Review and try the merge again.", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSeveralMerges(t)
+			for _, number := range []int64{2, 4} {
+				f.provider.pulls[number].MergeStateStatus = "BLOCKED"
+			}
+			f.press(2, `"waiting"`)
+			f.press(4, `"waiting"`)
+			f.provider.refused = map[int64]string{2: test.message}
+			f.pass(test.first...)
+			f.provider.refused = nil
+			if test.first == nil {
+				f.pass(2)
+				f.pass(2, 4)
+			} else {
+				f.pass(4, 2)
+			}
+		})
+	}
 }
 
 func (f *severalMerges) request4() reviews.StoredMergeRequest {

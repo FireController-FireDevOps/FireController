@@ -115,12 +115,28 @@ func (e *Engine) MergeGateWithdrawn(ctx context.Context, project string, numbers
 }
 
 // mergeSending runs just before any merge goes to GitHub. It can land
-// well before the answer comes back, or without one.
-func (e *Engine) mergeSending(project, base string) {
+// well before the answer comes back, or without one. The returned function
+// takes GitHub's answer: a clear refusal moved nothing, so it must not hold
+// other waiting merges back.
+func (e *Engine) mergeSending(project, base string) (answered func(error)) {
 	e.mergeGates.mu.Lock()
 	defer e.mergeGates.mu.Unlock()
-	if watch := e.mergeGates.projects[project]; watch != nil && watch.branch == base {
-		watch.landed = time.Now()
+	watch := e.mergeGates.projects[project]
+	if watch == nil || watch.branch != base {
+		return func(error) {}
+	}
+	before, sent := watch.landed, time.Now()
+	watch.landed = sent
+	return func(err error) {
+		var failure *reviewprovider.Error
+		if !errors.As(err, &failure) || failure.OutcomeUnknown || strings.Contains(failure.Message, "Base branch was modified") {
+			return
+		}
+		e.mergeGates.mu.Lock()
+		defer e.mergeGates.mu.Unlock()
+		if watch.landed.Equal(sent) { // Otherwise another merge was sent since.
+			watch.landed = before
+		}
 	}
 }
 
@@ -482,8 +498,9 @@ func (e *Engine) advanceMerge(ctx context.Context, project string, number int64,
 		return drop("FireController’s recheck passed, but GitHub still blocks the merge. Open the PR on GitHub to see what it needs.")
 	}
 	// It counts as landed from here: GitHub can merge it and the answer be lost.
-	e.mergeSending(project, request.Base)
+	answered := e.mergeSending(project, request.Base)
 	updated, err := provider.ChangePullMerge(ctx, target, "merge", request.ID)
+	answered(err)
 	if err != nil {
 		var failure *reviewprovider.Error
 		if !errors.As(err, &failure) || failure.OutcomeUnknown || mergeRefusedByRecheck(err) {

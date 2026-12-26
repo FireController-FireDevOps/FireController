@@ -354,10 +354,13 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 		if err != nil {
 			return reviewprovider.Pull{}, err
 		}
-		if action == "merge" {
-			e.mergeSending(scope.ProjectID, input.BaseRef)
+		if action != "merge" {
+			return provider.ChangePullMerge(ctx, target, action, key)
 		}
-		return provider.ChangePullMerge(ctx, target, action, key)
+		answered := e.mergeSending(scope.ProjectID, input.BaseRef)
+		updated, err := provider.ChangePullMerge(ctx, target, action, key)
+		answered(err)
+		return updated, err
 	}
 	updated, err := apply(target, action)
 	var refusal *reviewprovider.Error
