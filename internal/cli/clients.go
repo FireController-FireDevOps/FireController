@@ -98,7 +98,9 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 	}
 	var binding *clientupdate.Binding
 	if in.operation == "auto-update" && in.enable || in.operation == "update" && in.bundle.Archive == "" {
-		if in.operation == "update" && !call.hasProfile {
+		// Follow the saved binding only when this invocation has no profile
+		// selection. The process-level FC_PROFILE is an explicit choice too.
+		if in.operation == "update" && !call.hasProfile && env["FC_PROFILE"] == "" {
 			if binding, err = installation.AutoUpdate(); err != nil {
 				return reportClients(ctx, stderr, err)
 			}

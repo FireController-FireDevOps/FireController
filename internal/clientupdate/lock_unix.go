@@ -30,7 +30,3 @@ func (i Installation) lockFile(name string) (release func(), held bool, err erro
 	}
 	return func() { _ = file.Close() }, true, nil
 }
-
-// syncDisk asks the OS to flush the unpacked release before publication and
-// selection. It is best effort, not a power-loss durability guarantee.
-func syncDisk() { syscall.Sync() }

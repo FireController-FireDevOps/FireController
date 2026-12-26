@@ -42,6 +42,7 @@ type selfUpdate struct {
 	revision     string
 	started      os.FileInfo
 	attempted    *os.File // pins a failed executable inode against reuse
+	retryAt      time.Time
 	execute      func(string, []string, []string) error
 	confirm      func(string) error
 	look         time.Duration
@@ -153,9 +154,13 @@ func (u *selfUpdate) run(ctx context.Context) {
 				case <-time.After(50 * time.Millisecond):
 				}
 			}
+			if ctx.Err() != nil {
+				activity.Unlock()
+				return
+			}
 			u.replace()
-			// Still here: the new file could not be started. Carry on, and try
-			// again only when it changes again.
+			// Still here: a permanent failure waits for a different file;
+			// a temporary resource failure can retry after a bounded delay.
 			activity.Unlock()
 		}
 	}
@@ -164,7 +169,8 @@ func (u *selfUpdate) run(ctx context.Context) {
 // replaced reports whether the installed file is no longer the one that runs.
 func (u *selfUpdate) replaced() bool {
 	installed, err := os.Stat(u.executable)
-	return err == nil && (u.started == nil || !os.SameFile(installed, u.started))
+	return err == nil && (u.started == nil || !os.SameFile(installed, u.started) ||
+		!u.retryAt.IsZero() && !time.Now().Before(u.retryAt))
 }
 
 // replace continues this process as the installed helper: the same process ID,
@@ -190,6 +196,10 @@ func (u *selfUpdate) replace() {
 	// its cached FileInfo.
 	u.closeAttempted()
 	u.started, u.attempted = attempted, file
+	u.retryAt = time.Time{}
+	if errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.EAGAIN) {
+		u.retryAt = time.Now().Add(selfUpdateLook)
+	}
 	log.Printf("client update: the installed fc-wake could not be started: %v", err)
 }
 

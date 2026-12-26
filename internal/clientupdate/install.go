@@ -279,7 +279,15 @@ func (i Installation) prune() (int, error) {
 			keep[r.name] = true
 		}
 	}
-	for name := range i.launcherReferences() {
+	candidates := make(map[string]bool, len(releases))
+	for _, r := range releases {
+		candidates[r.name] = true
+	}
+	references, err := i.launcherReferences(candidates)
+	if err != nil {
+		return 0, err // No deletion is safe with an incomplete reference census.
+	}
+	for name := range references {
 		keep[name] = true
 	}
 	removed := 0
@@ -294,69 +302,107 @@ func (i Installation) prune() (int, error) {
 	return removed, nil
 }
 
-func (i Installation) launcherReferences() map[string]bool {
+const maxLauncherBytes = 16 << 10
+
+var launcherRevisionPattern = regexp.MustCompile(`[0-9a-f]{40}`)
+
+func hexByte(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
+}
+
+// launcherReferences conservatively retains installed revisions named as
+// stand-alone SHA tokens, including shell variables and relocated roots. An
+// incomplete inspection never establishes that an older release is unused.
+func (i Installation) launcherReferences(candidates map[string]bool) (map[string]bool, error) {
 	found := map[string]bool{}
-	roots := []string{filepath.Clean(i.Root)}
-	if physical, err := filepath.EvalSymlinks(i.Root); err == nil {
-		roots = append(roots, physical)
-		// Locate may already have resolved the managed root, while a
-		// launcher still names the conventional (symlinked) installation.
-		conventional := filepath.Join(i.Home, ".local", "lib", "firecontroller")
-		if target, err := filepath.EvalSymlinks(conventional); err == nil && target == physical {
-			roots = append(roots, conventional)
+	remember := func(data []byte) {
+		for _, match := range launcherRevisionPattern.FindAllIndex(data, -1) {
+			first, last := match[0], match[1]
+			if first > 0 && hexByte(data[first-1]) || last < len(data) && hexByte(data[last]) {
+				continue // Not a standalone revision, e.g. a longer digest.
+			}
+			if revision := string(data[first:last]); candidates[revision] {
+				found[revision] = true
+			}
 		}
 	}
-	var patterns []*regexp.Regexp
-	for _, root := range roots {
-		patterns = append(patterns, regexp.MustCompile(regexp.QuoteMeta(root)+`/([0-9a-f]{40})/`))
-	}
 	for _, directory := range []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")} {
+		if _, err := os.Lstat(directory); errors.Is(err, os.ErrNotExist) {
+			continue // A genuinely absent declared root contains no launchers.
+		} else if err != nil {
+			return nil, fmt.Errorf("inspect launcher directory %s: %w", directory, err)
+		}
 		// WalkDir does not follow even its starting symlink. Resolve only
 		// these declared roots, not arbitrary directories inside them.
 		physical, err := filepath.EvalSymlinks(directory)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("resolve launcher directory %s: %w", directory, err)
 		}
-		_ = filepath.WalkDir(physical, func(path string, entry os.DirEntry, err error) error {
+		if info, err := os.Stat(physical); err != nil {
+			return nil, fmt.Errorf("inspect launcher directory %s: %w", directory, err)
+		} else if !info.IsDir() {
+			return nil, fmt.Errorf("launcher directory %s is not a directory", directory)
+		}
+		err = filepath.WalkDir(physical, func(path string, entry os.DirEntry, err error) error {
 			if err != nil {
-				return nil
+				return err
 			}
-			var data []byte
 			switch {
 			case entry.Type()&os.ModeSymlink != 0:
-				// A launcher can pin a release directly. Inspect its link
-				// without opening a program or walking a linked directory.
+				// Inspect exact launcher link identity without opening a program
+				// or walking a linked directory.
 				target, err := os.Readlink(path)
 				if err != nil {
-					return nil
+					return err
 				}
 				if !filepath.IsAbs(target) {
 					target = filepath.Join(filepath.Dir(path), target)
 				}
-				data = []byte(filepath.Clean(target) + "/")
-				// An intermediate launcher alias may hide the revision in
-				// the first link. Resolve its identity without walking into
-				// any linked directory; keep the literal reference as well.
-				if resolved, err := filepath.EvalSymlinks(path); err == nil {
-					data = append(data, []byte("\n"+resolved+"/")...)
+				remember([]byte(filepath.Clean(target)))
+				resolved, err := filepath.EvalSymlinks(path)
+				if err != nil {
+					return err
 				}
+				remember([]byte(resolved))
 			case entry.Type().IsRegular():
-				if info, err := entry.Info(); err != nil || info.Size() > 16<<10 {
-					return nil
+				data, err := readLauncher(path)
+				if err != nil {
+					return err
 				}
-				data, _ = os.ReadFile(path)
-			default:
-				return nil
-			}
-			for _, pattern := range patterns {
-				for _, match := range pattern.FindAllSubmatch(data, -1) {
-					found[string(match[1])] = true
-				}
+				remember(data)
 			}
 			return nil
 		})
+		if err != nil {
+			return nil, fmt.Errorf("inspect launcher directory %s: %w", directory, err)
+		}
 	}
-	return found
+	return found, nil
+}
+
+// Read only regular files and enforce the bound on the opened bytes rather
+// than a pathname stat: a launcher can grow or be replaced during inspection.
+func readLauncher(path string) ([]byte, error) {
+	file, err := openLocalArchive(path)
+	if err != nil {
+		return nil, fmt.Errorf("inspect launcher %s: %w", path, err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect launcher %s: %w", path, err)
+	}
+	if info.Size() > maxLauncherBytes {
+		return nil, fmt.Errorf("launcher %s exceeds the inspection size limit", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxLauncherBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read launcher %s: %w", path, err)
+	}
+	if len(data) > maxLauncherBytes {
+		return nil, fmt.Errorf("launcher %s exceeds the inspection size limit", path)
+	}
+	return data, nil
 }
 
 // removeStaged clears what an interrupted update left. The caller holds the

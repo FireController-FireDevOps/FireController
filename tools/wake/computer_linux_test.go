@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -263,4 +264,64 @@ func TestProcessChatEnvironmentRefresh(t *testing.T) {
 	write("environ", "")
 	expire()
 	expect("", "", true)
+}
+
+func TestConflictingChatEnvironmentUsesRuntimeRootAndAncestry(t *testing.T) {
+	for _, pair := range []struct {
+		outer, inner, outerID, innerID string
+	}{
+		{"codex", "claude", "thread-a", "chat-b"},
+		{"claude", "codex", "chat-b", "thread-a"},
+	} {
+		t.Run(pair.outer+"-starts-"+pair.inner, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(path, value string) {
+				t.Helper()
+				path = filepath.Join(root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			process := func(pid, parent, mb int, name, group, env string) {
+				write(fmt.Sprintf("proc/%d/status", pid), fmt.Sprintf("Name:\t%s\nPPid:\t%d\nRssAnon:\t%d kB\n", name, parent, mb<<10))
+				write(fmt.Sprintf("proc/%d/stat", pid), fmt.Sprintf("%d (%s) S %s", pid, name, strings.Repeat("1 ", 40)))
+				write(fmt.Sprintf("proc/%d/environ", pid), env)
+				write(fmt.Sprintf("proc/%d/cgroup", pid), "0::/"+group+"\n")
+			}
+			outerEnv := "CODEX_THREAD_ID=" + pair.outerID
+			if pair.outer == "claude" {
+				outerEnv = "CLAUDE_CODE_SESSION_ID=" + pair.outerID
+			}
+			both := "CODEX_THREAD_ID=thread-a\x00CLAUDE_CODE_SESSION_ID=chat-b"
+			process(10, 1, 100, pair.outer, "outer", outerEnv)
+			process(11, 10, 80, pair.inner, "inner", both)
+			process(12, 11, 20, "java", "job", both)
+			process(13, 1, 10, "detached", "job", both)
+			for _, name := range []string{"outer", "inner", "job"} {
+				write("cgroup/"+name+"/memory.max", "1048576\n")
+			}
+			s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+			got := s.scan()
+			if len(got.groups) != 2 || !slices.Contains(got.groups, filepath.Join(root, "cgroup/inner")) ||
+				!slices.Contains(got.groups, filepath.Join(root, "cgroup/outer")) {
+				t.Fatalf("runtime groups missed or detached group included: %v", got.groups)
+			}
+			want := map[string]computers.User{
+				pair.outer: {Program: pair.outer, MemoryMB: 100, ChatKind: pair.outer, ChatID: pair.outerID},
+				pair.inner: {Program: pair.inner, MemoryMB: 100, ChatKind: pair.inner, ChatID: pair.innerID},
+				"detached": {Program: "detached", MemoryMB: 10},
+			}
+			if len(got.users) != len(want) {
+				t.Fatalf("users %+v", got.users)
+			}
+			for _, user := range got.users {
+				if expected, ok := want[user.Program]; !ok || user != expected {
+					t.Fatalf("wrong attribution %+v, want %+v", user, want)
+				}
+			}
+		})
+	}
 }

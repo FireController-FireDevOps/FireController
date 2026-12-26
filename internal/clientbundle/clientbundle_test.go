@@ -58,6 +58,13 @@ func TestBundlesNeedACredentialAndTheOfferedDigest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if request.path == "/linux-amd64/"+digest && request.status == http.StatusOK {
+			body, err := io.ReadAll(response.Body)
+			if err != nil || string(body) != "bundle" {
+				_ = response.Body.Close()
+				t.Fatalf("digest-matched download: body=%q err=%v", body, err)
+			}
+		}
 		_ = response.Body.Close()
 		if response.StatusCode != request.status {
 			t.Errorf("%q: %d, want %d", request.path, response.StatusCode, request.status)

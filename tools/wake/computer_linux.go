@@ -46,6 +46,8 @@ type processScan struct {
 // preserves the process start time but can replace its environment.
 type processChat struct {
 	started, kind, id string
+	// Both are retained only when the inherited environment is ambiguous.
+	codexID, claudeID string
 	readAt            time.Time
 }
 
@@ -201,10 +203,14 @@ func (s *computerSampler) scan() processScan {
 		}
 		known[pid] = p.chat
 		id, claude := registered[pid]
+		claudeProcess := p.name == "claude" || claudeVersion.MatchString(p.name)
 		if claude {
 			p.chat.kind, p.chat.id = "claude", id
+		} else if claudeProcess && p.chat.claudeID != "" {
+			p.chat.kind, p.chat.id = "claude", p.chat.claudeID
+		} else if p.name == "codex" && p.chat.codexID != "" {
+			p.chat.kind, p.chat.id = "codex", p.chat.codexID
 		}
-		claudeProcess := p.name == "claude" || claudeVersion.MatchString(p.name)
 		// A Claude chat may use another configuration directory, so it
 		// may be absent from this helper's session registry. Require both
 		// the recognized process name and its own session environment.
@@ -257,7 +263,12 @@ func biggestUsers(all map[int]process) []computers.User {
 			owner = parent
 		}
 		k := key{"", p.name}
-		if owner.chat.id != "" {
+		if owner.chat.id != "" && (p.chat.id != "" || p.chat.codexID == "" ||
+			owner.chat.kind == "codex" && owner.chat.id == p.chat.codexID ||
+			owner.chat.kind == "claude" && owner.chat.id == p.chat.claudeID) {
+			// A non-root process with conflicting IDs follows its actual
+			// ancestry only if the ancestor identifies one of those chats.
+			// A detached ambiguous process remains attributed to its program.
 			k = key{owner.chat.kind, owner.chat.id}
 		}
 		if sums[k] == nil {
@@ -324,7 +335,7 @@ func startTime(stat []byte) string {
 	return fields[19]
 }
 
-// chatFromEnviron picks out only the chat ID. Nothing else in a process's
+// chatFromEnviron picks out only the valid chat IDs. Nothing else in a process's
 // environment may leave this function, because it can hold secrets.
 func chatFromEnviron(environ []byte) processChat {
 	var codex, claude string
@@ -336,6 +347,8 @@ func chatFromEnviron(environ []byte) processChat {
 		}
 	}
 	switch {
+	case workerspawn.Token(codex, 200) && workerspawn.Token(claude, 200):
+		return processChat{codexID: codex, claudeID: claude}
 	case workerspawn.Token(codex, 200):
 		return processChat{kind: "codex", id: codex}
 	case workerspawn.Token(claude, 200):

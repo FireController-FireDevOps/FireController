@@ -100,6 +100,26 @@ func TestClientUpdateNoticeUnknownAndUnsafeResultsStayUnchanged(t *testing.T) {
 	}
 }
 
+func TestClientUpdateNoticeSnapshotsUnderDeduplicationLock(t *testing.T) {
+	target := buildinfo.Source{Revision: strings.Repeat("b", 40), State: "clean"}
+	available := true
+	n := updateFixture(&target, &available)
+	n.target = func() (buildinfo.Source, bool) {
+		// No other goroutine can own the lock here. If the snapshot is taken
+		// outside it, a later probe result could overtake this observation.
+		if n.mu.TryLock() {
+			n.mu.Unlock()
+			t.Fatal("target snapshot was outside the notice deduplication lock")
+		}
+		return target, available
+	}
+	r := updateResult(map[string]string{"state": "pending"})
+	n.Apply(r)
+	if n.lastTarget != target.Revision || !strings.Contains(r.Content[0].(*mcp.TextContent).Text, target.Revision) {
+		t.Fatal("valid snapshot did not produce the notice")
+	}
+}
+
 func TestClientUpdateNoticeConcurrentResultsWarnOnlyOnce(t *testing.T) {
 	target := buildinfo.Source{Revision: strings.Repeat("b", 40), State: "clean"}
 	available := true

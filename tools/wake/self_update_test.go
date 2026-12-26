@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -33,6 +34,12 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	activity.RLock() // a wake is being delivered
+	held := true
+	defer func() {
+		if held {
+			activity.RUnlock()
+		}
+	}()
 	go func() {
 		defer close(done)
 		u.run(ctx)
@@ -49,6 +56,7 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 	activity.RUnlock()
+	held = false
 	select {
 	case program := <-moved:
 		if program != path {
@@ -185,5 +193,73 @@ func TestHelperFailedExecKeepsOnlyAttemptedFileIdentity(t *testing.T) {
 	u.run(t.Context()) // unmanaged here: exercise return cleanup without a watcher
 	if _, err := fileC.Stat(); err == nil || u.attempted != nil {
 		t.Fatal("last attempted descriptor stayed open after run returned")
+	}
+}
+
+func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
+	previous := reached.Swap(true)
+	t.Cleanup(func() { reached.Store(previous) })
+	path := filepath.Join(t.TempDir(), "fc-wake")
+	if err := os.WriteFile(path, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	confirmed, executed := false, false
+	u := &selfUpdate{managed: true, executable: path, look: time.Millisecond, settle: -time.Second,
+		confirm: func(string) error {
+			confirmed = true
+			cancel()
+			return nil
+		},
+		execute: func(string, []string, []string) error {
+			executed = true
+			return os.ErrPermission
+		}}
+	u.run(ctx)
+	if !confirmed || executed {
+		t.Fatalf("confirmed=%v executed=%v", confirmed, executed)
+	}
+	if !activity.TryLock() {
+		t.Fatal("canceled update held the activity lock")
+	}
+	activity.Unlock()
+}
+
+func TestHelperRetriesTemporaryExecButNotPermanentFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fc-wake")
+	if err := os.WriteFile(path, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	execErr := error(syscall.ENOMEM)
+	u := &selfUpdate{executable: path, execute: func(string, []string, []string) error { return execErr }}
+	t.Cleanup(u.closeAttempted)
+	u.replace()
+	first := u.attempted
+	if first == nil || u.retryAt.IsZero() || u.replaced() {
+		t.Fatal("temporary failure did not pin the file and delay its retry")
+	}
+	u.retryAt = time.Now().Add(-time.Second)
+	if !u.replaced() {
+		t.Fatal("temporary failure did not become retryable")
+	}
+	execErr = os.ErrPermission
+	u.replace()
+	if _, err := first.Stat(); err == nil || u.attempted == nil || !u.retryAt.IsZero() || u.replaced() {
+		t.Fatal("permanent failure did not suppress the same file or close the previous descriptor")
+	}
+	execErr = syscall.EAGAIN
+	u.replace()
+	if u.retryAt.IsZero() || u.replaced() {
+		t.Fatal("temporary EAGAIN failure should also delay its retry")
+	}
+	if err := os.WriteFile(path+".new", []byte("newer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	if !u.replaced() {
+		t.Fatal("a different installed replacement was delayed by the previous transient failure")
 	}
 }

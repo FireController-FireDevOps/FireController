@@ -10,7 +10,9 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/clientbundlemodel"
@@ -64,10 +66,11 @@ type reportTarget struct {
 
 // State is kept between checks by whichever program made the last one.
 type State struct {
-	CheckedAt time.Time `json:"checked_at"`
-	UpdatedAt time.Time `json:"updated_at,omitzero"`
-	Failure   *Failure  `json:"failure,omitempty"`
-	Rollbacks uint64    `json:"helper_rollbacks,omitempty"`
+	CheckedAt         time.Time `json:"checked_at"`
+	UpdatedAt         time.Time `json:"updated_at,omitzero"`
+	Failure           *Failure  `json:"failure,omitempty"`
+	Rollbacks         uint64    `json:"helper_rollbacks,omitempty"`
+	LastRollbackTrial string    `json:"last_rollback_trial,omitempty"`
 }
 
 func (i Installation) bindingPath() string { return filepath.Join(i.Root, "auto-update.json") }
@@ -94,7 +97,7 @@ func (i Installation) writeState(state State) error {
 	}
 	defer unlock()
 	if current := i.readState(); current.Rollbacks != state.Rollbacks {
-		state.Rollbacks, state.Failure = current.Rollbacks, current.Failure
+		state.Rollbacks, state.LastRollbackTrial, state.Failure = current.Rollbacks, current.LastRollbackTrial, current.Failure
 	}
 	return writeJSON(i.statePath(), state)
 }
@@ -398,7 +401,9 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		return Result{}, err
 	}
 	if source != release {
-		syncDisk()
+		if err := syncRelease(ctx, source); err != nil {
+			return Result{}, err
+		}
 		if err := publishRelease(source, release); err != nil {
 			return Result{}, err
 		}
@@ -429,6 +434,22 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		}
 	}
 	return result, nil
+}
+
+// Health reports accept no more than 2000 bytes. Bound the complete
+// message, not the local failure reason, without cutting a UTF-8 rune.
+func boundedHealthReportDetail(detail string) string {
+	const limit = 2000
+	const suffix = "…"
+	detail = strings.ToValidUTF8(detail, "�")
+	if len(detail) <= limit {
+		return detail
+	}
+	end := limit - len(suffix)
+	for !utf8.RuneStart(detail[end]) {
+		end--
+	}
+	return detail[:end] + suffix
 }
 
 // report opens or closes this machine's one health issue about updates.
@@ -525,7 +546,7 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 	}
 	detail := ""
 	if action == "open" {
-		detail = fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", failure.Revision, host, failure.Reason)
+		detail = boundedHealthReportDetail(fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", failure.Revision, host, failure.Reason))
 	}
 	key := fmt.Sprintf("client-update-%s-%s-%d", action, reference, time.Now().UnixNano())
 	if action == "resolved" {
