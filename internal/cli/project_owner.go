@@ -164,7 +164,7 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 		if client.ValidateGrantProjectCredential(in.grant) != nil {
 			return nil, false
 		}
-	case "workers retire", "credentials revoke":
+	case "workers startup-receipt", "workers retire", "credentials revoke":
 	default:
 		return nil, false
 	}

@@ -89,6 +89,15 @@ func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T)
 		t.Fatalf("spawn replay: %+v, %v", replayed, err)
 	}
 
+	spawnedProfiles := mutationProfiles(t, f, server.URL, map[string][2]string{"spawned": {project, spawned.WorkerID}})
+	if code, out, stderr := mutationInvoke(t, spawnedProfiles, "spawned", "workers", "wake-claim", "--kind", spawned.Kind, "--host", spawned.Host, "--target", "01a1fb81-dc7a-7f33-bdee-000000000009", "--key", "claim-startup"); code != cli.ExitSuccess {
+		t.Fatal(code, out, stderr)
+	}
+	started := mutationSuccess(t, spawnedProfiles, "spawned", "workers", "startup-receipt", spawned.LaunchID, "--key", "confirm-startup")
+	if started["id"] != spawned.LaunchID || started["outcome"] != "updated" {
+		t.Fatal(started)
+	}
+
 	credentialFile := filepath.Join(t.TempDir(), "new.token")
 	if os.WriteFile(credentialFile, []byte(rawToken+"\n"), 0600) != nil {
 		t.Fatal("private token fixture")
