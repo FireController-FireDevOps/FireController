@@ -877,29 +877,49 @@
 }
 .review-rounds-editor,
 .review-rounds-editor > form,
-.review-rounds-editor > form > .fold > div {
+.review-rounds-editor details > div {
   display: grid;
   gap: 12px;
 }
+.review-rounds-editor strong {
+  font-size: var(--text-l);
+}
 .review-rounds-editor > div > p {
-  margin-top: 4px;
+  margin-top: 2px;
 }
-/* A setting's name, then its number, as on phones. */
-.review-rounds-editor label:has(> input) {
-  grid-template-columns: minmax(0, 1fr) 84px;
-  align-items: center;
-  gap: 12px;
+/* The number's name, then the number and Save side by side. */
+.review-rounds-set {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 8px;
 }
-.review-rounds-editor > form > .number-field > label {
-  text-wrap: balance;
+.review-rounds-set > .number-field {
+  display: contents;
 }
-.review-rounds-editor > form > .fold > div {
-  padding: 4px 14px 14px;
+.review-rounds-set label {
+  grid-column: 1/-1;
 }
-.review-rounds-editor > form > .fold > summary {
+/* Red only once there is something to save. */
+.review-rounds-editor .primary:disabled {
+  border-color: var(--fc-surface_border, #cfccc7);
+  background: none;
+  color: var(--fc-surface_muted, #666874);
+}
+.review-rounds-editor [role="status"] {
+  min-height: 1.4em;
+}
+.review-rounds-editor details {
+  padding-top: 12px;
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.review-rounds-editor summary {
   font-weight: 400;
-  font-size: inherit;
-  white-space: normal;
+}
+.review-rounds-editor details > div {
+  padding: 12px 0 4px;
+}
+.review-rounds-editor .text-button {
+  justify-self: start;
 }
 .review-rounds-status {
   display: flex;

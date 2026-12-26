@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { NumberField, PhoneNumberField, wheelNumbers } from './number-field';
+import { NumberField, StepNumberField, wheelNumbers } from './number-field';
 
 it('lists every small number, then every fiftieth, with both ends and the current number', () => {
   expect(wheelNumbers(0, 3, 2)).toEqual([0, 1, 2, 3]);
@@ -13,7 +13,7 @@ it('lists every small number, then every fiftieth, with both ends and the curren
 it('gives phones two buttons and a native wheel, with nothing to type in', () => {
   const field = (value: string, shown?: boolean) =>
     renderToStaticMarkup(
-      <PhoneNumberField label="Rounds" min={1} max={9} value={value} onChange={vi.fn()} shown={shown} />,
+      <StepNumberField wheel label="Rounds" min={1} max={9} value={value} onChange={vi.fn()} shown={shown} />,
     );
   const html = field('4');
   expect(html).not.toContain('<input');
@@ -29,7 +29,7 @@ it('gives phones two buttons and a native wheel, with nothing to type in', () =>
   // A box that may be empty steps back to empty, and keeps it on the wheel.
   const optional = (value: string) =>
     renderToStaticMarkup(
-      <PhoneNumberField label="Rounds" min={1} max={9} value={value} onChange={vi.fn()} allowEmpty />,
+      <StepNumberField wheel label="Rounds" min={1} max={9} value={value} onChange={vi.fn()} allowEmpty />,
     );
   expect(optional('1')).toContain('<option value=""></option>');
   expect(optional('1')).not.toContain('disabled');
@@ -38,8 +38,16 @@ it('gives phones two buttons and a native wheel, with nothing to type in', () =>
   expect(field('4', false).match(/<option/gu)).toHaveLength(1);
 });
 
-it('keeps the ordinary number box elsewhere', () => {
-  expect(renderToStaticMarkup(<NumberField label="Rounds" min={1} max={9} value="4" onChange={vi.fn()} />)).toBe(
-    '<label>Rounds<input type="number" min="1" max="9" value="4"/></label>',
+it('gives computers the same two buttons around a box to type in', () => {
+  const html = renderToStaticMarkup(<NumberField label="Rounds" min={1} max={9} value="4" onChange={vi.fn()} />);
+  expect(html).toMatch(
+    /aria-label="Decrease"[^>]*>−<\/button><input[^>]*type="number"[^>]*value="4"\/>.*>\+<\/button>/u,
+  );
+  expect(html).not.toContain('<select');
+});
+
+it('keeps a wide range an ordinary typed box', () => {
+  expect(renderToStaticMarkup(<NumberField label="Bytes" min={1} max={9999} value="4" onChange={vi.fn()} />)).toBe(
+    '<label>Bytes<input type="number" min="1" max="9999" value="4"/></label>',
   );
 });

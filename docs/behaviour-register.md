@@ -411,7 +411,7 @@ Don't build or suggest these again unless the user raises them or important new 
 
 ### Edit popups open as a centered dialog
 
-- **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause Reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it. The main button is always at the bottom right in the primary colour, whatever state the PR is in, and any second button sits at the bottom left (Ben, 26 Dec 2026).
+- **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause Reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it. In the rounds popup, Save sits right beside the number it saves, whatever state the PR is in, and closing reviews is a quiet link at the foot; nothing saves by itself, because a review can start seconds after the limit goes up. In the others the main button is at the bottom right, and any second button at the bottom left (Ben, 26 Dec 2026).
 - **Origin.** The user, 18 Dec 2026 (on phones the anchored popups were cut off or needed inner scrolling depending on where the row sat, and the page could shift).
 - **Pinned by.** The dialog markup check in `review-scheduling.test.tsx`. Placement and the scroll lock are CSS and checked at 390x844 and 1440x900 with the queue fixture, buttons near the top and the bottom.
 
@@ -646,10 +646,10 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 23 Dec 2026 (asked for the agreed jobs page to be built).
 - **Pinned by.** `internal/jobs/log_test.go`: `TestJobHistoryIsOneList`; `internal/instancehealth/job_attention_test.go`: `TestQuietAgentIsRecordedInTheJobHistory`; `webapp/src/job-history.test.tsx`.
 
-### Phones set small numbers without the keyboard
+### Small numbers have − and + buttons
 
-- **Rule.** On phones, the round numbers and other small number boxes have large − and + buttons, and tapping the number opens the phone's own scroll wheel. Computers keep the ordinary box with its arrows and typing, and wide ranges are typed everywhere. See [browser experience](browser-experience.md).
-- **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page). Which ranges count as small and which numbers the wheel skips were our choices.
+- **Rule.** The round numbers and other small number boxes have large − and + buttons on phones and computers. On a phone, tapping the number opens the phone's own scroll wheel; on a computer it can be typed. Wide ranges are typed everywhere. See [browser experience](browser-experience.md).
+- **Origin.** The user, 23 Dec 2026 (tapping into the number could land in front of it, needed a backspace, and zoomed the page), and 26 Dec 2026 (the box's own arrows were hard to click on a computer). Which ranges count as small and which numbers the wheel skips were our choices.
 - **Pinned by.** `webapp/src/number-field.test.tsx`.
 
 ### A stuck review reaches the coordinator once

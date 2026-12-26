@@ -350,7 +350,7 @@ describe('per-card Scheduling block', () => {
     expect(roundsStatusText(busy, 31)).toBe('29 done, 2 waiting for decisions, 1 in progress.');
     // The number counts beyond the reviews already holding a round, and says so.
     const html = block(true, ['hosted'], [busy]);
-    expect(html).toMatch(/More reviews after those 3<input[^>]*value="1"/u);
+    expect(html).toMatch(/More reviews after those 3<\/label>(?:(?!<label).)*<input[^>]*value="1"/u);
     // A request held behind a retry wait is queued, not running.
     const wait = { paused: false, retry_not_before: '2026-12-06T07:30:00Z' };
     expect(roundsStatusText({ ...busy, pending: 1, pending_adjudication: 0, wait })).toBe('29 done, 1 queued.');
@@ -437,24 +437,27 @@ describe('per-card Scheduling block', () => {
     expect(moreReviewsLabel({ ...held, pending: 0, pending_execution: 0 })).toBe('More reviews');
     expect(moreReviewsLabel()).toBe('More reviews');
     const full = { ...held, maximum: 3, wait };
-    expect(block(true, ['hosted'], [full])).toMatch(/More reviews after the 1 queued<input[^>]*value="0"/u);
+    expect(block(true, ['hosted'], [full])).toMatch(
+      /More reviews after the 1 queued<\/label>(?:(?!<label).)*<input[^>]*value="0"/u,
+    );
   });
-  // Ben, 26 Dec 2026: Save sat bottom left, and alone there on a closed PR.
-  it('puts the main button last in every popup, in one colour', () => {
+  // Ben, 26 Dec 2026: changing the number on the right and saving at the
+  // bottom left was a trek each time. Save sits beside the number on every lane.
+  it('keeps the rounds Save beside the number and other main buttons last', () => {
     const source = readFileSync(new URL('./review-scheduling.tsx', import.meta.url), 'utf8');
     const rows = source.split('<div className="popup-buttons">').slice(1);
     expect(rows).toHaveLength(5);
     for (const row of rows) {
-      const last = row.slice(0, row.indexOf('</div>')).split('<button').at(-1);
-      expect(last).toContain('className="primary"');
+      const inside = row.slice(0, row.indexOf('</div>'));
+      expect(inside.includes('{save}') || inside.split('<button').at(-1)?.includes('className="primary"')).toBe(true);
     }
-    expect(source.match(/className="primary"/gu)).toHaveLength(rows.length);
-    expect(source.match(/type="submit"/gu)).toHaveLength(rows.length - 1);
-    const saveLast = /<button class="primary" type="submit"[^>]*>Save<\/button><\/div>/u;
-    expect(block(true, ['hosted'], [{ ...lane('hosted'), closed: true }])).toMatch(saveLast);
-    expect(block(true, ['hosted'], [{ ...lane('hosted'), closed: false }])).toMatch(
-      /Close Hosted Reviews<\/button><button class="primary" type="submit"[^>]*>Save</u,
-    );
+    const save =
+      /aria-label="Increase"[^>]*>\+<\/button><\/div><\/div><button class="primary" type="submit"[^>]*>Save</u;
+    for (const closed of [true, false]) {
+      const html = block(true, ['hosted'], [{ ...lane('hosted'), closed }]);
+      expect(html).toMatch(save);
+      expect(html.includes('<button class="text-button" type="button">Close Hosted Reviews<')).toBe(!closed);
+    }
   });
   it('says what saving would lead to in one total', () => {
     const open = { ...lane('cli'), used: 3, maximum: 5 };
@@ -499,8 +502,8 @@ describe('per-card Scheduling block', () => {
     expect(remainingGrant({ ...unused, configured: false })).toEqual(none);
     expect(remainingGrant()).toEqual(none);
     const html = block(true, ['cli'], [{ ...unused, used: 1 }]);
-    expect(html).toMatch(/More reviews<input[^>]*value="5"/u);
-    expect(html).toMatch(/at least this many more<input[^>]*value="1"/u);
+    expect(html).toMatch(/More reviews<\/label>(?:(?!<label).)*<input[^>]*value="5"/u);
+    expect(html).toMatch(/at least this many more<\/label>(?:(?!<label).)*<input[^>]*value="1"/u);
     expect(html).not.toContain('Not saved');
   });
   it('hides a lane button the PR does not have and all controls for read-only viewers', () => {

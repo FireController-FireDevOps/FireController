@@ -719,6 +719,13 @@ export function ReviewRoundsControl({
   const editor = useRef<HTMLDivElement>(null);
   useCloseOnSuccess(editor, action.done && !refused);
   const error = action.error ?? refused;
+  // Beside every number, so changing it and saving it are one spot. It isn't
+  // saved by itself: a review can start seconds after the limit goes up.
+  const save = (
+    <button className="primary" type="submit" disabled={!savable}>
+      Save
+    </button>
+  );
   return (
     <>
       <SchedulingDetails
@@ -756,18 +763,23 @@ export function ReviewRoundsControl({
                 if (savable) run(changes);
               }}
             >
-              <NumberField
-                label={moreReviewsLabel(progress)}
-                inputMode="numeric"
-                onDoubleClick={selectNumber}
-                min={current.maximum === '0' ? 0 : 1}
-                max={1000}
-                allowEmpty={current.maximum === ''}
-                value={maximum}
-                onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
-                shown={editEpoch > 0}
-              />
-              <details className="fold">
+              <div className="review-rounds-set">
+                <NumberField
+                  label={moreReviewsLabel(progress)}
+                  inputMode="numeric"
+                  onDoubleClick={selectNumber}
+                  min={current.maximum === '0' ? 0 : 1}
+                  max={1000}
+                  allowEmpty={current.maximum === ''}
+                  value={maximum}
+                  onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
+                  shown={editEpoch > 0}
+                />
+                {save}
+              </div>
+              {/* Always there, so its text doesn't move the buttons between two clicks. */}
+              <p role="status">{outcome}</p>
+              <details>
                 <summary>{taperValid ? earlyStopText(streak, min) : 'Stops early'}</summary>
                 <div>
                   <NumberField
@@ -790,19 +802,19 @@ export function ReviewRoundsControl({
                     onChange={(value) => setEdit({ maximum: grant.maximum, minimum: value, edited: 'minimum' })}
                     shown={editEpoch > 0}
                   />
+                  <div className="popup-buttons">{save}</div>
                 </div>
               </details>
-              {outcome && <p role="status">{outcome}</p>}
-              <div className="popup-buttons">
-                {!progress?.closed && (
-                  <button type="button" disabled={blocked} onClick={() => run([{ action: 'close' }])}>
-                    Close {name} Reviews
-                  </button>
-                )}
-                <button className="primary" type="submit" disabled={!savable}>
-                  Save
+              {!progress?.closed && (
+                <button
+                  className="text-button"
+                  type="button"
+                  disabled={blocked}
+                  onClick={() => run([{ action: 'close' }])}
+                >
+                  Close {name} Reviews
                 </button>
-              </div>
+              )}
             </form>
           )}
           {Boolean(refused) && <p>The number of reviews was saved. The early stop wasn’t.</p>}

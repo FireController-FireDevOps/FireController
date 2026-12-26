@@ -1,4 +1,4 @@
-/* Phones only: − and + around a number that opens the phone's scroll wheel. */
+/* − and + around a number, which phones pick on their own scroll wheel. */
 .number-field {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -15,8 +15,7 @@
   background: var(--fc-surface_background, #fff);
   color: var(--fc-surface_text, #252833);
 }
-.number-field .number-field-control > button,
-.number-field .number-field-control > select {
+.number-field .number-field-control > :is(button, input, select) {
   width: 100%;
   min-width: 0;
   height: 100%;
@@ -37,17 +36,26 @@
 .number-field-control > button:disabled {
   opacity: 0.35;
 }
-.number-field .number-field-control > select {
+.number-field .number-field-control > :is(input, select) {
   appearance: none;
   border-inline: 1px solid var(--fc-surface_border, #cfccc7);
   font-weight: 600;
   text-align: center;
   text-align-last: center;
 }
+.number-field-control > input {
+  /* The buttons replace the browser's own small arrows. */
+  appearance: textfield;
+}
+.number-field-control > input::-webkit-inner-spin-button {
+  display: none;
+}
 .number-field-control > :focus-visible {
   outline: 3px solid var(--fc-focus, #e68151);
   outline-offset: -3px;
 }
-.recipient-actions > .number-field {
-  flex: 1 1 100%;
+@media (max-width: 650px) {
+  .recipient-actions > .number-field {
+    flex: 1 1 100%;
+  }
 }

@@ -39,8 +39,9 @@ type NumberFieldProps = Omit<ComponentProps<'input'>, 'type' | 'value' | 'onChan
 };
 
 /**
- * A labelled number box. Phones get − and + around the number, which opens the
- * phone's own scroll wheel, unless the range is too wide for one.
+ * A labelled number box with − and + around the number. On phones the number
+ * opens the phone's own scroll wheel; elsewhere it can be typed. A range too
+ * wide for a wheel is an ordinary typed box everywhere.
  */
 export function NumberField(props: NumberFieldProps) {
   const phone = useSyncExternalStore(
@@ -49,8 +50,8 @@ export function NumberField(props: NumberFieldProps) {
     () => false,
   );
   const { label, value, onChange, min, max, shown: _shown, allowEmpty: _allowEmpty, ...input } = props;
-  if (phone && min !== undefined && max !== undefined && max - min <= wheelRange)
-    return <PhoneNumberField {...props} min={min} max={max} />;
+  if (min !== undefined && max !== undefined && max - min <= wheelRange)
+    return <StepNumberField {...props} min={min} max={max} wheel={phone} />;
   return (
     <label>
       {label}
@@ -66,7 +67,7 @@ export function NumberField(props: NumberFieldProps) {
   );
 }
 
-export function PhoneNumberField({
+export function StepNumberField({
   label,
   value,
   onChange,
@@ -74,9 +75,9 @@ export function PhoneNumberField({
   max,
   shown = true,
   allowEmpty = false,
-  disabled,
-  'aria-label': name,
-}: NumberFieldProps & { min: number; max: number }) {
+  wheel,
+  ...input
+}: NumberFieldProps & { min: number; max: number; wheel: boolean }) {
   const id = useId();
   const current = value === '' ? NaN : Number(value);
   const empty = Number.isNaN(current);
@@ -89,13 +90,14 @@ export function PhoneNumberField({
       type="button"
       aria-label={action}
       aria-describedby={`${id}-label`}
-      disabled={disabled || ended}
+      disabled={input.disabled || ended}
       onClick={() => step(by)}
     >
       {text}
     </button>
   );
   const numbers = shown ? wheelNumbers(min, max, current) : empty ? [] : [current];
+  const change = (event: { target: { value: string } }) => onChange(event.target.value);
   // The label sits beside the buttons, not around them: a tap on a label
   // presses the first button inside it.
   return (
@@ -104,20 +106,18 @@ export function PhoneNumberField({
         {label}
       </label>
       <div className="number-field-control">
-        {button(-1, '−', 'Decrease', allowEmpty ? empty : current === min)}
-        <select
-          id={id}
-          aria-label={name}
-          value={value}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.value)}
-        >
-          {(allowEmpty || value === '') && <option value="" />}
-          {numbers.map((number) => (
-            <option key={number}>{number}</option>
-          ))}
-        </select>
-        {button(1, '+', 'Increase', current === max)}
+        {button(-1, '−', 'Decrease', allowEmpty ? empty : current <= min)}
+        {wheel ? (
+          <select id={id} aria-label={input['aria-label']} value={value} disabled={input.disabled} onChange={change}>
+            {(allowEmpty || value === '') && <option value="" />}
+            {numbers.map((number) => (
+              <option key={number}>{number}</option>
+            ))}
+          </select>
+        ) : (
+          <input {...input} id={id} type="number" min={min} max={max} value={value} onChange={change} />
+        )}
+        {button(1, '+', 'Increase', current >= max)}
       </div>
     </div>
   );
