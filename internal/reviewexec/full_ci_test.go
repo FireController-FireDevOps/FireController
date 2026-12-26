@@ -277,3 +277,20 @@ func TestFullCIReachesLaterOpenPR(t *testing.T) {
 		t.Fatalf("did not wrap: %+v", got)
 	}
 }
+
+func TestFullCIRerunRefusalKeepsLabelForCleanup(t *testing.T) {
+	f, pass := fullCIQueueFixture(t, 2, 4, 6)
+	pulls := publishQueueTopology(t, f)
+	closeLanes(t, f, 4)
+	target := FullCITarget{ProjectID: attemptProject, PullNumber: 4, Head: pulls[4].HeadSHA, Status: "Full CI", Label: "full-ci", ReviewsClosed: true, Rerun: true}
+	f.e.recordFullCI(fullCICandidate{target: target}, FullCIOutcome{Outcome: "waiting", State: "pending"}, fmt.Errorf("refused"), io.Discard)
+	restacks.mu.Lock()
+	key := fullCIKey(attemptProject, 4, target.Head, target.Status)
+	record := fullCI.last[key]
+	record.at = time.Time{}
+	fullCI.last[key] = record
+	restacks.mu.Unlock()
+	if calls := pass(); len(calls) != 1 || !calls[0].Labelled || !calls[0].Rerun {
+		t.Fatalf("lost label or retry: %+v", calls)
+	}
+}

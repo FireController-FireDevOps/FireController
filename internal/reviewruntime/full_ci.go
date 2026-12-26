@@ -59,7 +59,9 @@ func NewFullCIRunner(provider fullCIProvider) reviewexec.FullCIRunner {
 			}
 			started, err := provider.RerunPullCI(ctx, repo.FullName, t.Workflow, t.PullNumber, t.Head, "")
 			if err != nil {
-				return reviewexec.FullCIOutcome{}, err
+				// The label was added successfully. Keep that fact for
+				// cleanup even when GitHub refused the rerun.
+				return reviewexec.FullCIOutcome{Outcome: "waiting", State: state}, err
 			}
 			if started {
 				return reviewexec.FullCIOutcome{Outcome: "started", State: state}, nil

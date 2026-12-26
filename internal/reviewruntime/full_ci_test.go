@@ -12,12 +12,13 @@ import (
 )
 
 type fullCIFake struct {
-	state   string
-	desc    string
-	merge   string
-	started bool
-	err     error
-	calls   []string
+	state    string
+	desc     string
+	merge    string
+	started  bool
+	err      error
+	rerunErr error
+	calls    []string
 }
 
 func (f *fullCIFake) Repository(context.Context, int64) (reviewprovider.Repository, error) {
@@ -41,7 +42,7 @@ func (f *fullCIFake) RemovePullLabel(_ context.Context, _ string, n int64, label
 }
 func (f *fullCIFake) RerunPullCI(_ context.Context, _, workflow string, n int64, head, base string) (bool, error) {
 	f.calls = append(f.calls, "rerun "+workflow+" "+base)
-	return f.started, f.err
+	return f.started, f.rerunErr
 }
 
 func TestFullCIRunner(t *testing.T) {
@@ -92,5 +93,13 @@ func TestFullCIRunner(t *testing.T) {
 				t.Fatalf("got %+v %v, calls %v", got, err, fake.calls)
 			}
 		})
+	}
+}
+
+func TestFullCIRerunRefusalPreservesSuccessfulLabel(t *testing.T) {
+	fake := &fullCIFake{state: "pending", rerunErr: errors.New("refused")}
+	result, err := NewFullCIRunner(fake)(t.Context(), reviewexec.FullCITarget{ReviewsClosed: true, Rerun: true})
+	if !errors.Is(err, fake.rerunErr) || result.Outcome != "waiting" {
+		t.Fatalf("lost partial success: %+v %v", result, err)
 	}
 }

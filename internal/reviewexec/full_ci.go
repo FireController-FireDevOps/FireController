@@ -342,6 +342,10 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 	key := fullCIKey(t.ProjectID, t.PullNumber, t.Head, t.Status)
 	record := fullCI.last[key]
 	record.projectName, record.at = c.projectName, now
+	pull := fullCIPullKey(t.ProjectID, t.PullNumber, t.Label)
+	if outcome.Outcome == "waiting" || outcome.Outcome == "started" {
+		fullCI.labelled[pull] = t.Head
+	}
 	if err != nil {
 		record.outcome, record.lastError = "failed", err.Error()
 		if t.ReviewsClosed && t.Rerun && record.eligibleSince.IsZero() {
@@ -352,14 +356,11 @@ func (e *Engine) recordFullCI(c fullCICandidate, outcome FullCIOutcome, err erro
 		return
 	}
 	record.outcome, record.lastError = outcome.Outcome, ""
-	pull := fullCIPullKey(t.ProjectID, t.PullNumber, t.Label)
 	switch outcome.Outcome {
 	case "started":
 		record.startedAt = now
-		fullCI.labelled[pull] = t.Head
 		unreadDiagnostic(diagnostics, "Full CI on review close: labelled PR #%d (%s) %q and reran %s for head %s.", t.PullNumber, t.ProjectID, t.Label, t.Workflow, t.Head)
 	case "waiting":
-		fullCI.labelled[pull] = t.Head
 		if record.eligibleSince.IsZero() {
 			record.eligibleSince = now
 		}
