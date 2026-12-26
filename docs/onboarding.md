@@ -91,7 +91,8 @@ Local review execution additionally needs administrator-configured source availa
 
 - Add a second project with an identically named worker; the first project's profiles, messages, map, and settings remain unchanged.
 - Select open work only or a bounded historical range; collection and imported projections honor that scope, including provider pagination and rate limits.
-- Preview without applying, revise the map, and apply the authorized map or review import twice; retained provenance and stable source identities prevent duplicate imported entries or review history.
+- Revise the proposed editorial map, then make approved changes using ordinary `fc map create` or guarded `fc map update`; repeat the exact request with its original key and verify the original receipt without duplicate entries or history.
+- Preview the supported review import without applying and apply the authorized review import twice; retained provenance and stable source identities prevent duplicate review history.
 - Interrupt collection or application and resume; retained scope and idempotency keys prevent duplication or silent widening.
 - Import incomplete historical evidence; unknown times and unproven review coverage remain visible, and generated summaries do not count as captured review proof.
 - Connect to an existing binding using the CLI or the AI-assisted flow; both resolve the same project/worker context and pass the same isolation and communication checks.
