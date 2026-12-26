@@ -1,6 +1,7 @@
 package logring
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -21,5 +22,24 @@ func TestRingKeepsWholeLinesAndMatchesRecentOnes(t *testing.T) {
 	}
 	if r.Match(time.Time{}, 5, "") != nil {
 		t.Fatal("empty needle matched")
+	}
+}
+
+func TestRingClipsLongLinesWithoutLosingFollowingLines(t *testing.T) {
+	var r Ring
+	prefix := strings.Repeat("a", maxLine)
+	r.Write([]byte(prefix + "discarded\nnext\n"))
+	got := r.Match(time.Time{}, 2, "a", "next")
+	if len(got) != 2 || got[0] != prefix || got[1] != "next" {
+		t.Fatalf("unexpected clipped lines: %q", got)
+	}
+}
+
+func BenchmarkRingLongLine(b *testing.B) {
+	var r Ring
+	line := []byte(strings.Repeat("a", 64<<10) + "\n")
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Write(line)
 	}
 }

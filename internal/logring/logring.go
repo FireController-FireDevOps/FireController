@@ -36,27 +36,29 @@ var Default = &Ring{now: time.Now}
 func (r *Ring) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	data := append(r.partial, p...)
+	data := p
+	if len(r.partial) != 0 {
+		data = append(r.partial, p...)
+	}
 	for {
 		i := bytes.IndexByte(data, '\n')
 		if i < 0 {
 			break
 		}
-		r.add(string(data[:i]))
+		r.add(data[:i])
 		data = data[i+1:]
 	}
 	if len(data) > maxLine {
-		r.add(string(data))
+		r.add(data)
 		data = nil
 	}
 	r.partial = append([]byte(nil), data...)
 	return len(p), nil
 }
 
-func (r *Ring) add(line string) {
-	if len(line) > maxLine {
-		line = line[:maxLine]
-	}
+func (r *Ring) add(data []byte) {
+	// Clip before copying so a short entry cannot retain an entire long line.
+	line := string(data[:min(len(data), maxLine)])
 	now := time.Now
 	if r.now != nil {
 		now = r.now
