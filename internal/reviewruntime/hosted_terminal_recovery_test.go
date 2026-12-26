@@ -403,29 +403,32 @@ func TestTerminalHostedRecoveryFinalizesOriginalRoundOnce(t *testing.T) {
 }
 
 func TestTerminalHostedRecoveryCurrentRoundFence(t *testing.T) {
-	for _, kind := range []string{"exhausted", "missing binding", "changed epoch", "changed original grant"} {
+	for _, kind := range []string{"exhausted", "missing binding", "closed", "additional grant"} {
 		t.Run(kind, func(t *testing.T) {
 			f := terminalHostedFixture(t)
 			grantTerminalFixture(t, f)
-			var query string
+			var err error
+			var completions int
 			switch kind {
 			case "exhausted":
-				query = `UPDATE review_round_controls SET used=1`
-			case "changed epoch":
-				query = `UPDATE review_round_controls SET epoch=2`
+				_, err = f.f.f.store.DB().Exec("UPDATE review_round_controls SET used=1")
 			case "missing binding":
-				query = `DELETE FROM review_round_operation_bindings`
-			case "changed original grant":
-				query = `UPDATE review_round_operation_bindings SET grant_revision=2`
+				_, err = f.f.f.store.DB().Exec("DELETE FROM review_round_operation_bindings")
+			default:
+				change := reviewexec.RoundControlRequest{ExpectedRevision: new(int64(1)), Action: "close"}
+				if kind == "additional grant" {
+					change.Action, change.Minimum, change.Maximum = "grant", new(int64(0)), new(int64(2))
+					completions = 1 // Cumulative grants preserve the original binding.
+				}
+				_, err = f.f.f.engine.ConfigureRoundControl(t.Context(), f.f.f.scope(t, f.f.f.admin, true), "change-grant", 2, "hosted", change)
 			}
-			if _, err := f.f.f.store.DB().Exec(query); err != nil {
+			if err != nil {
 				t.Fatal(err)
 			}
 			w := f.call(t, f.f.f.admin, "fenced-repair")
 			if kind != "missing binding" {
 				// Changes to a bound round never hide a review that ran.
-				// Recovering evidence cannot spend the new grant.
-				if w.Code != 200 || recoveryRuntimeCount(t, f.f.f, "review_execution_evidence") != 1 || recoveryRuntimeCount(t, f.f.f, "review_round_completions") != 0 {
+				if w.Code != 200 || recoveryRuntimeCount(t, f.f.f, "review_execution_evidence") != 1 || recoveryRuntimeCount(t, f.f.f, "review_round_completions") != completions {
 					t.Fatal(w.Code, w.Body)
 				}
 				return
