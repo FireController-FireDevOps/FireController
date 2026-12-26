@@ -47,8 +47,13 @@ function visibleWithDisclosure(html: string, expanded?: string): string {
   }
   return visible;
 }
-function renderFinding(value: ReviewFinding, repository = 'example/project', originalSource?: object): string {
-  const session = { project: { repository } } as Session;
+function renderFinding(
+  value: ReviewFinding,
+  repository = 'example/project',
+  originalSource?: object,
+  visitor = false,
+): string {
+  const session = { project: { repository }, visitor: visitor ? {} : undefined } as Session;
   return renderToStaticMarkup(
     <MemoryRouter>
       <WorkspaceContext.Provider
@@ -66,6 +71,14 @@ function renderFinding(value: ReviewFinding, repository = 'example/project', ori
 }
 
 describe('compact review finding', () => {
+  it('parses only the public detail once for a visitor', () => {
+    vi.mocked(reviewProviderText).mockClear();
+    const html = renderFinding(finding, 'example/project', undefined, true);
+    expect(html).toContain('Duplicate keys disappear');
+    expect(html).not.toContain(finding.decision_reason);
+    expect(reviewProviderText).toHaveBeenCalledExactlyOnceWith(finding.detail, finding.title);
+  });
+
   it('never turns HTML from a list-item finding into live HTML', () => {
     const html = renderFinding({
       ...finding,

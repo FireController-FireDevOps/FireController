@@ -151,6 +151,7 @@ export function CompactReviewFinding({
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
   const { session, home } = useWorkspace();
   const repository = githubRepositoryURL(session.project.repository);
+  if (visitor) return <VisitorFinding finding={finding} id={id} repository={repository} />;
   const text = reviewProviderText(finding.detail, finding.title);
   const rationale = reviewTextExcerpt(text.rationale, 600);
   const decisionText = reviewProviderText(finding.decision_reason, '');
@@ -162,7 +163,6 @@ export function CompactReviewFinding({
   const commit = route?.fix_sha ?? finding.fix_sha;
   const proof = route?.proof_note ?? finding.proof_note;
   const resolved = route?.fixed_at ?? finding.resolved_at;
-  if (visitor) return <VisitorFinding finding={finding} id={id} repository={repository} />;
   return (
     <li className="review-finding-compact" id={id}>
       <div className="review-finding-compact-header">

@@ -366,16 +366,21 @@ function tagReplacement(name: string, tag: string): string {
   }
 }
 
-// Removes comments, decoration and (for the rationale) technical disclosures
-// and code blocks, and unwraps provider HTML. Edits touch only raw HTML nodes.
+// CommonMark and inline-HTML offsets belong to one exact version of the
+// text. Share them across both views, rebuilding only when edits move them.
+function findingSource(text: string) {
+  return { text, blocks: outline(text, true), inline: outline(text) };
+}
+type FindingSource = ReturnType<typeof findingSource>;
+
 // Removes closed comments, and unfinished ones inside a quote or list item.
 // An unfinished top-level comment runs to EOF and stays literal: it is swapped
 // for a token that later passes cannot read into, then restored.
-function removeComments(text: string): { text: string; restore: (value: string) => string } {
-  const shape = outline(text, true);
+function removeComments({ text, blocks: shape, inline }: FindingSource) {
+  if (!text.includes('<!--')) return { text, restore: (value: string) => value };
   // A provider wrapper can make its Markdown one HTML block in the full
   // parser. Also protect code recognized after treating those tags as inline.
-  const mask = masked(text, [...shape.code, ...outline(text).code]);
+  const mask = masked(text, [...shape.code, ...inline.code]);
   const edits = new Edits();
   const literals: string[] = [];
   const used = new Set(Array.from(text.matchAll(/\uE002(\d+):/gu), (match) => match[1]));
@@ -409,14 +414,13 @@ function removeComments(text: string): { text: string; restore: (value: string) 
   const token = new RegExp(`\uE002${base}:(\\d+)\uE003`, 'gu');
   return {
     text: edits.apply(text),
-    restore: (value) => value.replace(token, (match, index: string) => literals[Number(index)] ?? match),
+    restore: (value: string) => value.replace(token, (match, index: string) => literals[Number(index)] ?? match),
   };
 }
 
 // Removes decoration and (for the rationale) technical disclosures and code
 // blocks, and unwraps provider HTML. Edits touch only raw HTML and code blocks.
-function cleanHTML(text: string, compact: boolean): string {
-  const shape = outline(text);
+function cleanHTML({ text, inline: shape, blocks: full }: FindingSource, compact: boolean): string {
   const mask = masked(text, shape.code);
   const edits = new Edits(text.length);
   const tags: ProviderTag[] = [];
@@ -429,7 +433,7 @@ function cleanHTML(text: string, compact: boolean): string {
   // Container bounds follow full CommonMark: an HTML block takes no lazy
   // continuation, so a quoted disclosure ends with its own quote. The outline
   // is in source preorder: each container is pushed and popped at most once.
-  const blocks = outline(text, true).containers;
+  const blocks = full.containers;
   const active: Container[] = [];
   let nextBlock = 0;
   const scopes = tags.map(({ start }) => {
@@ -738,8 +742,9 @@ function markerOnlyLine(line: string): boolean {
 // and, for the rationale, technical sections. Structure comes from the parser:
 // a line inside code is never touched, and a technical section ends with its
 // quote or list item or at a heading of the same or a higher level.
-function cleanedLines(text: string, title: string, compact: boolean): string {
-  const shape = outline(text);
+function cleanedLines(source: FindingSource, title: string, compact: boolean): string {
+  const text = cleanHTML(source, compact);
+  const shape = text === source.text ? source.inline : outline(text);
   const lines = text.split('\n');
   // Parser ranges arrive in source order. Advance only once per range,
   // including across lines skipped with a title block.
@@ -1032,6 +1037,7 @@ function parse(value: string, options?: ParseOptions) {
 }
 
 export function reviewProviderText(detail: string, title: string): ReviewProviderText {
+  if (!detail) return { full: '', rationale: '' };
   const truncated = detail.length > providerDisplayLimit;
   const plain = truncated ? displayExcerpt(detail) : detail;
   // Outside the display's parser budget: show the bounded text as it is.
@@ -1041,12 +1047,14 @@ export function reviewProviderText(detail: string, title: string): ReviewProvide
     full: truncated ? plain + '\n\n[Display text truncated.]' : plain,
   };
   try {
-    const { text: uncommented, restore } = removeComments(plain.replace(/\r\n?/gu, '\n'));
+    const original = findingSource(plain.replace(/\r\n?/gu, '\n'));
+    const { text: uncommented, restore } = removeComments(original);
     const text = unwrapHTMLItem(uncommented);
+    const source = text === original.text ? original : findingSource(text);
     const boundedTitle = title.slice(0, providerDisplayLimit);
-    const full = restore(cleanedLines(cleanHTML(text, false), boundedTitle, false));
+    const full = restore(cleanedLines(source, boundedTitle, false));
     return {
-      rationale: restore(cleanedLines(cleanHTML(text, true), boundedTitle, true)),
+      rationale: restore(cleanedLines(source, boundedTitle, true)),
       full: truncated ? full + '\n\n[Display text truncated.]' : full,
     };
   } catch (error) {
