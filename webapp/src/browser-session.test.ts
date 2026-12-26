@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   browserSessionKey,
   browserRecoveryKey,
+  browserTabLogin,
   clearBrowserSession,
   hasBrowserSession,
   loadBrowserSession,
@@ -152,6 +153,26 @@ describe('per-tab browser session binding', () => {
     expect(storage.values.size).toBe(0);
   });
 
+  it('keeps a left project for the other tabs, and never moves a tab to another login', () => {
+    const tab = memoryStorage(),
+      recovery = memoryStorage();
+    const [mine, other] = ['c'.repeat(32), 'd'.repeat(32)];
+    const one = { ...binding, login: mine };
+    const two = { ...one, projectID: 'project_two', sessionID: 'b'.repeat(32) };
+    saveBrowserSession(two, memoryStorage(), recovery);
+    saveBrowserSession(one, tab, recovery);
+    saveBrowserSession({ ...two, login: other }, memoryStorage(), recovery);
+    expect(loadBrowserSession('project_two', undefined, tab, recovery)).toBeNull();
+    expect(browserTabLogin(tab)).toBe(mine); // the tab still knows whose it is
+    saveBrowserSession(two, memoryStorage(), recovery);
+    expect(loadBrowserSession('project_two', undefined, tab, recovery)).toEqual(two);
+    expect(loadBrowserSession('project_one', undefined, tab, recovery)).toEqual(one);
+    saveBrowserSession({ ...two, login: other }, memoryStorage(), recovery);
+    clearBrowserSession(tab, recovery);
+    expect(loadBrowserSession('project_two', mine, tab, recovery)).toBeNull();
+    expect(loadBrowserSession('project_two', undefined, tab, recovery)?.login).toBe(other); // a new tab takes the last one
+  });
+
   it('restores a friendly alias only with the same per-tab immutable session identity', () => {
     const one = memoryStorage(),
       two = memoryStorage();
@@ -169,14 +190,12 @@ describe('per-tab browser session binding', () => {
         expires_at: binding.expiresAt,
       }),
     ).toEqual(friendly);
-    const discarded = vi.fn();
-    expect(loadBrowserSession('firecontroller', discarded, one)).toBeNull();
-    expect(discarded).toHaveBeenCalledWith(friendly);
+    expect(loadBrowserSession('firecontroller', undefined, one)).toBeNull();
     expect(loadBrowserSession('firecontroller', undefined, two)).toEqual(other);
     expect(loadBrowserSession(undefined, undefined, two)).toBeNull();
   });
 
-  it('clears corrupt, malformed, mismatched, unknown-field and secret-bearing records', () => {
+  it('clears corrupt, malformed, unknown-field and secret-bearing records', () => {
     const invalid: unknown[] = [
       null,
       [],
@@ -187,6 +206,7 @@ describe('per-tab browser session binding', () => {
       { ...binding, expiresAt: '2026-02-30T12:00:00Z' },
       { ...binding, expiresAt: '2026-10-16T12:00:00+00:00' },
       { ...binding, credential: 'raw-private-token' },
+      { ...binding, login: 'someone@example.com' },
       { ...binding, projectHandle: null },
       { ...binding, projectHandle: 'UPPER' },
       { ...binding, projectHandle: '../other' },
@@ -207,10 +227,8 @@ describe('per-tab browser session binding', () => {
     for (const projectID of ['project_two', undefined]) {
       const storage = memoryStorage();
       saveBrowserSession(binding, storage);
-      const expired: BrowserSessionBinding[] = [];
-      expect(loadBrowserSession(projectID, (value) => expired.push(value), storage)).toBeNull();
-      expect(expired).toEqual([binding]);
-      expect(storage.values.size).toBe(0);
+      expect(loadBrowserSession(projectID, undefined, storage)).toBeNull();
+      expect(loadBrowserSession(binding.projectID, undefined, storage)).toEqual(binding);
     }
     expect(sessionExpiry('2026-10-16T12:00:00.123456789Z')).toBe(true);
   });

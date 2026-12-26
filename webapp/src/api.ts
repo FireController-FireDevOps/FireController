@@ -343,6 +343,8 @@ export interface BrowserSessionView extends BrowserCapabilities {
   project_id: string;
   expires_at: string;
   projects?: BrowserProjectOption[];
+  /** Tells two logins in one browser apart. It comes in a header, and gives no access. */
+  login?: string;
 }
 export type BrowserPresentationConfig = PresentationConfig;
 export interface QueueSorting {
@@ -417,8 +419,17 @@ function validBrowserProjects(value: unknown): value is BrowserProjectOption[] {
     new Set(value.map((option) => option.handle)).size === value.length
   );
 }
-function copyBrowserSession(value: BrowserSessionView): BrowserSessionView {
-  return { ...value, ...(value.projects ? { projects: value.projects.map((option) => ({ ...option })) } : {}) };
+const loginHeader = 'X-FC-Browser-Login';
+function loginOf(response: Response): { login?: string } {
+  const login = response.headers.get(loginHeader);
+  return sessionSelector(login) ? { login } : {};
+}
+function copyBrowserSession(value: BrowserSessionView, response?: Response): BrowserSessionView {
+  return {
+    ...value,
+    ...(response ? loginOf(response) : {}),
+    ...(value.projects ? { projects: value.projects.map((option) => ({ ...option })) } : {}),
+  };
 }
 function mutationKey(value: unknown): value is string {
   return (
@@ -1416,6 +1427,13 @@ export class Api {
     return api;
   }
 
+  /** Before connecting: use the session that the service handed out for this project. */
+  useBrowserSession(sessionID: string): void {
+    if (!sessionSelector(sessionID) || !this.browserSessionID || this.verifiedInstanceId)
+      throw new ApiError('invalid_binding', 'The saved project session is invalid.');
+    this.browserSessionID = sessionID;
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -1459,8 +1477,18 @@ export class Api {
     this.verifiedInstanceId = undefined;
     this.capabilities = { allow_writes: false, can_edit_presentation: false };
     this.currentSession = undefined;
+    let sessionAnswer: Response | undefined;
     const sessionRead = (instanceId: string) =>
-      this.getJson(this.projectRoute('browser-session'), instanceId, budget.signal, undefined, 16384, assessmentJSON);
+      this.getJson(
+        this.projectRoute('browser-session'),
+        instanceId,
+        budget.signal,
+        undefined,
+        16384,
+        assessmentJSON,
+        false,
+        (response) => (sessionAnswer = response),
+      );
     try {
       let reads: Promise<unknown>[] | undefined;
       if (withPresentation && this.browserSessionID && this.expectedInstanceID) {
@@ -1494,7 +1522,7 @@ export class Api {
         if (!browserSessionView(current, this.browserSessionID, value.instance_id, this.projectId))
           throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
         capabilities = { allow_writes: current.allow_writes, can_edit_presentation: current.can_edit_presentation };
-        session = current;
+        session = copyBrowserSession(current, sessionAnswer);
       }
       const presentation = reads ? await reads[3] : undefined;
       if (budget.signal.aborted) throw new ApiError('cancelled', 'The browser connection was cancelled.');
@@ -1553,8 +1581,8 @@ export class Api {
       this.pendingBrowserSessionID = undefined;
       this.token = '';
       this.capabilities = { allow_writes: value.allow_writes, can_edit_presentation: value.can_edit_presentation };
-      this.currentSession = copyBrowserSession(value);
-      return copyBrowserSession(value);
+      this.currentSession = copyBrowserSession(value, response);
+      return copyBrowserSession(this.currentSession);
     } catch (error) {
       throw this.transportError(error, budget.expired(), budget.signal);
     } finally {
@@ -1608,6 +1636,7 @@ export class Api {
     try {
       const headers = this.headers(instance);
       headers.set('Content-Type', 'application/json');
+      headers.set(loginHeader, this.currentSession?.login ?? 'any');
       if (budget.signal.aborted) throw new DOMException('Aborted', 'AbortError');
       dispatched = true;
       const response = await fetch(urlFor(this.projectRoute('browser-session/switch')), {
@@ -1622,10 +1651,16 @@ export class Api {
       knownRefusal = !response.ok && response.status < 500;
       if (!response.ok) throw await readFailure(response, budget.signal);
       const value = await readJson(response, budget.signal, maxBytes, assessmentJSON);
-      if (!browserSessionView(value, sessionID, instance, projectID))
+      // The project's open session comes back when this browser has one.
+      if (
+        !record(value) ||
+        !sessionSelector(value.session_id) ||
+        value.session_id === this.browserSessionID ||
+        !browserSessionView(value, value.session_id, instance, projectID)
+      )
         throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
       if (budget.signal.aborted || this.closed) throw new DOMException('Aborted', 'AbortError');
-      return value;
+      return copyBrowserSession(value, response);
     } catch (error) {
       const failure = this.transportError(error, budget.expired(), budget.signal);
       throw new ApiError(failure.code, failure.message, failure.status, dispatched && !knownRefusal);
@@ -1635,17 +1670,20 @@ export class Api {
   }
 
   // Opens this tab from the browser-wide sign-in carried by existing session
-  // cookies. The returned selector is new; expiry and access are copied.
+  // cookies: the project's open session, or a new one with the same access.
+  // With a login, only that login's sessions count.
   static adoptBrowserSession(
     project: string | undefined,
+    login?: string,
     signal?: AbortSignal,
     lease?: BrowserCookieLease,
   ): Promise<BrowserSessionView> {
-    return withBrowserCookieLock(signal, () => this.adoptBrowserSessionLocked(project, signal), lease);
+    return withBrowserCookieLock(signal, () => this.adoptBrowserSessionLocked(project, login, signal), lease);
   }
 
   private static async adoptBrowserSessionLocked(
     project: string | undefined,
+    login: string | undefined,
     signal?: AbortSignal,
   ): Promise<BrowserSessionView> {
     if (project !== undefined && !sessionIdentity(project))
@@ -1658,7 +1696,7 @@ export class Api {
         : '/api/v1/browser-session/adopt';
       const response = await fetch(urlFor(path), {
         method: 'POST',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', [loginHeader]: login ?? 'any' },
         body: JSON.stringify({ session_id: selector }),
         redirect: 'error',
         credentials: 'same-origin',
@@ -1671,10 +1709,12 @@ export class Api {
         !record(value) ||
         !sessionIdentity(value.instance_id) ||
         !sessionIdentity(value.project_id) ||
-        !browserSessionView(value, selector, value.instance_id, value.project_id)
+        !sessionSelector(value.session_id) ||
+        !browserSessionView(value, value.session_id, value.instance_id, value.project_id) ||
+        (login !== undefined && loginOf(response).login !== login)
       )
         throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
-      return copyBrowserSession(value);
+      return copyBrowserSession(value, response);
     } catch (error) {
       if (error instanceof ApiError) throw error;
       if (budget.expired()) throw new ApiError('timeout', 'The browser sign-in check timed out.');
@@ -1766,11 +1806,11 @@ export class Api {
         throw new ApiError('invalid_response', 'The service returned an invalid browser session.');
       if (budget.signal.aborted || this.closed) throw new DOMException('Aborted', 'AbortError');
       this.capabilities = { allow_writes: value.allow_writes, can_edit_presentation: value.can_edit_presentation };
-      this.currentSession = copyBrowserSession(value);
+      this.currentSession = copyBrowserSession(value, response);
       // Replace transport connections, not watch lifetimes. Their processed
       // cursors survive, so renewal does not resnapshot or expand archives.
       this.retireStreamConnections();
-      return copyBrowserSession(value);
+      return copyBrowserSession(this.currentSession);
     } catch (error) {
       // Set-Cookie can succeed before its response body is lost. Reopen using
       // the actual cookie instead of trusting an old connection's expiry.
@@ -4313,6 +4353,7 @@ export class Api {
     responseMaxBytes = maxBytes,
     decode: (text: string) => unknown = JSON.parse,
     operationWait = false,
+    answered?: (response: Response) => void,
   ): Promise<unknown> {
     const headers = this.readHeaders(path, instanceId, worker);
     if (operationWait) {
@@ -4328,6 +4369,7 @@ export class Api {
       signal,
     });
     if (!response.ok) throw await readFailure(response, signal);
+    answered?.(response);
     return readJson(response, signal, responseMaxBytes, decode);
   }
   protected readHeaders(path: string, instanceId?: string, worker?: string): Headers {

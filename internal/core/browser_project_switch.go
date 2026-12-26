@@ -301,8 +301,9 @@ func (s *Store) SwitchBrowserSession(r *http.Request, project, id string) (Brows
 	return out, cookie, nil
 }
 
-// mintBrowserProjectSession issues a fresh tab cookie for one frozen grant of a
-// verified source. Expiry and the original ceilings are copied, never extended.
+// mintBrowserProjectSession issues a cookie for one frozen grant of a verified
+// source, or hands back the one the browser already has for it. Expiry and the
+// original ceilings are copied, never extended.
 func (s *Store) mintBrowserProjectSession(r *http.Request, source Scope, claims browserSessionClaims, target browserProjectGrant, id string) (BrowserSession, *http.Cookie, error) {
 	cookie := browserSessionCookie(r, id)
 	for _, existing := range r.Cookies() {
@@ -326,12 +327,18 @@ func (s *Store) mintBrowserProjectSession(r *http.Request, source Scope, claims 
 	if err != nil {
 		return BrowserSession{}, nil, err
 	}
-	claims.ProjectGrants = withBrowserProjectGrant(claims.ProjectGrants, target)
-	claims.SessionID, claims.ProjectID = id, target.id
-	claims.AllowWrites, claims.CanEditPresentation = target.writes, target.presentation
-	cookie.Value, err = s.browserSessionCodec().Encode(cookie.Name, claims)
-	if err != nil {
-		return BrowserSession{}, nil, Fail("internal_error", "The browser session could not be created.", 500)
+	out.Login = s.browserLoginID(claims.CredentialHash)
+	if open, expires := s.openBrowserSession(r, claims, target); open != nil {
+		cookie, claims.ExpiresAt = open, expires
+		id = strings.TrimPrefix(open.Name, browserSessionCookie(r, "").Name)
+	} else {
+		claims.ProjectGrants = withBrowserProjectGrant(claims.ProjectGrants, target)
+		claims.SessionID, claims.ProjectID = id, target.id
+		claims.AllowWrites, claims.CanEditPresentation = target.writes, target.presentation
+		cookie.Value, err = s.browserSessionCodec().Encode(cookie.Name, claims)
+		if err != nil {
+			return BrowserSession{}, nil, Fail("internal_error", "The browser session could not be created.", 500)
+		}
 	}
 	cookie.Expires = time.Unix(claims.ExpiresAt, 0).UTC()
 	cookie.MaxAge = browserSwitchMaxAge(time.Until(cookie.Expires))

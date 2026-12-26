@@ -2,7 +2,10 @@ package core
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"slices"
@@ -15,6 +18,21 @@ import (
 // without its own selector can therefore adopt the freshest verified session
 // cookie this request carries. Adoption copies that session's frozen grants
 // and expiry into a new tab selector; it never extends or widens access.
+
+// BrowserLoginHeader names the login behind a browser session, on answers and on
+// a tab's requests to open another one. A browser can hold two logins, and a tab
+// that names its own is never given the other's session.
+const BrowserLoginHeader = "X-FC-Browser-Login"
+
+// browserLoginAny asks for whichever login the browser used last.
+const browserLoginAny = "any"
+
+// browserLoginID tells logins apart without revealing anything about them.
+func (s *Store) browserLoginID(credentialHash string) string {
+	mac := hmac.New(sha256.New, s.signingKey)
+	_, _ = mac.Write([]byte("firecontroller/browser-login/v1/" + credentialHash))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
 
 type browserCookieCandidate struct {
 	id     string
@@ -70,6 +88,11 @@ func (l BrowserLogin) PrincipalID() string { return l.scope.PrincipalID }
 
 func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
 	candidates := s.browserCookieCandidates(r)
+	if wanted := r.Header.Get(BrowserLoginHeader); wanted != "" && wanted != browserLoginAny {
+		candidates = slices.DeleteFunc(candidates, func(candidate browserCookieCandidate) bool {
+			return s.browserLoginID(candidate.claims.CredentialHash) != wanted
+		})
+	}
 	if len(candidates) > browserSessionCookieLimit*2 {
 		candidates = candidates[:browserSessionCookieLimit*2]
 	}
@@ -92,6 +115,28 @@ func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
 	return BrowserLogin{}, Fail("unauthorized", "Sign in to FireController in this browser first.", 401)
 }
 
+// openBrowserSession finds the session this browser already has for the same
+// login, project and access, so that opening the project again shares it rather
+// than adding a cookie. Only a page that sends BrowserLoginHeader expects that.
+func (s *Store) openBrowserSession(r *http.Request, source browserSessionClaims, target browserProjectGrant) (*http.Cookie, int64) {
+	if r.Header.Get(BrowserLoginHeader) == "" {
+		return nil, 0
+	}
+	for _, candidate := range s.browserCookieCandidates(r) {
+		claims := candidate.claims
+		if claims.CredentialHash != source.CredentialHash || claims.ProjectID != target.id || claims.Picture != source.Picture ||
+			claims.AllowWrites != target.writes || claims.CanEditPresentation != target.presentation || !browserProjectGrantsValid(claims) {
+			continue
+		}
+		cookie := browserSessionCookie(r, candidate.id)
+		if sent, err := r.Cookie(cookie.Name); err == nil {
+			cookie.Value = sent.Value
+			return cookie, claims.ExpiresAt
+		}
+	}
+	return nil, 0
+}
+
 // CurrentBrowserLogin verifies the browser-wide sign-in without a tab selector.
 // It refuses bearer and selector authentication so neither can be confused
 // with cookie authority.
@@ -111,8 +156,8 @@ func (s *Store) loginGrants(ctx context.Context, tx *sql.Tx, l BrowserLogin) ([]
 	return s.browserCurrentGrants(ctx, tx, l.scope, l.claims)
 }
 
-// AdoptBrowserSession gives a tab without a selector its own session from the
-// browser-wide sign-in. An empty project reference selects the login's project.
+// AdoptBrowserSession gives a tab without a selector a session from the
+// browser-wide sign-in: the project's open one, or else its own. An empty project reference selects the login's project.
 func (s *Store) AdoptBrowserSession(r *http.Request, projectReference, id string) (BrowserSession, *http.Cookie, error) {
 	if err := BrowserSessionOrigin(r, true); err != nil {
 		return BrowserSession{}, nil, err

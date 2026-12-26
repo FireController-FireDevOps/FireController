@@ -1,9 +1,12 @@
 package server_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -297,5 +300,110 @@ func TestBrowserSignInIsSharedByTabsAndSignOutEndsAll(t *testing.T) {
 	}
 	if !expired[login.Name] || !expired[tab.Name] {
 		t.Fatalf("sign-out left sessions: %v", expired)
+	}
+}
+
+// Leaving a project ends nothing, so its session has to be found again, shared
+// and ended by Sign out, and never handed to a tab of another login.
+func TestBrowserTabsShareOneSessionPerLoginAndProject(t *testing.T) {
+	f := setup(t)
+	project, other := f.project(t, "owner/one"), f.project(t, "owner/two")
+	server := httptest.NewServer(f.handler)
+	defer server.Close()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Jar: jar}
+	address, _ := url.Parse(server.URL)
+	next := 0
+	fresh := func() string { next++; return fmt.Sprintf(`{"session_id":"%032x"}`, next) }
+	send := func(method, path, tab, login, token, body string, status int) (string, string) {
+		t.Helper()
+		r, _ := http.NewRequest(method, server.URL+"/api/v1/projects/"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", server.URL)
+		r.Header.Set("X-FC-Instance", f.store.InstanceID())
+		for name, value := range map[string]string{"X-FC-Browser-Session": tab, core.BrowserLoginHeader: login, "Authorization": token} {
+			if value != "" {
+				r.Header.Set(name, value)
+			}
+		}
+		answer, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer answer.Body.Close()
+		var value struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.NewDecoder(answer.Body).Decode(&value)
+		if answer.StatusCode != status {
+			t.Fatalf("%s %s: %d, not %d", method, path, answer.StatusCode, status)
+		}
+		return value.SessionID, answer.Header.Get(core.BrowserLoginHeader)
+	}
+	signIn := func(token string) (credential, tab, login string) {
+		t.Helper()
+		credential = f.grant(t, project, token, true)
+		if _, err := f.store.DB().Exec(`INSERT INTO grants(credential_id,project_id,can_read,can_write,can_manage) VALUES(?,?,1,1,0)`, credential, other); err != nil {
+			t.Fatal(err)
+		}
+		tab, login = send("POST", project+"/browser-session", "", "", "Bearer "+token, strings.Replace(fresh(), "}", `,"project_switching":true}`, 1), 200)
+		return credential, tab, login
+	}
+	adopt := func(login string) (string, string) {
+		t.Helper()
+		return send("POST", other+"/browser-session/adopt", "", login, "", fresh(), 200)
+	}
+	credential, first, mine := signIn("synthetic-first-login-token-1234567")
+	if len(mine) != 32 {
+		t.Fatal("the answer doesn't name its login", mine)
+	}
+	left, _ := adopt(mine)
+	for range 20 {
+		if again, _ := adopt("any"); again != left {
+			t.Fatal("the project's open session was not shared")
+		}
+		if tab, _ := send("POST", project+"/browser-session/switch", first, mine, "", strings.Replace(fresh(), "}", `,"project_id":"`+other+`"}`, 1), 200); tab != left {
+			t.Fatal("switching added a session")
+		}
+	}
+	if cookies := jar.Cookies(address); len(cookies) != 2 {
+		t.Fatal("moving between two projects piled up cookies", len(cookies))
+	}
+	_, second, theirs := signIn("synthetic-second-login-token-123456")
+	if theirs == mine {
+		t.Fatal("two logins look the same")
+	}
+	if tab, login := adopt(mine); tab != left || login != mine {
+		t.Fatal("a tab lost its own login's session")
+	}
+	if tab, login := adopt(theirs); tab == left || login != theirs {
+		t.Fatal("a tab got another login's session")
+	}
+	// A page from before this rule still gets the new session that it asks for.
+	if tab, _ := adopt(""); tab != fmt.Sprintf("%032x", next) {
+		t.Fatal("an older page got a session it didn't name")
+	}
+	// Signing out in one tab ends every project's session, open or left.
+	saved := jar.Cookies(address)
+	send("DELETE", project+"/browser-session", second, "", "", `{"all_sessions":true}`, 200)
+	if cookies := jar.Cookies(address); len(cookies) != 0 {
+		t.Fatal("sign-out left cookies", len(cookies))
+	}
+	send("GET", project+"/browser-session", first, "", "", "", 401)
+	send("GET", other+"/browser-session", left, "", "", "", 401)
+	for _, login := range []string{mine, theirs, "any"} {
+		send("POST", other+"/browser-session/adopt", "", login, "", fresh(), 401)
+	}
+	// A login that was taken away stays out, even beside another valid one.
+	jar.SetCookies(address, saved)
+	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id=?`, credential); err != nil {
+		t.Fatal(err)
+	}
+	send("POST", other+"/browser-session/adopt", "", mine, "", fresh(), 401)
+	if _, login := adopt(theirs); login != theirs {
+		t.Fatal("the second login was lost too")
 	}
 }

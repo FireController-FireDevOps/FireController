@@ -8,6 +8,11 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
+func writeBrowserSession(w http.ResponseWriter, session core.BrowserSession) {
+	w.Header().Set(core.BrowserLoginHeader, session.Login)
+	core.WriteJSON(w, 200, session)
+}
+
 func (a *api) createBrowserSession(w http.ResponseWriter, r *http.Request) {
 	if err := core.BrowserSessionOrigin(r, false); err != nil {
 		core.WriteError(w, err)
@@ -43,7 +48,7 @@ func (a *api) createBrowserSession(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, stale)
 	}
 	http.SetCookie(w, cookie)
-	core.WriteJSON(w, 200, response)
+	writeBrowserSession(w, response)
 }
 
 func (a *api) deleteBrowserSession(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +98,7 @@ func (a *api) currentBrowserSession(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, 200, response)
+	writeBrowserSession(w, response)
 }
 
 func (a *api) renewBrowserSession(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +123,7 @@ func (a *api) renewBrowserSession(w http.ResponseWriter, r *http.Request) {
 	// Renewal replaces exactly the selected cookie. It neither creates a new
 	// selector nor evicts sessions belonging to other tabs.
 	http.SetCookie(w, cookie)
-	core.WriteJSON(w, 200, response)
+	writeBrowserSession(w, response)
 }
 
 func (a *api) switchBrowserSession(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +157,7 @@ func (a *api) switchBrowserSession(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, expired)
 	}
 	http.SetCookie(w, cookie)
-	core.WriteJSON(w, 200, response)
+	writeBrowserSession(w, response)
 }
 
 // adoptBrowserSession opens a tab from the browser-wide sign-in without asking
@@ -178,5 +183,5 @@ func (a *api) adoptBrowserSession(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, stale)
 	}
 	http.SetCookie(w, cookie)
-	core.WriteJSON(w, 200, response)
+	writeBrowserSession(w, response)
 }

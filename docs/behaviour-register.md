@@ -670,6 +670,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 24 Dec 2026, reported by the FireMUD coordinator (protecting a running Hosted review can't live only in FireMUD). The 3-minute second read, the 5-minute wait after the last push, the wording and who is told were our choices. #142 stayed stuck after a base change on 12 Dec, and #203 kept its lane for hours after a push on 18 Dec.
 - **Pinned by.** `TestRecoverHostedStoppedAfterMoveSettlesEarly`, `TestRecoverHostedResultForAnotherBaseSettles`, `TestLostHostedReviewAsksAgainWithinLimitsAndTellsTheAgentOnce`, `TestLostAutomaticHostedReviewLeavesTheNextRequestToScheduling`, `TestExternalHostedAbandonedLateOriginalHeadPreservedOnce`, `TestWaitsReportAHostedReviewRunningOnTheCurrentHead`, `TestRestackWaitsForAReviewInEitherLane` and `TestRestackOnlyAConflictBlocksTheOwner`.
 
+### Only Sign out signs other tabs out
+
+- **Rule.** Leaving a project in one tab, by a link, its address or the project switcher, never [signs out another tab](browser-guide.md#connect-and-navigate). Sign out ends every sign-in in the browser, those of projects left earlier included. A tab whose sign-in is refused looks once for the same login's other session before it shows the public page, and never moves to a different login.
+- **Origin.** The user, 26 Dec 2026, whose main tabs were signed out after opening public links. How a tab finds its session again was our choice.
+- **Pinned by.** `internal/server/browser_project_switch_test.go`: `TestBrowserTabsShareOneSessionPerLoginAndProject`, `TestBrowserSignInIsSharedByTabsAndSignOutEndsAll`; `webapp/src/browser-session.test.ts`; `tools/packagedsmoke/project_switch_browser_test.go`.
+
 ### Visitors can look round, and never see anything private
 
 - **Rule.** A signed-out visitor to a published project sees its real pages, read-only, for each part a manager [switched on](public-site.md#looking-round-as-a-visitor); every switch starts off. Inboxes, messages, questions, health, limits, people, settings, About texts, computers and instructions are never sent. A CLI finding shows only once a commit fixed it. Whoever creates a job says whether visitors see it and can change that later; a job without an answer is hidden, and a manager can hide or show any job. Review pages need a public GitHub repository.

@@ -45,6 +45,8 @@ type BrowserSession struct {
 	// A pointer keeps legacy session values comparable, with no wire change
 	// when project switching was not explicitly enabled at login.
 	Projects *[]BrowserSessionProject `json:"projects,omitempty"`
+	// Login travels in the BrowserLoginHeader, never in the body.
+	Login string `json:"-"`
 }
 
 func (s *Store) browserSessionCodec() *securecookie.SecureCookie {
@@ -140,7 +142,7 @@ func (s *Store) CreateBrowserSessionWithProjectSwitching(r *http.Request, id str
 	}
 	cookie.MaxAge = int(browserSessionLifetime.Seconds())
 	cookie.Expires = expires
-	return BrowserSession{SessionID: id, InstanceID: s.instanceID, ProjectID: scope.ProjectID, ExpiresAt: expires.Format(time.RFC3339), AllowWrites: claims.AllowWrites, CanEditPresentation: claims.CanEditPresentation, Projects: projects}, cookie, nil
+	return BrowserSession{SessionID: id, InstanceID: s.instanceID, ProjectID: scope.ProjectID, ExpiresAt: expires.Format(time.RFC3339), AllowWrites: claims.AllowWrites, CanEditPresentation: claims.CanEditPresentation, Projects: projects, Login: s.browserLoginID(claims.CredentialHash)}, cookie, nil
 }
 
 // CurrentBrowserSession returns effective capabilities of the explicitly bound
@@ -153,7 +155,7 @@ func (s *Store) CurrentBrowserSession(r *http.Request) (BrowserSession, error) {
 	if err != nil {
 		return BrowserSession{}, err
 	}
-	out := BrowserSession{SessionID: claims.SessionID, InstanceID: claims.InstanceID, ProjectID: claims.ProjectID, ExpiresAt: time.Unix(claims.ExpiresAt, 0).UTC().Format(time.RFC3339)}
+	out := BrowserSession{SessionID: claims.SessionID, InstanceID: claims.InstanceID, ProjectID: claims.ProjectID, ExpiresAt: time.Unix(claims.ExpiresAt, 0).UTC().Format(time.RFC3339), Login: s.browserLoginID(claims.CredentialHash)}
 	err = s.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		out.AllowWrites, out.CanEditPresentation, err = s.browserCapabilities(ctx, tx, scope, claims.AllowWrites, claims.CanEditPresentation)
@@ -212,7 +214,7 @@ func (s *Store) RenewBrowserSession(r *http.Request) (BrowserSession, *http.Cook
 	}
 	cookie.MaxAge = int(browserSessionLifetime.Seconds())
 	cookie.Expires = expires
-	return BrowserSession{SessionID: claims.SessionID, InstanceID: claims.InstanceID, ProjectID: claims.ProjectID, ExpiresAt: expires.Format(time.RFC3339), AllowWrites: writes, CanEditPresentation: presentation, Projects: projects}, cookie, nil
+	return BrowserSession{SessionID: claims.SessionID, InstanceID: claims.InstanceID, ProjectID: claims.ProjectID, ExpiresAt: expires.Format(time.RFC3339), AllowWrites: writes, CanEditPresentation: presentation, Projects: projects, Login: s.browserLoginID(claims.CredentialHash)}, cookie, nil
 }
 
 func (s *Store) browserCapabilities(ctx context.Context, q rowsQuerier, scope Scope, requested, allowPresentation bool) (bool, bool, error) {

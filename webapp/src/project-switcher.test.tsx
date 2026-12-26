@@ -5,7 +5,6 @@ import { ProjectSwitcher, browserProjectSwitchSafe, verifyProjectSwitch } from '
 import {
   browserRecoveryKey,
   browserSessionKey,
-  forgetBrowserSession,
   loadBrowserSession,
   saveBrowserSession,
   type BrowserSessionBinding,
@@ -472,7 +471,7 @@ describe('project selector and local safety', () => {
     expect(browserProjectSwitchSafe(0, root)).toBe(false);
   });
 
-  it('stores only the target public binding, forgets only the retired source and leaves another tab intact', () => {
+  it('stores only the target public binding and leaves the source for other tabs', () => {
     const tab = storage(),
       otherTab = storage(),
       recovery = storage();
@@ -496,7 +495,6 @@ describe('project selector and local safety', () => {
     expect(saveBrowserSession(source, tab, recovery)).toBe(true);
     expect(saveBrowserSession(other, otherTab, recovery)).toBe(true);
     expect(saveBrowserSession(next, tab, recovery)).toBe(true);
-    forgetBrowserSession(source, tab, recovery);
     expect(loadBrowserSession('two', undefined, tab, recovery)).toEqual(next);
     expect(loadBrowserSession('one', undefined, otherTab, recovery)).toEqual(other);
     expect(JSON.parse(recovery.values.get(browserRecoveryKey)!)).toEqual([other, next]);

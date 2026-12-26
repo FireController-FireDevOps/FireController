@@ -130,7 +130,7 @@ func TestPackagedProjectSwitchBrowserSmoke(t *testing.T) {
 	if err != nil || stderr.len() != 0 || output.len() > 64<<10 || len(lines) != 2 || result.State != "PASS" || result.Viewports != 2 || result.Logins != 2 || result.Switches != 8 || result.Logouts != 2 || result.Requests == 0 || result.Errors != 0 || result.External != 0 || result.Writes != 0 || result.Leaks != 0 || output.browserPID() < 2 {
 		phase := "driver"
 		switch result.Phase {
-		case "configuration", "launch", "login", "source", "switch", "repeat", "reload", "worker", "screenshot", "logout", "cleanup":
+		case "configuration", "launch", "login", "source", "switch", "repeat", "reload", "worker", "screenshot", "tabs", "logout", "cleanup":
 			phase = result.Phase
 		}
 		t.Fatalf("project-switch browser failed: phase=%s process_error=%t stderr_bytes=%d; private output withheld", phase, err != nil, stderr.len())
@@ -424,11 +424,19 @@ try {
     // Repeat both directions after each project has had an active worker.
     await change(b,a);await settled(b,a);await change(a,b);await settled(a,b);
     need(logins===1&&switches===4);
+    // A second tab shares the sign-in; its moves by address sign nobody out.
+    phase='tabs';const shared=async()=>(await context.cookies()).map(cookie=>cookie.name).sort().join();
+    const before=await shared();need(before.split(',').length===2);
+    const tab=await context.newPage();tab.setDefaultTimeout(5000);tab.setDefaultNavigationTimeout(5000);tab.on('pageerror',()=>facts.errors++);
+    for(const p of [b,a,b]){await tab.goto(config.origin+p.home);await expect(tab.getByLabel('Switch project',{exact:true})).toHaveValue(p.id);}
+    need(await shared()===before&&logins===1);await page.bringToFront();await settled(a,b);
     phase='logout';await page.evaluate(()=>{window.__switchQA.watch=false;});
     const ended=page.waitForResponse(response=>response.request().method()==='DELETE'&&new URL(response.url()).pathname===a.prefix+'/browser-session');
     await page.locator('.header-menu > summary').click();await page.getByRole('button',{name:'Sign out',exact:true}).click();need((await ended).status()===200);facts.logouts++;
     await expect(page.getByRole('button',{name:'Connect to project',exact:true})).toBeVisible();
     need(await binding()===null);
+    // That ended the project left earlier and the other tab too.
+    need(await shared()==='');await tab.reload();await expect(tab.getByRole('button',{name:'Connect to project',exact:true})).toBeVisible();
     const html=await page.content();need(![a.title,a.brief,a.worker_name,b.title,b.brief,b.worker_name,token,admin].some(s=>html.includes(s)));
     facts.viewports++;await context.close();context=undefined;
   }

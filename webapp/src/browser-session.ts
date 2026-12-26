@@ -10,6 +10,8 @@ export type BrowserSessionBinding = {
   sessionID: string;
   expiresAt: string;
   selectedworkerID: string;
+  /** The login behind the session, so that a tab never moves to another one. */
+  login?: string;
 };
 type StorageAccess = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export function sessionIdentity(value: unknown): value is string {
@@ -51,9 +53,10 @@ function validBinding(value: unknown): value is BrowserSessionBinding {
   const v = value as Record<string, unknown>;
   const fields = ['version', 'projectID', 'instanceID', 'sessionID', 'expiresAt', 'selectedworkerID'];
   return (
-    Object.keys(v).every((key) => fields.includes(key) || key === 'projectHandle') &&
+    Object.keys(v).every((key) => fields.includes(key) || key === 'projectHandle' || key === 'login') &&
     (v.projectHandle === undefined ||
       (typeof v.projectHandle === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(v.projectHandle))) &&
+    (v.login === undefined || sessionSelector(v.login)) &&
     fields.every((key) => Object.hasOwn(v, key)) &&
     v.version === 1 &&
     sessionIdentity(v.projectID) &&
@@ -146,27 +149,6 @@ export function clearAllBrowserSessions(target = storage(), recovery = recoveryS
     }
   }
 }
-// A verified handoff can forget the retired source without erasing the new
-// tab binding or a newer same-project recovery record from another tab.
-export function forgetBrowserSession(
-  binding: BrowserSessionBinding,
-  target = storage(),
-  recovery = recoveryStorage(),
-): void {
-  const current = readTab(target);
-  if (
-    current?.instanceID === binding.instanceID &&
-    current.projectID === binding.projectID &&
-    current.sessionID === binding.sessionID
-  ) {
-    try {
-      target?.removeItem(browserSessionKey);
-    } catch {
-      /* storage may be disabled */
-    }
-  }
-  forgetRecovery(binding, recovery);
-}
 // A new sign-in or project switch: this tab's binding becomes the one a
 // re-created tab recovers.
 export function saveBrowserSession(
@@ -214,11 +196,11 @@ function retainBrowserSession(
   return true;
 }
 
-// Only expiry can change on renewal. Keep the currently selected worker and
+// Only expiry changes on renewal, and an older record learns its login. Keep the currently selected worker and
 // refuse another tab/project/instance without touching its stored metadata.
 export function renewedBrowserSessionBinding(
   binding: BrowserSessionBinding,
-  renewed: { session_id: string; instance_id: string; project_id: string; expires_at: string },
+  renewed: { session_id: string; instance_id: string; project_id: string; expires_at: string; login?: string },
 ): BrowserSessionBinding | null {
   if (
     !validBinding(binding) ||
@@ -228,11 +210,17 @@ export function renewedBrowserSessionBinding(
     !sessionExpiry(renewed.expires_at)
   )
     return null;
-  return { ...binding, expiresAt: renewed.expires_at };
+  return { ...binding, expiresAt: renewed.expires_at, ...(renewed.login ? { login: renewed.login } : {}) };
 }
+/** The login this tab last used, also while it shows a project that login can't open. */
+export function browserTabLogin(target = storage()): string | undefined {
+  return readTab(target)?.login;
+}
+// The tab's own session for the project, or the one another tab recorded for
+// it. Leaving a project ends nothing: other tabs may be using that session.
 export function loadBrowserSession(
   projectID: string | undefined,
-  discarded?: (binding: BrowserSessionBinding) => void,
+  login?: string,
   target = storage(),
   recovery = recoveryStorage(),
 ): BrowserSessionBinding | null {
@@ -240,17 +228,17 @@ export function loadBrowserSession(
   // The recorded expiry can lag a successful Set-Cookie whose body was lost.
   // Only the current-session GET can establish whether the cookie is valid.
   if (value && matchesProject(value, projectID)) return value;
-  if (value) {
-    clearBrowserSession(target, recovery);
-    discarded?.(value);
-  } else {
+  if (!value) {
     try {
       target?.removeItem(browserSessionKey);
     } catch {
       /* storage may be disabled */
     }
   }
-  const candidates = recoveryBindings(recovery).filter((binding) => matchesProject(binding, projectID));
+  const wanted = login ?? value?.login;
+  const candidates = recoveryBindings(recovery).filter(
+    (binding) => matchesProject(binding, projectID) && (wanted === undefined || binding.login === wanted),
+  );
   if (candidates.length !== 1) return null;
   const binding = candidates[0];
   // Rehydrate metadata only. Api.resume must still prove that its HttpOnly

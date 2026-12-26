@@ -19,7 +19,7 @@ function adopted(body: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('browser-wide sign-in adoption', () => {
-  it('requests a fresh selector without credentials and accepts only that selector', async () => {
+  it('offers a fresh selector without credentials', async () => {
     vi.stubGlobal('location', { origin: 'https://service.example' });
     const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => json(adopted(String(init?.body))));
     vi.stubGlobal('fetch', fetch);
@@ -34,7 +34,7 @@ describe('browser-wide sign-in adoption', () => {
     expect(String(fetch.mock.calls[1][0])).toBe('https://service.example/api/v1/browser-session/adopt');
   });
 
-  it('reports a missing sign-in and rejects a response for another selector', async () => {
+  it('reports a missing sign-in, takes the open session, and refuses another login’s', async () => {
     vi.stubGlobal('location', { origin: 'https://service.example' });
     vi.stubGlobal(
       'fetch',
@@ -45,7 +45,17 @@ describe('browser-wide sign-in adoption', () => {
       'fetch',
       vi.fn(async () => json(adopted(JSON.stringify({ session_id: 'b'.repeat(32) })))),
     );
-    await expect(Api.adoptBrowserSession('firemud')).rejects.toBeInstanceOf(ApiError);
+    expect((await Api.adoptBrowserSession('firemud')).session_id).toBe('b'.repeat(32));
+    const [mine, other] = ['c'.repeat(32), 'd'.repeat(32)];
+    const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const response = json(adopted(String(init?.body)));
+      response.headers.set('X-FC-Browser-Login', mine);
+      return response;
+    });
+    vi.stubGlobal('fetch', fetch);
+    expect((await Api.adoptBrowserSession('firemud', mine)).login).toBe(mine);
+    expect(new Headers(fetch.mock.calls[0][1]?.headers).get('X-FC-Browser-Login')).toBe(mine);
+    await expect(Api.adoptBrowserSession('firemud', other)).rejects.toMatchObject({ code: 'invalid_response' });
   });
 });
 

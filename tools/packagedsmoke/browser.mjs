@@ -85,7 +85,7 @@ try {
     }, {prefix, bindingKey, sessionID:posted.session_id, project:config.project, instance:config.instance});
     const view = current.view, binding = current.binding;
     const fields = ['session_id', 'instance_id', 'project_id', 'expires_at', 'allow_writes', 'can_edit_presentation'];
-    const bindingFields = ['version', 'projectID', 'projectHandle', 'instanceID', 'sessionID', 'expiresAt', 'selectedworkerID'];
+    const bindingFields = ['version', 'projectID', 'projectHandle', 'instanceID', 'sessionID', 'expiresAt', 'selectedworkerID', 'login'];
     // A project-switching sign-in also lists its selectable projects, current
     // project first, even when it can read only one project so far.
     const projects = view?.projects;
@@ -93,7 +93,7 @@ try {
     need(Array.isArray(projects) && projects.length >= 1 && projects[0].id === config.project && projects.every(item => item && Object.keys(item).length === 3 && typeof item.id === 'string' && typeof item.handle === 'string' && typeof item.name === 'string'));
     need(view.session_id === posted.session_id && view.project_id === config.project && view.instance_id === config.instance && view.allow_writes === allowWrites && view.can_edit_presentation === canEditPresentation);
     need(typeof view.expires_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(view.expires_at) && Number.isFinite(Date.parse(view.expires_at)) && Date.parse(view.expires_at) > Date.now() && Date.parse(view.expires_at) <= Date.now() + 86400000 + 300000);
-    need(binding.version === 1 && Object.keys(binding).length === bindingFields.length && bindingFields.every(field => Object.hasOwn(binding, field)) && binding.projectHandle === handle && binding.expiresAt === view.expires_at && typeof binding.selectedworkerID === 'string' && (binding.selectedworkerID === '' || /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(binding.selectedworkerID)));
+    need(binding.version === 1 && Object.keys(binding).length === bindingFields.length && bindingFields.every(field => Object.hasOwn(binding, field)) && binding.projectHandle === handle && binding.expiresAt === view.expires_at && /^[a-f0-9]{32}$/u.test(binding.login) && typeof binding.selectedworkerID === 'string' && (binding.selectedworkerID === '' || /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(binding.selectedworkerID)));
     return view;
   };
 
@@ -1584,7 +1584,7 @@ try {
   need(renewalProof.storage_matches_current);
   checkpoint = 'reload-binding-retained';
   const retained = JSON.parse(await page.evaluate(key => sessionStorage.getItem(key), bindingKey));
-  const bindingFields = ['version', 'projectID', 'projectHandle', 'instanceID', 'sessionID', 'expiresAt', 'selectedworkerID'];
+  const bindingFields = ['version', 'projectID', 'projectHandle', 'instanceID', 'sessionID', 'expiresAt', 'selectedworkerID', 'login'];
   need(retained.version === 1 && Object.keys(retained).length === bindingFields.length && bindingFields.every(field => Object.hasOwn(retained, field)));
   need(retained.projectID === config.project && retained.projectHandle === handle && retained.instanceID === config.instance && retained.sessionID === sessionID);
   checkpoint = 'reload-expiry-window';
@@ -2007,12 +2007,15 @@ try {
   await authSnapshot('after-cookie-removal');
   checkpoint = 'reload';
   await authSnapshot('before-reload');
+  const adoptionsBefore=sessionAdoptions;
   await page.reload();
   await authSnapshot('after-reload');
   await page.getByRole('button', {name:'Connect to project',exact:true}).waitFor();
   await authSnapshot('connect-form');
   checkpoint = 'cleanup';
-  await expect.poll(() => sessionDeletes, {timeout:5000}).toBe(3);
+  // The tab looked once for its login's other session, and ended none.
+  await expect.poll(() => sessionAdoptions, {timeout:5000}).toBe(adoptionsBefore+1);
+  need(sessionDeletes === 2);
   checkpoint = 'storage';
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   checkpoint = 'counters';
@@ -2034,8 +2037,9 @@ try {
   checkpoint = 'progress-refusal';
   await expect.poll(() => progressAccessFailures).toBe(1);
   checkpoint = 'session-cleanup';
-  await expect.poll(() => sessionDeletes).toBe(4);
   await page.getByRole('button', {name:'Connect to project',exact:true}).waitFor();
+  // It looked for another session less than a minute ago, so it doesn't again.
+  need(sessionAdoptions === adoptionsBefore+1 && sessionDeletes === 2);
   need(await page.evaluate(key => sessionStorage.getItem(key), bindingKey) === null);
   need(sessionPosts === 4 && sessionRenewals === 4 && actionWrites === 9 && forbiddenWrites === 0 && errors === 0 && external === 0 && reviewOperationReads === 0);
 

@@ -67,9 +67,9 @@ import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspa
 import { HeaderUtilitiesSkeleton, PageSkeleton, WorkspaceSkeleton } from './loading';
 import {
   clearAllBrowserSessions,
+  browserTabLogin,
   clearBrowserSession,
   hasBrowserSession,
-  forgetBrowserSession,
   loadBrowserSession,
   newSessionID,
   renewedBrowserSessionBinding,
@@ -176,7 +176,8 @@ async function verifyProjectSwitchLocked(
   lease: BrowserCookieLease,
 ) {
   try {
-    await source.switchBrowserSession(target.projectId, selector, signal, lease);
+    const opened = await source.switchBrowserSession(target.projectId, selector, signal, lease);
+    target.useBrowserSession(opened.session_id);
   } catch (error) {
     // Set-Cookie can succeed before its body is lost. Only normal resume can
     // recover that result; a definite refusal never initiates target reads.
@@ -185,7 +186,7 @@ async function verifyProjectSwitchLocked(
   return target.connectWithPresentation(signal);
 }
 
-// Session cleanup belongs to this document even after connection state clears
+// A project switch belongs to this document even after connection state clears
 // or the private workspace unmounts during navigation.
 function holdBrowserSessionCleanup(): () => void {
   const release = guardBrowserUpdate(() => true);
@@ -193,15 +194,6 @@ function holdBrowserSessionCleanup(): () => void {
     release();
     notifyBrowserUpdateSafety();
   };
-}
-
-export async function withBrowserSessionCleanupGuard(finish: () => Promise<void>): Promise<void> {
-  const release = holdBrowserSessionCleanup();
-  try {
-    await finish();
-  } finally {
-    release();
-  }
 }
 
 // Opened on its own from an app's sign-in or the header, so no other page
@@ -344,10 +336,13 @@ function PrivateApp() {
   const [refreshingSession, setRefreshingSession] = useState<Session | null>(null);
   const renewal = useRef<BrowserSessionRenewal<BrowserSessionView> | null>(null);
   const [metadataRetry, setMetadataRetry] = useState<{ lifetime: AbortController; attempt: number }>();
-  // end: 'tab' closes this tab's session, 'everywhere' signs the browser out
-  // and 'none' leaves the cookie for other tabs and later adoption.
+  // A refused tab looks for its login's other session at most once a minute.
+  const lookAs = useRef<string>(undefined);
+  const lookedAt = useRef(-Infinity);
+  // Other tabs may share this tab's session, so only 'signed out' ends it, for
+  // the whole browser. 'left' keeps the tab's record, and 'refused' drops it.
   const clear = useCallback(
-    (message = '', end: 'tab' | 'everywhere' | 'none' = 'tab', serverConfirmed = false, retainActions = false) => {
+    (message = '', why: 'left' | 'refused' | 'signed out' = 'left') => {
       choosing.current?.controller.abort();
       choosing.current = null;
       switching.current?.controller.abort();
@@ -355,18 +350,10 @@ function PrivateApp() {
       switching.current = null;
       setSwitchBusy(false);
       setSwitchNotice('');
-      const expiring = pending.current?.api ?? current.current?.api;
-      if (end !== 'none' && !serverConfirmed) {
-        if (expiring)
-          void withBrowserSessionCleanupGuard(() =>
-            expiring.endBrowserSession(undefined, end === 'everywhere').catch(() => {}),
-          );
-        else if (saved.current) expireBinding(saved.current);
-      }
-      if (end === 'everywhere') {
+      if (why === 'signed out') {
         signedOut.current = true;
         clearAllBrowserSessions();
-      } else clearBrowserSession();
+      } else if (why === 'refused') clearBrowserSession();
       saved.current = null;
       setResumable(null);
       pending.current?.controller.abort();
@@ -375,7 +362,7 @@ function PrivateApp() {
       const old = current.current;
       // Access ended without the person choosing to leave: keep this tab's
       // unresolved actions, never the old connection or its authorization.
-      const retained = retainActions && old ? detachBrowserActions(old) : null;
+      const retained = why === 'refused' && old ? detachBrowserActions(old) : null;
       if (retained) {
         recovery.current = retained;
         setDetached(retained);
@@ -399,6 +386,19 @@ function PrivateApp() {
     },
     [queryClient],
   );
+  const refused = useCallback(
+    (error: unknown) => {
+      const login = saved.current?.login;
+      clear(errorText(error), 'refused');
+      if (!login || !(error instanceof ApiError) || error.status !== 401) return;
+      if (recovery.current?.actions.unresolved || performance.now() - lookedAt.current < 60_000) return;
+      lookedAt.current = performance.now();
+      lookAs.current = login;
+      setRestoring(true);
+      setReconnect((value) => value + 1);
+    },
+    [clear],
+  );
   // The data router asks before it unmounts this private workspace, including
   // Back navigation and transitions to the separate public application.
   const blocker = useBlocker(({ nextLocation }) => {
@@ -419,9 +419,9 @@ function PrivateApp() {
   }, [blocker, clear, discardDetached]);
   useEffect(() => {
     if (current.current && !projectMatches(current.current.project, routeProject))
-      clear('Connect to open this project.', 'none');
+      clear('Connect to open this project.');
     const attempt = choosing.current ?? pending.current;
-    if (attempt && location.key !== attempt.routeKey) clear('Connect to open this project.', 'none');
+    if (attempt && location.key !== attempt.routeKey) clear('Connect to open this project.');
     if (switching.current && location.key !== switching.current.routeKey) {
       switching.current.controller.abort();
       switching.current.api.close();
@@ -462,16 +462,19 @@ function PrivateApp() {
       (saved.current.projectID === routeProject ||
         (saved.current.projectHandle !== undefined && saved.current.projectHandle === routeProject))
         ? saved.current
-        : loadBrowserSession(routeProject, expireBinding);
+        : loadBrowserSession(routeProject, lookAs.current);
+    const login = lookAs.current ?? browserTabLogin();
+    lookAs.current = undefined;
     saved.current = binding;
     setResumable(binding);
     setRestoring(Boolean(binding));
     if (binding) void connect(binding.projectID, undefined, binding);
-    else void adopt(routeProject);
+    else void adopt(routeProject, login);
   }, [routeProject, reconnect]);
   // A tab without its own session opens from the browser-wide sign-in, if any.
-  // Refusal is the ordinary signed-out state and shows the sign-in form.
-  async function adopt(project: string | undefined) {
+  // Refusal is the ordinary signed-out state and shows the sign-in form. A tab
+  // that had a login keeps to it, even when the browser holds another.
+  async function adopt(project: string | undefined, login: string | undefined) {
     const routeKey = location.key;
     if (signedOut.current) {
       setRestoring(false);
@@ -481,7 +484,7 @@ function PrivateApp() {
     try {
       await withBrowserCookieLock(undefined, async (lease) => {
         if (route.current.key !== routeKey || current.current || pending.current || signedOut.current) return;
-        const adopted = await Api.adoptBrowserSession(project, undefined, lease);
+        const adopted = await Api.adoptBrowserSession(project, login, undefined, lease);
         const binding: BrowserSessionBinding = {
           version: 1,
           projectID: adopted.project_id,
@@ -489,24 +492,13 @@ function PrivateApp() {
           sessionID: adopted.session_id,
           expiresAt: adopted.expires_at,
           selectedworkerID: '',
+          ...(adopted.login ? { login: adopted.login } : {}),
         };
-        try {
-          if (route.current.key !== routeKey || current.current || pending.current || signedOut.current) return;
-          saved.current = binding;
-          setResumable(binding);
-          await connect(binding.projectID, undefined, binding);
-        } finally {
-          if (saved.current?.sessionID !== binding.sessionID) {
-            const cleanup = Api.resume(binding.projectID, binding.sessionID, binding.instanceID);
-            try {
-              await cleanup.endBrowserSession(undefined, false, lease);
-            } catch {
-              /* best-effort */
-            } finally {
-              cleanup.close();
-            }
-          }
-        }
+        // An unused session stays, and opens the project next time.
+        if (route.current.key !== routeKey || current.current || pending.current || signedOut.current) return;
+        saved.current = binding;
+        setResumable(binding);
+        await connect(binding.projectID, undefined, binding);
       });
     } catch {
       if (route.current.key === routeKey && !current.current && !pending.current) setRestoring(false);
@@ -577,6 +569,7 @@ function PrivateApp() {
             sessionID: started.session_id,
             expiresAt: started.expires_at,
             selectedworkerID: '',
+            ...(started.login ? { login: started.login } : {}),
           };
         }
         const presentationSnapshot = resumed ? resumed.presentationSnapshot : await api.presentation(controller.signal);
@@ -635,7 +628,7 @@ function PrivateApp() {
       } catch (error) {
         api.close();
         if (pending.current === attempt) {
-          if (terminal(error)) clear(errorText(error), 'tab', false, true);
+          if (terminal(error)) restored ? refused(error) : clear(errorText(error));
           else {
             pending.current = null;
             setConnecting(false);
@@ -711,13 +704,13 @@ function PrivateApp() {
             projectID: project.id,
             ...(project.handle ? { projectHandle: project.handle } : {}),
             instanceID: old.instanceId,
-            sessionID: selector,
+            sessionID: verified.session_id,
             expiresAt: verified.expires_at,
             selectedworkerID: '',
+            ...(verified.login ? { login: verified.login } : {}),
           };
           if (!saveBrowserSession(binding))
             throw new ApiError('browser_storage_unavailable', 'The browser session could not be retained safely.');
-          forgetBrowserSession(old.binding);
           const next: Session = {
             api,
             project,
@@ -754,10 +747,9 @@ function PrivateApp() {
           setSwitchBusy(false);
           setNotice('');
           navigate(projectHome(project), { replace: true });
-          await old.api.endBrowserSession(undefined, false, lease).catch(() => {});
         } catch (error) {
           // Target refusal is not a source-session logout. Keep the readable
-          // source and its cookie; any uncertain target is cleaned up below.
+          // source. A target that did open is used by the next switch.
           if (active())
             setSwitchNotice(
               terminal(error) || (error instanceof ApiError && error.status === 404)
@@ -768,7 +760,6 @@ function PrivateApp() {
           if (!adopted) {
             controller.abort();
             api.close();
-            await api.endBrowserSession(undefined, false, lease).catch(() => {});
           }
           if (switching.current === attempt) {
             switching.current = null;
@@ -829,7 +820,7 @@ function PrivateApp() {
         const binding = renewedBrowserSessionBinding(live.binding, value);
         if (!binding) return;
         if (!updateBrowserSession(binding)) {
-          clear('The browser session could not be retained safely. Connect again.', 'tab', false, true);
+          clear('The browser session could not be retained safely. Connect again.', 'refused');
           return;
         }
         // Keep the connection object and query identity stable. Persisting the
@@ -839,7 +830,7 @@ function PrivateApp() {
         setResumable(binding);
       },
       failure: (error) => {
-        if (active() && terminal(error)) clear(errorText(error), 'tab', false, true);
+        if (active() && terminal(error)) refused(error);
       },
     });
     renewal.current = owner;
@@ -849,7 +840,7 @@ function PrivateApp() {
       if (renewal.current === owner) renewal.current = null;
       stop();
     };
-  }, [projectLifetime, clear]);
+  }, [projectLifetime, clear, refused]);
   useEffect(() => {
     void renewal.current?.activity();
   }, [location.key, projectLifetime]);
@@ -899,11 +890,11 @@ function PrivateApp() {
       appearance: acceptAppearance,
       status: setMetadataStatus,
       failure: (error) => {
-        if (terminal(error)) clear(errorText(error), 'tab', false, true);
+        if (terminal(error)) refused(error);
       },
     });
     return () => attempt.cancel();
-  }, [projectLifetime, metadataAttempt, routeProject, queryClient, clear]);
+  }, [projectLifetime, metadataAttempt, routeProject, queryClient, refused]);
   async function refreshVisibleData() {
     const live = current.current;
     if (!live || switching.current || live.controller.signal.aborted || refreshingSession === live) return;
@@ -931,7 +922,7 @@ function PrivateApp() {
         (value) => acceptAppearance?.(value),
       );
       const failure = failures.find(terminal);
-      if (active() && failure) clear(errorText(failure), 'tab', false, true);
+      if (active() && failure) refused(failure);
     } finally {
       // A quick refresh still shows its button turning once.
       await noticed;
@@ -955,7 +946,7 @@ function PrivateApp() {
       await live.api.endBrowserSession(undefined, true);
       if (current.current?.api === live.api) {
         const home = projectHome(live.project);
-        clear('', 'everywhere', true);
+        clear('', 'signed out');
         setSignIn(false);
         navigate(home);
       }
@@ -1086,7 +1077,7 @@ function PrivateApp() {
             metadataStatus={metadataStatus}
             reconnectProjectUpdates={reconnectProjectUpdates}
             fail={(error) => {
-              if (terminal(error)) clear(errorText(error), 'tab', false, true);
+              if (terminal(error)) refused(error);
             }}
           />
         )
@@ -1269,15 +1260,6 @@ export function JobSummaryPanel({ jobId, jobRevision }: { jobId: string; jobRevi
   );
 }
 
-function expireBinding(binding: BrowserSessionBinding): void {
-  const api = Api.resume(binding.projectID, binding.sessionID, binding.instanceID);
-  void withBrowserSessionCleanupGuard(() =>
-    api
-      .endBrowserSession()
-      .catch(() => {})
-      .finally(() => api.close()),
-  );
-}
 export async function restoredWorker(
   api: Pick<Api, 'worker'>,
   workerID: string,

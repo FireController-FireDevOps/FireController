@@ -17,10 +17,10 @@ try {
  const pages=[];let failNextRenewal=false;
  const binding=async page=>JSON.parse(await page.evaluate(key=>sessionStorage.getItem(key),key));
  const current=async(page,b)=>page.evaluate(async({prefix,b})=>{const r=await fetch(prefix+'/browser-session',{headers:{'X-FC-Instance':b.instanceID,'X-FC-Browser-Session':b.sessionID},credentials:'same-origin',signal:AbortSignal.timeout(5000)});return r.status;},{prefix,b});
- phase='three tabs';let adoptionRefusals=0;
+ phase='three tabs';let adoptionRefusals=0,refuseAdoption=true;
  for(let index=0;index<3;index++){
   const page=await context.newPage();pages.push(page);page.setDefaultTimeout(5000);page.setDefaultNavigationTimeout(5000);page.on('pageerror',()=>errors++);
-  await page.route('**/*',async route=>{const r=route.request(),url=new URL(r.url());if(url.origin!==config.origin){external++;await route.abort();return;}if(url.pathname.startsWith('/api/'))requests++;if(r.method()==='POST'&&/^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u.test(url.pathname)){adoptionRefusals++;await route.fulfill({status:401,contentType:'application/json',body:JSON.stringify({error:{code:'unauthorized',message:'Synthetic independent tab.'}})});return;}if(r.method()==='POST'&&url.pathname===prefix+'/browser-session/renew'){renewals++;if(index===1&&failNextRenewal){failNextRenewal=false;failedRenewals++;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'provider_unavailable',message:'Synthetic transient renewal failure.'}})});return;}}if(r.method()==='DELETE'&&url.pathname===prefix+'/browser-session')logouts++;if(!['GET','HEAD'].includes(r.method())&&!url.pathname.includes('/browser-session')){domainWrites++;await route.abort();return;}await route.continue();});
+  await page.route('**/*',async route=>{const r=route.request(),url=new URL(r.url());if(url.origin!==config.origin){external++;await route.abort();return;}if(url.pathname.startsWith('/api/'))requests++;if(refuseAdoption&&r.method()==='POST'&&/^\/api\/v1\/(?:projects\/[^/]+\/)?browser-session\/adopt$/u.test(url.pathname)){adoptionRefusals++;await route.fulfill({status:401,contentType:'application/json',body:JSON.stringify({error:{code:'unauthorized',message:'Synthetic independent tab.'}})});return;}if(r.method()==='POST'&&url.pathname===prefix+'/browser-session/renew'){renewals++;if(index===1&&failNextRenewal){failNextRenewal=false;failedRenewals++;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{code:'provider_unavailable',message:'Synthetic transient renewal failure.'}})});return;}}if(r.method()==='DELETE'&&url.pathname===prefix+'/browser-session')logouts++;if(!['GET','HEAD'].includes(r.method())&&!url.pathname.includes('/browser-session')){domainWrites++;await route.abort();return;}await route.continue();});
   page.on('response',r=>{if(r.status()!==200)return;const path=new URL(r.url()).pathname;if(path===prefix+'/project-events/stream')streamCounts[index].project++;if(path===prefix+'/message-events/stream')streamCounts[index].message++;});
   // Deliberately establish independent credentials: ordinary new tabs adopt
   // the browser-wide sign-in, so refuse adoption here to ask for a login.
@@ -49,14 +49,15 @@ try {
  bindings[2]=recovered;
  checks.push('Loss of per-tab metadata restores the newest sign-in from durable public metadata and the original real HttpOnly cookie, after an older tab reloaded; other tabs keep their own identity');
  phase='live credential revocation';
+ // The refused tabs may really look for another session now. The browser still holds the reader's, a different login.
+ refuseAdoption=false;
  await call('DELETE','/credentials/'+config.writer_credential_id,{});
  for(const page of [detail,inbox]){
   await expect(page.getByLabel('Project credential',{exact:true})).toBeVisible({timeout:5000});need(await binding(page)===null);const html=await page.content();need(!['Second session private brief','Second session private message','Second session private job',admin,reader,writer].some(value=>html.includes(value)));need(await page.getByRole('button',{name:'Sign out',exact:true}).count()===0);
  }
  need(await current(detail,bindings[0])===401&&await current(inbox,bindings[1])===401);need(await current(unaffected,bindings[2])===200);
  need(JSON.stringify(await binding(unaffected))===JSON.stringify(bindings[2]));
- await expect.poll(async()=>{const c=await context.cookies();return !bindings.slice(0,2).some(b=>c.some(cookie=>cookie.name.endsWith(b.sessionID)));}).toBe(true);
- checks.push('Public credential revocation clears both connected tabs through live authorization, removes private DOM and metadata, expires only their cookies and denies their current-session API reads');
+ checks.push('Public credential revocation clears both connected tabs through live authorization, removes private DOM and metadata, denies their current-session API reads and never moves them to the other login in the browser');
  phase='unaffected live update';
  await call('POST','/jobs',{title:'Independent reader remains live',brief:'Independent reader update',worker_id:config.worker},201);await expect(unaffected.getByRole('link',{name:'Independent reader remains live',exact:true})).toBeVisible();need(await current(unaffected,bindings[2])===200);const logout=unaffected.waitForResponse(r=>r.request().method()==='DELETE'&&new URL(r.url()).pathname===prefix+'/browser-session');await unaffected.locator('.header-menu > summary').click();await unaffected.getByRole('button',{name:'Sign out',exact:true}).click();need((await logout).status()===200);await expect(unaffected.getByLabel('Project credential',{exact:true})).toBeVisible();need(await binding(unaffected)===null);need(!(await context.cookies()).some(c=>bindings.some(b=>c.name.endsWith(b.sessionID))));
  checks.push('The independent credential keeps live job updates and valid access after revocation, then signs out without leaving any test session cookie');
@@ -83,7 +84,7 @@ try {
  for(const b of apiBindings){const r=await context.request.delete(config.origin+prefix+'/browser-session',{headers:{'X-FC-Instance':config.instance,'X-FC-Browser-Session':b.sessionID,Origin:config.origin},data:{},timeout:5000});need(r.status()===200);}
  need(!(await context.cookies()).some(c=>c.name.startsWith('fc-local-browser-')));
  checks.push('Actual browser resume rejects an evicted binding and preserves the newest API-created session; explicit logout plus selected-cookie cleanup leaves no fixture session');
- Object.assign(facts,{requests,fixture_writes:fixtureWrites,page_errors:errors,external_requests:external,browser_domain_writes:domainWrites,renewals,failed_renewals:failedRenewals,logouts,streams:streamCounts});need(!errors&&!external&&!domainWrites&&failedRenewals===1&&renewals===3&&logouts===5);
+ Object.assign(facts,{requests,fixture_writes:fixtureWrites,page_errors:errors,external_requests:external,browser_domain_writes:domainWrites,renewals,failed_renewals:failedRenewals,logouts,streams:streamCounts});need(!errors&&!external&&!domainWrites&&failedRenewals===1&&renewals===3&&logouts===2);
  console.log(JSON.stringify({state:'PASS',checks,facts}));
 }catch(error){if(config?.diagnostic_directory){await fs.mkdir(config.diagnostic_directory,{recursive:true,mode:0o700});await fs.writeFile(config.diagnostic_directory+'/second-session-failure.json',JSON.stringify({phase,checks,facts,error_class:error?.name==='TimeoutError'?'timeout':'assertion'}),{mode:0o600});for(const [index,page]of (browser?.contexts()[0]?.pages()||[]).entries()){await page.screenshot({path:config.diagnostic_directory+'/second-session-'+index+'.png',timeout:2000}).catch(()=>{});}}console.log(JSON.stringify({state:'FAIL',phase,checks,facts,reason:'assertion or browser operation failed'}));process.exitCode=1;}
 finally{await browser?.close().catch(()=>{});await server?.close().catch(()=>{});}
