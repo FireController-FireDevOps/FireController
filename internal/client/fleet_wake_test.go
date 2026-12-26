@@ -70,6 +70,22 @@ func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 	if client.ValidateWakeLocationClaim(client.WakeLocationClaim{Kind: "codex", Host: "host", Target: "-chat"}) == nil {
 		t.Fatal("retained target became eligible for enrollment")
 	}
+	// Historical non-Codex destinations are retained evidence as well. A
+	// mixed manager response must not lose otherwise valid Codex rows.
+	for _, kind := range []string{"claude", "routine"} {
+		t.Run("retained-"+kind, func(t *testing.T) {
+			v := retained
+			v.Items = append([]client.FleetWakeReportItem(nil), retained.Items...)
+			v.Items[1].Kind, v.Items[1].Host, v.Items[1].Target = kind, "retained host", "retained/path"
+			response = v
+			if got, err := c.FleetWakeReport(t.Context(), options); err != nil || !reflect.DeepEqual(got, v) {
+				t.Fatalf("retained %s report refused: %+v %v", kind, got, err)
+			}
+			if client.ValidateWakeLocationClaim(client.WakeLocationClaim{Kind: kind, Host: "host", Target: "chat"}) == nil {
+				t.Fatal("historical kind became eligible for enrollment")
+			}
+		})
+	}
 	for _, change := range []struct {
 		name  string
 		apply func(*client.FleetWakeReport)
