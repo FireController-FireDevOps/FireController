@@ -65,7 +65,7 @@ func (a *api) grantMultiProjectCredential(w http.ResponseWriter, r *http.Request
 		}
 		extra := map[string]bool{grant.WorkerID: true}
 		for _, worker := range grant.AdditionalWorkerIDs {
-			if !boundedText(worker, 128) || extra[worker] {
+			if worker == core.AllWorkers || !boundedText(worker, 128) || extra[worker] {
 				core.WriteError(w, core.Fail("validation_failed", "List distinct additional workers, other than the bound worker.", 400))
 				return
 			}

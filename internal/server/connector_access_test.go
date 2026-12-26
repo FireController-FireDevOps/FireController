@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -78,6 +79,8 @@ func TestProvisionMultiProjectConnectorAtomicAndScoped(t *testing.T) {
 	beforeGrants, beforeBindings := count(t, f.store, "grants"), count(t, f.store, "connector_credentials")
 	req("POST", multiProjectConnectorPath, manager, "deny-manager", "", body, http.StatusForbidden)
 	req("POST", multiProjectConnectorPath, f.admin, "reject-duplicate-project", "", connectorGrantBody(t, token, project1, project1), http.StatusBadRequest)
+	mixed := strings.Replace(body, `"worker_id":`, `"additional_worker_ids":["*"],"worker_id":`, 1)
+	req("POST", multiProjectConnectorPath, f.admin, "reject-mixed-all-workers", "", mixed, http.StatusBadRequest)
 	// The handler sorts by project ID. Reject the later grant only after
 	// the earlier project's grant, worker binding and audit event are written.
 	valid, invalid := project1, project2
