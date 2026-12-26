@@ -1,4 +1,4 @@
-import { finished, finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } from './review-merged-order';
+import { finishedAt, recentMergedDisplayOrder, recentMergedDisplayDistances } from './review-merged-order';
 import { validSubmissionEvidence } from './review-progress';
 import {
   hostedImportIncomplete,
@@ -1396,19 +1396,9 @@ function ReviewQueueWindow({
       : undefined;
   const storedItems = page ? (history ? page.items : recentMergedDisplayOrder(page.items)) : [];
   const storedDistances = page ? reviewQueueDistances(storedItems, paging.number === 1, page.head_position) : [];
-  const placed = storedItems.map((pull, index) => ({
-    pull,
-    distance: (history ? storedDistances : recentMergedDisplayDistances(storedItems, storedDistances))[index],
-  }));
-  // Visitors start at the open PRs, with the latest finished ones after them.
-  const rows =
-    visitor && !history
-      ? [...placed.filter(({ pull }) => !finished(pull)), ...placed.filter(({ pull }) => finished(pull)).reverse()]
-      : placed;
-  const displayItems = rows.map(({ pull }) => pull);
-  const distances = rows.map(({ distance }) => distance);
+  const distances = history ? storedDistances : recentMergedDisplayDistances(storedItems, storedDistances);
   const breaks = useMemo(() => stackBreaks(history ? [] : (page?.items ?? [])), [history, page?.items]);
-  const sections = page ? groupReviewQueue(displayItems, groups) : [];
+  const sections = page ? groupReviewQueue(storedItems, groups) : [];
   // A cached or retained frame can still name yesterday's head. Explicit
   // head navigation waits for its fresh read and matching displayed frame.
   const jumpPage =

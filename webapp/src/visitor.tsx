@@ -19,7 +19,6 @@ import { ProjectTabs, visitorTabs } from './project-tabs';
 import { PublicProjectLoadState, PublicSiteRouter, PublicUnavailable } from './public-site';
 import { publicProjectLocation, PublicSiteApi, validPublicSlug, type PublicContent } from './public-site-api';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
-import { retainedTimestampMillis } from './retained-timestamp';
 import { ReviewPullView, ReviewQueueView, ReviewRunView } from './review-workspace';
 import type { JobSummary, Presentation, WorkerInbox } from './types';
 import { VisitorApi, visitorAccessChanged, visitorCanLook, visitorParts, type VisitorParts } from './visitor-api';
@@ -225,10 +224,7 @@ function VisitorProject({ content }: { content: PublicContent }) {
   );
 }
 
-const byLatest = (a: JobSummary, b: JobSummary) =>
-  retainedTimestampMillis(b.work?.last_moved_at ?? '') - retainedTimestampMillis(a.work?.last_moved_at ?? '');
-
-/** Active and blocked jobs, the latest to move first. */
+/** Active and blocked jobs, in the signed-in order. */
 function OpenJobs({ worker }: { worker?: string }) {
   const { session, key } = useWorkspace();
   const api = session.api as VisitorApi;
@@ -237,7 +233,7 @@ function OpenJobs({ worker }: { worker?: string }) {
     queryFn: async ({ signal }) => {
       const current = signalFor(session, signal);
       const [active, blocked] = await Promise.all([api.openJobs('active', current), api.openJobs('blocked', current)]);
-      return { active: active.sort(byLatest), blocked: blocked.sort(byLatest) };
+      return { active, blocked };
     },
     staleTime: Infinity,
     refetchInterval: workRefresh,

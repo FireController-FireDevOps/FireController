@@ -23,6 +23,7 @@ import {
   reviewQueueHashTarget,
   reviewQueueQuery,
 } from './review-workspace';
+import type { VisitorParts } from './visitor-api';
 import * as reloadWindow from './reload-window';
 import { healthQueryKey } from './health-banner';
 import type { NextReviews } from './next-reviews';
@@ -58,13 +59,20 @@ function markup(
   node: React.ReactNode,
   queue?: ReviewQueue,
   presentation?: Presentation,
-  options: { history?: boolean; nextReviews?: NextReviews; progress?: ReviewProgressItem[]; health?: unknown } = {},
+  options: {
+    history?: boolean;
+    nextReviews?: NextReviews;
+    progress?: ReviewProgressItem[];
+    health?: unknown;
+    visitor?: VisitorParts;
+  } = {},
 ) {
   const api = { reviewQueue: vi.fn(), reviewRuns: vi.fn() };
   const session = {
     api,
     controller: new AbortController(),
     project: { id: 'project_1', repository: 'example/project' },
+    visitor: options.visitor,
   } as unknown as Session;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (options.health) client.setQueryData([...healthQueryKey(session), 'banner'], options.health);
@@ -164,6 +172,31 @@ it('guards a cold queue continuation only when its window could not be retained'
 });
 
 describe('truthful stored review presentation', () => {
+  it('shows visitors the queue in the signed-in order, with the same places', () => {
+    const merged = (number: number, at: string) => ({ ...pull(number, 'merged'), merged_at: at });
+    const stored = {
+      ...queue([
+        merged(9, '2026-10-18T09:00:00Z'),
+        merged(8, '2026-10-18T08:00:00Z'),
+        { ...pull(7, 'closed'), closed_at: '2026-10-18T07:00:00Z' },
+        pull(3),
+        pull(1),
+        pull(2),
+      ]),
+      head_position: 4,
+    };
+    stored.items = stored.items.map((item, index) => ({ ...item, queue_position: index + 1 }));
+    const visitor = { slug: 'lantern', reviews: true } as VisitorParts;
+    const cards = (html: string) =>
+      [...html.matchAll(/id="review-pr-(\d+)"[\s\S]*?(?=id="review-pr-|$)/gu)].map(([card, number]) => [
+        number,
+        /[+−-]\d+(?=<)/u.exec(card)?.[0],
+      ]);
+    const signedIn = cards(markup(<ReviewQueueView />, stored));
+    expect(signedIn.map(([number]) => number)).toEqual(['7', '8', '9', '3', '1', '2']);
+    expect(signedIn.every(([, place]) => place)).toBe(true);
+    expect(cards(markup(<ReviewQueueView />, stored, undefined, { visitor }))).toEqual(signedIn);
+  });
   it('shows actual branch targets for stack heads and preserves explicit parent PR links', () => {
     for (const branch of ['develop', 'main', 'release/next']) {
       const html = markup(<ReviewPullFacts pull={{ ...pull(2), base_ref: branch }} />);

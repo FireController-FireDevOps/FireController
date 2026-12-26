@@ -200,6 +200,14 @@ describe('the pages a visitor gets', () => {
 });
 
 describe('what a visitor’s browser asks for', () => {
+  it('keeps the signed-in order of workers', async () => {
+    vi.stubGlobal('location', { origin: 'https://example.com' });
+    const people = ['Moss', 'ash', 'Fern'].map((name, index) => ({ id: `worker_${String(index).repeat(32)}`, name }));
+    const api = new VisitorApi({ ...all, workers: false });
+    vi.spyOn(api, 'workers').mockResolvedValue({ items: people, has_more: false } as never);
+    vi.spyOn(api, 'openJobs').mockResolvedValue([{ ...job('Busy'), worker_id: people[0].id }]);
+    expect((await api.workerInboxes()).items.map(({ name }) => name)).toEqual(['ash', 'Fern', 'Moss']);
+  });
   it('reads only public routes, and sends nothing that signs it in', async () => {
     const asked: [string, RequestInit][] = [];
     vi.stubGlobal('location', { origin: 'https://example.com' });

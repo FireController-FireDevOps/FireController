@@ -90,7 +90,9 @@ export class VisitorApi extends Api {
         ...(moved[0] ? { jobs_moved_at: moved[0] } : {}),
       };
     });
-    items.sort((a, b) => b.active_jobs - a.active_jobs || a.name.localeCompare(b.name));
+    // The signed-in order for workers with nothing waiting. Who has messages waiting is private.
+    const order = (worker: WorkerInbox) => [worker.name.toLowerCase(), worker.worker_id].join('\0');
+    items.sort((a, b) => (order(a) < order(b) ? -1 : 1));
     return { project_id: this.projectId, people_id: '', items };
   }
 
