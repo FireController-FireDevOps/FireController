@@ -890,6 +890,9 @@
   align-items: center;
   gap: 12px;
 }
+.review-rounds-editor > form > .number-field > label {
+  text-wrap: balance;
+}
 .review-rounds-editor > form > .fold > div {
   padding: 4px 14px 14px;
 }
