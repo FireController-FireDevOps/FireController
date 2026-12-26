@@ -280,6 +280,7 @@ func TestUsageWarnsOnceAWeekWhenLow(t *testing.T) {
 	restart()
 	r.now = r.now.Add(time.Minute)
 	r.usage.weeklyLeft = 10
+	r.usage.weeklyResets = r.usage.weeklyResets.Add(-time.Second)
 	r.admit(t, "a")
 	if got := r.takeSent(); got != "" {
 		t.Fatalf("warned twice: %q", got)

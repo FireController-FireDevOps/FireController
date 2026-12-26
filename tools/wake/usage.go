@@ -357,8 +357,9 @@ func (g *usageGate) back(ctx context.Context, now time.Time) {
 }
 
 // warn tells every coordinator once a week when little usage is left.
+// Codex's estimate of the same reset can drift by a few seconds.
 func (g *usageGate) warn(ctx context.Context, u codexUsage) {
-	if u.out || u.weeklyLeft < 0 || u.weeklyLeft > usageWarnLeft || g.state.WarnedFor.Equal(u.weeklyResets) {
+	if u.out || u.weeklyLeft < 0 || u.weeklyLeft > usageWarnLeft || u.weeklyResets.IsZero() || g.state.WarnedFor.Sub(u.weeklyResets).Abs() <= time.Minute {
 		return
 	}
 	g.state.WarnedFor = u.weeklyResets
