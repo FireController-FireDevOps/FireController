@@ -105,23 +105,6 @@ func (e *Engine) enqueueSourceRefreshHTTP(w http.ResponseWriter, r *http.Request
 	}
 	core.WriteJSON(w, http.StatusAccepted, receipt)
 }
-func (e *Engine) readSourceRefreshHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := apiroutes.Authorize(e.store, r)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	value, err := e.ReadSourceRefresh(r.Context(), scope, r.PathValue("refresh_id"))
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, value)
-}
 func (e *Engine) readSourcePolicyAssessmentHTTP(w http.ResponseWriter, r *http.Request) {
 	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {

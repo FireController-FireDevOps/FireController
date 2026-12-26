@@ -109,24 +109,6 @@ func (e *Engine) mutateCheckpointHTTP(w http.ResponseWriter, r *http.Request, re
 	core.WriteJSON(w, http.StatusAccepted, receipt)
 }
 
-func (e *Engine) readCheckpointPublicationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := apiroutes.Authorize(e.store, r)
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	current, err := e.ReadCheckpointPublication(r.Context(), scope, r.PathValue("publication_id"))
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, current)
-}
-
 func writeCheckpointWaitError(w http.ResponseWriter, err error) {
 	failure := core.Error{Code: "internal_error", Message: "The accepted checkpoint result is unavailable; retain the same request and key for recovery.", Status: 500}
 	var original *core.Error
