@@ -370,9 +370,10 @@ func TestOffsitePendingCancellationAndExclusiveWorkerLeaveCoreFree(t *testing.T)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { _, err := push(ctx, f.c, m); done <- err }()
+	// Packing comes first and is slow under the race detector, so these waits only catch a hang.
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("transfer never started")
 	}
 	_, err := push(t.Context(), f.c, m)
@@ -382,7 +383,7 @@ func TestOffsitePendingCancellationAndExclusiveWorkerLeaveCoreFree(t *testing.T)
 	select {
 	case err := <-done:
 		wantCode(t, err, "offsite_cancelled")
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("cancellation did not join")
 	}
 	if state(t, f.c).LastSuccess != nil || state(t, f.c).Pending == nil {
