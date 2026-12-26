@@ -162,7 +162,7 @@ type connectorProjectStore interface {
 }
 
 func reauthorizeConnector(ctx context.Context, store connectorProjectStore, token string, binding core.ConnectorBinding) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, remoteAuthBudget)
 	defer cancel()
 	return store.ReauthorizeConnector(ctx, token, binding)
 }
@@ -184,7 +184,7 @@ func selectConnectorProject(ctx context.Context, store connectorProjectStore, re
 	if !request.access.MultiProject || project == "" {
 		return nil, invalidArguments()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, remoteAuthBudget)
 	defer cancel()
 	var selected *core.ConnectorBinding
 	// Opaque IDs need no metadata lookup and never use a global resolver.

@@ -19,7 +19,7 @@ func TestCIWatchMCPArgumentsAndQuietBudget(t *testing.T) {
 		}
 	}
 	args, err := parseArguments("wait_for_ci", json.RawMessage(`{"targets":[`+target+`]}`))
-	if err != nil || args.reviewSourceWait != 180 {
+	if err != nil || args.reviewSourceWait != 90 {
 		t.Fatal("CI default changed", args, err)
 	}
 	for _, raw := range []string{`{}`, `{"targets":null}`, `{"targets":[]}`, `{"targets":[` + target + `,` + target + `]}`, `{"targets":[` + target + `],"wait_seconds":null}`, `{"targets":[` + target + `],"wait_seconds":901}`, `{"targets":[` + target + `],"idempotency_key":"forbidden"}`, `{"targets":[` + strings.TrimSuffix(target, "}") + `,"base_sha":null}]}`, `{"targets":[` + strings.TrimSuffix(target, "}") + `,"base_sha":""}]}`, `{"targets":[` + strings.Replace(target, "head_sha", "HeadSHA", 1) + `]}`} {
@@ -35,7 +35,7 @@ func TestCIWatchMCPArgumentsAndQuietBudget(t *testing.T) {
 	}
 	d := ciWatchDefinition()
 	wait := d.schema["properties"].(map[string]any)["wait_seconds"].(map[string]any)
-	if wait["maximum"] != 900 || wait["default"] != 180 {
+	if wait["maximum"] != 900 || wait["default"] != 90 {
 		t.Fatal("CI discovery drifted from validation", wait)
 	}
 }
@@ -72,9 +72,9 @@ func TestCIWatchMCPExactMainJob(t *testing.T) {
 
 func TestWaitCapExplainsCeilingWhenCallerFitsShorterWait(t *testing.T) {
 	target := `{"pull_number":2,"head_sha":"` + strings.Repeat("a", 40) + `"}`
-	raw, requested := capToolWait(json.RawMessage(`{"targets":[` + target + `],"wait_seconds":900}`))
+	raw, requested := capToolWait(mcpWaitCeilingSeconds, json.RawMessage(`{"targets":[`+target+`],"wait_seconds":900}`))
 	args, err := parseArguments("wait_for_ci", raw)
-	if err != nil || requested != 900 || args.reviewSourceWait != 180 {
+	if err != nil || requested != 900 || args.reviewSourceWait != 90 {
 		t.Fatal("unexpected policy cap", args, requested, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
@@ -82,9 +82,9 @@ func TestWaitCapExplainsCeilingWhenCallerFitsShorterWait(t *testing.T) {
 	if fitted := fitReviewWait(ctx, "wait_for_ci", args); fitted.reviewSourceWait != 0 {
 		t.Fatal("caller deadline did not shorten forwarded wait", fitted.reviewSourceWait)
 	}
-	got := noteWaitCap(result(map[string]any{"timed_out": true}, false), requested)
+	got := noteWaitCap(result(map[string]any{"timed_out": true}, false), requested, mcpWaitCeilingSeconds)
 	data, err := json.Marshal(got.StructuredContent)
-	if err != nil || !strings.Contains(string(data), `"applied_seconds":180`) ||
+	if err != nil || !strings.Contains(string(data), `"applied_seconds":90`) ||
 		!strings.Contains(string(data), "policy ceiling") ||
 		!strings.Contains(string(data), "remaining caller deadline can shorten the forwarded wait further") {
 		t.Fatal("notice misstates forwarded duration", string(data), err)

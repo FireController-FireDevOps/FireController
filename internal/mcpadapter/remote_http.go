@@ -27,7 +27,10 @@ const (
 	remoteRequests     = 32
 	remoteWaits        = 8
 	remotePagePictures = 8
-	remoteLifetime     = 930 * time.Second
+	// The connector gives up at 120s. One clock covers authentication,
+	// project selection, tool execution, the access recheck and delivery.
+	remoteLifetime   = 110 * time.Second
+	remoteAuthBudget = 2 * time.Second
 	// Each response write or flush gets this long, so a client that stops
 	// reading cannot hold a request slot for the whole request lifetime.
 	remoteWriteBudget = 10 * time.Second
@@ -153,7 +156,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		defer cancel()
 		stop := context.AfterFunc(lifetime, cancel)
 		defer stop()
-		authCtx, cancelAuth := context.WithTimeout(ctx, 2*time.Second)
+		authCtx, cancelAuth := context.WithTimeout(ctx, remoteAuthBudget)
 		access, token, err := store.AuthenticateConnector(r.WithContext(authCtx))
 		cancelAuth()
 		if err == nil && (len(access.Bindings) == 0 || !access.MultiProject && len(access.Bindings) != 1) {
@@ -190,8 +193,9 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 			remote.events.serveEvents(w, ctx, method, body, token)
 			return
 		}
-		// The absolute deadline must not cover the tool wait; each actual
-		// write instead gets its own short budget (privateRemoteResponse).
+		// Replace the ordinary server write timeout with bounded writes
+		// inside this request's deadline (privateRemoteResponse).
+		deadline, _ := ctx.Deadline()
 		controller := http.NewResponseController(w)
 		if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
@@ -209,23 +213,30 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		r.Header.Del("Authorization")
 		if method == "initialize" || method == "server/discover" {
 			capture := &capabilityWriter{header: http.Header{}}
-			streamable.ServeHTTP(privateRemoteResponse{capture}, r)
-			capture.finish(w)
+			streamable.ServeHTTP(privateRemoteResponse{capture, deadline}, r)
+			capture.finish(privateRemoteResponse{w, deadline})
 			return
 		}
-		streamable.ServeHTTP(privateRemoteResponse{w}, r)
+		streamable.ServeHTTP(privateRemoteResponse{w, deadline}, r)
 	})
 	return handler, remote.pool.Close, nil
 }
 
 // The SDK sets cache directives for event streams. Preserve no-store for
 // both its protocol responses and streams carrying private tool results.
-type privateRemoteResponse struct{ http.ResponseWriter }
+type privateRemoteResponse struct {
+	http.ResponseWriter
+	deadline time.Time
+}
 
 func (w privateRemoteResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (w privateRemoteResponse) startWrite() error {
 	w.Header().Set("Cache-Control", "no-store, no-transform")
-	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(remoteWriteBudget))
+	deadline := time.Now().Add(remoteWriteBudget)
+	if w.deadline.Before(deadline) {
+		deadline = w.deadline
+	}
+	err := http.NewResponseController(w.ResponseWriter).SetWriteDeadline(deadline)
 	if errors.Is(err, http.ErrNotSupported) {
 		return nil
 	}

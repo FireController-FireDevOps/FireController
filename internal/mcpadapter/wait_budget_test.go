@@ -1,9 +1,11 @@
 package mcpadapter
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -82,7 +84,43 @@ func TestModelWaitBoundsAndIdentityBudget(t *testing.T) {
 		t.Fatal("CLI/client wait bounds diverged")
 	}
 	args, err := messageWaitArguments(json.RawMessage(`{"cursor":"cursor"}`))
-	if err != nil || args.messageWaitSeconds != 180 {
+	if err != nil || args.messageWaitSeconds != 90 {
 		t.Fatal("inbox default changed", args.messageWaitSeconds, err)
+	}
+}
+
+func TestMCPWaitBudgetsFitConnector(t *testing.T) {
+	for _, name := range []string{"wait_for_messages", "wait_for_ci", "wait_for_reviews", "actions_run_read", "review_start", "review_selection_read", "review_request", "review_operation_read", "review_source_refresh", "review_checkpoint_publish", "review_checkpoint_recover"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				request, cancel := context.WithTimeout(t.Context(), remoteLifetime)
+				defer cancel()
+				time.Sleep(2 * remoteAuthBudget) // authentication, then project selection
+
+				seconds := toolWaitCeiling(name)
+				args := arguments{messageWaitSeconds: seconds, reviewSourceWait: seconds}
+				args.actionsRunDiagnostic.WaitSeconds = seconds
+				ctx, stop := toolCallContext(t.Context(), &connectorRequest{lifetime: request}, toolCallBudget(name, args))
+				end, ok := ctx.Deadline()
+				defer stop()
+				if !ok || end.Sub(start)+remoteAuthBudget+remoteWriteBudget != 110*time.Second {
+					t.Errorf("%s fails to reserve the final access check and delivery: tool ends at %s", name, end.Sub(start))
+				}
+				// Spend the full ten seconds verifying identity before forwarding.
+				time.Sleep(10 * time.Second)
+				fitted := fitReviewWait(ctx, name, args)
+				got, want := fitted.reviewSourceWait, 79
+				switch name {
+				case "wait_for_messages":
+					got = fitted.messageWaitSeconds
+				case "actions_run_read":
+					got, want = fitted.actionsRunDiagnostic.WaitSeconds, 59
+				}
+				if got != want {
+					t.Errorf("%s forwarded %ds after slow setup, want %ds", name, got, want)
+				}
+			})
+		})
 	}
 }

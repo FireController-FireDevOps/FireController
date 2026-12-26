@@ -10,7 +10,7 @@ FireController coordinates your project's jobs, messages and code reviews. With 
 
 Find work with `job_primary_read` or `jobs_assigned`, then `job_read`. Record progress, blockers and next action with `job_update` (current revision, idempotency key). A person or text blocker on active work can alert the creator or coordinator. `inbox_list` shows pending handoffs; help workers who ask, within your limits.
 
-After each push to your PR, run `wait_for_ci` in the background with exact head and base SHAs and handle every `_action` line; findings routed to your PR are yours too. MCP waits stop at 180 s (`wait_capped`): repeat with the same pins (`observed_base_sha` if you gave no base) and pass any `observation_key` as `after_observation_key`. With a shell, use `reviews ci-wait`. A wait authorizes no review, rerun or merge.
+After each PR push, run `wait_for_ci` in the background with exact head and base SHAs and handle every `_action` line; findings routed to your PR are yours too. MCP caps waits at 90 s (70 for `actions_run_read`). On `wait_capped`, repeat with the same pins (`observed_base_sha` if you gave no base) and pass any `observation_key` as `after_observation_key`. With a shell, use `reviews ci-wait`. A wait authorizes no review, rerun or merge.
 
 Something failed, surprised or confused you, or annoyed your user? `note_create` one line, phase `friction`; carry on.
 

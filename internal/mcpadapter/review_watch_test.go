@@ -40,7 +40,7 @@ func TestReviewWatchSDKOfflineDiscoveryAndInvalidArguments(t *testing.T) {
 			t.Fatal(string(raw))
 		}
 		var wait struct{ Default, Maximum int }
-		if json.Unmarshal(schema.Properties["wait_seconds"], &wait) != nil || wait.Default != 180 || wait.Maximum != 900 {
+		if json.Unmarshal(schema.Properties["wait_seconds"], &wait) != nil || wait.Default != 90 || wait.Maximum != 900 {
 			t.Fatal("watch bounds not discoverable", string(raw))
 		}
 	}

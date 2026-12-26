@@ -26,31 +26,37 @@ import (
 // Quiet waits are finite and share the CLI result-wait ceiling.
 const maxToolWaitSeconds = 900
 
-// MCP waits run at most this long, well under the claude.ai connector cutoff:
-// on 6 Dec 2026 its replies arrived for 220-second waits and were lost for
-// 290-second ones, while a direct client got a 450-second reply. A longer
-// request is shortened and its normal result says so; the CLI keeps 900.
-const mcpWaitCeilingSeconds = 180
+// Actions needs 20s more for its final read. After setup, fit the
+// quiet interval to the remaining request deadline for either ceiling.
+const mcpWaitCeilingSeconds = 90
+const mcpActionsWaitCeilingSeconds = 70
+
+func toolWaitCeiling(name string) int {
+	if name == "actions_run_read" {
+		return mcpActionsWaitCeilingSeconds
+	}
+	return mcpWaitCeilingSeconds
+}
 
 // MCP waits whose shared client default is longer start at the MCP ceiling.
 func toolWaitDefault(clientDefault int) int { return min(clientDefault, mcpWaitCeilingSeconds) }
 
 // capToolWait shortens an in-range wait_seconds above the MCP ceiling and
 // returns the requested value; out-of-range values reach the parser unchanged.
-func capToolWait(raw json.RawMessage) (json.RawMessage, int) {
+func capToolWait(ceiling int, raw json.RawMessage) (json.RawMessage, int) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || fields["wait_seconds"] == nil {
 		return raw, 0
 	}
 	var requested int
-	if json.Unmarshal(fields["wait_seconds"], &requested) != nil || requested <= mcpWaitCeilingSeconds || requested > maxToolWaitSeconds {
+	if json.Unmarshal(fields["wait_seconds"], &requested) != nil || requested <= ceiling || requested > maxToolWaitSeconds {
 		return raw, 0
 	}
 	// Re-encoding a map would hide duplicate arguments from the tool parser.
 	if strictjson.Validate(raw) != nil {
 		return raw, 0
 	}
-	fields["wait_seconds"] = json.RawMessage(fmt.Sprint(mcpWaitCeilingSeconds))
+	fields["wait_seconds"] = json.RawMessage(fmt.Sprint(ceiling))
 	capped, err := json.Marshal(fields)
 	if err != nil {
 		return raw, 0
@@ -60,7 +66,7 @@ func capToolWait(raw json.RawMessage) (json.RawMessage, int) {
 
 // noteWaitCap adds wait_capped to a successful object result so the caller
 // knows the wait was shortened and calls again rather than assuming it ran.
-func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResult {
+func noteWaitCap(response *mcp.CallToolResult, requested, ceiling int) *mcp.CallToolResult {
 	if response == nil || response.IsError || requested == 0 {
 		return response
 	}
@@ -69,7 +75,7 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 	if err != nil || json.Unmarshal(data, &fields) != nil || fields == nil {
 		return response
 	}
-	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": mcpWaitCeilingSeconds, "next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, call again with the returned cursor or observation_key to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", mcpWaitCeilingSeconds, maxToolWaitSeconds)}
+	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": ceiling, "next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, call again with the returned cursor or observation_key to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", ceiling, maxToolWaitSeconds)}
 	return result(fields, false)
 }
 
@@ -262,10 +268,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					return resultFailure(err), nil
 				}
 			}
+			ceiling := toolWaitCeiling(tool.name)
 			var requestedWait int
-			raw, requestedWait = capToolWait(raw)
+			raw, requestedWait = capToolWait(ceiling, raw)
 			if requestedWait > 0 {
-				defer func() { response = noteWaitCap(response, requestedWait) }()
+				defer func() { response = noteWaitCap(response, requestedWait, ceiling) }()
 			}
 			raw = restoreIDPrefixes(tool.schema, raw)
 			if tool.name == connectorProjectsTool {
@@ -327,7 +334,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				}{binding.Context, buildinfo.ConnectionInfo(Version)}, false), nil
 			}
 			timeout := toolCallBudget(tool.name, args)
-			ctx, cancel := context.WithTimeout(ctx, timeout)
+			ctx, cancel := toolCallContext(ctx, connector, timeout)
 			defer cancel()
 			var service *client.Client
 			if remote == nil {
@@ -659,9 +666,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			if connector != nil {
 				// Native transactions and waits enforce current authority. Recheck
 				// before returning, including results already read by the client.
-				checkCtx, cancelCheck := context.WithTimeout(connector.lifetime, 2*time.Second)
-				recheck := remote.store.ReauthorizeConnector(checkCtx, connector.token, connector.binding)
-				cancelCheck()
+				recheck := reauthorizeConnector(connector.lifetime, remote.store, connector.token, connector.binding)
 				if recheck != nil {
 					var failure error = connectorRecheckFailure(recheck, write)
 					if multiProject {
@@ -744,6 +749,17 @@ func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWa
 		return remote.waits
 	}
 	return nil
+}
+
+// The SDK may detach the tool context from the HTTP request. Reserve
+// time on the original clock for reauthorization and the response.
+func toolCallContext(ctx context.Context, connector *connectorRequest, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if connector != nil {
+		if end, ok := connector.lifetime.Deadline(); ok {
+			timeout = min(timeout, time.Until(end)-remoteAuthBudget-remoteWriteBudget)
+		}
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
 // Identity bootstrap may use ten seconds before the selected quiet wait; the

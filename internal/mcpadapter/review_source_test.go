@@ -221,7 +221,7 @@ func TestReviewSourceMCPCancellationReleasesWait(t *testing.T) {
 			return
 		}
 		_, _ = io.Copy(io.Discard, r.Body)
-		if r.Header.Get("Prefer") != "wait=180" {
+		if r.Header.Get("Prefer") != "wait=90" {
 			t.Error("selected long wait was not retained")
 		}
 		entered <- struct{}{}

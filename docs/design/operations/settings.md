@@ -128,7 +128,7 @@ These are live, but each belongs to one PR, worker or role, is a list of PRs, or
 | F19 | Worker supervision backoff | 5 s–2 m | Leave | A crashing worker needs diagnosis. |
 | F20 | Workspace and Git cache upkeep | Repack hourly, prune 2 d | Leave | Tied to lock safety. |
 | F21 | SQLite and HTTP resources | 8 readers, 2 s transactions | Leave | Needs profiling first. |
-| F22 | Quiet wait ceilings | MCP 180 s, CLI 900 s | Leave | Cursors avoid lost replies. |
+| F22 | Quiet wait ceilings | MCP 90 s (Actions run 70 s), CLI 900 s | Leave | Cursors avoid lost replies. |
 | F23 | HTTP sizes and paging | 256 KiB in, 16 MiB out, page 100 | Leave | Stable wire budget. |
 | F24 | MCP envelopes and batches | 2 MiB, batch 25 | Leave | Qualify against long waits first. |
 | F25 | Browser refresh | Queue 5 m, presence 15 s | Leave | Low-rate fallback reads. |
