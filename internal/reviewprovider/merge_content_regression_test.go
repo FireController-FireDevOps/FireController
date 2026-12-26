@@ -157,6 +157,78 @@ func TestPreparedPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
 	}
 }
 
+func TestOrdinaryPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
+	for _, collector := range []string{"required", "gate"} {
+		for _, final := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_final_%t", collector, final), func(t *testing.T) {
+				sameMergeContents.Lock()
+				clear(sameMergeContents.known)
+				sameMergeContents.Unlock()
+				var branches, compares, after atomic.Int32
+				var refused atomic.Bool
+				newLive := strings.Repeat("7", 40)
+				g, targets, _ := fullCountCohortFixtureHook(t, "same_merge_content", func(w http.ResponseWriter, r *http.Request) bool {
+					if refused.Load() {
+						after.Add(1)
+					}
+					if r.URL.Path == candidateBranchPath && final && branches.Add(1) > 2 {
+						_ = json.NewEncoder(w).Encode(map[string]any{"name": "main", "commit": map[string]any{"sha": newLive}})
+						return true
+					}
+					if path, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/repo/compare/"); ok {
+						if n := compares.Add(1); !final || n > 2 {
+							refused.Store(true)
+							w.Header().Set("Retry-After", "120")
+							w.WriteHeader(http.StatusTooManyRequests)
+							return true
+						}
+						base, _, _ := strings.Cut(path, "...")
+						_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+							"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
+							"merge_base_commit": map[string]any{"sha": base}})
+						return true
+					}
+					return false
+				})
+				var o CIObservation
+				var err error
+				if collector == "required" {
+					o, err = g.ObserveRequiredCI(t.Context(), targets[0])
+				} else {
+					o, err = g.ObserveCIGate(t.Context(), targets[0], "main")
+				}
+				stage := "candidate"
+				if final {
+					stage = "candidate_recheck"
+				}
+				var original *Error
+				if !errors.As(err, &original) || original.Status != http.StatusTooManyRequests || original.RetryAfterSeconds != 120 ||
+					!GitHubBackoffEligible(err) || CICollectionStage(err) != stage || o.State != "unproven" ||
+					!refused.Load() || after.Load() != 0 || t.Context().Err() != nil {
+					t.Fatalf("lost live-context backoff or continued reads: state=%s err=%v stage=%q compares=%d branches=%d after=%d", o.State, err, CICollectionStage(err), compares.Load(), branches.Load(), after.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestOrdinaryPreviousBaseProofNonBackoffFailureRemainsMismatch(t *testing.T) {
+	sameMergeContents.Lock()
+	clear(sameMergeContents.known)
+	sameMergeContents.Unlock()
+	g, targets, _ := fullCountCohortFixtureHook(t, "same_merge_content", func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/compare/") {
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}
+		return false
+	})
+	o, err := g.ObserveRequiredCI(t.Context(), targets[0])
+	if err != nil || o.State != "unproven" || o.Reason != "ci_merge_base_mismatch" {
+		t.Fatalf("non-backoff optional proof failure should remain a mismatch: %+v err=%v", o, err)
+	}
+}
+
 func TestPreviousBaseProofReportsCancellationInCollectors(t *testing.T) {
 	for _, collector := range []string{"ordinary", "cohort", "batched"} {
 		for _, final := range []bool{false, true} {
