@@ -73,6 +73,22 @@ func TestRemovedFeatureRecordsSurviveBackupAndRestore(t *testing.T) {
 	}
 }
 
+func TestImportedJobMappingSurvivesLaterEdits(t *testing.T) {
+	f := removedRecordsFixture(t)
+	var project, id, worker string
+	var rev int64
+	if err := f.store.DB().QueryRow(`SELECT j.project_id,j.id,j.worker_id,j.revision
+		FROM jobs j JOIN coordination_import_records m ON m.project_id=j.project_id AND m.job_id=j.id`).Scan(&project, &id, &worker, &rev); err != nil {
+		t.Fatal(err)
+	}
+	f.worker = worker
+	f.request(t, "PATCH", "/api/v1/projects/"+project+"/jobs/"+id, map[string]any{"expected_revision": rev, "title": "Edited after import"})
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	f := removedRecordsFixture(t)
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, f))
@@ -116,6 +132,7 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	refused("history/index", `DROP INDEX history_collection_pending`)
 	refused("history/schema", schema("history_collection_pages", "body_json TEXT NOT NULL", "body_json TEXT"))
 
+	refused("jobs/missing-mapping", `DELETE FROM coordination_import_records`)
 	refused("jobs/source-hash", `UPDATE coordination_import_records SET source_sha256='`+strings.Repeat("b", 64)+`'`)
 	refused("jobs/blob-source", `UPDATE coordination_import_records SET source=CAST(source AS BLOB)`)
 	refused("jobs/rehashed-item", rehash("coordination_import_records", "item_json", "item_sha256", `1=1`, `Original done`, `Changed done`))

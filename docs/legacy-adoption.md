@@ -10,7 +10,7 @@ Imported jobs, checkpoints, messages and map entries are ordinary records and ca
 
 Ordinary inbox, outbox, snapshot, conversation, message and delivery reads still add `historical_import: true` to each imported message, because its sender was supplied by an administrator rather than authenticated when sent. Clients keep the marker and show these senders differently. Its absence, including on older servers, does not prove a native send. [Retention](database-retention.md) never deletes a conversation that holds an imported message.
 
-Backups carry the import records unchanged, and inspection and restore still [check them in full](backups.md#retained-acquisition-captures).
+Each job whose first revision records `imported-history` must retain its own source mapping, even after later edits or when the same batch also included messages. Backups carry the import records unchanged, and inspection and restore still [check them in full](backups.md#retained-acquisition-captures).
 
 ## Selected completed review history
 

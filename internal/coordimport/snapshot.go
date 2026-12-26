@@ -84,6 +84,19 @@ func ValidateSnapshot(ctx context.Context, db SnapshotReader) error {
 	}
 	// An empty project is never a real mapping owner, and the initial strict
 	// cursor below would skip a record keyed ('','','').
+	// Every imported job was committed with its mapping. A mixed batch
+	// can still have messages after losing the job's only provenance.
+	var missingJob bool
+	if err = db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM job_history h
+		WHERE h.revision=1 AND h.actor_id='imported-history'
+		AND NOT EXISTS(SELECT 1 FROM coordination_import_records m
+			WHERE m.project_id=h.project_id AND m.job_id=h.job_id))`).Scan(&missingJob); err != nil {
+		return err
+	}
+	if missingJob {
+		return conflict()
+	}
 	var emptyProject bool
 	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM coordination_import_records WHERE project_id='' COLLATE BINARY)`).Scan(&emptyProject); err != nil {
 		return err
