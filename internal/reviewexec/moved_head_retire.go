@@ -32,16 +32,8 @@ func (e *Engine) retireMovedAutomatic(ctx context.Context, tx *sql.Tx, project s
 	if err != nil {
 		return 0, err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	if err = rows.Close(); err != nil {
+	ids, err := movedOperationIDs(rows)
+	if err != nil {
 		return 0, err
 	}
 	retired := 0
@@ -88,16 +80,8 @@ func (e *Engine) retireMovedUnusedStops(ctx context.Context, tx *sql.Tx, project
 	if err != nil {
 		return 0, err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	if err = rows.Close(); err != nil {
+	ids, err := movedOperationIDs(rows)
+	if err != nil {
 		return 0, err
 	}
 	scope := core.Scope{ProjectID: project, PrincipalID: "service-lifecycle-sync"}
@@ -133,4 +117,20 @@ func (e *Engine) retireMovedUnusedStops(ctx context.Context, tx *sql.Tx, project
 		retired++
 	}
 	return retired, nil
+}
+
+func movedOperationIDs(rows *sql.Rows) ([]string, error) {
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }

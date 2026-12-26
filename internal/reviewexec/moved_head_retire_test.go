@@ -124,3 +124,20 @@ func TestClosedTargetRetiresQueuedRequests(t *testing.T) {
 		t.Fatal("a cancelled request was retired again")
 	}
 }
+
+func TestMovedOperationIDsRejectPartialRead(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// SQLite returns the first ID before the second row overflows.
+	rows, err := db.QueryContext(t.Context(), "SELECT 'first' UNION ALL SELECT abs(-9223372036854775808)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := movedOperationIDs(rows)
+	if err == nil || ids != nil {
+		t.Fatalf("partial retirement list returned: %v, error %v", ids, err)
+	}
+}
