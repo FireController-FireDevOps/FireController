@@ -263,3 +263,53 @@ func TestAutoEnrollStoppedAlertReachesOperationsWithoutCoordinator(t *testing.T)
 		}
 	}
 }
+
+func enrolledClosedPR(t *testing.T) (*attemptFixture, *enrollSource, func() error) {
+	t.Helper()
+	f := autoEnrollFixture(t)
+	scope := selectionScope(t, f, attemptProject, f.writer, "write")
+	rules := `[{"author_id":29139614,"rounds":{"cli":{"closed":true},"hosted":{"closed":true}}}]`
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, 0)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	source := &enrollSource{pulls: []reviewprovider.MergeGatePull{{Number: 7, AuthorID: enrollBot, HeadSHA: enrollHead}}, commits: map[int64][]reviewprovider.PullCommit{7: {botCommit(enrollHead)}}}
+	pass := func() error {
+		return f.e.AutoEnrollPass(t.Context(), attemptProject, func(string) AutoEnrollSource { return source })
+	}
+	if err := pass(); err != nil {
+		t.Fatal(err)
+	}
+	return f, source, pass
+}
+
+func TestAutoEnrollRuleEditCannotReleaseClosedPR(t *testing.T) {
+	f, source, pass := enrolledClosedPR(t)
+	scope := selectionScope(t, f, attemptProject, f.writer, "write")
+	rules := `[{"author_id":29139614,"rounds":{"cli":{"maximum":2},"hosted":{"maximum":1}}}]`
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, 1)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	project, err := f.e.MergeGateProject(t.Context(), attemptProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 7, enrollHead)
+	if err != nil || !slices.Contains(reasons, "author_commits_unchecked") {
+		t.Fatalf("rule edit lost the author check: %v %v", reasons, err)
+	}
+	source.commits[7][0].AuthorID = enrollHuman
+	if err := pass(); err != nil {
+		t.Fatal(err)
+	}
+	for _, channel := range []string{"cli", "hosted"} {
+		if roundRead(t, f, 7, channel).Closed {
+			t.Fatalf("still closed: %s", channel)
+		}
+	}
+}

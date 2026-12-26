@@ -206,13 +206,10 @@ func autoEnrolledPulls(ctx context.Context, tx *sql.Tx, project string, rules []
 	}
 	out := make(map[int64]autoEnrolled, len(numbers))
 	for number, author := range numbers {
-		rule, ok := settingsmodel.AutoEnrollRuleFor(rules, author)
-		if !ok {
-			// Rules cleared or changed: treat both channels as closed by it.
-			closed := settingsmodel.AutoEnrollRound{Closed: true}
-			rule = settingsmodel.AutoEnrollRule{AuthorID: author, Rounds: map[string]settingsmodel.AutoEnrollRound{"cli": closed, "hosted": closed}}
+		p, err := autoEnrollStatus(ctx, tx, project, number, author, rules)
+		if err != nil {
+			return nil, err
 		}
-		p := autoEnrolled{rule: rule}
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_retired WHERE project_id=? AND number=?)`, project, number).Scan(&p.retired); err != nil {
 			return nil, err
 		}
@@ -225,33 +222,31 @@ func autoEnrolledPulls(ctx context.Context, tx *sql.Tx, project string, rules []
 			return nil, err
 		}
 		p.closed = state == "closed"
-		p.unreviewed, err = autoEnrollUnreviewed(ctx, tx, project, number, rule)
-		if err != nil {
-			return nil, err
-		}
 		out[number] = p
 	}
 	return out, nil
 }
 
-// autoEnrollUnreviewed reports whether the rule closed a channel and every
-// channel it closed is still closed: the PR passes on CI alone.
-func autoEnrollUnreviewed(ctx context.Context, tx *sql.Tx, project string, number int64, rule settingsmodel.AutoEnrollRule) (bool, error) {
-	closedAny := false
-	for _, channel := range []string{"cli", "hosted"} {
-		if !rule.Rounds[channel].Closed {
-			continue
-		}
-		closedAny = true
-		record, err := readRoundRecord(ctx, tx, project, number, channel)
-		if err != nil {
-			return false, err
-		}
-		if !record.Closed {
-			return false, nil
-		}
+// Rules govern new additions. Editing one cannot release an already
+// enrolled PR whose lanes are both still closed from the author check.
+func autoEnrollStatus(ctx context.Context, tx *sql.Tx, project string, number, author int64, rules []settingsmodel.AutoEnrollRule) (autoEnrolled, error) {
+	rule, found := settingsmodel.AutoEnrollRuleFor(rules, author)
+	cli, err := readRoundRecord(ctx, tx, project, number, "cli")
+	if err != nil {
+		return autoEnrolled{}, err
 	}
-	return closedAny, nil
+	hosted, err := readRoundRecord(ctx, tx, project, number, "hosted")
+	if err != nil {
+		return autoEnrolled{}, err
+	}
+	if !found || cli.Closed && hosted.Closed {
+		closed := settingsmodel.AutoEnrollRound{Closed: true}
+		rule.AuthorID = author
+		rule.Rounds = map[string]settingsmodel.AutoEnrollRound{"cli": closed, "hosted": closed}
+	}
+	wantCLI, wantHosted := rule.Rounds["cli"].Closed, rule.Rounds["hosted"].Closed
+	unreviewed := (wantCLI || wantHosted) && (!wantCLI || cli.Closed) && (!wantHosted || hosted.Closed)
+	return autoEnrolled{rule: rule, unreviewed: unreviewed}, nil
 }
 
 // autoEnrollKey names the queue-add receipt: PR number and author id, so the
