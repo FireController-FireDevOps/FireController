@@ -50,12 +50,8 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, core.Fail("storage_unavailable", "Stored message origin is unavailable.", 500))
 		return
 	}
-	if !validStoredBody(value.Body) {
-		core.WriteError(w, core.Fail("storage_unavailable", "Stored message body is unavailable.", http.StatusInternalServerError))
-		return
-	}
-	if _, valid := preparedMessageTime(value.CreatedAt); !valid {
-		core.WriteError(w, core.Fail("storage_unavailable", "Stored message timestamp is unavailable.", http.StatusInternalServerError))
+	if err := value.checkContent(); err != nil {
+		core.WriteError(w, err)
 		return
 	}
 	if err := h.markReadReports(r, scope, []message{value}); err != nil {
@@ -63,6 +59,18 @@ func (h *handler) readMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, value)
+}
+
+// A full read can mark a report seen. Verify its contents before changing
+// delivery state, whether the caller opens one message or a conversation.
+func (m *message) checkContent() error {
+	if !validStoredBody(m.Body) {
+		return core.Fail("storage_unavailable", "Stored message body is unavailable.", http.StatusInternalServerError)
+	}
+	if _, valid := preparedMessageTime(m.CreatedAt); !valid {
+		return core.Fail("storage_unavailable", "Stored message timestamp is unavailable.", http.StatusInternalServerError)
+	}
+	return nil
 }
 
 type messageDelivery struct {

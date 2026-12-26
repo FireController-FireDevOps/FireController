@@ -601,6 +601,10 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, core.Fail("storage_unavailable", "Stored conversation origin is unavailable.", 500))
 			return
 		}
+		if err := item.checkContent(); err != nil {
+			core.WriteError(w, err)
+			return
+		}
 		page.Items = append(page.Items, item)
 	}
 	if err := rows.Err(); err != nil {

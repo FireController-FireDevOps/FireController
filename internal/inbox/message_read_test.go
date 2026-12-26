@@ -72,6 +72,12 @@ func TestMessageReadRetainsValidHistoricalTimestampAndRejectsMalformedTimestamp(
 	}
 	changeTime("yesterday")
 	errorCode(t, f.request(http.MethodGet, path, f.readonly, "", "", nil), http.StatusInternalServerError, "storage_unavailable")
+	thread := f.path(f.a, "conversations/"+sent.ConversationID)
+	errorCode(t, f.request(http.MethodGet, thread, f.clientA, f.recipient, "", nil), http.StatusInternalServerError, "storage_unavailable")
+	var seen bool
+	if err := f.store.DB().QueryRow("SELECT seen FROM inbox_recipient_state WHERE project_id=? AND message_id=?", f.a, sent.ID).Scan(&seen); err != nil || seen {
+		t.Fatalf("damaged conversation consumed report: seen=%v err=%v", seen, err)
+	}
 }
 
 // An opted-in Controller notice is selected as its conversation's root without
