@@ -37,6 +37,9 @@ function workspace(
   };
   context.value = {
     session: {
+      project: { id: 'project_one' },
+      nonce: 'session',
+      instanceId: 'instance_one',
       api,
       actions,
       controller: new AbortController(),
@@ -48,8 +51,8 @@ function workspace(
   };
   return api;
 }
-function render(value: React.ReactNode) {
-  return renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>{value}</QueryClientProvider>);
+function render(value: React.ReactNode, client = new QueryClient()) {
+  return renderToStaticMarkup(<QueryClientProvider client={client}>{value}</QueryClientProvider>);
 }
 const item: InboxItem = {
   kind: 'report',
@@ -309,7 +312,16 @@ describe('explicit browser actions', () => {
       )
       .catch(() => {});
     workspace(true, 'worker_one', actions);
-    const html = render(<MessageComposer worker={composing} />);
+    const client = new QueryClient();
+    const show = (id: string) => {
+      client.setQueryData(['fc', 'session', 'instance_one', 'project_one', 'computers'], {
+        items: [{ codex: { held: true }, hold_until: Math.floor(Date.now() / 1000) + 60, waiting_workers: [id] }],
+      });
+      return render(<MessageComposer worker={composing} />, client);
+    };
+    expect(show('worker_one')).not.toContain('Codex is out of usage');
+    const html = show('worker_two');
+    expect(html).toContain('Codex is out of usage');
     expect(html).toContain('Retry exact send');
     expect(html).toContain('Exact &lt;script&gt;literal&lt;/script&gt;');
     expect(html).toContain('disabled=""');

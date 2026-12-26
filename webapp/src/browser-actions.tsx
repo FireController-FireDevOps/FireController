@@ -430,6 +430,7 @@ export function MessageComposer({
   )
     return null;
   const input = action.retained?.input;
+  const destination = input?.recipient ?? (replyRecipient || recipient);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     void action.run({ worker, recipient: replyRecipient || recipient, body, replyTo: reply?.id ?? '' });
@@ -447,9 +448,7 @@ export function MessageComposer({
       )}
       {(expanded || open || action.locked) && (
         <form className="browser-action-form" data-browser-draft onSubmit={submit}>
-          {(replyRecipient || input?.recipient || recipient) && (
-            <CodexWait worker={replyRecipient || input?.recipient || recipient} />
-          )}
+          {destination && <CodexWait worker={destination} />}
           <p className="field-note">The worker who gets this sees it as {sender.name}’s own words.</p>
           {!reply && (
             <label>
