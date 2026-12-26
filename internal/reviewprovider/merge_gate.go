@@ -73,7 +73,7 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 		return inventory, nil
 	}
 
-	if err = g.collectCIBodyWithResults(ctx, candidate, &out, &stage, read); err != nil || out.State != "satisfied" {
+	if err = g.collectCIBodyWithGateContext(ctx, candidate, &out, &stage, read, gateContext); err != nil || out.State != "satisfied" {
 		return out, err
 	}
 

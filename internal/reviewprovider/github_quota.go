@@ -258,7 +258,18 @@ func recordCoreLimit(timing RetryTimingEvidence) {
 	coreLimit.Lock()
 	defer coreLimit.Unlock()
 	if !coreLimit.until.After(timing.ObservedAt) {
-		coreLimit.since = timing.ObservedAt // A new episode.
+		// A separate later episode replaces the previous interval.
+		coreLimit.since, coreLimit.until = timing.ObservedAt, timing.NotBefore
+		return
+	}
+	// A delayed observation of a disjoint older episode cannot alter the
+	// current one. Concurrent observations with overlapping intervals may
+	// arrive in either order; retain the earliest start and latest reset.
+	if !timing.NotBefore.After(coreLimit.since) {
+		return
+	}
+	if timing.ObservedAt.Before(coreLimit.since) {
+		coreLimit.since = timing.ObservedAt
 	}
 	if timing.NotBefore.After(coreLimit.until) {
 		coreLimit.until = timing.NotBefore

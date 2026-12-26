@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -319,6 +320,135 @@ func TestScheduleSettledMissingWorkflowRequiresLiveAccess(t *testing.T) {
 			}
 			if repos.Load() != 2 || workflows.Load() != 2 || lists.Load() != tc.listCalls {
 				t.Fatalf("wrong witness calls: repo %d workflow %d list %d", repos.Load(), workflows.Load(), lists.Load())
+			}
+		})
+	}
+}
+
+func TestScheduledEmptyRunsRequireFreshRepositoryIdentity(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, body string
+			status     int
+			ok         bool
+		}{
+			{"matching", `{"id":20,"full_name":"owner/repo","default_branch":"develop"}`, 200, true},
+			{"replacement", `{"id":21,"full_name":"owner/repo","default_branch":"develop"}`, 200, false},
+			{"wrong-name", `{"id":20,"full_name":"owner/other","default_branch":"develop"}`, 200, false},
+			{"inaccessible", `{}`, 404, false},
+		} {
+			t.Run(map[bool]string{false: "scheduled", true: "manual"}[manual]+"/"+tc.name, func(t *testing.T) {
+				var repos, runs, workflows atomic.Int64
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/repos/owner/repo":
+						repos.Add(1)
+						if r.Header.Get("If-None-Match") != "" {
+							t.Error("identity was conditional")
+						}
+						w.Header().Set("ETag", `"identity"`)
+						w.WriteHeader(tc.status)
+						_, _ = w.Write([]byte(tc.body))
+					case "/repos/owner/repo/actions/workflows/nightly.yml":
+						workflows.Add(1)
+						_, _ = w.Write([]byte(`{"state":"active"}`))
+					case "/repos/owner/repo/actions/runs", "/repos/owner/repo/actions/workflows/nightly.yml/runs":
+						runs.Add(1)
+						_, _ = w.Write([]byte(`{"total_count":0,"workflow_runs":[]}`))
+					default:
+						t.Error("unexpected read", r.URL)
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				g := testGitHub(server, "token")
+				for range 2 {
+					var err error
+					if manual {
+						var settled bool
+						settled, err = g.ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "nightly.yml", time.Now())
+						if settled {
+							t.Fatal("empty manual runs settled failure")
+						}
+					} else {
+						var page ScheduledRunPage
+						page, err = g.ScheduledRuns(t.Context(), "owner/repo", 20, "develop")
+						if page.Complete != tc.ok || len(page.Runs) != 0 {
+							t.Fatalf("empty page complete=%t want %t", page.Complete, tc.ok)
+						}
+					}
+					if (err == nil) != tc.ok {
+						t.Fatalf("identity mismatch not preserved: %v", err)
+					}
+					if !tc.ok && tc.status == 200 && !hasCode(err, "provider_invalid_response") {
+						t.Fatalf("identity error: %v", err)
+					}
+					if tc.status == 404 {
+						if failure, ok := err.(*Error); !ok || failure.Status != 404 {
+							t.Fatalf("provider error: %v", err)
+						}
+					}
+				}
+				wantWorkflows := int64(0)
+				if manual {
+					wantWorkflows = 2
+				}
+				if repos.Load() != 2 || runs.Load() != 2 || workflows.Load() != wantWorkflows {
+					t.Fatalf("reads repo=%d runs=%d workflows=%d", repos.Load(), runs.Load(), workflows.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestScheduledRunsLongWorkflowAndUnknownRows(t *testing.T) {
+	const base = "/repos/owner/repo/actions/"
+	const branch = "develop"
+	longFile := strings.Repeat("a", 97) + ".yml"   // 101 bytes, beyond the old cap.
+	maxFile := strings.Repeat("é", 125) + "a.yaml" // 256 bytes, over the bound.
+	maxValid := strings.Repeat("é", 125) + ".yaml" // 255 UTF-8 bytes.
+	failed := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	row := func(path, event, conclusion string, at time.Time) map[string]any {
+		return map[string]any{"run_number": 7, "path": path, "head_branch": branch, "event": event, "status": "completed", "conclusion": conclusion, "created_at": at.Format(time.RFC3339), "html_url": "https://github.example/run", "repository": map[string]any{"id": 20}}
+	}
+	for _, tc := range []struct {
+		name, extra string
+		complete    bool
+	}{
+		{"all-supported", "", true},
+		{"too-long", workflowDirectory + maxFile, false},
+		{"ambiguous-or-malformed", workflowDirectory + "sub/unsafe.yml", false},
+		{"non-file", "dynamic/other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case base + "runs":
+					rows := []map[string]any{row(workflowDirectory+longFile+"@refs/heads/"+branch, "schedule", "failure", failed), row(workflowDirectory+maxValid, "schedule", "failure", failed)}
+					if tc.extra != "" {
+						rows = append(rows, row(tc.extra, "schedule", "failure", failed))
+					}
+					_ = json.NewEncoder(w).Encode(headRunEnvelope(rows, len(rows)))
+				case base + "workflows/" + longFile:
+					_ = json.NewEncoder(w).Encode(map[string]any{"state": "active"})
+				case base + "workflows/" + longFile + "/runs":
+					_ = json.NewEncoder(w).Encode(headRunEnvelope([]map[string]any{row(workflowDirectory+longFile, "workflow_dispatch", "success", failed.Add(time.Hour))}, 1))
+				default:
+					t.Error("unexpected path", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			g := testGitHub(server, "token")
+			page, err := g.ScheduledRuns(t.Context(), "owner/repo", 20, branch)
+			if err != nil || page.Complete != tc.complete || len(page.Runs) != 2 || page.Runs[0].File != longFile || page.Runs[1].File != maxValid {
+				t.Fatalf("page=%+v err=%v", page, err)
+			}
+			if settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, branch, longFile, failed); err != nil || !settled {
+				t.Fatalf("long workflow settlement=%t err=%v", settled, err)
+			}
+			if settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, branch, maxFile, failed); settled || !hasCode(err, "provider_invalid_response") {
+				t.Fatalf("unsupported selector=%t err=%v", settled, err)
 			}
 		})
 	}

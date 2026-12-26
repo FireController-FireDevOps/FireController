@@ -1,4 +1,5 @@
 import contextlib
+from functools import partial
 import importlib.util
 import inspect
 import io
@@ -214,6 +215,9 @@ class PlanTests(unittest.TestCase):
                 GO.refresh(output, runs=1, shards=2)
             self.assertIn("develop runs: 2", message.getvalue())
             self.assertEqual(GO.load_durations(output)[GO.MODULE + "/internal/core"]["seconds"], 20)
+            source = json.loads(output.read_text())["source"]
+            self.assertIn(f"2 attempt 3 ({sha})", source)
+            self.assertNotIn("1 attempt 2", source)
 
     def test_complete_timing_files_require_each_shard_terminal_package(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -312,6 +316,7 @@ class SelectionTests(unittest.TestCase):
     def setUp(self):
         # Scope and shallow-worktree routines issue Git commands in-process.
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         patcher = mock.patch.dict(os.environ, env, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -731,6 +736,8 @@ class LocalRunnerSafetyTests(unittest.TestCase):
                 (named + [event("run", "TestExited"), terminal], 1, []),
                 (named + [event("output", Output="panic: fixture"), terminal], 1, []),
                 (named + [event("output", Output="WARNING: DATA RACE"), terminal], 1, []),
+                (named + [event("output", Output="signal: killed\n"), terminal], 1, []),
+                (named + [event("output", Output="signal: terminated\n"), terminal], 1, []),
                 (named + [terminal], 2, []),
                 (named + [terminal, event("output", Output="late")], 1, []),
                 (named + [{**terminal, "Package": P + "other"}], 1, []),
@@ -836,6 +843,38 @@ class LocalRunnerCancellationTests(unittest.TestCase):
             ready, calls = root / "ready", root / "calls"
             lock = root / "machine.lock"
             grandchild = root / "grandchild-ready"
+            cleanup_started, cleanup_release = root / "cleanup-started", root / "cleanup-release"
+            probe = root / "cleanup-probe.py"
+            # Instrument only the test process. Pause after the real TERM
+            # signal in _stop_owned, then let the real bounded group cleanup
+            # continue. A slow test scheduler cannot race the 2s grace.
+            probe.write_text(f"""
+import runpy, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(SCRIPT.parent)!r})
+import machine_lock
+real_stop = machine_lock._stop_owned
+def gated_stop(child, signum):
+    real_signal = machine_lock._signal_owned_group
+    def gated_signal(owned, sig, **kwargs):
+        real_signal(owned, sig, **kwargs)
+        if owned is child and sig == signum:
+            Path({str(cleanup_started)!r}).touch()
+            deadline = time.monotonic() + 30
+            while not Path({str(cleanup_release)!r}).exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+    machine_lock._signal_owned_group = gated_signal
+    try:
+        real_stop(child, signum)
+    finally:
+        machine_lock._signal_owned_group = real_signal
+mode, args = sys.argv[1], sys.argv[2:]
+machine_lock._stop_owned = gated_stop
+if mode == "inherited":
+    sys.exit(machine_lock.main(args))
+sys.argv = args
+runpy.run_path(args[0], run_name="__main__")
+""")
             # Only this synthetic workload owns the child. It ignores TERM
             # to force the actual group cleanup rather than the happy path.
             packages = GO.MODULE + "/fixture/a\n" + GO.MODULE + "/fixture/b"
@@ -851,23 +890,25 @@ with open({str(calls)!r}, "a") as log:
     log.write(("build" if build else "worker") + "\n")
 if build != {mode == "build"!r}:
     sys.exit(0)
-p = subprocess.Popen([sys.executable, "-c", "import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready=Path({str(grandchild)!r}); pending=ready.with_suffix('.tmp'); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(12)"])
+p = subprocess.Popen([sys.executable, "-c", "import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready=Path({str(grandchild)!r}); pending=ready.with_suffix('.tmp'); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(60)"])
 while not Path({str(grandchild)!r}).exists():
     time.sleep(.01)
 ready = Path({str(ready)!r})
 ready_temp = ready.with_suffix(".tmp")
 ready_temp.write_text(json.dumps([os.getpid(), os.getpgid(0), p.pid]))
 ready_temp.replace(ready)
-time.sleep(12)
+time.sleep(60)
 """)
             fake.chmod(0o700)
             env = {k: v for k, v in os.environ.items() if k not in {
                 "CI", "FIRECONTROLLER_MACHINE_LOCK", "FIRECONTROLLER_MACHINE_LOCK_HOLDER",
                 "HEAVY_JOB_RUNNER"}}
             env.update(GO=str(fake), FIRECONTROLLER_MACHINE_LOCK_PATH=str(lock))
-            command = [sys.executable, str(SCRIPT), "run", "--no-race", "--jobs=1", "--disk-temp"]
+            args = [str(SCRIPT), "run", "--no-race", "--jobs=1", "--disk-temp"]
             if inherited:
-                command = [sys.executable, str(SCRIPT.with_name("machine_lock.py")), "run", "--", *command]
+                command = [sys.executable, str(probe), "inherited", "run", "--", sys.executable, *args]
+            else:
+                command = [sys.executable, str(probe), "direct", *args]
             child = subprocess.Popen(command, env=env, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 deadline = time.monotonic() + 5
@@ -878,9 +919,16 @@ time.sleep(12)
                 self.assertNotEqual(pgid, os.getpgrp(), "fixture joined the invoking test's group")
                 self.assertEqual(leader == pgid, not inherited, "nested workload escaped its wrapper group")
                 child.send_signal(signal.SIGTERM)
+                deadline = time.monotonic() + 10
+                while not cleanup_started.exists() and child.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(cleanup_started.exists(), "actual owned cleanup never reached its synchronized TERM gate")
+                descendant_state = Path(f"/proc/{descendant}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                self.assertNotEqual(descendant_state, "Z", "cleanup gate did not retain the live TERM-resistant descendant")
                 with lock.open("a+") as handle:
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    cleanup_release.touch()
                     stdout, stderr = child.communicate(timeout=8)
                     self.assertEqual(child.returncode, 128 + signal.SIGTERM, (stdout, stderr))
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -890,6 +938,7 @@ time.sleep(12)
                                      "owned descendant still alive after the lock released")
                 self.assertEqual(calls.read_text().splitlines(), ["build"] if mode == "build" else ["build", "worker"])
             finally:
+                cleanup_release.touch()
                 if child.poll() is None:
                     child.send_signal(signal.SIGTERM)
                     try:
@@ -898,7 +947,7 @@ time.sleep(12)
                         # Only the spawned runner, and fixture children have
                         # their own short natural bound even on test failure.
                         child.kill()
-                        child.communicate(timeout=15)
+                        child.communicate(timeout=65)
 
 
 GO_BIN = shutil.which(os.environ.get("GO", "go"))
@@ -944,9 +993,11 @@ class RunEndToEndTests(unittest.TestCase):
         self.out.mkdir()
         env = {"FIRECONTROLLER_MACHINE_LOCK": "off", "FC_FIXTURE_TMP_OUT": str(self.out), "GO": GO_BIN, "GOFLAGS": "-mod=mod"}
         env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI" and not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         for patcher in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(GO, "ROOT", self.module),
                         mock.patch.object(GO, "PREFIX", "example.com/fixture/"), mock.patch.object(GO, "SHM", self.shm),
-                        mock.patch.object(GO, "SHM_MIN_FREE", 0), mock.patch.object(GO, "clean_stale_temp", lambda *a, **k: 0)):
+                        mock.patch.object(GO, "TempPlacement", partial(GO.TempPlacement, min_free=0)),
+                        mock.patch.object(GO, "clean_stale_temp", lambda *a, **k: 0)):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -958,10 +1009,11 @@ class RunEndToEndTests(unittest.TestCase):
 
     def test_passing_run_uses_tmpfs_records_and_cleans_up(self):
         durations, logs = self.root / "durations.json", self.root / "logs"
-        code, output = self.main("run", "--no-race", "--jobs", "2", "--packages", "./pass/...",
+        shutil.rmtree(self.module / "fail")
+        code, output = self.main("run", "--race", "--jobs", "2",
                                  "--durations", str(durations), "--record", "--keep-logs", str(logs))
         self.assertEqual(code, 0, output)
-        self.assertIn("plain tests: 1 calls passed, 0 failed", output)
+        self.assertIn("race tests: 1 calls passed, 0 failed", output)
         used = Path((self.out / "pass").read_text())
         self.assertEqual(used.parent.parent, self.shm, "test temp files were not placed on the tmpfs directory")
         self.assertEqual(list(self.shm.iterdir()), [], "the run's tmpfs directory was not removed")
@@ -1073,10 +1125,48 @@ func TestAbnormalExit(t *testing.T) {{ os.Exit(1) }}
         self.assertNotIn("flaky retry", output)
         self.assertNotIn("FAIL  retry", output)
 
+    def test_named_failure_followed_by_signal_cannot_retry_to_green(self):
+        broken = self.module / "killed"
+        broken.mkdir()
+        marker = self.root / "named-failed"
+        (broken / "fixture_test.go").write_text(f"""package killed
+
+import (
+    "os"
+    "testing"
+)
+
+func TestNamedFailure(t *testing.T) {{
+    if _, err := os.Stat({json.dumps(str(marker))}); err != nil {{
+        if err := os.WriteFile({json.dumps(str(marker))}, nil, 0o600); err != nil {{
+            t.Fatal(err)
+        }}
+        t.Fatal("named failure")
+    }}
+}}
+func TestMain(m *testing.M) {{
+    code := m.Run()
+    if code != 0 {{
+        // Only terminate this disposable test binary, never another process.
+        self, err := os.FindProcess(os.Getpid())
+        if err != nil {{ panic(err) }}
+        if err := self.Signal(os.Kill); err != nil {{ panic(err) }}
+    }}
+    os.Exit(code)
+}}
+""")
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./killed/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertTrue(marker.exists(), output)
+        self.assertIn("named failure", output)
+        self.assertIn("signal: killed", output)
+        self.assertNotIn("flaky retry", output)
+        self.assertNotIn("FAIL  retry", output)
+
     def test_retry_failed_reports_a_flaky_test_and_keeps_real_failures(self):
         flaky = self.module / "flaky"
         flaky.mkdir()
-        marker = self.root / "flaky-marker"
+        marker = self.root / "flaky's-marker"
         (flaky / "fixture_test.go").write_text(f"""package flaky
 
 import (
@@ -1085,12 +1175,14 @@ import (
 )
 
 func TestFlakyOnce(t *testing.T) {{
-	if _, err := os.Stat({str(marker)!r}); err != nil {{
-		_ = os.WriteFile({str(marker)!r}, nil, 0o600)
+	if _, err := os.Stat({json.dumps(str(marker))}); err != nil {{
+		if err := os.WriteFile({json.dumps(str(marker))}, nil, 0o600); err != nil {{
+			t.Fatal(err)
+		}}
 		t.Fatal("first run fails")
 	}}
 }}
-""".replace("'", '"'))
+""")
         code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--retry-failed", "--disk-temp")
         self.assertEqual(code, 0, output)
         self.assertIn("flaky retry flaky TestFlakyOnce", output)
@@ -1101,6 +1193,7 @@ func TestFlakyOnce(t *testing.T) {{
         self.assertEqual(code, 1, output)
         self.assertIn("FAIL  retry fail TestFail", output)
         self.assertIn("0 calls passed, 1 failed", output)
+        self.assertTrue(marker.exists(), "Go used a different marker path")
         marker.unlink()
         code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--disk-temp")
         self.assertEqual(code, 1, output)

@@ -392,9 +392,9 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			break
 		}
 	}
-	// A commit status identifies its App only through its creator, the App's
-	// bot account. Otherwise even a successful status needs its own current
-	// App-bound check/workflow proof first.
+	// A commit status may carry separately established App identity. A REST
+	// creator login alone is insufficient; otherwise even a successful status
+	// needs its own current App-bound check/workflow proof first.
 	status, hasStatus := facts.statuses[required.Context]
 	appStatus := hasStatus && required.AppID > 0 && status.AppID == required.AppID
 	if !retainedStatusOrigin && required.AppID > 0 && count == 0 && out.State == "satisfied" && !appStatus {

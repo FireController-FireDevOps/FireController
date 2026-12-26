@@ -262,6 +262,12 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("unscoped Actions query", r.URL.String())
 		}
 		rows := []map[string]any{f.run(50, head), f.run(60, head)}
+		if f.mode == "rerun_before_numbered_jobs" || f.mode == "rerun_after_direct_witness" {
+			rows[0]["run_attempt"] = 1
+			if headWalk > 1 {
+				rows[0]["run_attempt"], rows[0]["status"], rows[0]["conclusion"] = 2, "in_progress", nil
+			}
+		}
 		if f.mode == "newer_pending" {
 			rows = append(rows, f.run(51, head))
 		}
@@ -304,8 +310,19 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(parts) == 1 {
 			body = f.run(id, head)
+			if f.mode == "rerun_before_numbered_jobs" {
+				body.(map[string]any)["run_attempt"], body.(map[string]any)["status"], body.(map[string]any)["conclusion"] = 2, "in_progress", nil
+			} else if f.mode == "rerun_after_direct_witness" {
+				body.(map[string]any)["run_attempt"] = 1
+			}
 		} else if len(parts) == 4 && parts[1] == "attempts" && parts[3] == "jobs" {
 			job := actionsJobFixture(70)
+			if f.mode == "rerun_before_numbered_jobs" || f.mode == "rerun_after_direct_witness" {
+				if parts[2] != "1" {
+					f.t.Error("old discovery did not select exact numbered attempt", r.URL.Path)
+				}
+				job["run_attempt"] = 1
+			}
 			job["head_sha"] = head
 			if id == 51 {
 				job["id"], job["run_id"], job["check_run_url"], job["status"], job["conclusion"], job["started_at"], job["completed_at"] = 72, 51, "https://api.github.com/repos/owner/repo/check-runs/1072", "queued", nil, nil, nil
@@ -430,6 +447,45 @@ func TestObserveRequiredCIIncompleteAndMovingFactsNeverReturnStaleGreen(t *testi
 			}
 			if err != nil && strings.Contains(err.Error(), "PRIVATE_") {
 				t.Fatal("unsafe provider error", err)
+			}
+		})
+	}
+}
+
+func TestObserveRequiredCIDiscoveredAttemptCannotCreditOldJobsAfterRerun(t *testing.T) {
+	for _, mode := range []string{"rerun_before_numbered_jobs", "rerun_after_direct_witness"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newCIObservationFixture(t, mode)
+			got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+			if err != nil || got.State != "unproven" || len(got.Attempts) != 1 {
+				t.Fatalf("rerun gained stale CI credit: %+v %v", got, err)
+			}
+			attempt := got.Attempts[0]
+			paths, counts := f.snapshot()
+			oldJobs := actionsCurrentPath + "/attempts/1/jobs"
+			if counts[oldJobs] != 1 || counts[actionsCurrentPath] != 1 {
+				t.Fatalf("did not exercise inventory-initial optimization and final direct read: %v", paths)
+			}
+			var jobsIdx, directIdx int = -1, -1
+			for i, path := range paths {
+				if strings.HasPrefix(path, oldJobs+"?") {
+					jobsIdx = i
+				}
+				if strings.TrimSuffix(path, "?") == actionsCurrentPath {
+					directIdx = i
+				}
+			}
+			if jobsIdx < 0 || directIdx <= jobsIdx {
+				t.Fatalf("unexpected witness order: %v", paths)
+			}
+			if mode == "rerun_before_numbered_jobs" {
+				if attempt.State != "unproven" || attempt.Reason != "ci_attempt_changed" || len(attempt.Jobs) != 0 || got.Assessment.State != "unproven" {
+					t.Fatalf("changed direct witness accepted old jobs: %+v %+v", attempt, got.Assessment)
+				}
+			} else {
+				if attempt.State != "complete" || attempt.RunAttempt != 1 || got.Assessment.State != "satisfied" || got.Reason != "ci_observation_changed" || counts[actionsRunsPath] < 2 {
+					t.Fatalf("final Actions inventory did not downgrade provisional old attempt: %+v", got)
+				}
 			}
 		})
 	}

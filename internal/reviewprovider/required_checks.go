@@ -221,6 +221,11 @@ const initialAuthorityEntries = 256
 // initialRequiredCheckAuthority returns a recent complete authority for the
 // branch, or reads it live.
 func (g *GitHub) initialRequiredCheckAuthority(ctx context.Context, repository, branch string) (RequiredCheckAuthority, error) {
+	// A retained authority is only a read optimization, not permission to
+	// classify a collection after its caller has already canceled.
+	if ctx == nil || ctx.Err() != nil {
+		return g.RequiredCheckAuthority(ctx, repository, branch)
+	}
 	if g != nil {
 		g.authorityMu.Lock()
 		cached, ok := g.authority[repository+"\x00"+branch]
@@ -228,6 +233,9 @@ func (g *GitHub) initialRequiredCheckAuthority(ctx context.Context, repository, 
 		age := time.Since(cached.ObservedAt)
 		if ok && age >= 0 && age <= g.authorityReuse {
 			cached.Checks = slices.Clone(cached.Checks)
+			if ctx.Err() != nil {
+				return g.RequiredCheckAuthority(ctx, repository, branch)
+			}
 			return cached, nil
 		}
 	}
@@ -241,7 +249,7 @@ func (g *GitHub) requiredCheckAuthority(ctx context.Context, repository, branch 
 	}
 	result.Repository, result.Branch = repository, branch
 	if ctx == nil || ctx.Err() != nil {
-		return result, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
+		return result, providerTransportError(ctx, nil, false)
 	}
 	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
 		return result, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
@@ -281,7 +289,7 @@ func (g *GitHub) requiredCheckAuthority(ctx context.Context, repository, branch 
 		return result, err
 	}
 	if ctx.Err() != nil {
-		return result, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
+		return result, providerTransportError(ctx, nil, false)
 	}
 	result.ObservedAt = time.Now().UTC()
 	checks := make(map[RequiredCheck]struct{})

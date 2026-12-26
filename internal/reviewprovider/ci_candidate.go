@@ -115,10 +115,17 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 	path := "/repos/" + repository + "/pulls/" + strconv.FormatInt(number, 10)
 	var first githubCIPull
 	var readErr error
-	if data, ok := takePullRead(ctx, path); ok {
+	if ctx.Err() != nil {
+		// Shared reads must not turn an already-canceled request into an
+		// ordinary identity mismatch or consume another caller's one-use proof.
+		readErr = providerTransportError(ctx, nil, false)
+	} else if data, ok := takePullRead(ctx, path); ok {
 		budget.bytes += len(data)
 		if budget.bytes > githubMaxAggregate || decodeProviderJSON(data, &first) != nil {
 			readErr = invalidResponse(false, 200)
+		}
+		if ctx.Err() != nil {
+			readErr = providerTransportError(ctx, nil, false)
 		}
 	} else {
 		_, readErr = g.actionsRead(ctx, path, nil, budget, &first)

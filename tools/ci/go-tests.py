@@ -85,7 +85,7 @@ def declared_tests(package):
     return names
 
 
-def units_for(packages, durations, bins, declared=declared_tests):
+def units_for(packages, durations, bins, declared=declared_tests, package_skip=None):
     """Return planning units: whole packages, or one test of a split package.
 
     A package is split when it alone would take more than half a bin. Its
@@ -96,6 +96,7 @@ def units_for(packages, durations, bins, declared=declared_tests):
     remainder unit still runs every test neither list names, so nothing is
     left out.
     """
+    package_skip = package_skip or {}
     total = sum(durations.get(p, {}).get("seconds", UNKNOWN_PACKAGE_SECONDS) for p in packages)
     target = total / bins
     units = []
@@ -107,10 +108,11 @@ def units_for(packages, durations, bins, declared=declared_tests):
             for name, seconds in record["tests"].items():
                 units.append({"package": package, "test": name, "seconds": seconds})
             mean = max(sum(record["tests"].values()) / len(record["tests"]), UNKNOWN_TESTS_SECONDS)
-            new = sorted(declared(package) - set(record["tests"]))
+            excluded = set(package_skip.get(package, ()))
+            new = sorted(declared(package) - set(record["tests"]) - excluded)
             for name in new:
                 units.append({"package": package, "test": name, "seconds": mean})
-            units.append({"package": package, "remainder": sorted(set(record["tests"]).union(new)), "seconds": UNKNOWN_TESTS_SECONDS})
+            units.append({"package": package, "remainder": sorted(set(record["tests"]).union(new, excluded)), "seconds": UNKNOWN_TESTS_SECONDS})
         else:
             units.append({"package": package, "seconds": record["seconds"]})
     return units
@@ -378,7 +380,7 @@ def retryable_failed_tests(log, package, code):
             terminal = True
         elif action == "output":
             output = event.get("Output", "")
-            if not isinstance(output, str) or re.search(r"(?m)^(?:panic:|fatal error:|WARNING: DATA RACE|runtime:|exit status [2-9][0-9]*\b)", output):
+            if not isinstance(output, str) or re.search(r"(?m)^(?:panic:|fatal error:|WARNING: DATA RACE|runtime:|signal:|exit status [2-9][0-9]*\b)", output):
                 return []
         elif action not in ("pause", "cont", "bench"):
             return []
@@ -420,7 +422,7 @@ def observe(log_dir):
     return observed
 
 
-def record(log_dirs, path=DURATIONS, replace=False):
+def record(log_dirs, path=DURATIONS, replace=False, source="Manually supplied Go test JSON logs (mode and scope unverified); unobserved timing hints retained"):
     """Merge top-level test and package durations from JSON logs into the file.
 
     Each directory holds one run's logs. With several runs, each test and
@@ -435,6 +437,7 @@ def record(log_dirs, path=DURATIONS, replace=False):
     except FileNotFoundError:
         existing = {"packages": {}}
     packages = existing.setdefault("packages", {})
+    before = json.dumps(packages, sort_keys=True)
     runs = [observe(d) for d in log_dirs]
     for package in sorted(set().union(*runs)):
         seen = [run[package] for run in runs if package in run]
@@ -450,6 +453,10 @@ def record(log_dirs, path=DURATIONS, replace=False):
         current["seconds"] = round(max(calls, sum(current["tests"].values())), 2)
         current["tests"] = dict(sorted(current["tests"].items()))
     existing["packages"] = dict(sorted(packages.items()))
+    if before != json.dumps(packages, sort_keys=True):
+        existing["source"] = source
+        # The previous source/supplement described different measured values.
+        existing.pop("supplement", None)
     Path(path).write_text(json.dumps(existing, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -478,7 +485,7 @@ def refresh(path=DURATIONS, runs=6, shards=12, repository=PREFIX.removeprefix("g
         ["gh", "api", f"repos/{repository}/actions/workflows/ci.yml/runs?branch=develop&event=push&status=success&per_page=30"],
         check=True, capture_output=True, text=True).stdout)
     with tempfile.TemporaryDirectory(prefix="fc-race-durations-") as directory:
-        used = []
+        used, witnesses = [], []
         for run in listing["workflow_runs"]:
             run_id, attempt, sha = run.get("id"), run.get("run_attempt"), run.get("head_sha")
             if (not isinstance(run_id, int) or run_id < 1 or not isinstance(attempt, int) or attempt < 1
@@ -499,11 +506,12 @@ def refresh(path=DURATIONS, runs=6, shards=12, repository=PREFIX.removeprefix("g
                 except ValueError:
                     continue
                 used.append(target)
+                witnesses.append(f"{run_id} attempt {attempt} ({sha})")
             if len(used) == runs:
                 break
         if not used:
             raise SystemExit("no successful develop run with a full set of race timings")
-        record(used, path, replace=True)
+        record(used, path, replace=True, source="Median of verified successful develop push race timing artifacts: " + "; ".join(witnesses) + "; unobserved package timing hints retained")
     print(f"recorded the median of {len(used)} develop runs: " + " ".join(p.name for p in used))
 
 
@@ -615,6 +623,11 @@ def main():
     skip = [name for name in args.skip.split("|") if name]
     if any(not NAME.fullmatch(name) for name in skip):
         parser.error("--skip takes exact top-level test names")
+    if args.command == "run" and args.record and (
+            not args.race or args.shards != 1
+            or args.run != "." or skip or args.changed_since or args.predeploy_base
+            or args.cache or args.retry_failed):
+        parser.error("--record requires a full, unfiltered, unsharded fresh race run of selected packages without retry")
     if args.predeploy_base and (args.changed_since or args.run != "." or args.shards != 1):
         parser.error("--predeploy-base excludes --changed-since, --run and sharding")
     packages = go_packages(go, args.packages.split(), race=args.race)
@@ -635,7 +648,7 @@ def main():
         if not packages and not extra_units:
             print("No Go tests for this half of check-predeploy")
             return 0
-    shard_units = pack(units_for(packages, durations, args.shards * jobs) + extra_units, args.shards)[args.shard]
+    shard_units = pack(units_for(packages, durations, args.shards * jobs, package_skip=package_skip) + extra_units, args.shards)[args.shard]
     workers = [invocations(units, skip, package_skip) for units in pack(shard_units, jobs)]
     if args.run != ".":
         workers = [[dict(call, run=args.run) for call in calls] for calls in workers]
@@ -818,7 +831,7 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None, own
     if owner and owner.status() is not None:
         return owner.status()
     if args.record and not failed and not flaky:
-        record(log_dir, args.durations)
+        record(log_dir, args.durations, source="Local fresh whole-package race run of selected packages; unobserved timing hints retained")
     if owner and owner.status() is not None:
         return owner.status()
     return 1 if failed else 0

@@ -123,6 +123,23 @@ func readMigrationSchemaState(ctx context.Context, dir string) (migrationSchemaS
 	return state, nil
 }
 
+// migrationQuickCheck distinguishes an interrupted query from an integrity
+// check that actually completed with a non-ok result. Keep driver diagnostics
+// and database values out of the operator-facing response.
+func migrationQuickCheck(ctx context.Context, db *sql.DB) (string, error) {
+	var check string
+	if err := db.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&check); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return "", core.NormalizeStorageError(err)
+	}
+	if check != "ok" {
+		return "", core.Fail("storage_unavailable", "The migrated database failed its integrity check.", 500)
+	}
+	return check, nil
+}
+
 // runMigrateCommand rehearses the daemon's existing startup schema path on a
 // stopped data directory or isolated copy. It does not record a daemon boot,
 // resolve provider credentials, listen, or start workers.
@@ -213,9 +230,9 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 			return 3
 		}
 	}
-	var check string
-	if err = store.DB().QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&check); err != nil || check != "ok" {
-		diagnostic(stderr, "storage_unavailable", "The migrated database failed its integrity check.")
+	check, err := migrationQuickCheck(ctx, store.DB())
+	if err != nil {
+		diagnosticError(stderr, err)
 		return 3
 	}
 	after, err := readMigrationSchemaState(ctx, dir)

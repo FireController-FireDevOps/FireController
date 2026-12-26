@@ -72,11 +72,16 @@ def read_jobs(env: dict) -> list:
     if (not isinstance(jobs, list) or type(inventory.get('total_count')) is not int
             or inventory['total_count'] != len(jobs) or len(jobs) > 100
             or any(not isinstance(job, dict) or type(job.get('id')) is not int or job['id'] <= 0
-                   or job.get('run_id') != int(env['GITHUB_RUN_ID'])
-                   or job.get('run_attempt') != int(attempt) for job in jobs)
+                   or type(job.get('run_id')) is not int or job['run_id'] != int(env['GITHUB_RUN_ID'])
+                   or 'run_attempt' in job and (type(job['run_attempt']) is not int
+                                                or job['run_attempt'] != int(attempt)) for job in jobs)
             or len({job['id'] for job in jobs}) != len(jobs)):
         raise ValueError('incomplete or ambiguous attempt inventory')
-    return jobs
+    # The numbered endpoint establishes attempt identity where GitHub omits
+    # the optional job-level field. Do not infer it from an unscoped reader,
+    # mutate provider rows, or accept an explicitly contradictory value.
+    return [dict(job, run_attempt=int(attempt)) if 'run_attempt' not in job else job
+            for job in jobs]
 
 
 def stop(process: subprocess.Popen) -> None:
@@ -165,7 +170,10 @@ def main(argv: list) -> int:
     if len(argv) < 2 or argv[0] != '--':
         print(__doc__.strip().splitlines()[-1], file=sys.stderr)
         return 2
-    return run(argv[1:], dict(os.environ))
+    status = run(argv[1:], dict(os.environ))
+    # Popen reports signal exits as negative signal numbers; the shell
+    # contract for a signal-terminated child is 128 + signal.
+    return 128 - status if status < 0 else status
 
 
 if __name__ == '__main__':

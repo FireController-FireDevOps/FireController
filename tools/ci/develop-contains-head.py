@@ -17,15 +17,26 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 CONTEXT = 'Develop contains head'
 INTEGRATION = 'develop'
+RETRY_SECONDS = 5
 READ_ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
 
 
 def gh(*args: str) -> object:
     out = subprocess.run(['gh', 'api', *args], check=True, capture_output=True, text=True, timeout=45).stdout
     return json.loads(out) if out.strip() else None
+
+
+def read(*args: str) -> object:
+    """Read once more after a failure, so one bad answer can't turn a PR red."""
+    try:
+        return gh(*args)
+    except READ_ERRORS:
+        time.sleep(RETRY_SECONDS)
+        return gh(*args)
 
 
 def decide(base_ref: str, compare: dict | None) -> tuple[str, str]:
@@ -67,11 +78,11 @@ def groups(pages: list) -> dict[str, list[tuple[int, str, str]]]:
 
 
 def open_groups(repository: str) -> dict[str, list[tuple[int, str, str]]]:
-    return groups(gh('--paginate', '--slurp', f'repos/{repository}/pulls?state=open&per_page=100'))
+    return groups(read('--paginate', '--slurp', f'repos/{repository}/pulls?state=open&per_page=100'))
 
 
 def develop_pin(repository: str) -> str:
-    value = gh(f'repos/{repository}/git/ref/heads/{INTEGRATION}')
+    value = read(f'repos/{repository}/git/ref/heads/{INTEGRATION}')
     if (not isinstance(value, dict) or value.get('ref') != f'refs/heads/{INTEGRATION}'
             or not isinstance(value.get('object'), dict)
             or value['object'].get('type') != 'commit'
@@ -91,7 +102,7 @@ def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]]
     # branch requires actual ancestry. Pin develop before comparing.
     try:
         pin = develop_pin(repository)
-        compare = gh(f'repos/{repository}/compare/{head}...{pin}?per_page=1')
+        compare = read(f'repos/{repository}/compare/{head}...{pin}?per_page=1')
     except READ_ERRORS:
         return 'failure', 'could not verify develop contains this exact head', None
     if (not isinstance(compare, dict) or not isinstance(compare.get('base_commit'), dict)
@@ -136,7 +147,7 @@ def invalidate_heads(repository: str, heads: set[str], description: str) -> None
 
 
 def live_trigger(repository: str, number: int) -> tuple[tuple[int, str, str], str]:
-    pull = gh(f'repos/{repository}/pulls/{number}')
+    pull = read(f'repos/{repository}/pulls/{number}')
     identity = pull_identity(pull)
     state = pull.get('state')
     owner = pull.get('head', {}).get('repo')
@@ -173,7 +184,7 @@ def main(argv: list[str]) -> int:
             # a failed optional lookup suppress otherwise safe full scans.
             print("Could not verify the live trigger pull", file=sys.stderr)
     if args.pull is not None:
-        pull = gh(f'repos/{args.repository}/pulls/{args.pull}')
+        pull = read(f'repos/{args.repository}/pulls/{args.pull}')
         selected_state = pull.get('state')
         selected = pull_identity(pull)
         if selected[0] != args.pull or selected_state not in ('open', 'closed'):
@@ -222,6 +233,7 @@ def main(argv: list[str]) -> int:
         invalidate_heads(args.repository, uncertain, 'trigger pull changed or inventory incomplete')
         for head in uncertain:
             by_head.pop(head, None)
+    write_failed = False
     for head, pulls in sorted(by_head.items()):
         state, description, pin = evaluate_group(args.repository, head, pulls)
         if state == 'success':
@@ -233,11 +245,20 @@ def main(argv: list[str]) -> int:
                     state, description = 'failure', 'develop changed while checking this head'
             except READ_ERRORS:
                 state, description = 'failure', 'could not confirm current requirements for this head'
-        post(args.repository, head, state, description)
+        try:
+            post(args.repository, head, state, description)
+        except READ_ERRORS:
+            # Commit statuses are shared by head. One failed or uncertain
+            # POST must not leave every later head with its previous verdict.
+            # Never retry an uncertain mutation; leave this head for a later
+            # scan and keep the overall job observably failed.
+            write_failed = True
+            print(f"Could not update exact head {head[:12]}", file=sys.stderr)
+            continue
         for number, _, base in pulls:
             print(f"#{number} {head[:12]} into {base}: {state} ({description})")
     # The status carries the verdict; this job only fails on its own errors.
-    return int(bool(uncertain) or args.trigger_pull is not None and trigger is None)
+    return int(write_failed or bool(uncertain) or args.trigger_pull is not None and trigger is None)
 
 
 if __name__ == '__main__':

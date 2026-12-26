@@ -102,7 +102,15 @@ func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) CICandid
 	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || c.MergeBaseMismatch == nil {
 		return c
 	}
-	if same, err := g.SameMergeContent(ctx, c); err != nil || !same {
+	same, err := g.SameMergeContent(ctx, c)
+	if err != nil {
+		// A failed optional proof never credits the earlier merge. However,
+		// an account-level failure in a prepared batch must stop further I/O
+		// and retain the original backoff evidence, not become a mismatch.
+		noteCIBatchFailure(ctx, err)
+		return c
+	}
+	if !same {
 		return c
 	}
 	proven := PreviousBaseMerge(c)

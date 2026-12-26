@@ -15,7 +15,7 @@ PATTERN = (
 # Keep raw title spelling while scanning an escaped character as one unit.
 # A matching quote ends the literal only when it is not escaped.
 NAME = re.compile(
-    r"func (\w+)\(|def (test_\w+)|(?:it|test)(?:\.\w+\(.*?\))?\((['\"`])((?:\\[^\r\n]|(?!\3)[^\\\r\n])+)\3"
+    r"func (\w+)\(|def (test_\w*)|(?:it|test)(?:\.\w+\(.*?\))?\([ \t]*(['\"`])((?:\\[^\r\n]|(?!\3)[^\\\r\n])+)\3"
 )
 FILES = ("*_test.go", "*.py", "*.test.ts", "*.test.tsx")
 
