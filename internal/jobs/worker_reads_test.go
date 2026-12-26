@@ -38,8 +38,17 @@ func TestWorkerHistoryOnlyValidatesReturnedRows(t *testing.T) {
 	path := pausePath(p, w)
 	progressOK(t, a.call("PUT", path, token, "first", pauseRequest(0, true, "waiting")), 200)
 	progressOK(t, a.call("PUT", path, token, "second", pauseRequest(1, false, "")), 200)
-	// The older row exceeds the stored reason's allowed character set.
-	if _, err := a.store.DB().Exec("UPDATE worker_pause_history SET reason=char(1) WHERE worker_id=? AND revision=1", w); err != nil {
+	// Simulate a corrupt pause bit on the fixture's older row only.
+	if _, err := a.store.DB().Exec(`PRAGMA ignore_check_constraints=ON;
+		UPDATE worker_pause_history SET paused=2, reason='' WHERE revision=1;
+		PRAGMA ignore_check_constraints=OFF`); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", path, nil)
+	req.SetPathValue("project_id", p)
+	req.Header.Set("Authorization", "Bearer "+token)
+	scope, err := a.store.Scope(req, "read")
+	if err != nil {
 		t.Fatal(err)
 	}
 	history := path + "/history?limit=1"
@@ -47,7 +56,7 @@ func TestWorkerHistoryOnlyValidatesReturnedRows(t *testing.T) {
 	progressOK(t, first, 200)
 	var page pausePage
 	decodeResponse(t, first, &page)
-	if len(page.Items) != 1 || page.Items[0].Revision != 2 || !page.HasMore || page.Cursor == "" {
+	if len(page.Items) != 1 || page.Items[0].Revision != 2 || !page.HasMore || page.Cursor != a.store.Cursor(scope, "worker-pause:"+p+":"+w+":revision-desc", "2") {
 		t.Fatal(page)
 	}
 	primaryError(t, a.call("GET", history+"&cursor="+url.QueryEscape(page.Cursor), token, "", nil), 500, "storage_unavailable")
