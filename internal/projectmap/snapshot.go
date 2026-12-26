@@ -129,7 +129,13 @@ func validateJobHistory(ctx context.Context, tx *sql.Tx, project, job string) er
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT revision,COALESCE(workstream_id,''),workstream_title,job_revision,actor_id,created_at FROM job_workstream_history WHERE project_id=? AND job_id=? ORDER BY revision`, project, job)
+	// ValidateSnapshot has already checked every entry body in this transaction.
+	// Keep missing targets visible and check their kind without decoding them again.
+	rows, err := tx.QueryContext(ctx, `SELECT h.revision,COALESCE(h.workstream_id,''),h.workstream_title,
+		h.job_revision,h.actor_id,h.created_at,COALESCE(e.kind,'')
+		FROM job_workstream_history h LEFT JOIN project_map_entries e
+		ON e.project_id=h.project_id AND e.id=h.workstream_id
+		WHERE h.project_id=? AND h.job_id=? ORDER BY h.revision`, project, job)
 	if err != nil {
 		return err
 	}
@@ -138,20 +144,15 @@ func validateJobHistory(ctx context.Context, tx *sql.Tx, project, job string) er
 	var last JobWorkstreamHistory
 	for rows.Next() {
 		var h JobWorkstreamHistory
-		if err = rows.Scan(&h.Revision, &h.WorkstreamID, &h.WorkstreamTitle, &h.JobRevision, &h.ActorID, &h.CreatedAt); err != nil {
+		var kind string
+		if err = rows.Scan(&h.Revision, &h.WorkstreamID, &h.WorkstreamTitle, &h.JobRevision, &h.ActorID, &h.CreatedAt, &kind); err != nil {
 			return err
 		}
 		if count == current.Revision || h.Revision != count+1 || h.JobRevision < 1 || h.JobRevision > jobRev || h.JobRevision < last.JobRevision || !validAssociation(h.WorkstreamID, h.WorkstreamTitle) || !validID(h.ActorID) || !validStamp(h.CreatedAt) {
 			return unavailable()
 		}
-		if h.WorkstreamID != "" {
-			e, err := readEntry(ctx, tx, project, h.WorkstreamID)
-			if err != nil {
-				return unavailable()
-			}
-			if e.Kind != "workstream" {
-				return unavailable()
-			}
+		if h.WorkstreamID != "" && kind != "workstream" {
+			return unavailable()
 		}
 		if h.Revision == 1 && h.WorkstreamID == "" || h.Revision > 1 && last.WorkstreamID == h.WorkstreamID {
 			return unavailable()
