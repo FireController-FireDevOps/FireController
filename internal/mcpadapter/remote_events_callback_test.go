@@ -205,3 +205,24 @@ func TestAttentionDisplayDistinguishesReadinessUpdatesFromJobCount(t *testing.T)
 		})
 	}
 }
+
+func TestDeliveredPageRetriesOnlyThePositionWrite(t *testing.T) {
+	for _, failures := range []int{0, 1, 3, 4} {
+		calls, waits := 0, 0
+		ok := recordDeliveredPage(t.Context(), func() error {
+			calls++
+			if calls <= failures {
+				return errors.New("busy")
+			}
+			return nil
+		}, func(context.Context, time.Duration) bool { waits++; return true })
+		if ok != (failures < 4) || calls != min(failures+1, 4) || waits != min(failures, 3) {
+			t.Fatalf("after %d failures: ok=%t writes=%d waits=%d", failures, ok, calls, waits)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if recordDeliveredPage(ctx, func() error { return ctx.Err() }, sleepCtx) {
+		t.Fatal("cancelled write reported success")
+	}
+}

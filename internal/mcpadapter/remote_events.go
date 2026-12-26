@@ -486,8 +486,29 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 		if reminder {
 			remindedAt = lastDelivery
 		}
-		_ = d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head, remindedAt)
+		if !recordDeliveredPage(ctx, func() error {
+			return d.store.AdvanceConnectorEventSubscription(ctx, sub.ID, head, remindedAt)
+		}, sleepCtx) {
+			if ctx.Err() == nil {
+				slog.Warn("mcp_events_position_unconfirmed", "subscription", sub.ID)
+			}
+			return
+		}
 	}
+}
+
+// Another arrival can change the next batch and its event ID. Retry the
+// idempotent position write first, without sending the callback again.
+func recordDeliveredPage(ctx context.Context, advance func() error, sleep func(context.Context, time.Duration) bool) bool {
+	for _, delay := range [...]time.Duration{time.Second, 5 * time.Second, 30 * time.Second} {
+		if advance() == nil {
+			return true
+		}
+		if !sleep(ctx, delay) {
+			return false
+		}
+	}
+	return advance() == nil
 }
 
 // The storage page may be full even when self-authored activity makes the
