@@ -4,19 +4,27 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
-// A review operation either holds a round or is finished. The website shows
-// held rounds from the counts built on roundPendingStates, so a new state must
-// be placed on one side here before it can go unnoticed there.
-func TestEveryOperationStateHoldsARoundOrIsFinished(t *testing.T) {
-	finished := []string{"held", "failed", "completed", "cancelled", "rate_limited"}
+// A review operation holds a round, holds none but may still go on, or is
+// finished. The website shows held rounds from the counts built on
+// roundPendingStates, so a new state must be placed here before it can go
+// unnoticed there. A held operation is not finished while its Hosted reply wait
+// runs: the website names that one from the lane's reply_wait instead
+// (waitsForCodeRabbit in webapp/src/review-progress.ts).
+func TestEveryOperationStateHasItsPlaceInTheRounds(t *testing.T) {
+	mayGoOn := []string{"held"}
+	finished := []string{"failed", "completed", "cancelled", "rate_limited"}
+	if website, err := os.ReadFile("../../webapp/src/review-progress.ts"); err != nil || !strings.Contains(string(website), "c.reply_wait?.state === 'waiting'") {
+		t.Fatalf("the website no longer names a held request that waits for CodeRabbit: %v", err)
+	}
 	word := regexp.MustCompile(`[a-z_]+`)
-	placed := append(word.FindAllString(roundPendingStates, -1), finished...)
+	placed := slices.Concat(word.FindAllString(roundPendingStates, -1), mayGoOn, finished)
 	slices.Sort(placed)
 	if len(slices.Compact(slices.Clone(placed))) != len(placed) {
-		t.Fatalf("a state is both pending and finished: %v", placed)
+		t.Fatalf("a state has more than one place: %v", placed)
 	}
 	// These two lists refuse any operation whose state they don't name.
 	for path, pattern := range map[string]string{

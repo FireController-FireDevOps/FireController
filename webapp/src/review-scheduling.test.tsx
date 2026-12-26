@@ -401,6 +401,32 @@ describe('per-card Scheduling block', () => {
           });
           expect(parts.reduce((sum, part) => sum + parseInt(part, 10), 0)).toBe(pending);
         }
+    // Asked CodeRabbit whether a review may start: stored as held, outside
+    // pending, so the number still counts it.
+    const asking = {
+      ...held,
+      pending: 0,
+      pending_execution: 0,
+      reply_wait: {
+        operation_id: `review_operation_${'c'.repeat(32)}`,
+        attempt_id: `review_attempt_${'c'.repeat(32)}`,
+        state: 'waiting' as const,
+        checks: 1,
+        deadline_at: stamp,
+      },
+    };
+    expect(roundsStatusText(asking)).toBe('2 done, 1 waiting for CodeRabbit’s answer.');
+    expect(moreReviewsLabel(asking)).toBe('More reviews, including the 1 waiting for CodeRabbit’s answer');
+    expect(remainingGrant(asking).maximum).toBe('7');
+    expect(moreReviewsLabel({ ...asking, pending: 1, pending_adjudication: 1 })).toBe(
+      'More reviews after the 1 waiting for decisions, including the 1 waiting for CodeRabbit’s answer',
+    );
+    // Nothing is left for it, so the 0 can't include it; the line above still names it.
+    expect(moreReviewsLabel({ ...asking, maximum: 2 })).toBe('More reviews');
+    expect(roundsStatusText({ ...asking, closed: true })).toContain('1 waiting for CodeRabbit’s answer');
+    const answered = { ...asking, reply_wait: { ...asking.reply_wait, state: 'replied' as const } };
+    expect(roundsStatusText(answered)).toBe('2 done.');
+    expect(moreReviewsLabel(answered)).toBe('More reviews');
     expect(moreReviewsLabel({ ...held, pending: 0, pending_execution: 0 })).toBe('More reviews');
     expect(moreReviewsLabel()).toBe('More reviews');
     const full = { ...held, maximum: 3, wait };

@@ -20,6 +20,7 @@ import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRound
 import type { ReviewPullSummary } from './types';
 import {
   heldReviews,
+  waitsForCodeRabbit,
   roundProgressHasMore,
   roundProgressStop,
   roundProgressStopReason,
@@ -514,17 +515,24 @@ export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
   // Runs that hold no round, such as reviews from before the limit was set.
   const uncounted = runs === undefined ? 0 : runs - progress.used - awaiting;
   const parts = [`${progress.used} done`, ...heldReviews(progress)];
+  const asking = waitsForCodeRabbit(progress);
+  if (asking) parts.push(asking);
   if (uncounted > 0) parts.push(`${uncounted} earlier not counted`);
   if (progress.maximum_unbounded) parts.push('no limit');
   const stop = progress.configured ? roundProgressStopReason(progress) : 'No limit set yet';
   return `${stop ? `${stop}. ` : ''}${parts.join(', ')}.`;
 }
 
-/** What the number counts from: a review that is queued, running or undecided already has its round. */
+/**
+ * What the number counts from: a review that is queued, running or undecided
+ * already has its round, while one still waiting to be allowed is in the number.
+ */
 export function moreReviewsLabel(progress?: ReviewRoundProgress) {
-  const held = progress ? heldReviews(progress) : [];
-  if (!progress || !held.length) return 'More reviews';
-  return `More reviews after ${held.length === 1 ? `the ${held[0]}` : `those ${progress.pending}`}`;
+  if (!progress) return 'More reviews';
+  const held = heldReviews(progress);
+  const after = !held.length ? '' : ` after ${held.length === 1 ? `the ${held[0]}` : `those ${progress.pending}`}`;
+  const asking = roundProgressHasMore(progress) ? waitsForCodeRabbit(progress) : undefined;
+  return `More reviews${after}${asking ? `, including the ${asking}` : ''}`;
 }
 
 /** The early stop in one line, for its closed bar. */

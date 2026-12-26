@@ -162,9 +162,10 @@ function laneSummary(
     });
   let awaitingResult: { text: string } | undefined;
   if (value.pending_execution !== undefined && value.pending_adjudication !== undefined) {
-    if (!queued && !value.wait && value.pending_execution > 0) {
+    // A wait is named beside the lane's status, except on a closed lane.
+    if (!queued && (!value.wait || value.closed) && value.pending_execution > 0) {
       // queued_since names a request that no attempt has taken yet.
-      const unstarted = !!value.queued_since && !started;
+      const unstarted = (!!value.queued_since || !!value.wait) && !started;
       awaitingResult = { text: `${value.pending_execution} ${unstarted ? 'queued' : 'awaiting review result'}` };
       rest.push(awaitingResult);
     }
