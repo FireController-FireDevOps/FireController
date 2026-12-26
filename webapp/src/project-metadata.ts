@@ -188,6 +188,8 @@ export async function refreshProjectMetadata(
       'inbox',
       'thread',
       'my-questions',
+      'page-questions',
+      'review-queue-priority',
     ])
       add(domain);
     add('reviews', 'current');

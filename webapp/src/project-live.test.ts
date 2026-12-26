@@ -596,7 +596,11 @@ describe('live private project views', () => {
 
   it('resnapshots all mutable domains without opening inactive private bodies or rereading immutable revisions', async () => {
     const f = fixture();
-    const active = ['jobs', 'workers', 'notes', 'map'].map((domain) => f.add([domain, '']));
+    const active = [
+      ...['jobs', 'workers', 'notes', 'map'].map((domain) => f.add([domain, ''])),
+      f.add(['page-questions', 'job', 'job_one']),
+      f.add(['review-queue-priority']),
+    ];
     const reviews = f.add(['reviews', 'current', 'queue', '']);
     const inactiveBody = f.add(['note', 'not_open'], false);
     const immutable = f.add(['map-revision', 'entry_one', 1]);
