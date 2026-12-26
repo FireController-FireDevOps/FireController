@@ -210,9 +210,21 @@ const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPage
 
 function OAuthPageUnavailable() {
   return (
-    <div className="notice" role="alert">
-      This page could not be loaded. Check your connection and reload it.
-    </div>
+    <main className="project-signin oauth-page">
+      <div className="notice" role="alert">
+        This page could not be loaded. Check your connection and reload it.
+      </div>
+    </main>
+  );
+}
+
+function OAuthPageLoading() {
+  return (
+    <main className="project-signin oauth-page">
+      <p className="muted" role="status">
+        Loading…
+      </p>
+    </main>
   );
 }
 
@@ -223,7 +235,7 @@ export default function App() {
     <ReviewFragmentNavigation.Provider value={reviewFragment}>
       <BrowserUpdate />
       {location.pathname === '/oauth/authorize' || location.pathname === '/oauth/apps' ? (
-        <Suspense>
+        <Suspense fallback={<OAuthPageLoading />}>
           <OAuthPage consent={location.pathname === '/oauth/authorize'} />
         </Suspense>
       ) : location.pathname === '/public' || location.pathname.startsWith('/public/') ? (
