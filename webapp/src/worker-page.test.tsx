@@ -115,6 +115,12 @@ describe('finding a worker', () => {
     const opened = workers.map((worker) => worker.worker_id);
     const later = [person('worker_new', 'New'), ...[...workers].reverse()];
     expect(inOrder(later, opened).map((worker) => worker.worker_id)).toEqual([...opened, 'worker_new']);
+    const arrivals = [later[0], person('worker_another', 'Another')];
+    expect(inOrder([...arrivals, workers[1], workers[0]], [...opened, opened[0]])).toEqual([
+      workers[0],
+      workers[1],
+      ...arrivals,
+    ]);
   });
   it('lists every worker with what waits, notices quietest, retired ones folded', () => {
     const html = render('/workers');

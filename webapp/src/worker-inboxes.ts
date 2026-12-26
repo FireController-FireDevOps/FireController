@@ -49,9 +49,10 @@ export function findWorkers(workers: WorkerInbox[], typed: string): WorkerInbox[
 
 /** Keeps the order a list opened with, so nothing moves under a finger. New workers go last. */
 export function inOrder(workers: WorkerInbox[], ids: string[]): WorkerInbox[] {
-  const place = (worker: WorkerInbox) => {
-    const index = ids.indexOf(worker.worker_id);
-    return index < 0 ? ids.length : index;
-  };
+  const positions = new Map<string, number>();
+  ids.forEach((id, index) => {
+    if (!positions.has(id)) positions.set(id, index);
+  });
+  const place = (worker: WorkerInbox) => positions.get(worker.worker_id) ?? ids.length;
   return [...workers].sort((a, b) => place(a) - place(b));
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { workerPath } from './record-names';
@@ -75,7 +75,8 @@ function Choices({
   const navigate = useNavigate();
   const [typed, setTyped] = useState('');
   const [order] = useState(() => workers.map((worker) => worker.worker_id));
-  const found = findWorkers(inOrder(workers, order), typed);
+  const ordered = useMemo(() => inOrder(workers, order), [workers, order]);
+  const found = findWorkers(ordered, typed);
   const active = found.filter((worker) => !worker.retired);
   const retired = found.filter((worker) => worker.retired);
   const to = (id: string) => workerPath(home, id) + search;
