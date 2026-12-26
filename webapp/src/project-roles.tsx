@@ -50,6 +50,7 @@ export function ProjectRolesPanel({
     queryKey,
     queryFn: ({ signal }) => session.api.projectRoles(signalFor(session, signal)),
     staleTime: Infinity,
+    refetchOnMount: 'always',
   });
   const [name, setName] = useState('');
   const [history, setHistory] = useState('');

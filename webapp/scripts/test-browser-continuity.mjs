@@ -37,6 +37,9 @@ const server = await createServer({
           "if (mode.has('management')) {",
           "  const target = { id: 'worker_one', project_id: 'project_one', name: 'Exact Worker', retired: false };",
           "  const workerKey = ['fixture-management'];",
+          "  query.setQueryData([...workerKey, 'worker-role-brief', target.id], { worker_id: target.id, revision: 0, body: 'Old brief' });",
+          "  query.setQueryData([...workerKey, 'project-roles'], []);",
+          "  window.roleReads = 0;",
           "  let pendingRead, pauseRead = false, writes = 0;",
           "  const forbiddenWrite = async () => { writes++; throw new Error('Unexpected fixture write'); };",
           "  const management = {",
@@ -48,7 +51,7 @@ const server = await createServer({
           "        workerPause: async () => ({ worker_id: target.id, revision: 1, paused: false, reason: '' }),",
           "        workerPrimary: async () => ({ worker_id: target.id, revision: 1, job_id: '' }),",
           "        workerRoleBrief: async () => ({ worker_id: target.id, revision: 1, body: 'Stored brief' }),",
-          "        projectRoles: async () => [],",
+          "        projectRoles: async () => { window.roleReads++; return []; },",
           "        workerRetirement: async () => ({ worker_id: target.id, retired: false, can_retire: true, blockers: { jobs: { count: 0 }, notes: { count: 0 } }, messages_to_forward: { count: 0 } }),",
           "        notes: async () => ({ items: [], has_more: false }),",
           "        renameWorker: forbiddenWrite, replaceWorkerRoleBrief: forbiddenWrite, setProjectRole: forbiddenWrite, retireWorker: forbiddenWrite, restoreWorker: forbiddenWrite,",
@@ -165,6 +168,8 @@ try {
   await management.locator("summary").filter({ hasText: "Retire Exact Worker" }).click();
   const retire = management.getByRole('button', { name: 'Retire Exact Worker' });
   await retire.waitFor();
+  await management.getByText('Stored brief', { exact: true }).waitFor();
+  assert.equal(await management.evaluate(() => window.roleReads), 1);
   await management.getByRole('button', { name: 'Rename' }).click();
   const name = management.getByRole('textbox', { name: 'Display name' });
   const saveName = management.getByRole('button', { name: 'Save name' });

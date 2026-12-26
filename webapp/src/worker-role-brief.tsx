@@ -13,7 +13,7 @@ export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string;
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const queryKey = [...key, records.brief.key, workerId];
-  const brief = useRecord(records.brief, workerId);
+  const brief = useRecord(records.brief, workerId, { refetchOnMount: 'always' });
   const [draft, setDraft] = useState<{ expectedRevision: number; body: string }>();
   const action = useBrowserAction<EditInput, { id: string; revision: number; outcome: string }>(
     JSON.stringify(['worker-role-brief', workerId]),
