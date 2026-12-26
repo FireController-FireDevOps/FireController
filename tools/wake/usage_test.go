@@ -451,3 +451,63 @@ func TestWakeTurnThatCompletesIsDelivered(t *testing.T) {
 		t.Fatalf("completed turn: outstanding %v, checked %d times", n.outstanding(), calls)
 	}
 }
+
+func TestRetryTurnKeepsNewerCursorAndRechecksInbox(t *testing.T) {
+	target := "chat"
+	store := openCursorStore(filepath.Join(t.TempDir(), "cursors.json"))
+	n := hostNotifier(t, store, &fakeReporter{}, &target, func(string, string) error { return nil })
+	n.observe(wakeBatch{messages: 1, cursor: "A"})
+	sent := n.take()
+	n.finish(sent, false)
+	n.observe(wakeBatch{cursor: "B"})
+	n.retryTurn(sent)
+	retry := n.take()
+	if msg, _, err := n.prepareWake(t.Context(), retry); err != nil || msg == "" {
+		t.Fatalf("retry must check pending messages even before a reminder is due: %q %v", msg, err)
+	}
+	n.finish(retry, false)
+	if got := store.get(n.worker.key); got != "B" {
+		t.Fatalf("retry moved cursor back to %q", got)
+	}
+}
+
+func TestRetryTurnCannotAcknowledgeANewerHostMessage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state")
+	store := openCursorStore(path)
+	ledger, err := openHostWakeLedger(store, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := client.HostWakeAttentionItem{WorkerID: "one", Kind: "codex", Target: "chat-one", ClaimGeneration: 1, Sequence: 2, EventType: "job.ready", JobID: "job-one"}
+	delta, err := ledger.accept("c2", []client.HostWakeAttentionItem{job}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := delta["one"]
+	target := "chat-one"
+	n := hostNotifier(t, store, &fakeReporter{}, &target, func(string, string) error { return nil })
+	n.hostRetryJobs = func(b wakeBatch) error { return ledger.retryJobs(sent.Claim, b) }
+	n.hostDone = func(b wakeBatch) {
+		if err := ledger.acknowledge(sent.Claim, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.observe(sent.batch())
+	b := n.take()
+	n.finish(b, false)
+	n.retryTurn(b)
+	retry := n.take()
+	message := job
+	message.Sequence, message.EventType, message.JobID = 3, "message.sent", ""
+	if _, err = ledger.accept("c3", []client.HostWakeAttentionItem{message}, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	n.finish(retry, false)
+	resumed, err := openHostWakeLedger(openCursorStore(path), "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resumed.snapshot().Claims["one"]; got.Messages != 1 || len(got.Jobs) != 0 {
+		t.Fatalf("retry affected new message or missed its own job: %+v", got)
+	}
+}

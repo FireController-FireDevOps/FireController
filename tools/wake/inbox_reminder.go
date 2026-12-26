@@ -92,7 +92,7 @@ func (n *notifier) prepareWake(ctx context.Context, batch wakeBatch) (string, bo
 		first, every := digest.ReminderCadence()
 		reminder = inbox.WakeReminderDue(now, oldest, n.lastReminder, first, every)
 	}
-	if batch.jobs == 0 && (digest.Pending == 0 || batch.messages == 0 && !reminder) {
+	if batch.jobs == 0 && (digest.Pending == 0 || batch.messages == 0 && !batch.retryInbox && !reminder) {
 		return "", false, nil
 	}
 	return wakeText(n.worker, digest, batch.jobs, now), reminder, nil

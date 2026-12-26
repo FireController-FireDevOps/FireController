@@ -20,17 +20,19 @@ const routineWakeRecheck = 30 * time.Second
 type wakeBatch struct {
 	messages, jobs int
 	reminder       bool
+	retryInbox     bool // recheck pending messages without acknowledging a new arrival
 	cursor         string
 	hostSequence   int64
 	hostJobs       map[string]int64
 }
 
-func (b wakeBatch) empty() bool { return b.messages+b.jobs == 0 && !b.reminder }
+func (b wakeBatch) empty() bool { return b.messages+b.jobs == 0 && !b.reminder && !b.retryInbox }
 
 func (b *wakeBatch) add(other wakeBatch) {
 	b.messages += other.messages
 	b.jobs += other.jobs
 	b.reminder = b.reminder || other.reminder
+	b.retryInbox = b.retryInbox || other.retryInbox
 	b.hostSequence = max(b.hostSequence, other.hostSequence)
 	for id, seq := range other.hostJobs {
 		if b.hostJobs == nil {
@@ -163,7 +165,7 @@ func (n *notifier) outstanding() bool {
 func (n *notifier) outstandingEvents() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.inFlightEvents || n.pending.messages+n.pending.jobs > 0
+	return n.inFlightEvents || n.pending.messages+n.pending.jobs > 0 || n.pending.retryInbox
 }
 
 func (n *notifier) take() wakeBatch {
@@ -173,7 +175,7 @@ func (n *notifier) take() wakeBatch {
 	batch.cursor = n.cursor
 	n.pending = wakeBatch{}
 	n.inFlight = true
-	n.inFlightEvents = batch.messages+batch.jobs > 0
+	n.inFlightEvents = batch.messages+batch.jobs > 0 || batch.retryInbox
 	return batch
 }
 

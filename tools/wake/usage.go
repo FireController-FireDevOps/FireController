@@ -512,8 +512,9 @@ func (n *notifier) retryTurn(batch wakeBatch) {
 			log.Printf("worker %s: job wake retry not saved: %v", n.worker.name(), err)
 		}
 	}
-	batch.messages = max(batch.messages, 1)
-	n.observe(batch)
+	// The first delivery already advanced the cursor and acknowledged
+	// these messages. Only the restored job IDs need acknowledging again.
+	n.observe(wakeBatch{retryInbox: true, jobs: batch.jobs, hostJobs: batch.hostJobs, hostSequence: batch.hostSequence})
 }
 
 // watchTurn checks how the turn that takes a Codex wake ends. A turn that
