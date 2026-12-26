@@ -23,6 +23,7 @@ function row(value: BackupHealthRow, offsite = false): boolean {
     states.has(value.state) &&
     (value.last_success_at === undefined || stamp(value.last_success_at)) &&
     (value.last_attempt_at === undefined || stamp(value.last_attempt_at)) &&
+    (value.last_transfer_at === undefined || stamp(value.last_transfer_at)) &&
     (value.reason === undefined || /^[a-z][a-z0-9_]{0,79}$/.test(value.reason)) &&
     (!offsite ||
       (value.label !== undefined &&
@@ -38,6 +39,7 @@ export function validBackupHealth(value: unknown): value is BackupHealth {
     value.version === 1 &&
     stamp(value.checked_at) &&
     row(value.local) &&
+    (value.restore === undefined || row(value.restore)) &&
     value.offsite.every((item) => row(item, true))
   );
 }

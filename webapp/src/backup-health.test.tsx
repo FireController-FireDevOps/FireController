@@ -77,6 +77,9 @@ describe('private recorded backup status', () => {
       { ...health, offsite: [{ label: 'x\nsecret', state: 'healthy' }] },
       { ...health, offsite: [{ state: 'healthy' }] },
       { ...health, checked_at: 'bad' },
+      { ...health, restore: { state: 'success' } },
+      { ...health, restore: { state: 'healthy', last_success_at: 'bad' } },
+      { ...health, offsite: [{ label: 'x', state: 'healthy', last_transfer_at: 'bad' }] },
       { ...health, version: 2 },
     ])
       expect(validBackupHealth(bad)).toBe(false);
