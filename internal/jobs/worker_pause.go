@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -40,11 +39,6 @@ type workerPauseEntry struct {
 	ActorID       string `json:"actor_id"`
 	ActorWorkerID string `json:"actor_worker_id"`
 	CreatedAt     string `json:"created_at"`
-}
-type workerPausePage struct {
-	Items   []workerPauseEntry `json:"items"`
-	Cursor  string             `json:"cursor,omitempty"`
-	HasMore bool               `json:"has_more"`
 }
 
 func validPauseReason(paused bool, reason string) bool {
@@ -179,78 +173,16 @@ func appendPauseAttention(ctx context.Context, tx *sql.Tx, scope core.Scope, wor
 }
 
 func workerPauseHistory(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
+	const query = `SELECT worker_id,revision,paused,reason,actor_id,actor_worker_id,created_at FROM worker_pause_history WHERE project_id=? AND worker_id=?`
+	return workerHistory(store, "worker-pause", query, func(rows *sql.Rows, entry *workerPauseEntry) (int64, error) {
+		var paused int
+		if err := rows.Scan(&entry.WorkerID, &entry.Revision, &paused, &entry.Reason, &entry.ActorID, &entry.ActorWorkerID, &entry.CreatedAt); err != nil {
+			return 0, err
 		}
-		if _, err = core.QueryKeys(r, "invalid_query", "limit", "cursor"); err != nil {
-			core.WriteError(w, err)
-			return
+		entry.Paused = paused == 1
+		if entry.Revision < 1 || (paused != 0 && paused != 1) || !validPauseReason(entry.Paused, entry.Reason) {
+			return 0, core.Fail("storage_unavailable", "Stored worker pause history is unavailable.", http.StatusInternalServerError)
 		}
-		worker := r.PathValue("worker_id")
-		if !validPrimaryID(worker) {
-			core.WriteError(w, core.Fail("validation_failed", "Select a valid worker identity.", 400))
-			return
-		}
-		limit, err := core.PageLimit(r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		filter := "worker-pause:" + scope.ProjectID + ":" + worker + ":revision-desc"
-		before, err := progressCursor(store, scope, filter, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		result := workerPausePage{Items: make([]workerPauseEntry, 0, limit)}
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-				return err
-			}
-			query := `SELECT worker_id,revision,paused,reason,actor_id,actor_worker_id,created_at FROM worker_pause_history WHERE project_id=? AND worker_id=?`
-			args := []any{scope.ProjectID, worker}
-			if before > 0 {
-				query += ` AND revision<?`
-				args = append(args, before)
-			}
-			query += ` ORDER BY revision DESC LIMIT ?`
-			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				if len(result.Items) == limit {
-					result.HasMore = true
-					break
-				}
-				var entry workerPauseEntry
-				var paused int
-				if err = rows.Scan(&entry.WorkerID, &entry.Revision, &paused, &entry.Reason, &entry.ActorID, &entry.ActorWorkerID, &entry.CreatedAt); err != nil {
-					return err
-				}
-				entry.Paused = paused == 1
-				if entry.Revision < 1 || (paused != 0 && paused != 1) || !validPauseReason(entry.Paused, entry.Reason) {
-					return core.Fail("storage_unavailable", "Stored worker pause history is unavailable.", http.StatusInternalServerError)
-				}
-				result.Items = append(result.Items, entry)
-			}
-			if err = rows.Err(); err != nil {
-				return err
-			}
-			if result.HasMore {
-				result.Cursor = store.Cursor(scope, filter, strconv.FormatInt(result.Items[len(result.Items)-1].Revision, 10))
-			}
-			return nil
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		writeProgressJSON(w, result, maxProgressHistory)
-	}
+		return entry.Revision, nil
+	})
 }
