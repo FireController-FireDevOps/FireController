@@ -9,7 +9,7 @@ A manager is a credential with a `manage` grant on a project. The instance admin
 | Action | Who | fc | MCP |
 | --- | --- | --- | --- |
 | Register a project | A personal credential (not a connector or browser session) that manages at least one active project | `projects create` | `project_create` |
-| List projects | Any bearer credential; it sees the projects it holds a grant in, the administrator sees all | `projects list [--archived]` | `project_list` |
+| List projects | Any bearer credential; it sees the projects it holds a grant in, the administrator sees all | `projects list [--archived] [--cursor CURSOR]` | `project_list` |
 | Archive, restore | Manager of that project | `projects archive`, `projects restore` | `project_archive`, `project_restore` |
 | Follow a repository transfer or rename | Manager of that project | `projects repository-set --repository OWNER/REPO` | `project_repository_set` |
 | Delete | Manager of that project, confirming its handle | `projects delete --confirm HANDLE` | `project_delete` |
@@ -21,6 +21,8 @@ A manager is a credential with a `manage` grant on a project. The instance admin
 | Clear a wake claim | Project writer | `workers wake-clear` | `worker_wake_location_clear` |
 
 The browser settings page offers archive, restore and delete, the access list with label, change access, revoke and add, worker creation and worker restore to a manager's browser session. Registering a project stays an `fc` or MCP operation because a browser session is scoped to one project. A browser session reaches these routes only when it was opened with manage access; any other session gets 403, which the settings panels report as "cannot manage this project" without ending the session.
+
+Project lists return up to 100 entries. To continue, pass the returned cursor as CLI `--cursor` or MCP `cursor` with the same archive filter.
 
 ## Registering a project
 
@@ -75,7 +77,7 @@ Archiving does not stop provider work that is already running. Pause review exec
 2. Deletes, in one transaction, every row in any table with a `project_id` column, plus child rows without one that reference those rows, then the project. For a composite foreign key, every column must match the same parent row. Two projects can share a capture hash without sharing a release marker. Triggers on deletes are dropped and recreated with their exact SQL inside the same transaction: some forbid deletes, others would write records back for the project.
 3. Revokes affected non-administrator credentials only if no remaining project grant gives them read, write or manage access. A retained grant on an archived project still keeps the credential; archiving restricts project writes without removing the grant.
 
-The repository is free again afterwards. The receipt (`id`, `handle`, `rows_removed`, `snapshot`) is stored outside the deleted project, so an exact retry after success returns it. The deletion continues if the client stops waiting, and it may take minutes on a large database. The deleting transaction has one minute, and every other write waits for it. A project with several hundred thousand rows does not fit: after that minute the request fails with `overloaded` and nothing is deleted. Deleting the project that receives instance health alerts is refused with `project_is_operations_home`.
+The repository is free again afterwards. The receipt (`id`, `handle`, `rows_removed`, `snapshot`) is stored outside the deleted project, so an exact retry after success returns it. The deletion continues if the client stops waiting, and it may take minutes on a large database. The deleting transaction has one minute, and every other write waits for it. A project with several hundred thousand rows does not fit: after that minute the request fails with `overloaded` and nothing is deleted. Deleting the project that receives instance health alerts is refused with `project_is_operations_home` before rotating snapshots. The deleting transaction checks again in case the operations home changed.
 
 Restoring from a deletion snapshot uses the ordinary [restore](backups.md) path with that file as the source database.
 
