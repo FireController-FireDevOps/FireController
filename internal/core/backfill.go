@@ -8,13 +8,16 @@ import (
 	"regexp"
 	"sort"
 	"time"
+	"unicode/utf8"
+
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // Online backfills fill derived data for rows that existed before a schema
 // step, after the daemon starts serving, in short batches that share the one
 // writer with live traffic. The schema step stays small (DDL plus a pending
 // marker), so a large retained history cannot push startup past its
-// per-domain deadline or block a deploy. See docs/hosting.md#online-backfills.
+// per-domain deadline or block a deploy.
 //
 // Contract for one backfill:
 //   - The schema step that creates the need appends BackfillPendingSQL(name)
@@ -24,7 +27,9 @@ import (
 //     data, so only rows older than the step can be missing it.
 //   - Batch walks source keys in ascending bytewise order, strictly after the
 //     cursor, and is idempotent per key: a live writer may already have
-//     written some of them, and retention may have removed others.
+//     written some of them, and retention may have removed others. Its cursor
+//     representation must be valid UTF-8, preserving key order and identity
+//     without lossy conversion through the pending marker's JSON encoding.
 //   - Readers stay correct while it runs: a reader uses the derived data for a
 //     key only when BackfillCovered says so, and otherwise derives the answer
 //     from the source rows as the old code did.
@@ -59,9 +64,10 @@ type Backfill struct {
 	BatchSize int
 	// Batch processes up to limit source keys strictly after `after` in
 	// ascending bytewise order, writing their derived rows in tx. It returns
-	// the last key it processed, how many it processed, and whether no keys
-	// remain after it. It runs inside one short write transaction with the
-	// pending marker update, so a crash or cancellation loses nothing.
+	// the last key it processed (a valid UTF-8 cursor), how many it processed,
+	// and whether no keys remain after it. It runs inside one short write
+	// transaction with the pending marker update, so a crash or cancellation
+	// loses nothing.
 	Batch func(ctx context.Context, tx *sql.Tx, after string, limit int) (last string, processed int, done bool, err error)
 }
 
@@ -135,7 +141,9 @@ func BackfillCovered(ctx context.Context, q BackfillQuery, name, key string) (bo
 
 func decodeBackfillState(raw string) (BackfillState, error) {
 	var state BackfillState
-	if err := json.Unmarshal([]byte(raw), &state); err != nil || len(state.Cursor) > backfillMaxCursor || state.Rows < 0 || state.Batches < 0 {
+	// encoding/json alone silently substitutes U+FFFD for malformed Unicode.
+	// Refuse a lossy marker rather than resuming from a different bytewise key.
+	if strictjson.Validate([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &state) != nil || len(state.Cursor) > backfillMaxCursor || state.Rows < 0 || state.Batches < 0 {
 		return BackfillState{}, Fail("schema_invalid", "A pending backfill marker is invalid.", 500)
 	}
 	return state, nil
@@ -296,6 +304,11 @@ func backfillBatch(ctx context.Context, tx *sql.Tx, b Backfill, limit int) (bool
 	last, processed, done, err := b.Batch(ctx, tx, state.Cursor, limit)
 	if err != nil {
 		return false, state, err
+	}
+	// A failed cursor validation rolls back all writes performed by the batch,
+	// even a final batch, before a changed cursor or marker deletion commits.
+	if !utf8.ValidString(last) {
+		return false, state, Fail("schema_invalid", "A backfill batch returned a cursor that is not valid UTF-8.", 500)
 	}
 	if processed < 0 || processed > limit || (processed > 0 && last <= state.Cursor) || len(last) > backfillMaxCursor || (processed == 0 && !done) {
 		return false, state, Fail("schema_invalid", "A backfill batch did not advance its cursor.", 500)
