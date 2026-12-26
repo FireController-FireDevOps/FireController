@@ -7,6 +7,7 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('develop_contains_head', HERE / 'develop-contains-head.py')
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+check.RETRY_SECONDS = 0
 
 
 class DecideTest(unittest.TestCase):
@@ -37,6 +38,8 @@ class DecideTest(unittest.TestCase):
         self.assertIn('TRIGGER_PULL: ${{ github.event.pull_request.number || inputs.pull }}', workflow)
         self.assertIn('--trigger-head "$TRIGGER_HEAD"', workflow)
         self.assertIn('--trigger-pull "$TRIGGER_PULL"', workflow)
+        # Without this GitHub cancels a waiting run, which reads as failed CI.
+        self.assertIn('queue: max\n      cancel-in-progress: false', workflow)
 
 
 class SharedHeadStatusTest(unittest.TestCase):
@@ -167,6 +170,16 @@ class TriggerCustodyTest(unittest.TestCase):
         for argv in (["--trigger-pull", "2"], ["--pull", "2"]):
             result, posts = self.run_scan(argv, self.pull(state="closed"), OSError("inventory unavailable"))
             self.assertEqual((result, posts), (1, [(self.REPO, self.HEAD, "failure")]))
+
+    def test_one_failed_read_is_retried_once(self):
+        pages = [[self.pull(number=1, base="develop")]]
+        with patch.object(check, "gh", side_effect=[OSError("blip"), pages]) as gh:
+            self.assertEqual(list(check.open_groups(self.REPO)), [self.HEAD])
+            self.assertEqual(gh.call_count, 2)
+        with patch.object(check, "gh", side_effect=OSError("down")) as gh:
+            with self.assertRaises(OSError):
+                check.open_groups(self.REPO)
+            self.assertEqual(gh.call_count, 2)
 
     def test_provider_calls_are_bounded_for_failure_fallback(self):
         with patch.object(check.subprocess, "run") as command:

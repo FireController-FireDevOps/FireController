@@ -77,6 +77,8 @@ func TestMergeGateNamesWhatCIWaitsFor(t *testing.T) {
 			want: `no result on this version yet from "validate"`},
 		"result can't be confirmed": {ci: ci("unproven", "ci_check_ambiguous", "completed"),
 			want: `FireController could not confirm the result of "validate" on GitHub`},
+		"an older run was rerun": {ci: ci("unproven", "ci_later_rerun_unproven", "completed"),
+			want: "an older CI run was rerun and has not passed; if it is stuck, cancel it, then start a new run"},
 		"results moved": {ci: func(o *reviewprovider.CIObservation) { o.State, o.Reason = "unproven", "ci_observation_changed" }, want: ciMoved},
 	} {
 		t.Run(name, func(t *testing.T) {

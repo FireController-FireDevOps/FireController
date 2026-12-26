@@ -116,6 +116,10 @@ func ciUnsettledText(proof reviewprovider.CIObservation) string {
 		return "a required CI check has no result on this version yet"
 	case proof.Reason == "ci_observation_changed":
 		return ciMoved
+	case slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
+		return check.Reason == "ci_later_rerun_unproven"
+	}):
+		return "an older CI run was rerun and has not passed; if it is stuck, cancel it, then start a new run"
 	case required != "":
 		return "FireController could not confirm the result of " + required + " on GitHub"
 	}

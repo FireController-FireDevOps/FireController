@@ -560,7 +560,7 @@ export function reviewCIDisplay(pull: ReviewPullSummary) {
       state: 'unknown',
       label: 'CI rerun not verified',
       detail:
-        'GitHub reported a newer attempt for this comparison. The previous pass does not prove that attempt passed.',
+        'An older CI run was rerun and hasn’t passed, so the newest pass isn’t proof yet. If the rerun is stuck, cancel it, then start a new run.',
     };
   }
   if (pull.state === 'open' && Object.hasOwn(movingCIReasons, reason)) {

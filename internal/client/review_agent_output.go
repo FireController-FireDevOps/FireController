@@ -448,6 +448,8 @@ func AgentReviewCI(value ReviewSourceCIAssessment) ReviewCIOutput {
 		}
 	case "ci_merge_identity_unproven":
 		out.Diagnostic = &ReviewCIDiagnostic{"GitHub's test-merge identity could not be verified against this PR's observed head and base. Existing check results are not proof for that comparison.", "Check the current PR head/base and wait for GitHub to publish the matching test merge; then collect CI for that comparison. Do not create a no-op commit or rerun checks solely to bypass this refusal."}
+	case "ci_later_rerun_unproven":
+		out.Diagnostic = &ReviewCIDiagnostic{"An older run of this check is being rerun, or its rerun failed after the newest run began, so the newest pass alone does not prove CI.", "Wait for the rerun to pass. If it is stuck, cancel it, then start a new run, for example with the next push or by closing and reopening the PR. Rerunning the newest run does not clear this."}
 	case "ci_provider_observation_changed_assessment", "ci_observation_changed":
 		out.Diagnostic = &ReviewCIDiagnostic{"CI workflow state changed between provider reads, so this collection remains unproven. Zero retained check counts do not establish that no checks are required.", "Allow the current jobs to settle, then collect CI for the same comparison. Do not rerun workflows or reviews, reset allowances or change credentials to bypass this observation."}
 	case "ci_provider_observation_changed_head_results", "ci_provider_observation_changed_merge_results", "ci_provider_observation_changed_results_recheck", "ci_provider_observation_changed_merge_results_recheck":

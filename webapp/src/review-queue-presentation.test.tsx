@@ -1690,7 +1690,7 @@ describe('retained CI explanation', () => {
     };
     const html = markup(<ReviewPullFacts pull={value} />);
     expect(html).toContain('>CI rerun not verified</span>');
-    expect(html).toContain('The previous pass does not prove that attempt passed.');
+    expect(html).toContain('If the rerun is stuck, cancel it, then start a new run.');
     expect(html).toContain('Merge: Ready');
     expect(html).not.toContain('>Success</span>');
   });
