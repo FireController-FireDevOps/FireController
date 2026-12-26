@@ -439,6 +439,50 @@ func TestOldReleasesStayOnlyWhileUsed(t *testing.T) {
 	}
 }
 
+func TestPrunePreservesPinnedSymlinkLaunchers(t *testing.T) {
+	home := t.TempDir()
+	i := Installation{Home: home, Root: filepath.Join(home, ".local/lib/firecontroller")}
+	bin := filepath.Join(home, ".local/bin")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for n := range keepReleases + 3 {
+		dir := filepath.Join(i.Root, fmt.Sprintf("%040d", n))
+		target := filepath.Join(dir, "bin/fc")
+		if err := writeFile(target, []byte("fixture"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Unix(int64(n+1), 0)
+		if err := os.Chtimes(dir, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if n < 2 {
+			if n == 1 {
+				var err error
+				target, err = filepath.Rel(bin, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, filepath.Join(bin, fmt.Sprint(n))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := i.selectRelease(fmt.Sprintf("%040d", keepReleases+2)); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := i.prune()
+	if err != nil || removed != 1 {
+		t.Fatalf("removed %d releases: %v", removed, err)
+	}
+	for n := range 2 {
+		if _, err := os.Stat(filepath.Join(bin, fmt.Sprint(n))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestLocalBundleDefersPruningUntilSelectedReleaseFinishes(t *testing.T) {
 	f := setup(t)
 	for n := range keepReleases + 1 {

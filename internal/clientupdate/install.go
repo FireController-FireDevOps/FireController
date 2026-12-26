@@ -286,13 +286,30 @@ func (i Installation) launcherReferences() map[string]bool {
 	pattern := regexp.MustCompile(regexp.QuoteMeta(i.Root) + `/([0-9a-f]{40})/`)
 	for _, directory := range []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")} {
 		_ = filepath.WalkDir(directory, func(path string, entry os.DirEntry, err error) error {
-			if err != nil || !entry.Type().IsRegular() {
+			if err != nil {
 				return nil
 			}
-			if info, err := entry.Info(); err != nil || info.Size() > 16<<10 {
+			var data []byte
+			switch {
+			case entry.Type()&os.ModeSymlink != 0:
+				// A launcher can pin a release directly. Inspect the link
+				// itself without following it into a program or directory.
+				target, err := os.Readlink(path)
+				if err != nil {
+					return nil
+				}
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(filepath.Dir(path), target)
+				}
+				data = []byte(filepath.Clean(target) + "/")
+			case entry.Type().IsRegular():
+				if info, err := entry.Info(); err != nil || info.Size() > 16<<10 {
+					return nil
+				}
+				data, _ = os.ReadFile(path)
+			default:
 				return nil
 			}
-			data, _ := os.ReadFile(path)
 			for _, match := range pattern.FindAllSubmatch(data, -1) {
 				found[string(match[1])] = true
 			}
