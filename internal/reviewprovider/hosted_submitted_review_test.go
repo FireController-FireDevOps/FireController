@@ -461,3 +461,19 @@ func TestHostedSubmittedReviewProvenByFinishedCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedSubmittedReviewRequiresEvidenceForAnEmptyInventory(t *testing.T) {
+	f := submittedTestFixture(t)
+	review := &f.snapshot.Reviews[0]
+	review.Body = strings.Replace(review.Body, "**Actionable comments posted: 2**", "", 1)
+	if got := f.extract(t); !got.Complete || len(got.Findings) != 2 {
+		t.Fatalf("attached roots lost: %s %d", got.Reason, len(got.Findings))
+	}
+	f.snapshot.ReviewComments = []ReviewComment{}
+	for _, extract := range []func(HostedPublicationSnapshot, HostedTriggerIntent, Author, Author, time.Time) (HostedFindingInventory, error){ExtractHostedFindings, ExtractHostedFindingsLenient} {
+		got, err := extract(f.snapshot, f.intent, f.poster, f.bot, f.earliest)
+		if err != nil || got.Complete {
+			t.Errorf("missing count and roots gave complete=%t reason=%s err=%v", got.Complete, got.Reason, err)
+		}
+	}
+}

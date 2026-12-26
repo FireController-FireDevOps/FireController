@@ -1270,6 +1270,12 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 		decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. " + HostedFindingsMissing)
 		result.Complete = true
 	}
+	// A markerless submitted review proves a positive inventory only.
+	// A finish acknowledgement and a list of selected files cannot prove zero.
+	if result.Complete && publication.SubmittedReview != nil && len(result.Findings) == 0 {
+		result.Complete, result.Reason = false, "invalid_actionable_count"
+		result.Publication.State, result.Publication.Reason = "ambiguous", result.Reason
+	}
 	if result.Complete {
 		result.Reason = "finding_inventory_complete"
 		if missing := hostedListedMissing(result); missing > 0 {
