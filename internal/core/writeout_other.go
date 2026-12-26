@@ -2,9 +2,12 @@
 
 package core
 
-import "os"
+import (
+	"context"
+	"os"
+)
 
-func writeOut(*os.File) (stop func() error) { return func() error { return nil } }
+func writeOut(context.Context, *os.File) (stop func() error) { return func() error { return nil } }
 
 // DropCached gives back the memory that caches a file's written pages, where
 // the system offers that.

@@ -1,9 +1,11 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -70,7 +72,7 @@ func TestWriteOutStopReportsWritebackFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			called := make(chan struct{})
-			stop := writeOutWithFlush(file, func(offset, length int64) error {
+			stop := writeOutWithFlush(t.Context(), file, func(fd int, offset, length int64) error {
 				close(called)
 				return tc.flushErr
 			})
@@ -130,4 +132,66 @@ func TestUncachedReaderDiscardsOnlyConsumedPages(t *testing.T) {
 	check(first, second, third)
 	r.discardRead(0, io.EOF, discard)
 	check(first, second, third)
+}
+
+func TestSnapshotCancellationDoesNotWaitForStalledWriteOut(t *testing.T) {
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	stage := filepath.Join(t.TempDir(), "stage")
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(stage, "snapshot")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- snapshotDatabase(ctx, store.DB(), path, func(ctx context.Context, file *os.File) func() error {
+			if err := file.Truncate(2 * writeOutStep); err != nil {
+				return func() error { return err }
+			}
+			stop := writeOutWithFlush(ctx, file, func(fd int, _, _ int64) error {
+				close(entered)
+				<-release
+				var info unix.Stat_t
+				if err := unix.Fstat(fd, &info); err != nil || info.Nlink != 0 {
+					t.Errorf("flush lost ownership of the unlinked file: nlink=%d err=%v", info.Nlink, err)
+				}
+				return unix.EIO
+			})
+			<-ctx.Done()
+			return stop
+		})
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		cancel()
+		close(release)
+		<-result
+		t.Fatal("flush never started")
+	}
+	defer func() {
+		writeOutSlot.Lock()
+		writeOutSlot.Unlock()
+	}()
+	cancel()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Error("cancelled snapshot succeeded")
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Error("cancelled snapshot left a staging file", err)
+		}
+		close(release)
+	case <-time.After(time.Second):
+		close(release)
+		<-result
+		t.Fatal("cancelled snapshot waited on a stalled flush")
+	}
 }

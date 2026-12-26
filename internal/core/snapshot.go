@@ -24,7 +24,7 @@ func SnapshotDatabase(ctx context.Context, source *sql.DB, destination string) e
 	return snapshotDatabase(ctx, source, destination, writeOut)
 }
 
-func snapshotDatabase(ctx context.Context, source *sql.DB, destination string, startWriteOut func(*os.File) func() error) (err error) {
+func snapshotDatabase(ctx context.Context, source *sql.DB, destination string, startWriteOut func(context.Context, *os.File) func() error) (err error) {
 	if ctx == nil || source == nil || !filepath.IsAbs(destination) || filepath.Clean(destination) != destination {
 		return Fail("configuration_invalid", "A snapshot requires an absolute destination in a private staging directory.", 400)
 	}
@@ -51,7 +51,7 @@ func snapshotDatabase(ctx context.Context, source *sql.DB, destination string, s
 			_ = os.Remove(destination)
 		}
 	}()
-	stopWriteOut := startWriteOut(file)
+	stopWriteOut := startWriteOut(ctx, file)
 	_, err = source.ExecContext(ctx, "VACUUM INTO ?", destination)
 	writeErr := stopWriteOut()
 	if err != nil || writeErr != nil {
