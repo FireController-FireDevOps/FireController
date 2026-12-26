@@ -2,8 +2,8 @@ package reviewprovider
 
 import (
 	"net/http"
-	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -41,12 +41,21 @@ func recordGitHubAnswer(now time.Time, path string, response *http.Response, gat
 	githubAnswers.mu.Unlock()
 }
 
-var githubPullPath = regexp.MustCompile(`/(?:pulls|issues)/([0-9]+)(?:/|$)`)
+// githubAnswerNamesPull matches the repository PR/issue resource itself, not
+// lookalike components of unrelated paths such as workflow file names.
+func githubAnswerNamesPull(path, want string) bool {
+	parts := strings.SplitN(path, "/", 7)
+	return len(parts) >= 6 && parts[0] == "" && parts[1] == "repos" &&
+		validRepositorySelector(parts[2]+"/"+parts[3]) && (parts[4] == "pulls" || parts[4] == "issues") && parts[5] == want
+}
 
 // RecentGitHubAnswers returns, newest first, at most limit answers since the
 // given time whose path names PR pull (any repository), or every answer when
 // pull is zero. It is a process-local memory: a restart empties it.
 func RecentGitHubAnswers(pull int64, since time.Time, limit int) []GitHubAnswer {
+	if pull < 0 || limit <= 0 {
+		return nil
+	}
 	githubAnswers.mu.Lock()
 	defer githubAnswers.mu.Unlock()
 	count := githubAnswers.next
@@ -60,11 +69,8 @@ func RecentGitHubAnswers(pull int64, since time.Time, limit int) []GitHubAnswer 
 		if a.At.Before(since) {
 			continue
 		}
-		if pull != 0 {
-			match := githubPullPath.FindStringSubmatch(a.Path)
-			if match == nil || match[1] != want {
-				continue
-			}
+		if pull != 0 && !githubAnswerNamesPull(a.Path, want) {
+			continue
 		}
 		out = append(out, a)
 	}

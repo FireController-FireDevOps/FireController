@@ -51,7 +51,11 @@ func newScopedStackCIFixture(t *testing.T, mode string) (*GitHub, CITarget) {
 			if mode == "changed_authority" && call > 1 {
 				context = "another-check"
 			}
-			body = map[string]any{"required_status_checks": map[string]any{"strict": false, "contexts": []string{}, "checks": []map[string]any{{"context": context, "app_id": scopedStackCIAppID}}}}
+			checks := []map[string]any{{"context": context, "app_id": scopedStackCIAppID}}
+			if mode == "unrestricted_validate" {
+				checks = append(checks, map[string]any{"context": context, "app_id": -1})
+			}
+			body = map[string]any{"required_status_checks": map[string]any{"strict": false, "contexts": []string{}, "checks": checks}}
 		case prefix + "/rules/branches/main":
 			body = []any{}
 		case prefix + "/pulls/7":
@@ -170,6 +174,32 @@ func TestObserveScopedStackCIRequiresExactTerminalEvidence(t *testing.T) {
 				t.Fatal("stack observation modified protected authority")
 			}
 		})
+	}
+}
+
+// Only the exact App-bound default validate check is substituted. An
+// unrestricted same-context requirement must remain in Others, still unproven.
+func TestScopedStackCIRetainsUnrestrictedValidateRequirement(t *testing.T) {
+	g, target := newScopedStackCIFixture(t, "unrestricted_validate")
+	original, err := g.ObserveCIGate(t.Context(), target, "main")
+	if err != nil || original.State != "unproven" || len(original.Assessment.Checks) != 2 {
+		t.Fatalf("fixture did not retain both exact authorities: %+v %v", original.Assessment, err)
+	}
+	got, err := g.ObserveScopedStackCI(t.Context(), original)
+	if err != nil || got == nil || len(got.Others) != 1 || got.Others[0].Context != "validate" || got.Others[0].AppID != 0 || got.Others[0].State != "unproven" {
+		t.Fatalf("scoped proof swallowed independent unrestricted validate: %+v %v", got, err)
+	}
+	// A duplicate exact assessment must not stand in for the independent
+	// unrestricted requirement, even when counts happen to agree.
+	for _, entry := range original.Assessment.Checks {
+		if entry.AppID == scopedStackCIAppID {
+			original.Assessment.Checks = []RequiredCIAssessmentCheck{entry, entry}
+			break
+		}
+	}
+	var unused *GitHub
+	if got, err := unused.ObserveScopedStackCI(t.Context(), original); got != nil || err != nil {
+		t.Fatalf("duplicate assessment bypassed exact coverage: %+v %v", got, err)
 	}
 }
 
