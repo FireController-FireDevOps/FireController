@@ -40,6 +40,16 @@ func (d *HostedDriver) StartRecovery(ctx context.Context) (<-chan error, error) 
 	return done, nil
 }
 
+// Legacy RetryAfterSeconds may be rounded or capped independently of
+// GitHub's proven deadline. Neither signal can shorten the other.
+func hostedProviderDelay(provider *reviewprovider.Error, now time.Time) time.Duration {
+	delay := time.Duration(min(max(provider.RetryAfterSeconds, 0), int64(hostedRecoveryRetryMaximum/time.Second))) * time.Second
+	if provider.RetryTiming.State == "proven" {
+		delay = max(delay, provider.RetryTiming.NotBefore.Sub(now))
+	}
+	return delay
+}
+
 type hostedRecoverySlot struct {
 	due     time.Time
 	backoff time.Duration
@@ -219,11 +229,8 @@ func (d *HostedDriver) recoveryLoop(ctx context.Context) (failure error) {
 				if recoveryFailed && !rateLimited {
 					delay = min(delay, hostedRecoveryPendingErrorMaximum)
 				}
-				if provider.RetryAfterSeconds > 0 {
-					retry := time.Duration(min(provider.RetryAfterSeconds, int64(hostedRecoveryRetryMaximum/time.Second))) * time.Second
+				if retry := hostedProviderDelay(provider, now); retry > 0 || rateLimited {
 					delay = max(delay, retry)
-					d.engine.DelayHostedRecoveryAccount(d.capability.ID, now.Add(delay))
-				} else if rateLimited {
 					d.engine.DelayHostedRecoveryAccount(d.capability.ID, now.Add(delay))
 				}
 			} else if recoveryFailed {

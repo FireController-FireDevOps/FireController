@@ -581,3 +581,28 @@ func TestHostedSchedulerNormalizesEmptyRecoveryFailureReason(t *testing.T) {
 	cancel()
 	schedulerDone(t, done, false)
 }
+
+type rateLimitedHostedChecks struct {
+	HostedProvider
+	calls int
+	until time.Time
+}
+
+func (p *rateLimitedHostedChecks) ObserveHostedActivity(context.Context, string, string, reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error) {
+	p.calls++
+	return reviewprovider.HostedActivity{}, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 1, RetryTiming: reviewprovider.RetryTimingEvidence{State: "proven", NotBefore: p.until}}
+}
+
+func TestHostedSchedulerOptionalCheckHonorsAccountDeadline(t *testing.T) {
+	f := newHostedDriverFixture(t)
+	p := &rateLimitedHostedChecks{HostedProvider: f.hosted.provider, until: time.Now().UTC().Add(time.Hour)}
+	f.hosted.provider = p
+	for _, reader := range []hostedCheckSource{f.hosted.recoveryReader(), f.hosted.abandonedCheckReader()} {
+		if _, err := reader.ObserveHostedCheck(t.Context(), "owner/repo", f.headSHA, time.Now(), time.Time{}, 0); err == nil {
+			t.Fatal("expected unavailable check")
+		}
+	}
+	if got := f.engine.HostedRecoveryNotBefore(f.hosted.capability.ID); !got.Equal(p.until) || p.calls != 1 {
+		t.Fatalf("deadline %v want %v, calls %d", got, p.until, p.calls)
+	}
+}

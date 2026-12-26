@@ -134,6 +134,7 @@ func (d *HostedDriver) HostedObservationReader() reviewexec.ExternalHostedReader
 // hostedCheckSource binds the capability's progress surface for observation.
 type hostedCheckSource struct {
 	HostedProvider
+	driver   *HostedDriver
 	selector reviewprovider.HostedActivitySelector
 }
 
@@ -141,7 +142,25 @@ func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, h
 	s.selector.TriggerAt = triggerAt
 	s.selector.StartedBefore = startedBefore
 	s.selector.CheckID = checkID
-	return s.ObserveHostedActivity(ctx, repository, head, s.selector)
+	// Missing check evidence cannot decide a review. A provider retry
+	// deadline still applies to every recovery sharing this account.
+	engine, capability := s.driver.engine, s.driver.capability.ID
+	if until := engine.HostedRecoveryNotBefore(capability); until.After(time.Now()) {
+		return reviewprovider.HostedActivity{}, &reviewprovider.Error{Code: "provider_rate_limited", Message: "Hosted check deferred until the account retry time."}
+	}
+	activity, err := s.ObserveHostedActivity(ctx, repository, head, s.selector)
+	var provider *reviewprovider.Error
+	if errors.As(err, &provider) {
+		now := time.Now()
+		delay := hostedProviderDelay(provider, now)
+		if provider.Code == "provider_rate_limited" || provider.Status == 429 {
+			delay = max(delay, hostedRecoveryBackoffMinimum)
+		}
+		if delay > 0 {
+			engine.DelayHostedRecoveryAccount(capability, now.Add(delay))
+		}
+	}
+	return activity, err
 }
 
 // A commit status can show progress but cannot prove a check run's conclusion.
@@ -150,7 +169,7 @@ func (s hostedCheckSource) ObserveHostedCheck(ctx context.Context, repository, h
 // is the finish proof for a markerless review (FireMUD #3565).
 func (d *HostedDriver) recoveryReader() hostedCheckSource {
 	settings := d.capability.Hosted
-	source := hostedCheckSource{HostedProvider: d.provider, selector: reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}}
+	source := hostedCheckSource{HostedProvider: d.provider, driver: d, selector: reviewprovider.HostedActivitySelector{Mode: settings.ProgressMode, ProviderActorID: settings.ProviderActorID, AppID: settings.ProgressAppID}}
 	if source.selector.Mode == "commit_status" && source.selector.ProviderActorID == codeRabbitGitHubBotID {
 		source.selector.Mode = "check_run"
 		source.selector.AppID = codeRabbitGitHubAppID
