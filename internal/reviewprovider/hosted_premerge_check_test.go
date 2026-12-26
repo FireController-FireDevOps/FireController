@@ -7,7 +7,7 @@ import (
 )
 
 func TestHostedPreMergeCheckOnlyFinishesWithoutCredit(t *testing.T) {
-	for _, mode := range []string{"verified", "different base", "unknown count", "not billed", "missing collection", "pending review", "root", "competing reply", "no publication marker", "hidden header"} {
+	for _, mode := range []string{"verified", "different base", "unknown count", "not billed", "missing collection", "pending review", "root", "competing reply", "no publication marker", "hidden header", "architecture"} {
 		t.Run(mode, func(t *testing.T) {
 			s, intent, poster, bot, earliest := publicationFixture(t)
 			root := s.ReviewComments[0]
@@ -39,6 +39,8 @@ func TestHostedPreMergeCheckOnlyFinishesWithoutCredit(t *testing.T) {
 				s.IssueComments = append(s.IssueComments, IssueComment{ID: 390, Author: bot, Body: "Review still processing.", CreatedAt: at, UpdatedAt: at})
 			case "no publication marker":
 				body = strings.Replace(body, publicationTestMarker(1, 1), "", 1)
+			case "architecture":
+				body += "\n#### Architecture Findings\nOne finding requires review."
 			case "hidden header":
 				body = strings.Replace(body, "**Failed pre-merge checks (1)**", "> **Failed pre-merge checks (1)**", 1)
 			}

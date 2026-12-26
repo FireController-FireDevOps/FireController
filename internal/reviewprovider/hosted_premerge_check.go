@@ -38,7 +38,7 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 		}
 	}
 	header, run, charged := 0, 0, 0
-	rich, architecture := false, false
+	rich := false
 	for _, line := range publicationVisibleLines(review.Body) {
 		switch {
 		case hostedFailedPreMergeHeader.MatchString(line):
@@ -51,7 +51,7 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 		case standingAvailability.MatchString(line):
 			charged++
 		case strings.Contains(strings.ToLower(line), "architecture findings"):
-			architecture = true
+			return false
 		case strings.Contains(strings.ToLower(line), "outside diff") ||
 			strings.Contains(strings.ToLower(line), "outside-diff") ||
 			strings.Contains(strings.ToLower(line), "additional comment") ||
@@ -66,7 +66,7 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 		return true
 	}
 	_, count, selected, scoped := parseSubmittedReviewLoose(review.Body, review.HeadSHA)
-	return !architecture && scoped && count == -1 && len(selected) != 0 && len(richPreMergeCheckNames(review.Body)) != 0
+	return scoped && count == -1 && len(selected) != 0 && len(richPreMergeCheckNames(review.Body)) != 0
 }
 
 // HostedCheckOnlyFinished validates the immutable admitted comparison before a
