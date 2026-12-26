@@ -40,9 +40,10 @@ type selectionBudget struct {
 // selectionBudgets holds the explicit manual and automatic profiles.
 type selectionBudgets struct{ manual, automatic selectionBudget }
 
-// Fresh identity plus its possible parent lookup normally costs 0.7–1s in
-// observed production, so automatic selection grants one second per fresh
-// member between a 15s floor and a 30s ceiling, inside a 45s scan wall.
+// A fresh member that needs its own parent lookup costs 0.7–1s in observed
+// production; most parents come from one open-PR list per pass. Automatic
+// selection grants one second per fresh member between a 15s floor and a 30s
+// ceiling, inside a 45s scan wall.
 // Explicit/manual selection keeps its fixed 15s source allowance.
 var defaultSelectionBudgets = selectionBudgets{
 	manual:    selectionBudget{perRead: 15 * time.Second, source: 15 * time.Second},
@@ -114,6 +115,10 @@ type runReads struct {
 	fromSync map[int64]bool
 	// parentsShared, when set, shares recent live parent lookups across passes.
 	parentsShared *recentParents
+	// openPulls is GitHub's list of open PRs, read at most once per pass, so
+	// that finding parents doesn't cost more reads with every stacked PR.
+	openPulls     []reviewprovider.MergeGatePull
+	openPullsRead bool
 	// live counts member reads sent to the provider in this pass.
 	live               atomic.Int64
 	repos              map[int64]reviewprovider.Repository
@@ -174,12 +179,7 @@ func (r *runReads) syncedPull(repo string, n int64) (reviewprovider.Pull, bool) 
 	if r.synced == nil {
 		return reviewprovider.Pull{}, false
 	}
-	var id int64
-	for repositoryID, repository := range r.repos {
-		if repository.FullName == repo {
-			id = repositoryID
-		}
-	}
+	id := r.repositoryID(repo)
 	if id == 0 {
 		return reviewprovider.Pull{}, false
 	}
@@ -193,6 +193,16 @@ func (r *runReads) syncedPull(repo string, n int64) (reviewprovider.Pull, bool) 
 	r.pulls[repo][n] = v
 	r.fromSync[n] = true
 	return v, true
+}
+
+// repositoryID is the ID this pass resolved for a repository name, or zero.
+func (r *runReads) repositoryID(name string) int64 {
+	for id, repository := range r.repos {
+		if repository.FullName == name {
+			return id
+		}
+	}
+	return 0
 }
 
 func (r *runReads) cachedReadCurrent(pull reviewprovider.Pull) bool {
@@ -304,6 +314,12 @@ func (r *runReads) ParentPull(ctx context.Context, repository, branch string) (r
 			return value, nil
 		}
 	}
+	if value, known, err := r.listedParent(ctx, repository, branch); known || err != nil {
+		if err == nil {
+			r.cacheParent(key, repository, value)
+		}
+		return value, err
+	}
 	reader, ok := r.reader.(ParentReader)
 	if !ok {
 		return reviewprovider.Pull{}, sourceHold("parent_unavailable")
@@ -355,6 +371,64 @@ func (r *runReads) ParentPull(ctx context.Context, repository, branch string) (r
 		}
 	}
 	return value, err
+}
+
+// openPullListLimit stops a hanging list, usually read in a second, from using
+// up the time that the parents' own reads need.
+const openPullListLimit = 5 * time.Second
+
+// OpenPullReader lists every open PR of a repository in one read, or refuses.
+type OpenPullReader interface {
+	OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error)
+}
+
+// listedParent finds a branch's parent in the list of open PRs. The list is
+// live, so it proves the parent's identity and commits; the rest comes from a
+// read this pass already has. Anything it can't settle, such as a list that
+// GitHub cut off or a parent that moved, is left to the parent's own read.
+func (r *runReads) listedParent(ctx context.Context, repository, branch string) (reviewprovider.Pull, bool, error) {
+	id := r.repositoryID(repository)
+	lister, ok := r.reader.(OpenPullReader)
+	if !ok || id == 0 {
+		return reviewprovider.Pull{}, false, nil
+	}
+	if !r.openPullsRead {
+		r.openPullsRead = true
+		listCtx, cancel := context.WithTimeout(ctx, openPullListLimit)
+		pulls, err := lister.OpenMergeGatePulls(listCtx, r.repos[id])
+		cancel()
+		r.noteRetry(err)
+		if ctx.Err() != nil {
+			return reviewprovider.Pull{}, false, ctx.Err()
+		}
+		if err == nil {
+			r.openPulls = append([]reviewprovider.MergeGatePull{}, pulls...)
+		}
+	}
+	if r.openPulls == nil {
+		return reviewprovider.Pull{}, false, nil
+	}
+	var found *reviewprovider.MergeGatePull
+	for i := range r.openPulls {
+		if open := &r.openPulls[i]; open.HeadRef == branch && open.HeadRepositoryID == id {
+			if found != nil {
+				return reviewprovider.Pull{}, true, reviewprovider.ErrParentAmbiguous
+			}
+			found = open
+		}
+	}
+	if found == nil {
+		return reviewprovider.Pull{}, true, nil
+	}
+	pull, ok := r.pulls[repository][found.Number]
+	if !ok {
+		pull, ok = r.syncedPull(repository, found.Number)
+	}
+	if !ok || pull.State != "open" || pull.Merged || !sameTarget(pull, id, found.Number) || pull.HeadRef != branch ||
+		pull.HeadSHA != found.HeadSHA || pull.BaseRef != found.BaseRef || pull.BaseSHA != found.BaseSHA {
+		return reviewprovider.Pull{}, false, nil
+	}
+	return pull, true, nil
 }
 
 func (r *runReads) cacheParent(key, repository string, value reviewprovider.Pull) {

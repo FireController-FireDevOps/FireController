@@ -20,6 +20,8 @@ var (
 	_ reviewexec.ParentReader = (*sourceReads)(nil)
 	_ reviewexec.TargetReader = (*reviewprovider.GitHub)(nil)
 	_ reviewexec.ParentReader = (*reviewprovider.GitHub)(nil)
+	// Selection finds parents in one list of open PRs when its reader has it.
+	_ reviewexec.OpenPullReader = (*reviewprovider.GitHub)(nil)
 )
 
 // SourceReader exposes only the operator-bound read adapter for explicit source
