@@ -204,7 +204,7 @@ func TestMessageWaitMalformedStreamsReturnNoPartialPage(t *testing.T) {
 
 func TestMessageWaitNonJSONServerErrorsPreservePrivacyAndReconnect(t *testing.T) {
 	for _, status := range []int{200, 403, 502, 503, 504} {
-		for _, media := range []string{"text/html", "invalid;=", "", "encoded_json"} {
+		for _, media := range []string{"text/html", "invalid;=", "", "encoded_json", "application/json"} {
 			t.Run(http.StatusText(status)+"/"+media, func(t *testing.T) {
 				var calls atomic.Int64
 				s := waitServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -226,6 +226,10 @@ func TestMessageWaitNonJSONServerErrorsPreservePrivacyAndReconnect(t *testing.T)
 					}
 					w.Header().Set("X-Request-ID", "PRIVATE_PROXY_REQUEST")
 					w.WriteHeader(status)
+					if media == "application/json" {
+						_, _ = fmt.Fprint(w, `{"message":"PRIVATE_PROXY_BODY"}`)
+						return
+					}
 					_, _ = fmt.Fprint(w, "<html>PRIVATE_PROXY_BODY ", testToken, "</html>")
 					w.(http.Flusher).Flush()
 					<-r.Context().Done()

@@ -247,7 +247,7 @@ func (c *Client) waitOnStream(ctx context.Context, cursor string, limit, waitSec
 		}
 		media, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 		if response.StatusCode >= 500 && response.StatusCode < 600 && (err != nil || media != "application/json" || response.Header.Get("Content-Encoding") != "") {
-			return "", false, fail("service_unavailable", "The service returned an HTTP server error.", "Retry the wait using the saved cursor, or read the bound-worker inbox; messages remain unacknowledged.", response.StatusCode)
+			return "", false, messageWaitServerError(response.StatusCode)
 		}
 		if err != nil || response.Header.Get("Content-Encoding") != "" {
 			return "", false, invalidResponse()
@@ -337,8 +337,17 @@ func messageWaitConnectionFailure(message string) *Error {
 	return fail("connection_failed", message+" This bounded wait ended; no message subscription remains active.", "Reconnect could not complete within this call. Resume using the original saved cursor when the service is available, or read the bound-worker inbox; messages remain unacknowledged.", 0)
 }
 
+func messageWaitServerError(status int) *Error {
+	return fail("service_unavailable", "The service returned an HTTP server error.", "Retry the wait using the saved cursor, or read the bound-worker inbox; messages remain unacknowledged.", status)
+}
+
 func (c *Client) messageWaitError(data []byte, status int) *Error {
 	failure, valid := c.serviceError(data, status)
+	// A gateway can return its own JSON envelope. Keep recognized service
+	// failures authoritative, including resync_required during an outage.
+	if !valid && (status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout) {
+		return messageWaitServerError(status)
+	}
 	if valid && failure.Code == "resync_required" {
 		if status == 0 {
 			failure.Status = http.StatusConflict
