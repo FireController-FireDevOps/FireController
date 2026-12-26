@@ -86,6 +86,8 @@ type invocation struct {
 	unread             bool
 	unack              bool
 	attention          bool
+	assignments        bool
+	assignmentAfter    string
 	snapshot           string
 	pullNumber         int64
 	mutation           *mutationInvocation
@@ -404,11 +406,23 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	case call.command == "inbox" && call.subcommand == "list":
 		value, err = service.Inbox(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack, Attention: call.attention}, call.worker)
 	case call.command == "inbox" && call.subcommand == "snapshot":
-		value, err = service.InboxSnapshot(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack})
+		if call.assignmentAfter != "" {
+			value, err = service.InboxSnapshotWithAssignmentRecovery(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack}, call.assignmentAfter)
+		} else {
+			value, err = service.InboxSnapshot(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack})
+		}
 	case call.command == "inbox" && call.subcommand == "wait":
-		value, err = service.WaitForMessages(requestCtx, call.cursor, call.limit, call.waitSeconds)
+		if call.assignments {
+			value, err = service.WaitForMessagesWithAssignments(requestCtx, call.cursor, call.limit, call.waitSeconds)
+		} else {
+			value, err = service.WaitForMessages(requestCtx, call.cursor, call.limit, call.waitSeconds)
+		}
 	case call.command == "inbox" && call.subcommand == "events":
-		value, err = service.MessageEvents(requestCtx, call.cursor, call.limit, call.waitMS)
+		if call.assignments {
+			value, err = service.MessageEventsWithAssignments(requestCtx, call.cursor, call.limit, call.waitMS)
+		} else {
+			value, err = service.MessageEvents(requestCtx, call.cursor, call.limit, call.waitMS)
+		}
 	case call.command == "inbox" && call.subcommand == "delivery":
 		value, err = service.MessageDelivery(requestCtx, call.position[0])
 	case call.command == "inbox" && call.subcommand == "thread":
@@ -785,8 +799,10 @@ func parseInvocation(args []string) (invocation, bool) {
 		allowed["--worker"], allowed["--attention"] = true, true
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
 	case "inbox snapshot":
+		allowed["--assignment-after"] = true
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
 	case "inbox events":
+		allowed["--include-assignments"] = true
 		allowed["--cursor"], allowed["--limit"], allowed["--wait-ms"] = true, true, true
 	case "jobs read":
 		allowed["--include-blockers"] = true
@@ -810,6 +826,11 @@ func parseInvocation(args []string) (invocation, bool) {
 		}
 		seen[flag] = true
 		switch flag {
+		case "--include-assignments":
+			if assigned {
+				return call, false
+			}
+			call.assignments = true
 		case "--include-blockers":
 			if assigned {
 				return call, false
@@ -870,6 +891,11 @@ func parseInvocation(args []string) (invocation, bool) {
 					return call, false
 				}
 				call.cursor = value
+			case "--assignment-after":
+				if !validAssignmentCursor(value) {
+					return call, false
+				}
+				call.assignmentAfter = value
 			case "--revision":
 				n, err := strconv.ParseInt(value, 10, 64)
 				if err != nil || n < 1 || strconv.FormatInt(n, 10) != value {
@@ -885,6 +911,9 @@ func parseInvocation(args []string) (invocation, bool) {
 				call.status = value
 			}
 		}
+	}
+	if call.assignmentAfter != "" && seen["--cursor"] {
+		return call, false
 	}
 	if call.jobRevision > 0 && (seen["--limit"] || seen["--cursor"]) {
 		return call, false

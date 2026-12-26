@@ -11,7 +11,7 @@ func TestSelectedInboxWaitHelpRequiresCursorAndReadOnlyFlags(t *testing.T) {
 	if code := Run([]string{"inbox", "wait", "--help"}, nil, &out, &diagnostic); code != ExitSuccess {
 		t.Fatal(code, diagnostic.String())
 	}
-	if !strings.Contains(out.String(), "--cursor EVENT_CURSOR") || !strings.Contains(out.String(), "--wait-seconds N") || strings.Contains(out.String(), "--key") {
+	if !strings.Contains(out.String(), "--cursor EVENT_CURSOR") || !strings.Contains(out.String(), "--wait-seconds N") || !strings.Contains(out.String(), "--include-assignments") || strings.Contains(out.String(), "--key") {
 		t.Fatal("wait help drift", out.String())
 	}
 	if _, ok := parseInvocation([]string{"inbox", "wait"}); ok {

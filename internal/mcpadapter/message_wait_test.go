@@ -70,7 +70,7 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 			Additional bool `json:"additionalProperties"`
 		}
 		raw, _ := json.Marshal(tool.InputSchema)
-		if json.Unmarshal(raw, &schema) != nil || len(schema.Properties) != 3 || len(schema.Required) != 1 || schema.Required[0] != "cursor" || schema.Additional || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
+		if json.Unmarshal(raw, &schema) != nil || len(schema.Properties) != 4 || schema.Properties["include_assignments"] == nil || len(schema.Required) != 1 || schema.Required[0] != "cursor" || schema.Additional || !tool.Annotations.ReadOnlyHint || !tool.Annotations.IdempotentHint || tool.Annotations.OpenWorldHint == nil || *tool.Annotations.OpenWorldHint || tool.Annotations.DestructiveHint == nil || *tool.Annotations.DestructiveHint {
 			t.Fatal("schema/annotations")
 		}
 	}
@@ -168,6 +168,31 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 	}
 	if streams.Load() != 3 || writes.Load() != 0 || f.providers.Load() != 1 {
 		t.Fatal("hidden retry/write/provider", streams.Load(), writes.Load(), f.providers.Load())
+	}
+
+	// New optional native mode uses the same actual session, without activating it
+	// for legacy callers. Recovery preserves the old assignment position.
+	var assignmentStart client.InboxSnapshot
+	decodeResult(t, call(t, session, "inbox_snapshot", nil), &assignmentStart)
+	job := apiRequest(t, f.handler, http.MethodPost, "/api/v1/projects/"+f.project+"/jobs", f.admin, "mcp-assignment", f.sender, `{"title":"PRIVATE JOB BRIEF","worker_id":"`+f.recipient+`"}`, 201)
+	var selected client.MessageEventPage
+	decodeResult(t, call(t, session, "wait_for_messages", map[string]any{"cursor": assignmentStart.EventCursor, "include_assignments": true, "wait_seconds": 2}), &selected)
+	<-entered
+	<-released
+	if len(selected.Items) != 1 || selected.Items[0].Type != "job.assigned" || selected.Items[0].ResourceID != job["id"] || selected.Items[0].Payload.ConversationID != "" {
+		t.Fatal(selected)
+	}
+	var defaultReplay client.MessageEventPage
+	decodeResult(t, call(t, session, "inbox_events", map[string]any{"cursor": assignmentStart.EventCursor}), &defaultReplay)
+	if len(defaultReplay.Items) != 0 {
+		t.Fatal("default event selection changed", defaultReplay)
+	}
+	var recovery client.InboxSnapshot
+	decodeResult(t, call(t, session, "inbox_snapshot", map[string]any{"assignment_after": assignmentStart.EventCursor}), &recovery)
+	var recovered client.MessageEventPage
+	decodeResult(t, call(t, session, "inbox_events", map[string]any{"cursor": recovery.EventCursor, "include_assignments": true}), &recovered)
+	if len(recovered.Items) != 1 || recovered.Items[0].Sequence != selected.Items[0].Sequence || writes.Load() != 0 {
+		t.Fatal("recovery or read custody", recovered, writes.Load())
 	}
 }
 

@@ -24,13 +24,15 @@ func messageWaitArguments(data json.RawMessage) (arguments, error) {
 		}
 	}
 	var in struct {
-		Cursor      string `json:"cursor"`
-		Limit       *int   `json:"limit,omitempty"`
-		WaitSeconds *int   `json:"wait_seconds,omitempty"`
+		Cursor             string `json:"cursor"`
+		Limit              *int   `json:"limit,omitempty"`
+		WaitSeconds        *int   `json:"wait_seconds,omitempty"`
+		IncludeAssignments bool   `json:"include_assignments,omitempty"`
 	}
 	if strictjson.Decode(data, &in) != nil {
 		return args, invalidArguments()
 	}
+	args.assignments = in.IncludeAssignments
 	args.cursor, args.limit, args.messageWaitSeconds = in.Cursor, client.MessageWaitDefaultLimit, toolWaitDefault(client.MessageWaitDefaultSeconds)
 	if in.Limit != nil {
 		args.limit = *in.Limit
@@ -45,5 +47,5 @@ func messageWaitArguments(data json.RawMessage) (arguments, error) {
 }
 
 func messageWaitDefinition() definition {
-	return definition{"wait_for_messages", fmt.Sprintf("Wait for new incoming-message events after the bound-worker cursor; one compact page or timeout (default %ds, max %ds). Bodies require conversation reads. No acknowledgments or provider work. Temporary disconnects may reconnect from the last validated cursor within the original call budget. Subsequent waits are explicit calls. Background delivery depends on host.", toolWaitDefault(client.MessageWaitDefaultSeconds), client.MessageWaitMaxSeconds), map[string]any{"type": "object", "properties": map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": client.MessageWaitMaxLimit}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": client.MessageWaitMaxSeconds, "default": toolWaitDefault(client.MessageWaitDefaultSeconds)}}, "required": []string{"cursor"}, "additionalProperties": false}}
+	return definition{"wait_for_messages", fmt.Sprintf("Wait for new incoming-message events after the bound-worker cursor; one compact page or timeout (default %ds, max %ds). Set include_assignments to also complete on assignment and unassignment notices. Bodies require conversation reads; assignment details require job reads. No acknowledgments or provider work. Temporary disconnects may reconnect from the last validated cursor within the original call budget. Subsequent waits are explicit calls. Background delivery depends on host.", toolWaitDefault(client.MessageWaitDefaultSeconds), client.MessageWaitMaxSeconds), map[string]any{"type": "object", "properties": map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": client.MessageWaitMaxLimit}, "include_assignments": map[string]any{"type": "boolean"}, "wait_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": client.MessageWaitMaxSeconds, "default": toolWaitDefault(client.MessageWaitDefaultSeconds)}}, "required": []string{"cursor"}, "additionalProperties": false}}
 }
