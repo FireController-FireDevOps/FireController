@@ -58,9 +58,11 @@ func ValidRetainedRequiredCIAssessment(authority RequiredCheckAuthority, invento
 	if reflect.DeepEqual(current, retained) {
 		return true
 	}
-	if retained.State == "satisfied" && hasCIRerunAmbiguity(current) {
+	if hasCIRerunAmbiguity(current) {
 		legacy, err := assessRequiredCIWithPolicy(authority, inventory, actions, attempts, false, false, true)
-		return err == nil && reflect.DeepEqual(legacy, retained)
+		if err == nil && reflect.DeepEqual(legacy, retained) {
+			return true
+		}
 	}
 	if retained.State != "unproven" || retained.Reason != "ci_required_checks_unproven" {
 		return false
@@ -182,12 +184,13 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 			result.State, result.Reason = entry.State, "ci_required_checks_"+entry.State
 		}
 	}
-	if !retainedCrossRun && result.State == "satisfied" {
-		// Preserve definite failures or pending checks. Only an otherwise
-		// positive assessment can mistake overlapping evidence for proof.
+	if !retainedCrossRun && (result.State == "satisfied" || result.State == "unproven") {
+		// Preserve definite failures or pending checks. An assessment already
+		// unproven for another check still hands out its positive checks: the
+		// scoped stack verdict reads them one by one.
 		for i := range result.Checks {
 			entry := &result.Checks[i]
-			if entry.CheckRunID == 0 {
+			if entry.State != "satisfied" || entry.CheckRunID == 0 {
 				continue
 			}
 			// Bind the witness to the proven app and workflow of this exact

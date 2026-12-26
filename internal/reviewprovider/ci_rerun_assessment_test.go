@@ -180,3 +180,39 @@ func TestActiveOlderRerunHoldsFreshCIAndKeepsSavedHistoryReadable(t *testing.T) 
 		})
 	}
 }
+
+// The scoped stack verdict reads the checks of an unproven assessment one by
+// one, so an overlapping rerun must not leave one of them satisfied. A definite
+// failure or a pending check still decides the whole answer, and assessments
+// saved under the earlier rule stay readable.
+func TestOverlappingRerunHoldsACheckOfAnUnprovenAssessment(t *testing.T) {
+	for _, tc := range []struct{ lint, state, check string }{
+		{"unknown", "unproven", "unproven"},
+		{"failure", "failed", "satisfied"},
+		{"pending", "pending", "satisfied"},
+	} {
+		t.Run(tc.lint, func(t *testing.T) {
+			f := requiredCIFixture()
+			older := f.Actions.Runs[0]
+			older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
+			older.CreatedAt = older.CreatedAt.Add(-time.Hour)
+			older.Status, older.Conclusion = "queued", ""
+			f.Actions.Runs = append(f.Actions.Runs, older)
+			f.Authority.Checks = append(f.Authority.Checks, RequiredCheck{Context: "lint"})
+			f.Inventory.Statuses = append(f.Inventory.Statuses, CICommitStatus{ID: 61, Context: "lint", State: tc.lint, CreatedAt: f.Inventory.ObservedAt, UpdatedAt: f.Inventory.ObservedAt})
+			got, err := f.assess()
+			if err != nil || got.State != tc.state || got.Checks[0].State != tc.check || got.Checks[1].State != tc.state {
+				t.Fatalf("got %+v %v", got, err)
+			}
+			saved, err := assessRequiredCIWithPolicy(f.Authority, f.Inventory, f.Actions, f.Attempts, false, false, true)
+			if err != nil || saved.Checks[0].State != "satisfied" {
+				t.Fatalf("the earlier rule changed: %+v %v", saved, err)
+			}
+			for name, retained := range map[string]RequiredCIAssessment{"current": got, "saved": saved} {
+				if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, retained) {
+					t.Errorf("%s assessment became unreadable", name)
+				}
+			}
+		})
+	}
+}
