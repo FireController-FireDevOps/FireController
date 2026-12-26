@@ -28,8 +28,9 @@ func syncReleaseFixture(t *testing.T) string {
 	}
 	write(filepath.Join(outside, "never"), "unrelated")
 	for link, target := range map[string]string{
-		"file-link": filepath.Join(outside, "never"),
-		"dir-link":  outside,
+		"file-link":  filepath.Join(outside, "never"),
+		"dir-link":   outside,
+		"local-link": "nested/b",
 	} {
 		if err := os.Symlink(target, filepath.Join(source, link)); err != nil {
 			t.Fatal(err)
@@ -59,6 +60,18 @@ func TestSyncReleaseFlushesOnlyStagedRegularFiles(t *testing.T) {
 	defer root.Close()
 	if err := syncStagedFile(root, "file-link"); err == nil {
 		t.Fatal("flushed a link outside staged release")
+	}
+	if err := syncStagedFile(root, "dir-link/never"); err == nil {
+		t.Fatal("flushed a file through a parent outside staged release")
+	}
+	if err := syncStagedFile(root, "local-link"); err == nil {
+		t.Fatal("flushed a link inside staged release")
+	}
+	if err := syncStagedFile(root, "nested/b"); err != nil {
+		t.Fatal("could not flush a regular nested file", err)
+	}
+	if err := syncStagedFile(root, "nested"); err == nil {
+		t.Fatal("flushed a directory")
 	}
 }
 

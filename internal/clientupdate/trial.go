@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -134,25 +135,44 @@ func trialFailure(ctx context.Context, err error, output string) error {
 	return fmt.Errorf("%w: %s", err, output)
 }
 
+// startTrialHandshake owns both ends of each pipe until Start succeeds.
+// Unlike Cmd.StdinPipe/StdoutPipe, this also permits releasing the child end
+// when a subsequent pipe allocation fails before Start can clean anything up.
+func startTrialHandshake(command *exec.Cmd, pipe func() (*os.File, *os.File, error)) (*os.File, *os.File, error) {
+	childInput, input, err := pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer childInput.Close()
+	output, childOutput, err := pipe()
+	if err != nil {
+		_ = input.Close()
+		return nil, nil, err
+	}
+	defer childOutput.Close()
+	command.Stdin, command.Stdout = childInput, childOutput
+	if err := command.Start(); err != nil {
+		_ = input.Close()
+		_ = output.Close()
+		return nil, nil, err
+	}
+	return input, output, nil
+}
+
 func tryHandshake(ctx context.Context, program string, args []string) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	command := trialCommand(runCtx, program, args...)
-	input, err := command.StdinPipe()
-	if err != nil {
-		return err
-	}
-	output, err := command.StdoutPipe()
-	if err != nil {
-		return err
-	}
 	problem := trialCapture{cancel: cancel}
 	command.Stderr = &problem
-	if err := command.Start(); err != nil {
+	input, output, err := startTrialHandshake(command, os.Pipe)
+	if err != nil {
 		return err
 	}
+	closeOutput := sync.OnceFunc(func() { _ = output.Close() })
+	defer closeOutput()
 	// A child inheriting stdout must not keep the trial blocked after timeout.
-	stop := context.AfterFunc(runCtx, func() { _ = output.Close() })
+	stop := context.AfterFunc(runCtx, closeOutput)
 	defer stop()
 	reader := bufio.NewReaderSize(output, trialOutputLimit)
 	send := func(message string) error {
@@ -217,7 +237,7 @@ func tryHandshake(ctx context.Context, program string, args []string) error {
 		// No successful lifecycle proof: stop the candidate immediately rather
 		// than leave an uncooperative process alive until the trial deadline.
 		cancel()
-		_ = output.Close()
+		closeOutput()
 	}
 	_ = input.Close()
 	waitErr := command.Wait()

@@ -4,6 +4,9 @@ package clientupdate
 
 import (
 	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -56,5 +59,53 @@ func TestTrialHandshakeRejectsMalformedNegotiationAndDeadLifecycle(t *testing.T)
 				t.Fatalf("expected prompt handshake refusal: err=%v ctx=%v", err, ctx.Err())
 			}
 		})
+	}
+}
+
+// This deliberately fails the second allocation rather than exhausting the
+// test process's file-descriptor limit (which would affect concurrent tests).
+func TestTrialHandshakeClosesBothStdinEndsWhenStdoutPipeFails(t *testing.T) {
+	command := exec.Command("sh")
+	failure := errors.New("injected stdout pipe allocation failure")
+	var allocated []*os.File
+	pipe := func() (*os.File, *os.File, error) {
+		if len(allocated) != 0 {
+			return nil, nil, failure
+		}
+		r, w, err := os.Pipe()
+		if err == nil {
+			allocated = append(allocated, r, w)
+		}
+		return r, w, err
+	}
+	input, output, err := startTrialHandshake(command, pipe)
+	if !errors.Is(err, failure) || input != nil || output != nil || command.Process != nil || len(allocated) != 2 {
+		t.Fatalf("expected allocation failure before process start: input=%v output=%v err=%v allocated=%d", input, output, err, len(allocated))
+	}
+	for _, f := range allocated {
+		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("pipe remains open: %v", err)
+		}
+	}
+}
+
+func TestTrialHandshakeClosesAllPipeEndsWhenStartFails(t *testing.T) {
+	command := exec.Command(t.TempDir() + "/missing")
+	var allocated []*os.File
+	pipe := func() (*os.File, *os.File, error) {
+		r, w, err := os.Pipe()
+		if err == nil {
+			allocated = append(allocated, r, w)
+		}
+		return r, w, err
+	}
+	input, output, err := startTrialHandshake(command, pipe)
+	if err == nil || input != nil || output != nil || command.Process != nil || len(allocated) != 4 {
+		t.Fatalf("expected process start failure: input=%v output=%v err=%v allocated=%d", input, output, err, len(allocated))
+	}
+	for _, f := range allocated {
+		if _, err := f.Stat(); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("pipe remains open: %v", err)
+		}
 	}
 }
