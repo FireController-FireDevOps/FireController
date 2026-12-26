@@ -278,8 +278,9 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 			}
 			others, err := queryStrings(ctx, tx, `SELECT h.handle FROM grants g JOIN project_handles h ON h.project_id=g.project_id
 				WHERE g.credential_id=? AND g.project_id<>? AND g.can_read=1
-				AND EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1)
-				AND h.handle>? ORDER BY h.handle LIMIT ?`, items[i].ID, scope.ProjectID, caller, afterHandle, sharedSize+1)
+				AND (EXISTS(SELECT 1 FROM credentials WHERE id=? AND revoked=0 AND is_admin=1)
+					OR EXISTS(SELECT 1 FROM grants mine WHERE mine.credential_id=? AND mine.project_id=g.project_id AND mine.can_read=1))
+				AND h.handle>? ORDER BY h.handle LIMIT ?`, items[i].ID, scope.ProjectID, caller, caller, afterHandle, sharedSize+1)
 			if err != nil {
 				return err
 			}
