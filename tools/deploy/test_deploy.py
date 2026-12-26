@@ -918,6 +918,27 @@ class MergeGateMode(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
+    def test_snapshot_only_cleans_its_own_partial_directories(self):
+        with tempfile.TemporaryDirectory() as d:
+            root, source = Path(d) / "snapshots", Path(d) / "fixture.sqlite"
+            with contextlib.closing(sqlite3.connect(source)) as db:
+                db.execute("CREATE TABLE t(v)")
+            other = root / ".operator-repair.partial"
+            other.mkdir(parents=True)
+            note = other / "notes"
+            note.write_text("operator")
+            old = root / ".20261118T010000Z-aaaaaaaa.partial"
+            old.mkdir()
+            h.snapshot(source, root, "20261118T020000Z-bbbbbbbb")
+            self.assertFalse(old.exists())
+            self.assertEqual(note.read_text(), "operator")
+            link = root / ".20261118T030000Z-unknown.partial"
+            link.symlink_to(other)
+            h.snapshot(source, root, "20261118T040000Z-cccccccc")
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(note.read_text(), "operator")
+
+
     def test_snapshot_past_its_time_limit_keeps_the_previous_one(self):
         with tempfile.TemporaryDirectory() as d:
             source, root = Path(d) / "live.sqlite", Path(d) / "snapshots"

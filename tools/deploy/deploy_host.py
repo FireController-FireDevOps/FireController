@@ -259,6 +259,7 @@ def _verify_helper_unit(unit, expected_argv, require_inactive):
         raise DeployError("first helper conversion requires " + unit + " to be inactive; retry after it exits")
 
 
+SNAPSHOT_LABEL = re.compile(r"[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|unknown)")
 PARTIAL_SUFFIX = ".partial"
 
 
@@ -273,7 +274,9 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
         raise FileExistsError(target_dir)
     # The caller holds the deploy lock: any old hidden partial is abandoned.
     for abandoned in root.glob(".*" + PARTIAL_SUFFIX):
-        shutil.rmtree(abandoned)
+        name = abandoned.name[1:-len(PARTIAL_SUFFIX)]
+        if SNAPSHOT_LABEL.fullmatch(name) and not abandoned.is_symlink() and abandoned.is_dir():
+            shutil.rmtree(abandoned)
     partial = root / ("." + label + PARTIAL_SUFFIX)
     partial.mkdir(mode=0o700)
     target = partial / "firecontroller.sqlite"
@@ -312,7 +315,7 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
 def prune_snapshots(root, keep, *, preserve=None):
     # Only names a deploy gives its copies: anything else here is an operator's.
     dirs = [path for path in root.iterdir() if path.is_dir() and not path.is_symlink()
-            and re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|unknown)", path.name)]
+            and SNAPSHOT_LABEL.fullmatch(path.name)]
     if keep > 0 and preserve in dirs:
         # A backward clock step can give this newly published copy the oldest label.
         dirs.remove(preserve)
