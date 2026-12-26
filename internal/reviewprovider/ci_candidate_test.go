@@ -827,7 +827,7 @@ func TestPullCICandidateCanceledContextDoesNotConsumeSharedMismatch(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	rememberPullRead(root, candidatePullPath, data)
+	g.rememberPullRead(root, candidatePullPath, data)
 	ctx, cancel := context.WithCancel(root)
 	cancel()
 	mismatch := strings.Repeat("d", 40)

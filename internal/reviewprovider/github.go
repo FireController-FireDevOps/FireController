@@ -217,7 +217,7 @@ func (g *GitHub) pullWithIdentity(ctx context.Context, repository string, number
 	}
 	pull, err := normalizePull(raw, number)
 	if err == nil {
-		rememberPullRead(ctx, path, data)
+		g.rememberPullRead(ctx, path, data)
 	}
 	if err != nil {
 		return Pull{}, githubPull{}, invalidResponse(false, 200)
