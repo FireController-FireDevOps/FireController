@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
@@ -17,7 +19,7 @@ func TestFollowIndexesExactCoordinationImportBatch(t *testing.T) {
 	f.must(inbox.EnsureSchema(t.Context(), f.store))
 	f.must(coordimport.EnsureSchema(t.Context(), f.store))
 	inbox.Register(f.mux, f.store)
-	coordimport.Register(f.mux, f.store)
+	retiredcoordimport.Register(f.mux, f.store)
 
 	// Use the real prepared import endpoint, which writes one scoped event
 	// per batch rather than emitting synthetic job/progress history events.

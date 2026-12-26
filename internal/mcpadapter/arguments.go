@@ -82,6 +82,8 @@ const maxJobEditArguments = client.JobPatchMaxEncodedBytes + 1024
 
 func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	switch name {
+	case "fleet_wake_report":
+		return fleetWakeReportArguments(data)
 	case pagePictureTool:
 		return pagePictureArguments(data)
 	case "actions_liveness_read":

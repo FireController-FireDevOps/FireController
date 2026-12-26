@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,11 +10,15 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
@@ -201,4 +206,91 @@ func TestEffectiveReviewPolicyClientAcceptsConfiguredAndUnconfigured(t *testing.
 			}
 		})
 	}
+}
+
+func TestProjectOwnerClientRepositorySetReceipt(t *testing.T) {
+	f := newMutationFixture(t)
+	handler := server.New(f.store, server.WithRepositoryResolver(func(_ context.Context, repository string) (server.RepositoryIdentity, error) {
+		return server.RepositoryIdentity{ID: 1, FullName: repository}, nil
+	}))
+	service := httptest.NewServer(handler)
+	defer service.Close()
+	c := f.newClient(t, f.admin, f.sender, service.URL)
+	receipt, err := c.FollowProjectRepository(t.Context(), "rename", "neworg/repository")
+	if err != nil || receipt.ID != f.project || receipt.PreviousRepository != "owner/repository" || receipt.Repository != "neworg/repository" || receipt.Outcome != "updated" {
+		t.Fatal(receipt, err)
+	}
+	again, err := c.FollowProjectRepository(t.Context(), "rename", "neworg/repository")
+	if err != nil || again != receipt {
+		t.Fatal(again, err)
+	}
+	if _, err = c.FollowProjectRepository(t.Context(), "bad", "owner/.."); err == nil {
+		t.Fatal("dot segment accepted")
+	}
+}
+
+func TestProjectHandleClientRepositoryAndWakeReceipts(t *testing.T) {
+	f := newMutationFixture(t)
+	handle, err := f.store.ProjectHandle(t.Context(), f.project)
+	if err != nil || handle == f.project {
+		t.Fatal("fixture must provide a distinct stable handle", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", server.New(f.store, server.WithRepositoryResolver(func(_ context.Context, repository string) (server.RepositoryIdentity, error) {
+		return server.RepositoryIdentity{ID: 1, FullName: repository}, nil
+	})))
+	jobs.Register(mux, f.store)
+	var foreign atomic.Bool
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		field := ""
+		if strings.HasSuffix(r.URL.Path, "/repository") {
+			field = "id"
+		} else if strings.HasSuffix(r.URL.Path, "/wake/report") {
+			field = "project_id"
+		}
+		if field == "" || !foreign.Load() {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		var response map[string]any
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil {
+			t.Errorf("unexpected scoped response: %d %s", rec.Code, rec.Body.String())
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		response[field] = "foreign-project"
+		write(w, http.StatusOK, response)
+	}))
+	defer service.Close()
+	c, err := client.New(t.Context(), profile.Binding{Context: profile.Context{
+		Profile: "handle-receipts", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: handle, WorkerID: f.sender,
+	}, CredentialFile: f.tokenFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	receipt, err := c.FollowProjectRepository(t.Context(), "handle-rename", "neworg/repository")
+	if err != nil || receipt.ID != f.project || receipt.Outcome != "updated" {
+		t.Fatal("handle repository receipt not accepted", receipt, err)
+	}
+	replay, err := c.FollowProjectRepository(t.Context(), "handle-rename", "neworg/repository")
+	if err != nil || replay != receipt {
+		t.Fatal("same-key handle retry changed receipt", replay, err)
+	}
+	report, err := c.FleetWakeReport(t.Context(), client.FleetWakeReportOptions{})
+	if err != nil || report.ProjectID != f.project || c.Identity().ProjectID != handle {
+		t.Fatal("handle report did not preserve binding", report, err)
+	}
+
+	foreign.Store(true)
+	_, err = c.FollowProjectRepository(t.Context(), "handle-rename", "neworg/repository")
+	var unknown *client.Error
+	if !errors.As(err, &unknown) || unknown.Code != "invalid_response" || !unknown.OutcomeUnknown {
+		t.Fatal("foreign mutation receipt did not preserve uncertain outcome", err)
+	}
+	_, err = c.FleetWakeReport(t.Context(), client.FleetWakeReportOptions{})
+	checkError(t, err, "invalid_response")
 }

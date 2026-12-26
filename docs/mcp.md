@@ -48,6 +48,7 @@ Startup validates configuration without opening the credential or contacting the
 | `project_credential_grant` | Grant a distinct credential digest scoped permissions; explicit key. |
 | `project_credential_update` | Full expected_permissions/permissions CAS for credential_id and explicit key. |
 | `project_credential_revoke` | Revoke only this project grant for credential_id and explicit key. |
+| `project_repository_set` | Project management; required repository (new OWNER/NAME) and idempotency_key. Record a GitHub rename or transfer only when the immutable repository ID matches; retain the exact request and key after an unknown outcome. |
 | `presentation_replace` | Apply a strict native presentation document and key. |
 | `presentation_history` | One bounded retained history page. |
 | `presentation_revision_read` | Read one retained revision. |
@@ -69,6 +70,7 @@ Startup validates configuration without opening the credential or contacting the
 | `project_role_history` | Role and optional limit/cursor; one retained newest-first page. |
 | `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
 | `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
+| `fleet_wake_report` | Optional `hours` (1-168), `limit` (1-100), `worker_id`; bounded [retained wake cause report](worker-wake.md). Peer attention and destinations require project management; delivery counts and timing are unknown. |
 | `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
 | `jobs_assigned` | Optional status/limit/cursor; one compact page assigned to the bound worker. |
@@ -222,7 +224,7 @@ Clean source `e65315f3141fcba180499110cb0a5ad6f4948d6c` passed the actual packag
 
 ## Native project administration
 
-The bound service exposes `review_policy_read`, `review_policy_configure`, `review_execution_configure`, `worker_create`, `project_credential_grant`, `project_credential_update` and `project_credential_revoke`. Mutation schemas require explicit keys and complete CAS inputs. Policy replacement includes `paused_channels`; execution configuration keeps an existing operator-bound capability and a nonempty queue. Grant takes a digest, never a raw secret. Management permissions and receipt replay follow the [local API](local-api.md#project-management-and-guarded-retirement).
+The bound service exposes `review_policy_read`, `review_policy_configure`, `review_execution_configure`, `worker_create`, `project_credential_grant`, `project_credential_update`, `project_credential_revoke` and `project_repository_set`. Mutation schemas require explicit keys and complete CAS inputs. Policy replacement includes `paused_channels`; execution configuration keeps an existing operator-bound capability and a nonempty queue. Grant takes a digest, never a raw secret. Management permissions and receipt replay follow the [local API](local-api.md#project-management-and-guarded-retirement).
 
 `worker_retirement_read` reports bounded blockers; `worker_retire` rechecks them atomically with ordinary write permission. `workers_list` defaults to active identities and accepts explicit `include_retired`. `inbox_list` and `inbox_ack` accept a selected `worker_id`; only acknowledgement for another recipient requires management. The authenticated acting worker remains unchanged. The existing inbox snapshot and seen operations do not accept another worker selector.
 

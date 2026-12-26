@@ -4,15 +4,15 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 	out := operationHelpResponse{Usage: "<bound launcher> " + operation, Required: []string{}, Optional: []string{}, Semantics: []string{"Uses only the selected project and acting worker. Management capability never grants permission to merge or request unauthorized provider work.", "For mutations, retain the exact request, binding and explicit key after an unknown outcome; no automatic retry."}, Documentation: "docs/review-execution.md"}
 	switch operation {
 	case "projects help":
-		out.Optional = []string{"projects list --help", "projects archive --help", "projects restore --help"}
-		out.Semantics = []string{"Local help only. Listing uses the bound credential's existing instance-administrator authority; archiving and restoring target only the bound project."}
+		out.Optional = []string{"projects list --help", "projects archive --help", "projects restore --help", "projects repository-set --help"}
+		out.Semantics = []string{"Local help only. Listing uses the bound credential's existing instance-administrator authority; archiving, restoring and following a repository rename target only the bound project."}
 		out.Documentation = "docs/project-lifecycle.md"
 	case "credentials help":
 		out.Optional = []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials update --help", "credentials revoke --help"}
 		out.Semantics = []string{"Project-manager access changes use this bound project. Grant accepts only a digest or local private credential-file reference; update preserves an existing binding under an exact permission-set guard. No raw token arguments or instance administration."}
 		out.Documentation = "docs/local-api.md"
 	case "workers help":
-		out.Optional = []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]"}
+		out.Optional = []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]", "workers wake-report --help"}
 		out.Semantics = []string{"Local worker command index; no profile, credential or service access. Use operation --help for permissions and retirement guards."}
 		out.Documentation = "docs/worker-retirement.md"
 	case "reviews help":
@@ -59,6 +59,11 @@ func ownerManagementHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage += " --key KEY"
 		out.Required = []string{"--key KEY"}
 		out.Semantics = []string{"Project manager; archive or restore only the bound project. Archives are read-only and retained; nothing is deleted. Same-key recovery retains the original request and binding; current management authority is rechecked."}
+		out.Documentation = "docs/project-lifecycle.md"
+	case "projects repository-set":
+		out.Usage += " --repository OWNER/REPO --key KEY"
+		out.Required = []string{"--repository OWNER/REPO", "--key KEY"}
+		out.Semantics = append(out.Semantics, "Project manager; verifies the updated name belongs to the same GitHub repository ID. Changes only the bound project; no review request. Archives cannot be changed.")
 		out.Documentation = "docs/project-lifecycle.md"
 	case "credentials list":
 		out.Usage += " [--cursor CURSOR]"

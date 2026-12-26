@@ -21,8 +21,7 @@ const (
 	// CIReadFaultLive is how long a failing PR counts without another read.
 	// A PR that is closed or no longer read drops out after it.
 	CIReadFaultLive = time.Hour
-	// ciReadFaultPulls bounds the tracker; preserve a stable live sample so
-	// a sweep larger than the bound cannot erase every streak.
+	// ciReadFaultPulls bounds the tracker; stale or redundant entries make way.
 	ciReadFaultPulls = 512
 )
 
@@ -49,7 +48,7 @@ func newCIReadTracker(started time.Time) *ciReadTracker {
 // CIReadFault is one cause still failing on at least one PR.
 type CIReadFault struct {
 	Cause        string
-	Pulls        int
+	Pulls        int      // tracked failing PRs, not a census when the tracker is full
 	Repositories []string // sorted, at most three
 	Since        time.Time
 }
@@ -101,51 +100,45 @@ func (t *ciReadTracker) record(target CITarget, stage string, err error, now tim
 		streak = ciReadStreak{cause: cause, first: now}
 	}
 	streak.repository, streak.count, streak.last = target.Repository, streak.count+1, now
-	if !found && len(t.pulls) >= ciReadFaultPulls && !t.makeRoom(cause, now) {
-		return
+	if !found && len(t.pulls) >= ciReadFaultPulls {
+		var oldest ciReadKey
+		first := true
+		counts := map[string]int{}
+		for k, s := range t.pulls {
+			counts[s.cause]++
+			if first || s.last.Before(t.pulls[oldest].last) {
+				oldest, first = k, false
+			}
+		}
+		if now.Sub(t.pulls[oldest].last) >= CIReadFaultLive {
+			delete(t.pulls, oldest)
+		} else {
+			// Keep a stable sample for represented causes, but make room for
+			// an unseen cause rather than letting one busy cause hide another.
+			if counts[cause] != 0 {
+				return
+			}
+			var redundant ciReadKey
+			selected := false
+			for k, s := range t.pulls {
+				if counts[s.cause] < 2 {
+					continue
+				}
+				prior := t.pulls[redundant]
+				// Prefer the weakest streak, then oldest, so even a cause
+				// with just one confirmed streak retains its diagnostic.
+				if !selected || s.count < prior.count ||
+					s.count == prior.count && s.last.Before(prior.last) {
+					redundant, selected = k, true
+				}
+			}
+			if !selected {
+				return
+			}
+			delete(t.pulls, redundant)
+		}
 	}
 	t.pulls[key] = streak
-}
-
-// makeRoom admits a new sample without rotating live same-cause streaks.
-// Expired entries cannot contribute evidence. At capacity, reserve a sample
-// for an unseen cause by replacing a redundant sample of a represented cause,
-// preferring unconfirmed streaks. When all samples are unique and live, wait
-// for recovery or expiration rather than churn through every PR in a sweep.
-func (t *ciReadTracker) makeRoom(cause string, now time.Time) bool {
-	counts := make(map[string]int)
-	var expired ciReadKey
-	var expiredAt time.Time
-	foundExpired := false
-	for k, s := range t.pulls {
-		if now.Sub(s.last) >= CIReadFaultLive && (!foundExpired || s.last.Before(expiredAt)) {
-			expired, expiredAt, foundExpired = k, s.last, true
-		}
-		counts[s.cause]++
-	}
-	if foundExpired {
-		delete(t.pulls, expired)
-		return true
-	}
-	if counts[cause] > 0 {
-		return false
-	}
-	var victim ciReadKey
-	var candidate ciReadStreak
-	found := false
-	for k, s := range t.pulls {
-		if counts[s.cause] < 2 {
-			continue
-		}
-		if !found || s.count < candidate.count ||
-			(s.count == candidate.count && s.last.Before(candidate.last)) {
-			victim, candidate, found = k, s, true
-		}
-	}
-	if found {
-		delete(t.pulls, victim)
-	}
-	return found
 }
 
 // CIReadFaults lists the causes failing CIReadFaultStreak reads in a row on at

@@ -174,10 +174,7 @@ func TestRetiredHistoryCollectionDaemonRecoveryHold(t *testing.T) {
 	historyCollectionDaemonCounts(t, f.dir)
 }
 
-// The fixture uses the retired implementation only to create a legitimate
-// queued record; no provider method can call outside the test process.
-type retiredHistoryEnqueueOnly struct{ historycollect.Provider }
-
+// Seed a legitimate historical collection and original receipt without its retired producer.
 func TestRetiredHistoryCollectionPreservesQueuedRecords(t *testing.T) {
 	f := historyCollectionDaemonSource(t)
 	store, err := core.Open(t.Context(), f.dir)
@@ -188,23 +185,34 @@ func TestRetiredHistoryCollectionPreservesQueuedRecords(t *testing.T) {
 	if err = historycollect.EnsureSchema(t.Context(), store); err != nil {
 		t.Fatal(err)
 	}
-	engine, err := historycollect.New(store, retiredHistoryEnqueueOnly{}, strings.Repeat("a", 64))
+	path := "/api/v1/projects/" + f.project + "/history/collections"
+	// Use the ordinary receipt transaction with a fixed historical operation;
+	// this constructs retained rows but does not register a retired API.
+	req := httptest.NewRequest("POST", path, nil)
+	req.SetPathValue("project_id", f.project)
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	req.Header.Set("X-FC-Instance", f.instance)
+	req.Header.Set("X-FC-Worker", f.worker)
+	scope, err := store.Scope(req, "write")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := server.New(store)
-	engine.Register(mux)
-	path := "/api/v1/projects/" + f.project + "/history/collections"
-	r := httptest.NewRequest("POST", path, strings.NewReader(`{"pull_numbers":[47]}`))
-	r.Header.Set("Authorization", "Bearer "+f.token)
-	r.Header.Set("X-FC-Instance", f.instance)
-	r.Header.Set("X-FC-Worker", f.worker)
-	r.Header.Set("Idempotency-Key", "retired-history-seed")
-	r.Header.Set("Prefer", "wait=0")
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
-	if w.Code != 202 {
-		t.Fatal("queued seed failed", w.Code, w.Body.String())
+	at := core.ReceiptTimestamp(time.Now())
+	id := "history_collection_0123456789abcdef0123456789abcdef"
+	selection := historycollect.Selection{PullNumbers: []int64{47}}
+	pos, _ := json.Marshal(historycollect.Start())
+	body, _ := json.Marshal(selection)
+	_, err = store.Mutate(t.Context(), scope, core.Mutation{Operation: "history.collect", Target: "collections", Key: "retired-history-seed", Request: selection}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO history_collections(id,project_id,repository_id,actor_id,worker_id,reader_fingerprint,selection_json,state,revision,reason,position_json,pass_number,page_count,record_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'queued',1,'',?,1,0,0,?,?)", id, scope.ProjectID, 123, scope.PrincipalID, scope.WorkerID, strings.Repeat("a", 64), string(body), string(pos), at, at); err != nil {
+			return nil, err
+		}
+		if err := core.AppendEvent(ctx, tx, scope, "history.collection_created", id, 1, struct{}{}); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "revision": 1, "state": "queued"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	snapshot := func(db *sql.DB) string {
 		var result []string

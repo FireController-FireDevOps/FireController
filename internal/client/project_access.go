@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strings"
 )
 
 var (
@@ -139,6 +140,56 @@ func (c *Client) setArchived(ctx context.Context, key string, archive bool) (Pro
 	}
 	if v.ID != c.identity.ProjectID || v.Archived != archive {
 		return ProjectArchiveReceipt{}, unknownMutation("invalid_response", "The archive receipt was invalid; retain the key.", 200)
+	}
+	return v, nil
+}
+
+type ProjectRepositoryReceipt struct {
+	ID                 string `json:"id"`
+	Repository         string `json:"repository"`
+	PreviousRepository string `json:"previous_repository"`
+	Outcome            string `json:"outcome"`
+}
+
+// ValidateRepositoryName validates a repository selector without any service request.
+func ValidateRepositoryName(repository string) error {
+	if !repositoryPattern.MatchString(repository) || strings.HasSuffix(repository, "/.") || strings.HasSuffix(repository, "/..") {
+		return mutationValidation()
+	}
+	return nil
+}
+
+// matchesProjectReceipt keeps the exact saved project identity for connector
+// clients and direct canonical IDs. A local stable handle can instead name a
+// canonical project: verify the mismatch through the authorized project read,
+// never by accepting the receipt's ID alone or changing the selected profile.
+func (c *Client) matchesProjectReceipt(ctx context.Context, id string) bool {
+	expected := c.identity.ProjectID
+	if id == expected {
+		return true
+	}
+	if c.expectedConnector != "" || !handlePattern.MatchString(expected) || !ValidConnectorProjectID(id) {
+		return false
+	}
+	var project ProjectSummary
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
+		return false
+	}
+	return project.ID == id && project.Handle == expected
+}
+
+// FollowProjectRepository records a rename or transfer of the same verified repository.
+func (c *Client) FollowProjectRepository(ctx context.Context, key, repository string) (ProjectRepositoryReceipt, error) {
+	var v ProjectRepositoryReceipt
+	if !validMutationKey(key) || ValidateRepositoryName(repository) != nil {
+		return v, mutationValidation()
+	}
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("repository"), key, map[string]string{"repository": repository}, http.StatusOK, &v); err != nil {
+		return v, err
+	}
+	if !c.matchesProjectReceipt(ctx, v.ID) || ValidateRepositoryName(v.Repository) != nil || ValidateRepositoryName(v.PreviousRepository) != nil ||
+		(v.Outcome != "updated" && v.Outcome != "unchanged") || (v.Outcome == "unchanged") != (v.Repository == v.PreviousRepository) {
+		return ProjectRepositoryReceipt{}, unknownMutation("invalid_response", "The repository receipt was invalid; retain the original request and key.", 200)
 	}
 	return v, nil
 }
