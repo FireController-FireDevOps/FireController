@@ -212,7 +212,7 @@ func (e *Engine) RecoverUnreadHosted(ctx context.Context, diagnostics io.Writer)
 			}
 			ids = append(ids, [2]string{project, id})
 		}
-		if err := rows.Close(); err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		for _, pair := range ids {
