@@ -120,6 +120,12 @@ func requireSourceError(t *testing.T, plan reviewexec.SourcePlan, err error, cod
 
 func TestResolveSourceIndependentReadsOnlyAssertedTargetAndSharesFreshnessBudget(t *testing.T) {
 	reader, configuration, request := sourceFixture()
+	// The 100-item page boundary is not a limit on configured PRs.
+	configuration.Queue = make([]int64, 101)
+	for i := range configuration.Queue {
+		configuration.Queue[i] = int64(i + 1)
+	}
+	configuration.Queue[8], configuration.Queue[100] = configuration.Queue[100], configuration.Queue[8]
 	before := time.Now()
 	plan, err := reviewexec.ResolveSource(context.Background(), reader, 701, configuration, request)
 	after := time.Now()
@@ -216,7 +222,6 @@ func TestResolveSourceRejectsInvalidInputsBeforeProviderDispatch(t *testing.T) {
 		change func(*reviewexec.Configuration, *reviewexec.Request)
 	}{
 		{"empty queue", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = nil }},
-		{"oversized queue", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = make([]int64, 101) }},
 		{"duplicate queue", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = []int64{9, 9} }},
 		{"zero queue number", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = []int64{0, 9} }},
 		{"negative queue number", func(c *reviewexec.Configuration, _ *reviewexec.Request) { c.Queue = []int64{-1, 9} }},
