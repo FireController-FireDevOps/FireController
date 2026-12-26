@@ -531,29 +531,18 @@ func TestInventoryRejectsRehashedForeignKeyCascadeBeforeRestore(t *testing.T) {
 
 func TestInventoryRejectsChangedMissingDuplicateForeignKeysAndGeneratedColumns(t *testing.T) {
 	copyBundle := historyInventoryBundleCopies(restoreBundle(t, newRestoreFixture(t)))
-	for _, change := range []string{"update_action", "missing", "generated"} {
-		t.Run(change, func(t *testing.T) {
+	// Edit just the clause under test. Rebuilding jobs would drop its
+	// indexes, independently making every fixture fail inspection.
+	const projectKey = "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,"
+	for _, tc := range []struct{ name, from, to string }{
+		{"update_action", projectKey, "FOREIGN KEY (project_id) REFERENCES projects(id) ON UPDATE CASCADE ON DELETE CASCADE,"},
+		{"missing", projectKey, ""},
+		{"duplicate", projectKey, projectKey + projectKey},
+		{"generated", "brief TEXT NOT NULL,", "brief TEXT NOT NULL, ignored_generated TEXT GENERATED ALWAYS AS (brief) VIRTUAL,"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			bundle := copyBundle(t)
-			create := `CREATE TABLE altered_jobs (
- project_id TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,brief TEXT NOT NULL,worker_id TEXT,
- status TEXT NOT NULL CHECK(status IN ('active','parked','blocked','completed')),
- revision INTEGER NOT NULL CHECK(revision>=1),created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
- PRIMARY KEY(project_id,id),
- FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,
- FOREIGN KEY(project_id,worker_id) REFERENCES workers(project_id,id));`
-			switch change {
-			case "update_action":
-				create = strings.Replace(create, "REFERENCES projects(id) ON DELETE CASCADE", "REFERENCES projects(id) ON UPDATE CASCADE ON DELETE CASCADE", 1)
-			case "delete_action":
-				create = strings.Replace(create, "ON DELETE CASCADE", "ON DELETE SET NULL", 1)
-			case "missing":
-				create = strings.Replace(create, "FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,", "", 1)
-			case "duplicate":
-				create = strings.Replace(create, "PRIMARY KEY(project_id,id),", "PRIMARY KEY(project_id,id), FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE,", 1)
-			case "generated":
-				create = strings.Replace(create, "PRIMARY KEY(project_id,id),", "ignored_generated TEXT GENERATED ALWAYS AS (brief) VIRTUAL, PRIMARY KEY(project_id,id),", 1)
-			}
-			mutateBundleSQL(t, bundle.Path, `PRAGMA foreign_keys=OFF;`+create+`INSERT INTO altered_jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) SELECT project_id,id,title,brief,worker_id,status,revision,created_at,updated_at FROM jobs; DROP TABLE jobs; ALTER TABLE altered_jobs RENAME TO jobs;`)
+			mutateBundleSQL(t, bundle.Path, `PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql,?,?) WHERE type='table' AND name='jobs'; PRAGMA writable_schema=OFF`, tc.from, tc.to)
 			_, err := Inspect(t.Context(), bundle.Path)
 			backupCode(t, err, "backup_invalid")
 		})
