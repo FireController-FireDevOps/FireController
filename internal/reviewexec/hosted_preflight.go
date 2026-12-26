@@ -209,16 +209,24 @@ func (e *Engine) recordHostedAllowance(ctx context.Context, project, attemptID s
 	})
 }
 
-func readHostedAllowance(ctx context.Context, tx *sql.Tx, project, attemptID string) (hostedAllowanceRecord, Attempt, Operation, error) {
+// This read also supplies the exact query that proved the binding. Only
+// the underlying allowance record is stored.
+type boundHostedAllowance struct {
+	hostedAllowanceRecord
+	query HostedAllowanceQuery
+}
+
+func readHostedAllowance(ctx context.Context, tx *sql.Tx, project, attemptID string) (boundHostedAllowance, Attempt, Operation, error) {
+	var record boundHostedAllowance
 	var body string
 	err := tx.QueryRowContext(ctx, `SELECT body_json FROM review_hosted_preflight WHERE project_id=? AND attempt_id=?`, project, attemptID).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
-		return hostedAllowanceRecord{}, Attempt{}, Operation{}, core.Fail("not_found", "The hosted allowance observation is unavailable in this project.", 404)
+		return record, Attempt{}, Operation{}, core.Fail("not_found", "The hosted allowance observation is unavailable in this project.", 404)
 	}
 	if err != nil {
-		return hostedAllowanceRecord{}, Attempt{}, Operation{}, err
+		return record, Attempt{}, Operation{}, err
 	}
-	record, err := decodeHostedAllowance(body, project, attemptID)
+	record.hostedAllowanceRecord, err = decodeHostedAllowance(body, project, attemptID)
 	if err != nil {
 		return record, Attempt{}, Operation{}, err
 	}
@@ -234,11 +242,11 @@ func readHostedAllowance(ctx context.Context, tx *sql.Tx, project, attemptID str
 	if err != nil {
 		return record, attempt, operation, err
 	}
-	query, err := readHostedQuery(ctx, tx, attempt, operation)
+	record.query, err = readHostedQuery(ctx, tx, attempt, operation)
 	if err != nil {
 		return record, attempt, operation, err
 	}
-	if !hostedAllowanceBinding(record, attempt, operation, query) {
+	if !hostedAllowanceBinding(record.hostedAllowanceRecord, attempt, operation, record.query) {
 		return record, attempt, operation, hostedAllowanceUnavailable()
 	}
 	return record, attempt, operation, nil
@@ -281,11 +289,7 @@ func (e *Engine) VerifyHostedAction(ctx context.Context, project, attemptID stri
 		if err != nil {
 			return err
 		}
-		query, err := readHostedQuery(ctx, tx, attempt, operation)
-		if err != nil {
-			return err
-		}
-		if err := checkHostedChatCooldown(ctx, tx, attempt.Provider, attempt.Account, query.PostingActor, query.ProviderActor, time.Now().UTC()); err != nil {
+		if err := checkHostedChatCooldown(ctx, tx, attempt.Provider, attempt.Account, record.query.PostingActor, record.query.ProviderActor, time.Now().UTC()); err != nil {
 			return err
 		}
 		if !validHostedAllowanceInput(record.Input) || operation.Channel != "hosted" || attempt.State != "posting" || attempt.Anchor == nil || !hostedAllowanceSameSource(record.Input.Anchor, *attempt.Anchor) {
