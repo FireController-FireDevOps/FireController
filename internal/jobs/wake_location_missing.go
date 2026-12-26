@@ -30,7 +30,7 @@ func reportMissingWakeChat(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		worker, ok := wakeLocationWorker(w, r)
+		worker, ok := workerTarget(w, r)
 		if !ok {
 			return
 		}

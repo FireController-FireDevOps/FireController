@@ -105,37 +105,6 @@ func readPrimaryJob(ctx context.Context, tx *sql.Tx, project, worker string) (pr
 	}
 	return value, nil
 }
-func getPrimaryJob(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		worker := r.PathValue("worker_id")
-		if !validPrimaryID(worker) {
-			core.WriteError(w, core.Fail("validation_failed", "Select a valid worker identity.", 400))
-			return
-		}
-		var result primaryJob
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-				return err
-			}
-			result, err = readPrimaryJob(ctx, tx, scope.ProjectID, worker)
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, result)
-	}
-}
 func replacePrimaryJob(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope, err := apiroutes.Authorize(store, r)
