@@ -59,3 +59,23 @@ func TestChangedLinesCountsOnceAndRefusesACutList(t *testing.T) {
 		t.Fatal("a comparison was asked for again", calls)
 	}
 }
+
+func TestChangedLinesRequiresCompleteCounts(t *testing.T) {
+	for name, files := range map[string]string{
+		"missing-added":   `[{"deletions":1}]`,
+		"missing-removed": `[{"additions":2}]`,
+		"negative":        `[{"additions":1001,"deletions":-1001}]`,
+		"overflow":        `[{"additions":9223372036854775807,"deletions":0},{"additions":0,"deletions":1}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"files":` + files + `}`))
+			}))
+			defer server.Close()
+			g := testGitHub(server, "synthetic-secret")
+			if n, err := g.ChangedLines(t.Context(), "owner/"+name, strings.Repeat("a", 40), strings.Repeat("b", 40)); err == nil {
+				t.Fatalf("unusable total %d accepted", n)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/url"
 	"sync"
@@ -27,8 +28,8 @@ var changedLines = &changedLinesMemo{lines: map[string]int64{}, asked: map[strin
 
 type githubCompareFiles struct {
 	Files []struct {
-		Additions int64 `json:"additions"`
-		Deletions int64 `json:"deletions"`
+		Additions int64 `json:"additions,required"`
+		Deletions int64 `json:"deletions,required"`
 	} `json:"files"`
 }
 
@@ -70,7 +71,12 @@ func (g *GitHub) ChangedLines(ctx context.Context, repository, from, to string) 
 	}
 	var total int64
 	for _, file := range raw.Files {
-		total += file.Additions + file.Deletions
+		for _, count := range []int64{file.Additions, file.Deletions} {
+			if count < 0 || count > math.MaxInt64-total {
+				return 0, invalidResponse(false, http.StatusOK)
+			}
+			total += count
+		}
 	}
 	changedLines.mu.Lock()
 	defer changedLines.mu.Unlock()
