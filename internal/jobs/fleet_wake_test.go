@@ -201,13 +201,17 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 	}
 	var value client.FleetWakeReport
 	decodeResponse(t, r, &value)
-	var notice, coordinator bool
+	var notice bool
+	branchRows := 0
 	for _, item := range value.Items {
 		if !item.Paused {
 			t.Fatal("current pause missing", item)
 		}
 		if item.Source == "controller:branch_red" {
-			coordinator = item.RelatedKind == "branch" && item.RelatedID == "feature/report" && item.Count == 1
+			branchRows++
+			if item.RelatedKind != "branch" || item.RelatedID != "feature/report" || item.Count != 1 {
+				t.Fatal("quiet branch policy or related metadata changed", item)
+			}
 			continue
 		}
 		if item.Cause == "message.sent" {
@@ -217,7 +221,7 @@ func TestFleetWakeReportControllerMetadataAndQuietPolicy(t *testing.T) {
 			notice = true
 		}
 	}
-	if !notice || !coordinator {
+	if !notice || branchRows != 1 {
 		t.Fatal("controller notice absent", value)
 	}
 }
