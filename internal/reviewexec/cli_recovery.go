@@ -20,6 +20,30 @@ import (
 // It has no provider, process, source-refresh or evidence-upload interface.
 // Missing/partial captures retain their reservation and need separate recovery.
 func (e *Engine) RecoverRetainedCLI(ctx context.Context, capabilityID string) error {
+	return e.recoverRetainedCLI(ctx, capabilityID, nil)
+}
+
+// RecoverRetainedCLIBatch rotates past damaged results, stopping on an empty
+// queue or when the cursor wraps to a result already tried in this pass.
+func (e *Engine) RecoverRetainedCLIBatch(ctx context.Context, capabilityID string) error {
+	if ctx == nil {
+		return invalid()
+	}
+	seen := make(map[string]bool)
+	var failures []error
+	for len(seen) < 16 && ctx.Err() == nil {
+		before := len(seen)
+		if err := e.recoverRetainedCLI(ctx, capabilityID, seen); err != nil {
+			failures = append(failures, err)
+		}
+		if len(seen) == before {
+			break
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (e *Engine) recoverRetainedCLI(ctx context.Context, capabilityID string, seen map[string]bool) error {
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(capabilityID) {
 		return invalid()
 	}
@@ -81,6 +105,12 @@ AND (CASE WHEN json_valid(c.body_json) THEN json_extract(c.body_json,'$.capabili
 			return adjudicationStorageError()
 		}
 		c := candidates[0]
+		if seen[c.id] {
+			return nil
+		}
+		if seen != nil {
+			seen[c.id] = true
+		}
 		examined = c.id
 		a, err := readAttempt(ctx, tx, c.project, c.id)
 		if err != nil {

@@ -166,3 +166,32 @@ func TestRecoverRetainedCLIPublicationFailureRetainsReservationForExactRetry(t *
 		t.Fatal("exact recovery did not settle the original attempt once")
 	}
 }
+
+func TestRecoverRetainedCLIBatchTriesDamageOnceAndRevisitsAfterRepair(t *testing.T) {
+	f, a, evidence := uncertainCapturedCLI(t, 1, "completed")
+	var good string
+	db := f.store.DB()
+	if err := db.QueryRow("SELECT fingerprint FROM review_execution_evidence WHERE id=?", evidence.ID).Scan(&good); err != nil {
+		t.Fatal(err)
+	}
+	set := func(value string) {
+		t.Helper()
+		if _, err := db.Exec("UPDATE review_execution_evidence SET fingerprint=? WHERE id=?", value, evidence.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(strings.Repeat("0", 64))
+	before := evidenceState(t, f, a)
+	err := f.e.RecoverRetainedCLIBatch(t.Context(), "test-capability")
+	if joined, ok := err.(interface{ Unwrap() []error }); !ok || len(joined.Unwrap()) != 1 || before != evidenceState(t, f, a) {
+		t.Fatalf("expected one failure with retained evidence intact: %v", err)
+	}
+	set(good)
+	if err := f.e.RecoverRetainedCLIBatch(t.Context(), "test-capability"); err != nil {
+		t.Fatal(err)
+	}
+	op, err := f.e.ReadOperation(t.Context(), evidenceReadScope(t, f, a.ProjectID, f.reader), a.OperationID)
+	if err != nil || op.State != "completed" || op.AttemptID != a.ID {
+		t.Fatal(op, err)
+	}
+}

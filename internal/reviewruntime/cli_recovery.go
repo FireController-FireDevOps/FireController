@@ -34,17 +34,7 @@ func (d *CLIDriver) StartCLIRecovery(ctx context.Context) (<-chan error, error) 
 			}
 			settleErr := d.settleRestartedCLI(ctx)
 			rawErr := errors.Join(settleErr, d.recoverRawCLI(ctx))
-			// A malformed ended result must not stop another complete result.
-			// Recover several retained results per pass; one damaged attempt
-			// only adds an error while the rotation reaches the others.
-			var retainedErr error
-			for range 16 {
-				if ctx.Err() != nil {
-					break
-				}
-				retainedErr = errors.Join(retainedErr, d.engine.RecoverRetainedCLI(ctx, d.capability.ID))
-			}
-			err := errors.Join(rawErr, retainedErr)
+			err := errors.Join(rawErr, d.engine.RecoverRetainedCLIBatch(ctx, d.capability.ID))
 			if ctx.Err() != nil {
 				done <- nil
 				return
