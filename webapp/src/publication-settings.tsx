@@ -35,14 +35,14 @@ export function PublicationSettings() {
   );
 }
 
-type Publish = { input: PublicationInput; sha: string };
+type Publish = { worker: string; input: PublicationInput; sha: string };
 
 function PublicationEditor({ current }: { current: Publication }) {
   const { session, key, home } = useWorkspace();
   const cache = useQueryClient();
   const worker = session.worker && !session.worker.retired ? session.worker.id : '';
   const start = newPublicManifest(current.manifest, session.project);
-  const [text, setText] = useState<PublicText>(start.text);
+  const [draft, setText] = useState<PublicText>(start.text);
   const [preview, setPreview] = useState<PublicationPreview>();
   const [checking, setChecking] = useState(false);
   const [refused, setRefused] = useState<unknown>();
@@ -54,18 +54,20 @@ function PublicationEditor({ current }: { current: Publication }) {
   };
   const publish = useBrowserAction<Publish, unknown>(
     'publication',
-    ({ input, sha }, actionKey, signal) =>
+    ({ worker, input, sha }, actionKey, signal) =>
       session.api.applyPublication(worker, input, sha, actionKey, validPublicationReceipt, signal),
     refresh,
   );
-  const remove = useBrowserAction<{ revision: number }, unknown>(
+  const remove = useBrowserAction<{ worker: string; revision: number }, unknown>(
     'publication-remove',
-    ({ revision }, actionKey, signal) =>
+    ({ worker, revision }, actionKey, signal) =>
       session.api.unpublish(worker, revision, actionKey, validPublicationReceipt, signal),
     refresh,
   );
   const locked = publish.locked || remove.locked || checking;
-  const dirty = JSON.stringify(text) !== JSON.stringify(start.text);
+  const retry = publish.retained?.input;
+  const text = retry ? newPublicManifest(retry.input.manifest, session.project).text : draft;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(start.text);
   const change = (next: Partial<PublicText>) => {
     setText({ ...text, ...next });
     setPreview(undefined);
@@ -92,13 +94,14 @@ function PublicationEditor({ current }: { current: Publication }) {
   };
   const show = async (event: FormEvent) => {
     event.preventDefault();
+    if (locked) return;
     setPreview(await check({ expected_revision: current.revision, enabled: true, manifest: start.manifest(text) }));
   };
   // Publishing exactly what is there already changes nothing but the date.
   const stillRight = async () => {
     const input = { expected_revision: current.revision, enabled: true, manifest: current.manifest! };
     const checked = await check(input);
-    if (checked) await publish.run({ input, sha: checked.preview_sha256 });
+    if (checked) await publish.run({ worker, input, sha: checked.preview_sha256 });
   };
   const opened = (Object.keys(visitorSwitches) as VisitorSwitch[])
     .filter((name) => preview?.manifest.visitors?.[name] && !name.endsWith('_findings'))
@@ -235,17 +238,22 @@ function PublicationEditor({ current }: { current: Publication }) {
             <button type="submit" className={preview ? undefined : 'primary'} disabled={locked}>
               {checking ? 'Loading…' : 'Preview'}
             </button>
-            {current.enabled &&
-              (confirming ? (
+            {retry && !preview && (
+              <button type="button" className="primary" disabled={publish.busy} onClick={() => void publish.run(retry)}>
+                {publish.busy ? 'Publishing…' : 'Try publishing again'}
+              </button>
+            )}
+            {(current.enabled || remove.locked) &&
+              (confirming || remove.locked ? (
                 <>
                   <button
                     type="button"
-                    disabled={remove.busy}
-                    onClick={() => void remove.run({ revision: current.revision })}
+                    disabled={remove.busy || publish.locked || checking}
+                    onClick={() => void remove.run(remove.retained?.input ?? { worker, revision: current.revision })}
                   >
-                    {remove.busy ? 'Taking it down…' : 'Confirm take down'}
+                    {remove.busy ? 'Taking it down…' : remove.locked ? 'Try taking down again' : 'Confirm take down'}
                   </button>
-                  <button type="button" disabled={remove.locked} onClick={() => setConfirming(false)}>
+                  <button type="button" disabled={locked} onClick={() => setConfirming(false)}>
                     Cancel
                   </button>
                 </>
@@ -286,12 +294,15 @@ function PublicationEditor({ current }: { current: Publication }) {
           <button
             type="button"
             className="primary"
-            disabled={publish.busy}
+            disabled={publish.busy || remove.locked || checking}
             onClick={() =>
-              void publish.run({
-                input: { expected_revision: preview.expected_revision, enabled: true, manifest: preview.manifest },
-                sha: preview.preview_sha256,
-              })
+              void publish.run(
+                retry ?? {
+                  worker,
+                  input: { expected_revision: preview.expected_revision, enabled: true, manifest: preview.manifest },
+                  sha: preview.preview_sha256,
+                },
+              )
             }
           >
             {publish.busy ? 'Publishing…' : publish.locked ? 'Try publishing again' : 'Publish'}
@@ -308,25 +319,29 @@ export function JobVisitors({ jobId, shown }: { jobId: string; shown: boolean })
   const manager = session.api.browserCapabilities?.can_edit_presentation === true;
   const { data } = useQuery({ ...publicationQuery(session, key), enabled: manager });
   const visitors = data?.enabled ? data.manifest?.visitors : undefined;
-  if (!manager || !visitors || !(visitors.jobs || visitors.workers || visitors.changes)) return null;
-  return <JobVisibility jobId={jobId} shown={shown} />;
-}
-
-function JobVisibility({ jobId, shown }: { jobId: string; shown: boolean }) {
-  const { session, key } = useWorkspace();
   const cache = useQueryClient();
   const save = useBrowserAction<{ show: boolean }, unknown>(
     `job-visitors-${jobId}`,
     ({ show }, actionKey, signal) => session.api.showJobToVisitors(jobId, show, actionKey, signal),
     () => cache.invalidateQueries({ queryKey: [...key, records.job.key, jobId] }),
   );
+  if (!manager || (!save.locked && !(visitors?.jobs || visitors?.workers || visitors?.changes))) return null;
+  const show = save.retained?.input.show ?? !shown;
   return (
     <div>
       <dt>Visitors</dt>
       <dd className="job-visitors">
         {shown ? 'Can see its title' : 'Can’t see this job'}
-        <button type="button" disabled={save.busy} onClick={() => void save.run({ show: !shown })}>
-          {save.busy ? 'Saving…' : shown ? 'Hide from visitors' : 'Show to visitors'}
+        <button type="button" disabled={save.busy} onClick={() => void save.run({ show })}>
+          {save.busy
+            ? 'Saving…'
+            : save.locked
+              ? show
+                ? 'Retry showing to visitors'
+                : 'Retry hiding from visitors'
+              : show
+                ? 'Show to visitors'
+                : 'Hide from visitors'}
         </button>
         {save.error !== undefined && <span role="alert">{actionErrorText(save.error)}</span>}
       </dd>

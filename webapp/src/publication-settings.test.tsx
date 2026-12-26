@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 import { BrowserActionMemory } from './browser-actions';
 import { newPublicManifest, publicTextDue, validPublication, type Publication } from './publication-model';
-import { PublicationSettings, PublicTextNotice } from './publication-settings';
+import { JobVisitors, PublicationSettings, PublicTextNotice } from './publication-settings';
 import { WorkspaceContext, type Session } from './workspace';
 
 const day = 86_400_000;
@@ -29,7 +29,7 @@ const published = (age: number): Publication => ({
 });
 const none: Publication = { revision: 0, enabled: false, manifest: null, refresh_error: '', confirmed_at: '' };
 
-function draw(page: ReactNode, value: Publication, manager = true): string {
+function draw(page: ReactNode, value: Publication, manager = true, actions = new BrowserActionMemory()): string {
   const client = new QueryClient();
   const key = ['project_one'];
   client.setQueryData([...key, 'publication'], value);
@@ -37,7 +37,7 @@ function draw(page: ReactNode, value: Publication, manager = true): string {
     project,
     worker: null,
     controller: new AbortController(),
-    actions: new BrowserActionMemory(),
+    actions,
     api: { browserCapabilities: { allow_writes: true, can_edit_presentation: manager } },
   } as unknown as Session;
   return renderToStaticMarkup(
@@ -64,6 +64,48 @@ describe('public page settings', () => {
     expect(html).toContain('Take down');
     expect(html).toContain('removes the old review list');
     expect(html).not.toContain('still right');
+  });
+  it('keeps the exact action available after a refresh changed the revision or switches', async () => {
+    const uncertain = async (slot: string, input: unknown) => {
+      const actions = new BrowserActionMemory(() => 'original');
+      await expect(
+        actions.run(
+          slot,
+          input,
+          async () => {
+            throw new Error('No reply');
+          },
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow('No reply');
+      return actions;
+    };
+    const publish = await uncertain('publication', {
+      worker: 'original',
+      input: { expected_revision: 3, enabled: true, manifest },
+      sha: 'sha',
+    });
+    const html = draw(
+      <PublicationSettings />,
+      {
+        ...published(1),
+        revision: 4,
+        manifest: { ...manifest, presentation: { ...manifest.presentation, name: 'Changed' } },
+      },
+      true,
+      publish,
+    );
+    expect(html).toContain('value="Lantern"');
+    expect(html).toContain('Try publishing again');
+    expect(html).not.toContain('value="Changed"');
+    const remove = await uncertain('publication-remove', { worker: 'original', revision: 3 });
+    expect(draw(<PublicationSettings />, none, true, remove)).toContain('Try taking down again');
+    for (const show of [true, false]) {
+      const save = await uncertain('job-visitors-job_one', { show });
+      const job = <JobVisitors jobId="job_one" shown={show} />;
+      expect(draw(job, none, true, save)).toContain(show ? 'Retry showing to visitors' : 'Retry hiding from visitors');
+      expect(draw(job, none, false, save)).not.toContain('Retry');
+    }
   });
   it('reminds only people who manage the project, and only after a month', () => {
     expect(publicTextDue(published(30))).toBe(false);
