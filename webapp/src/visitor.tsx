@@ -94,7 +94,7 @@ export function useVisit(address: string | undefined, isSlug = false): VisitStat
     const lifetime = new AbortController();
     const { signal } = lifetime;
     let open: Visit | undefined;
-    let slug = isSlug ? address : undefined;
+    let reading = false;
     const show = (value: VisitState) => {
       if (!signal.aborted) setState({ address, value });
     };
@@ -107,7 +107,12 @@ export function useVisit(address: string | undefined, isSlug = false): VisitStat
       open = undefined;
     };
     const read = async () => {
-      slug ??= await publicProjectLocation(address, signal);
+      const slug = isSlug ? address : await publicProjectLocation(address, signal);
+      if (signal.aborted) return;
+      if (open && open.session.visitor.slug !== slug) {
+        close();
+        show({ status: 'loading' });
+      }
       const parts = await visitorParts(slug, signal);
       if (signal.aborted) return;
       if (!visitorCanLook(parts)) {
@@ -118,8 +123,12 @@ export function useVisit(address: string | undefined, isSlug = false): VisitStat
       }
       const page = await new PublicSiteApi(slug).snapshot(signal);
       if (signal.aborted) return;
-      if (open && JSON.stringify([open.session.visitor, open.content]) === JSON.stringify([parts, page.content]))
+      if (open && JSON.stringify([open.session.visitor, open.content]) === JSON.stringify([parts, page.content])) {
+        const { session } = open;
+        const key = ['fc', session.nonce, session.instanceId, session.project.id, ''];
+        void refreshSessionProjectQueries(client, key, session.controller.signal).catch(() => {});
         return;
+      }
       const next = newVisit(address, parts, page.content, page.published_at);
       show({ status: 'open', visit: next });
       close();
@@ -127,18 +136,26 @@ export function useVisit(address: string | undefined, isSlug = false): VisitStat
     };
     const retry = () => setAttempt((value) => value + 1);
     setState({ address, value: { status: 'loading' } });
-    read().catch((error) => show(missing(error) ? { status: 'none', slug } : { status: 'failed', retry }));
-    // Signed-in pages hear about changes. Visitors ask again now and then.
+    const check = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        await read();
+      } catch (error) {
+        if (missing(error)) {
+          close();
+          show({ status: 'none' });
+        } else if (!open) {
+          show({ status: 'failed', retry });
+        }
+      } finally {
+        reading = false;
+      }
+    };
+    void check();
+    // A handle may move or its visitor switches may be turned back on.
     const timer = setInterval(() => {
-      if (!open || document.visibilityState !== 'visible') return;
-      const { session } = open;
-      const key = ['fc', session.nonce, session.instanceId, session.project.id, ''];
-      void refreshSessionProjectQueries(client, key, session.controller.signal).catch(() => {});
-      read().catch((error) => {
-        if (!missing(error) || signal.aborted) return;
-        show({ status: 'none', slug });
-        close();
-      });
+      if (document.visibilityState === 'visible') void check();
     }, refreshPeriod);
     return () => {
       lifetime.abort();
