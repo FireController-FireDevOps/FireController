@@ -35,6 +35,12 @@ func RetainHosted(ctx context.Context, captures *HostedCaptureStore, engine *rev
 	if err != nil || result.Reason != "capture_retained" {
 		return result, err
 	}
+	return publishHostedEvidence(ctx, captures, engine, attempt, retained, result)
+}
+
+// Recovery may have to adopt the trigger between journaling the poll and
+// decoding it. Use only the bytes returned by retainHostedObservation.
+func publishHostedEvidence(ctx context.Context, captures *HostedCaptureStore, engine *reviewexec.Engine, attempt reviewexec.Attempt, retained HostedCaptureRecord, result CapturedHosted) (CapturedHosted, error) {
 	return deriveHostedEvidenceInto(ctx, captures, engine, attempt, retained, result, hostedEvidenceSink{
 		optionalArchitecture: true,
 		evidence: func(input reviewexec.ReviewEvidenceInput) (reviewexec.Receipt, error) {

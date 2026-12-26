@@ -362,10 +362,14 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		result.Reason = "observation_unavailable"
 		return result, err
 	}
-	_, retained, err := retainHostedObservation(ctx, captures, engine, attempt, record)
+	saved, retained, err := retainHostedObservation(ctx, captures, engine, attempt, record)
 	if err != nil {
 		result.Reason = "observation_unavailable"
 		return result, err
+	}
+	if saved.Reason != "capture_retained" {
+		result.Reason = saved.Reason
+		return result, nil
 	}
 	// Claim fresh source only after its capture and journal references validate.
 	// Reused immutable source still proves a fresh check, not provider activity.
@@ -402,7 +406,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		}
 		result.State = attempt.State
 	}
-	captured, err := RetainHosted(ctx, captures, engine, attempt, retained)
+	captured, err := publishHostedEvidence(ctx, captures, engine, attempt, retained, saved)
 	if err != nil || !captured.Complete {
 		if err == nil && captured.rejectionState == "" && !captured.commandFinished && !captured.publicationFinished {
 			check := observeHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger, settle)
