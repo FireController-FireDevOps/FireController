@@ -221,25 +221,28 @@ const initialAuthorityEntries = 256
 // initialRequiredCheckAuthority returns a recent complete authority for the
 // branch, or reads it live.
 func (g *GitHub) initialRequiredCheckAuthority(ctx context.Context, repository, branch string) (RequiredCheckAuthority, error) {
+	result, err, _ := g.initialRequiredCheckAuthorityWithReuse(ctx, repository, branch)
+	return result, err
+}
+
+// Report actual reuse, rather than infer freshness from wall-clock ordering.
+func (g *GitHub) initialRequiredCheckAuthorityWithReuse(ctx context.Context, repository, branch string) (RequiredCheckAuthority, error, bool) {
 	// A retained authority is only a read optimization, not permission to
 	// classify a collection after its caller has already canceled.
-	if ctx == nil || ctx.Err() != nil {
-		return g.RequiredCheckAuthority(ctx, repository, branch)
-	}
-	if g != nil {
+	if ctx != nil && ctx.Err() == nil && g != nil {
 		g.authorityMu.Lock()
 		cached, ok := g.authority[repository+"\x00"+branch]
 		g.authorityMu.Unlock()
 		age := time.Since(cached.ObservedAt)
 		if ok && age >= 0 && age <= g.authorityReuse {
 			cached.Checks = slices.Clone(cached.Checks)
-			if ctx.Err() != nil {
-				return g.RequiredCheckAuthority(ctx, repository, branch)
+			if ctx.Err() == nil {
+				return cached, nil, true
 			}
-			return cached, nil
 		}
 	}
-	return g.RequiredCheckAuthority(ctx, repository, branch)
+	result, err := g.RequiredCheckAuthority(ctx, repository, branch)
+	return result, err, false
 }
 
 func (g *GitHub) requiredCheckAuthority(ctx context.Context, repository, branch string) (RequiredCheckAuthority, error) {

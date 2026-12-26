@@ -3,6 +3,9 @@ package reviewprovider
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -173,5 +176,202 @@ func TestCIReadFaultsReplaceExpiredBeforeLiveSample(t *testing.T) {
 	}
 	if faults, _ := tracker.faults(now); len(faults) != 1 || faults[0].Pulls != 2 || len(tracker.pulls) != 2 {
 		t.Fatalf("expired entries not replaced or live streak dropped: %+v entries=%d", faults, len(tracker.pulls))
+	}
+}
+
+func isolatedCIReadTracker(t *testing.T) *ciReadTracker {
+	t.Helper()
+	previous := ciReadFaults
+	tracker := newCIReadTracker(time.Now())
+	ciReadFaults = tracker
+	t.Cleanup(func() { ciReadFaults = previous })
+	return tracker
+}
+
+func trackedCIRead(t *testing.T, tracker *ciReadTracker, target CITarget) (ciReadStreak, bool) {
+	t.Helper()
+	tracker.Lock()
+	defer tracker.Unlock()
+	streak, ok := tracker.pulls[ciReadKey{target.RepositoryID, target.PullNumber}]
+	return streak, ok
+}
+
+func malformedAuthorityForFaultTest(t *testing.T) *GitHub {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/protection") {
+			t.Errorf("unexpected request after malformed authority: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"required_status_checks":{"strict":"invalid","contexts":[]}}`)
+	}))
+	t.Cleanup(server.Close)
+	return testGitHub(server, "fixture")
+}
+
+func TestCIReadFaultsPreparedCompletionClearsOnceBeforeConsumption(t *testing.T) {
+	tracker := isolatedCIReadTracker(t)
+	bad := malformedAuthorityForFaultTest(t)
+	g, targets, _ := fullCountCohortFixture(t, "")
+	for _, target := range targets {
+		for range CIReadFaultStreak {
+			if _, err := bad.ObserveCIGate(t.Context(), target, "main"); err == nil {
+				t.Fatal("malformed ordinary read unexpectedly succeeded")
+			}
+		}
+		if streak, ok := trackedCIRead(t, tracker, target); !ok || streak.count != CIReadFaultStreak {
+			t.Fatal("ordinary fault streak not established", streak, ok)
+		}
+	}
+	cohort, err := g.NewCIGateCohort(t.Context(), targets, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cohort.Close()
+	if err = cohort.PrepareBatched(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		if streak, ok := trackedCIRead(t, tracker, target); ok {
+			t.Fatal("completed prepared success did not clear fault", streak)
+		}
+		// A newer actual read after preparation must not be erased by late
+		// consumption of the older successful observation.
+		if _, err := bad.ObserveCIGate(t.Context(), target, "main"); err == nil {
+			t.Fatal("malformed ordinary read unexpectedly succeeded")
+		}
+	}
+	for i, target := range targets {
+		before, _ := trackedCIRead(t, tracker, target)
+		ctx := t.Context()
+		if i == 1 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			cancel()
+		}
+		observation, err := cohort.ObserveCIGate(ctx, target, "main")
+		if i == 0 && (err != nil || observation.State != "satisfied") || i == 1 && err == nil {
+			t.Fatal("unexpected cached consumption", observation.State, err)
+		}
+		after, ok := trackedCIRead(t, tracker, target)
+		if !ok || after != before {
+			t.Fatal("cached or canceled consumption changed newer fault", before, after)
+		}
+	}
+}
+
+func TestCIReadFaultsPreparedMemberFailureRecordedOnce(t *testing.T) {
+	tracker := isolatedCIReadTracker(t)
+	g, targets, _ := fullCountCohortFixtureHook(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/pulls/7") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"number":"bad"}`)
+			return true
+		}
+		return false
+	})
+	cohort, err := g.NewCIGateCohort(t.Context(), targets, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cohort.Close()
+	if err = cohort.PrepareBatched(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first, ok := trackedCIRead(t, tracker, targets[0])
+	if !ok || first.count != 1 || !strings.Contains(first.cause, "_candidate") {
+		t.Fatal("actual failed member not recorded exactly once", first, ok)
+	}
+	if _, ok := trackedCIRead(t, tracker, targets[1]); ok {
+		t.Fatal("healthy peer gained fault")
+	}
+	if _, err := cohort.ObserveCIGate(t.Context(), targets[0], "main"); err == nil {
+		t.Fatal("prepared failure lost")
+	}
+	if after, ok := trackedCIRead(t, tracker, targets[0]); !ok || after != first {
+		t.Fatal("prepared failure double counted during consumption", first, after)
+	}
+	if observation, err := cohort.ObserveCIGate(t.Context(), targets[1], "main"); err != nil || observation.State != "satisfied" {
+		t.Fatal("healthy peer lost", observation.State, err)
+	}
+}
+
+func TestCIReadFaultsUnpreparedSharedAuthorityOnlyConsumedMembers(t *testing.T) {
+	tracker := isolatedCIReadTracker(t)
+	g := malformedAuthorityForFaultTest(t)
+	first := ciObservationTarget()
+	second := first
+	second.PullNumber++
+	cohort, err := g.NewCIGateCohort(t.Context(), []CITarget{first, second}, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cohort.Close()
+	if _, err := cohort.ObserveCIGate(t.Context(), first, "main"); err == nil {
+		t.Fatal("expected authority failure")
+	}
+	before, ok := trackedCIRead(t, tracker, first)
+	if !ok || before.count != 1 || before.cause != "ci_provider_invalid_response_authority" {
+		t.Fatal("shared initial error bypassed diagnostics", before, ok)
+	}
+	if _, ok := trackedCIRead(t, tracker, second); ok {
+		t.Fatal("unused enrolled member fabricated a read")
+	}
+	if _, err := cohort.ObserveCIGate(t.Context(), first, "main"); err == nil {
+		t.Fatal("repeat accepted")
+	}
+	if after, ok := trackedCIRead(t, tracker, first); !ok || after != before {
+		t.Fatal("repeat changed streak", before, after)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := cohort.ObserveCIGate(ctx, second, "main"); err == nil {
+		t.Fatal("canceled member admitted")
+	}
+	if _, ok := trackedCIRead(t, tracker, second); ok {
+		t.Fatal("canceled member fabricated a fault")
+	}
+
+	// A new cohort consuming both slots still attributes one completion to
+	// each member, even while sharing one actual authority response.
+	next, err := g.NewCIGateCohort(t.Context(), []CITarget{first, second}, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	for _, target := range []CITarget{first, second} {
+		if _, err := next.ObserveCIGate(t.Context(), target, "main"); err == nil {
+			t.Fatal("expected authority failure")
+		}
+	}
+	for i, target := range []CITarget{first, second} {
+		if got, ok := trackedCIRead(t, tracker, target); !ok || got.count != 2-i {
+			t.Fatal("wrong per-member attribution", got, ok)
+		}
+	}
+}
+
+func TestCIReadFaultsCanceledPreparationDoesNotInventMemberCompletion(t *testing.T) {
+	tracker := isolatedCIReadTracker(t)
+	g, targets, calls := fullCountCohortFixture(t, "")
+	now := time.Now().UTC()
+	before := make([]ciReadStreak, len(targets))
+	for i, target := range targets {
+		tracker.record(target, "candidate", invalidResponse(false, 200), now)
+		before[i], _ = trackedCIRead(t, tracker, target)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	rows, err := g.observeCIGateSourceCohort(ctx, targets, "main")
+	if err != nil || len(rows) != len(targets) || calls.Load() != 0 {
+		t.Fatal("canceled cohort changed physical collection", len(rows), err, calls.Load())
+	}
+	for i, target := range targets {
+		if rows[i].Err == nil {
+			t.Fatal("canceled row appeared completed")
+		}
+		if got, ok := trackedCIRead(t, tracker, target); !ok || got != before[i] {
+			t.Fatal("canceled skipped row altered prior diagnostic", before[i], got, ok)
+		}
 	}
 }

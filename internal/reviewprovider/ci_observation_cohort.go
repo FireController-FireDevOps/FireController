@@ -40,12 +40,19 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 	caches := make([]map[string]githubCIMerge, len(targets))
 	active := make([]bool, len(targets))
 	finish := func(i int, err error) {
+		// Record actual member completion here, not when a prepared result
+		// is later consumed. A canceled cohort can settle untouched rows
+		// for its caller, but those aren't independent completed reads.
+		completed := ctx.Err() == nil
 		noteCIBatchFailure(ctx, err)
 		out[i].Err = err
 		if err != nil {
 			out[i].Err = &ciCollectionError{stage: stages[i], cause: err}
 		}
 		out[i].Observation.ObservedAt = time.Now().UTC()
+		if completed {
+			recordCIRead(targets[i], stages[i], err, out[i].Observation.ObservedAt)
+		}
 		active[i] = false
 	}
 	for i, t := range targets {
@@ -53,7 +60,7 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 		stages[i] = "authority"
 		caches[i] = make(map[string]githubCIMerge, 2)
 	}
-	authority, authorityErr := g.initialRequiredCheckAuthority(ctx, targets[0].Repository, gateRef)
+	authority, authorityErr, reusedAuthority := g.initialRequiredCheckAuthorityWithReuse(ctx, targets[0].Repository, gateRef)
 	for i := range out {
 		out[i].Observation.Authority = authority
 		out[i].Observation.Authority.Checks = slices.Clone(authority.Checks)
@@ -126,7 +133,11 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 			continue
 		}
 		if o.State != "satisfied" && o.State != "not_required" {
-			finish(i, nil)
+			if o.State == "failed" && (reusedAuthority || i > 0) {
+				finish(i, g.recheckFailedAuthority(ctx, gateRef, o, &stages[i]))
+			} else {
+				finish(i, nil)
+			}
 			continue
 		}
 		// No provisional assessment is publishable while later members collect.
