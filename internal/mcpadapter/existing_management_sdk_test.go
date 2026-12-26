@@ -27,8 +27,6 @@ func managementWireCases(t *testing.T) []managementWireCase {
 	zero := int64(0)
 	one := int64(1)
 	hash := strings.Repeat("a", 64)
-	id := "history_collection_" + strings.Repeat("b", 32)
-	page := "history_page_" + strings.Repeat("c", 32)
 	obligation := "adoption_obligation_" + strings.Repeat("d", 32)
 	raw := func(v any) json.RawMessage {
 		b, e := json.Marshal(v)
@@ -48,9 +46,6 @@ func managementWireCases(t *testing.T) []managementWireCase {
 	apply := func(doc json.RawMessage) map[string]any {
 		return map[string]any{"document": doc, "preview_sha256": hash, "idempotency_key": "chosen"}
 	}
-	change := func() map[string]any {
-		return map[string]any{"collection_id": id, "expected_revision": 1, "idempotency_key": "chosen"}
-	}
 	return []managementWireCase{
 		{"presentation_replace", "PUT", "presentation", map[string]any{"document": raw(map[string]any{"expected_revision": 0, "presentation": map[string]string{"name": "Selected project"}}), "idempotency_key": "chosen"}, true},
 		{"presentation_history", "GET", "presentation/history", map[string]any{}, false}, {"presentation_revision_read", "GET", "presentation/history/1", map[string]any{"revision": 1}, false},
@@ -64,9 +59,6 @@ func managementWireCases(t *testing.T) []managementWireCase {
 		{"review_obligations_import_preview", "POST", "reviews/adoption-obligations/preview", preview(obligations), false}, {"review_obligations_import_apply", "POST", "reviews/adoption-obligations/apply", apply(obligations), true},
 		{"review_obligation_retarget", "POST", "reviews/adoption-obligations/" + obligation + "/retarget", map[string]any{"obligation_id": obligation, "expected_revision": 1, "target_pull_number": 0, "reason": "Receiving work remains open", "idempotency_key": "chosen"}, true},
 		{"review_obligation_resolve", "POST", "reviews/adoption-obligations/" + obligation + "/resolve", map[string]any{"obligation_id": obligation, "document": client.AdoptionObligationResolveRequest{ExpectedRevision: &one, Reason: "Evidence verified", Evidence: []string{"proof:one"}}, "idempotency_key": "chosen"}, true},
-		{"history_collection_enqueue", "POST", "history/collections", map[string]any{"pull_numbers": []int{2}, "idempotency_key": "chosen"}, true}, {"history_collection_read", "GET", "history/collections/" + id, map[string]any{"collection_id": id}, false},
-		{"history_collection_resume", "POST", "history/collections/" + id + "/resume", change(), true}, {"history_collection_cancel", "POST", "history/collections/" + id + "/cancel", change(), true},
-		{"history_collection_pages", "GET", "history/collections/" + id + "/pages", map[string]any{"collection_id": id}, false}, {"history_collection_capture_read", "GET", "history/collections/" + id + "/pages/" + page, map[string]any{"collection_id": id, "page_id": page}, false},
 		{"map_import_preview", "POST", "map/import/preview", preview(mapped), false}, {"map_import_apply", "POST", "map/import", apply(mapped), true}, {"map_import_read", "GET", "map/imports/prepared-map", map[string]any{"source_key": "prepared-map"}, false},
 		{"map_import_history", "GET", "map/imports/prepared-map/history", map[string]any{"source_key": "prepared-map"}, false}, {"map_import_revision_read", "GET", "map/imports/prepared-map/history/1", map[string]any{"source_key": "prepared-map", "revision": 1}, false},
 		{"review_queue_edit", "POST", "reviews/queue/edits", map[string]any{"document": map[string]any{"expected_revision": 0, "repository_id": 1, "source": "superseded cleanup", "retired": []any{map[string]any{"number": 2, "reason": "superseded"}}}, "idempotency_key": "chosen"}, true},

@@ -1,0 +1,153 @@
+package backup
+
+import (
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
+)
+
+//go:embed testdata/removed-records.sql
+var removedRecords string
+
+// Nothing can write these records any more, but real databases hold them.
+// Backups must keep carrying them unchanged and keep refusing damaged ones.
+func removedRecordsFixture(t *testing.T) *restoreFixture {
+	t.Helper()
+	f := newRestoreFixture(t)
+	for _, ensure := range []func(context.Context, *core.Store) error{projectmap.EnsureSchema, coordimport.EnsureSchema,
+		func(ctx context.Context, s *core.Store) error { return s.EnsureSchema(ctx, "history_collection") }} {
+		if err := ensure(t.Context(), f.store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := f.store.DB().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`PRAGMA defer_foreign_keys=ON;` + removedRecords); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestRemovedFeatureRecordsSurviveBackupAndRestore(t *testing.T) {
+	f := removedRecordsFixture(t)
+	bundle := restoreBundle(t, f)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "restored")
+	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	for _, table := range []string{
+		"history_collections", "history_collection_pages", "history_collection_seen",
+		"coordination_import_state", "coordination_import_batches", "coordination_import_records", "coordination_import_messages",
+		"project_map_import_sources", "project_map_import_history", "project_map_import_items", "project_map_import_identities",
+		"project_map_import_approvals", "project_map_import_membership", "project_map_import_approval_history",
+		"jobs", "job_history", "job_checkpoints", "inbox_messages", "project_map_entries", "project_map_entry_history",
+	} {
+		query := `SELECT * FROM ` + table
+		kept := restoreRows(t, restored, query)
+		if len(kept) == 0 || !reflect.DeepEqual(kept, restoreRows(t, f.store.DB(), query)) {
+			t.Fatalf("%s changed", table)
+		}
+	}
+}
+
+func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
+	f := removedRecordsFixture(t)
+	copyBundle := historyInventoryBundleCopies(restoreBundle(t, f))
+	rehash := func(table, column, hash, where, old, new string) string {
+		t.Helper()
+		var body string
+		if err := f.store.DB().QueryRow(`SELECT ` + column + ` FROM ` + table + ` WHERE ` + where).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		changed := strings.Replace(body, old, new, 1)
+		if changed == body {
+			t.Fatal("damage did not change ", table)
+		}
+		sum := sha256.Sum256([]byte(changed))
+		return `UPDATE ` + table + ` SET ` + column + `='` + strings.ReplaceAll(changed, `'`, `''`) + `',` + hash + `='` + hex.EncodeToString(sum[:]) + `' WHERE ` + where
+	}
+	refused := func(name, change string) {
+		t.Run(name, func(t *testing.T) {
+			bundle := copyBundle(t)
+			mutateBundleSQL(t, bundle.Path, change)
+			_, err := Inspect(t.Context(), bundle.Path)
+			backupCode(t, err, "backup_invalid")
+			_, err = Restore(t.Context(), bundle.Path, filepath.Join(t.TempDir(), "refused"))
+			backupCode(t, err, "backup_invalid")
+		})
+	}
+	schema := func(table, old, new string) string {
+		return `PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql=replace(sql,'` + old + `','` + new + `') WHERE name='` + table + `'; PRAGMA writable_schema=OFF`
+	}
+
+	paused := ` WHERE state='paused'`
+	refused("history/other-project", `UPDATE history_collection_pages SET project_id='another-project' WHERE sequence=1`)
+	refused("history/missing-page", `DELETE FROM history_collection_seen WHERE page_id IN (SELECT id FROM history_collection_pages WHERE sequence=1); DELETE FROM history_collection_pages WHERE sequence=1`)
+	refused("history/seen", `UPDATE history_collection_seen SET record_id='999' WHERE record_id='201'`)
+	refused("history/checkpoint", `UPDATE history_collections SET position_json=json_set(position_json,'$.page',3)`+paused)
+	refused("history/page-count", `UPDATE history_collections SET page_count=page_count+1`+paused)
+	refused("history/record-count", `UPDATE history_collections SET record_count=record_count+1`+paused)
+	refused("history/completed-early", `UPDATE history_collections SET state='completed',reason=''`+paused)
+	refused("history/body-hash", `UPDATE history_collection_pages SET body_sha256='`+strings.Repeat("0", 64)+`' WHERE sequence=2`)
+	refused("history/rehashed-body", rehash("history_collection_pages", "body_json", "body_sha256", `id=(SELECT min(id) FROM history_collection_pages WHERE sequence=2)`, `"repository_id":992`, `"repository_id":993`))
+	refused("history/index", `DROP INDEX history_collection_pending`)
+	refused("history/schema", schema("history_collection_pages", "body_json TEXT NOT NULL", "body_json TEXT"))
+
+	refused("jobs/source-hash", `UPDATE coordination_import_records SET source_sha256='`+strings.Repeat("b", 64)+`'`)
+	refused("jobs/blob-source", `UPDATE coordination_import_records SET source=CAST(source AS BLOB)`)
+	refused("jobs/rehashed-item", rehash("coordination_import_records", "item_json", "item_sha256", `1=1`, `Original done`, `Changed done`))
+	refused("jobs/original-history", `UPDATE job_history SET state_json=json_set(state_json,'$.brief','Changed original') WHERE revision=1 AND job_id=(SELECT job_id FROM coordination_import_records)`)
+	refused("jobs/checkpoint", `UPDATE job_checkpoints SET done='Changed checkpoint' WHERE job_id=(SELECT job_id FROM coordination_import_records)`)
+	refused("jobs/revision", `UPDATE coordination_import_state SET revision=2`)
+	refused("messages/missing", `DELETE FROM coordination_import_messages WHERE source_key='root'`)
+	refused("messages/blob-key", `UPDATE coordination_import_messages SET source_key=CAST(source_key AS BLOB) WHERE source_key='root'`)
+	refused("messages/rehashed-body", rehash("coordination_import_messages", "item_json", "item_sha256", `source_key='root'`, `Historical`, `False`))
+	refused("messages/stored-body", `UPDATE inbox_messages SET body='Changed' WHERE id=(SELECT message_id FROM coordination_import_messages WHERE source_key='root')`)
+	refused("messages/index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source)`)
+
+	latest := `; UPDATE project_map_import_history SET record_json=(SELECT record_json FROM project_map_import_sources) WHERE revision=2`
+	refused("map/mapping", `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.mappings[0].entry_revision',999)`+latest)
+	refused("map/oversized", `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.document.entries[0].provenance.uncertainty',replace(hex(zeroblob(300000)),'0','x'))`+latest)
+	refused("map/worker", `UPDATE project_map_import_history SET worker_id='different-worker' WHERE revision=1`)
+	refused("map/missing-history", `DELETE FROM project_map_import_history WHERE revision=1`)
+	refused("map/missing-approval", `DELETE FROM project_map_import_approval_history WHERE source_revision=1 AND item_key='track-b'`)
+	refused("map/item-key", `UPDATE project_map_import_items SET item_key='unknown-item' WHERE item_key='track-b'`)
+	refused("map/schema", schema("project_map_import_sources", "ON DELETE CASCADE", "ON DELETE NO ACTION"))
+}
+
+func TestRemovedFeatureChecksReportCancellation(t *testing.T) {
+	bundle := restoreBundle(t, removedRecordsFixture(t))
+	for _, check := range []string{"historycollect", "coordimport"} {
+		base, cancel := context.WithCancel(t.Context())
+		ctx := &historyScanCancellation{Context: base, cancel: cancel, phase: "github.com/FireController-FireDevOps/FireController/internal/" + check + ".ValidateSnapshot"}
+		_, err := Inspect(ctx, bundle.Path)
+		cancel()
+		if !ctx.fired.Load() {
+			t.Fatal(check, "was not interrupted", err)
+		}
+		backupCode(t, err, "backup_unavailable")
+	}
+}

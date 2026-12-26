@@ -30,7 +30,6 @@ var commandDispatchSelectors = map[string]map[string]string{
 	"parseProfileSetup":             {"command": "profile "},
 	"parseProjectMap":               {`command + " " + operation`: ""},
 	"parseTracking":                 {`command + " " + operation`: ""},
-	"parseHistory":                  {"operation": "history "},
 	"parseMapImport":                {"operation": "map "},
 	"parseNotes":                    {"operation": "notes "},
 	"parsePresentation":             {"operation": "presentation "},
@@ -481,8 +480,6 @@ func TestCommandCatalogueSupplementalSyntaxReachesParsers(t *testing.T) {
 		"ABSOLUTE_JSON_PATH", "/not-read/input.json",
 		"NEW_ABSOLUTE_PATH", "/not-read/new-output",
 		"ABSOLUTE_PATH", "/not-read/profiles.json",
-		"COLLECTION_ID", "history_collection_"+strings.Repeat("a", 32),
-		"PAGE_ID", "history_page_"+strings.Repeat("a", 32),
 		"OBLIGATION_ID", "adoption_obligation_"+strings.Repeat("a", 32),
 		"JOB_ID", "job_"+strings.Repeat("a", 32),
 		"ENTRY_ID", "map_"+strings.Repeat("a", 32),
@@ -736,7 +733,7 @@ func TestCommandCatalogueAliasesAndInternalLabels(t *testing.T) {
 	}
 	// These are internal invocation labels/default branches, not additional
 	// public command spellings. Wrapper imports must not leak internal names.
-	for _, path := range []string{"reviews obligations adopt-preview", "reviews obligations adopt-apply", "reviews attempt", "history export"} {
+	for _, path := range []string{"reviews obligations adopt-preview", "reviews obligations adopt-apply", "reviews attempt"} {
 		if _, ok := operationHelp(path); ok {
 			t.Fatal("internal/unsupported spelling advertised", path)
 		}

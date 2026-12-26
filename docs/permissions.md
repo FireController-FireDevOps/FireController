@@ -49,9 +49,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/health/issues/{issue_id}` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/phone-alerts` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/settings` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
-| `GET /api/v1/projects/{project_id}/history/collections/{collection_id}` | private | write | |
-| `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages` | private | write | |
-| `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages/{page_id}` | private | write | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/snapshot` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/wake-digest` | client | read | |
@@ -219,9 +216,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `POST /api/v1/projects/{project_id}/health/issues/{issue_id}/resolve` | client | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `POST /api/v1/projects/{project_id}/health/test-push` | private | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
-| `POST /api/v1/projects/{project_id}/history/collections` | private | write | |
-| `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/cancel` | private | write | |
-| `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/resume` | private | write | |
 | `POST /api/v1/projects/{project_id}/jobs` | client | write | |
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/files` | client | write | |
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` | client | write | |
@@ -362,12 +356,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_settings_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_stuck_work_list` | read | |
 | `health_test_push` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
-| `history_collection_cancel` | write | |
-| `history_collection_capture_read` | write | |
-| `history_collection_enqueue` | write | |
-| `history_collection_pages` | write | |
-| `history_collection_read` | write | |
-| `history_collection_resume` | write | |
 | `inbox_ack` | write | |
 | `inbox_ack_batch` | write | |
 | `inbox_delivery_read` | read | |

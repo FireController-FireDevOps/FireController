@@ -1,0 +1,75 @@
+// Package removed names features FireController no longer has, so a saved tool
+// list, script or older client that still asks for one gets a plain answer.
+package removed
+
+import "strings"
+
+// Code is the error code of every such answer.
+const Code = "feature_removed"
+
+// Feature is one removed feature and what to use now.
+type Feature struct {
+	name, instead string
+	tools         []string // name prefixes
+	command       string   // fc command, or its start when it shared a command
+	paths         []string // below /api/v1/projects/{project_id}/
+}
+
+var features = []Feature{
+	{
+		name: "History collection", instead: "Nothing replaces it. Read a pull request's reviews on GitHub, or its reviews in FireController with review_runs.",
+		tools: []string{"history_collection_"}, command: "history ", paths: []string{"history/collections"},
+	},
+}
+
+// Message says what happened, in one sentence.
+func (f Feature) Message() string {
+	return f.name + " was removed from FireController. Its stored records are kept."
+}
+
+// Action says what to do instead.
+func (f Feature) Action() string { return f.instead + " Do not retry this call." }
+
+func find(match func(Feature) bool) (Feature, bool) {
+	for _, f := range features {
+		if match(f) {
+			return f, true
+		}
+	}
+	return Feature{}, false
+}
+
+// Tool finds the removed feature an MCP tool name belonged to.
+func Tool(name string) (Feature, bool) {
+	return find(func(f Feature) bool {
+		for _, prefix := range f.tools {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// Command finds the removed feature an fc command belonged to.
+func Command(command, subcommand string) (Feature, bool) {
+	line := command + " " + subcommand
+	return find(func(f Feature) bool { return strings.HasPrefix(line, f.command) })
+}
+
+// Path finds the removed feature an API path belonged to.
+func Path(path string) (Feature, bool) {
+	rest, ok := strings.CutPrefix(path, "/api/v1/projects/")
+	if !ok {
+		return Feature{}, false
+	}
+	_, rest, _ = strings.Cut(rest, "/")
+	return find(func(f Feature) bool {
+		for _, base := range f.paths {
+			if rest == base || strings.HasPrefix(rest, base+"/") {
+				return true
+			}
+		}
+		return false
+	})
+}

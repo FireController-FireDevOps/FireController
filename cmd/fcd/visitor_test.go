@@ -16,7 +16,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/clientbundle"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
@@ -66,15 +65,11 @@ func newVisitorFixture(t *testing.T) *visitorFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	collection, err := historycollect.New(store, nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	f := &visitorFixture{t: t, store: store, admin: strings.TrimSpace(string(secret)), publicRepo: true, runs: map[string]string{}}
 	resolver := publicRepository(func(context.Context, string) (server.RepositoryIdentity, error) {
 		return server.RepositoryIdentity{ID: 41, FullName: "open/source", Public: f.publicRepo}, nil
 	})
-	f.mux = newDaemonRoutes(ctx, store, execution, collection, nil, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, func(string, int64) *projectmap.Pulls {
+	f.mux = newDaemonRoutes(ctx, store, execution, nil, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, func(string, int64) *projectmap.Pulls {
 		return &projectmap.Pulls{Open: 6, Merged: 3310, MergedMonth: 131, Weeks: []projectmap.PullWeek{{Monday: "2026-12-21", Merged: 54}}, CountedAt: "2026-12-25T00:00:00Z"}
 	}, resolver)
 	f.sql(`INSERT INTO projects(id,name,github_repository_id,repository) VALUES(?,'PRIVATE project name',41,'open/source')`, visitorProject)

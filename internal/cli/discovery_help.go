@@ -23,7 +23,6 @@ var discoveryGroups = map[string]string{
 	"health":                    "list read stuck backups computers phone-alerts resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
-	"history":                   "collect collection pages export-page resume cancel",
 	"import":                    "state preview apply",
 	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release ci-pass record-holds record-fix hosted-unread settle-hosted next progress queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
 	"reviews rounds":            "read grant close taper adopt",
@@ -266,21 +265,6 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 			args = "[--key KEY]"
 		case "report":
 			args = "controller_fault --state open [--detail TEXT] [--reference ID] [--worker WORKER_ID] [--key KEY]"
-		}
-	case "history collect", "history collection", "history pages", "history export-page", "history resume", "history cancel":
-		out.Documentation = "docs/history-collection.md"
-		semantics = "Administrator-only selected historical collection. Collect/resume explicitly authorize provider acquisition; reads and export use retained captures, and no command automatically imports history."
-		switch strings.TrimPrefix(operation, "history ") {
-		case "collect":
-			args = "--pulls N,N --key KEY [--wait N]"
-		case "collection":
-			args = "COLLECTION_ID [--wait N]"
-		case "pages":
-			args = "COLLECTION_ID [--limit N] [--cursor CURSOR]"
-		case "export-page":
-			args = "COLLECTION_ID PAGE_ID --output NEW_ABSOLUTE_PATH"
-		default:
-			args = "COLLECTION_ID --expect-revision N --key KEY"
 		}
 	case "import state", "import preview", "import apply", "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply", "map import-preview", "map import-apply":
 		out.Documentation = "docs/legacy-adoption.md"

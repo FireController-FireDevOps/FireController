@@ -1,3 +1,6 @@
+// Package historycollect checks the records that the removed GitHub history
+// collection left in the database. Nothing can add, change or read them any
+// more; backups still verify them before a copy is trusted.
 package historycollect
 
 import (
@@ -7,11 +10,142 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"regexp"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
+
+const (
+	maxPage         = 2147483647
+	maxCaptureBytes = (8 << 20) + 16384
+)
+
+var (
+	digestPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	operationPattern = regexp.MustCompile(`^history_collection_[0-9a-f]{32}$`)
+	pagePattern      = regexp.MustCompile(`^history_page_[0-9a-f]{32}$`)
+)
+
+type Selection struct {
+	PullNumbers []int64 `json:"pull_numbers"`
+}
+
+// Position identifies one resource in a single uninterrupted acquisition pass.
+// A durable owner must restart the unfinished resource on interrupted resume;
+// old page numbers do not describe an immutable provider snapshot.
+type Position struct {
+	PullIndex int    `json:"pull_index"`
+	Resource  string `json:"resource"`
+	Page      int64  `json:"page"`
+}
+
+type Capture struct {
+	Version        int             `json:"version"`
+	RepositoryID   int64           `json:"repository_id"`
+	RepositoryName string          `json:"repository_name"`
+	PullNumber     int64           `json:"pull_number"`
+	Resource       string          `json:"resource"`
+	Page           int64           `json:"page"`
+	CollectedAt    string          `json:"collected_at"`
+	Count          int             `json:"count"`
+	Facts          json.RawMessage `json:"facts"`
+	Next           *Position       `json:"next,omitempty"`
+}
+
+type Operation struct {
+	ID           string    `json:"id"`
+	ProjectID    string    `json:"project_id"`
+	RepositoryID int64     `json:"repository_id"`
+	State        string    `json:"state"`
+	Revision     int64     `json:"revision"`
+	Reason       string    `json:"reason"`
+	Selection    Selection `json:"selection"`
+	Position     Position  `json:"position"`
+	PassNumber   int64     `json:"pass_number"`
+	PageCount    int64     `json:"page_count"`
+	RecordCount  int64     `json:"record_count"`
+	CreatedAt    string    `json:"created_at"`
+	UpdatedAt    string    `json:"updated_at"`
+}
+
+type retainedOperation struct {
+	Operation
+	actor, worker, fingerprint string
+}
+
+type PageSummary struct {
+	ID         string `json:"id"`
+	Sequence   int64  `json:"sequence"`
+	PassNumber int64  `json:"pass_number"`
+	PullNumber int64  `json:"pull_number"`
+	Resource   string `json:"resource"`
+	Page       int64  `json:"page"`
+	Count      int64  `json:"count"`
+	SHA256     string `json:"sha256"`
+	CreatedAt  string `json:"created_at"`
+}
+
+func storageError() error {
+	return core.Fail("storage_unavailable", "Stored history collection is unavailable.", 500)
+}
+
+func validSelection(s Selection) bool {
+	if len(s.PullNumbers) < 1 || len(s.PullNumbers) > 100 {
+		return false
+	}
+	seen := make(map[int64]bool, len(s.PullNumbers))
+	for _, n := range s.PullNumbers {
+		if n < 1 || n > maxPage || seen[n] {
+			return false
+		}
+		seen[n] = true
+	}
+	return true
+}
+
+func start() Position { return Position{Resource: "pull", Page: 1} }
+
+func validPosition(s Selection, p Position) bool {
+	if p.PullIndex < 0 || p.PullIndex >= len(s.PullNumbers) || p.Page < 1 || p.Page > maxPage {
+		return false
+	}
+	switch p.Resource {
+	case "pull":
+		return p.Page == 1
+	case "reviews", "review_comments", "issue_comments":
+		return true
+	default:
+		return false
+	}
+}
+
+func readOperation(ctx context.Context, tx *sql.Tx, project, id string) (retainedOperation, error) {
+	var r retainedOperation
+	var selection, position string
+	err := tx.QueryRowContext(ctx, `SELECT id,project_id,repository_id,actor_id,worker_id,reader_fingerprint,selection_json,state,revision,reason,position_json,pass_number,page_count,record_count,created_at,updated_at FROM history_collections WHERE project_id=? AND id=?`, project, id).Scan(&r.ID, &r.ProjectID, &r.RepositoryID, &r.actor, &r.worker, &r.fingerprint, &selection, &r.State, &r.Revision, &r.Reason, &position, &r.PassNumber, &r.PageCount, &r.RecordCount, &r.CreatedAt, &r.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, storageError()
+	}
+	if err != nil {
+		return r, err
+	}
+	if len(selection) > 4096 || len(position) > 256 || strictjson.Decode([]byte(selection), &r.Selection) != nil || strictjson.Decode([]byte(position), &r.Position) != nil {
+		return r, storageError()
+	}
+	if !validSelection(r.Selection) || !validPosition(r.Selection, r.Position) || r.Revision < 1 || r.PassNumber < 1 || r.PageCount < 0 || r.RecordCount < 0 || !digestPattern.MatchString(r.fingerprint) {
+		return r, storageError()
+	}
+	switch r.State {
+	case "queued", "running", "paused", "completed", "canceled":
+	default:
+		return r, storageError()
+	}
+	return r, nil
+}
 
 func validTime(value string) bool {
 	t, err := time.Parse(time.RFC3339Nano, value)
@@ -165,7 +299,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 			return storageError()
 		}
 		if previous == nil {
-			if position != Start() {
+			if position != start() {
 				return storageError()
 			}
 		} else {
@@ -208,7 +342,7 @@ func validateOperationPages(ctx context.Context, tx *sql.Tx, r retainedOperation
 		return storageError()
 	}
 	if previous == nil {
-		if r.Position != Start() || r.State == "completed" {
+		if r.Position != start() || r.State == "completed" {
 			return storageError()
 		}
 		return nil

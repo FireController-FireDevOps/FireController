@@ -26,7 +26,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
-	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
@@ -104,7 +103,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	tokenFile := flags.String("github-token-file", "", "optional private GitHub credential file")
 	githubWebhookSecretFile := flags.String("github-webhook-secret-file", "", "optional private GitHub webhook secret file; enables signed observation hints")
 	mergeGateConfigPath := flags.String("merge-gate-config", "", "optional private GitHub App configuration for the review merge gate")
-	historyEnabled := flags.Bool("history-collection", false, "enable explicitly requested GitHub history collection")
 	cliParallel := flags.Int("review-cli-parallel", 2, "most CLI reviews one provider account may run at once (1-16); the observed allowance can lower it")
 	queueSortingWrites := flags.Bool("queue-sorting-writes", false, "allow project sorting writes only after compatible backup and rollback readers are qualified")
 	cadenceShadow := flags.Bool("lifecycle-cadence-shadow", false, "enable bounded aggregate lifecycle diagnostics; does not change observation cadence")
@@ -331,8 +329,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	var catalog reviewruntime.Catalog
 	var resolver server.RepositoryResolver
 	var pulls projectmap.PullCounts
-	var historyProvider historycollect.Provider
-	var historyFingerprint string
 	var mergeGate mergeGateConfig
 	if !recovery.ProvidersHeld {
 		webhookSecret, err = loadGitHubWebhookSecret(*githubWebhookSecretFile)
@@ -362,13 +358,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		}
 		if counts != nil {
 			pulls = projectmap.NewPullCounts(pullCounts(counts))
-		}
-		if *historyEnabled {
-			historyProvider, historyFingerprint, err = server.GitHubHistoryReader(*tokenFile)
-			if err != nil {
-				diagnosticError(stderr, err)
-				return 3
-			}
 		}
 	}
 	if store == nil {
@@ -428,11 +417,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		stopCacheSaves()
 		<-cacheSavesDone
 	}()
-	collection, err := historycollect.New(store, historyProvider, historyFingerprint, historycollect.WithWaitLifetime(resultWaitLifetime))
-	if err != nil {
-		diagnosticError(stderr, err)
-		return 3
-	}
 	var hook http.Handler
 	var refusedWebhooks func() uint64
 	if len(webhookSecret) > 0 {
@@ -497,7 +481,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 	if warning := pagePictures.Warning(); warning != "" {
 		diagnostic(stderr, pagepicturemodel.CodeUnprotected, warning)
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, hook, monitor, questions, clientBundles, index, pagePictures, pulls, publicRepository(resolver), server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(publicsite.New(store, nil).PageText)), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
+	mux := newDaemonRoutes(ctx, store, execution, hook, monitor, questions, clientBundles, index, pagePictures, pulls, publicRepository(resolver), server.WithRepositoryResolver(resolver), server.WithBrowser(webui.Handler(publicsite.New(store, nil).PageText)), server.WithBackupHealthFiles(backupHealthFiles), server.WithBackupHealthReader(backup.ReadHealthRecord), server.WithBackupRestoreProofFile(*restoreProofFile))
 	if remoteMCP.Origin != "" {
 		remoteMCP.WakeResult = func(ctx context.Context, project, worker, detail string) error {
 			return instancehealth.ObserveWake(ctx, store, project, worker, detail)
@@ -624,31 +608,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			exitCode = 3
 		}
 	}()
-	var collectionDone <-chan error
-	if historyProvider != nil {
-		collectionDone, err = collection.Run(reviewCtx)
-		if err != nil {
-			diagnosticError(stderr, err)
-			return 3
-		}
-	}
-	defer func() {
-		defer shutdown.phase("history_collection")()
-		cancelReviews()
-		if collectionDone == nil {
-			return
-		}
-		select {
-		case err := <-collectionDone:
-			if err != nil {
-				diagnosticError(stderr, err)
-				exitCode = 3
-			}
-		case <-time.After(12 * time.Second):
-			diagnostic(stderr, "shutdown_failed", "History collection did not settle within the shutdown budget.")
-			exitCode = 3
-		}
-	}()
 	questionsDone := questions.Run(reviewCtx)
 	defer func() {
 		defer shutdown.phase("question_pushes")()
@@ -766,23 +725,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			diagnostic(stderr, "review_execution_stopped", "The native review supervisor stopped unexpectedly.")
 			return 3
 		}
-	case collectionErr := <-collectionDone:
-		cancelOperationWaits()
-		cancelReviews()
-		shutdownErr := shutdownHTTPServer(srv, 5*time.Second)
-		<-done
-		if collectionErr != nil {
-			diagnosticError(stderr, collectionErr)
-			return 3
-		}
-		if shutdownErr != nil {
-			diagnostic(stderr, "shutdown_failed", "The HTTP service required forced shutdown.")
-			return 3
-		}
-		if ctx.Err() == nil {
-			diagnostic(stderr, "history_collection_stopped", "The history collection worker stopped unexpectedly.")
-			return 3
-		}
 	}
 	orderlyShutdown = true
 	return 0
@@ -794,7 +736,7 @@ func refreshJobPublication(ctx context.Context, tx *sql.Tx, project, job string)
 
 // newDaemonRoutes is the shared production composition, also exercised without
 // listeners, background workers, provider credentials or provider calls in tests.
-func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, collection *historycollect.Engine, hook http.Handler, monitor *instancehealth.Monitor, questions *jobs.QuestionPusher, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, pulls projectmap.PullCounts, repository publicview.RepositoryPublic, options ...server.Option) *apiroutes.Recorder {
+func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewexec.Engine, hook http.Handler, monitor *instancehealth.Monitor, questions *jobs.QuestionPusher, clientBundles *clientbundle.Catalog, index *search.Index, pagePictures pagepicture.Config, pulls projectmap.PullCounts, repository publicview.RepositoryPublic, options ...server.Option) *apiroutes.Recorder {
 	mux := apiroutes.New()
 	server.Register(mux, store, options...)
 	apiroutes.RegisterIndex(mux, store)
@@ -820,7 +762,6 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	if hook != nil {
 		apiroutes.Private(mux).Handle("POST /api/v1/hooks/github", hook)
 	}
-	collection.Register(mux)
 	server.RegisterMessageStream(mux, store, ctx)
 	server.RegisterProjectStream(mux, store, ctx)
 	publicview.New(store, mux, repository).Register(mux)
@@ -844,8 +785,7 @@ func publicRepository(resolver server.RepositoryResolver) publicview.RepositoryP
 // first login. It is nil without either.
 func pullCountsProvider(tokenFile string, catalog reviewruntime.Catalog) (*reviewprovider.GitHub, error) {
 	if tokenFile != "" {
-		provider, _, err := server.GitHubHistoryReader(tokenFile)
-		return provider, err
+		return server.GitHubReader(tokenFile)
 	}
 	for _, capability := range catalog.Capabilities {
 		if token := capability.GitHubCredential(); token != "" {

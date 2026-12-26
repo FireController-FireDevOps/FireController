@@ -18,7 +18,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
@@ -40,7 +39,12 @@ func ensureDaemonSchemas(ctx context.Context, store *core.Store) error {
 		opvars.EnsureSchema, inbox.EnsureSchema, coordimport.EnsureSchema, reviews.EnsureSchema,
 		publicsite.EnsureSchema, reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema,
 		reviewexec.EnsureAdjudicationSchema, reviewexec.EnsurePolicySchema,
-		reviews.EnsureActiveQueueProjectionSchema, retireTerminalPullNotices, backup.EnsureManagedSchema, historycollect.EnsureSchema, instancehealth.EnsureSchema,
+		reviews.EnsureActiveQueueProjectionSchema, retireTerminalPullNotices, backup.EnsureManagedSchema,
+		// History collection was removed; its records stay in their tables.
+		func(ctx context.Context, store *core.Store) error {
+			return store.EnsureSchema(ctx, "history_collection")
+		},
+		instancehealth.EnsureSchema,
 		func(ctx context.Context, store *core.Store) error { return store.EnsureOAuthSchema(ctx) },
 		func(ctx context.Context, store *core.Store) error { return store.EnsureConnectorEventsSchema(ctx) },
 	}

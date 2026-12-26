@@ -1,0 +1,18 @@
+package cli
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
+)
+
+func TestRemovedCommandsSayTheyWereRemoved(t *testing.T) {
+	for _, line := range []string{"history", "history --help", "history collect --pull 4 --key k"} {
+		var stdout, stderr bytes.Buffer
+		if code := RunContext(t.Context(), strings.Fields(line), nil, &stdout, &stderr); code != ExitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), removed.Code) {
+			t.Errorf("fc %s: code=%d stdout=%s stderr=%s", line, code, &stdout, &stderr)
+		}
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 const (
@@ -105,7 +106,6 @@ type invocation struct {
 	reviewTransfer      *reviewTransferInvocation
 	coordinationImport  *coordinationImportInvocation
 	mapImport           *mapImportInvocation
-	history             *historyInvocation
 	reviewRun           *reviewRunInvocation
 	rounds              *reviewRoundsInvocation
 	roundAdoption       *roundAdoptionInvocation
@@ -125,6 +125,9 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
 	call, ok := parseInvocation(args)
 	if !ok {
+		if feature, gone := removed.Command(call.command, call.subcommand); gone {
+			return report(stderr, ExitUsage, removed.Code, feature.Message(), feature.Action())
+		}
 		if call.argumentDiagnostic != nil {
 			return reportDetails(stderr, ExitUsage, *call.argumentDiagnostic)
 		}
@@ -138,11 +141,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			return reportDetails(stderr, ExitUsage, *call.mutation.argumentDiagnostic)
 		}
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", argumentHelpAction(call))
-	}
-	if call.history != nil && call.history.operation == "export-page" {
-		if err := prepareHistoryExport(call.history.output); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
 	}
 	if call.command == "version" {
 		return emit(stdout, stderr, buildinfo.Current(Version))
@@ -259,12 +257,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before connecting.", "No service operation was sent; retry when cancellation is no longer requested.")
 	}
 	timeout := serviceTimeout
-	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
-		timeout = client.HistoryCollectionBudget(call.history.waitSeconds) + 2*serviceTimeout
-		if call.subcommand == "collection" {
-			timeout = client.HistoryCollectionReadBudget(call.history.waitSeconds) + 2*serviceTimeout
-		}
-	}
 	// Quiet inbox and CI waits keep their full selected budget after bounded
 	// instance verification, matching the MCP adapters for these operations.
 	if call.command == "inbox" && call.subcommand == "wait" {
@@ -319,9 +311,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.rounds != nil {
 		return executeReviewRounds(requestCtx, ctx, service, call.rounds, stdout, stderr)
-	}
-	if call.history != nil {
-		return executeHistory(requestCtx, ctx, service, call.history, stdout, stderr)
 	}
 	if call.mapImport != nil {
 		return executeMapImport(requestCtx, ctx, service, call.mapImport, stdout, stderr)
@@ -686,7 +675,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -708,11 +697,6 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	if call.command == "import" {
 		return parseCoordinationImport(call, operationArgs)
-	}
-	if call.command == "history" {
-		var ok bool
-		call.history, ok = parseHistory(call.subcommand, operationArgs)
-		return call, ok
 	}
 	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
 		var ok bool

@@ -259,7 +259,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET reviews/source-refreshes/{refresh_id}":       "by design: receipts for work an agent started; the PR page shows the outcome",
 	"GET reviews/source/*":                            "by design: receipts for work an agent started; the PR page shows the outcome",
 	"GET coordination/imports":                        "by design: operator set-up and import tools",
-	"GET history/collections/*":                       "by design: operator set-up and import tools",
 	"GET map/imports/*":                               "by design: operator set-up and import tools",
 	"GET page-picture":                                "by design: gives agents a picture of a page the user already sees",
 }
@@ -280,7 +279,6 @@ var websitePrefixes = []string{"reviews/", "jobs/", "{}/stream"}
 // dynamicAgentPaths name the routes of client methods that fill a fixed route
 // word from a value, which the test cannot read from the call.
 var dynamicAgentPaths = map[string][]string{
-	"ChangeHistoryCollection": {"POST history/collections/{}/cancel", "POST history/collections/{}/resume"},
 	"transition":              {"POST messages/{}/ack", "POST messages/{}/seen"},
 	"MarkMessages":            {"POST messages/ack", "POST messages/seen"},
 	"setArchived":             {"POST archive", "POST restore"},

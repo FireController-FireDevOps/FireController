@@ -20,6 +20,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -399,6 +400,21 @@ func TestStrictArgumentsFailBeforeCredentialOrHTTP(t *testing.T) {
 	}
 }
 
+// A chat keeps the tool list it started with, so it can still call a tool
+// that has since been removed.
+func TestRemovedToolsSayTheyWereRemoved(t *testing.T) {
+	path := profiles(t, map[string]profile.Context{"alpha": localContext()}, "never-open-token")
+	cs := connect(t, adapter(t, path, "alpha"), "")
+	for _, name := range removedToolNames {
+		errorResult(t, call(t, cs, name, json.RawMessage(`{"anything":1}`)), removed.Code)
+		errorResult(t, call(t, cs, "batch", json.RawMessage(`{"calls":[{"tool":"`+name+`"}]}`)), removed.Code)
+	}
+}
+
+var removedToolNames = []string{
+	"history_collection_cancel", "history_collection_capture_read", "history_collection_enqueue", "history_collection_pages", "history_collection_read", "history_collection_resume",
+}
+
 func TestStartupSelectionAndQuietErrors(t *testing.T) {
 	a := localContext()
 	b := a
@@ -668,12 +684,6 @@ var managementDiscoveryContract = map[string]struct{ write, destructive, externa
 	"coordination_import_apply":         {true, true, false},
 	"coordination_import_preview":       {false, false, false},
 	"coordination_import_read":          {false, false, false},
-	"history_collection_cancel":         {true, true, false},
-	"history_collection_capture_read":   {false, false, false},
-	"history_collection_enqueue":        {true, false, true},
-	"history_collection_pages":          {false, false, false},
-	"history_collection_read":           {false, false, false},
-	"history_collection_resume":         {true, false, true},
 	"map_import_apply":                  {true, true, false},
 	"map_import_history":                {false, false, false},
 	"map_import_preview":                {false, false, false},

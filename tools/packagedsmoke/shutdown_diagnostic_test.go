@@ -35,8 +35,6 @@ func sanitizedShutdownDiagnostic(data []byte, clipped bool) string {
 			return "database-retention"
 		case "The instance health monitor did not settle within the shutdown budget.":
 			return "instance-health"
-		case "History collection did not settle within the shutdown budget.":
-			return "history-collection"
 		case "The HTTP service required forced shutdown.":
 			return "http-shutdown"
 		case "The managed backup worker did not settle within the shutdown budget; inspect retained backup status before restarting.":

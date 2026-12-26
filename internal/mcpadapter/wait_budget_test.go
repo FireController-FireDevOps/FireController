@@ -36,12 +36,6 @@ func TestModelWaitBoundsAndIdentityBudget(t *testing.T) {
 		"review_checkpoint_recover": {func(raw json.RawMessage) (arguments, error) {
 			return checkpointArguments("review_checkpoint_recover", raw)
 		}, map[string]any{"publication_id": "review_publication_" + strings.Repeat("a", 32), "expected_revision": 1, "idempotency_key": "recover"}},
-		"history_collection_enqueue": {func(raw json.RawMessage) (arguments, error) {
-			return parseArguments("history_collection_enqueue", raw)
-		}, map[string]any{"pull_numbers": []int{2}, "idempotency_key": "history"}},
-		"history_collection_read": {func(raw json.RawMessage) (arguments, error) {
-			return parseArguments("history_collection_read", raw)
-		}, map[string]any{"collection_id": "history_collection_" + strings.Repeat("a", 32)}},
 	}
 	definitions := append([]definition{messageWaitDefinition()}, reviewExecutionDefinitions()...)
 	definitions = append(definitions, checkpointDefinitions()...)
@@ -83,20 +77,6 @@ func TestModelWaitBoundsAndIdentityBudget(t *testing.T) {
 	}
 	if got := toolCallBudget("workers_list", arguments{}); got != 15*time.Second {
 		t.Fatal("ordinary call budget changed", got)
-	}
-	for _, name := range []string{"history_collection_enqueue", "history_collection_read"} {
-		raw, _ := json.Marshal(map[string]any{"wait_seconds": 900, "collection_id": "history_collection_" + strings.Repeat("a", 32)})
-		if name == "history_collection_enqueue" {
-			raw, _ = json.Marshal(map[string]any{"wait_seconds": 900, "pull_numbers": []int{2}, "idempotency_key": "history"})
-		}
-		args, err := parseArguments(name, raw)
-		want := 915 * time.Second
-		if name == "history_collection_read" {
-			want = 918 * time.Second
-		}
-		if got := toolCallBudget(name, args); err != nil || got != want {
-			t.Fatal("history budget diverged", name, got, want, err)
-		}
 	}
 	if client.MessageWaitDefaultSeconds != 300 || client.MessageWaitMaxSeconds != 900 || client.ValidateMessageWait("cursor", 100, 900) != nil || client.ValidateReviewSourceWait(900) != nil {
 		t.Fatal("CLI/client wait bounds diverged")

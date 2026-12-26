@@ -5,7 +5,7 @@
    "tests": {}
   },
   "cmd/fcd": {
-   "seconds": 263.04,
+   "seconds": 244.0,
    "tests": {
     "TestBackupOperatorCancellationAndIncompleteRestoreFence": 1.75,
     "TestBackupOperatorCommandsRealBundleAndInactiveStartup": 8.48,
@@ -44,11 +44,6 @@
     "TestHTTPShutdownDrainsRequestsBeforeForcedClose": 1.15,
     "TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests": 0.07,
     "TestHeldRequestLeavesItsConnectionUsable": 0.65,
-    "TestHistoryCollectionDaemonDefaultDisabledAndEnabledEmptyQueueJoin": 3.41,
-    "TestHistoryCollectionDaemonInvalidReaderRefusesBeforeCreatingState": 0.0,
-    "TestHistoryCollectionDaemonRecoveryHoldIgnoresOptInAndCredentialCatalog": 9.91,
-    "TestHistoryCollectionDaemonShutdownDetachesPendingGET": 3.12,
-    "TestHistoryCollectionDaemonStopsWhenAcquisitionLaneFails": 2.6,
     "TestInstallationInspectCommandReadOnly": 0.0,
     "TestInstallationInspectRejectsMutationFlags": 0.0,
     "TestInvalidGitHubCredentialRejectsBeforeCreatingState": 0.01,
@@ -173,7 +168,7 @@
    }
   },
   "internal/backup": {
-   "seconds": 2861.8,
+   "seconds": 2838.91,
    "tests": {
     "TestActivationCanceledHistoricalLookupRemainsUnavailable": 10.15,
     "TestActivationCannotBootstrapOrActivateOrdinaryInstallation": 4.99,
@@ -252,9 +247,6 @@
     "TestFailedMaintenanceStopsGrowthAtBudget": 5.42,
     "TestHashPrivateSequentialBufferPreservesChecks": 0.0,
     "TestHistoricalCoverageMetadataBackupRestoreAndCorruptionRefusal": 32.96,
-    "TestHistoryCollectionBundleCancellationIsUnavailable": 4.16,
-    "TestHistoryCollectionBundlePreservesCapturedPagesAndPendingCheckpoint": 5.96,
-    "TestHistoryCollectionBundleRejectsResealedCorruptionBeforeDestinationWrites": 12.77,
     "TestHistoryInventoryAcceptsCurrentArchivedRunWithoutWriting": 1.81,
     "TestHistoryInventoryV6ExtraUnreferencedCacheRowRefused": 4.17,
     "TestHistoryInventoryV6LiveCacheCorruptionRefusesCreateAndRetries": 6.14,
@@ -551,7 +543,7 @@
    }
   },
   "internal/cli": {
-   "seconds": 207.45,
+   "seconds": 198.97,
    "tests": {
     "TestActionsDiagnosticCLIReadSelectorsAndOfflineHelp": 0.0,
     "TestActionsJobLogCLIExactDecimalInvocation": 0.0,
@@ -612,16 +604,6 @@
     "TestHealthListExplicitPages": 0.0,
     "TestHealthReportKeepsMultilineDetail": 0.0,
     "TestHelpLookingFieldValuesAreStillData": 0.0,
-    "TestHistoryCollectionCLICanceledWaitLeavesAcquisitionActive": 1.7,
-    "TestHistoryCollectionCLIExportPreflightBeforeCredentialsOrNetwork": 0.0,
-    "TestHistoryCollectionCLIInvalidArgumentsBeforeCredentials": 0.0,
-    "TestHistoryCollectionCLILeavesRoomForBindingAndExplicitWait": 1.58,
-    "TestHistoryCollectionCLIRealCollectionCompactPagesAndPrivateExport": 1.83,
-    "TestHistoryCollectionCLIResumeCASReplayAndPinnedArchive": 1.79,
-    "TestHistoryCollectionCLIShortOutputRecoveryAndGuardedCancel": 1.57,
-    "TestHistoryExportCleanupDiagnostic": 0.0,
-    "TestHistoryExportDirectorySync": 0.01,
-    "TestHistoryExportPreflightRequiresFileForm": 0.0,
     "TestHostedRecoverCLIUsesExactOriginalRequest": 1.6,
     "TestInboxDeliveryHelpPointsToCurrentDocumentation": 0.0,
     "TestInboxEventCLIRejectsInvalidArgumentsBeforeCredentialOrNetwork": 0.0,
@@ -838,7 +820,7 @@
    }
   },
   "internal/client": {
-   "seconds": 244.47,
+   "seconds": 238.88,
    "tests": {
     "TestActionsDiagnosticClientBoundPostDefaultsAndNoInvalidInputRequest": 0.0,
     "TestActionsDiagnosticClientDoesNotRetryProviderOrGatewayRefusal": 0.02,
@@ -995,15 +977,6 @@
     "TestGuardedRevisionConflictsExplainRecovery": 0.04,
     "TestHealthIssuesPageTypedAdapter": 0.0,
     "TestHistoricalCLIQuotaHoldRemainsTerminal": 0.0,
-    "TestHistoryCollectionClientBoundRequestsAndFlatReplay": 0.01,
-    "TestHistoryCollectionClientCancellationAndAcceptedErrors": 0.01,
-    "TestHistoryCollectionClientCaptureBoundsAndUntrustedFacts": 5.47,
-    "TestHistoryCollectionClientExplicitReadsChangesAndPages": 0.01,
-    "TestHistoryCollectionClientPreservesBackwardWallClock": 0.0,
-    "TestHistoryCollectionClientRejectsInvalidOperationOrReceipt": 0.06,
-    "TestHistoryCollectionClientRejectsMalformedPageAndAction": 0.03,
-    "TestHistoryCollectionClientValidatesBeforeUse": 0.0,
-    "TestHistoryCollectionReadBudgetIncludesAdmission": 0.0,
     "TestHostWakeAttentionAcceptsPopulatedServerWire": 0.0,
     "TestHostWakeJobIdentityAcceptsCurrentAndLegacyReadyFrames": 0.0,
     "TestHostedActivityDiagnosticsKeepRetainedFactsAndTerminalBoundary": 0.02,
@@ -1711,61 +1684,8 @@
    }
   },
   "internal/historycollect": {
-   "seconds": 113.04,
-   "tests": {
-    "TestCaptureAcquisitionBudgetSeparatesWorkerLifetime": 0.0,
-    "TestCollectionAdmissionMatchesAcquisitionRepositoryRange": 1.47,
-    "TestCollectionHTTPAdmissionErrorsAreProviderFreeAndAtomic": 1.48,
-    "TestCollectionHTTPCurrentAuthorityCookieAndProjectIsolation": 1.67,
-    "TestCollectionHTTPDefaultWaitReturnsCommittedUsefulResult": 3.0,
-    "TestCollectionHTTPExplicitWaitExtendsWriteBudgetAndCallerCancellationDetaches": 1.59,
-    "TestCollectionHTTPLifetimePOSTPreservesReceiptOnlyWithCurrentAuthority": 4.65,
-    "TestCollectionHTTPReceiptReplayIsIndependentOfWaitAndLostResponse": 1.49,
-    "TestCollectionHTTPWaitCapacityFallsBackToAcceptedOriginalReceipt": 2.1,
-    "TestCollectionQuietWaitSurvivesReadAdmission": 8.02,
-    "TestCollectionRestartWaitsForClosedDatabaseConnections": 1.67,
-    "TestCollectionSnapshotChecksContinuationIdentity": 4.38,
-    "TestCollectionStoreAuthorityIsCurrentAndExplicit": 1.56,
-    "TestCollectionStoreEventFailureRollsBackMutationAndReceipt": 1.71,
-    "TestCollectionStoreGuardedCancelAndResume": 1.69,
-    "TestCollectionStorePendingCapacityIncludesResume": 3.67,
-    "TestCollectionStoreProviderFreeReplayAndRestart": 1.82,
-    "TestCollectionStoreResumeRequiresInitiatingWorker": 1.48,
-    "TestCollectionTerminalReadFinishingAfterObservationUsesFreshRead": 1.56,
-    "TestCollectionWaitBoundedExpiryIsReadOnly": 1.46,
-    "TestCollectionWaitCancellationAndRevocationDetachWithoutActionChange": 2.92,
-    "TestCollectionWaitDistinguishesTerminalFirstSeenAfterExpiry": 1.48,
-    "TestCollectionWaitLifetimeCancelsBlockedReadAndUnregisters": 1.43,
-    "TestCollectionWaitLifetimeReceiptNeverMasksCallerCancellation": 1.45,
-    "TestCollectionWaitNotificationChecksObservationDeadline": 4.37,
-    "TestCollectionWaitPreservesInBudgetTerminalAfterObserverDeadline": 5.99,
-    "TestCollectionWaitSubscribeBeforeFirstReadAndCommittedWake": 1.46,
-    "TestCollectionWorkerBindingRecheckedBeforeReadAndCommit": 14.71,
-    "TestCollectionWorkerCanceledClaimReleasesContendedCommit": 1.45,
-    "TestCollectionWorkerCancellationDiscardsUncommittedResponse": 2.91,
-    "TestCollectionWorkerCaptureCheckpointSeenAndEventRollbackTogether": 1.59,
-    "TestCollectionWorkerClaimsChronologicalMixedTimestampQueue": 1.48,
-    "TestCollectionWorkerCommitsSelectedClosedMergedPages": 1.67,
-    "TestCollectionWorkerDuplicateAcrossPagesPausesAndResumeRestartsResource": 1.56,
-    "TestCollectionWorkerPageOneStartupHasOnlyClaimEvent": 1.44,
-    "TestCollectionWorkerProviderFailurePausesWithoutRetry": 4.53,
-    "TestCollectionWorkerProviderWaitLeavesCoordinationWriterFree": 1.52,
-    "TestCollectionWorkerQueuedContinuationRestartStartsNewPass": 1.56,
-    "TestCollectionWorkerRecoveryEventFailureRollsBackAndRetries": 1.73,
-    "TestCollectionWorkerRegistryKeepsReplacementAndExactScope": 0.0,
-    "TestCollectionWorkerRetriesTransientStartupRecovery": 1.58,
-    "TestCollectionWorkerRunCancelJoinRestartNewPass": 1.64,
-    "TestCollectionWorkerRunRetainsCapturedPageBeyondCommitRetryWindow": 1.58,
-    "TestCollectionWorkerRunRetriesTransientClaimContention": 1.69,
-    "TestCollectionWorkerWriterContentionRetainsCapturedPageWithoutRefetch": 1.5,
-    "TestEncodeCollectionCaptureAdmission": 0.47,
-    "TestProjectWriterCollectionTransactionsAndReplayRecheck": 1.5,
-    "TestStepCancellationBeforeAndAfterProviderWork": 0.0,
-    "TestStepIdentityMovementAndProviderFailureNeverAdvanceCheckpoint": 0.0,
-    "TestStepRefusesMalformedContinuationAndBoundedPages": 0.24,
-    "TestStepSelectedClosedMergedResourcesPreserveSourceAndExplicitProgress": 0.0,
-    "TestStepSelectionAndPositionAdmissionBeforeProvider": 0.0
-   }
+   "seconds": 1.12,
+   "tests": {}
   },
   "internal/inbox": {
    "seconds": 154.72,
@@ -2118,7 +2038,7 @@
    "tests": {}
   },
   "internal/mcpadapter": {
-   "seconds": 264.93,
+   "seconds": 264.92,
    "tests": {
     "TestActingWorkerSelection": 0.0,
     "TestActionsDiagnosticMCPStrictReadArgumentsAndBudget": 0.0,
@@ -2180,7 +2100,6 @@
     "TestFleetWakeReportSDKAndCLIReadOnlyParity": 2.6,
     "TestHeadSHADiagnosticNamesConstraintWithoutCredentialsOrRequests": 0.11,
     "TestHealthIssuesListPages": 0.0,
-    "TestHistoryImmediateToolBudgetsReserveIdentityBootstrap": 0.01,
     "TestHostWakeClaimToolOptIn": 0.0,
     "TestHostedQueryDiagnosticsMCPExplicitFullRead": 0.1,
     "TestHostedTerminalDeliveryAndAcknowledgementDuringLongSDKWait": 2.44,
@@ -4637,7 +4556,7 @@
    }
   },
   "internal/reviewprovider": {
-   "seconds": 126.0,
+   "seconds": 125.39,
    "tests": {
     "TestActionsJobsReadGitHubRealReplies": 0.01,
     "TestActionsLivenessAcceptsRunUpdatedDuringScan": 0.0,
@@ -4911,14 +4830,6 @@
     "TestHistoricalMatrixAttentionAlsoPreservesHeadOnlyMismatch": 0.02,
     "TestHistoricalMatrixFailureIsLabelledWithoutChangingGateOrAttemptWalk": 0.07,
     "TestHistoricalMatrixFailureKeepsRepairAndCollectionGuards": 0.62,
-    "TestHistoryPagesAdjacentContinuationAndEmptyTerminal": 0.01,
-    "TestHistoryPagesByRepositoryIDRetainExactPageSelection": 0.01,
-    "TestHistoryPagesCancellationStopsInFlightGET": 0.0,
-    "TestHistoryPagesOneGETAndSourceConservation": 0.01,
-    "TestHistoryPagesRejectMalformedRowsAndBounds": 0.53,
-    "TestHistoryPagesRejectUntrustedContinuation": 0.04,
-    "TestHistoryPagesUpperBoundAndRateLimitNoRetry": 0.01,
-    "TestHistoryPagesValidateBeforeDispatchAndCancel": 0.0,
     "TestHostedActionableLayoutSplitPublication": 0.01,
     "TestHostedActionableSourceAnnotationIsNotFindingIdentity": 0.04,
     "TestHostedActivityAggregateAndPageLimits": 4.59,
@@ -6309,7 +6220,7 @@
    }
   },
   "internal/server": {
-   "seconds": 190.81,
+   "seconds": 190.8,
    "tests": {
     "TestAddingALoginWithWriteNeedsEveryWorkerSaid": 1.58,
     "TestAdmissionCancellationAndCursorFilterBinding": 1.39,
@@ -6342,8 +6253,6 @@
     "TestExpectedInstanceGuardsReadsMutationsAndProviderWork": 1.4,
     "TestFailedMessageTransactionDoesNotNotifyOrAdvanceFeed": 1.8,
     "TestGitHubCredentialRejectsUnsafeHeaderBytes": 0.01,
-    "TestGitHubHistoryReaderExplicitCredentialAndStableFingerprint": 0.0,
-    "TestGitHubHistoryReaderRefusesUnsafeSelectedFilesWithoutDisclosure": 0.01,
     "TestGitHubResolverClassifiesRepositoryNotFoundAndHidesProviderBody": 0.0,
     "TestGitHubResolverKeepsRateLimitAndOtherProviderFailuresUnavailable": 0.0,
     "TestGivingAReaderWriteNeedsItsWorkerNamed": 1.53,

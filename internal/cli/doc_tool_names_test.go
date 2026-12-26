@@ -185,7 +185,6 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"isMutation":                    {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseProjectMap":               {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseProfileSetup":             {{"profile", "command", token.ILLEGAL}},
-		"parseHistory":                  {{"history", "operation", token.ILLEGAL}},
 		"parsePublication":              {{"publication", "operation", token.ILLEGAL}},
 		"parseHealth":                   {{"health", "operation", token.ILLEGAL}},
 		"parsePresentation":             {{"presentation", "operation", token.ILLEGAL}},

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -69,6 +70,9 @@ func addBatchTool(s *mcp.Server, handlers map[string]mcp.ToolHandler, known map[
 		for i := range in.Calls {
 			in.Calls[i].Tool = batchToolName(in.Calls[i].Tool)
 			call := in.Calls[i]
+			if feature, gone := removed.Tool(call.Tool); gone {
+				return resultFailure(diagnostic(removed.Code, feature.Message(), feature.Action()+" No call in the batch was run.")), nil
+			}
 			if batchExcluded[call.Tool] || handlers[call.Tool] == nil {
 				return resultFailure(diagnostic("invalid_arguments", "A batch call names an unavailable or waiting tool: "+call.Tool, "Use only non-waiting FireController tools in a batch. No call was run.")), nil
 			}
