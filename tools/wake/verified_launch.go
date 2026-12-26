@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
@@ -66,7 +65,7 @@ Record startup for launch %s with worker_startup_receipt. If that is refused, st
 type registrationLaunchService interface {
 	ClaimExistingWorkerLaunch(context.Context, string, string, workerspawn.ExistingLaunch) (workerspawn.Assignment, error)
 	RegisterWorkerLaunchWake(context.Context, string, string, workerspawn.WakeRegistration, workerspawn.Assignment, string) (client.WakeLocation, error)
-	FinishWorkerLaunch(context.Context, string, string, workerspawn.Finish) error
+	launchFinisher
 }
 
 func launchRegisteredCodex(ctx context.Context, svc registrationLaunchService, project, host, id, dir, model, effort string, expected workerspawn.Assignment, start func(context.Context, launchRequest) (launchedChat, error)) (string, error) {
@@ -103,14 +102,7 @@ func launchRegisteredCodex(ctx context.Context, svc registrationLaunchService, p
 			result.Reason = ""
 		}
 	}
-	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
-	defer cancel()
-	finishKey := rand.Text()
-	finished := svc.FinishWorkerLaunch(recordCtx, id, finishKey, result)
-	if outcomeUnknown(finished) && recordCtx.Err() == nil {
-		finished = svc.FinishWorkerLaunch(recordCtx, id, finishKey, result)
-	}
-	return chat.ID, errors.Join(err, finished)
+	return chat.ID, errors.Join(err, finishLaunch(ctx, svc, id, result))
 }
 
 func registeredLaunch(ctx context.Context, config *Config, project string, assignment workerspawn.Assignment, role, override, effort string) (string, error) {

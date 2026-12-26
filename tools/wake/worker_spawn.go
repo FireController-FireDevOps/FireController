@@ -14,10 +14,14 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
+type launchFinisher interface {
+	FinishWorkerLaunch(context.Context, string, string, workerspawn.Finish) error
+}
+
 type workerLaunchService interface {
+	launchFinisher
 	NextWorkerLaunch(context.Context, string) (string, error)
 	ClaimWorkerLaunch(context.Context, string, string, string) (workerspawn.Claim, error)
-	FinishWorkerLaunch(context.Context, string, string, workerspawn.Finish) error
 }
 
 func followWorkerLaunches(ctx context.Context, host, project, checkout string, service workerLaunchService) {
@@ -90,12 +94,16 @@ func deliverWorkerLaunch(ctx context.Context, service workerLaunchService, host,
 			log.Printf("worker launch %s: %s could not confirm its first turn", id, launch.Kind)
 		}
 	}
+	return finishLaunch(ctx, service, id, result)
+}
+
+func finishLaunch(ctx context.Context, service launchFinisher, id string, result workerspawn.Finish) error {
 	// The helper may be stopping after the external operation was attempted.
 	// Give it a finite opportunity to record that outcome.
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
 	defer cancel()
 	finishKey := rand.Text()
-	err = service.FinishWorkerLaunch(recordCtx, id, finishKey, result)
+	err := service.FinishWorkerLaunch(recordCtx, id, finishKey, result)
 	if outcomeUnknown(err) && recordCtx.Err() == nil {
 		err = service.FinishWorkerLaunch(recordCtx, id, finishKey, result)
 	}
