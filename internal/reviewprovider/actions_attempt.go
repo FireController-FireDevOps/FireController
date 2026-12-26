@@ -1,7 +1,6 @@
 package reviewprovider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,9 +52,9 @@ type ActionsAttempt struct {
 
 // JobsWithoutMachine names the jobs GitHub never gave a machine when they are
 // the only reason the attempt did not pass, so nothing in it was tested and
-// found wrong. One job may have failed as well if it started only after every
-// other job had ended: such a job (FireController's validate) reports on the
-// others and fails because of them. Any other failure returns nil.
+// found wrong. One known CI summary job (validate or stack-validate) may
+// have failed as well if it started only after all other relevant jobs ended.
+// Timing alone does not identify a summary; any other failure returns nil.
 func (a ActionsAttempt) JobsWithoutMachine() []string {
 	var names []string
 	var summary *ActionsJob
@@ -67,7 +66,7 @@ func (a ActionsAttempt) JobsWithoutMachine() []string {
 		case job.Conclusion == "skipped":
 			continue
 		case job.Conclusion == "success" || job.Conclusion == "neutral":
-		case job.Conclusion == "failure" && summary == nil:
+		case job.Conclusion == "failure" && summary == nil && (job.Name == "validate" || job.Name == "stack-validate"):
 			summary = &a.Jobs[i]
 			continue
 		default:
@@ -466,7 +465,9 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
-	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) && string(bytes.TrimSpace(raw.Steps)) == "[]"
+	var steps []json.RawMessage
+	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) &&
+		json.Unmarshal(raw.Steps, &steps) == nil && steps != nil && len(steps) == 0
 	if diagnostic {
 		job.IdentityName = raw.Name
 		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
