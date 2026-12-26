@@ -306,16 +306,18 @@ func validCIStateFacts(status, conclusion string, start, end time.Time) bool {
 // required gate. An older run's nonpassing rerun advancing during or after that
 // newer run is therefore a conflicting witness, not substitutable CI evidence.
 // Use provider run numbers only for distinct run identity/order; the current
-// attempt number and provider time bound the overlap. Equality has no proven
-// order because the REST timestamps may have only second precision.
+// attempt number and provider state bound the overlap. An active older rerun
+// can still be running even when its last update predates the newer run.
+// Only a terminal failure can be known to have settled before the newer run;
+// equality has no proven order because REST timestamps may have only second
+// precision.
 func overlappingNonPassingPRRerun(older, latest ActionsHeadRun) bool {
 	if older.Event != "pull_request" || latest.Event != "pull_request" ||
-		older.RunNumber >= latest.RunNumber || older.RunAttempt < 2 ||
-		older.UpdatedAt.Before(latest.CreatedAt) {
+		older.RunNumber >= latest.RunNumber || older.RunAttempt < 2 {
 		return false
 	}
 	state, _ := ciCheckOutcome(older.Status, older.Conclusion)
-	return state == "pending" || state == "failed"
+	return state == "pending" || state == "failed" && !older.UpdatedAt.Before(latest.CreatedAt)
 }
 
 func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retainedStatusOrigin, retainedSameSuite bool) RequiredCIAssessmentCheck {
