@@ -1,6 +1,8 @@
+import errno
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -101,6 +103,74 @@ class UnlessSourceFailedTests(unittest.TestCase):
                             proc.kill()
                             proc.wait(timeout=3)
 
+    @unittest.skipUnless(hasattr(os, 'waitid'), 'requires non-reaping child exit observation')
+    def test_sigterm_at_leader_exit_retains_descendant_custody(self):
+        with tempfile.TemporaryDirectory() as temp:
+            heartbeat = Path(temp) / "heartbeat"
+            child = (
+                "import signal,time,sys; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "f=open(sys.argv[1], 'a', buffering=1); "
+                "exec('for _ in range(200):\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
+            )
+            leader = (
+                "import subprocess,sys,time; from pathlib import Path; "
+                "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); "
+                "p=Path(sys.argv[2]); deadline=time.monotonic()+2; "
+                "exec('while not (p.exists() and p.stat().st_size) and time.monotonic()<deadline:\\n time.sleep(0.01)')"
+            )
+            original_waitid, original_waitpid = os.waitid, os.waitpid
+            exited = []
+
+            def interrupt(pid):
+                if not exited:
+                    exited.append(pid)
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+            def observe(*args):
+                result = original_waitid(*args)
+                if result is not None and result.si_pid:
+                    interrupt(result.si_pid)
+                return result
+
+            def reap(pid, options):
+                result = original_waitpid(pid, options)
+                if result[0]:
+                    interrupt(result[0])
+                return result
+
+            # Inject the real signal at the actual kernel-reported leader exit,
+            # whether the implementation sees it via waitid or reaps it first.
+            with patch.object(wrapper.os, 'waitid', side_effect=observe), \
+                 patch.object(wrapper.os, 'waitpid', side_effect=reap), \
+                 patch.object(wrapper, 'STOP_GRACE_SECONDS', 0.15):
+                status = wrapper.run([sys.executable, '-c', leader, child, str(heartbeat)], {})
+            self.assertEqual(status, 128 + signal.SIGTERM)
+            self.assertEqual(len(exited), 1)
+            self.assertTrue(heartbeat.exists())
+            before = heartbeat.read_bytes()
+            time.sleep(0.15)
+            self.assertEqual(heartbeat.read_bytes(), before)
+            with self.assertRaises(ChildProcessError):
+                original_waitpid(exited[0], os.WNOHANG)
+
+    def test_sigterm_after_completion_decision_keeps_normal_exit_status(self):
+        original_waitpid = os.waitpid
+        reaped = []
+
+        def reap(pid, options):
+            result = original_waitpid(pid, options)
+            if result[0]:
+                reaped.append(result[0])
+                os.kill(os.getpid(), signal.SIGTERM)
+            return result
+
+        with patch.object(wrapper.os, 'waitpid', side_effect=reap):
+            status = wrapper.run([sys.executable, '-c', 'raise SystemExit(7)'], {})
+        self.assertEqual(status, 7)
+        self.assertEqual(len(reaped), 1)
+
     def test_run_restores_prior_sigterm_handler(self):
         original = signal.getsignal(signal.SIGTERM)
         self.assertEqual(wrapper.run([sys.executable, '-c', 'pass'], {}), 0)
@@ -119,6 +189,42 @@ class UnlessSourceFailedTests(unittest.TestCase):
             self.assertEqual(kill.call_args_list, [
                 unittest.mock.call(123, signal.SIGTERM), unittest.mock.call(123, signal.SIGKILL)])
             process.wait.assert_called_once_with(timeout=wrapper.STOP_KILL_WAIT_SECONDS)
+
+    def test_darwin_zombie_only_group_permission_error_still_reaps(self):
+        process = unittest.mock.Mock(returncode=None, pid=123)
+        denied = PermissionError(errno.EPERM, 'operation not permitted')
+        with patch.object(wrapper.os, 'killpg', side_effect=[None, denied]) as kill, \
+             patch.object(wrapper.machine_lock.sys, 'platform', 'darwin'), \
+             patch.object(wrapper.machine_lock, '_child_completion') as observe, \
+             patch.object(wrapper.machine_lock.subprocess, 'check_output', return_value='123 123 Z\n124 123 Z\n'), \
+             patch.object(wrapper.time, 'sleep') as sleep:
+            observe.return_value.__enter__.return_value.return_value = True
+            wrapper.stop(process)
+        self.assertEqual(kill.call_args_list, [unittest.mock.call(123, signal.SIGTERM),
+                                               unittest.mock.call(123, signal.SIGKILL)])
+        sleep.assert_called_once_with(wrapper.STOP_GRACE_SECONDS)
+        process.wait.assert_called_once_with(timeout=wrapper.STOP_KILL_WAIT_SECONDS)
+
+    def test_darwin_live_or_unproven_group_permission_error_is_not_suppressed(self):
+        for exited, listing in ((False, '123 123 S\n'), (True, '123 123 Z\n124 123 S\n'),
+                                (True, ''), (True, 'malformed')):
+            with self.subTest(exited=exited, listing=listing):
+                process = unittest.mock.Mock(returncode=None, pid=123)
+                denied = PermissionError(errno.EPERM, 'operation not permitted')
+                with patch.object(wrapper.os, 'killpg', side_effect=[None, denied]), \
+                     patch.object(wrapper.machine_lock.sys, 'platform', 'darwin'), \
+                     patch.object(wrapper.machine_lock, '_child_completion') as observe, \
+                     patch.object(wrapper.machine_lock.subprocess, 'check_output', return_value=listing), \
+                     patch.object(wrapper.time, 'sleep'):
+                    observe.return_value.__enter__.return_value.return_value = exited
+                    with self.assertRaises(PermissionError):
+                        wrapper.stop(process)
+                process.wait.assert_not_called()
+
+    def test_isolated_cli_loads_sibling_and_preserves_child_result(self):
+        result = subprocess.run([sys.executable, '-I', str(Path(wrapper.__file__)), '--',
+                                 sys.executable, '-c', 'raise SystemExit(7)'], timeout=5)
+        self.assertEqual(result.returncode, 7)
 
     def test_keeps_the_command_result_otherwise(self):
         pending = [{'name': 'Source and browser checks', 'conclusion': None}, {'name': 'other', 'conclusion': 'failure'}]
