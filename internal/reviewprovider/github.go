@@ -521,8 +521,15 @@ func (g *GitHub) requestBytesWithClient(ctx context.Context, client *http.Client
 		if err != nil {
 			return nil, nil, 0, invalidResponse(false, response.StatusCode)
 		}
-		g.revalidatedConditional(request, response.Header.Get("Date"))
-		return data, cached.headers.Clone(), http.StatusOK, nil
+		// The answer belongs to this read even if another one replaced or
+		// evicted the cache entry meanwhile. Only a valid Date is refreshed.
+		headers := cached.headers.Clone()
+		date := response.Header.Get("Date")
+		if _, err := http.ParseTime(date); err == nil {
+			headers.Set("Date", date)
+		}
+		g.revalidatedConditional(request, date)
+		return data, headers, http.StatusOK, nil
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, response.Header.Clone(), response.StatusCode, nil

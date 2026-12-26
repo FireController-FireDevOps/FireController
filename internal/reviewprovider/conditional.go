@@ -110,8 +110,10 @@ func (g *GitHub) revalidatedConditional(request *http.Request, date string) {
 	defer g.cacheMu.Unlock()
 	key := request.URL.String()
 	if entry, ok := g.cache[key]; ok && entry.etag == request.Header.Get("If-None-Match") {
+		g.cacheBytes -= conditionalSize(entry)
 		entry.headers = entry.headers.Clone()
 		entry.headers.Set("Date", date)
+		g.cacheBytes += conditionalSize(entry)
 		g.cache[key] = entry
 	}
 }
