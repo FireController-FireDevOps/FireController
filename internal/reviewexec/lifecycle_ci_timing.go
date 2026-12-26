@@ -122,7 +122,13 @@ func (s *lifecycleSchedule) rememberCIPush(key ciPushKey, at time.Time) {
 	if s.ciPushes == nil {
 		s.ciPushes = make(map[ciPushKey]time.Time)
 	}
-	if first := s.ciPushes[key]; !first.IsZero() && at.Sub(first) <= ciPushMaxAge {
+	if first := s.ciPushes[key]; !first.IsZero() {
+		// Two workers can finish admitting pushes in reverse receipt order.
+		// Keep the earliest in this window, or start a fresh window after expiry.
+		delta := at.Sub(first)
+		if delta > ciPushMaxAge || (delta < 0 && delta >= -ciPushMaxAge) {
+			s.ciPushes[key] = at
+		}
 		return
 	}
 	if len(s.ciPushes) >= ciPushCapacity {

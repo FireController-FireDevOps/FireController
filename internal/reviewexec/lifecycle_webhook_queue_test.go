@@ -2,7 +2,13 @@ package reviewexec
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"fmt"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -90,5 +96,48 @@ func TestQueuedWebhookHintOrderAfterMergeAndReadmission(t *testing.T) {
 	take(1, false)
 	if len(q.pending) != 0 || len(q.byKey) != 0 {
 		t.Fatal("the drained queue retained a hint")
+	}
+}
+
+// Exercise the same authenticated handler and asynchronous callback as fcd.
+func TestQueuedWebhookPushKeepsFirstReceipt(t *testing.T) {
+	f, s, _ := lifecycleFixture(t)
+	attachLifecycleHints(t, f, s)
+	q := &f.e.webhookHints
+	q.workers = cap(webhookHintSlots) // merge both before admitting either
+	secret := make([]byte, 32)
+	var first time.Time
+	handler, err := githubhook.New(secret, func(ctx context.Context, h githubhook.Hint) error {
+		if first.IsZero() {
+			first = githubhook.ReceivedPushAt(ctx)
+		}
+		return f.e.QueueGitHubHint(ctx, h)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := strings.Repeat("a", 40)
+	body := `{"repository":{"id":801},"ref":"refs/heads/topic","after":"` + head + `","deleted":false}`
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(body))
+	for i := range 2 {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-GitHub-Event", "push")
+		r.Header.Set("X-GitHub-Delivery", fmt.Sprintf("11111111-2222-4333-8444-%012d", i+1))
+		r.Header.Set("X-Hub-Signature-256", fmt.Sprintf("sha256=%x", mac.Sum(nil)))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != 202 {
+			t.Fatalf("push %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	if len(q.pending) != 1 {
+		t.Fatal("expected a single merged push", len(q.pending))
+	}
+	q.workers = 1
+	f.e.runWebhookHints()
+	if got := s.ciPushes[ciPushKey{801, "topic", head}]; first.IsZero() || !got.Equal(first) {
+		t.Fatalf("queued push recorded %v, want first receipt %v", got, first)
 	}
 }

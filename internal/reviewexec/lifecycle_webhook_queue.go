@@ -25,10 +25,16 @@ const webhookHintQueueLimit = 1024
 // Each queued hint gets this long for its admission.
 const webhookHintAdmissionBudget = 30 * time.Second
 
+// Keep only the authenticated local receipt time, never the request context.
+type queuedWebhookHint struct {
+	githubhook.Hint
+	received time.Time
+}
+
 type webhookHintQueue struct {
 	mu      sync.Mutex
 	pending []string // FIFO of stable keys, so popping one never reindexes the rest
-	byKey   map[string]githubhook.Hint
+	byKey   map[string]queuedWebhookHint
 	workers int
 	idle    sync.WaitGroup
 }
@@ -56,9 +62,13 @@ func (e *Engine) QueueGitHubHint(ctx context.Context, hint githubhook.Hint) erro
 	}
 	q := &e.webhookHints
 	key := webhookHintKey(hint)
+	received := githubhook.ReceivedPushAt(ctx)
 	q.mu.Lock()
 	if prior, ok := q.byKey[key]; ok {
 		prior.Started = prior.Started && hint.Started
+		if !received.IsZero() && (prior.received.IsZero() || received.Before(prior.received)) {
+			prior.received = received
+		}
 		q.byKey[key] = prior
 		q.mu.Unlock()
 		return nil
@@ -68,10 +78,10 @@ func (e *Engine) QueueGitHubHint(ctx context.Context, hint githubhook.Hint) erro
 		return lifecycleHintUnavailable()
 	}
 	if q.byKey == nil {
-		q.byKey = make(map[string]githubhook.Hint)
+		q.byKey = make(map[string]queuedWebhookHint)
 	}
 	hint.PullNumbers = slices.Clone(hint.PullNumbers)
-	q.byKey[key] = hint
+	q.byKey[key] = queuedWebhookHint{hint, received}
 	q.pending = append(q.pending, key)
 	q.idle.Add(1)
 	start := q.workers < cap(webhookHintSlots)
@@ -86,7 +96,7 @@ func (e *Engine) QueueGitHubHint(ctx context.Context, hint githubhook.Hint) erro
 }
 
 // pop removes the oldest pending hint while the queue lock is held.
-func (q *webhookHintQueue) pop() githubhook.Hint {
+func (q *webhookHintQueue) pop() queuedWebhookHint {
 	key := q.pending[0]
 	q.pending[0] = ""
 	q.pending = q.pending[1:]
@@ -108,7 +118,7 @@ func (e *Engine) runWebhookHints() {
 		hint := q.pop()
 		q.mu.Unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), webhookHintAdmissionBudget)
-		if err := e.HintGitHub(ctx, hint); err != nil {
+		if err := e.admitGitHubHint(ctx, hint.Hint, hint.received); err != nil {
 			slog.Warn("GitHub webhook hint was not admitted", "repository_id", hint.RepositoryID, "error", err)
 		}
 		cancel()

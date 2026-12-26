@@ -89,6 +89,7 @@ func TestCITimingUsesRecentDistinctMatchingSamplesAcrossRestart(t *testing.T) {
 	s := newLifecycleSchedule(options)
 	head := strings.Repeat("a", 40)
 	push := ciPushKey{91, "pr/topic", head}
+	s.rememberCIPush(push, now.Add(-time.Minute))
 	s.rememberCIPush(push, now.Add(-3*time.Minute))
 	s.rememberCIPush(push, now)
 	key := ciTimingKey{Project: "project", Repository: 91, Gate: "main", BaseRef: "develop"}

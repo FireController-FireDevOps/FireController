@@ -35,6 +35,10 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 	if ctx == nil || e == nil || e.store == nil {
 		return invalid()
 	}
+	return e.admitGitHubHint(ctx, hint, githubhook.ReceivedPushAt(ctx))
+}
+
+func (e *Engine) admitGitHubHint(ctx context.Context, hint githubhook.Hint, received time.Time) error {
 	if hint.RepositoryID <= 0 || !hint.Metadata && !hint.CI || len(hint.PullNumbers) > 100 || hint.HeadSHA != "" && !sha.MatchString(hint.HeadSHA) {
 		return nil
 	}
@@ -187,7 +191,7 @@ func (e *Engine) HintGitHub(ctx context.Context, hint githubhook.Hint) error {
 	}
 	// Admission is complete. Mutate both kinds of demand under one lock,
 	// including watches of PRs that are not enrolled in the lifecycle queue.
-	if received := githubhook.ReceivedPushAt(ctx); configuredRepository && !received.IsZero() {
+	if configuredRepository && !received.IsZero() {
 		s.rememberCIPush(ciPushKey{hint.RepositoryID, hint.BranchRef, hint.HeadSHA}, received)
 	}
 	s.hintCIWatchesLocked(hint)
