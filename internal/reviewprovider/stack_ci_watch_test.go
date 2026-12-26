@@ -51,7 +51,11 @@ func newScopedStackCIFixture(t *testing.T, mode string) (*GitHub, CITarget) {
 			if mode == "changed_authority" && call > 1 {
 				context = "another-check"
 			}
-			body = map[string]any{"required_status_checks": map[string]any{"strict": false, "contexts": []string{}, "checks": []map[string]any{{"context": context, "app_id": scopedStackCIAppID}}}}
+			checks := []map[string]any{{"context": context, "app_id": scopedStackCIAppID}}
+			if mode == "unrestricted_validate" {
+				checks = append(checks, map[string]any{"context": context, "app_id": -1})
+			}
+			body = map[string]any{"required_status_checks": map[string]any{"strict": false, "contexts": []string{}, "checks": checks}}
 		case prefix + "/rules/branches/main":
 			body = []any{}
 		case prefix + "/pulls/7":
@@ -70,10 +74,19 @@ func newScopedStackCIFixture(t *testing.T, mode string) (*GitHub, CITarget) {
 			body = candidateCommitFixture(candidateBase, candidateHead)
 		case mergeCommit + "/check-suites":
 			body = actionsEnvelope("check_suites", []map[string]any{}, 0)
+			if mode == "changed_merge_results" && call > 2 {
+				body = actionsEnvelope("check_suites", []map[string]any{{"id": 41, "head_sha": candidateMerge, "app": map[string]any{"id": scopedStackCIAppID}}}, 1)
+			}
 		case headCommit + "/check-suites":
 			body = actionsEnvelope("check_suites", []map[string]any{{"id": 40, "head_sha": candidateHead, "app": map[string]any{"id": scopedStackCIAppID}}}, 1)
 		case mergeCommit + "/check-runs":
 			body = ciEnvelope([]map[string]any{}, 0)
+			if mode == "changed_merge_results" && call > 1 {
+				check := ciCheckFixture(2070)
+				check["head_sha"], check["name"], check["conclusion"] = candidateMerge, "validate", "success"
+				check["app"], check["check_suite"] = map[string]any{"id": scopedStackCIAppID}, map[string]any{"id": 41}
+				body = ciEnvelope([]map[string]any{check}, 1)
+			}
 		case headCommit + "/check-runs":
 			check := ciCheckFixture(1070)
 			check["head_sha"], check["name"], check["conclusion"] = candidateHead, ScopedStackCIContext, conclusion
@@ -142,7 +155,7 @@ func newScopedStackCIFixture(t *testing.T, mode string) (*GitHub, CITarget) {
 }
 
 func TestObserveScopedStackCIRequiresExactTerminalEvidence(t *testing.T) {
-	for _, mode := range []string{"success", "failure", "older_cancelled_duplicate", "newer_cancelled_owner", "neutral", "wrong_merge", "duplicate_marker", "malformed_steps", "foreign_app", "changed_attempt", "changed_base", "changed_authority", "changed_check", "changed_latest"} {
+	for _, mode := range []string{"success", "failure", "older_cancelled_duplicate", "newer_cancelled_owner", "neutral", "wrong_merge", "duplicate_marker", "malformed_steps", "foreign_app", "changed_attempt", "changed_base", "changed_authority", "changed_check", "changed_latest", "changed_merge_results"} {
 		t.Run(mode, func(t *testing.T) {
 			g, target := newScopedStackCIFixture(t, mode)
 			original, err := g.ObserveCIGate(t.Context(), target, "main")
@@ -173,6 +186,32 @@ func TestObserveScopedStackCIRequiresExactTerminalEvidence(t *testing.T) {
 	}
 }
 
+// Only the exact App-bound default validate check is substituted. An
+// unrestricted same-context requirement must remain in Others, still unproven.
+func TestScopedStackCIRetainsUnrestrictedValidateRequirement(t *testing.T) {
+	g, target := newScopedStackCIFixture(t, "unrestricted_validate")
+	original, err := g.ObserveCIGate(t.Context(), target, "main")
+	if err != nil || original.State != "unproven" || len(original.Assessment.Checks) != 2 {
+		t.Fatalf("fixture did not retain both exact authorities: %+v %v", original.Assessment, err)
+	}
+	got, err := g.ObserveScopedStackCI(t.Context(), original)
+	if err != nil || got == nil || len(got.Others) != 1 || got.Others[0].Context != "validate" || got.Others[0].AppID != 0 || got.Others[0].State != "unproven" {
+		t.Fatalf("scoped proof swallowed independent unrestricted validate: %+v %v", got, err)
+	}
+	// A duplicate exact assessment must not stand in for the independent
+	// unrestricted requirement, even when counts happen to agree.
+	for _, entry := range original.Assessment.Checks {
+		if entry.AppID == scopedStackCIAppID {
+			original.Assessment.Checks = []RequiredCIAssessmentCheck{entry, entry}
+			break
+		}
+	}
+	var unused *GitHub
+	if got, err := unused.ObserveScopedStackCI(t.Context(), original); got != nil || err != nil {
+		t.Fatalf("duplicate assessment bypassed exact coverage: %+v %v", got, err)
+	}
+}
+
 func TestObserveScopedStackCIRefusesOtherAuthoritiesBeforeReading(t *testing.T) {
 	for _, mutate := range []func(*CIObservation){
 		func(o *CIObservation) { o.Target.RepositoryID++ },
@@ -188,6 +227,11 @@ func TestObserveScopedStackCIRefusesOtherAuthoritiesBeforeReading(t *testing.T) 
 		func(o *CIObservation) { o.Candidate.MergeBaseParentSHA = strings.Repeat("e", 40) },
 		func(o *CIObservation) { o.Assessment.Checks[0].Reason = "ci_check_origin_unproven" },
 		func(o *CIObservation) { o.Assessment.Checks[0].StatusID = 300 },
+		func(o *CIObservation) { o.TestMergeResults = nil },
+		func(o *CIObservation) { o.TestMergeResults.HeadSHA = candidateHead },
+		func(o *CIObservation) { o.TestMergeResults.Repository = "another/firecontroller" },
+		func(o *CIObservation) { o.TestMergeResults.Checks = []CICheckRun{{Name: "validate"}} },
+		func(o *CIObservation) { o.TestMergeResults.Statuses = []CICommitStatus{{Context: "validate"}} },
 	} {
 		g, target := newScopedStackCIFixture(t, "success")
 		original, err := g.ObserveCIGate(t.Context(), target, "main")
