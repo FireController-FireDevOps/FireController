@@ -229,8 +229,9 @@ func markedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 		return nil, false
 	}
 	var rows []ArchitectureFinding
-	readRow := func(severity string) bool {
-		if next(false) != "<dl><dd>" || next(true) != architectureRowStart ||
+	// The markers hold one row; a list item shares their lines.
+	readMarked := func(severity, before, after string) bool {
+		if next(true) != before+architectureRowStart ||
 			next(true) != "<!-- severity:"+strings.ToLower(severity)+" -->" {
 			return false
 		}
@@ -238,11 +239,14 @@ func markedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 		text, endDiv := strings.CutSuffix(text, "</div>")
 		text = strings.TrimSpace(text)
 		if !div || !endDiv || text == "" || len(text) > MaxFindingDetailBytes ||
-			next(true) != architectureRowEnd || next(false) != "</dd></dl>" {
+			next(true) != architectureRowEnd+after {
 			return false
 		}
 		rows = append(rows, ArchitectureFinding{Severity: severity, Text: text})
 		return true
+	}
+	readRow := func(severity string) bool {
+		return next(false) == "<dl><dd>" && readMarked(severity, "", "") && next(false) == "</dd></dl>"
 	}
 	// A severity can repeat: CodeRabbit splits rows by category, so one
 	// review can carry "Major" twice (FireMUD #3552, 21 Dec 2026). Every row
@@ -271,11 +275,26 @@ func markedArchitectureRows(body string) ([]ArchitectureFinding, bool) {
 		if declared > 100-len(rows) {
 			return nil, false
 		}
-		for j := 0; j < declared; j++ {
-			title := groupedArchitectureTitle.FindStringSubmatch(next(false))
+		// The rows are titled one by one, or untitled items of one list
+		// (FireMUD #3655, 27 Dec 2026).
+		first := next(false)
+		for j := range declared {
+			if first == "<ol>" {
+				if !readMarked(group[1], "<li>", "</li>") {
+					return nil, false
+				}
+				continue
+			}
+			if j > 0 {
+				first = next(false)
+			}
+			title := groupedArchitectureTitle.FindStringSubmatch(first)
 			if title == nil || title[1] != group[1] || !readRow(group[1]) {
 				return nil, false
 			}
+		}
+		if first == "<ol>" && next(false) != "</ol>" {
+			return nil, false
 		}
 		if next(false) != "</dd></dl>" || next(false) != "</details>" {
 			return nil, false

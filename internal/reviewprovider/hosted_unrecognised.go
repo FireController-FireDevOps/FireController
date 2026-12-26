@@ -280,24 +280,35 @@ func rawHigherSeverity(a, b string) string {
 }
 
 // unreadListed returns the unmarked items of listed groups that link to no
-// inline comment. A group whose items cannot be counted out gives none.
+// inline comment and, when no architecture row was read, each block that titles
+// its one architecture finding. A group whose items cannot be counted out
+// gives none.
 func (d *findingDecoder) unreadListed(review HostedReview) []rawFinding {
 	if !strings.Contains(review.Body, hostedActionableLayoutMarker) {
 		return nil
 	}
 	lines, _ := findingLines(review.Body)
 	raws := []rawFinding{}
+	// A body's architecture rows are read all together or not at all.
+	architectureRead := slices.ContainsFunc(d.inventory.Findings, func(f HostedFinding) bool {
+		return f.ReviewID == review.ID && f.Kind == architectureFindingKind
+	})
 	for i := 1; i < len(lines); i++ {
 		m := hostedListedGroup.FindStringSubmatch(lines[i].text)
-		if m == nil || lines[i].hidden || lines[i].quote != 0 || lines[i-1].text != "<details>" {
+		declared := hostedListedCount(lines[i])
+		if declared == 0 || lines[i].hidden || lines[i-1].text != "<details>" || m == nil && architectureRead {
 			continue
 		}
-		declared, _ := strconv.Atoi(m[1])
 		end, ok := findingBlock(lines, i-1, 0)
 		if !ok {
 			continue
 		}
-		items := rawItems(review.Body, lines, i+1, end)
+		var items []string
+		if m == nil {
+			items = []string{rawText(review.Body, lines, i-1, end)}
+		} else {
+			items = rawItems(review.Body, lines, i+1, end)
+		}
 		if len(items) != declared {
 			continue
 		}

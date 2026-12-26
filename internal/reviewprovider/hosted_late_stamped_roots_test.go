@@ -3,6 +3,8 @@ package reviewprovider
 import (
 	"encoding/json"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -65,6 +67,49 @@ func TestHostedCompactAdditionalGroupImports(t *testing.T) {
 	}
 	if kinds["architecture"] != 3 || kinds["additional"] != 1 {
 		t.Fatalf("kinds %v", kinds)
+	}
+}
+
+// CodeRabbit can also write a severity group's architecture rows as one untitled
+// list, beside a block that titles its single row (FireMUD #3655, 27 Dec 2026).
+// Every row imports. In a list the reader cannot take, no row is lost either:
+// all import as raw text, and the warning holds the merge.
+func TestHostedListedArchitectureGroupImports(t *testing.T) {
+	raw, err := os.ReadFile("testdata/coderabbit-hosted-compact-additional.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	titledRow := regexp.MustCompile(`(?s)\n<sub><picture>[^\n]*</sub> · [^\n]*\n\n<dl><dd>\n\n(<!-- actionable-architecture-row:start -->.*?<!-- actionable-architecture-row:end -->)\n\n</dd></dl>\n`)
+	list := regexp.MustCompile(`(?s)<li><!-- actionable-architecture.*<!-- actionable-architecture-row:end --></li>`)
+	for _, known := range []bool{true, false} {
+		var c realHostedCapture
+		if err := json.Unmarshal(raw, &c); err != nil {
+			t.Fatal(err)
+		}
+		changed := 0
+		for i := range c.Snapshot.Reviews {
+			body := &c.Snapshot.Reviews[i].Body
+			changed += len(titledRow.FindAllString(*body, -1))
+			*body = titledRow.ReplaceAllString(*body, "<li>$1</li>\n")
+			*body = list.ReplaceAllString(*body, "<ol>\n$0\n</ol>")
+			if !known {
+				*body = strings.ReplaceAll(*body, "<!-- severity:minor -->", "<!-- level:minor -->")
+			}
+		}
+		got, err := ExtractHostedFindings(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+		if !known {
+			got, err = ExtractHostedFindingsLenient(c.Snapshot, c.Intent, c.PostingActor, c.ProviderActor, c.EarliestPosting)
+		}
+		kinds, severities := map[string]int{}, map[string]int{}
+		for _, f := range got.Findings {
+			kinds[f.Kind]++
+			severities[f.Severity]++
+		}
+		held := slices.ContainsFunc(got.CoverageLimits, func(limit string) bool { return strings.Contains(limit, HostedFindingsMissing) })
+		kind := map[bool]string{true: "architecture", false: HostedUnrecognisedKind}[known]
+		if changed == 0 || err != nil || !got.Complete || len(got.Findings) != 4 || kinds[kind] != 3 || severities["info"] != 1 || held == known {
+			t.Fatalf("known=%v changed=%d complete=%v reason=%s kinds=%v severities=%v limits=%v err=%v", known, changed, got.Complete, got.Reason, kinds, severities, got.CoverageLimits, err)
+		}
 	}
 }
 
