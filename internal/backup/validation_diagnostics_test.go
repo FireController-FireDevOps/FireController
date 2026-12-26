@@ -127,6 +127,8 @@ func TestValidationReferenceCancellationIsRetryable(t *testing.T) {
 	backupCode(t, validateJobUpdateIdentity(ctx, db), "backup_unavailable")
 	_, versionsErr := schemaVersionsMatch(ctx, db)
 	backupCode(t, versionsErr, "backup_unavailable")
+	_, historyErr := restoreHistoryPresent(ctx, db)
+	backupCode(t, historyErr, "backup_unavailable")
 	_, _, err := readDomainVersions(ctx, db)
 	backupCode(t, err, "backup_unavailable")
 }

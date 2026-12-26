@@ -152,7 +152,7 @@ func restoreHistoryPresent(ctx context.Context, db sqlReader) (bool, error) {
 	// with exactly the shape that restore creates.
 	var stamp, table sql.NullString
 	if db.QueryRowContext(ctx, `SELECT (SELECT value FROM metadata WHERE key='schema:'||?),(SELECT sql FROM sqlite_schema WHERE type='table' AND name='restore_history')`, core.RestoreHistoryDomain).Scan(&stamp, &table) != nil {
-		return false, invalid()
+		return false, classifySnapshotCheck(ctx)
 	}
 	if !stamp.Valid && !table.Valid {
 		return false, nil
