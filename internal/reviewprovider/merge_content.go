@@ -8,6 +8,9 @@ import (
 )
 
 type githubCompareBases struct {
+	Status     string `json:"status,required"`
+	AheadBy    int64  `json:"ahead_by,required"`
+	BehindBy   int64  `json:"behind_by,required"`
 	BaseCommit struct {
 		SHA    string `json:"sha,required"`
 		Commit struct {
@@ -30,10 +33,14 @@ var sameMergeContents = struct {
 // provably the comparison a fresh test merge on the live base would be. GitHub
 // can keep the older merge after a base moves without changing its content,
 // for example when a stacked PR is retargeted onto main just as its parent's
-// merge commit lands there. The proof: the earlier and the live base commits
-// have the same tree, and the head has the same merge base with each, so a
-// three-way merge has identical inputs. Anything else answers false. The
-// answer for exact commits never changes, so it is remembered.
+// merge commit lands there. The earlier and live base trees must match, and
+// each comparison must prove an endpoint is its unique best merge base, in
+// the same ancestor direction for both comparisons. GitHub's compare API
+// returns only one merge_base_commit, not every best merge base: matching
+// non-endpoint values cannot exclude criss-cross history. In an endpoint
+// comparison all other common ancestors are ancestors of that endpoint,
+// and the two same-direction comparisons have identical three-way input trees.
+// Anything less answers false. Exact commit facts are remembered.
 func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, error) {
 	m := c.MergeBaseMismatch
 	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || m == nil || c.MergeSHA != "" || !validRepositorySelector(c.Repository) ||
@@ -48,27 +55,35 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 	if ok {
 		return known, nil
 	}
-	read := func(base string) (tree, mergeBase string, err error) {
+	read := func(base string) (tree string, direction int, err error) {
 		var raw githubCompareBases
 		// One commit per page keeps the body small; the base commit and the
 		// merge base do not depend on the page.
 		if err := g.getJSON(ctx, "/repos/"+c.Repository+"/compare/"+base+"..."+c.HeadSHA, url.Values{"per_page": {"1"}}, &raw); err != nil {
-			return "", "", err
+			return "", 0, err
 		}
 		if raw.BaseCommit.SHA != base || !lowerCISHA(raw.BaseCommit.Commit.Tree.SHA) || !lowerCISHA(raw.MergeBaseCommit.SHA) {
-			return "", "", invalidResponse(false, http.StatusOK)
+			return "", 0, invalidResponse(false, http.StatusOK)
 		}
-		return raw.BaseCommit.Commit.Tree.SHA, raw.MergeBaseCommit.SHA, nil
+		// An ancestor endpoint is itself the unique best merge base; unlike
+		// a reported interior base, it cannot conceal an incomparable one.
+		switch {
+		case raw.MergeBaseCommit.SHA == base && raw.Status == "ahead" && raw.AheadBy > 0 && raw.BehindBy == 0:
+			direction = 1 // base is an ancestor of head
+		case raw.MergeBaseCommit.SHA == c.HeadSHA && raw.Status == "behind" && raw.AheadBy == 0 && raw.BehindBy > 0:
+			direction = -1 // head is an ancestor of base
+		}
+		return raw.BaseCommit.Commit.Tree.SHA, direction, nil
 	}
-	oldTree, oldMergeBase, err := read(m.MergeBaseParentSHA)
+	oldTree, oldDirection, err := read(m.MergeBaseParentSHA)
 	if err != nil {
 		return false, err
 	}
-	liveTree, liveMergeBase, err := read(m.LiveBaseSHA)
+	liveTree, liveDirection, err := read(m.LiveBaseSHA)
 	if err != nil {
 		return false, err
 	}
-	same := oldTree == liveTree && oldMergeBase == liveMergeBase
+	same := oldTree == liveTree && oldDirection != 0 && oldDirection == liveDirection
 	sameMergeContents.Lock()
 	if len(sameMergeContents.known) >= 1024 {
 		clear(sameMergeContents.known)

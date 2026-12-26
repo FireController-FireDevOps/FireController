@@ -42,6 +42,98 @@ func TestCIStatusesRetainsStatusOnlyExactHeadContract(t *testing.T) {
 	}
 }
 
+func TestStatusAppNegativeCacheExpiresAndPositiveIdentityStaysReused(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/apps/fixture-app" {
+			t.Error("wrong App lookup", r.URL.Path)
+		}
+		if calls.Add(1) == 1 {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":42,"slug":"fixture-app"}`))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic")
+	lookup := func(want int64, requests, pages int) {
+		t.Helper()
+		budget := &actionsBudget{}
+		got, err := g.statusAppID(t.Context(), "fixture-app", budget)
+		if err != nil || got != want || int(calls.Load()) != requests || budget.pages != pages {
+			t.Fatalf("App lookup = %d / %v, physical requests=%d budget pages=%d; want %d/%d/%d", got, err, calls.Load(), budget.pages, want, requests, pages)
+		}
+	}
+	lookup(0, 1, 1)
+	g.cacheMu.Lock()
+	negative := g.statusApps["fixture-app"]
+	g.cacheMu.Unlock()
+	if negative.id != 0 || !negative.retryAfter.After(time.Now()) || negative.retryAfter.After(time.Now().Add(statusAppNegativeTTL)) {
+		t.Fatal("negative answer did not get a bounded expiry", negative)
+	}
+	lookup(0, 1, 0)
+	g.cacheMu.Lock()
+	negative.retryAfter = time.Now().Add(-time.Second)
+	g.statusApps["fixture-app"] = negative
+	g.cacheMu.Unlock()
+	lookup(42, 2, 1)
+	lookup(42, 2, 0)
+}
+
+func TestStatusAppDelayedNotFoundCannotOverwritePositive(t *testing.T) {
+	var calls atomic.Int32
+	first, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(first)
+			<-release
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":42,"slug":"fixture-app"}`))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic")
+	type result struct {
+		id  int64
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
+		done <- result{id, err}
+	}()
+	<-first
+	id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{})
+	close(release)
+	late := <-done
+	if id != 42 || err != nil || late.id != 42 || late.err != nil {
+		t.Fatalf("delayed 404 replaced established attribution: first=%+v second=%d/%v", late, id, err)
+	}
+	if id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{}); err != nil || id != 42 || calls.Load() != 2 {
+		t.Fatalf("positive App identity was not retained: %d/%v requests=%d", id, err, calls.Load())
+	}
+}
+
+func TestStatusAppTransientErrorIsNotNegativeCached(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":42,"slug":"fixture-app"}`))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic")
+	if id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{}); err == nil || id != 0 {
+		t.Fatalf("provider failure became attributed: %d/%v", id, err)
+	}
+	if id, err := g.statusAppID(t.Context(), "fixture-app", &actionsBudget{}); err != nil || id != 42 || calls.Load() != 2 {
+		t.Fatalf("transient failure became a cached absence: %d/%v requests=%d", id, err, calls.Load())
+	}
+}
+
 func TestCIResultsSuiteTruncationBoundaryBeforeChecks(t *testing.T) {
 	for _, total := range []int{1000, 1001} {
 		for _, reportedChecks := range []int{0, 1000} {

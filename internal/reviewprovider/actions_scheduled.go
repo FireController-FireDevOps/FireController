@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/gitref"
 )
@@ -86,9 +87,8 @@ func (g *GitHub) ScheduledRuns(ctx context.Context, repository string, repositor
 	}
 	out := ScheduledRunPage{Complete: page.Total == int64(len(page.Runs))}
 	for _, raw := range page.Runs {
-		file, found := strings.CutPrefix(raw.Path, workflowDirectory)
-		file, _, _ = strings.Cut(file, "@")
-		if !found || !validWorkflowFile(file) {
+		file, found := scheduledWorkflowFile(raw.Path, branch)
+		if !found {
 			continue
 		}
 		run := ScheduledRun{RunNumber: raw.RunNumber, Name: file, File: file, Status: raw.Status, Link: raw.HTMLURL}
@@ -102,8 +102,44 @@ func (g *GitHub) ScheduledRuns(ctx context.Context, repository string, repositor
 	return out, nil
 }
 
+// scheduledWorkflowFile preserves literal @ characters in a filename. The
+// optional ref suffix belongs to the already-verified head branch, whose name
+// can itself contain @ or slashes. A bare workflow filename is also valid.
+func scheduledWorkflowFile(path, branch string) (string, bool) {
+	file, found := strings.CutPrefix(path, workflowDirectory)
+	if !found {
+		return "", false
+	}
+	if name, matched := strings.CutSuffix(file, "@refs/heads/"+branch); matched && validWorkflowFile(name) {
+		return name, true
+	}
+	if name, matched := strings.CutSuffix(file, "@"+branch); matched && validWorkflowFile(name) {
+		// A bare file and an unqualified ref can be ambiguous when a branch
+		// itself ends in a workflow extension. Do not settle the wrong file.
+		if validWorkflowFile(file) {
+			return "", false
+		}
+		return name, true
+	}
+	if !validWorkflowFile(file) {
+		return "", false
+	}
+	return file, true
+}
+
 func validWorkflowFile(file string) bool {
-	return validIdentifierText(file, 100) && !strings.ContainsAny(file, "/?#% ")
+	if file == "" || len(file) > 100 || !utf8.ValidString(file) || strings.ContainsAny(file, "/?#%\\") ||
+		!(strings.HasSuffix(file, ".yml") || strings.HasSuffix(file, ".yaml")) {
+		return false
+	}
+	// Ordinary spaces are valid filename bytes and are escaped in the URL.
+	// Do not admit control characters or encoded path separators.
+	for _, r := range file {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // ScheduleSettled reports whether a failed scheduled workflow no longer needs
@@ -134,7 +170,8 @@ func (g *GitHub) ScheduleSettled(ctx context.Context, repository string, reposit
 	// must independently prove a completed success before settling the failure.
 	run := page.Runs[0]
 	conclusion, _ := actionsState(run.Status, run.Conclusion)
-	if run.Status != "completed" || conclusion != "success" {
+	observedFile, found := scheduledWorkflowFile(run.Path, branch)
+	if !found || observedFile != file || run.Status != "completed" || conclusion != "success" {
 		return false, invalidResponse(false, http.StatusOK)
 	}
 	passed, _ := actionsTime(run.CreatedAt)

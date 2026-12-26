@@ -110,8 +110,20 @@ func (g *GitHub) revalidatedConditional(request *http.Request, date string) {
 	defer g.cacheMu.Unlock()
 	key := request.URL.String()
 	if entry, ok := g.cache[key]; ok && entry.etag == request.Header.Get("If-None-Match") {
+		oldSize := conditionalSize(entry) + len(key)
 		entry.headers = entry.headers.Clone()
 		entry.headers.Set("Date", date)
+		newSize := conditionalSize(entry) + len(key)
+		if g.cacheBytes-oldSize+newSize > conditionalMaxBytes {
+			// The in-flight 304 still owns its retained entry, but keeping
+			// this updated cache entry would exceed the retained byte cap.
+			delete(g.cache, key)
+			g.cacheBytes -= oldSize
+			g.recordConditionalLocked(request.URL.Path, "eviction")
+			g.recordConditionalLocked(request.URL.Path, "byte_pressure")
+			return
+		}
+		g.cacheBytes += newSize - oldSize
 		g.cache[key] = entry
 	}
 }

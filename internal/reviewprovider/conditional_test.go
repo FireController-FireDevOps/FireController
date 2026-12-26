@@ -299,3 +299,60 @@ func TestConditionalGETExplicitBypassSkipsLookupAndRetention(t *testing.T) {
 		t.Fatal("unexpected request count", calls.Load())
 	}
 }
+
+// A 304 may add Date or replace a multi-valued Date header, changing the
+// actual retained size even when the body and ETag are unchanged.
+func TestConditionalRevalidationTracksDateByteDelta(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://example.invalid/facts", nil)
+	req.Header.Set("If-None-Match", `"stable"`)
+	key := req.URL.String()
+	entry := conditionalEntry{etag: `"stable"`, body: []byte(`{}`), headers: http.Header{}}
+	g := &GitHub{cache: map[string]conditionalEntry{key: entry}, cacheBytes: conditionalSize(entry) + len(key)}
+	assertSize := func() {
+		t.Helper()
+		want := 0
+		for k, e := range g.cache {
+			want += len(k) + conditionalSize(e)
+		}
+		if g.cacheBytes != want || g.cacheBytes < 0 || g.cacheBytes > conditionalMaxBytes {
+			t.Fatalf("cache byte accounting = %d, want %d", g.cacheBytes, want)
+		}
+	}
+	date := "Sun, 06 Nov 1994 08:49:37 GMT"
+	g.revalidatedConditional(req, date)
+	assertSize()
+	if got := g.cache[key].headers.Get("Date"); got != date {
+		t.Fatal("304 did not update Date", got)
+	}
+	if entry.headers.Get("Date") != "" {
+		t.Fatal("304 mutated the in-flight entry's headers")
+	}
+	old := g.cache[key]
+	old.headers.Add("Date", "Sunday, 06-Nov-94 08:49:37 GMT")
+	g.cache[key] = old
+	g.cacheBytes = conditionalSize(old) + len(key)
+	g.revalidatedConditional(req, date)
+	assertSize()
+	if len(g.cache[key].headers.Values("Date")) != 1 {
+		t.Fatal("304 retained obsolete duplicate Date values")
+	}
+}
+
+func TestConditionalRevalidationDoesNotExceedRetainedByteCap(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://example.invalid/facts", nil)
+	req.Header.Set("If-None-Match", `"stable"`)
+	key := req.URL.String()
+	otherKey := "https://example.invalid/other"
+	other := conditionalEntry{etag: `"other"`, body: []byte(`[]`), headers: http.Header{}}
+	otherSize := conditionalSize(other) + len(otherKey)
+	entry := conditionalEntry{etag: `"stable"`, headers: http.Header{}}
+	entry.body = make([]byte, conditionalMaxBytes-otherSize-conditionalSize(entry)-len(key))
+	g := &GitHub{cache: map[string]conditionalEntry{key: entry, otherKey: other}, cacheBytes: conditionalMaxBytes}
+	g.revalidatedConditional(req, "Sun, 06 Nov 1994 08:49:37 GMT")
+	if _, ok := g.cache[key]; ok || g.cacheBytes != otherSize || len(g.cache) != 1 {
+		t.Fatalf("304 growth exceeded cap or corrupted remaining cache accounting: entries=%d bytes=%d", len(g.cache), g.cacheBytes)
+	}
+	if got := g.cache[otherKey]; got.etag != other.etag {
+		t.Fatal("unrelated cache entry was lost", got.etag)
+	}
+}

@@ -113,7 +113,7 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 	}
 	var others []RequiredCIAssessmentCheck
 	for _, entry := range original.Assessment.Checks {
-		if entry.Context != scopedStackValidate.Context && !strings.EqualFold(entry.Context, MergeGateContext) {
+		if (RequiredCheck{Context: entry.Context, AppID: entry.AppID}) != scopedStackValidate && !strings.EqualFold(entry.Context, MergeGateContext) {
 			others = append(others, entry)
 		}
 	}
@@ -126,10 +126,13 @@ func scopedStackDefaultCheckMissing(o CIObservation) bool {
 	if o.State != "unproven" || o.Reason != "ci_required_checks_unproven" || o.Assessment.State != "unproven" || len(o.Assessment.Checks) != len(o.Authority.Checks) {
 		return false
 	}
+	seen := make(map[RequiredCheck]bool, len(o.Assessment.Checks))
 	for _, entry := range o.Assessment.Checks {
-		if !slices.Contains(o.Authority.Checks, RequiredCheck{Context: entry.Context, AppID: entry.AppID}) {
+		key := RequiredCheck{Context: entry.Context, AppID: entry.AppID}
+		if seen[key] || !slices.Contains(o.Authority.Checks, key) {
 			return false
 		}
+		seen[key] = true
 	}
 	i := slices.IndexFunc(o.Assessment.Checks, func(entry RequiredCIAssessmentCheck) bool {
 		return entry.Context == scopedStackValidate.Context && entry.AppID == scopedStackValidate.AppID
