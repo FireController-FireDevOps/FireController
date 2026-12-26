@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -76,10 +75,30 @@ func UserNameTaken(ctx context.Context, tx *sql.Tx, name, self string) (bool, er
 // newUserName is "User N", with the first free number. The login's label is never
 // a name: it says what the login is for, not who is using it.
 func newUserName(ctx context.Context, tx *sql.Tx) (string, error) {
+	// Scan once inside the writer, even if all the low numbers are in use.
+	// Fold the prefix as UserNameTaken does. The suffix must match exactly,
+	// so "User 01" still leaves "User 1" available.
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM users WHERE id<>''`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	taken := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return "", err
+		}
+		if prefix, number, ok := strings.Cut(name, " "); ok && strings.EqualFold(prefix, "User") {
+			taken[number] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
 	for n := 1; ; n++ {
-		name := fmt.Sprintf("User %d", n)
-		if taken, err := UserNameTaken(ctx, tx, name, ""); err != nil || !taken {
-			return name, err
+		if number := strconv.Itoa(n); !taken[number] {
+			return "User " + number, nil
 		}
 	}
 }
