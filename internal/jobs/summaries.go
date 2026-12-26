@@ -160,29 +160,8 @@ func storeSummary(ctx context.Context, tx *sql.Tx, scope core.Scope, revision, j
 	return core.AppendEvent(ctx, tx, scope, "job.summary_replaced", id, revision, map[string]any{"job_id": id, "summary_revision": revision})
 }
 
-func getSummary(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err = core.QueryKeys(r, "invalid_query"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		var out Summary
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			out, err = ReadSummary(ctx, tx, scope.ProjectID, r.PathValue("job_id"))
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, out)
-	}
+func getSummary(ctx context.Context, tx *sql.Tx, project string, r *http.Request) (Summary, error) {
+	return ReadSummary(ctx, tx, project, r.PathValue("job_id"))
 }
 
 func replaceSummary(store *core.Store) http.HandlerFunc {

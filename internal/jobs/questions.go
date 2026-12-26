@@ -54,7 +54,7 @@ func registerQuestions(mux apiroutes.Registrar, store *core.Store, config regist
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/my-questions", myQuestions(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers", answerQuestion(store, config))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/my-profile", saveProfile(store))
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/people", listPeople(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/people", snapshotRead(store, listPeople))
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/question-devices", listQuestionDevices(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-devices", saveQuestionDevice(store))
 	apiroutes.Private(mux).HandleFunc("POST /api/v1/projects/{project_id}/question-devices/{device_id}/remove", removeQuestionDevice(store))

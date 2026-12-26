@@ -44,7 +44,7 @@ func wantsJobFiles(r *http.Request) bool { return r.Header.Get(jobFilesHeader) =
 
 func registerFiles(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/jobs/{job_id}/files", addFile(store))
-	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}", readFile(store))
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}", snapshotRead(store, readFile))
 	apiroutes.Client(mux).HandleFunc("DELETE /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}", removeFile(store))
 	apiroutes.Private(mux).HandleFunc("GET /api/v1/projects/{project_id}/jobs/{job_id}/files/{file_id}/view", viewFile(store))
 }
@@ -249,26 +249,8 @@ func readFileBody(ctx context.Context, tx *sql.Tx, project, job, id string) (job
 	return out, err
 }
 
-func readFile(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := apiroutes.Authorize(store, r)
-		if err == nil {
-			_, err = core.QueryKeys(r, "invalid_query")
-		}
-		var out jobFileBody
-		if err == nil {
-			err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-				var err error
-				out, err = readFileBody(ctx, tx, scope.ProjectID, r.PathValue("job_id"), r.PathValue("file_id"))
-				return err
-			})
-		}
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, out)
-	}
+func readFile(ctx context.Context, tx *sql.Tx, project string, r *http.Request) (jobFileBody, error) {
+	return readFileBody(ctx, tx, project, r.PathValue("job_id"), r.PathValue("file_id"))
 }
 
 // removeFile takes a file off a job. One that a person is being asked about
