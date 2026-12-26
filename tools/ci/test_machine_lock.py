@@ -220,6 +220,12 @@ class MachineLockTest(unittest.TestCase):
                 self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
 
     def test_ctrl_c_while_waiting_for_runner_readiness_stops_owned_turn(self):
+        self.check_signal_while_waiting_for_runner(signal.SIGINT, 130)
+
+    def test_sigterm_while_waiting_for_runner_readiness_stops_owned_turn(self):
+        self.check_signal_while_waiting_for_runner(signal.SIGTERM, 143)
+
+    def check_signal_while_waiting_for_runner(self, signum, expected):
         runner = Path(self.dir.name) / 'runner'
         heartbeat = Path(self.dir.name) / 'runner-heartbeat'
         os.mkfifo(heartbeat)
@@ -257,11 +263,11 @@ class MachineLockTest(unittest.TestCase):
                 if not first:
                     time.sleep(0.02)
             self.assertTrue(first, "runner did not report a tick")
-            proc.send_signal(signal.SIGINT)
+            proc.send_signal(signum)
             time.sleep(0.05)
             if proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
-            self.assertEqual(proc.wait(timeout=3), 130)
+                proc.send_signal(signum)
+            self.assertEqual(proc.wait(timeout=3), expected)
             deadline = time.monotonic() + 3
             while True:
                 ready, _, _ = select.select([reader], [], [], max(0, deadline - time.monotonic()))
@@ -277,6 +283,78 @@ class MachineLockTest(unittest.TestCase):
             # Closing the only reader also terminates a fixture whose
             # cancellation failed (its next write raises BrokenPipeError).
             os.close(reader)
+
+    def runner_that_exits_on_marker(self):
+        runner, exit_now = (Path(self.dir.name) / name for name in ("runner", "exit-now"))
+        runner.write_text(
+            f"#!{sys.executable}\n"
+            "import sys, time; from pathlib import Path\n"
+            "print('ready', flush=True)\n"
+            f"deadline = time.monotonic() + 15\n"
+            f"while not Path({str(exit_now)!r}).exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.02)\n"
+            "sys.exit(75)\n"
+        )
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        return exit_now
+
+    def test_runner_exit_while_waiting_for_local_lock_never_starts_work(self):
+        exit_now = self.runner_that_exits_on_marker()
+        marker = Path(self.dir.name) / "work-ran"
+        with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proc = self.run_tool("run", "--", sys.executable, "-c",
+                                 "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(marker))
+            self.assertIn(b"machine lock busy, waiting:", self.read_notice(proc.stderr, "busy local lock"))
+            exit_now.touch()
+            _, err = proc.communicate(timeout=8)
+            self.assertEqual(proc.returncode, 75, err)
+            self.assertFalse(marker.exists())
+        self.assertFalse(marker.exists())
+
+    def test_runner_exit_stops_owned_work_group_before_unlock(self):
+        exit_now = self.runner_that_exits_on_marker()
+        workload = (
+            "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "print('work-ready', flush=True); time.sleep(20)"
+        )
+        proc = self.run_tool("run", "--", sys.executable, "-c", workload)
+        self.assertEqual(self.read_notice(proc.stdout, "owned workload readiness"), b"work-ready")
+        exit_now.touch()
+        # communicate also requires the owned workload to close its output
+        # pipe; a mere early exit of the holder does not satisfy this test.
+        _, err = proc.communicate(timeout=9)
+        self.assertEqual(proc.returncode, 75, err)
+        with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_runner_exit_interrupts_direct_held_body(self):
+        exit_now = self.runner_that_exits_on_marker()
+        held = (
+            "import sys, time; sys.path.insert(0, sys.argv[1]); import machine_lock\n"
+            "with machine_lock.held('direct body'):\n"
+            "    print('body-ready', flush=True); time.sleep(20); print('must not finish')\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)],
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
+        self.addCleanup(self.cleanup_tool, proc)
+        self.assertEqual(self.read_notice(proc.stdout, "direct body readiness"), b"body-ready")
+        exit_now.touch()
+        out, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 75, err)
+        self.assertNotIn(b"must not finish", out)
+        self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
+
+    def test_runner_failure_after_normal_input_close_is_not_success(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text(f"#!{sys.executable}\nimport sys; print('ready', flush=True); sys.stdin.read(); sys.exit(75)\n")
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", "true")
+        _, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 75, err)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux parent death signaling")
     def test_holder_dies_before_child_arms_parent_death_signal(self):
