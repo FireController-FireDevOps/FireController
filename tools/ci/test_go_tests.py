@@ -287,6 +287,23 @@ class PlanTests(unittest.TestCase):
                 self.assertIsNone(GO.TempPlacement(shm=shm, min_free=0).env())
             self.assertIsNone(GO.TempPlacement(enabled=False, shm=shm, min_free=0).env())
 
+    def test_temp_placement_falls_back_if_tmpfs_directory_creation_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shm = Path(directory)
+            unrelated = shm / 'unrelated'
+            unrelated.mkdir()
+            env = {**os.environ, 'CI': 'false', 'TMPDIR': '/ordinary-disk', 'GOTMPDIR': '/ordinary-go-temp'}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(GO.tempfile, 'mkdtemp', side_effect=OSError('tmpfs quota exhausted')) as create:
+                placement = GO.TempPlacement(shm=shm, min_free=0)
+                create.assert_called_once()
+                self.assertIsNone(placement.dir)
+                self.assertIsNone(placement.env())
+                self.assertEqual(os.environ['TMPDIR'], '/ordinary-disk')
+                self.assertEqual(os.environ['GOTMPDIR'], '/ordinary-go-temp')
+                placement.close()
+                self.assertEqual(list(shm.iterdir()), [unrelated])
+
     def test_stale_cleanup_removes_dead_runs_and_old_leftovers_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

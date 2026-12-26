@@ -32,6 +32,11 @@ if [[ -n "${PRE_PUSH_COMMITTED:-}" ]]; then
         exit 1
     fi
 fi
+# The hook keeps the ordinary checkout's pushed-file cleanliness guard, then
+# runs its actual formatters in the exact private committed checkout.
+if [[ -n "${PRE_PUSH_COMMITTED:-}" && -n "${PRE_PUSH_CHECKOUT_ONLY:-}" ]]; then
+    exit 0
+fi
 # Bash 3.2 treats empty arrays as unset under nounset. Test index zero
 # and expand only a populated array; filenames remain separately quoted.
 go_files=() web_files=() md_files=()
@@ -41,7 +46,9 @@ for f in ${files[@]+"${files[@]}"}; do
         *.go) go_files+=("./$f") ;;
         webapp/src/*.ts | webapp/src/*.tsx | webapp/src/*.css | webapp/snapshot/*.tsx) web_files+=("./${f#webapp/}") ;;
     esac
-    [[ "$f" == *.md ]] && md_files+=("./$f")
+    # markdownlint-cli2 otherwise treats brackets and other glob syntax as
+    # patterns, even if the exact filename exists. Its colon prefix is literal.
+    [[ "$f" == *.md ]] && md_files+=(":./$f")
 done
 status=0
 if [[ ${go_files[0]+present} ]]; then

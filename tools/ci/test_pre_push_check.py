@@ -108,7 +108,7 @@ class PrePushCheckTest(unittest.TestCase):
 
 
     def run_hook(self, source, *, ref="refs/heads/topic", missing_base=False, other_commit=False, deletion=False,
-                 annotated_tag=False, remote_tag=False, non_commit_tag=False):
+                 annotated_tag=False, remote_tag=False, non_commit_tag=False, dirty_checkout=None):
         # Invoke the hook against synthetic local refs, without pushing or
         # contacting a remote. Copy the checker so its normal path is used.
         hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
@@ -151,6 +151,8 @@ class PrePushCheckTest(unittest.TestCase):
             checker.parent.mkdir(parents=True)
             shutil.copy2(SCRIPT, checker)
             local = zero if deletion else local_object
+            if dirty_checkout is not None:
+                Path(root, "a.go").write_text(dirty_checkout)
             return subprocess.run(
                 [str(hook), "origin", "unused-local-only"], cwd=root, env=env,
                 input=f"{local_ref} {local} {ref} {remote_object}\n",
@@ -166,6 +168,11 @@ class PrePushCheckTest(unittest.TestCase):
         missing = self.run_hook("package a\nfunc  A(){}\n", missing_base=True)
         self.assertEqual(missing.returncode, 1, missing.stderr)
         self.assertIn("no merge base", missing.stderr)
+
+    def test_hook_head_keeps_changed_file_cleanliness_guard(self):
+        result = self.run_hook("package a\nfunc  A(){}\n", dirty_checkout="package a\n\nfunc A() {}\n")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("pushed files differ from the checkout", result.stderr)
 
     def test_hook_peels_annotated_tags_to_exact_source_commit(self):
         formatted = "package a\n\nfunc A() {}\n"
@@ -205,6 +212,99 @@ class PrePushCheckTest(unittest.TestCase):
         self.assertEqual(good.returncode, 0, good.stderr)
         deleted = self.run_hook(source, deletion=True, missing_base=True, other_commit=True)
         self.assertEqual(deleted.returncode, 0, deleted.stderr)
+
+    def run_formatter_hook(self, *, dependency, config, committed_config, dirty_config, source, data,
+                           sibling, sibling_data, ignore=None):
+        hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=root, env=env,
+                                      check=True, capture_output=True, text=True).stdout.strip()
+            def write(path, text):
+                dest = root / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text)
+            git("init", "-q", "-b", "topic")
+            git("config", "user.name", "fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            write(config, committed_config)
+            write(sibling, sibling_data)
+            if ignore is not None:
+                write(ignore, "")
+            git("add", ".")
+            git("commit", "-qm", "base configuration")
+            base = git("rev-parse", "HEAD")
+            write(source, data)
+            git("add", source)
+            git("commit", "-qm", "pushed source")
+            head = git("rev-parse", "HEAD")
+            write(config, dirty_config)
+            if ignore is not None:
+                write(ignore, Path(source).name + "\n")
+            dest, installed = dependency
+            (root / dest).parent.mkdir(parents=True, exist_ok=True)
+            (root / dest).symlink_to(installed, target_is_directory=True)
+            checker = root / "tools" / "ci" / SCRIPT.name
+            checker.parent.mkdir(parents=True)
+            shutil.copy2(SCRIPT, checker)
+            before_status = git("status", "--porcelain")
+            before_worktrees = git("worktree", "list", "--porcelain")
+            result = subprocess.run([str(hook), "origin", "unused-local-only"], cwd=root, env=env,
+                                    input=f"refs/heads/topic {head} refs/heads/topic {base}\n",
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual((root / config).read_text(), dirty_config)
+            self.assertEqual((root / source).read_text(), data)
+            if ignore is not None:
+                self.assertEqual((root / ignore).read_text(), Path(source).name + "\n")
+            self.assertEqual(git("rev-parse", "HEAD"), head)
+            self.assertEqual(git("status", "--porcelain"), before_status)
+            self.assertEqual(git("worktree", "list", "--porcelain"), before_worktrees)
+            return result
+
+    def test_hook_markdown_uses_committed_config_and_literal_bracket_filename(self):
+        installed = Path(os.environ.get("PRE_PUSH_TEST_MARKDOWNLINT_NODE_MODULES",
+                                       SCRIPT.parents[2] / "node_modules"))
+        if not (installed / ".bin" / "markdownlint-cli2").is_file():
+            self.skipTest("requires installed markdownlint-cli2")
+        for bad in (False, True):
+            with self.subTest(bad=bad):
+                result = self.run_formatter_hook(
+                    dependency=("node_modules", installed),
+                    config=".markdownlint-cli2.jsonc",
+                    committed_config='{"config":{"default":false,"MD041":true}}\n',
+                    dirty_config='{"config":{"default":false,"MD041":false}}\n' if bad
+                    else '{"config":{"default":true,"MD041":true,"MD013":true}}\n',
+                    source="docs/part[1].md",
+                    data="not a heading\n" if bad else "# Heading\n\n" + "long " * 30 + "line\n",
+                    sibling="docs/part1.md", sibling_data="# Heading\n",
+                )
+                self.assertEqual(result.returncode, int(bad), result.stderr + result.stdout)
+                if bad:
+                    self.assertIn("part[1].md", result.stdout + result.stderr)
+
+    def test_hook_prettier_uses_committed_config_and_ignore(self):
+        installed = Path(os.environ.get("PRE_PUSH_TEST_PRETTIER_NODE_MODULES",
+                                       SCRIPT.parents[2] / "webapp" / "node_modules"))
+        if not (installed / ".bin" / "prettier").is_file():
+            self.skipTest("requires installed prettier")
+        for bad in (False, True):
+            with self.subTest(bad=bad):
+                result = self.run_formatter_hook(
+                    dependency=("webapp/node_modules", installed),
+                    config="webapp/.prettierrc.json", committed_config='{"semi":true}\n',
+                    dirty_config='{"semi":false}\n',
+                    source="webapp/src/part[1].ts",
+                    data="const answer = 42\n" if bad else "const answer = 42;\n",
+                    sibling="webapp/src/part1.ts", sibling_data="const answer = 42;\n",
+                    ignore="webapp/.prettierignore" if bad else None,
+                )
+                self.assertEqual(result.returncode, int(bad), result.stderr + result.stdout)
+                if bad:
+                    self.assertIn("part[1].ts", result.stdout + result.stderr)
+
 
     def test_atomic_stack_publication_checks_each_pinned_commit_with_hook(self):
         # Actual atomic Git push against an owned file-only remote, through
