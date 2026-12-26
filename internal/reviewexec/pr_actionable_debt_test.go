@@ -160,6 +160,23 @@ func TestPRActionableDebtKeepsFindingsAndRoutesAcrossComparisonChanges(t *testin
 	if got := readPRDebt(t, f, 4); !got.RoutesComplete || !got.IncomingRouteSince.IsZero() {
 		t.Fatalf("settled route still actionable: %+v", got)
 	}
+	entry := routeEntryCreate(t, f, "entry-debt", RouteEntryRequest{Title: "Independent work", TargetPullNumber: 4, Reason: "Needs action"})
+	for revision := int64(1); revision <= 2; revision++ {
+		record, err := f.e.ReadRouteEntry(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), entry.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := readPRDebt(t, f, 4); !got.RoutesComplete || got.IncomingRoutes != 1 || got.IncomingRouteSince.Format(time.RFC3339Nano) != record.UpdatedAt {
+			t.Fatal("missed route entry", got, record)
+		}
+		if revision == 1 {
+			routeDecision(t, f, entry.ID, "accept-entry", 1, "accepted")
+		}
+	}
+	routeFix(t, f, entry.ID, "fix-entry", 2, "", strings.Repeat("f", 40))
+	if got := readPRDebt(t, f, 4); !got.RoutesComplete || got.IncomingRoutes != 0 || !got.IncomingRouteSince.IsZero() {
+		t.Fatal("fixed entry still actionable", got)
+	}
 }
 
 func TestPRActionableDebtSuppressesOnlyParkedStackCI(t *testing.T) {

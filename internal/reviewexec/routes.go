@@ -44,6 +44,11 @@ type FindingRouteDetail struct {
 	SourceAnchor  Anchor                       `json:"source_anchor"`
 	SourceFinding reviewprovider.ParsedFinding `json:"source_finding"`
 }
+type routeKey struct {
+	id    string
+	entry bool
+}
+
 type FindingRouteSummary = reviewmodel.ReviewFindingRouteSummary
 type FindingRoutesPage = reviewmodel.ReviewRoutePage
 type findingRouteReceipt = reviewmodel.ReviewRouteReceipt
@@ -495,10 +500,6 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err
-		}
-		type routeKey struct {
-			id    string
-			entry bool
 		}
 		var ids []routeKey
 		for rows.Next() {

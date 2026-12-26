@@ -268,19 +268,21 @@ func readPRIncomingDebt(ctx context.Context, tx *sql.Tx, project string, number,
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_route_policy_invalidations WHERE project_id=? AND target_pull_number=?)`, project, number).Scan(&dirty); err != nil || dirty {
 		return time.Time{}, 0, false, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT route_id FROM review_route_policy_facts
-WHERE project_id=? AND target_pull_number=? AND active=1 AND pending=1 ORDER BY route_id LIMIT ?`, project, number, debtRouteLimit+1)
+	rows, err := tx.QueryContext(ctx, `SELECT route_id,0 FROM review_route_policy_facts
+WHERE project_id=?1 AND target_pull_number=?2 AND active=1 AND pending=1
+UNION ALL SELECT id,1 FROM review_route_entries WHERE project_id=?1 AND target_pull_number=?2 AND pending=1
+ORDER BY 1 LIMIT ?3`, project, number, debtRouteLimit+1)
 	if err != nil {
 		return time.Time{}, 0, false, err
 	}
 	defer rows.Close()
-	var ids []string
+	var ids []routeKey
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var key routeKey
+		if err := rows.Scan(&key.id, &key.entry); err != nil {
 			return time.Time{}, 0, false, err
 		}
-		ids = append(ids, id)
+		ids = append(ids, key)
 	}
 	if err := rows.Err(); err != nil {
 		return time.Time{}, 0, false, err
@@ -294,19 +296,32 @@ WHERE project_id=? AND target_pull_number=? AND active=1 AND pending=1 ORDER BY 
 	}
 	var since time.Time
 	count := 0
-	for _, id := range ids {
-		route, err := readFindingRoute(ctx, tx, project, id)
-		if err != nil {
-			return time.Time{}, 0, false, err
-		}
-		if route.RepositoryID != repository || route.TargetPullNumber != number || route.State != "active" ||
-			(route.Disposition != "unadjudicated" && (route.Disposition != "accepted" || route.FixSHA != "")) {
-			complete = false
-			continue
-		}
-		stamp := route.CreatedAt
-		if route.Disposition == "accepted" {
-			stamp = route.DecidedAt
+	for _, key := range ids {
+		var stamp string
+		if key.entry {
+			entry, err := readRouteEntry(ctx, tx, project, key.id)
+			if err != nil {
+				return time.Time{}, 0, false, err
+			}
+			if entry.TargetPullNumber != number || !entry.pending() {
+				complete = false
+				continue
+			}
+			stamp = entry.UpdatedAt // includes retargeting to this PR
+		} else {
+			route, err := readFindingRoute(ctx, tx, project, key.id)
+			if err != nil {
+				return time.Time{}, 0, false, err
+			}
+			if route.RepositoryID != repository || route.TargetPullNumber != number || route.State != "active" ||
+				(route.Disposition != "unadjudicated" && (route.Disposition != "accepted" || route.FixSHA != "")) {
+				complete = false
+				continue
+			}
+			stamp = route.CreatedAt
+			if route.Disposition == "accepted" {
+				stamp = route.DecidedAt
+			}
 		}
 		var ok bool
 		since, ok = oldestPRDebt(since, stamp)
