@@ -114,7 +114,10 @@ def exact_develop_push_green(source, read):
     )
 
 
-BATCH_BRANCH = re.compile(r"claude/batch-test-[A-Za-z0-9._-]+")
+# The workflow's single '*' matches zero or more non-slash characters.
+# With this fixed prefix, Git's remaining ref restrictions are on the suffix:
+# forbidden characters, '..', '@{', and a terminal dot or '.lock'.
+BATCH_BRANCH = re.compile(r"claude/batch-test-(?!.*(?:\.\.|@\{))[^/\x00-\x20\x7f~^:?*\[\\]*(?<!\.)(?<!\.lock)")
 # S01 keeps the ordinary full CI gate, including both native platforms.
 # Publication is not qualified by this helper.
 BATCH_JOBS = frozenset((
