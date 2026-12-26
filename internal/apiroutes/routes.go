@@ -80,6 +80,13 @@ type Route struct {
 	Path   string `json:"path"`
 }
 
+// ClassifiedRoute describes a successfully mounted explicit registration.
+// Its class describes discovery only, never whether a caller is authorized.
+type ClassifiedRoute struct {
+	Pattern string
+	Class   string
+}
+
 // Index is static instance capability metadata, not a caller's grants or data.
 type Index struct {
 	Routes      []Route `json:"routes"`
@@ -89,8 +96,9 @@ type Index struct {
 // Recorder owns its mux so production registrations cannot silently bypass it.
 // Compose routes before serving; as with ServeMux, duplicate patterns panic.
 type Recorder struct {
-	mux    *http.ServeMux
-	routes []Route
+	mux        *http.ServeMux
+	routes     []Route
+	classified []ClassifiedRoute
 }
 
 func New() *Recorder { return &Recorder{mux: http.NewServeMux()} }
@@ -186,6 +194,9 @@ func (r *Recorder) register(pattern string, handler http.Handler, kind classific
 	}
 	// Mount first: invalid/conflicting registrations cannot leave stale metadata.
 	r.mux.Handle(pattern, handler)
+	if kind != "" {
+		r.classified = append(r.classified, ClassifiedRoute{Pattern: pattern, Class: string(kind)})
+	}
 	if advertise {
 		// The terminal wildcard pins matching to the trailing slash; it
 		// is ServeMux syntax, not a request path segment.
@@ -194,6 +205,15 @@ func (r *Recorder) register(pattern string, handler http.Handler, kind classific
 		}
 		r.routes = append(r.routes, Route{method, path})
 	}
+}
+
+// ClassifiedRoutes returns a private diagnostic copy of the actual mounted
+// patterns, including explicitly undiscoverable registrations. It is not
+// served by the public index and never changes routing or permissions.
+func (r *Recorder) ClassifiedRoutes() []ClassifiedRoute {
+	routes := append([]ClassifiedRoute{}, r.classified...)
+	sort.Slice(routes, func(i, j int) bool { return routes[i].Pattern < routes[j].Pattern })
+	return routes
 }
 
 func (r *Recorder) Index() Index {

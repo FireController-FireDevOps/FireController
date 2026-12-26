@@ -3,6 +3,7 @@ package webui
 
 import (
 	"bytes"
+	"compress/gzip"
 	"embed"
 	"io/fs"
 	"net/http"
@@ -41,6 +42,7 @@ func Handler(acceptsOAuthHost func(string) bool) http.Handler {
 }
 
 func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
+	compressed := compressImmutableBundles(files)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
 		path := r.URL.Path
@@ -84,6 +86,13 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 			}
 			return
 		}
+		if variant := compressed[name]; variant != nil {
+			w.Header().Add("Vary", "Accept-Encoding")
+			if core.AcceptsGzip(r.Header.Values("Accept-Encoding")) {
+				data = variant
+				w.Header().Set("Content-Encoding", "gzip")
+			}
+		}
 		if name == "index.html" && acceptsOAuthHost != nil && acceptsOAuthHost(r.Host) {
 			data = bytes.Replace(data, []byte("</head>"), []byte(`<meta name="firecontroller-connected-apps" content="enabled"></head>`), 1)
 		}
@@ -95,6 +104,35 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 			_, _ = w.Write(data)
 		}
 	})
+}
+
+// Only immutable existing hashed JS/CSS assets are eligible. Generate once
+// from the embedded source; HTML, API responses and request-derived bytes
+// never participate. Keep identity when compression does not save bytes.
+func compressImmutableBundles(files fs.FS) map[string][]byte {
+	variants := make(map[string][]byte)
+	entries, err := fs.ReadDir(files, "assets")
+	if err != nil {
+		return variants
+	}
+	for _, entry := range entries {
+		name := "assets/" + entry.Name()
+		if !entry.Type().IsRegular() || !bundledHash.MatchString(name) || (!strings.HasSuffix(name, ".js") && !strings.HasSuffix(name, ".css")) || assetType(name) == "" {
+			continue
+		}
+		data, err := fs.ReadFile(files, name)
+		if err != nil {
+			continue
+		}
+		var out bytes.Buffer
+		writer := gzip.NewWriter(&out)
+		_, writeErr := writer.Write(data)
+		closeErr := writer.Close()
+		if writeErr == nil && closeErr == nil && out.Len() < len(data) {
+			variants[name] = out.Bytes()
+		}
+	}
+	return variants
 }
 
 func securityHeaders(w http.ResponseWriter) {
