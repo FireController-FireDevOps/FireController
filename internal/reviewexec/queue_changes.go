@@ -18,6 +18,9 @@ import (
 // QueueChange edits only an existing project's scheduling list. No provider,
 // mode, channel, pause or existing per-PR control is chosen by this request.
 type QueueChange struct {
+	// Internal automatic changes must still have the rules that authorized
+	// them before the provider read. Callers cannot set this over the wire.
+	rulesRevision                 int64
 	ExpectedConfigurationRevision int64   `json:"expected_configuration_revision"`
 	PullNumber                    int64   `json:"pull_number,omitempty"`
 	Before                        *int64  `json:"before,omitempty"`
@@ -245,6 +248,11 @@ func (e *Engine) ChangeQueue(ctx context.Context, scope core.Scope, key, action 
 		}
 		if !allowed {
 			return nil, core.Fail("forbidden", "Project write access is required to change its queue.", 403)
+		}
+		if r.rulesRevision != 0 {
+			if err := checkAutoEnrollRevision(ctx, tx, scope.ProjectID, r.rulesRevision); err != nil {
+				return nil, err
+			}
 		}
 		previous, revision, err := readConfiguration(ctx, tx, scope.ProjectID)
 		if err != nil {

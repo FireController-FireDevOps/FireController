@@ -356,3 +356,26 @@ func TestAutoEnrollLongHistoryKeepsNewestCheck(t *testing.T) {
 		t.Fatalf("expected exactly the current PR to be checked: reads=%d err=%v", source.reads, err)
 	}
 }
+
+func replaceEnrollmentRules(t *testing.T, f *attemptFixture, rev int64, rules string) {
+	t.Helper()
+	scope := selectionScope(t, f, attemptProject, f.writer, "write")
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, rev)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAutoEnrollRulesClearedDuringRead(t *testing.T) {
+	f := autoEnrollFixture(t)
+	replaceEnrollmentRules(t, f, 0, `[{"author_id":29139614,"rounds":{"cli":{"closed":true}}}]`)
+	err := f.e.AutoEnrollPass(t.Context(), attemptProject, func(string) AutoEnrollSource {
+		replaceEnrollmentRules(t, f, 1, "")
+		return &enrollSource{pulls: []reviewprovider.MergeGatePull{{Number: 7, AuthorID: enrollBot, HeadSHA: enrollHead}}}
+	})
+	if got := storedConfigurationQueue(t, f.store.DB(), attemptProject); err == nil || !slices.Equal(got, []int64{2, 4}) {
+		t.Fatalf("stale rule added a PR: %v, %v", got, err)
+	}
+}

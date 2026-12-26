@@ -373,7 +373,7 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 		if rule, ok := settingsmodel.AutoEnrollRuleFor(rules, pull.AuthorID); ok && !known[pull.Number] {
 			if authorized {
 				// The commits are checked next pass; the gate holds it meanwhile.
-				errs = append(errs, e.autoEnrollAdd(ctx, scope, pull.Number, rule))
+				errs = append(errs, e.autoEnrollAdd(ctx, scope, record.Revision, pull.Number, rule))
 			}
 			continue
 		}
@@ -404,7 +404,7 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 	}
 	for number, p := range added {
 		if authorized && p.closed && !p.retired && !open[number] {
-			errs = append(errs, e.autoEnrollRetire(ctx, scope, number))
+			errs = append(errs, e.autoEnrollRetire(ctx, scope, record.Revision, number))
 		}
 	}
 	return errors.Join(errs...)
@@ -443,7 +443,18 @@ func knownQueuePulls(ctx context.Context, tx *sql.Tx, project string) (map[int64
 	return known, rows.Err()
 }
 
-func (e *Engine) autoEnrollAdd(ctx context.Context, scope core.Scope, number int64, rule settingsmodel.AutoEnrollRule) error {
+func checkAutoEnrollRevision(ctx context.Context, tx *sql.Tx, project string, revision int64) error {
+	current, err := readAutoEnroll(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	if current.Revision != revision {
+		return conflict()
+	}
+	return nil
+}
+
+func (e *Engine) autoEnrollAdd(ctx context.Context, scope core.Scope, rulesRevision, number int64, rule settingsmodel.AutoEnrollRule) error {
 	revision, err := e.currentConfigurationRevision(ctx, scope.ProjectID)
 	if err != nil {
 		return err
@@ -452,16 +463,16 @@ func (e *Engine) autoEnrollAdd(ctx context.Context, scope core.Scope, number int
 	for channel, r := range rule.Rounds {
 		rounds[channel] = QueueAddRound{Minimum: r.Minimum, Maximum: r.Maximum, Closed: r.Closed}
 	}
-	_, err = e.ChangeQueue(ctx, scope, autoEnrollKey(number, rule.AuthorID), "add", QueueChange{ExpectedConfigurationRevision: revision, PullNumber: number, Rounds: rounds})
+	_, err = e.ChangeQueue(ctx, scope, autoEnrollKey(number, rule.AuthorID), "add", QueueChange{rulesRevision: rulesRevision, ExpectedConfigurationRevision: revision, PullNumber: number, Rounds: rounds})
 	return err
 }
 
-func (e *Engine) autoEnrollRetire(ctx context.Context, scope core.Scope, number int64) error {
+func (e *Engine) autoEnrollRetire(ctx context.Context, scope core.Scope, rulesRevision, number int64) error {
 	revision, err := e.currentConfigurationRevision(ctx, scope.ProjectID)
 	if err != nil {
 		return err
 	}
-	_, err = e.ChangeQueue(ctx, scope, "auto-enroll-closed:"+strconv.FormatInt(number, 10), "remove", QueueChange{ExpectedConfigurationRevision: revision, PullNumber: number, Reason: "defunct"})
+	_, err = e.ChangeQueue(ctx, scope, "auto-enroll-closed:"+strconv.FormatInt(number, 10), "remove", QueueChange{rulesRevision: rulesRevision, ExpectedConfigurationRevision: revision, PullNumber: number, Reason: "defunct"})
 	return err
 }
 
@@ -477,12 +488,8 @@ func (e *Engine) autoEnrollReview(ctx context.Context, scope core.Scope, revisio
 	body := fmt.Sprintf("PR #%d is being reviewed because it now has a commit (%s) that %s did not make. It was opened by %s and added to the queue without reviews; a commit from anyone else, including an Update branch click, turns its normal reviews on.", pull.Number, foreign[:12], login, login)
 	key := fmt.Sprintf("auto-enroll-review:%d:%s", pull.Number, pull.HeadSHA)
 	_, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.auto_enroll.review", Target: strconv.FormatInt(pull.Number, 10), Key: key, Request: foreign}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		current, err := readAutoEnroll(ctx, tx, scope.ProjectID)
-		if err != nil {
+		if err := checkAutoEnrollRevision(ctx, tx, scope.ProjectID, revision); err != nil {
 			return nil, err
-		}
-		if current.Revision != revision {
-			return nil, conflict()
 		}
 		config, _, err := readConfiguration(ctx, tx, scope.ProjectID)
 		if err != nil {
