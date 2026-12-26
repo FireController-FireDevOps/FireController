@@ -54,11 +54,11 @@ func (s *Store) ProjectCreatorScope(r *http.Request) (Scope, error) {
 	if scope.sessionProject != "" || scope.readOnly || scope.ProjectID != "" {
 		return Scope{}, Fail("forbidden", "Register projects with a bearer credential that manages a project.", 403)
 	}
-	if _, err = s.creatorCredential(r.Context(), s.db, scope); err != nil {
+	id, err := s.creatorCredential(r.Context(), s.db, scope)
+	if err != nil {
 		return Scope{}, err
 	}
-	credential, _ := currentCredential(r.Context(), s.db, scope.tokenHash)
-	scope.admin = credential.admin
+	scope.admin = id == ""
 	return scope, nil
 }
 
