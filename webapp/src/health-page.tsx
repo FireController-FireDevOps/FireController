@@ -285,7 +285,7 @@ export function HealthBrowsePanel({ related, detailSearch }: { related: Set<stri
   const { home, session } = useWorkspace();
   const [all, setAll] = useState(false);
   // Separate from the banner/recent keys: browsing does not poll or share a cursor with them.
-  const browseKey = [...healthQueryKey(session).slice(0, -1), 'health-browse', all];
+  const browseKey = [...healthQueryKey(session), 'browse', all];
   const paging = usePaging(JSON.stringify(browseKey));
   const query = useQuery({
     queryKey: [...browseKey, paging.cursor],

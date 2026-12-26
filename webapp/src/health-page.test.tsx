@@ -134,7 +134,7 @@ function renderBrowse(list: HealthIssueList, related = new Set<string>()) {
   } as unknown as Session;
   const key = healthQueryKey(session);
   const home = '/projects/project_home';
-  client.setQueryData([...key.slice(0, -1), 'health-browse', false, ''], list);
+  client.setQueryData([...key, 'browse', false, ''], list);
   try {
     return renderToStaticMarkup(
       <QueryClientProvider client={client}>
