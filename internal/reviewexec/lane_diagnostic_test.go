@@ -177,6 +177,18 @@ func TestLaneDiagnosticMaximumSharedCompletedAncestry(t *testing.T) {
 			t.Fatal(i, c)
 		}
 	}
+	schedulingCLIEnable(t, f, 0, true)
+	started = time.Now()
+	withSelection, err := f.e.ReadLaneDiagnosticSelection(t.Context(), selectionScope(t, f, attemptProject, f.reader, "read"), "cli")
+	t.Logf("%d-row shared ancestry with selection: %s", len(queue), time.Since(started))
+	if err != nil || len(withSelection.Candidates) != len(queue) {
+		t.Fatal(err, len(withSelection.Candidates))
+	}
+	for i, c := range withSelection.Candidates {
+		if i < 50 && c.Selection != "" || i >= 50 && c.Selection != "automatic" {
+			t.Fatal(i, c)
+		}
+	}
 }
 
 func TestLaneDiagnosticRepositoryChangeAndRevokedRead(t *testing.T) {

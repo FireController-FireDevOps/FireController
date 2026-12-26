@@ -165,6 +165,9 @@ func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 		// A lane-wide hold, however late in the queue it surfaced, means no
 		// candidate will be picked; leave selection absent rather than guess.
 		if includeSelection && out.LaneReason == "" {
+			// Ready candidates share the validated source and parent index
+			// for this transaction, just as they do during automatic planning.
+			ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{scope.ProjectID, channel, indexAutomaticFrame(frame), found, nil})
 			for i := range out.Candidates {
 				if out.Candidates[i].LocalState != "locally_ready" {
 					continue
