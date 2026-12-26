@@ -43,6 +43,7 @@ func (g *GitHub) PullCommits(ctx context.Context, repository Repository, number 
 	}
 	path := "/repos/" + repository.FullName + "/pulls/" + strconv.FormatInt(number, 10) + "/commits"
 	var out []PullCommit
+	seen := make(map[string]bool)
 	for page := 1; page <= 3; page++ {
 		query := url.Values{"per_page": {"100"}, "page": {strconv.Itoa(page)}}
 		body, headers, status, err := g.requestBytes(ctx, http.MethodGet, path, query, nil)
@@ -57,9 +58,10 @@ func (g *GitHub) PullCommits(ctx context.Context, repository Repository, number 
 			return nil, invalidResponse(false, status)
 		}
 		for _, row := range rows {
-			if !lowerCISHA(row.SHA) || row.Author != nil && row.Author.ID <= 0 || row.Committer != nil && row.Committer.ID <= 0 {
+			if !lowerCISHA(row.SHA) || seen[row.SHA] || row.Author != nil && row.Author.ID <= 0 || row.Committer != nil && row.Committer.ID <= 0 {
 				return nil, invalidResponse(false, status)
 			}
+			seen[row.SHA] = true
 			commit := PullCommit{SHA: row.SHA, Verified: row.Commit.Verification != nil && row.Commit.Verification.Verified}
 			if row.Author != nil {
 				commit.AuthorID = row.Author.ID
@@ -69,7 +71,13 @@ func (g *GitHub) PullCommits(ctx context.Context, repository Repository, number 
 			}
 			out = append(out, commit)
 		}
-		if len(rows) < 100 {
+		// A short page with a successor is not the end, even if its last
+		// commit happens to be the expected head. Never credit a partial list.
+		_, more, err := nextPageWithLimit(headers.Values("Link"), g.baseURL, path, int64(page), nil, 3)
+		if err != nil || more && len(rows) < githubPageSize {
+			return nil, invalidResponse(false, status)
+		}
+		if len(rows) < githubPageSize {
 			break
 		}
 	}
