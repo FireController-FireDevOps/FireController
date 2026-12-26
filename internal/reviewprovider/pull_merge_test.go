@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,7 +14,8 @@ import (
 func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 	for _, tc := range []struct {
 		name, action, mutation, method, refusal, code string
-		merge, squash, rebase, partial                bool
+		errorType                                     string // UNPROCESSABLE unless given; "none" leaves it out.
+		merge, squash, rebase, partial, unknown       bool
 	}{
 		{name: "arm prefers merge", action: "enable", mutation: "enablePullRequestAutoMerge", method: "MERGE", merge: true, squash: true, rebase: true},
 		{name: "direct squash", action: "merge", mutation: "mergePullRequest", method: "SQUASH", squash: true, rebase: true},
@@ -22,7 +24,12 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 		{name: "already clean", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request Pull request is in clean status", code: "github_merge_clean"},
 		{name: "optional checks failing", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request Pull request is in unstable status", code: "github_merge_clean"},
 		{name: "different refusal", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Auto merge is not allowed for this repository", code: "github_merge_refused"},
-		{name: "partial result cannot trigger fallback", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request is in clean status", code: "provider_invalid_response", partial: true},
+		{name: "partial result cannot trigger fallback", action: "enable", mutation: "enablePullRequestAutoMerge", merge: true, method: "MERGE", refusal: "Pull request is in clean status", code: "provider_invalid_response", partial: true, unknown: true},
+		{name: "merge refused", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", refusal: "Base branch was modified. Review and try the merge again.", code: "github_merge_refused"},
+		{name: "head moved", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "STALE_DATA", refusal: "Head sha didn't match expected oid", code: "github_merge_refused"},
+		{name: "no permission", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "FORBIDDEN", refusal: "Resource not accessible", code: "provider_unauthorized"},
+		{name: "general error can follow a merge", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "none", refusal: "Something went wrong while executing your query.", code: "github_merge_refused", unknown: true},
+		{name: "unfamiliar error can follow a merge", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "INTERNAL", refusal: "Timeout", code: "github_merge_refused", unknown: true},
 		{name: "no allowed method", action: "merge", code: "github_merge_no_method"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,7 +71,11 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 					if !tc.partial {
 						resp["data"] = map[string]any{"result": nil}
 					}
-					resp["errors"] = []map[string]string{{"type": "UNPROCESSABLE", "message": tc.refusal}}
+					refusal := map[string]string{"type": cmp.Or(tc.errorType, "UNPROCESSABLE"), "message": tc.refusal}
+					if tc.errorType == "none" {
+						delete(refusal, "type")
+					}
+					resp["errors"] = []map[string]string{refusal}
 				}
 				_ = json.NewEncoder(w).Encode(resp)
 			}))
@@ -76,7 +87,7 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 			}
 			_, err = client.ChangePullMerge(t.Context(), target, tc.action, "explicit-key")
 			var providerErr *Error
-			if tc.code == "" && err != nil || tc.code != "" && (!errors.As(err, &providerErr) || providerErr.Code != tc.code || providerErr.OutcomeUnknown != tc.partial) {
+			if tc.code == "" && err != nil || tc.code != "" && (!errors.As(err, &providerErr) || providerErr.Code != tc.code || providerErr.OutcomeUnknown != tc.unknown) {
 				t.Fatalf("action error=%+v, want code %q", err, tc.code)
 			}
 			if tc.code == "github_merge_refused" && !strings.HasSuffix(providerErr.Message, ": "+tc.refusal) {

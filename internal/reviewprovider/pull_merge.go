@@ -3,7 +3,9 @@ package reviewprovider
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -104,6 +106,14 @@ func (g *GitHub) ChangePullMerge(ctx context.Context, target PullMergeTarget, ac
 	return p.Pull, nil
 }
 
+type githubGraphQLError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+// clearRefusalTypes are GitHub's error types that say a mutation changed nothing.
+var clearRefusalTypes = []string{"UNPROCESSABLE", "FORBIDDEN", "UNAUTHORIZED", "INSUFFICIENT_SCOPES", "NOT_FOUND", "STALE_DATA", "RATE_LIMITED"}
+
 func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables map[string]any, mutation bool, result any) error {
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
@@ -111,10 +121,7 @@ func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables m
 	}
 	var response struct {
 		Data   *map[string]json.RawMessage `json:"data"`
-		Errors []struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"errors"`
+		Errors []githubGraphQLError        `json:"errors"`
 	}
 	if err := g.requestJSON(ctx, http.MethodPost, "/graphql", nil, body, http.StatusOK, &response); err != nil {
 		return err
@@ -145,7 +152,16 @@ func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables m
 				return providerError("github_merge_clean", "GitHub reports that this pull request is ready to merge.", http.StatusConflict, 0, false)
 			}
 		}
-		return providerError("github_merge_refused", "GitHub refused the merge action: "+githubRefusalText(response.Errors), http.StatusConflict, 0, false)
+		// Any other error, such as "Something went wrong while executing your
+		// query", can follow a merge that went through.
+		unknown := mutation && slices.ContainsFunc(response.Errors, func(e githubGraphQLError) bool {
+			return !slices.Contains(clearRefusalTypes, e.Type)
+		})
+		text := githubRefusalText(response.Errors)
+		if unknown {
+			slog.WarnContext(ctx, "GitHub answered a merge action with an unclear error", "type", response.Errors[0].Type, "reason", text)
+		}
+		return providerError("github_merge_refused", "GitHub refused the merge action: "+text, http.StatusConflict, 0, unknown)
 	}
 	data, err := json.Marshal(response.Data)
 	if err != nil || response.Data == nil || decodeProviderJSON(data, result) != nil {
@@ -156,10 +172,7 @@ func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables m
 
 // githubRefusalText carries GitHub's own wording to the person, bounded and
 // reduced to printable text.
-func githubRefusalText(errs []struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-}) string {
+func githubRefusalText(errs []githubGraphQLError) string {
 	parts := make([]string, 0, len(errs))
 	for _, e := range errs {
 		text := strings.Join(strings.FieldsFunc(e.Message, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }), " ")
