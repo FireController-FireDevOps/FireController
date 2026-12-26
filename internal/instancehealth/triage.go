@@ -212,8 +212,11 @@ func triageEarlier(ctx context.Context, tx *sql.Tx, issue Issue, class string, f
 			}
 			match = op != nil && op.reason == class
 		}
-		if match && len(out) < 10 {
+		if match {
 			out = append(out, fmt.Sprintf("%s %s (%s): %s", clock(other.FirstSeenAt), other.ID, other.State, short(other.Detail, 120)))
+			if len(out) == 10 {
+				break
+			}
 		}
 	}
 	return out, nil
