@@ -237,3 +237,69 @@ func TestNoteByteBoundPatchPreservesBodyAndOmittedFields(t *testing.T) {
 		t.Fatal("valid boundary changed or repeated mutation", receipt, writes.Load())
 	}
 }
+
+// Keep these bindings independent of both dispatchers. A call disappearing
+// from both sides would otherwise pass a comparison of their method sets.
+func TestNotesAdapterBindings(t *testing.T) {
+	f := mutationFixture(t)
+	type request struct{ method, uri, worker, key, body string }
+	requests := make(chan request, 16)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/notes") {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			requests <- request{r.Method, r.URL.RequestURI(), r.Header.Get("X-FC-Worker"), r.Header.Get("Idempotency-Key"), string(raw)}
+		}
+		f.handler.ServeHTTP(w, r)
+	}))
+	defer service.Close()
+	identity := profile.Context{Profile: "chosen", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
+	path := profiles(t, map[string]profile.Context{"chosen": identity}, f.credential)
+	session := reviewControlsStdio(t, path, "chosen")
+	root := "/api/v1/projects/" + f.project + "/notes"
+	check := func(want request, command []string, tool string, args map[string]any, contains string) map[string]any {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := cli.RunContext(t.Context(), append([]string{"--profiles-file", path, "--profile", "chosen", "notes"}, command...), nil, &stdout, &stderr)
+		var value map[string]any
+		if code != 0 || stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &value) != nil || !strings.Contains(stdout.String(), contains) {
+			t.Fatalf("%s CLI: %d %s %s", tool, code, &stdout, &stderr)
+		}
+		checkRequest := func(adapter string) {
+			t.Helper()
+			if len(requests) != 1 {
+				t.Fatalf("%s %s sent %d requests", tool, adapter, len(requests))
+			}
+			if got := <-requests; got != want {
+				t.Fatalf("%s %s: got %+v want %+v", tool, adapter, got, want)
+			}
+		}
+		checkRequest("CLI")
+		var sdk map[string]any
+		decodeResult(t, call(t, session, tool, args), &sdk)
+		checkRequest("SDK")
+		a, _ := json.Marshal(value)
+		b, _ := json.Marshal(sdk)
+		if !bytes.Equal(a, b) {
+			t.Fatalf("%s results differ: %s and %s", tool, a, b)
+		}
+		return value
+	}
+	created := check(request{"POST", root, f.sender, "add-note", `{"worker_id":"` + f.sender + `","job_id":"","phase":"","kind":"reminder","body":" exact "}`},
+		[]string{"add", "--key", "add-note", "--body", " exact "}, "note_create", map[string]any{"idempotency_key": "add-note", "body": " exact "}, `"outcome":"created"`)
+	id := created["id"].(string)
+	item := root + "/" + id
+	check(request{"PATCH", item, f.sender, "edit-note", `{"expected_revision":1,"phase":"test"}`},
+		[]string{"update", id, "--key", "edit-note", "--expect-revision=1", "--phase", "test"}, "note_update", map[string]any{"note_id": id, "idempotency_key": "edit-note", "expected_revision": 1, "phase": "test"}, `"revision":2`)
+	check(request{"GET", item, f.sender, "", ""}, []string{"read", id}, "note_read", map[string]any{"note_id": id}, `"body":" exact "`)
+	check(request{"GET", root + "?include_assigned_jobs=true&limit=20&worker_id=" + f.sender, f.sender, "", ""}, []string{"list"}, "note_list", map[string]any{}, id)
+	check(request{"GET", item + "/history?limit=1", f.sender, "", ""}, []string{"history", id, "--limit", "1"}, "note_history", map[string]any{"note_id": id, "limit": 1}, `"has_more":true`)
+	check(request{"GET", item + "/history/1", f.sender, "", ""}, []string{"revision", id, "1"}, "note_revision_read", map[string]any{"note_id": id, "revision": 1}, `"revision":1`)
+	var revisions int
+	if err := f.store.DB().QueryRow("SELECT count(*) FROM note_revisions").Scan(&revisions); err != nil || revisions != 2 {
+		t.Fatal(revisions, err)
+	}
+}

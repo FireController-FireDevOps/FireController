@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -18,26 +19,7 @@ import (
 // RouteEntry is routed work with no review finding behind it: a known gap or
 // outstanding item recorded on a PR, or left unassigned with target 0. It
 // shares the route ID space, lists and receiving decisions and fixes.
-type RouteEntry struct {
-	ID               string `json:"id"`
-	ProjectID        string `json:"project_id"`
-	Title            string `json:"title"`
-	Detail           string `json:"detail"`
-	OriginPullNumber int64  `json:"origin_pull_number"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	Revision         int64  `json:"revision"`
-	Disposition      string `json:"disposition"`
-	RoutingReason    string `json:"routing_reason"`
-	RoutingActorID   string `json:"routing_actor_id"`
-	Reason           string `json:"reason"`
-	ActorID          string `json:"actor_id"`
-	DecidedAt        string `json:"decided_at"`
-	FixSHA           string `json:"fix_sha"`
-	ProofNote        string `json:"proof_note"`
-	FixedAt          string `json:"fixed_at"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
-}
+type RouteEntry reviewmodel.ReviewRouteEntry
 
 // RouteEntryRequest creates an entry, or with RouteID and ExpectedRevision
 // moves an existing unfixed entry to another target.

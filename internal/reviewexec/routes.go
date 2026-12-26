@@ -13,6 +13,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -37,61 +38,15 @@ type FindingRouteFixRequest struct {
 	FixSHA           string  `json:"fix_sha"`
 	ProofNote        string  `json:"proof_note"`
 }
-type ReviewRoute struct {
-	ID               string `json:"id"`
-	ProjectID        string `json:"project_id"`
-	RepositoryID     int64  `json:"repository_id"`
-	SourceEvidenceID string `json:"source_evidence_id"`
-	Finding          int64  `json:"finding"`
-	SourcePullNumber int64  `json:"source_pull_number"`
-	SourceHeadSHA    string `json:"source_head_sha"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	State            string `json:"state"`
-	Revision         int64  `json:"revision"`
-	Disposition      string `json:"disposition"`
-	RoutingReason    string `json:"routing_reason"`
-	RoutingActorID   string `json:"routing_actor_id"`
-	Reason           string `json:"reason"`
-	ActorID          string `json:"actor_id"`
-	DecidedAt        string `json:"decided_at"`
-	FixSHA           string `json:"fix_sha"`
-	ProofNote        string `json:"proof_note"`
-	FixedAt          string `json:"fixed_at"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
-}
+type ReviewRoute = reviewmodel.ReviewRoute
 type FindingRouteDetail struct {
 	Route         ReviewRoute                  `json:"route"`
 	SourceAnchor  Anchor                       `json:"source_anchor"`
 	SourceFinding reviewprovider.ParsedFinding `json:"source_finding"`
 }
-type FindingRouteSummary struct {
-	ID               string `json:"id"`
-	Revision         int64  `json:"revision"`
-	SourceEvidenceID string `json:"source_evidence_id"`
-	Finding          int64  `json:"finding"`
-	SourcePullNumber int64  `json:"source_pull_number"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	Disposition      string `json:"disposition"`
-	HasFix           bool   `json:"has_fix"`
-	CreatedAt        string `json:"created_at"`
-	// Entry marks a route entry: it has a title and no source finding.
-	Entry bool   `json:"entry,omitempty"`
-	Title string `json:"title,omitempty"`
-}
-type FindingRoutesPage struct {
-	ProjectID  string                `json:"project_id"`
-	PullNumber int64                 `json:"pull_number"`
-	Items      []FindingRouteSummary `json:"items"`
-	Cursor     string                `json:"cursor,omitempty"`
-	HasMore    bool                  `json:"has_more"`
-}
-type findingRouteReceipt struct {
-	ID             string `json:"id"`
-	State          string `json:"state"`
-	Revision       int64  `json:"revision"`
-	SourceRevision int64  `json:"source_revision"`
-}
+type FindingRouteSummary = reviewmodel.ReviewFindingRouteSummary
+type FindingRoutesPage = reviewmodel.ReviewRoutePage
+type findingRouteReceipt = reviewmodel.ReviewRouteReceipt
 
 // routeStamp samples only local mutation recording time. Route timestamps use
 // one fixed-width UTC representation, so their lexical order is chronological.

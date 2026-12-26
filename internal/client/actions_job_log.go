@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 )
 
 type ActionsJobLogOptions struct {
@@ -11,29 +13,8 @@ type ActionsJobLogOptions struct {
 	Offset   *int64 `json:"offset,omitempty"`
 	ScanFrom *int64 `json:"scan_from,omitempty"`
 }
-type ActionsJobLogText struct {
-	Offset int64  `json:"offset"`
-	Text   string `json:"text"`
-}
-type ActionsJobLog struct {
-	ProjectID    string              `json:"project_id"`
-	Repository   string              `json:"repository"`
-	RepositoryID int64               `json:"repository_id"`
-	ObservedAt   string              `json:"observed_at"`
-	JobID        int64               `json:"job_id"`
-	TotalBytes   int64               `json:"total_bytes"`
-	TotalLines   int64               `json:"total_lines"`
-	Truncated    bool                `json:"truncated"`
-	ScannedBytes int64               `json:"scanned_bytes"`
-	ResumeOffset *int64              `json:"resume_offset,omitempty"`
-	FailureLines int64               `json:"failure_lines"`
-	Excerpts     []ActionsJobLogText `json:"excerpts,omitempty"`
-	MoreFailures []int64             `json:"more_failure_offsets,omitempty"`
-	OmittedText  int                 `json:"omitted_excerpts,omitempty"`
-	Tail         *ActionsJobLogText  `json:"tail,omitempty"`
-	Page         *ActionsJobLogText  `json:"page,omitempty"`
-	NextOffset   *int64              `json:"next_offset,omitempty"`
-}
+type ActionsJobLogText = cimodel.ActionsJobLogText
+type ActionsJobLog = cimodel.ActionsJobLog
 
 const actionsJobLogBytes = 96 << 10
 

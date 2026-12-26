@@ -1,38 +1,14 @@
 package client
 
-import "context"
+import (
+	"context"
 
-// HostedUnreadComment is one raw CodeRabbit comment of a review FireController
-// could not read. Body is the provider's verbatim text.
-type HostedUnreadComment struct {
-	Kind      string `json:"kind"`
-	CommentID int64  `json:"comment_id"`
-	ReviewID  int64  `json:"review_id,omitempty"`
-	Path      string `json:"path,omitempty"`
-	Line      int64  `json:"line,omitempty"`
-	StartLine int64  `json:"start_line,omitempty"`
-	CreatedAt string `json:"created_at"`
-	UpdatedAt string `json:"updated_at,omitempty"`
-	Body      string `json:"body"`
-	Truncated bool   `json:"truncated,omitempty"`
-}
+	"github.com/FireController-FireDevOps/FireController/internal/reviewmodel"
+)
 
-// HostedUnreadComments is a finished Hosted review FireController could not
-// read, with its raw comments for the review agent to record by hand.
-type HostedUnreadComments struct {
-	Status          string                `json:"status"`
-	AttemptID       string                `json:"attempt_id"`
-	AttemptRevision int64                 `json:"attempt_revision"`
-	OperationID     string                `json:"operation_id"`
-	PullNumber      int64                 `json:"pull_number"`
-	Round           int64                 `json:"round"`
-	HeadSHA         string                `json:"head_sha"`
-	Released        bool                  `json:"released"`
-	ReleaseReason   string                `json:"release_reason,omitempty"`
-	Comments        []HostedUnreadComment `json:"comments"`
-	CommentsOmitted int64                 `json:"comments_omitted,omitempty"`
-	NextAction      string                `json:"next_action"`
-}
+type HostedUnreadComment = reviewmodel.HostedUnreadComment
+
+type HostedUnreadComments = reviewmodel.HostedUnreadComments
 
 func ValidateHostedUnreadAttempt(id string) error {
 	if !validReviewOpaqueID(id, "review_attempt_") {
