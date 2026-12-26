@@ -218,6 +218,47 @@ class MachineLockTest(unittest.TestCase):
                 self.assertNotIn(b"must not enter", out)
                 self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
 
+    def test_ctrl_c_while_waiting_for_runner_readiness_stops_owned_turn(self):
+        runner = Path(self.dir.name) / 'runner'
+        heartbeat = Path(self.dir.name) / 'runner-heartbeat'
+        runner.write_text(
+            f'#!{sys.executable}\n'
+            'import signal, time\n'
+            'from pathlib import Path\n'
+            'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+            f'heartbeat = Path({str(heartbeat)!r})\n'
+            'with heartbeat.open("a", buffering=1) as output:\n'
+            '    for _ in range(250):\n'
+            '        output.write("tick\\n"); time.sleep(0.02)\n'
+        )
+        runner.chmod(0o755)
+        self.env['HEAVY_JOB_RUNNER'] = shlex.join([str(runner)])
+        held = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
+            "machine_lock._end_with_parent = lambda: None\n"
+            "machine_lock.CANCEL_GRACE_SECONDS = 0.15\n"
+            "try:\n with machine_lock.held('not-ready'): print('must not enter')\n"
+            "except KeyboardInterrupt: sys.exit(130)"
+        )
+        # Disable Linux's parent-death fallback to exercise the macOS-like
+        # ownership gap: the independently owned runner never announces ready.
+        proc = subprocess.Popen([sys.executable, '-c', held, str(TOOL.parent)], env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(self.cleanup_tool, proc)
+        deadline = time.monotonic() + 5
+        while not heartbeat.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(heartbeat.exists())
+        proc.send_signal(signal.SIGINT)
+        time.sleep(0.05)
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        self.assertEqual(proc.wait(timeout=3), 130)
+        before = heartbeat.read_bytes()
+        time.sleep(0.15)
+        self.assertEqual(heartbeat.read_bytes(), before)
+        self.assertFalse(Path(self.env['FIRECONTROLLER_MACHINE_LOCK_PATH']).with_suffix('.lock.json').exists())
+
     def test_killed_holder_gets_a_separate_termination_deadline(self):
         runner = Path(self.dir.name) / 'runner'
         waiting = Path(self.dir.name) / 'waiting'

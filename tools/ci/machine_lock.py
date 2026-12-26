@@ -138,7 +138,21 @@ def _runner_turn(path):
         return
     with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           preexec_fn=_end_with_parent, start_new_session=True) as turn:
-        if turn.stdout.readline() != b"ready\n":
+        try:
+            readiness = turn.stdout.readline()
+        except BaseException:
+            # The runner is in its own session and may still be queued. Before
+            # Popen.__exit__ can detach or reap its leader, settle that group.
+            # A repeated Ctrl+C must not interrupt the termination grace.
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+            try:
+                with contextlib.suppress(OSError):
+                    turn.stdin.close()
+                _stop_owned(turn, signal.SIGTERM)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            raise
+        if readiness != b"ready\n":
             # A noisy or failed runner has not proved admission. Close its
             # input before waiting: the sentinel may already be in cat.
             turn.stdin.close()

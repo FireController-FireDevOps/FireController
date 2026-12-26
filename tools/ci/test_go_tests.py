@@ -767,6 +767,73 @@ class LocalRunnerSafetyTests(unittest.TestCase):
             log.write_text("\n".join(map(json.dumps, named)) + "\nnot json\n")
             self.assertEqual(GO.retryable_failed_tests(log, package, 1), [])
 
+    def test_failed_tests_retry_in_separate_invocations_and_count_each_call_once(self):
+        from types import SimpleNamespace
+
+        package = P + "internal/fixture"
+        for scenario, names, persistent, cancelled in [
+            ("all flaky", ["TestAlpha", "TestBeta"], set(), False),
+            ("partial recovery", ["TestAlpha", "TestBeta"], {"TestBeta"}, False),
+            ("all persistent", ["TestAlpha", "TestBeta"], {"TestAlpha", "TestBeta"}, False),
+            ("over cap", [f"TestFailure{i}" for i in range(GO.RETRY_MAX_TESTS + 1)], set(), False),
+            ("cancel between retries", ["TestAlpha", "TestBeta"], set(), True),
+        ]:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as d:
+                args = SimpleNamespace(race=False, timeout="1m", cache=True, retry_failed=True, record=False)
+                call = {"package": package, "run": ".", "skip": ["TestBudget"]}
+                logs = Path(d) / "logs"
+                invocations = []
+                interrupted = None
+
+                def event(action, test=None, **fields):
+                    return {"Action": action, "Package": package, **({"Test": test} if test else {}), **fields}
+
+                def run_call(go, selected, race, timeout, log_dir, index, cache=False, env=None, owner=None):
+                    nonlocal interrupted
+                    invocations.append((selected["run"], tuple(selected["skip"]), cache, index))
+                    log = Path(log_dir) / f"{index:04}.json"
+                    if len(invocations) == 1:
+                        rows = [event("start")]
+                        for name in names:
+                            rows.extend([event("run", name), event("output", name, Output=f"initial {name} failed\n"), event("fail", name)])
+                        rows.append(event("fail"))
+                        code = 1
+                    else:
+                        name, = [name for name in names if re.fullmatch(selected["run"], name)]
+                        code = int(name in persistent)
+                        state = "fail" if code else "pass"
+                        rows = [event("start"), event("run", name), event("output", name, Output=f"retry {name} {state}\n"),
+                                event(state, name), event(state)]
+                        if cancelled:
+                            interrupted = 143
+                    log.write_text("\n".join(map(json.dumps, rows)) + "\n")
+                    return code, 0.1, log
+
+                owner = SimpleNamespace(status=lambda: interrupted)
+                output = io.StringIO()
+                with mock.patch.object(GO, "run_call", side_effect=run_call), contextlib.redirect_stdout(output):
+                    result = GO.run_logged("fixture-go", args, 1, [[call]], ["TestBudget"], "fixture", logs, owner=owner)
+                text = output.getvalue()
+                expected_names = [] if len(names) > GO.RETRY_MAX_TESTS else names[:1] if cancelled else names
+                self.assertEqual(invocations, [(".", ("TestBudget",), True, 0)] +
+                                 [(GO.anchored([name]), ("TestBudget",), False, i + 1) for i, name in enumerate(expected_names)])
+                if cancelled:
+                    self.assertEqual(result, 143)
+                    self.assertNotIn("calls passed", text)
+                    continue
+                self.assertEqual(result, int(bool(persistent) or len(names) > GO.RETRY_MAX_TESTS))
+                self.assertNotIn("-1 calls passed", text)
+                for name in expected_names:
+                    self.assertIn(f"{'FAIL ' if name in persistent else 'flaky'} retry internal/fixture {name}", text)
+                if persistent or not expected_names:
+                    self.assertIn("0 calls passed, 1 failed", text)
+                    self.assertIn("initial Test", text)
+                    for name in persistent:
+                        self.assertIn(f"-run {GO.anchored([name])}", text)
+                        self.assertIn(f"retry {name} fail", text)
+                else:
+                    self.assertIn("0 calls passed, 1 flaky (passed on retry), 0 failed", text)
+
     def test_direct_runner_restores_signal_handlers_on_success_and_exception(self):
         import signal
         before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
