@@ -287,7 +287,10 @@ func TestIntegrationQueueRotatesPastTwoHundredOpenPulls(t *testing.T) {
 	for n := int64(1); n <= 201; n++ {
 		queue = append(queue, n)
 	}
-	configureQueue(t, f, 0, queue...)
+	// Publish the full queue without also granting 402 new review plans.
+	// The scan only needs the current pulls and their positions.
+	seedLegacyExecutionConfiguration(t, f, attemptProject, "integration-queue", enrollmentConfiguration(0, queue, []string{"cli", "hosted"}))
+	configureQueue(t, f, 1, queue...)
 	admissionSQL(t, f, `UPDATE review_pull_versions SET state='open',base_ref='main',head_sha=printf('%040d',number) WHERE project_id=?`, attemptProject)
 	t.Cleanup(func() { restacks.mu.Lock(); defer restacks.mu.Unlock(); delete(integrations.next, attemptProject) })
 	for i, want := range []int{200, 1, 200} {
