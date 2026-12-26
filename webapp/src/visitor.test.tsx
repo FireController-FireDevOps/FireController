@@ -79,7 +79,7 @@ function visitOf(parts: VisitorParts): Visit {
   };
 }
 
-function draw(path: string, parts: VisitorParts = all): string {
+function draw(path: string, parts: VisitorParts = all, active = [job('Add offline reading')]): string {
   const client = new QueryClient();
   const key = ['fc', 'visitor-1', 'visitor', 'lantern', ''];
   client.setQueryData([...key, 'worker-inboxes'], {
@@ -93,12 +93,12 @@ function draw(path: string, parts: VisitorParts = all): string {
         questions: 0,
         messages: 0,
         notices: 0,
-        active_jobs: 1,
+        active_jobs: active.length,
       },
     ],
   } satisfies WorkerInboxes);
   client.setQueryData([...key, 'jobs', 'visitor'], {
-    active: [job('Add offline reading')],
+    active,
     blocked: [job('Move the server', 'blocked')],
   });
   client.setQueryData([...key, 'changes'], {
@@ -154,6 +154,11 @@ describe('the pages a visitor gets', () => {
     const html = draw(`${home}/workers/${worker}`);
     for (const text of ['Fern', 'coordinator', '1 active job', 'Add offline reading']) expect(html).toContain(text);
     for (const text of ['Inbox', 'About', 'message']) expect(html).not.toContain(text);
+  });
+  it('shows a worker’s blocked job even without any active jobs', () => {
+    const html = draw(`${home}/workers/${worker}`, all, []);
+    expect(html).toContain('Move the server');
+    expect(html).not.toContain('Add offline reading');
   });
   it('asks for a sign-in on every other page, and on a page that is off', () => {
     for (const path of [

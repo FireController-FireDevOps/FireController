@@ -243,6 +243,7 @@ function OpenJobs({ worker }: { worker?: string }) {
     { title: 'Active', jobs: mine(query.data?.active) },
     { title: 'Blocked', jobs: mine(query.data?.blocked) },
   ].filter(({ jobs }) => jobs.length > 0);
+  if (worker && query.isSuccess && groups.length === 0) return null;
   return (
     <ReadState
       error={query.error}
@@ -301,7 +302,7 @@ function VisitorWorker({ worker, wide }: { worker: WorkerInbox; wide: boolean })
           )}
         </p>
       </div>
-      {worker.active_jobs > 0 && <OpenJobs worker={worker.worker_id} />}
+      <OpenJobs worker={worker.worker_id} />
       <JobList filters={{ status: 'completed', workerID: worker.worker_id }} />
     </>
   );
