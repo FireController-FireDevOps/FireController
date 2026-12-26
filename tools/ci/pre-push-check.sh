@@ -5,7 +5,11 @@
 # Usage: pre-push-check.sh [BASE]   (default: the merge base with origin/develop)
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-base=${1:-$(git merge-base HEAD origin/develop 2>/dev/null || echo HEAD)}
+base=${1:-}
+if [[ -z "$base" ]] && ! base=$(git merge-base HEAD origin/develop 2>/dev/null); then
+    echo 'pre-push: no merge base with origin/develop; fetch origin develop or specify BASE explicitly' >&2
+    exit 1
+fi
 # NUL-separated paths preserve whitespace and non-ASCII file names. Check
 # git's exit status before reading the list so an invalid base cannot pass.
 paths=$(mktemp)

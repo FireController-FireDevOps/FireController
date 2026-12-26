@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 PATTERN = (
-    r"^func (Test|Fuzz)[A-Za-z0-9_]+\(|^ +(async )?def test_"
+    r"^func (Test|Fuzz)[A-Za-z0-9_]+\(|^[[:blank:]]*(async )?def test_"
     r"|^\s*(it|test)(\.each\(.*\)|\.skipIf\(.*\))?\("
 )
 NAME = re.compile(

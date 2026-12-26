@@ -11,20 +11,28 @@ SCRIPT = Path(__file__).resolve().parent / "pre-push-check.sh"
 
 @unittest.skipUnless(shutil.which("gofmt") or shutil.which("go"), "needs Go")
 class PrePushCheckTest(unittest.TestCase):
-    def run_check(self, source, checkout=None, committed=False, filename="a.go", base="HEAD~1"):
+    def run_check(self, source, checkout=None, committed=False, filename="a.go", base="HEAD~1", default_base=None):
         with tempfile.TemporaryDirectory() as root:
-            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
             git = lambda *args: subprocess.run(["git", "--literal-pathspecs", "-C", root, *args], check=True, env=env, capture_output=True)
             git("init", "-q")
             git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
             Path(root, filename).write_text(source)
             git("add", "--", filename)
             git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "change")
+            if default_base == "related":
+                git("update-ref", "refs/remotes/origin/develop", "HEAD~1")
+            elif default_base == "unrelated":
+                other = git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "commit-tree", "HEAD^{tree}", "-m", "unrelated").stdout.strip().decode()
+                git("update-ref", "refs/remotes/origin/develop", other)
             if checkout is not None:
                 Path(root, filename).write_text(checkout)
             if committed:
                 env["PRE_PUSH_COMMITTED"] = "1"
-            return subprocess.run([str(SCRIPT), base], cwd=root, env=env, capture_output=True, text=True)
+            args = [str(SCRIPT)] if base is None else [str(SCRIPT), base]
+            return subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
 
     def test_unformatted_go_fails(self):
         result = self.run_check("package a\nfunc  A(){}\n")
@@ -61,6 +69,19 @@ class PrePushCheckTest(unittest.TestCase):
         result = self.run_check("package a\nfunc  A(){}\n", committed=True, base="does-not-exist")
         self.assertNotEqual(result.returncode, 0)
 
+    def test_default_base_must_be_available_and_related(self):
+        for default_base in (None, "unrelated"):
+            with self.subTest(default_base=default_base):
+                result = self.run_check("package a\n\nfunc A() {}\n", base=None, default_base=default_base)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("fetch origin develop or specify BASE", result.stderr)
+        bad = self.run_check("package a\nfunc  A(){}\n", base=None, default_base="related")
+        self.assertEqual(bad.returncode, 1, bad.stderr)
+        self.assertIn("a.go", bad.stderr)
+        good = self.run_check("package a\n\nfunc A() {}\n", base=None, default_base="related")
+        self.assertEqual(good.returncode, 0, good.stderr)
+
+
 
     def run_hook(self, source, *, ref="refs/heads/topic", missing_base=False, other_commit=False, deletion=False):
         # Invoke the hook against synthetic local refs, without pushing or
@@ -68,7 +89,8 @@ class PrePushCheckTest(unittest.TestCase):
         hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
         zero = "0" * 40
         with tempfile.TemporaryDirectory() as root:
-            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
             git = lambda *args: subprocess.run(["git", "-C", root, *args], check=True, env=env, capture_output=True, text=True)
             git("init", "-q")
             git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")

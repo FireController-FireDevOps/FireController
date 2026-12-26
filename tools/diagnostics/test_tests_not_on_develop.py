@@ -46,6 +46,19 @@ class TestsNotOnDevelopTest(unittest.TestCase):
             "HEAD: 1 tests, 1 not on develop\n  upper case\n",
         )
 
+    def test_python_top_level_and_indented_names(self):
+        self.commit("test_example.py", "def test_added(): pass\n"
+                    "async def test_async_added(): pass\n"
+                    "class TestMethods:\n"
+                    "    def test_method(self): pass\n"
+                    "\tasync def test_tab_method(self): pass\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         "HEAD: 4 tests, 4 not on develop\n"
+                         "  test_added\n  test_async_added\n"
+                         "  test_method\n  test_tab_method\n")
+
     def test_unknown_ref_fails(self):
         self.assertNotEqual(self.run_script("no-such-ref").returncode, 0)
 
