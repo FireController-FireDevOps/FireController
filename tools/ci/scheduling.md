@@ -1,6 +1,6 @@
 # Shared CI scheduling
 
-GitHub groups ordinary CI by event and full ref. A newer source event replaces ordinary queued or running CI for the same PR. Ready-for-review events have a separate group so a draft promotion can qualify the exact revision without cancelling an in-flight ordinary check on the same PR. A push to `main` or `develop` lets the running push finish and replaces any pending push for that branch. Active jobs use GitHub's hosted capacity.
+GitHub groups ordinary CI by event and full ref. A newer source event replaces ordinary queued or running CI for the same PR. Ready-for-review events have a separate group so a draft promotion can qualify the exact revision without cancelling an in-flight ordinary check on the same PR. A push to `main`, `develop` or a `claude/batch-test-*` branch lets the running push finish and replaces any pending push for that branch. Active jobs use GitHub's hosted capacity.
 
 ## Publish a prepared stack
 
@@ -22,7 +22,9 @@ Jobs share no repository-wide lanes. Runs for different PRs and push branches ca
 
 From 7 November to 12 December 2026 every job held one of twenty fixed lanes (`firecontroller-ci-slot-0` to `-19`), capping this repository at twenty concurrent jobs. Fixed assignment made a job wait for the same lane in another run while runners sat free, and the stack PRs and `main` queued behind each other's lanes. Ben removed the cap on `develop` (fecf7ef1f) and this workflow follows.
 
-The front PR into a protected base uses full qualification. Behind it, same-repository stack PRs use light CI: source and browser checks, packaged qualification and Windows smoke, without Go race shards or macOS. A nonprotected stack result never qualifies a protected comparison. Full exact-comparison proof and the protected `validate` check retain their existing controls; there is no descendant proof requirement under this policy.
+The source/browser, race, packaged qualification, container runtime and native families retain independent scheduling after selection. The container runtime check is a fresh requirement on every substantive run. A failed source/browser check can stop the selected long race, budget, smoke and browser smoke steps of its own attempt early through `unless-source-failed.py`; they fail rather than report a successful or cancelled qualification. A failed provider status lookup does not itself stop the test.
+
+The front PR into a protected base uses full qualification. Behind it, same-repository stack PRs use light CI: source and browser checks, packaged qualification, container runtime and Windows smoke, without Go race shards or macOS. A nonprotected stack result never qualifies a protected comparison. Full exact-comparison proof and the protected `validate` check retain their existing controls; there is no descendant proof requirement under this policy.
 
 Reduced stack comparisons report `stack-validate`. After a base-only retarget to a protected branch, synchronize the PR head and require successful full `validate` on that exact comparison. A prior stack result or stale rerun is not sufficient.
 
