@@ -11,13 +11,13 @@ name: Develop contains head
 # from develop.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, closed]
   push:
     branches: [develop]
   workflow_dispatch:
     inputs:
       pull:
-        description: PR number to report on
+        description: PR number requesting a full open-head report
         required: true
         type: string
 
@@ -26,15 +26,18 @@ permissions:
   pull-requests: read
   statuses: write
 
-concurrency:
-  group: develop-contains-head-${{ github.event_name }}-${{ github.event.pull_request.number || inputs.pull || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   contains:
     name: develop-contains-head report
     # Title and body edits cannot change ancestry; only a base retarget can.
-    if: github.event.action != 'edited' || github.event.changes.base != null
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      && (github.event.action != 'edited' || github.event.changes.base != null)
+    # A head status is shared by every open PR at that exact commit. Serialize
+    # eligible scans across event types; the next scan covers all open heads.
+    concurrency:
+      group: develop-contains-head-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -48,5 +51,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          PULL: ${{ github.event.pull_request.number || inputs.pull }}
-        run: python3 -I tools/ci/develop-contains-head.py --repository "$REPOSITORY" ${PULL:+--pull "$PULL"}
+          # The trusted same-repository event supplies an exact fallback head
+          # even if the live open-PR inventory becomes unavailable.
+          TRIGGER_HEAD: ${{ github.event.pull_request.head.sha }}
+          TRIGGER_PULL: ${{ github.event.pull_request.number || inputs.pull }}
+        run: |
+          args=(--repository "$REPOSITORY")
+          if [ -n "$TRIGGER_HEAD" ]; then args+=(--trigger-head "$TRIGGER_HEAD"); fi
+          if [ -n "$TRIGGER_PULL" ]; then args+=(--trigger-pull "$TRIGGER_PULL"); fi
+          python3 -I tools/ci/develop-contains-head.py "${args[@]}"
