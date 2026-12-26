@@ -221,13 +221,13 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 		record, tried := integrations.last[integrationKey(project, p.number, p.head)]
 		restacks.mu.Unlock()
 		tried = tried && record.branch == branch
-		if !tried || record.outcome.Outcome == "failed" {
-			// A failed attempt started nothing, so it reports on its retry.
+		if !tried || record.outcome.Outcome == "failed" || record.outcome.Outcome == "skipped" {
+			// Neither a failure nor a skipped candidate dispatches a report.
 			target.ReportWorkflow = report.Value
 		}
 		if tried {
 			switch record.outcome.Outcome {
-			case "contained", "pushed", "skipped":
+			case "contained", "pushed":
 				// A head the branch took stays taken.
 				continue
 			case "conflict":

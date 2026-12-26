@@ -294,3 +294,28 @@ func TestIntegrationQueueRotatesPastTwoHundredOpenPulls(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegrationRechecksSkippedHead(t *testing.T) {
+	f := newAttemptFixture(t)
+	f.configure(t, attemptProject, "test-capability", 0, false)
+	setFullCISetting(t, f, settingsmodel.IntegrationBranch, "develop")
+	setFullCISetting(t, f, settingsmodel.IntegrationReport, "report.yml")
+	head := strings.Repeat("8", 40)
+	seedOpenPull(t, f, attemptProject, 2, head, "main")
+	t.Cleanup(func() { restacks.mu.Lock(); defer restacks.mu.Unlock(); clear(integrations.last) })
+	f.e.recordIntegration(integrationCandidate{target: IntegrationTarget{ProjectID: attemptProject, PullNumber: 2, Head: head, Branch: "develop"}}, IntegrationOutcome{Outcome: "skipped"})
+	if err := readOnly(t.Context(), f.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, delay := range []time.Duration{0, integrationRetryAfter} {
+			due, err := integrationCandidates(ctx, tx, attemptProject, 1, "test-capability", []int64{2}, time.Now().Add(delay))
+			if err != nil {
+				return err
+			}
+			if delay == 0 && len(due) != 0 || delay > 0 && (len(due) != 1 || due[0].target.ReportWorkflow != "report.yml") {
+				t.Fatalf("after %v: %+v", delay, due)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
