@@ -99,6 +99,25 @@ try {
     ...(process.env.FC_BROWSER_EXECUTABLE ? { executablePath: process.env.FC_BROWSER_EXECUTABLE } : {}),
   });
 
+  // Navigation must release the root form while project discovery is still pending.
+  const login = await browser.newPage();
+  login.setDefaultTimeout(8000);
+  await login.route('**/api/**', (route) => route.fulfill({ status: 404, body: '{}' }));
+  await login.route('**/api/v1/projects?limit=100', () => {});
+  await login.goto('http://127.0.0.1:' + port + '/?signin');
+  const credential = login.locator('#project-credential');
+  await credential.fill('fixture');
+  const discovery = login.waitForRequest((request) => request.url().endsWith('/api/v1/projects?limit=100'));
+  await credential.press('Enter');
+  await discovery;
+  assert.equal(await credential.isDisabled(), true);
+  await login.evaluate(() => {
+    history.pushState({ key: 'other', idx: 1 }, '', '/?signin&other');
+    window.dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+  });
+  await login.locator('#project-credential:enabled').waitFor({ timeout: 2000 });
+  await login.close();
+
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   // An already attempted deployment still reports availability, without

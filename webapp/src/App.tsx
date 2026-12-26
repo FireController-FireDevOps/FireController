@@ -291,7 +291,7 @@ function PrivateApp() {
     };
   }, [detached]);
   const pending = useRef<{ api: Api; controller: AbortController; projectId: string; routeKey: string } | null>(null);
-  const choosing = useRef<AbortController | null>(null);
+  const choosing = useRef<{ controller: AbortController; routeKey: string } | null>(null);
   const saved = useRef<BrowserSessionBinding | null>(null);
   const [resumable, setResumable] = useState<BrowserSessionBinding | null>(null);
   const [reconnect, setReconnect] = useState(0);
@@ -311,7 +311,7 @@ function PrivateApp() {
   // and 'none' leaves the cookie for other tabs and later adoption.
   const clear = useCallback(
     (message = '', end: 'tab' | 'everywhere' | 'none' = 'tab', serverConfirmed = false, retainActions = false) => {
-      choosing.current?.abort();
+      choosing.current?.controller.abort();
       choosing.current = null;
       switching.current?.controller.abort();
       switching.current?.api.close();
@@ -383,7 +383,8 @@ function PrivateApp() {
   useEffect(() => {
     if (current.current && !projectMatches(current.current.project, routeProject))
       clear('Connect to open this project.', 'none');
-    if (pending.current && location.key !== pending.current.routeKey) clear('Connect to open this project.', 'none');
+    const attempt = choosing.current ?? pending.current;
+    if (attempt && location.key !== attempt.routeKey) clear('Connect to open this project.', 'none');
     if (switching.current && location.key !== switching.current.routeKey) {
       switching.current.controller.abort();
       switching.current.api.close();
@@ -396,6 +397,8 @@ function PrivateApp() {
   }, [routeProject]);
   useEffect(
     () => () => {
+      choosing.current?.controller.abort();
+      choosing.current = null;
       switching.current?.controller.abort();
       switching.current?.api.close();
       switching.current = null;
@@ -479,15 +482,15 @@ function PrivateApp() {
       // The root sign-in has no project: open the credential's first one.
       const controller = new AbortController();
       const routeKey = route.current.key;
-      choosing.current = controller;
+      choosing.current = { controller, routeKey };
       setConnecting(true);
       try {
         const first = await Api.firstProject(token ?? '', controller.signal);
-        if (choosing.current !== controller || route.current.key !== routeKey) return;
+        if (choosing.current?.controller !== controller || route.current.key !== routeKey) return;
         choosing.current = null;
         await connect(first, token);
       } catch (error) {
-        if (choosing.current === controller) {
+        if (choosing.current?.controller === controller) {
           choosing.current = null;
           setConnecting(false);
           setNotice(errorText(error));
