@@ -72,3 +72,53 @@ func TestProjectManagementScopeCannotEscapeOrSurviveDowngrade(t *testing.T) {
 		t.Fatal("copied project scope escaped management boundary", err)
 	}
 }
+
+func TestDeleteProjectRowsMatchesWholeForeignKeys(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tx, err := s.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// Two different attempts can release identical capture bytes.
+	for _, q := range []string{
+		`INSERT INTO projects VALUES('one','One',1,'owner/one'),('two','Two',2,'owner/two')`,
+		`INSERT INTO review_execution_config SELECT id,1,'{}' FROM projects`,
+		`INSERT INTO review_operations(id,project_id,actor_id,worker_id,configuration_revision,pull_number,channel,head_sha,state,revision,reason,attempt_id,created_at,updated_at)
+		 SELECT 'op-'||id,id,'actor','worker',1,1,'hosted','head','done',1,'','attempt-'||id,'now','now' FROM projects`,
+		`INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id)
+		 SELECT attempt_id,id,project_id,'hosted','account','done',1,'{}','','' FROM review_operations`,
+		`INSERT INTO review_hosted_observations SELECT 'obs-'||id,project_id,id,operation_id,1,'shared',1,'{}' FROM review_execution_attempts`,
+		`INSERT INTO review_hosted_capture_releases SELECT attempt_id,capture_sha256,'now' FROM review_hosted_observations`,
+		// Exercise schema discovery on a new table with two independent keys to the same parent.
+		`CREATE TABLE extra_links (src TEXT, src_rev INTEGER, dst TEXT, dst_rev INTEGER,
+		 FOREIGN KEY(src,src_rev) REFERENCES review_execution_config(project_id,revision),
+		 FOREIGN KEY(dst,dst_rev) REFERENCES review_execution_config(project_id,revision))`,
+		`INSERT INTO extra_links VALUES ('one',1,'two',1),('two',1,'one',1),('two',1,'two',1)`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if _, err := DeleteProjectRows(ctx, tx, "one", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`SELECT count(*)=1 AND min(id)='two' FROM projects`,
+		`SELECT count(*)=1 AND min(attempt_id)='attempt-two' FROM review_hosted_capture_releases`,
+		`SELECT count(*)=1 AND min(src)='two' AND min(dst)='two' FROM extra_links`,
+	} {
+		var ok bool
+		if err := s.DB().QueryRowContext(ctx, q).Scan(&ok); err != nil || !ok {
+			t.Errorf("wrong survivors for %s: ok=%t err=%v", q, ok, err)
+		}
+	}
+}

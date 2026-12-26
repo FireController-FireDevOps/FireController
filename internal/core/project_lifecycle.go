@@ -290,35 +290,24 @@ func DeleteProjectRows(ctx context.Context, tx *sql.Tx, project, keepCredential 
 		removed += n
 		return nil
 	}
-	// Children without a project column go first, while their parents exist.
-	// Repeat so a chain of such tables empties from the bottom up.
-	for pass := 0; pass < 4; pass++ {
-		for _, table := range tables {
-			if scoped[table] || table == "projects" || table == "credentials" || table == "metadata" {
+	// All referenced project-scoped rows still exist here. Delete each
+	// unscoped child only when its entire key matches one of those rows.
+	for _, table := range tables {
+		if scoped[table] || table == "projects" || table == "credentials" || table == "metadata" {
+			continue
+		}
+		keys, err := projectChildKeys(ctx, tx, table)
+		if err != nil {
+			return 0, err
+		}
+		for _, key := range keys {
+			if !scoped[key.parent] {
 				continue
 			}
-			fks, err := tx.QueryContext(ctx, `SELECT "table","from","to" FROM pragma_foreign_key_list(?)`, table)
-			if err != nil {
-				return 0, storageError(err)
-			}
-			type fk struct{ parent, from, to string }
-			var list []fk
-			for fks.Next() {
-				var f fk
-				if err = fks.Scan(&f.parent, &f.from, &f.to); err != nil {
-					fks.Close()
-					return 0, storageError(err)
-				}
-				list = append(list, f)
-			}
-			fks.Close()
-			for _, f := range list {
-				if !scoped[f.parent] || f.to == "" {
-					continue
-				}
-				if err = exec(`DELETE FROM `+quoteIdent(table)+` WHERE `+quoteIdent(f.from)+` IN (SELECT `+quoteIdent(f.to)+` FROM `+quoteIdent(f.parent)+` WHERE project_id=?)`, project); err != nil {
-					return 0, err
-				}
+			query := `DELETE FROM ` + quoteIdent(table) + ` WHERE (` + strings.Join(key.from, ",") +
+				`) IN (SELECT ` + strings.Join(key.to, ",") + ` FROM ` + quoteIdent(key.parent) + ` WHERE project_id=?)`
+			if err = exec(query, project); err != nil {
+				return 0, err
 			}
 		}
 	}
@@ -348,6 +337,41 @@ func DeleteProjectRows(ctx context.Context, tx *sql.Tx, project, keepCredential 
 		}
 	}
 	return removed, nil
+}
+
+type projectChildKey struct {
+	parent   string
+	from, to []string
+}
+
+// SQLite reports one row per column. The id distinguishes even two keys
+// referencing the same table, and seq pairs their columns in declaration order.
+func projectChildKeys(ctx context.Context, tx *sql.Tx, table string) ([]projectChildKey, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,"table","from","to" FROM pragma_foreign_key_list(?) ORDER BY id,seq`, table)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	defer rows.Close()
+	var keys []projectChildKey
+	var lastID int
+	for rows.Next() {
+		var id int
+		var parent, from, to string
+		if err := rows.Scan(&id, &parent, &from, &to); err != nil {
+			return nil, storageError(err)
+		}
+		if len(keys) == 0 || lastID != id {
+			keys = append(keys, projectChildKey{parent: parent})
+			lastID = id
+		}
+		key := &keys[len(keys)-1]
+		key.from = append(key.from, quoteIdent(from))
+		key.to = append(key.to, quoteIdent(to))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, storageError(err)
+	}
+	return keys, nil
 }
 
 func listStrings(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
