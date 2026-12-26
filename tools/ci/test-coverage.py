@@ -12,6 +12,7 @@ checked here.
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import re
 import shlex
@@ -22,9 +23,6 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 SKIPS = 'tools/ci/test-coverage-skips.txt'
 TEST_FILE = re.compile(r'(^|/)test_[^/]*\.py$')
-# Matches both `discover -s DIR -p 'PAT'` and the list form
-# `"discover", "-s", "DIR", "-p", "PAT"` used inside python -c.
-DISCOVER = re.compile(r'''discover['",\s]+-s['",\s]+([^'",\s]+)['",\s]+-p['",\s]+([^'",\s]+)''')
 
 
 def tracked(root: Path) -> list[str]:
@@ -157,6 +155,94 @@ def make_recipes(text: str) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
     return dependencies, recipes
 
 
+def discovery_args(words: list[str]) -> list[tuple[str, str]]:
+    """Only the supported complete discovery invocation covers a file."""
+    if len(words) == 7 and words[:4] == ['-m', 'unittest', 'discover', '-s'] and words[5] == '-p':
+        return [(words[4].rstrip('/'), words[6])]
+    return []
+
+
+def python_list_discovery(source: str) -> list[tuple[str, str]]:
+    """Recognize direct subprocess.run([...]) statements in a Python command."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    found = []
+    for statement in tree.body:
+        if not isinstance(statement, (ast.Expr, ast.Assign)):
+            continue
+        value = statement.value
+        # The deploy fixture retains its subprocess return code explicitly.
+        if isinstance(value, ast.Attribute) and value.attr == 'returncode':
+            value = value.value
+        if (not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute)
+                or not isinstance(value.func.value, ast.Name) or value.func.value.id != 'subprocess'
+                or value.func.attr != 'run' or not value.args or not isinstance(value.args[0], ast.List)):
+            continue
+        items = value.args[0].elts
+        if (not items or not isinstance(items[0], ast.Attribute) or items[0].attr != 'executable'
+                or not isinstance(items[0].value, ast.Name) or items[0].value.id != 'sys'
+                or not all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items[1:])):
+            continue
+        found.extend(discovery_args([item.value for item in items[1:]]))
+    return found
+
+
+def shell_segments(line: str) -> list[str]:
+    """Split conventional shell command separators outside quotes/escapes."""
+    segments = []
+    start = 0
+    quote = None
+    escaped = False
+    for i, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if char == '\\' and quote != "'":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+        elif char in ';&|':
+            segments.append(line[start:i])
+            start = i + 1
+        elif char == '#' and (i == start or line[i - 1].isspace()):
+            return [*segments, line[start:i]]
+    return [*segments, line[start:]]
+
+
+def discovery_commands(command: str) -> list[tuple[str, str]]:
+    """Find literal executable discovery commands, not printed examples."""
+    found = []
+    for line in command.replace('\\\n', ' ').splitlines():
+        for segment in shell_segments(line.lstrip('@+-')):
+            try:
+                words = shlex.split(segment)
+            except ValueError:
+                continue
+            while words and (ASSIGNMENT.match(words[0]) or words[0] in ('env', 'then', 'do')):
+                words.pop(0)
+            if not words or words[0] not in ('python', 'python3'):
+                continue
+            args = words[1:]
+            while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
+                args = args[1:]
+            if args[:2] == ['tools/ci/unless-source-failed.py', '--'] and args[2:3] in (['python'], ['python3']):
+                args = args[3:]
+                while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
+                    args = args[1:]
+            if len(args) == 2 and args[0] == '-c':
+                found.extend(python_list_discovery(args[1]))
+            else:
+                found.extend(discovery_args(args))
+    return found
+
+
 def discover_lines(root: Path, files: list[str]) -> list[tuple[str, str]]:
     commands = []
     for path in files:
@@ -175,7 +261,7 @@ def discover_lines(root: Path, files: list[str]) -> list[tuple[str, str]]:
             for command in recipes.get(target, ()):
                 commands.append(command)
                 pending.update(make_goals(command, recursive=True))
-    return [(m.group(1).rstrip('/'), m.group(2)) for command in commands for m in DISCOVER.finditer(command)]
+    return [pair for command in commands for pair in discovery_commands(command)]
 
 
 def covered(path: str, lines: list[tuple[str, str]]) -> bool:

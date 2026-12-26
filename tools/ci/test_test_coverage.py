@@ -45,6 +45,31 @@ class TestCoverage(unittest.TestCase):
         root = self.repo({'.github/workflows/w.yml': "run: python3 -m unittest discover -s tools/a -p 'test_x*.py'\n", 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
 
+    def test_printed_discovery_is_not_a_command(self):
+        root = self.repo({
+            'Makefile': "check:\n\techo python3 -m unittest discover -s tools/a -p 'test_*.py'\n",
+            '.github/workflows/w.yml': "run: make check\n",
+            'tools/a/test_x.py': '',
+        })
+        self.assertEqual(len(coverage.check(root)), 1)
+        for command in (
+            "echo 'python3 -m unittest discover -s tools/a -p test_*.py'",
+            "echo '&&' python3 -m unittest discover -s tools/a -p 'test_*.py'",
+            r"echo \; python3 -m unittest discover -s tools/a -p 'test_*.py'",
+            "echo ignored # ; python3 -m unittest discover -s tools/a -p 'test_*.py'",
+            "python3 -c 'print([\"discover\", \"-s\", \"tools/a\", \"-p\", \"test_*.py\"])'",
+        ):
+            with self.subTest(command=command):
+                (root / '.github/workflows/w.yml').write_text('run: ' + command + '\n')
+                self.assertEqual(len(coverage.check(root)), 1)
+
+    def test_executable_discovery_after_shell_setup_and_list_assignment(self):
+        make = "check:\n\tumask 022 && python3 -B -m unittest discover -s 'tools/a' -p 'test_one.py'\n"
+        make += "\tumask 022 && python3 -c 'import subprocess, sys; code = subprocess.run([sys.executable, \"-m\", \"unittest\", \"discover\", \"-s\", \"tools/a\", \"-p\", \"test_two.py\"]).returncode; sys.exit(code)'\n"
+        root = self.repo({'Makefile': make, '.github/workflows/w.yml': 'run: make check\n',
+                          'tools/a/test_one.py': '', 'tools/a/test_two.py': ''})
+        self.assertEqual(coverage.check(root), [])
+
     def test_commented_discovery_does_not_count(self):
         root = self.repo({
             'Makefile': "# python3 -m unittest discover -s tools/a -p 'test_*.py'\n",

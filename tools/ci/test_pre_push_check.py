@@ -124,10 +124,18 @@ class PrePushCheckTest(unittest.TestCase):
             git("add", "a.go")
             git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "change")
             head = git("rev-parse", "HEAD").stdout.strip()
+            if other_commit:
+                # The pushed ref really contains the unformatted source,
+                # while the checkout contains a subsequent formatted commit.
+                git("update-ref", "refs/heads/topic", head)
+                Path(root, "a.go").write_text("package a\n\nfunc A() {}\n")
+                git("add", "a.go")
+                git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-qm", "formatted checkout")
             checker = Path(root, "tools", "ci", SCRIPT.name)
             checker.parent.mkdir(parents=True)
             shutil.copy2(SCRIPT, checker)
-            local = zero if deletion else (base if other_commit else head)
+            local = zero if deletion else head
             return subprocess.run(
                 [str(hook), "origin", "unused-local-only"], cwd=root, env=env,
                 input=f"refs/heads/topic {local} {ref} {zero}\n",
@@ -144,14 +152,16 @@ class PrePushCheckTest(unittest.TestCase):
         self.assertEqual(missing.returncode, 1, missing.stderr)
         self.assertIn("no merge base", missing.stderr)
 
-    def test_hook_develop_requires_exact_checkout_but_deletion_has_no_source(self):
+    def test_hook_every_push_requires_exact_checkout_but_deletion_has_no_source(self):
         source = "package a\nfunc  A(){}\n"
-        mismatch = self.run_hook(source, ref="refs/heads/develop", other_commit=True)
-        self.assertEqual(mismatch.returncode, 1, mismatch.stderr)
-        self.assertIn("check out", mismatch.stderr)
-        unrelated = self.run_hook(source, other_commit=True, missing_base=True)
-        self.assertEqual(unrelated.returncode, 0, unrelated.stderr)
-        deleted = self.run_hook(source, deletion=True, missing_base=True)
+        for ref in ("refs/heads/develop", "refs/heads/topic", "refs/tags/test"):
+            for missing_base in (False, True):
+                with self.subTest(ref=ref, missing_base=missing_base):
+                    mismatch = self.run_hook(source, ref=ref, other_commit=True, missing_base=missing_base)
+                    self.assertEqual(mismatch.returncode, 1, mismatch.stderr)
+                    self.assertIn("check out", mismatch.stderr)
+                    self.assertIn(ref, mismatch.stderr)
+        deleted = self.run_hook(source, deletion=True, missing_base=True, other_commit=True)
         self.assertEqual(deleted.returncode, 0, deleted.stderr)
 
 

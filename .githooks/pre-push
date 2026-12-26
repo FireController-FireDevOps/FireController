@@ -8,12 +8,10 @@ status=0
 while read -r local_ref local_sha remote_ref remote_sha; do
     [[ "$local_sha" == "$zero" ]] && continue # a delete pushes no files
     # The checks read files from the checkout, so they can vouch only for the
-    # checked-out commit. Develop must be pushed from its checkout.
+    # checked-out commit. Every non-deletion needs that exact checkout.
     if [[ "$(git rev-parse HEAD)" != "$local_sha" ]]; then
-        if [[ "$remote_ref" == refs/heads/develop ]]; then
-            echo "pre-push: check out $local_ref before pushing it to develop, so its files can be checked" >&2
-            status=1
-        fi
+        echo "pre-push: check out $local_ref before pushing it to $remote_ref, so its files can be checked" >&2
+        status=1
         continue
     fi
     if [[ "$remote_sha" == "$zero" ]] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
