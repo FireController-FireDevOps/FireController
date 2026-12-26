@@ -172,7 +172,7 @@ func (c *Client) ReviewFindingRoute(ctx context.Context, id string) (ReviewRoute
 		return ReviewRouteDetail{}, validation()
 	}
 	var value ReviewRouteDetail
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "routes", id), nil, true, "", nil, http.StatusOK, false, &value, 256<<10, decodeReviewResponse); err != nil {
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("reviews", "routes", id), nil, true, "", nil, http.StatusOK, false, &value, 6*reviewprovider.MaxFindingDetailBytes+(256<<10), decodeReviewResponse); err != nil {
 		return ReviewRouteDetail{}, err
 	}
 	if value.Entry != nil {

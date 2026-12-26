@@ -218,7 +218,7 @@ func TestReviewRoutesClientMutationReceiptsAndUnknownNoRetry(t *testing.T) {
 
 func TestReviewRoutesClientEscapedFullDetailWithinBound(t *testing.T) {
 	v := sampleRouteDetail()
-	v.SourceFinding.Detail = strings.Repeat("<", 16<<10)
+	v.SourceFinding.Detail = strings.Repeat("<", 1<<20)
 	v.Route.RoutingReason = strings.Repeat("<", 2048)
 	v.Route.Disposition = "accepted"
 	v.Route.Revision = 3
@@ -229,7 +229,7 @@ func TestReviewRoutesClientEscapedFullDetailWithinBound(t *testing.T) {
 	v.Route.ProofNote = strings.Repeat("<", 2048)
 	v.Route.FixedAt = v.Route.UpdatedAt
 	encoded, _ := json.Marshal(v)
-	if len(encoded) <= 64<<10 || len(encoded) > 256<<10 {
+	if len(encoded) <= 6<<20 || len(encoded) > (6<<20)+(256<<10) {
 		t.Fatal("fixture does not exercise valid escaped detail budget", len(encoded))
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
