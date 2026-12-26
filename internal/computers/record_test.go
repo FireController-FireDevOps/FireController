@@ -297,7 +297,7 @@ func TestNewEpisodeSupersedesPendingRecovery(t *testing.T) {
 		t.Fatalf("expected only the new hold, got %+v", r.Pending)
 	}
 	for _, ask := range r.Pending {
-		if strings.Contains(ask.Text, "recovered") {
+		if !strings.Contains(ask.Text, "don't start anything heavy") {
 			t.Fatalf("stale recovery: %+v", ask)
 		}
 	}
