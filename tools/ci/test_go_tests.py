@@ -309,6 +309,13 @@ class PlanTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def setUp(self):
+        # Scope and shallow-worktree routines issue Git commands in-process.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        patcher = mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_pr_race_uses_direct_owners_in_both_trees_and_falls_back_when_unknown(self):
         prefix = GO.MODULE + "/"
         core, client, daemon, tool = (prefix + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
@@ -765,6 +772,19 @@ class LocalRunnerSafetyTests(unittest.TestCase):
                 GO.run_shard("unused", [], logs)
             self.assertEqual(old.read_text(), "old run evidence")
 
+    def test_direct_owned_completion_reaps_darwin_zombie_group(self):
+        import errno
+        import machine_lock
+        import signal
+        child = mock.Mock(pid=1234, returncode=None)
+        child.wait.return_value = 7
+        owner = GO.LocalRunOwner(machine_lock, inherited=False)
+        with mock.patch.object(machine_lock.sys, "platform", "darwin"), mock.patch.object(GO.subprocess, "Popen", return_value=child) as spawn, mock.patch.object(machine_lock, "_child_completion", return_value=contextlib.nullcontext(lambda: True)), mock.patch.object(machine_lock.os, "killpg", side_effect=PermissionError(errno.EPERM, "not permitted")) as kill, mock.patch.object(machine_lock.subprocess, "check_output", return_value="1234 1234 Z\n"):
+            self.assertEqual(owner.run(["fixture"]), 7)
+        spawn.assert_called_once_with(["fixture"], cwd=ROOT, start_new_session=True)
+        kill.assert_called_once_with(1234, signal.SIGKILL)
+        child.wait.assert_called_once_with()
+
     def test_fixed_dispatch_equivalent_equals_and_separated_options(self):
         module = GO.MODULE + "/internal/core"
         fixed = [
@@ -774,6 +794,9 @@ class LocalRunnerSafetyTests(unittest.TestCase):
             ("record", "logs", "--run-id", "123"),
             ("plan", "--shard=0", "--packages=" + module),
             ("plan", "--shard", "0", "--packages", module),
+            ("plan", "--shard", "0"),
+            ("plan", "--shards=12", "--shard=0"),
+            ("plan", "--shards", "2", "--shard", "0", "--packages", module),
         ]
         for args in fixed:
             with self.subTest(args=args), mock.patch.object(sys, "argv", ["go-tests.py", *args]), mock.patch.object(GO, "ci_main", return_value=73) as run:
@@ -786,6 +809,8 @@ class LocalRunnerSafetyTests(unittest.TestCase):
             ("plan", "--shard=0", "--jobs=2"),
             ("plan", "--shard=0", "--run=TestOne"),
             ("plan", "--shard=0", "--slow-seconds=5"),
+            ("plan", "--shards", "2", "--shard", "0"),
+            ("plan", "--shards=2", "--shard=0"),
         ]:
             with self.subTest(args=args):
                 self.assertFalse(GO.is_fixed_ci_command(args))
@@ -826,10 +851,13 @@ with open({str(calls)!r}, "a") as log:
     log.write(("build" if build else "worker") + "\n")
 if build != {mode == "build"!r}:
     sys.exit(0)
-p = subprocess.Popen([sys.executable, "-c", "import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); Path({str(grandchild)!r}).write_text(str(os.getpid())); time.sleep(12)"])
+p = subprocess.Popen([sys.executable, "-c", "import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready=Path({str(grandchild)!r}); pending=ready.with_suffix('.tmp'); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(12)"])
 while not Path({str(grandchild)!r}).exists():
     time.sleep(.01)
-Path({str(ready)!r}).write_text(json.dumps([os.getpid(), os.getpgid(0), p.pid]))
+ready = Path({str(ready)!r})
+ready_temp = ready.with_suffix(".tmp")
+ready_temp.write_text(json.dumps([os.getpid(), os.getpgid(0), p.pid]))
+ready_temp.replace(ready)
 time.sleep(12)
 """)
             fake.chmod(0o700)
@@ -915,7 +943,7 @@ class RunEndToEndTests(unittest.TestCase):
         self.out = self.root / "out"
         self.out.mkdir()
         env = {"FIRECONTROLLER_MACHINE_LOCK": "off", "FC_FIXTURE_TMP_OUT": str(self.out), "GO": GO_BIN, "GOFLAGS": "-mod=mod"}
-        env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI"}
+        env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI" and not k.startswith("GIT_")}
         for patcher in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(GO, "ROOT", self.module),
                         mock.patch.object(GO, "PREFIX", "example.com/fixture/"), mock.patch.object(GO, "SHM", self.shm),
                         mock.patch.object(GO, "SHM_MIN_FREE", 0), mock.patch.object(GO, "clean_stale_temp", lambda *a, **k: 0)):
@@ -948,6 +976,14 @@ class RunEndToEndTests(unittest.TestCase):
         self.assertIn("1 calls passed, 1 failed", output)
         self.assertNotEqual(Path((self.out / "pass").read_text()).parent.parent, self.shm)
         self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_explicit_nonfixed_shard_count_reaches_local_planner(self):
+        # No local-only option may accidentally make this test pass dispatch.
+        code, output = self.main("plan", "--shards", "2", "--shard", "0")
+        self.assertEqual(code, 0, output)
+        self.assertIn("worker 0:", output)
+        self.assertRegex(output, r"(?:pass|fail) run=\.")
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_plan_lists_calls_without_running(self):
         code, output = self.main("plan", "--no-race", "--jobs", "1", "--packages", "./...")

@@ -554,6 +554,7 @@ def is_fixed_ci_command(argv):
             command == "record" and "--run-id" in options or
             command == "plan" and "--shard" in options and
             ("--packages" not in options or options["--packages"].startswith(MODULE)) and
+            ("--packages" in options or options.get("--shards", str(SHARDS)) == str(SHARDS)) and
             not options.keys() & {"--jobs", "--race", "--no-race", "--run", "--skip", "--durations",
                                   "--changed-since", "--predeploy-base", "--slow-seconds"})
 
@@ -711,8 +712,7 @@ class LocalRunOwner:
         # The leader is still unreaped. A normal Go command waits for its
         # children, but do not let a leftover process in this exact owned
         # group survive completion or a signal racing the final reap.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
+        self.machine_lock._signal_owned_group(child, signal.SIGKILL, leader_exited=True)
         return child.wait()
 
 

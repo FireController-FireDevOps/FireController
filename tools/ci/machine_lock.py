@@ -20,6 +20,7 @@ before this lock, never after it, so the two cannot block each other.
 """
 import contextlib
 import ctypes
+import errno
 import fcntl
 import json
 import os
@@ -230,16 +231,59 @@ def _child_completion(pid):
             yield lambda: bool(queue.control(None, 1, 0))
 
 
-def _stop_owned(child, signum):
-    with contextlib.suppress(ProcessLookupError):
+def _darwin_group_only_zombies(pid):
+    """Prove the unreaped leader's group has no live processes after EPERM."""
+    try:
+        listing = subprocess.check_output(["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+        leader = False
+        for line in listing.splitlines():
+            if not line.strip():
+                continue
+            process, group, state = line.split()
+            process, group = int(process), int(group)
+            if group != pid:
+                continue
+            if not state.startswith("Z"):
+                return False
+            if process == pid:
+                leader = True
+        # Do not infer an empty or unreadable process listing proves exit.
+        return leader
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+def _signal_owned_group(child, signum, *, leader_exited=False):
+    """Signal only an unreaped owned group, tolerating Darwin zombie EPERM."""
+    if child.returncode is not None:
+        raise RuntimeError("cannot signal a reaped owned group")
+    try:
         os.killpg(child.pid, signum)
+    except ProcessLookupError:
+        pass
+    except PermissionError as error:
+        # Darwin can return EPERM when only zombies remain. A live leader or
+        # any live member must still surface the actual signaling failure.
+        if error.errno != errno.EPERM or sys.platform != "darwin" or child.returncode is not None:
+            raise
+        if not leader_exited:
+            try:
+                with _child_completion(child.pid) as ended:
+                    leader_exited = ended()
+            except OSError:
+                raise error
+        if not leader_exited or not _darwin_group_only_zombies(child.pid):
+            raise
+
+
+def _stop_owned(child, signum):
+    _signal_owned_group(child, signum)
     # The leader may finish before the rest of its workload. Keep its PID
     # reserved throughout grace and the final group signal.
     grace_end = time.monotonic() + CANCEL_GRACE_SECONDS
     while (remaining := grace_end - time.monotonic()) > 0:
         time.sleep(remaining)
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(child.pid, signal.SIGKILL)
+    _signal_owned_group(child, signal.SIGKILL)
     child.wait()
 
 

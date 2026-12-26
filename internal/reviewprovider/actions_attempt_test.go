@@ -692,6 +692,7 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 		{"timed out on a machine", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{map[string]any{"name": "Build"}}}, false},
 		{"stopped between machine and first step", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{}}, false},
 		{"steps not given", map[string]any{"conclusion": "cancelled"}, false},
+		{"steps null", map[string]any{"conclusion": "cancelled", "runner_id": nil, "steps": nil}, false},
 		{"failed", map[string]any{"conclusion": "failure", "runner_id": 0, "steps": []any{}}, false},
 		// GitHub's reply for a job no machine took has null runner fields (23 Dec 2026).
 		{"never got a machine, runner null", map[string]any{"conclusion": "cancelled", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}}, true},
@@ -712,6 +713,76 @@ func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
 		if err != nil || got.State != "complete" || len(got.Jobs) != 1 || got.Jobs[0].NoRunner != tc.want {
 			t.Errorf("%s: %+v, %v", tc.name, got, err)
 		}
+	}
+}
+
+// The raw wire may contain JSON whitespace inside an empty steps array.
+// Missing, null, non-array and non-empty steps are not positive evidence.
+func TestActionsJobNoRunnerRequiresExplicitEmptyArray(t *testing.T) {
+	job := actionsJobFixture(70)
+	job["conclusion"], job["runner_id"] = "cancelled", nil
+	wire, err := json.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := githubActionsRun{ID: 50, HeadSHA: actionsHead, RunAttempt: 2}
+	for _, tc := range []struct {
+		name, steps string
+		want        bool
+	}{
+		{"empty", `,"steps":[]`, true},
+		{"whitespace empty", ",\"steps\":[ \t\n ]", true},
+		{"missing", "", false},
+		{"null", `,"steps":null`, false},
+		{"object", `,"steps":{}`, false},
+		{"string", `,"steps":"[]"`, false},
+		{"nonempty", `,"steps":[null]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(strings.TrimSuffix(string(wire), "}") + tc.steps + "}")
+			var raw githubActionsJob
+			if err := decodeProviderJSON(body, &raw); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := normalizeActionsJob(raw, "owner/repo", run, false)
+			if !ok || got.NoRunner != tc.want {
+				t.Fatalf("NoRunner = %t, want %t (accepted=%t)", got.NoRunner, tc.want, ok)
+			}
+		})
+	}
+}
+
+func TestJobsWithoutMachineRequiresKnownLateSummary(t *testing.T) {
+	ended := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
+	passed := ActionsJob{Name: "Build", Conclusion: "success", CompletedAt: ended}
+	lost := ActionsJob{Name: "Native smoke (macos-latest)", Conclusion: "cancelled", NoRunner: true,
+		CompletedAt: ended.Add(-time.Minute)}
+	late := func(name string) ActionsJob {
+		return ActionsJob{Name: name, Conclusion: "failure", StartedAt: ended.Add(time.Minute)}
+	}
+	early := late("validate")
+	early.StartedAt = ended.Add(-time.Minute)
+	for _, tc := range []struct {
+		name  string
+		extra []ActionsJob
+		want  bool
+	}{
+		{"missing machine alone", nil, true},
+		{"validate summary", []ActionsJob{late("validate")}, true},
+		{"stack summary", []ActionsJob{late("stack-validate")}, true},
+		{"unrelated late test", []ActionsJob{late("End-to-end tests")}, false},
+		{"not exact summary name", []ActionsJob{late("Validate")}, false},
+		{"early summary", []ActionsJob{early}, false},
+		{"two failed summaries", []ActionsJob{late("validate"), late("stack-validate")}, false},
+		{"summary plus real failed test", []ActionsJob{late("validate"), late("End-to-end tests")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := ActionsAttempt{Jobs: append([]ActionsJob{passed, lost}, tc.extra...)}
+			got := a.JobsWithoutMachine()
+			if tc.want && (len(got) != 1 || got[0] != lost.Name) || !tc.want && got != nil {
+				t.Fatalf("missing machines = %v, want classified=%t", got, tc.want)
+			}
+		})
 	}
 }
 

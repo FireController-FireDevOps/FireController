@@ -11,7 +11,7 @@ name: Develop contains head
 # from develop.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, closed]
   push:
     branches: [develop]
   workflow_dispatch:
@@ -51,4 +51,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-        run: python3 -I tools/ci/develop-contains-head.py --repository "$REPOSITORY"
+          # The trusted same-repository event supplies an exact fallback head
+          # even if the live open-PR inventory becomes unavailable.
+          TRIGGER_HEAD: ${{ github.event.pull_request.head.sha }}
+          TRIGGER_PULL: ${{ github.event.pull_request.number || inputs.pull }}
+        run: |
+          args=(--repository "$REPOSITORY")
+          if [ -n "$TRIGGER_HEAD" ]; then args+=(--trigger-head "$TRIGGER_HEAD"); fi
+          if [ -n "$TRIGGER_PULL" ]; then args+=(--trigger-pull "$TRIGGER_PULL"); fi
+          python3 -I tools/ci/develop-contains-head.py "${args[@]}"

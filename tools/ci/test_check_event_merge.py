@@ -10,9 +10,13 @@ SCRIPT = Path(__file__).resolve().parent / "check-event-merge.sh"
 REFUSED = "use a fresh PR event"
 
 
+def git_environment():
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def git(root, *args, env=None):
     return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True,
-                          env=env).stdout.strip()
+                          env=git_environment() if env is None else env).stdout.strip()
 
 
 @unittest.skipUnless(shutil.which("git"), "git is required")
@@ -25,7 +29,7 @@ class TestCheckEventMerge(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+        self.env = dict(git_environment(), GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
                         GIT_AUTHOR_DATE="2026-12-23T00:00:00Z", GIT_COMMITTER_DATE="2026-12-23T00:00:00Z")
         git(self.repo, "init", "-q", env=self.env)

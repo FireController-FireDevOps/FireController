@@ -9,11 +9,13 @@ import subprocess
 import sys
 
 PATTERN = (
-    r"^func (Test|Fuzz)[A-Za-z0-9_]+\(|^ +(async )?def test_"
+    r"^func (Test|Fuzz)[A-Za-z0-9_]*\(|^[[:blank:]]*(async )?def test_"
     r"|^\s*(it|test)(\.each\(.*\)|\.skipIf\(.*\))?\("
 )
+# Keep raw title spelling while scanning an escaped character as one unit.
+# A matching quote ends the literal only when it is not escaped.
 NAME = re.compile(
-    r"func (\w+)\(|def (test_\w+)|(?:it|test)(?:\.\w+\(.*?\))?\((['\"`])(.+?)\3"
+    r"func (\w+)\(|def (test_\w+)|(?:it|test)(?:\.\w+\(.*?\))?\((['\"`])((?:\\[^\r\n]|(?!\3)[^\\\r\n])+)\3"
 )
 FILES = ("*_test.go", "*.py", "*.test.ts", "*.test.tsx")
 
