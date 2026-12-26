@@ -50,7 +50,7 @@ import { clearBrowserSession, forgetBrowserSession, historyRecoveryIdentity, rem
 import { applyPresentationRoot } from './presentation';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
 import { isCurrentProjectView, refreshMetadataView, verifiedWorkerFirstPage, workerOrderKey } from './project-metadata';
-import { startMetadataAttempt } from './metadata-recovery';
+import { refreshRepositoryName, startMetadataAttempt } from './metadata-recovery';
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
 import type { Checkpoint, ChecklistItem, JobUpdate, InboxItem, JobSummary, LiveStatus, Project, Worker, ReviewAttemptHistoryItem, ReviewAttemptSummary, ReviewFinding, ReviewPullSummary, ReviewRunSummary, ReviewSnapshot } from './types';
@@ -141,6 +141,9 @@ function PrivateApp() {
   }, [session, connecting, switchBusy, disconnectBusy]);
 
   const [appearance, setAppearance] = useState<Presentation>();
+  // Repository metadata is project-lifetime scoped, not an authentication or
+  // worker switch. A refreshed name must not replace a pending switch's owner.
+  const [repositoryMetadata, setRepositoryMetadata] = useState<{ lifetime: AbortController; repository: string }>();
   const [metadataStatus, setMetadataStatus] = useState<LiveStatus>('connecting');
   const [metadataRetry, setMetadataRetry] = useState<{ lifetime: AbortController; attempt: number }>();
   const clear = useCallback((message = '', revoke = true) => {
@@ -443,6 +446,9 @@ function PrivateApp() {
     const valid = () => isCurrentProjectView(session.project.id, route.current.pathname, projectLifetime, current.current?.projectController, session.project.handle);
     const attempt = startMetadataAttempt(api, session.presentationSnapshot, {
       lifetime: projectLifetime.signal, current: valid, retry: metadataAttempt > 0,
+      refreshProject: signal => refreshRepositoryName(api, session.project, signal, valid,
+        repository => setRepositoryMetadata(previous => previous?.lifetime === projectLifetime && previous.repository === repository
+          ? previous : { lifetime: projectLifetime, repository })),
       refresh: (page, signal, presentation, editorialTerminal) =>
         refreshMetadataView(queryClient, () => {
           const live = current.current!;
@@ -462,13 +468,16 @@ function PrivateApp() {
   }, [projectLifetime, metadataAttempt, routeProject, queryClient, clear]);
   const connected = session && projectMatches(session.project, routeProject);
   const visibleAppearance = connected ? appearance : undefined;
+  const workspaceSession = useMemo(() => session && repositoryMetadata?.lifetime === session.projectController && repositoryMetadata.repository !== session.project.repository
+    ? { ...session, project: { ...session.project, repository: repositoryMetadata.repository } }
+    : session, [session, repositoryMetadata]);
   const projects = connected ? session.api.browserSession?.projects ?? [] : [];
   useLayoutEffect(() => { applyPresentationRoot(document.documentElement, document, visibleAppearance); }, [visibleAppearance]);
   return <PresentationContext.Provider value={visibleAppearance}>
     <header className="mast"><div className="mast-inner"><Link className="brand" to={connected ? `/projects/${encodeURIComponent(session.project.id)}` : '/'}><Flame />{visibleAppearance?.brand_name ?? 'FireController'}</Link><span className="mast-label">{visibleAppearance?.tagline ?? 'Project workspace'}</span>
       {connected && <ProjectSwitcher projectID={session.project.id} activeName={visibleAppearance?.name ?? session.project.name} projects={projects} busy={switchBusy || disconnectBusy} select={target => void switchProject(target)} />}</div></header>
     {switchNotice && <p className="notice" role="alert">{switchNotice}</p>}
-    {connected ? <div inert={switchBusy || disconnectBusy}><Workspace key={session.nonce} session={session} metadataStatus={metadataStatus} reconnectProjectUpdates={reconnectProjectUpdates} selectWorker={selectWorker} disconnect={() => void disconnectProject()} fail={error => { if (terminal(error)) clear(errorText(error)); }} /></div>
+    {connected ? <div inert={switchBusy || disconnectBusy}><Workspace key={session.nonce} session={workspaceSession!} metadataStatus={metadataStatus} reconnectProjectUpdates={reconnectProjectUpdates} selectWorker={selectWorker} disconnect={() => void disconnectProject()} fail={error => { if (terminal(error)) clear(errorText(error)); }} /></div>
       : <Connect key={routeProject ?? 'root'} projectId={routeProject ?? ''} busy={connecting} notice={notice} onConnect={(project, token, allowWrites, allowProjectSwitching) => void connect(project, token, undefined, allowWrites, allowProjectSwitching)} reconnect={resumable ? () => setReconnect(value => value + 1) : undefined} cancel={() => clear('Connection cancelled.')} />}
     <footer className="footer"><span className="attribution">Powered by <a href="https://github.com/benhook1013/FireController" target="_blank" rel="noreferrer noopener">FireController</a></span></footer>
   </PresentationContext.Provider>;
@@ -592,7 +601,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
   const notesHeading = useProjectHeading('notes');
   const heroEyebrow = useProjectHeading('hero_eyebrow'), heroTitle = useProjectHeading('hero_title'), heroDescription = useProjectHeading('hero_description');
   const queryClient = useQueryClient();
-  const key = useMemo(() => ['fc', session.nonce, session.instanceId, session.project.id, session.worker?.id ?? ''] as const, [session]);
+  const key = useMemo(() => ['fc', session.nonce, session.instanceId, session.project.id, session.worker?.id ?? ''] as const, [session.nonce, session.instanceId, session.project.id, session.worker?.id]);
   const selectedWorkerName = useSelectedWorkerName(session, key);
   const home = `/projects/${encodeURIComponent(session.project.id)}`;
   const [live, setLive] = useState<LiveStatus>('connecting');
@@ -638,7 +647,7 @@ function Workspace({ session, metadataStatus, reconnectProjectUpdates, selectWor
       setFeedError(error); setLive('closed'); onFailure(error);
     });
     return () => { active = false; controller.abort(); };
-  }, [session, key, queryClient, onFailure, attempt]);
+  }, [session.api, session.controller, session.worker?.id, key, queryClient, onFailure, attempt]);
   async function refresh() {
     setRefreshing(true);
     try {

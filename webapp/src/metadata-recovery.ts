@@ -1,6 +1,6 @@
 import { ApiError, type Api } from './api';
 import { WorkerOrderRefreshMismatch } from './project-metadata';
-import type { Presentation, PresentationSnapshot, ProjectMetadataPage, LiveStatus } from './types';
+import type { Presentation, PresentationSnapshot, ProjectMetadataPage, LiveStatus, Project } from './types';
 
 type MetadataSource = Pick<Api, 'presentation' | 'watchProjectMetadata'>;
 type MetadataOwner = {
@@ -8,10 +8,22 @@ type MetadataOwner = {
   current(): boolean;
   retry: boolean;
   appearance(value: Presentation): void;
+  refreshProject?(signal: AbortSignal): Promise<void>;
   refresh(page: ProjectMetadataPage | undefined, signal: AbortSignal, presentation: Presentation, editorialTerminal: (error: unknown) => void): Promise<void>;
   status(value: LiveStatus): void;
   failure(error: unknown): void;
 };
+
+// Read the current canonical name without changing the connected project or
+// provider identity. Delayed reads from a departed project cannot publish.
+export async function refreshRepositoryName(source: Pick<Api, 'projectMetadata'>, expected: Project, signal: AbortSignal, current: () => boolean, publish: (repository: string) => void): Promise<void> {
+  if (signal.aborted || !current()) return;
+  const value = await source.projectMetadata(signal);
+  if (signal.aborted || !current()) return;
+  if (value.id !== expected.id || value.github_repository_id !== expected.github_repository_id)
+    throw new ApiError('invalid_response', 'The project repository identity changed unexpectedly.');
+  publish(value.repository);
+}
 
 // One project-bound effect attempt owns both its finite presentation reads and
 // its watch. A manual retry starts from a new atomic snapshot, not the original
@@ -63,12 +75,18 @@ export function startMetadataAttempt(source: MetadataSource, initial: Presentati
         if (!current()) return;
         // The connect snapshot preceded content reads. A retry or retention
         // resnapshot must refresh those reads before its watermark is consumed.
+        // A repository follow can commit between the initial project read and
+        // this presentation watermark, or while retained replay is unavailable.
+        await owner.refreshProject?.(signal);
+        if (!current()) return;
         const visible = owner.retry || !firstSnapshot ? await refresh(undefined, value.presentation) : value.presentation;
         firstSnapshot = false;
         if (current()) { presentation = visible; owner.appearance(presentation); }
       },
       events: async page => {
         if (!current() || page.items.length === 0) return;
+        if (page.items.some(item => item.event_type === 'projects.repository_followed')) await owner.refreshProject?.(signal);
+        if (!current()) return;
         const updated = page.items.some(item => item.event_type === 'project.presentation_changed') ? await source.presentation(signal) : undefined;
         if (!current()) return;
         const visible = await refresh(page, updated?.presentation ?? presentation);

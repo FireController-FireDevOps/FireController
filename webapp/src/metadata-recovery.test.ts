@@ -2,7 +2,7 @@ import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
 import { canRecoverWorkerOrder, refreshVisibleProjectData } from './App';
-import { startMetadataAttempt } from './metadata-recovery';
+import { refreshRepositoryName, startMetadataAttempt } from './metadata-recovery';
 import { refreshMetadataView, refreshProjectMetadata, verifiedWorkerFirstPage, WorkerOrderRefreshMismatch, workerOrderKey } from './project-metadata';
 import type { EventWatchCallbacks } from './events';
 import type { LiveStatus, Page, PresentationSnapshot, ProjectMetadataPage, Worker } from './types';
@@ -643,4 +643,72 @@ describe('project metadata recovery owner', () => {
     await callbacks.snapshot(fresh); callbacks.status('closed');
     expect(refresh).not.toHaveBeenCalled(); expect(appearance.mock.calls).toEqual([[initial.presentation]]); expect(status).toHaveBeenLastCalledWith('live'); expect(failure).not.toHaveBeenCalled();
   });
+});
+
+it('refreshes scoped repository metadata on initial and replacement snapshots and follow events', async () => {
+  const renamed = { ...project, repository: 'new-owner/new-name' };
+  const currentRepository = vi.fn<Api['projectMetadata']>().mockResolvedValueOnce(project).mockResolvedValue(renamed);
+  const apply = vi.fn(), refresh = vi.fn();
+  let callbacks!: EventWatchCallbacks<PresentationSnapshot, ProjectMetadataPage>;
+  const watch = vi.fn<Api['watchProjectMetadata']>().mockImplementation(async (_snapshot, owner) => { callbacks = owner; });
+  const lifetime = new AbortController();
+  const source = { presentation: vi.fn<Api['presentation']>(), watchProjectMetadata: watch, projectMetadata: currentRepository };
+  const attempt = startMetadataAttempt(source, initial, {
+    retry: false, lifetime: lifetime.signal, current: () => true, appearance: vi.fn(), refresh,
+    refreshProject: signal => refreshRepositoryName(source, project, signal, () => true, apply), status: vi.fn(), failure: vi.fn(),
+  });
+  await attempt.done;
+  await callbacks.snapshot(initial);
+  expect(apply).toHaveBeenLastCalledWith(project.repository);
+  const followPage: ProjectMetadataPage = { items: [{ event_type: 'projects.repository_followed', resource_id: project.id, revision: 1, event_cursor: 'follow' }], event_cursor: 'follow', has_more: false };
+  await callbacks.events(followPage);
+  expect(apply).toHaveBeenLastCalledWith(renamed.repository);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  await callbacks.snapshot(fresh);
+  expect(currentRepository).toHaveBeenCalledTimes(3);
+  expect(apply).toHaveBeenLastCalledWith(renamed.repository);
+  attempt.cancel();
+});
+
+it('refuses foreign repository identity and ignores late repository reads after project change', async () => {
+  const apply = vi.fn(), lifetime = new AbortController();
+  const renamed = { ...project, repository: 'new-owner/new-name' };
+  const source = { projectMetadata: vi.fn<Api['projectMetadata']>().mockResolvedValueOnce({ ...renamed, github_repository_id: 9 }) };
+  await expect(refreshRepositoryName(source, project, lifetime.signal, () => true, apply)).rejects.toMatchObject({ code: 'invalid_response' });
+  let resolve!: (value: typeof project) => void;
+  source.projectMetadata.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  let current = true;
+  const reading = refreshRepositoryName(source, project, lifetime.signal, () => current, apply);
+  current = false;
+  resolve(renamed);
+  await reading;
+  current = true;
+  source.projectMetadata.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  const reconnecting = refreshRepositoryName(source, project, lifetime.signal, () => current, apply);
+  lifetime.abort();
+  resolve(renamed);
+  await reconnecting;
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it('reads the current exact project without resetting its authenticated connection', async () => {
+  vi.stubGlobal('location', { origin: 'https://service.example' });
+  let reply = project;
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/api/v1/instance') return json({ instance_id: 'instance_one' });
+    expect(path).toBe('/api/v1/projects/project_one');
+    expect(new Headers(init?.headers).get('X-FC-Instance')).toBe('instance_one');
+    return json(reply);
+  });
+  vi.stubGlobal('fetch', fetch);
+  const api = new Api('private-test-token', project.id);
+  try {
+    await api.connect();
+    reply = { ...project, repository: 'new-owner/new-name' };
+    await expect(api.projectMetadata()).resolves.toEqual(reply);
+    reply = { ...reply, id: 'foreign' };
+    await expect(api.projectMetadata()).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  } finally { api.close(); }
 });

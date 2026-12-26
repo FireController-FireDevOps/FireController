@@ -195,6 +195,7 @@ export function validPresentationSnapshot(v: unknown, project: string): v is Pre
 // The stable round-control resource key is a pull number and channel.
 const projectOwnedEvents: ReadonlySet<string> = new Set([
   'coordination.imported',
+  'projects.repository_followed',
   'project.presentation_changed',
   'reviews.configured',
   'reviews.policy_configured',

@@ -437,6 +437,7 @@ describe('live private project views', () => {
   it('accepts only the bounded explicit change vocabulary without messages or payloads', () => {
     const complete = page(projectEventTypes.map(event_type => ({ event_type, resource_id: 'record_one' })));
     expect(validMetadataPage(complete, projectEventTypes.length, 'record_one')).toBe(true);
+    expect(validMetadataPage(page([{ event_type: 'projects.repository_followed', resource_id: 'foreign' }]), 1, 'record_one')).toBe(false);
     const roundThenJob = page([
       { event_type: 'reviews.rounds_configured', resource_id: '42/cli' },
       { event_type: 'job.updated', resource_id: 'job_one' },
