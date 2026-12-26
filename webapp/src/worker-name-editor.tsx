@@ -1,3 +1,4 @@
+import { records } from './project-reads';
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -45,7 +46,7 @@ export function WorkerNameEditor({ worker, editable = true }: { worker: Worker; 
     currentDraft.current = next;
     storeDraft(next);
   }
-  const detailKey = [...key, 'worker', worker.id];
+  const detailKey = [...key, records.worker.key, worker.id];
   const action = useBrowserAction<RenameInput, Pick<Worker, 'id' | 'name'>>(
     JSON.stringify(['rename-worker', worker.id]),
     (input, actionKey, signal) =>

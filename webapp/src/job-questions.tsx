@@ -1,3 +1,4 @@
+import { records } from './project-reads';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -109,7 +110,7 @@ function AnswerForm({
   const refresh = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: [...key, 'my-questions'] }),
-      queryClient.invalidateQueries({ queryKey: [...key, 'job', question.job_id] }),
+      queryClient.invalidateQueries({ queryKey: [...key, records.job.key, question.job_id] }),
     ]);
   const answer = useRef('');
   const action = useBrowserAction<AnswerInput, QuestionReceipt>(

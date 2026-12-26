@@ -1,17 +1,12 @@
+import { records, useRecord } from './project-reads';
 import { Link } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
 import { useWorkerInboxes } from './worker-inboxes';
 import type { ReactNode } from 'react';
-import { signalFor, useVisitor, useWorkspace } from './workspace';
+import { useVisitor, useWorkspace } from './workspace';
 
 /** A worker's name; the ID shows until the name is read. */
 export function WorkerName({ id }: { id: string }) {
-  const { session, key } = useWorkspace();
-  const query = useQuery({
-    queryKey: [...key, 'worker', id],
-    queryFn: ({ signal }) => session.api.worker(id, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
+  const query = useRecord(records.worker, id);
   return <>{query.data?.name ?? id}</>;
 }
 
@@ -60,11 +55,6 @@ export function JobLink({
 
 /** A job's title; the ID shows until the title is read. */
 export function JobTitle({ id }: { id: string }) {
-  const { session, key } = useWorkspace();
-  const query = useQuery({
-    queryKey: [...key, 'job', id],
-    queryFn: ({ signal }) => session.api.job(id, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
+  const query = useRecord(records.job, id);
   return <>{query.data?.title ?? id}</>;
 }

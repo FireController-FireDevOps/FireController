@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { Link, useParams } from 'react-router';
 import { replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
@@ -499,13 +500,9 @@ export function MapEntryContent({ entry }: { entry: ProjectMapEntry }) {
 
 export function ProjectMapEntryView() {
   const { entryId = '' } = useParams();
-  const { session, key, home } = useWorkspace();
+  const { home } = useWorkspace();
   const [history, setHistory] = useState(false);
-  const query = useQuery({
-    queryKey: [...key, 'map-entry', entryId],
-    queryFn: ({ signal }) => session.api.projectMapEntry(entryId, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
+  const query = useRecord(records.mapEntry, entryId);
   return (
     <>
       <Link className="back-link" to={`${home}/project`}>
@@ -529,20 +526,7 @@ export function ProjectMapEntryView() {
 }
 
 function MapHistory({ entryId }: { entryId: string }) {
-  const { session, key, home } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'map-history', entryId, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.projectMapHistory(
-        entryId,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnMount: 'always',
-  });
+  const { query, paging, home } = useHistoryPage(historyPages.map, entryId);
   return (
     <div className="brief">
       <h3>Map revision history</h3>
@@ -645,14 +629,8 @@ export function JobWorkstreamPanel({ jobId }: { jobId: string }) {
 }
 
 function JobWorkstreamRead({ jobId }: { jobId: string }) {
-  const { session, key, home } = useWorkspace();
-  const query = useQuery({
-    queryKey: [...key, 'job-workstream', jobId],
-    queryFn: ({ signal }) => session.api.jobWorkstream(jobId, signalFor(session, signal)),
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnMount: 'always',
-  });
+  const { home } = useWorkspace();
+  const query = useRecord(records.workstream, jobId, { gcTime: 0, refetchOnMount: 'always' });
   return (
     <ReadState error={query.error} loading={query.isPending} empty={false}>
       {query.data && <WorkstreamReferenceContent value={query.data} home={home} />}

@@ -1,3 +1,4 @@
+import { records } from './project-reads';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -317,7 +318,7 @@ function JobVisibility({ jobId, shown }: { jobId: string; shown: boolean }) {
   const save = useBrowserAction<{ show: boolean }, unknown>(
     `job-visitors-${jobId}`,
     ({ show }, actionKey, signal) => session.api.showJobToVisitors(jobId, show, actionKey, signal),
-    () => cache.invalidateQueries({ queryKey: [...key, 'job', jobId] }),
+    () => cache.invalidateQueries({ queryKey: [...key, records.job.key, jobId] }),
   );
   return (
     <div>

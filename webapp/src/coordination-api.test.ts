@@ -265,10 +265,19 @@ describe('explicit coordination API reads', () => {
     f.set(page([historical]));
     await f.api.noteHistory(note.id);
     expect(f.calls.length - before).toBe(3);
-    for (const value of [page([{ ...primary, worker_id: 'other' }]), page([{ ...primary, actor_id: null }])]) {
+    for (const value of [
+      page([{ ...primary, worker_id: 'other' }]),
+      page([{ ...primary, actor_id: null }]),
+      page([{ ...primary, reason: 'unknown' }]),
+    ]) {
       f.set(value);
       await expect(f.api.workerPrimaryHistory(worker)).rejects.toMatchObject({ code: 'invalid_response' });
     }
+    f.set(page([{ ...pause, worker_id: 'other' }]));
+    await expect(f.api.workerPauseHistory(worker)).rejects.toMatchObject({
+      code: 'invalid_response',
+      message: 'The service returned invalid pause history.',
+    });
     f.set(page([{ ...historical, id: 'other' }]));
     await expect(f.api.noteHistory(note.id)).rejects.toMatchObject({ code: 'invalid_response' });
     f.api.close();

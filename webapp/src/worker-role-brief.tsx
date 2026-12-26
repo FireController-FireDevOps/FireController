@@ -1,9 +1,10 @@
+import { records, useRecord } from './project-reads';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { ActionNotice, useBrowserAction } from './browser-actions';
-import { ReadState, signalFor, useWorkspace } from './workspace';
+import { ReadState, useWorkspace } from './workspace';
 
 type EditInput = { actor: string; expectedRevision: number; body: string };
 
@@ -11,12 +12,8 @@ type EditInput = { actor: string; expectedRevision: number; body: string };
 export function WorkerRoleBriefPanel({ workerId, editable }: { workerId: string; editable: boolean }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const queryKey = [...key, 'worker-role-brief', workerId];
-  const brief = useQuery({
-    queryKey,
-    queryFn: ({ signal }) => session.api.workerRoleBrief(workerId, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
+  const queryKey = [...key, records.brief.key, workerId];
+  const brief = useRecord(records.brief, workerId);
   const [draft, setDraft] = useState<{ expectedRevision: number; body: string }>();
   const action = useBrowserAction<EditInput, { id: string; revision: number; outcome: string }>(
     JSON.stringify(['worker-role-brief', workerId]),

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { historyPages, useHistoryPage } from './project-reads';
 import type { FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
@@ -8,7 +9,7 @@ import { DetailGap } from './detail-separator';
 import { WorkerLink, WorkerName } from './record-names';
 import { RelativeTime } from './relative-time';
 import { roleWords } from './worker-inboxes';
-import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
+import { Pager, ReadState, signalFor, useWorkspace } from './workspace';
 
 const roleNamePattern = /^[a-z][a-z0-9-]{0,62}$/u;
 
@@ -60,7 +61,7 @@ export function ProjectRolesPanel({
       setName('');
       await Promise.all([
         client.invalidateQueries({ queryKey }),
-        client.invalidateQueries({ queryKey: [...key, 'project-role-history', result.role] }),
+        client.invalidateQueries({ queryKey: [...key, historyPages.role.key, result.role] }),
       ]);
     },
   );
@@ -200,20 +201,7 @@ export function ProjectRolesPanel({
 }
 
 function RoleHistory({ role }: { role: string }) {
-  const { session, key } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'project-role-history', role, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.projectRoleHistory(
-        role,
-        { limit: 20, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnMount: 'always',
-  });
+  const { query, paging } = useHistoryPage(historyPages.role, role);
   return (
     <div className="project-role-history">
       <h4>History of {roleWords(role)}</h4>

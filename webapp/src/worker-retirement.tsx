@@ -1,3 +1,4 @@
+import { records } from './project-reads';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ApiError } from './api';
@@ -62,7 +63,7 @@ export async function refreshRetirementViews(
   for (const suffix of [
     ['workers'],
     ['delivery'],
-    ['worker', workerId],
+    [records.worker.key, workerId],
     ['worker-retirement', workerId],
     ['project-roles'],
     ['inbox'],
