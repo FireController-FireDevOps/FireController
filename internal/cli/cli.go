@@ -104,7 +104,6 @@ type invocation struct {
 	reviewImport        *reviewImportInvocation
 	subagentReview      *subagentReviewInvocation
 	reviewTransfer      *reviewTransferInvocation
-	coordinationImport  *coordinationImportInvocation
 	mapImport           *mapImportInvocation
 	reviewRun           *reviewRunInvocation
 	rounds              *reviewRoundsInvocation
@@ -208,11 +207,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.adoptionObligations != nil {
 		if err := prepareAdoptionObligations(ctx, call.adoptionObligations); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
-	if call.coordinationImport != nil {
-		if err := prepareCoordinationImport(ctx, call.coordinationImport); err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
 	}
@@ -359,9 +353,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.reviewTransfer != nil {
 		return executeReviewTransfer(requestCtx, ctx, service, call.reviewTransfer, stdout, stderr)
-	}
-	if call.coordinationImport != nil {
-		return executeCoordinationImport(requestCtx, ctx, service, call.coordinationImport, stdout, stderr)
 	}
 	if call.projectMap != nil {
 		value, err := executeProjectMap(requestCtx, service, call.projectMap)
@@ -675,7 +666,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -694,9 +685,6 @@ func parseInvocation(args []string) (invocation, bool) {
 			call.command = "help"
 			return call, validHelpOptions(call.options)
 		}
-	}
-	if call.command == "import" {
-		return parseCoordinationImport(call, operationArgs)
 	}
 	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
 		var ok bool

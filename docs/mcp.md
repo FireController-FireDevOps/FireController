@@ -220,9 +220,6 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `publication_preview` | Preview a complete native publication input {expected_revision,enabled,manifest}; returns its content and preview_sha256, without publishing. |
 | `publication_apply` | Apply the exact approved publication input with its preview_sha256, expected revision and explicit key. Makes only explicitly selected public content available. |
 | `publication_unpublish` | Disable the selected project's public publication with current expected_revision and an explicit key. Retains private content and publication history. |
-| `coordination_import_read` | Read this project's current coordination-import accounting and provenance. |
-| `coordination_import_preview` | Validate and preview one strict native coordination-import batch without applying it. Project management is required; no provider work. |
-| `coordination_import_apply` | Apply exactly the previewed native coordination-import batch with preview_sha256 and explicit key. Preserves existing provenance, counts and concurrency guards. |
 | `review_import_preview` | Validate and preview a complete native [review-import document](review-import.md#selected-sources-and-destination) without applying it or inventing review evidence. Requires project write. |
 | `review_import_apply` | Apply the exact previewed native [review-import document](review-import.md#selected-sources-and-destination) with preview_sha256 and explicit key. Requires project write; retains original evidence and existing admission guards. |
 | `review_transfer_preview` | Preview one bounded additive native [review-history transfer](review-import.md#additive-mixed-producer-transfer) without applying it; no lifetime-project export or provider work. Requires project write. |

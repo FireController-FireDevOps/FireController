@@ -53,9 +53,6 @@ var existingManagementSpecs = []existingManagementSpec{
 	{"publication_preview", "Preview a complete native publication input {expected_revision,enabled,manifest}; returns its content and preview_sha256, without publishing.", []string{"document"}, []string{"document"}, false, false},
 	{"publication_apply", "Apply the exact approved publication input with its preview_sha256, expected revision and explicit key. Makes only explicitly selected public content available.", []string{"document", "preview_sha256", "idempotency_key"}, []string{"document", "preview_sha256", "idempotency_key"}, true, true},
 	{"publication_unpublish", "Disable the selected project's public publication with current expected_revision and an explicit key. Retains private content and publication history.", []string{"expected_revision", "idempotency_key"}, []string{"expected_revision", "idempotency_key"}, true, true},
-	{"coordination_import_read", "Read this project's current coordination-import accounting and provenance.", nil, nil, false, false},
-	{"coordination_import_preview", "Validate and preview one strict native coordination-import batch without applying it. Project management is required; no provider work.", []string{"document"}, []string{"document"}, false, false},
-	{"coordination_import_apply", "Apply exactly the previewed native coordination-import batch with preview_sha256 and explicit key. Preserves existing provenance, counts and concurrency guards.", []string{"document", "preview_sha256", "idempotency_key"}, []string{"document", "preview_sha256", "idempotency_key"}, true, true},
 	{"review_import_preview", "Validate and preview a complete native review-import document without applying it or inventing review evidence. Requires project write.", []string{"document"}, []string{"document"}, false, false},
 	{"review_import_apply", "Apply the exact previewed native review-import document with preview_sha256 and explicit key. Requires project write; retains original evidence and existing admission guards.", []string{"document", "preview_sha256", "idempotency_key"}, []string{"document", "preview_sha256", "idempotency_key"}, true, true},
 	{"review_transfer_preview", "Preview one bounded additive native review-history transfer without applying it; no lifetime-project export or provider work. Requires project write.", []string{"document"}, []string{"document"}, false, false},
@@ -226,10 +223,6 @@ func parseExistingManagementArguments(name string, raw json.RawMessage) (*existi
 		a.changes, err = client.DecodePublicationChanges(in.Changes)
 	case "publication_unpublish":
 		err = client.ValidatePublicationUnpublish(in.IdempotencyKey, *in.ExpectedRevision)
-	case "coordination_import_preview":
-		err = client.ValidateCoordinationImportDocument(in.Document)
-	case "coordination_import_apply":
-		err = client.ValidateCoordinationImportApply(in.IdempotencyKey, in.PreviewSHA256, in.Document)
 	case "review_import_preview":
 		err = client.ValidateReviewImportDocument(in.Document)
 	case "review_import_apply":
@@ -305,12 +298,6 @@ func executeExistingManagement(ctx context.Context, c *client.Client, a *existin
 		}{v, hash}, err
 	case "publication_unpublish":
 		return c.Unpublish(ctx, in.IdempotencyKey, *in.ExpectedRevision)
-	case "coordination_import_read":
-		return c.CoordinationImportState(ctx)
-	case "coordination_import_preview":
-		return c.PreviewCoordinationImport(ctx, in.Document)
-	case "coordination_import_apply":
-		return c.ApplyCoordinationImport(ctx, in.IdempotencyKey, in.PreviewSHA256, in.Document)
 	case "review_import_preview":
 		return c.PreviewReviewImport(ctx, in.Document)
 	case "review_import_apply":

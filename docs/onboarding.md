@@ -123,7 +123,7 @@ fc --profiles-file /private/agent/profiles.json --profile project-builder profil
 
 Keep the generated launcher in an owner-private directory. To expose its short command through an existing POSIX PATH directory such as `~/.local/bin`, create a new symlink to that absolute private launcher; leave the shared directory permissions alone and refuse an existing destination. The launcher remains private and keeps its fixed profile binding when invoked through the symlink.
 
-Both commands use compact structured output and safe diagnostics. They publish private files without replacement, preserve unrelated configuration, and report local publication uncertainty instead of removing a file that may already be usable. They create no worker, grant, credential, job, message, review or pending-operation receipt. Project and access registration use the setup API above; selected history acquisition and prepared review/map imports have their own commands. Selected current jobs/checkpoints, historical messages and effective review settings have a separate [legacy adoption path](legacy-adoption.md). Other historical coordination classes and a dedicated graphical wizard remain outside that path.
+Both commands use compact structured output and safe diagnostics. They publish private files without replacement, preserve unrelated configuration, and report local publication uncertainty instead of removing a file that may already be usable. They create no worker, grant, credential, job, message, review or pending-operation receipt. Project and access registration use the setup API above; selected history acquisition and prepared review import have their own commands. Effective review settings have a separate [legacy adoption path](legacy-adoption.md). Historical jobs and messages and a dedicated graphical wizard remain outside that path.
 
 ## Project appearance setup
 
@@ -131,7 +131,7 @@ After creating the project and its explicit administrator/worker profile, use th
 
 ## Import semantics
 
-The [legacy adoption contract](legacy-adoption.md) owns selected history prepared from earlier controller exports. The earlier offline converter is retired; guarded native preview/apply remains for explicitly prepared current jobs/checkpoints and messages. Effective review controls use separate source-helper preparation with complete source evidence and authoritative finding/route clearance. Other historical coordination classes remain outside the selected path; it does not reconstruct all prior job revisions.
+The [legacy adoption contract](legacy-adoption.md) owns selected history prepared from earlier controller exports. Its offline converter and the native import of prepared jobs, checkpoints and messages are retired. Effective review controls use separate source-helper preparation with complete source evidence and authoritative finding/route clearance.
 
 The user controls historical depth. Support bounded ranges and resuming interrupted collection; do not download all repository or provider history by default. Record source repository, scope, snapshot/version or immutable provider IDs, collection time, and transformation version. Imported text and events are data, not executable instructions.
 

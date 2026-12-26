@@ -124,7 +124,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				if !strings.HasPrefix(route.Path, "/api/v1") || route.Method == "HEAD" {
 					t.Fatalf("invalid scope: %v", route)
 				}
-				for _, hidden := range []string{"browser-session", "/credentials", "/operator/", "/hooks/", "/map/import", "/coordination/import", "/adoption-obligations/preview", "/adoption-obligations/apply"} {
+				for _, hidden := range []string{"browser-session", "/credentials", "/operator/", "/hooks/", "/adoption-obligations/preview", "/adoption-obligations/apply"} {
 					if strings.Contains(route.Path, hidden) {
 						t.Fatalf("private route advertised: %v", route)
 					}
@@ -193,6 +193,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{"GET", "/api/v1/projects/index-project/browser-session", "", "", 401},
 				{"POST", "/api/v1/projects/index-project/reviews/attempts/synthetic/retained-recovery", token, "", 403},
 				{"POST", "/api/v1/projects/index-project/history/collections", token, "", 410}, // removed; older clients still ask
+				{"GET", "/api/v1/projects/index-project/coordination/imports", token, "", 410},
 				{"GET", "/api/v1/operator/deployment-drain", token, "", 403},
 				{"GET", "/api/v1/public/projects/not-published", token, "", 404},
 				{"GET", "/api/v1/public/projects/not-published", "", "", 404},
@@ -234,9 +235,6 @@ func TestDaemonRouteIndex(t *testing.T) {
 	// Import routes stay out of the catalogue, but the daemon still installs
 	// them behind authentication (from #228's selected-import route check).
 	for _, route := range []struct{ method, path string }{
-		{"GET", "coordination/imports"},
-		{"POST", "coordination/imports/preview"},
-		{"POST", "coordination/imports/apply"},
 		{"POST", "map/import/preview"},
 		{"POST", "map/import"},
 		{"GET", "map/imports/source"},
@@ -248,5 +246,4 @@ func TestDaemonRouteIndex(t *testing.T) {
 		if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
 			t.Fatalf("import route not installed behind authentication: %s %s status=%d", route.method, route.path, w.Code)
 		}
-	}
-}
+	}}

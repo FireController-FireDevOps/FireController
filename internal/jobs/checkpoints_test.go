@@ -49,18 +49,3 @@ func (a *testAPI) callWorker(method, path, token, worker, key string, body any) 
 	a.mux.ServeHTTP(response, request)
 	return response
 }
-
-type checkpointAPIValue struct {
-	ID          string   `json:"id"`
-	ProjectID   string   `json:"project_id"`
-	JobID       string   `json:"job_id"`
-	JobRevision int64    `json:"job_revision"`
-	Sequence    int64    `json:"sequence"`
-	ActorID     string   `json:"actor_id"`
-	WorkerID    string   `json:"worker_id"`
-	Done        string   `json:"done"`
-	Next        string   `json:"next"`
-	Blocker     string   `json:"blocker"`
-	Evidence    []string `json:"evidence"`
-	CreatedAt   string   `json:"created_at"`
-}

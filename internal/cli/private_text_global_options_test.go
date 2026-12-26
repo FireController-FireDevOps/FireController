@@ -74,7 +74,6 @@ func TestPreparedImportApplyPreservesLiteralMutationKeys(t *testing.T) {
 		command, operation, previewFlag string
 	}{
 		{"map", "import-apply", "--preview-sha256"},
-		{"import", "apply", "--preview"},
 	} {
 		for _, key := range []string{"--profile", "--profiles-file", "--profile=wrong", "--profiles-file=/wrong/path"} {
 			for _, assigned := range []bool{false, true} {
@@ -99,11 +98,6 @@ func TestPreparedImportApplyPreservesLiteralMutationKeys(t *testing.T) {
 								t.Fatal("map mutation missing")
 							}
 							actualKey = got.mapImport.key
-						case "import":
-							if got.coordinationImport == nil {
-								t.Fatal("coordination mutation missing")
-							}
-							actualKey = got.coordinationImport.key
 						}
 						if actualKey != key {
 							t.Fatalf("key changed: got %q want %q", actualKey, key)

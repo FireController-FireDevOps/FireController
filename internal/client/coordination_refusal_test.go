@@ -54,8 +54,8 @@ func TestImportConflictRefusalAsksForFreshPreview(t *testing.T) {
 		status    int
 		wantFresh bool
 	}{
-		{"coordination_import_conflict", 409, true}, {"import_preview_mismatch", 409, true}, {"map_import_conflict", 409, true},
-		{"coordination_import_conflict", 403, false}, {"idempotency_conflict", 409, false},
+		{"import_preview_mismatch", 409, true}, {"map_import_conflict", 409, true},
+		{"import_preview_mismatch", 403, false}, {"idempotency_conflict", 409, false},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

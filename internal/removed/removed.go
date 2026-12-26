@@ -11,14 +11,18 @@ const Code = "feature_removed"
 type Feature struct {
 	name, instead string
 	tools         []string // name prefixes
-	command       string   // fc command, or its start when it shared a command
+	commands      []string // starts of "command subcommand"
 	paths         []string // below /api/v1/projects/{project_id}/
 }
 
 var features = []Feature{
 	{
 		name: "History collection", instead: "Nothing replaces it. Read a pull request's reviews on GitHub, or its reviews in FireController with review_runs.",
-		tools: []string{"history_collection_"}, command: "history ", paths: []string{"history/collections"},
+		tools: []string{"history_collection_"}, commands: []string{"history "}, paths: []string{"history/collections"},
+	},
+	{
+		name: "Coordination import", instead: "Nothing replaces it. Create jobs with jobs_create and send messages with inbox_send.",
+		tools: []string{"coordination_import_"}, commands: []string{"import "}, paths: []string{"coordination/imports"},
 	},
 }
 
@@ -54,7 +58,14 @@ func Tool(name string) (Feature, bool) {
 // Command finds the removed feature an fc command belonged to.
 func Command(command, subcommand string) (Feature, bool) {
 	line := command + " " + subcommand
-	return find(func(f Feature) bool { return strings.HasPrefix(line, f.command) })
+	return find(func(f Feature) bool {
+		for _, prefix := range f.commands {
+			if strings.HasPrefix(line, prefix) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // Path finds the removed feature an API path belonged to.

@@ -238,8 +238,6 @@ These small samples use one small checkpoint on one developer machine. They esta
 
 The profile-bound `fc publication read`, `preview`, `apply` and `unpublish` commands configure opt-in anonymous project content under a project-management or instance-administrator profile. The [public website contract](public-site.md#agent-setup-commands) owns the input format, preview hash, exact retry and private/public field boundary. Routine worker commands do not load publication manifests or expose private records to the public site.
 
-Native `fc import` setup commands support selected jobs/checkpoints and historical messages; their scope is documented at the [adoption owner](legacy-adoption.md).
-
 ## Per-PR review round controls
 
 The [round-control guide](review-round-controls.md#bound-commands-and-api) owns administrator `fc reviews rounds read|grant|close|taper`, additional minimum/maximum/exact semantics, MCP arguments and exact-key recovery. Mutations use `--expect-revision` (`--expected-revision` remains a compatible alias; do not combine them) and an explicit original `--key`. These are compact local operations; granting, closing or changing taper does not itself start or cancel provider work.

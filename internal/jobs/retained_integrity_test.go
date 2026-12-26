@@ -1,9 +1,7 @@
 package jobs_test
 
 import (
-	"context"
 	"database/sql"
-	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -118,57 +116,6 @@ func TestRetainedJobHistoryNativeStorageAndCurrentRevisionAgreement(t *testing.T
 	exec(`UPDATE job_history SET state_json=CAST(state_json AS TEXT) WHERE revision=2`)
 	for _, path := range []string{base + "/history", base + "/history/2"} {
 		progressOK(t, a.call("GET", path, token, "", nil), 200)
-	}
-}
-
-func TestRetainedPreparedJobHistoryRequiresOriginalNativeShape(t *testing.T) {
-	a := setupAPI(t)
-	project := a.createProject("prepared-shape", "example/prepared-shape")
-	item := preparedJobSnapshot()
-	item.WorkerID = ""
-	item.Checkpoints = nil
-	const id = "prepared-shape-job"
-	tx, err := a.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := jobs.InsertPreparedJob(t.Context(), tx, project, id, item, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-
-	validate := func(ctx context.Context) error {
-		return jobs.ValidatePreparedSnapshot(ctx, a.store.DB(), project, id, item, nil)
-	}
-	var native string
-	if err := a.store.DB().QueryRow(`SELECT state_json FROM job_history WHERE job_id=?`, id).Scan(&native); err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(native), &fields); err != nil {
-		t.Fatal(err)
-	}
-	delete(fields, "progress")
-	for _, style := range []string{"legacy", "missing", "null"} {
-		switch style {
-		case "missing":
-			delete(fields, "worker_id")
-		case "null":
-			fields["worker_id"] = json.RawMessage(`null`)
-		}
-		body, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := a.store.DB().Exec(`UPDATE job_history SET state_json=? WHERE job_id=?`, string(body), id); err != nil {
-			t.Fatal(err)
-		}
-		if err := validate(t.Context()); (err == nil) != (style == "legacy") {
-			t.Fatalf("%s: original validation=%v", style, err)
-		}
 	}
 }
 

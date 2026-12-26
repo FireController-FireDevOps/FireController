@@ -299,12 +299,7 @@ describe('project appearance and metadata boundary', () => {
     ]) {
       expect(validMetadataPage({ ...page, items: [{ ...event, resource_id }] }, 25), String(resource_id)).toBe(false);
     }
-    for (const event_type of [
-      'map.entry_updated',
-      'coordination.imported',
-      'review.observed',
-      'review.evidence.finalized',
-    ]) {
+    for (const event_type of ['map.entry_updated', 'review.observed', 'review.evidence.finalized']) {
       expect(validMetadataPage({ ...page, items: [{ ...event, event_type }] }, 25), event_type).toBe(false);
       expect(
         validMetadataPage({ ...page, items: [{ ...event, event_type, resource_id: 'record_one' }] }, 25),

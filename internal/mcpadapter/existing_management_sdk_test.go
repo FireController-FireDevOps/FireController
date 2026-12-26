@@ -10,7 +10,6 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
-	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
@@ -36,7 +35,6 @@ func managementWireCases(t *testing.T) []managementWireCase {
 		return b
 	}
 	pub := json.RawMessage(`{"expected_revision":0,"enabled":true,"manifest":{"slug":"example","presentation":{"name":"Approved public project"},"description":"Approved content"}}`)
-	coord := raw(client.CoordinationImportBatch{Version: 1, RepositoryID: 1, ExpectedRevision: &zero, Source: "prepared archive", SourceSHA256: hash, Jobs: []coordimportmodel.PreparedJob{{SourceKey: "job-one", Title: "Retained job", Brief: "Private working instructions", SourceRevision: 2, Status: "parked", CreatedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z", Checkpoints: []coordimportmodel.PreparedCheckpoint{}}}})
 	imported := json.RawMessage(`{"expected_revision":0,"repository_id":1,"source":"prepared archive","observed_at":"2026-01-01T00:00:00Z","queue":[],"retired":[]}`)
 	transferred := raw(reviews.TransferRequest{Version: 1, ExpectedRevision: &zero, RepositoryID: 1, Publisher: "prepared archive", Groups: []reviews.TransferGroup{{Source: "original", Pulls: []reviews.PullInput{{Number: 2, Title: "Retained PR", State: "open", CIState: "unknown", Mergeability: "unknown", Runs: []reviews.RunInput{}, Attempts: []reviews.Attempt{}}}}}})
 	rounds := raw(client.PreparedReviewRoundControl{Version: 1, RepositoryID: 1, ExpectedRevision: &zero, PullNumber: 2, Channel: "cli", Source: "prepared archive", SourceKey: "2:cli", SourceSHA256: hash, MinimumRemaining: 0, MaximumRemaining: 2, InitialDry: 1, Taper: 2})
@@ -51,7 +49,6 @@ func managementWireCases(t *testing.T) []managementWireCase {
 		{"presentation_history", "GET", "presentation/history", map[string]any{}, false}, {"presentation_revision_read", "GET", "presentation/history/1", map[string]any{"revision": 1}, false},
 		{"publication_configuration_read", "GET", "publication", map[string]any{}, false}, {"publication_prepare", "GET", "publication", map[string]any{"changes": map[string]any{"expected_revision": 1, "description": "Approved content"}}, false},
 		{"publication_preview", "POST", "publication/preview", preview(pub), false}, {"publication_apply", "PUT", "publication", apply(pub), true}, {"publication_unpublish", "POST", "publication/unpublish", map[string]any{"expected_revision": 0, "idempotency_key": "chosen"}, true},
-		{"coordination_import_read", "GET", "coordination/imports", map[string]any{}, false}, {"coordination_import_preview", "POST", "coordination/imports/preview", preview(coord), false}, {"coordination_import_apply", "POST", "coordination/imports/apply", apply(coord), true},
 		{"review_import_preview", "POST", "reviews/import/preview", preview(imported), false}, {"review_import_apply", "POST", "reviews/import/apply", apply(imported), true},
 		{"review_transfer_preview", "POST", "reviews/transfer/preview", preview(transferred), false}, {"review_transfer_apply", "POST", "reviews/transfer/apply", apply(transferred), true},
 		{"review_round_adoption_preview", "POST", "reviews/rounds/adoption/preview", preview(rounds), false}, {"review_round_adoption_apply", "POST", "reviews/rounds/adoption/apply", apply(rounds), true},

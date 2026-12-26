@@ -41,7 +41,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/browser-session` | private | read | Requires the selected current browser session. |
 | `GET /api/v1/projects/{project_id}/changes` | client | read | |
 | `GET /api/v1/projects/{project_id}/conversations/{conversation_id}` | client | read | |
-| `GET /api/v1/projects/{project_id}/coordination/imports` | private | manager | |
 | `GET /api/v1/projects/{project_id}/credentials` | private | manager | |
 | `GET /api/v1/projects/{project_id}/delivery` | client | read | |
 | `GET /api/v1/projects/{project_id}/health/computers` | client | read | |
@@ -210,8 +209,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/browser-session/adopt` | private | read | Requires a browser-wide sign-in and read access to the selected project. |
 | `POST /api/v1/projects/{project_id}/browser-session/renew` | private | read | Requires the selected current browser session and same-origin request. |
 | `POST /api/v1/projects/{project_id}/browser-session/switch` | private | read | Requires the current browser session, same-origin request and access to the selected project. |
-| `POST /api/v1/projects/{project_id}/coordination/imports/apply` | private | manager | |
-| `POST /api/v1/projects/{project_id}/coordination/imports/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/credentials` | private | manager | |
 | `POST /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `POST /api/v1/projects/{project_id}/health/issues/{issue_id}/resolve` | client | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
@@ -342,9 +339,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `batch` | public | Each selected tool enforces its own requirement, including argument-dependent checks. |
 | `connector_projects` | read | Only available on remote connectors with multiple project or worker choices. Lists current bindings. |
 | `context` | public | Stdio inspects local configuration. Remote transport requires an active connector. |
-| `coordination_import_apply` | manager | |
-| `coordination_import_preview` | manager | |
-| `coordination_import_read` | manager | |
 | `doctor` | read | |
 | `fleet_wake_report` | read | |
 | `health_computers_list` | read | |

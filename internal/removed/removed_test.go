@@ -3,22 +3,22 @@ package removed
 import "testing"
 
 func TestRemovedFeaturesAreFoundByEveryOldName(t *testing.T) {
-	for _, name := range []string{"history_collection_read"} {
+	for _, name := range []string{"history_collection_read", "coordination_import_apply"} {
 		if f, ok := Tool(name); !ok || f.Message() == "" || f.Action() == "" {
 			t.Error("tool not answered", name)
 		}
 	}
-	for _, c := range [][2]string{{"history", "collect"}, {"history", ""}} {
+	for _, c := range [][2]string{{"history", "collect"}, {"history", ""}, {"import", "preview"}} {
 		if _, ok := Command(c[0], c[1]); !ok {
 			t.Error("command not answered", c)
 		}
 	}
-	for _, path := range []string{"history/collections", "history/collections/one/pages"} {
+	for _, path := range []string{"history/collections", "history/collections/one/pages", "coordination/imports", "coordination/imports/apply"} {
 		if _, ok := Path("/api/v1/projects/p/" + path); !ok {
 			t.Error("path not answered", path)
 		}
 	}
-	for _, name := range []string{"job_history", "review_runs"} {
+	for _, name := range []string{"job_history", "review_runs", "review_import_apply", "map_entry_list"} {
 		if _, ok := Tool(name); ok {
 			t.Error("live tool called removed", name)
 		}

@@ -23,7 +23,6 @@ var discoveryGroups = map[string]string{
 	"health":                    "list read stuck backups computers phone-alerts resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
-	"import":                    "state preview apply",
 	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release ci-pass record-holds record-fix hosted-unread settle-hosted next progress queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
 	"reviews rounds":            "read grant close taper adopt",
 	"reviews rounds adopt":      "preview apply",
@@ -266,19 +265,14 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "report":
 			args = "controller_fault --state open [--detail TEXT] [--reference ID] [--worker WORKER_ID] [--key KEY]"
 		}
-	case "import state", "import preview", "import apply", "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply", "map import-preview", "map import-apply":
+	case "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply", "map import-preview", "map import-apply":
 		out.Documentation = "docs/legacy-adoption.md"
 		semantics = "Privileged prepared import/transfer, not routine worker mutation. Preview validates without applying; apply retains source provenance and requires the exact preview fingerprint and explicit key. No provider acquisition or automatic review request. Preserve the exact file, fingerprint, key and binding after uncertain output."
-		if operation == "import apply" {
-			semantics += " Import is not an automatic Remote MCP or Codex wake. Plan an explicit destination-worker handoff for non-completed assignments or unacknowledged messages; after the confirmed or recovered receipt, recipients read their current inbox and assigned jobs using their own bindings."
-		}
-		if operation != "import state" {
-			args = "--file ABSOLUTE_PRIVATE_JSON_PATH"
-			if strings.HasSuffix(operation, "apply") {
-				args += " --preview HASH --key KEY"
-				if strings.HasPrefix(operation, "map ") {
-					args = "--file ABSOLUTE_PRIVATE_JSON_PATH --preview-sha256 HASH --key KEY"
-				}
+		args = "--file ABSOLUTE_PRIVATE_JSON_PATH"
+		if strings.HasSuffix(operation, "apply") {
+			args += " --preview HASH --key KEY"
+			if strings.HasPrefix(operation, "map ") {
+				args = "--file ABSOLUTE_PRIVATE_JSON_PATH --preview-sha256 HASH --key KEY"
 			}
 		}
 	case "map import-read", "map import-history", "map import-revision":

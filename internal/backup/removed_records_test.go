@@ -138,6 +138,15 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	refused("map/schema", schema("project_map_import_sources", "ON DELETE CASCADE", "ON DELETE NO ACTION"))
 }
 
+// The oldest imported jobs were stored before job history held their progress.
+func TestRemovedImportAcceptsJobHistoryWithoutProgress(t *testing.T) {
+	bundle := restoreBundle(t, removedRecordsFixture(t))
+	mutateBundleSQL(t, bundle.Path, `UPDATE job_history SET state_json=json_remove(state_json,'$.progress') WHERE revision=1 AND job_id=(SELECT job_id FROM coordination_import_records)`)
+	if _, err := Inspect(t.Context(), bundle.Path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemovedFeatureChecksReportCancellation(t *testing.T) {
 	bundle := restoreBundle(t, removedRecordsFixture(t))
 	for _, check := range []string{"historycollect", "coordimport"} {

@@ -18,7 +18,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 
 - [Delivery and Project website](browser-experience.md): default worker lanes and review queue, merge-head hero and flexible editorial project presentation.
 
-- [Legacy adoption](legacy-adoption.md): optional source-specific tooling, selected retention and guarded native historical coordination imports, with explicit implementation gaps.
+- [Legacy adoption](legacy-adoption.md): what earlier imports stored and marked, and selected review history, with explicit implementation gaps.
 - [Unfinished adoption obligations](adoption-obligations.md): native source-bound finding, route and unsettled-result holds, explicit resolution and minimum-only policy; source-owner export and installed cutover proof remain separate.
 - [Next reviews](next-reviews.md): bounded verified source frames, current local channel assessment and the lane positions the browser shows.
 - [Automatic GitHub observation](github-observation.md): service-owned PR/CI updates and pickup of Hosted reviews started directly on GitHub, independent of review requests.

@@ -44,7 +44,6 @@ var commandDispatchSelectors = map[string]map[string]string{
 	"parseAdoptionObligations":      {"in.operation": "reviews obligations "},
 	"parseRoundAdoption":            {"args[0]": "reviews rounds adopt "},
 	"parseAdoptionObligationsAdopt": {"args[0]": "reviews obligations adopt "},
-	"parseCoordinationImport":       {"call.subcommand": "import "},
 }
 
 func catalogueExpr(n ast.Node) string {

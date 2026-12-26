@@ -23,7 +23,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/clientbundle"
-	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/githubhook"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
@@ -749,7 +748,6 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	workstyle.Register(mux, store, execution, opvars.NewProjectSettings(store, settingStores...))
 	inbox.Register(mux, store)
 	pagepicture.Register(mux, store, pagePictures, ctx)
-	coordimport.Register(mux, store)
 	index.Register(mux)
 	instancehealth.Register(mux, store, monitor)
 	clientbundle.Register(mux, store, clientBundles, ctx)
