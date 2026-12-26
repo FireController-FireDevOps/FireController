@@ -26,7 +26,11 @@ Sign out records the families of all validly signed cookies this browser present
 
 The upgrade step raises the `oauth` domain to 2: it adds the `browser_revocations` table and records the time as `browser_cutover`. For the next 24 hours, a cookie from before the upgrade still works within its signed lifetime, so nobody is signed out by the upgrade. Its credential and selector determine one family across its old renewals, and its 90 days start at the upgrade. A new database has no such time and accepts no older cookies.
 
-**Going back to release 39 or older** needs that step undone, because an older release doesn't start on this version. Stop the service, take a backup and run this first:
+**Going back to release 39 or older** requires a compatible database. The older release refuses to start with this schema. Keep the service offline and take a backup before going back.
+
+Restoring the snapshot from before deployment loses all later changes, including sign-outs. The [managed restore](backups.md#inactive-restore) issues a new signing identity and revokes restored credentials, so old cookies cannot work. Restoring a database with its original identity and key can make signed-out cookies work again. In that case, keep access closed until the affected credentials have been revoked or the missing revocations recovered on a compatible release.
+
+To undo only this migration while keeping later work, use the following transaction on an offline copy after checking that the remaining schema matches the older release.
 
 ```sql
 BEGIN IMMEDIATE;
@@ -36,7 +40,7 @@ UPDATE metadata SET value='1' WHERE key='schema:oauth';
 COMMIT;
 ```
 
-Everyone who signed in or used the site since the upgrade signs in again, because an older release can't read their new cookies. Sign out then clears only the browser's cookies again. If you go back within a day of the upgrade, a saved copy of a cookie from before it works until its own 24 hours are over, even after Sign out; revoke the login if that matters. Upgrading again starts fresh: sessions from the first time stay refused, signed out or not.
+The older release rejects new cookies, so anyone using one must sign in again. It ignores revocations and Sign out clears only the browser’s cookies. A saved copy of a pre-upgrade cookie can work again within its original 24 hours, even after Sign out. The old release can renew it. Revoke affected credentials before reopening access if any copies could remain. Upgrading again sets a new cutover time and refuses sessions issued by the previous upgrade.
 
 ## Proof boundary
 
