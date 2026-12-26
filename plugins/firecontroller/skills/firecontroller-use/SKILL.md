@@ -61,4 +61,4 @@ When several PRs in a stack look ready to merge, offer the user a roll-up: merge
 
 ## Load details only when needed
 
-Use [editorial/publication](references/editorial.md) for Project prose or explicitly selected public content. Prefer discovered MCP schemas and local operation `--help` for syntax. Matching-release docs own contracts; existing MCP sessions may need host reconnection after upgrades. Reuse guidance already present in context rather than rereading every skill/reference for each call.
+Use [editorial/publication](references/editorial.md) for Project prose or explicitly selected public content. Prefer discovered MCP schemas and local operation `--help` for syntax. Matching-release docs own contracts; existing MCP sessions may need host reconnection after upgrades. If a tool refuses a field that these docs name, its copy of the tool list is old: send the same call through the `batch` tool. Reuse guidance already present in context rather than rereading every skill/reference for each call.
