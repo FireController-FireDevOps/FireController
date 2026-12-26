@@ -3,9 +3,11 @@
 
 `make batch-gate` runs this from a checkout with no tracked changes or untracked files. It passes when
 CI's newest full run on a claude/batch-test-* branch is green for exactly this commit.
-`make batch-gate-local` runs the checks here instead, for an urgent live fix that
-can't wait for CI. deploy.py only deploys a commit recorded here.
+`make batch-gate-local` runs the local checks instead and records their result.
+These receipts track candidate qualification; normal deploy.py independently
+requires exact successful canonical develop CI and does not read this receipt.
 """
+import contextlib
 import importlib.util
 import json
 import os
@@ -14,7 +16,7 @@ import subprocess
 import sys
 
 LOCAL_TARGETS = ("check-predeploy", "build", "browser-smoke")
-KEEP = 40  # deploy.py looks no further back than this
+KEEP = 40  # bound the local candidate qualification history
 
 
 def receipt():
@@ -30,12 +32,43 @@ def passed():
     return [c for c in commits if isinstance(c, str)] if isinstance(commits, list) else []
 
 
+@contextlib.contextmanager
+def receipt_lock(path):
+    """Unconditional stable-file lock, independent of optional heavy-work gates."""
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            # A byte-range lock on a stable file also works on the originally
+            # portable hosted-gate command when run from native Windows.
+            # The region may extend beyond the end of the empty lock file.
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            # Same advisory primitive as the Linux/macOS machine lock.
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+
 def record(commit):
     path = receipt()
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".%d.tmp" % os.getpid())
-    temporary.write_text(json.dumps([commit, *(c for c in passed() if c != commit)][:KEEP]))
-    os.replace(temporary, path)
+    # Lock a stable sibling, not the atomically replaced receipt inode. The
+    # receipt is user-wide, so independent checkout processes must serialize
+    # this whole read-modify-replace even when the heavy-work lock is disabled.
+    lock = path.with_name(path.name + ".lock")
+    with receipt_lock(lock):
+        temporary = path.with_name(path.name + ".%d.tmp" % os.getpid())
+        try:
+            temporary.write_text(json.dumps([commit, *(c for c in passed() if c != commit)][:KEEP]))
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def clean_head():

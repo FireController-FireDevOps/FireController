@@ -50,12 +50,12 @@ check:
 check-predeploy:
 	$(CHECK_MACHINE_LOCK) $(MAKE) check-predeploy-steps
 
-# The gate before a deploy: CI's full run of this exact commit on a claude/batch-test-*
-# branch. deploy.py needs its record of the commit.
+# Candidate qualification before develop: an exact full CI run on a claude/batch-test-*
+# branch, recorded locally for bookkeeping. Normal deploy checks exact develop CI separately.
 batch-gate:
 	python3 tools/ci/batch_gate.py
 
-# The same record from checks run here, for an urgent live fix that can't wait for CI.
+# The local candidate qualification record, not a bypass of deploy's exact develop CI requirement.
 batch-gate-local:
 	python3 tools/ci/batch_gate.py --local
 
