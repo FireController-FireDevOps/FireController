@@ -76,7 +76,7 @@ func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 				t.Fatal(got, err)
 			}
 			if tc.fails {
-				if proven := g.provenPreviousBase(t.Context(), c); proven.MergeBaseMismatch == nil {
+				if proven, err := g.provenPreviousBase(t.Context(), c); err != nil || proven.MergeBaseMismatch == nil {
 					t.Fatal("an unread proof credited the earlier merge")
 				}
 				return

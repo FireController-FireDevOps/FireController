@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -809,5 +810,33 @@ func TestPullCICandidateBranchCancellationStopsSharedRead(t *testing.T) {
 				t.Fatal("cancelled branch advanced or retried", got, err, calls.Load())
 			}
 		})
+	}
+}
+
+func TestPullCICandidateCanceledContextDoesNotConsumeSharedMismatch(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		t.Error("unexpected provider read", r.URL)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	g := testGitHub(server, "token")
+	root := WithSharedPullRead(t.Context())
+	data, err := json.Marshal(candidatePullFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rememberPullRead(root, candidatePullPath, data)
+	ctx, cancel := context.WithCancel(root)
+	cancel()
+	mismatch := strings.Repeat("d", 40)
+	got, err := g.PullCICandidate(ctx, "owner/repo", 20, 7, mismatch)
+	if !hasCode(err, "provider_unavailable") || !errors.Is(err, context.Canceled) || got.State != "unproven" || got.MergeSHA != "" {
+		t.Fatalf("canceled shared read: %+v %v", got, err)
+	}
+	got, err = g.PullCICandidate(root, "owner/repo", 20, 7, mismatch)
+	if err != nil || got.State != "unproven" || got.Reason != "ci_target_changed" || calls.Load() != 0 {
+		t.Fatalf("live mismatch or shared read lost: %+v %v requests=%d", got, err, calls.Load())
 	}
 }

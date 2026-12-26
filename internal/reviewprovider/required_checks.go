@@ -221,7 +221,7 @@ const initialAuthorityEntries = 256
 // initialRequiredCheckAuthority returns a recent complete authority for the
 // branch, or reads it live.
 func (g *GitHub) initialRequiredCheckAuthority(ctx context.Context, repository, branch string) (RequiredCheckAuthority, error) {
-	if g != nil {
+	if g != nil && ctx != nil && ctx.Err() == nil {
 		g.authorityMu.Lock()
 		cached, ok := g.authority[repository+"\x00"+branch]
 		g.authorityMu.Unlock()
@@ -241,7 +241,7 @@ func (g *GitHub) requiredCheckAuthority(ctx context.Context, repository, branch 
 	}
 	result.Repository, result.Branch = repository, branch
 	if ctx == nil || ctx.Err() != nil {
-		return result, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
+		return result, providerTransportError(ctx, nil, false)
 	}
 	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
 		return result, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
@@ -281,7 +281,7 @@ func (g *GitHub) requiredCheckAuthority(ctx context.Context, repository, branch 
 		return result, err
 	}
 	if ctx.Err() != nil {
-		return result, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
+		return result, providerTransportError(ctx, nil, false)
 	}
 	result.ObservedAt = time.Now().UTC()
 	checks := make(map[RequiredCheck]struct{})

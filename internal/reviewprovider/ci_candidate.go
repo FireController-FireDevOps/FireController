@@ -113,7 +113,10 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 	path := "/repos/" + repository + "/pulls/" + strconv.FormatInt(number, 10)
 	var first githubCIPull
 	var readErr error
-	if data, ok := takePullRead(ctx, path); ok {
+	if ctx.Err() != nil {
+		// Leave the shared one-use read for a caller that is still waiting.
+		readErr = providerTransportError(ctx, nil, false)
+	} else if data, ok := takePullRead(ctx, path); ok {
 		budget.bytes += len(data)
 		if budget.bytes > githubMaxAggregate || decodeProviderJSON(data, &first) != nil {
 			readErr = invalidResponse(false, 200)

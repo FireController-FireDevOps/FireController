@@ -102,7 +102,7 @@ func (g *GitHub) finishCIProof(ctx context.Context, gateRef string, candidate CI
 	*stage = "candidate_recheck"
 	finalCandidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
 	if err == nil {
-		finalCandidate = g.provenPreviousBase(ctx, finalCandidate)
+		finalCandidate, err = g.provenPreviousBase(ctx, finalCandidate)
 	}
 	if err != nil || !sameCICandidate(candidate, finalCandidate) || !matchesCITarget(finalCandidate, target) && !NonstrictHeadCICandidate(finalCandidate, target, out.Authority) {
 		return err

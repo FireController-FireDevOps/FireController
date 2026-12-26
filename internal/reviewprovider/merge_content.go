@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"sync"
@@ -40,6 +41,12 @@ var sameMergeContents = struct {
 // shares with the head is in that merge base's history. Anything else answers
 // false. The answer for exact commits never changes, so it is remembered.
 func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, error) {
+	if ctx == nil {
+		return false, invalidSelector()
+	}
+	if ctx.Err() != nil {
+		return false, providerTransportError(ctx, nil, false)
+	}
 	m := c.MergeBaseMismatch
 	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || m == nil || c.MergeSHA != "" || !validRepositorySelector(c.Repository) ||
 		!lowerCISHA(c.HeadSHA) || !lowerCISHA(m.LiveBaseSHA) || !lowerCISHA(m.MergeBaseParentSHA) || !lowerCISHA(m.MergeSHA) ||
@@ -97,18 +104,45 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 // base when SameMergeContent proves it is the comparison a merge on the live
 // base would be, as the merge gate does. The candidate then names that merge
 // and its real base parent, without the mismatch record. A failed or negative
-// proof leaves the mismatch for the caller to report.
-func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) CICandidate {
-	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || c.MergeBaseMismatch == nil {
-		return c
+// proof leaves the mismatch for the caller to report, except cancellation of
+// the enclosing collector (which is not a negative comparison).
+func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) (CICandidate, error) {
+	if ctx.Err() != nil {
+		return c, providerTransportError(ctx, nil, false)
 	}
-	if same, err := g.SameMergeContent(ctx, c); err != nil || !same {
-		return c
+	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || c.MergeBaseMismatch == nil {
+		return c, nil
+	}
+	same, err := g.SameMergeContent(ctx, c)
+	if err != nil {
+		// A failed optional proof never credits the earlier merge. However,
+		// an account-level failure in a prepared batch must stop further I/O
+		// and retain the original backoff evidence, not become a mismatch.
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return c, err
+		}
+		if ctx.Err() != nil {
+			return c, providerTransportError(ctx, nil, false)
+		}
+		noteCIBatchFailure(ctx, err)
+		if ctx.Err() != nil {
+			if GitHubBackoffEligible(err) {
+				return c, err
+			}
+			return c, providerTransportError(ctx, nil, false)
+		}
+		return c, nil
+	}
+	if ctx.Err() != nil {
+		return c, providerTransportError(ctx, nil, false)
+	}
+	if !same {
+		return c, nil
 	}
 	proven := PreviousBaseMerge(c)
 	if proven.State != "complete" {
-		return c
+		return c, nil
 	}
 	proven.MergeBaseMismatch = nil
-	return proven
+	return proven, nil
 }
