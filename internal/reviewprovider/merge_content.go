@@ -104,8 +104,8 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 // base when SameMergeContent proves it is the comparison a merge on the live
 // base would be, as the merge gate does. The candidate then names that merge
 // and its real base parent, without the mismatch record. A failed or negative
-// proof leaves the mismatch for the caller to report, except cancellation of
-// the enclosing collector (which is not a negative comparison).
+// proof leaves the mismatch for the caller to report, except provider backoff
+// and cancellation of the enclosing collector (which are not negative comparisons).
 func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) (CICandidate, error) {
 	if ctx.Err() != nil {
 		return c, providerTransportError(ctx, nil, false)
@@ -116,19 +116,20 @@ func (g *GitHub) provenPreviousBase(ctx context.Context, c CICandidate) (CICandi
 	same, err := g.SameMergeContent(ctx, c)
 	if err != nil {
 		// A failed optional proof never credits the earlier merge. However,
-		// an account-level failure in a prepared batch must stop further I/O
-		// and retain the original backoff evidence, not become a mismatch.
+		// an account-level failure must retain the original backoff evidence,
+		// not become a mismatch; a prepared batch must also stop further I/O.
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return c, err
 		}
-		if ctx.Err() != nil {
-			return c, providerTransportError(ctx, nil, false)
-		}
+		// The admitted read can return a real provider refusal as the
+		// collection ends. Record that evidence even if its context has
+		// already been canceled; non-backoff failures retain cancellation
+		// semantics below.
 		noteCIBatchFailure(ctx, err)
+		if GitHubBackoffEligible(err) {
+			return c, err
+		}
 		if ctx.Err() != nil {
-			if GitHubBackoffEligible(err) {
-				return c, err
-			}
 			return c, providerTransportError(ctx, nil, false)
 		}
 		return c, nil

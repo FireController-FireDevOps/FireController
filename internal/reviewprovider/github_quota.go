@@ -281,7 +281,7 @@ func recordCoreLimit(timing RetryTimingEvidence) {
 func GitHubCoreLimit(now time.Time) (since, until time.Time, ok bool) {
 	coreLimit.Lock()
 	defer coreLimit.Unlock()
-	if !now.Before(coreLimit.until) {
+	if now.Before(coreLimit.since) || !now.Before(coreLimit.until) {
 		return time.Time{}, time.Time{}, false
 	}
 	return coreLimit.since, coreLimit.until, true

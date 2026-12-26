@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,6 +157,78 @@ func TestPreparedPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
 	}
 }
 
+func TestOrdinaryPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
+	for _, collector := range []string{"required", "gate"} {
+		for _, final := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_final_%t", collector, final), func(t *testing.T) {
+				sameMergeContents.Lock()
+				clear(sameMergeContents.known)
+				sameMergeContents.Unlock()
+				var branches, compares, after atomic.Int32
+				var refused atomic.Bool
+				newLive := strings.Repeat("7", 40)
+				g, targets, _ := fullCountCohortFixtureHook(t, "same_merge_content", func(w http.ResponseWriter, r *http.Request) bool {
+					if refused.Load() {
+						after.Add(1)
+					}
+					if r.URL.Path == candidateBranchPath && final && branches.Add(1) > 2 {
+						_ = json.NewEncoder(w).Encode(map[string]any{"name": "main", "commit": map[string]any{"sha": newLive}})
+						return true
+					}
+					if path, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/repo/compare/"); ok {
+						if n := compares.Add(1); !final || n > 2 {
+							refused.Store(true)
+							w.Header().Set("Retry-After", "120")
+							w.WriteHeader(http.StatusTooManyRequests)
+							return true
+						}
+						base, _, _ := strings.Cut(path, "...")
+						_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+							"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
+							"merge_base_commit": map[string]any{"sha": base}})
+						return true
+					}
+					return false
+				})
+				var o CIObservation
+				var err error
+				if collector == "required" {
+					o, err = g.ObserveRequiredCI(t.Context(), targets[0])
+				} else {
+					o, err = g.ObserveCIGate(t.Context(), targets[0], "main")
+				}
+				stage := "candidate"
+				if final {
+					stage = "candidate_recheck"
+				}
+				var original *Error
+				if !errors.As(err, &original) || original.Status != http.StatusTooManyRequests || original.RetryAfterSeconds != 120 ||
+					!GitHubBackoffEligible(err) || CICollectionStage(err) != stage || o.State != "unproven" ||
+					!refused.Load() || after.Load() != 0 || t.Context().Err() != nil {
+					t.Fatalf("lost live-context backoff or continued reads: state=%s err=%v stage=%q compares=%d branches=%d after=%d", o.State, err, CICollectionStage(err), compares.Load(), branches.Load(), after.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestOrdinaryPreviousBaseProofNonBackoffFailureRemainsMismatch(t *testing.T) {
+	sameMergeContents.Lock()
+	clear(sameMergeContents.known)
+	sameMergeContents.Unlock()
+	g, targets, _ := fullCountCohortFixtureHook(t, "same_merge_content", func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/compare/") {
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}
+		return false
+	})
+	o, err := g.ObserveRequiredCI(t.Context(), targets[0])
+	if err != nil || o.State != "unproven" || o.Reason != "ci_merge_base_mismatch" {
+		t.Fatalf("non-backoff optional proof failure should remain a mismatch: %+v err=%v", o, err)
+	}
+}
+
 func TestPreviousBaseProofReportsCancellationInCollectors(t *testing.T) {
 	for _, collector := range []string{"ordinary", "cohort", "batched"} {
 		for _, final := range []bool{false, true} {
@@ -290,5 +363,69 @@ func TestPreviousBaseCountProofCancellationIsNotCached(t *testing.T) {
 	stop.Store(false)
 	if got, err := g.provenPreviousBase(t.Context(), c); got.State != "complete" || err != nil || calls.Load() != 6 {
 		t.Fatal("cancelled proof polluted immutable cache", got, err, calls.Load())
+	}
+}
+
+type previousBaseCloseCancelBody struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (b previousBaseCloseCancelBody) Close() error {
+	b.cancel()
+	return nil
+}
+
+func TestPreviousBaseProofPreservesProviderRefusalWhenCollectionEnds(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		backoff bool
+	}{
+		{http.StatusTooManyRequests, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusNotFound, false},
+		{http.StatusUnauthorized, false},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stop := &ciBatchStop{cancel: cancel}
+			ctx = context.WithValue(ctx, ciBatchStopKey{}, stop)
+			c := CICandidate{
+				State: "unproven", Reason: "ci_merge_base_mismatch", Repository: "owner/backoff-after-close",
+				HeadSHA: strings.Repeat("a", 40),
+				MergeBaseMismatch: &CIMergeBaseMismatch{
+					LiveBaseSHA: strings.Repeat("b", 40), MergeBaseParentSHA: strings.Repeat("c", 40),
+					MergeSHA: strings.Repeat("d", 40),
+				},
+			}
+			reads := 0
+			g := &GitHub{token: "synthetic", baseURL: githubAPIURL, httpClient: &http.Client{
+				Transport: actionsRoundTrip(func(r *http.Request) (*http.Response, error) {
+					reads++
+					return &http.Response{
+						StatusCode: tc.status,
+						Header:     http.Header{"Retry-After": {"120"}},
+						// The provider status and headers have already arrived before
+						// request cleanup ends the enclosing collection.
+						Body:    previousBaseCloseCancelBody{Reader: strings.NewReader(""), cancel: cancel},
+						Request: r,
+					}, nil
+				}),
+			}}
+			got, err := g.provenPreviousBase(ctx, c)
+			if got.State != c.State || got.MergeBaseMismatch != c.MergeBaseMismatch || reads != 1 || ctx.Err() == nil {
+				t.Fatal("optional proof changed candidate or continued reads", got, reads, ctx.Err())
+			}
+			if tc.backoff {
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Status != tc.status || failure.RetryAfterSeconds != 120 ||
+					!GitHubBackoffEligible(err) || stop.failure() != err {
+					t.Fatal("original provider backoff evidence was lost", err, failure, stop.failure())
+				}
+			} else if !errors.Is(err, context.Canceled) || stop.failure() != nil {
+				t.Fatal("non-backoff failure changed cancellation semantics", err, stop.failure())
+			}
+		})
 	}
 }

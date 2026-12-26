@@ -1,7 +1,9 @@
 package reviewprovider
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -437,6 +439,45 @@ func TestScheduledRunsLongWorkflowAndUnknownRows(t *testing.T) {
 			}
 			if settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, branch, maxFile, failed); settled || !hasCode(err, "provider_invalid_response") {
 				t.Fatalf("unsupported selector=%t err=%v", settled, err)
+			}
+		})
+	}
+}
+
+func TestScheduledEntryPointsUnavailableAdapter(t *testing.T) {
+	for name, g := range map[string]*GitHub{
+		"nil":       nil,
+		"empty":     {},
+		"no_client": {baseURL: "https://github.example"},
+		"bad_base":  {httpClient: &http.Client{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			page, err := g.ScheduledRuns(t.Context(), "owner/repo", 20, "develop")
+			if !hasCode(err, "provider_unavailable") || page.Complete || len(page.Runs) != 0 {
+				t.Fatal("unavailable scheduled runs", page, err)
+			}
+			settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "scan.yml", now)
+			if !hasCode(err, "provider_unavailable") || settled {
+				t.Fatal("unavailable schedule settlement", settled, err)
+			}
+			_, err = g.ScheduledRuns(t.Context(), "owner/repo", 0, "develop")
+			if !hasCode(err, "provider_invalid_response") {
+				t.Fatal("adapter availability masked invalid scheduled selector", err)
+			}
+			_, err = g.ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "../scan.yml", now)
+			if !hasCode(err, "provider_invalid_response") {
+				t.Fatal("adapter availability masked invalid workflow selector", err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			_, err = g.ScheduledRuns(ctx, "owner/repo", 20, "develop")
+			if !errors.Is(err, context.Canceled) || !hasCode(err, "provider_unavailable") {
+				t.Fatal("adapter availability masked scheduled cancellation", err)
+			}
+			_, err = g.ScheduleSettled(ctx, "owner/repo", 20, "develop", "scan.yml", now)
+			if !errors.Is(err, context.Canceled) || !hasCode(err, "provider_unavailable") {
+				t.Fatal("adapter availability masked settlement cancellation", err)
 			}
 		})
 	}

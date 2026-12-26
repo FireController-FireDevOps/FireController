@@ -12,11 +12,28 @@ import (
 	"time"
 )
 
+// Primary-floor fixtures record process-wide health as well as their
+// credential-local quota. In particular, synthetic future observations must
+// not preempt the next real-clock fixture (including on repeated test runs).
+func isolatePrimaryFloorCoreLimit(t *testing.T) {
+	t.Helper()
+	coreLimit.Lock()
+	savedSince, savedUntil := coreLimit.since, coreLimit.until
+	coreLimit.since, coreLimit.until = time.Time{}, time.Time{}
+	coreLimit.Unlock()
+	t.Cleanup(func() {
+		coreLimit.Lock()
+		coreLimit.since, coreLimit.until = savedSince, savedUntil
+		coreLimit.Unlock()
+	})
+}
+
 func primaryHeaders(now time.Time) http.Header {
 	return http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Minute).Unix(), 10)}}
 }
 
 func TestPrimaryFloorSharedAcrossCallersWithoutHTTP(t *testing.T) {
+	isolatePrimaryFloorCoreLimit(t)
 	var calls atomic.Int64
 	now := time.Now().UTC()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +74,7 @@ func TestPrimaryFloorSharedAcrossCallersWithoutHTTP(t *testing.T) {
 }
 
 func TestPrimaryFloorBoundariesAndConcurrentSuccess(t *testing.T) {
+	isolatePrimaryFloorCoreLimit(t)
 	now := time.Unix(1800000000, 0).UTC()
 	q := NewGitHubQuota()
 	q.observe(t.Context(), now, "/repos/a/b/actions/runs", &http.Response{StatusCode: 403, Header: primaryHeaders(now)}, false, false)
@@ -93,6 +111,7 @@ func TestPrimaryFloorBoundariesAndConcurrentSuccess(t *testing.T) {
 }
 
 func TestPrimaryFloorRefusesAmbiguousOrNonPrimaryEvidence(t *testing.T) {
+	isolatePrimaryFloorCoreLimit(t)
 	now := time.Unix(1800000000, 0).UTC()
 	for _, name := range []string{"secondary", "missing_resource", "duplicate_resource", "duplicate_reset", "invalid_reset", "expired_reset", "too_far", "success", "graphql"} {
 		t.Run(name, func(t *testing.T) {
@@ -129,6 +148,7 @@ func TestPrimaryFloorRefusesAmbiguousOrNonPrimaryEvidence(t *testing.T) {
 }
 
 func TestPrimaryFloorLocalObservationPreservesOriginalProviderProvenance(t *testing.T) {
+	isolatePrimaryFloorCoreLimit(t)
 	now := time.Unix(1800000000, 0).UTC()
 	q := NewGitHubQuota()
 	q.observe(t.Context(), now, "/user", &http.Response{StatusCode: 403, Header: primaryHeaders(now)}, false, false)

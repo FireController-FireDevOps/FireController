@@ -127,8 +127,18 @@ func TestGitHubCoreLimitOutOfOrderOverlappingAndSeparateEpisodes(t *testing.T) {
 	check(1, 21, 5)
 	report(0, 22) // Earlier start and later reset from another concurrent response.
 	check(0, 22, 6)
+	// A health read can capture its timestamp before the next episode is
+	// recorded, then take the same mutex only after that newer report.
+	capturedBefore := at.Add(29 * time.Minute)
 	report(30, 40)
+	if since, until, ok := GitHubCoreLimit(capturedBefore); ok || !since.IsZero() || !until.IsZero() {
+		t.Fatalf("a future episode was reported for an earlier read: %s .. %s (%v)", since, until, ok)
+	}
+	check(30, 40, 30) // The first refusal is included.
 	check(30, 40, 31)
+	if since, until, ok := GitHubCoreLimit(at.Add(40 * time.Minute)); ok || !since.IsZero() || !until.IsZero() {
+		t.Fatalf("the reset boundary must be excluded: %s .. %s (%v)", since, until, ok)
+	}
 	report(20, 29) // Delayed evidence from a disjoint older episode.
 	check(30, 40, 31)
 	report(28, 35) // Delayed but overlaps the latest episode.

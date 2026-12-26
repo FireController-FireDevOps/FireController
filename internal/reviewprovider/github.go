@@ -194,7 +194,7 @@ func (g *GitHub) pullWithIdentity(ctx context.Context, repository string, number
 	}
 	pull, err := normalizePull(raw, number)
 	if err == nil {
-		rememberPullRead(ctx, path, data)
+		g.rememberPullRead(ctx, path, data)
 	}
 	if err != nil {
 		return Pull{}, githubPull{}, invalidResponse(false, 200)
@@ -489,14 +489,12 @@ func (g *GitHub) requestBytesWithClient(ctx context.Context, client *http.Client
 		request.Header.Set("Authorization", "Bearer "+g.token)
 	}
 	cached, conditional := g.conditionalRequest(request)
-	if conditional && query.Has("page") && query.Get("per_page") == strconv.Itoa(githubPageSize) {
+	if conditional && cached.terminalPageRequiresFresh(query) {
 		// An unchanged body cannot prove the list still ends here. A new
 		// page can appear after a full terminal page without changing its ETag.
-		if cached.fullTerminalPage {
-			request.Header.Del("If-None-Match")
-			conditional = false
-			g.recordConditional(path, "terminal_page_bypass")
-		}
+		request.Header.Del("If-None-Match")
+		conditional = false
+		g.recordConditional(path, "terminal_page_bypass")
 	}
 	started := time.Now()
 	defer func() { g.reportConditional(ctx, time.Now()) }()
@@ -528,7 +526,7 @@ func (g *GitHub) requestBytesWithClient(ctx context.Context, client *http.Client
 		if _, err := http.ParseTime(date); err == nil {
 			headers.Set("Date", date)
 		}
-		g.revalidatedConditional(request, date)
+		g.revalidatedConditional(request, cached, response.Header)
 		return data, headers, http.StatusOK, nil
 	}
 	if response.StatusCode != http.StatusOK {

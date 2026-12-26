@@ -27,6 +27,11 @@ type conditionalEntry struct {
 	expandedSize     int
 	compressed       bool
 	fullTerminalPage bool
+	// The persisted flag predates implicit first pages and envelope detection.
+	// These witnesses deliberately do not survive loading a disk snapshot.
+	terminalChecked bool
+	generation      uint64
+	liveDate        time.Time
 }
 
 // A cached Link without rel=next describes an apparent end. On a full
@@ -46,6 +51,56 @@ func paginationContinues(headers []string) bool {
 	return false
 }
 
+// A full terminal page can gain a successor without its representation changing.
+// GitHub also defaults an omitted page to page one, and uses several bounded
+// JSON envelopes for inventory endpoints.
+func fullConditionalPage(query url.Values, data []byte, headers http.Header) bool {
+	if query.Get("per_page") != strconv.Itoa(githubPageSize) || paginationContinues(headers.Values("Link")) {
+		return false
+	}
+	var rows []json.RawMessage
+	if json.Unmarshal(data, &rows) == nil {
+		return len(rows) == githubPageSize
+	}
+	var envelope struct {
+		Runs   []json.RawMessage `json:"workflow_runs"`
+		Jobs   []json.RawMessage `json:"jobs"`
+		Checks []json.RawMessage `json:"check_runs"`
+	}
+	return json.Unmarshal(data, &envelope) == nil &&
+		(len(envelope.Runs) == githubPageSize || len(envelope.Jobs) == githubPageSize || len(envelope.Checks) == githubPageSize)
+}
+
+func (entry *conditionalEntry) terminalPageRequiresFresh(query url.Values) bool {
+	if query.Get("per_page") != strconv.Itoa(githubPageSize) {
+		return false
+	}
+	if !entry.terminalChecked {
+		entry.terminalChecked = true
+		// Old snapshots may have a false flag even for a full terminal page.
+		// Recompute against the exact retained representation before using it.
+		if !entry.fullTerminalPage && !paginationContinues(entry.headers.Values("Link")) {
+			data, err := entry.decodedBody()
+			entry.fullTerminalPage = err != nil || fullConditionalPage(query, data, entry.headers)
+		}
+	}
+	return entry.fullTerminalPage
+}
+
+// Only an unambiguous Date from a live provider response may witness settled
+// data. An implausibly future Date is not evidence of elapsed provider time.
+func liveConditionalDate(headers http.Header) time.Time {
+	dates := headers.Values("Date")
+	if len(dates) != 1 {
+		return time.Time{}
+	}
+	date, err := http.ParseTime(dates[0])
+	if err != nil || date.After(time.Now()) {
+		return time.Time{}
+	}
+	return date
+}
+
 // Cache scope is one authenticated adapter. It never substitutes for a server
 // read: only a matching 304 permits reuse, including the original page links.
 func (g *GitHub) conditionalRequest(request *http.Request) (conditionalEntry, bool) {
@@ -63,6 +118,9 @@ func (g *GitHub) conditionalRequest(request *http.Request) (conditionalEntry, bo
 	if ok {
 		g.cacheClock++
 		entry.used = g.cacheClock
+		if entry.generation == 0 {
+			entry.generation = g.cacheClock
+		}
 		g.cache[request.URL.String()] = entry
 		request.Header.Set("If-None-Match", entry.etag)
 	}
@@ -71,8 +129,9 @@ func (g *GitHub) conditionalRequest(request *http.Request) (conditionalEntry, bo
 
 // settledConditional returns a retained 200 body without revalidation. Only a
 // caller holding an immutable identity may use it, and only for a response
-// whose provider Date is not before notBefore (fetched after that identity
-// stopped changing). Any doubt returns false so the caller reads normally.
+// with a live provider Date at least a whole second after notBefore (HTTP Date
+// has only second precision). A restored header alone is not live evidence.
+// Any doubt returns false so the caller reads normally.
 func (g *GitHub) settledConditional(path string, query url.Values, notBefore time.Time) ([]byte, http.Header, bool) {
 	if g.token == "" {
 		return nil, nil, false
@@ -89,8 +148,13 @@ func (g *GitHub) settledConditional(path string, query url.Values, notBefore tim
 	if !ok || entry.body == nil {
 		return nil, nil, false
 	}
-	served, err := http.ParseTime(entry.headers.Get("Date"))
-	if err != nil || served.Before(notBefore) {
+	if entry.liveDate.IsZero() || notBefore.IsZero() || entry.liveDate.Before(notBefore.Add(time.Second)) {
+		return nil, nil, false
+	}
+	// A settled body and its old total are not independent evidence that a
+	// full terminal inventory has no successor. Apply the same freshness
+	// requirement as conditional network revalidation before retaining it.
+	if entry.terminalPageRequiresFresh(query) {
 		return nil, nil, false
 	}
 	data, err := entry.decodedBody()
@@ -102,18 +166,31 @@ func (g *GitHub) settledConditional(path string, query url.Values, notBefore tim
 
 // A matching 304 proves the retained body is current as of its Date, as HTTP
 // caches update stored headers on revalidation. Only Date is refreshed.
-func (g *GitHub) revalidatedConditional(request *http.Request, date string) {
+func (g *GitHub) revalidatedConditional(request *http.Request, validated conditionalEntry, headers http.Header) {
+	date := headers.Get("Date")
 	if _, err := http.ParseTime(date); err != nil {
 		return
 	}
 	g.cacheMu.Lock()
 	defer g.cacheMu.Unlock()
 	key := request.URL.String()
-	if entry, ok := g.cache[key]; ok && entry.etag == request.Header.Get("If-None-Match") {
-		g.cacheBytes -= conditionalSize(entry)
+	if entry, ok := g.cache[key]; ok && entry.etag == request.Header.Get("If-None-Match") && entry.generation == validated.generation {
+		oldSize := conditionalSize(entry) + len(key)
 		entry.headers = entry.headers.Clone()
 		entry.headers.Set("Date", date)
-		g.cacheBytes += conditionalSize(entry)
+		entry.liveDate = liveConditionalDate(headers)
+		entry.terminalChecked, entry.fullTerminalPage = validated.terminalChecked, validated.fullTerminalPage
+		newSize := conditionalSize(entry) + len(key)
+		if g.cacheBytes-oldSize+newSize > conditionalMaxBytes {
+			// The in-flight 304 still owns its retained entry, but keeping
+			// this updated cache entry would exceed the retained byte cap.
+			delete(g.cache, key)
+			g.cacheBytes -= oldSize
+			g.recordConditionalLocked(request.URL.Path, "eviction")
+			g.recordConditionalLocked(request.URL.Path, "byte_pressure")
+			return
+		}
+		g.cacheBytes += newSize - oldSize
 		g.cache[key] = entry
 	}
 }
@@ -137,15 +214,12 @@ func (g *GitHub) rememberConditional(request *http.Request, response *http.Respo
 	// A syntactically invalid JSON response is never retained. Typed shape and
 	// pagination validation still run for every fresh or revalidated response.
 	cacheable := etag != "" && len(etag) <= 1024 && !strings.ContainsAny(etag, "\r\n") && !strings.Contains(strings.ToLower(response.Header.Get("Cache-Control")), "no-store") && strictjson.Validate(data) == nil
-	entry := conditionalEntry{etag: etag, headers: response.Header.Clone()}
+	entry := conditionalEntry{etag: etag, headers: response.Header.Clone(), terminalChecked: true, liveDate: liveConditionalDate(response.Header)}
 	bodyAllowed := len(data) <= githubMaxBody
 	if cacheable && bodyAllowed {
 		entry.body, entry.compressed = encodeConditionalBody(data)
 		entry.expandedSize = len(data)
-		if request.URL.Query().Has("page") && request.URL.Query().Get("per_page") == strconv.Itoa(githubPageSize) {
-			var rows []json.RawMessage
-			entry.fullTerminalPage = json.Unmarshal(data, &rows) == nil && len(rows) == githubPageSize && !paginationContinues(entry.headers.Values("Link"))
-		}
+		entry.fullTerminalPage = fullConditionalPage(request.URL.Query(), data, entry.headers)
 	}
 	size := conditionalSize(entry) + len(request.URL.String())
 	if !cacheable || !bodyAllowed {
@@ -204,6 +278,7 @@ func (g *GitHub) rememberConditional(request *http.Request, response *http.Respo
 	}
 	g.cacheClock++
 	entry.used = g.cacheClock
+	entry.generation = g.cacheClock
 	g.cache[key] = entry
 	g.cacheBytes += size
 	g.recordConditionalLocked(request.URL.Path, "stored")
