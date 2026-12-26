@@ -82,3 +82,52 @@ func TestDaemonSearchAndChangesRouteIndex(t *testing.T) {
 		}
 	}
 }
+
+// This fixture mounts the real daemon route composition without a provider or
+// listener. The diagnostic is intentionally not an HTTP endpoint.
+func TestMountedRouteInventory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	store, err := core.Open(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	execution, err := reviewexec.New(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := newDaemonRoutes(t.Context(), store, execution, nil)
+	search.New(store, dir).Register(mux)
+	seen := map[string]string{}
+	for _, route := range mux.ClassifiedRoutes() {
+		if seen[route.Pattern] != "" {
+			t.Fatal("duplicate classified registration", route)
+		}
+		if route.Class != "client" && route.Class != "private" && route.Class != "public" {
+			t.Fatal("unknown class", route)
+		}
+		seen[route.Pattern] = route.Class
+		t.Logf("%s\t%s", route.Class, route.Pattern)
+	}
+	for pattern, class := range map[string]string{
+		"GET /api/v1/projects/{project_id}/wake/attention/stream":        "private",
+		"PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}":   "private",
+		"GET /api/v1/projects/{project_id}/workers/{worker_id}/delivery": "client",
+		"POST /api/v1/projects/{project_id}/coordination/imports/apply":  "private",
+		"GET /api/v1/projects/{project_id}/search":                       "client",
+		"GET /api/v1/projects/{project_id}/changes":                      "client",
+	} {
+		if seen[pattern] != class {
+			t.Fatalf("mounted current route %s: %s, expected %s", pattern, seen[pattern], class)
+		}
+	}
+	for _, route := range mux.Index().Routes {
+		pattern := route.Method + " " + route.Path
+		if strings.HasSuffix(route.Path, "/") {
+			pattern += "{$}"
+		}
+		if seen[pattern] != "client" && seen[pattern] != "public" {
+			t.Fatalf("advertised route absent or private: %s", pattern)
+		}
+	}
+}
