@@ -2641,13 +2641,7 @@ export class Api {
   }
   async worker(workerId: string, signal?: AbortSignal): Promise<Worker> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`workers/${encodeURIComponent(workerId)}`),
-      signal,
-      undefined,
-      4096,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`workers/${encodeURIComponent(workerId)}`), signal, 4096);
     if (!validWorker(value, this.projectId) || value.id !== workerId)
       throw new ApiError('invalid_response', 'The service returned an invalid worker.');
     return value;
@@ -2682,12 +2676,10 @@ export class Api {
   }
   async workerRetirement(workerId: string, signal?: AbortSignal): Promise<WorkerRetirement> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       this.projectRoute(`workers/${encodeURIComponent(workerId)}/retirement`),
       signal,
-      undefined,
       16384,
-      assessmentJSON,
     );
     if (!conforms(value, 'WorkerRetirement') || value.worker_id !== workerId)
       throw new ApiError('invalid_response', 'The service returned an invalid retirement preview.');
@@ -2970,12 +2962,10 @@ export class Api {
   }
   async workerPrimary(workerId: string, signal?: AbortSignal): Promise<WorkerPrimary> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       this.projectRoute(`workers/${encodeURIComponent(workerId)}/primary-job`),
       signal,
-      undefined,
       4096,
-      assessmentJSON,
     );
     if (!validWorkerPrimary(value, workerId))
       throw new ApiError('invalid_response', 'The service returned invalid worker focus.');
@@ -2987,18 +2977,15 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Page<WorkerPrimaryHistoryEntry>> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(
         this.projectRoute(`workers/${encodeURIComponent(workerId)}/primary-job/history`),
         coordinationQuery(options),
       ),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned invalid focus history.');
     if (
+      !validPage(value) ||
       !value.items.every(
         (item) =>
           conforms(item, 'WorkerPrimaryHistoryEntry') &&
@@ -3011,13 +2998,7 @@ export class Api {
   }
   async workerRoleBrief(workerId: string, signal?: AbortSignal): Promise<WorkerRoleBrief> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`workers/${encodeURIComponent(workerId)}/role-brief`),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`workers/${encodeURIComponent(workerId)}/role-brief`), signal);
     if (
       !record(value) ||
       value.worker_id !== workerId ||
@@ -3166,13 +3147,7 @@ export class Api {
   }
   async workerPause(workerId: string, signal?: AbortSignal): Promise<WorkerPause> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`workers/${encodeURIComponent(workerId)}/pause`),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`workers/${encodeURIComponent(workerId)}/pause`), signal);
     if (!validWorkerPause(value, workerId))
       throw new ApiError('invalid_response', 'The service returned invalid worker pause state.');
     return value;
@@ -3183,15 +3158,14 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Page<WorkerPauseHistoryEntry>> {
     if (!id(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(this.projectRoute(`workers/${encodeURIComponent(workerId)}/pause/history`), coordinationQuery(options)),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned invalid pause history.');
-    if (!value.items.every((item) => conforms(item, 'WorkerPauseHistoryEntry') && item.worker_id === workerId))
+    if (
+      !validPage(value) ||
+      !value.items.every((item) => conforms(item, 'WorkerPauseHistoryEntry') && item.worker_id === workerId)
+    )
       throw new ApiError('invalid_response', 'The service returned invalid pause history.');
     return value as Page<WorkerPauseHistoryEntry>;
   }
@@ -3226,26 +3200,14 @@ export class Api {
         throw new ApiError('invalid_request', 'Assigned-job notes require a worker filter.');
       query.set('include_assigned_jobs', String(options.include_assigned_jobs));
     }
-    const value = await this.finiteGet(
-      withQuery(this.projectRoute('notes'), query),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(withQuery(this.projectRoute('notes'), query), signal);
     if (!validNotePage(value, options.limit ?? 20, this.projectId, options))
       throw new ApiError('invalid_response', 'The service returned an invalid note page.');
     return value;
   }
   async note(noteId: string, signal?: AbortSignal): Promise<Note> {
     if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`notes/${encodeURIComponent(noteId)}`),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`notes/${encodeURIComponent(noteId)}`), signal);
     if (!validNote(value, this.projectId, noteId))
       throw new ApiError('invalid_response', 'The service returned an invalid note.');
     return value;
@@ -3256,27 +3218,23 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Page<NoteHistorySummary>> {
     if (!retainedPrimaryID(noteId)) throw new ApiError('invalid_request', 'The note identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(this.projectRoute(`notes/${encodeURIComponent(noteId)}/history`), coordinationQuery(options)),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned invalid note history.');
-    if (!value.items.every((item) => validNoteSummary(item, this.projectId, true) && item.id === noteId))
+    if (
+      !validPage(value) ||
+      !value.items.every((item) => validNoteSummary(item, this.projectId, true) && item.id === noteId)
+    )
       throw new ApiError('invalid_response', 'The service returned invalid note history.');
     return value as Page<NoteHistorySummary>;
   }
   async noteRevision(noteId: string, revision: number, signal?: AbortSignal): Promise<NoteRevision> {
     if (!retainedPrimaryID(noteId) || !Number.isSafeInteger(revision) || revision < 1)
       throw new ApiError('invalid_request', 'The selected note revision is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       this.projectRoute(`notes/${encodeURIComponent(noteId)}/history/${revision}`),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
     if (!validNote(value, this.projectId, noteId, true) || value.revision !== revision)
       throw new ApiError('invalid_response', 'The service returned an invalid note revision.');
@@ -3351,25 +3309,16 @@ export class Api {
   }
   async job(jobId: string, signal?: AbortSignal): Promise<Job> {
     if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`jobs/${encodeURIComponent(jobId)}`),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}`), signal);
     if (!validJob(value, this.projectId) || value.id !== jobId)
       throw new ApiError('invalid_response', 'The service returned a job outside this binding.');
     return value;
   }
   async jobLog(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<JobLogEntry>> {
     if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/log`), pageOptions(options)),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
     if (!validPage(value) || !value.items.every((item) => conforms(item, 'JobLogEntry')))
       throw new ApiError('invalid_response', 'The service returned an invalid job history.');
@@ -3380,8 +3329,6 @@ export class Api {
     const value = await this.finiteGet(
       this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checkpoints/latest`),
       signal,
-      undefined,
-      maxBytes,
     );
     if (
       !conforms(value, 'LatestCheckpoint') ||
@@ -3396,37 +3343,24 @@ export class Api {
     const value = await this.finiteGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checkpoints`), pageOptions(options)),
       signal,
-      undefined,
-      maxBytes,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned an invalid checkpoint page.');
-    if (!value.items.every((item) => validCheckpoint(item, this.projectId, jobId)))
+    if (!validPage(value) || !value.items.every((item) => validCheckpoint(item, this.projectId, jobId)))
       throw new ApiError('invalid_response', 'The service returned an invalid checkpoint page.');
     return value as Page<Checkpoint>;
   }
   async jobUpdates(jobId: string, options: PageOptions = {}, signal?: AbortSignal): Promise<Page<JobUpdate>> {
     if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/updates`), pageOptions(options)),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned an invalid update page.');
-    if (!value.items.every((item) => validJobUpdate(item, this.projectId, jobId)))
+    if (!validPage(value) || !value.items.every((item) => validJobUpdate(item, this.projectId, jobId)))
       throw new ApiError('invalid_response', 'The service returned an invalid update page.');
     return value as Page<JobUpdate>;
   }
   async jobChecklist(jobId: string, signal?: AbortSignal): Promise<JobChecklist> {
     if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checklist`),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checklist`), signal);
     if (!conforms(value, 'JobChecklist') || value.job_id !== jobId)
       throw new ApiError('invalid_response', 'The service returned an invalid current checklist.');
     return value as unknown as JobChecklist;
@@ -3437,16 +3371,11 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Page<ChecklistHistoryEntry>> {
     if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/checklist/history`), pageOptions(options)),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
-    if (!validPage(value))
-      throw new ApiError('invalid_response', 'The service returned an invalid checklist history page.');
-    if (!value.items.every(validChecklistHistoryEntry))
+    if (!validPage(value) || !value.items.every(validChecklistHistoryEntry))
       throw new ApiError('invalid_response', 'The service returned an invalid checklist history page.');
     return value as Page<ChecklistHistoryEntry>;
   }
@@ -3460,15 +3389,8 @@ export class Api {
     if (options.archived !== undefined && typeof options.archived !== 'boolean')
       throw new ApiError('invalid_request', 'The map archive filter is invalid.');
     query.set('archived', String(options.archived ?? false));
-    const value = await this.finiteGet(
-      withQuery(this.projectRoute('map/entries'), query),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned an invalid map page.');
-    if (!value.items.every(validMapSummary))
+    const value = await this.strictGet(withQuery(this.projectRoute('map/entries'), query), signal);
+    if (!validPage(value) || !value.items.every(validMapSummary))
       throw new ApiError('invalid_response', 'The service returned an invalid map page.');
     return value as Page<ProjectMapSummary>;
   }
@@ -3477,13 +3399,7 @@ export class Api {
     if (!Number.isInteger(limit) || limit < 1 || limit > 10)
       throw new ApiError('invalid_request', 'Choose an editorial page limit from 1 to 10.');
     const query = coordinationQuery({ ...options, limit });
-    const value = await this.finiteGet(
-      withQuery(this.projectRoute('map/editorial'), query),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(withQuery(this.projectRoute('map/editorial'), query), signal);
     if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned an invalid Project page.');
     if (!value.items.every((item) => record(item) && validMapEntry(item, this.projectId, String(item.id))))
       throw new ApiError('invalid_response', 'The service returned invalid Project content.');
@@ -3491,7 +3407,7 @@ export class Api {
   }
   /** What the top of the Project page shows. Counts from GitHub can still be missing. */
   async projectMapOverview(signal?: AbortSignal): Promise<ProjectMapOverview> {
-    const value = await this.finiteGet(this.projectRoute('map/overview'), signal, undefined, maxBytes, assessmentJSON);
+    const value = await this.strictGet(this.projectRoute('map/overview'), signal);
     if (
       !conforms(value, 'ProjectMapOverview') ||
       value.project_id !== this.projectId ||
@@ -3504,13 +3420,7 @@ export class Api {
   }
   async projectMapEntry(entryId: string, signal?: AbortSignal): Promise<ProjectMapEntry> {
     if (!id(entryId)) throw new ApiError('invalid_request', 'The map entry identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`map/entries/${encodeURIComponent(entryId)}`),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`map/entries/${encodeURIComponent(entryId)}`), signal);
     if (!validMapEntry(value, this.projectId, entryId))
       throw new ApiError('invalid_response', 'The service returned an invalid map entry.');
     return value;
@@ -3521,27 +3431,20 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Page<ProjectMapHistorySummary>> {
     if (!id(entryId)) throw new ApiError('invalid_request', 'The map entry identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(this.projectRoute(`map/entries/${encodeURIComponent(entryId)}/history`), mapPageQuery(options)),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
-    if (!validPage(value)) throw new ApiError('invalid_response', 'The service returned invalid map history.');
-    if (!value.items.every(validMapHistory))
+    if (!validPage(value) || !value.items.every(validMapHistory))
       throw new ApiError('invalid_response', 'The service returned invalid map history.');
     return value as Page<ProjectMapHistorySummary>;
   }
   async projectMapRevision(entryId: string, revision: number, signal?: AbortSignal): Promise<ProjectMapRevision> {
     if (!id(entryId) || !Number.isSafeInteger(revision) || revision < 1)
       throw new ApiError('invalid_request', 'The selected map revision is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       this.projectRoute(`map/entries/${encodeURIComponent(entryId)}/history/${revision}`),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
     if (
       !conforms(value, 'ProjectMapRevision') ||
@@ -3553,13 +3456,7 @@ export class Api {
   }
   async jobWorkstream(jobId: string, signal?: AbortSignal): Promise<JobWorkstream> {
     if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
-    const value = await this.finiteGet(
-      this.projectRoute(`jobs/${encodeURIComponent(jobId)}/workstream`),
-      signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
-    );
+    const value = await this.strictGet(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/workstream`), signal);
     if (!conforms(value, 'JobWorkstream') || value.job_id !== jobId)
       throw new ApiError('invalid_response', 'The service returned an invalid workstream reference.');
     return value as unknown as JobWorkstream;
@@ -3570,16 +3467,11 @@ export class Api {
     signal?: AbortSignal,
   ): Promise<Page<JobWorkstreamHistoryEntry>> {
     if (!retainedJobID(jobId)) throw new ApiError('invalid_request', 'The job identifier is invalid.');
-    const value = await this.finiteGet(
+    const value = await this.strictGet(
       withQuery(this.projectRoute(`jobs/${encodeURIComponent(jobId)}/workstream/history`), mapPageQuery(options)),
       signal,
-      undefined,
-      maxBytes,
-      assessmentJSON,
     );
-    if (!validPage(value))
-      throw new ApiError('invalid_response', 'The service returned invalid workstream reference history.');
-    if (!value.items.every((row) => conforms(row, 'JobWorkstreamHistoryEntry')))
+    if (!validPage(value) || !value.items.every((row) => conforms(row, 'JobWorkstreamHistoryEntry')))
       throw new ApiError('invalid_response', 'The service returned invalid workstream reference history.');
     return value as Page<JobWorkstreamHistoryEntry>;
   }
@@ -4373,6 +4265,10 @@ export class Api {
 
   protected projectRoute(suffix: string): string {
     return `/api/v1/projects/${encodeURIComponent(this.projectId)}${suffix ? `/${suffix}` : ''}`;
+  }
+  // These project reads reject duplicate fields and require whole numbers on the wire.
+  private strictGet(path: string, signal?: AbortSignal, responseMaxBytes = maxBytes) {
+    return this.finiteGet(path, signal, undefined, responseMaxBytes, assessmentJSON);
   }
   private async finiteGet(
     path: string,

@@ -1,4 +1,5 @@
 import { RelativeTime, exactTime } from './relative-time';
+import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { JobTitle, WorkerName } from './record-names';
 import { DetailGap } from './detail-separator';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
@@ -1792,13 +1793,8 @@ export function JobDetail() {
   const { jobId = '' } = useParams();
   const [search] = useSearchParams();
   const returnSearch = jobFilterSearch(readJobFilters(search));
-  const { session, key, home } = useWorkspace();
-  const query = useQuery({
-    queryKey: [...key, 'job', jobId],
-    queryFn: ({ signal }) => session.api.job(jobId, signalFor(session, signal)),
-    staleTime: Infinity,
-    refetchInterval: workRefresh,
-  });
+  const { home } = useWorkspace();
+  const query = useRecord(records.job, jobId, { refetchInterval: workRefresh });
   const job = query.data;
   return (
     <>
@@ -1930,13 +1926,8 @@ function JobChecklistPanel({
   );
 }
 function JobFullChecklist({ jobId, jobRevision }: { jobId: string; jobRevision: number }) {
-  const { session, key } = useWorkspace();
   const [showHistory, setShowHistory] = useState(false);
-  const query = useQuery({
-    queryKey: [...key, 'checklist-current', jobId],
-    queryFn: ({ signal }) => session.api.jobChecklist(jobId, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
+  const query = useRecord(records.checklist, jobId);
   const checklist = query.data;
   return (
     <ReadState error={query.error} loading={query.isPending} empty={false}>
@@ -1968,20 +1959,7 @@ function JobChecklistHistory({
   jobRevision: number;
   checklistRevision: number;
 }) {
-  const { session, key } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'checklist-history', jobId, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.jobChecklistHistory(
-        jobId,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnMount: 'always',
-  });
+  const { query, paging } = useHistoryPage(historyPages.checklist, jobId);
   return (
     <div className="brief" aria-label="Checklist revision history">
       <h4>Checklist history</h4>

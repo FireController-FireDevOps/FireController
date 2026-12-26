@@ -47,6 +47,43 @@ function fixture() {
 }
 
 describe('live private project views', () => {
+  it.each([
+    ['worker.pause_changed', 'worker-pause', 'worker-primary-history'],
+    ['worker.primary_job_changed', 'worker-primary', 'worker-pause-history'],
+    ['note.updated', 'note', 'note-revision'],
+    ['map.entry_updated', 'map', 'map-revision'],
+    ['job.checklist_replaced', 'checklist', 'job-log'],
+  ] as const)(
+    'refreshes every open history cursor for just the affected record on %s',
+    async (event_type, domain, other) => {
+      const f = fixture();
+      const history = domain + '-history';
+      const first = f.add([history, 'one', '']);
+      const next = f.add([history, 'one', 'cursor']);
+      const closed = f.add([history, 'one', 'old'], false);
+      const unrelated = [
+        f.add([history, 'two', '']),
+        f.add([other, 'one', '1']),
+        f.add([history, 'one', ''], true, ['another-session']),
+      ];
+      try {
+        await refreshProjectMetadata(
+          f.client,
+          key,
+          page([{ event_type, resource_id: 'one' }]),
+          new AbortController().signal,
+        );
+        expect(first.reads()).toBe(1);
+        expect(next.reads()).toBe(1);
+        expect(closed.reads()).toBe(0);
+        expect(closed.state()?.isInvalidated).toBe(true);
+        for (const query of unrelated) expect(query.reads()).toBe(0);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
   it('refreshes role briefs on full replay without opening inactive or unrelated views', async () => {
     const f = fixture();
     const first = f.add(['worker-role-brief', 'worker_one']);

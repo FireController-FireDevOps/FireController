@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { retainedJobID, retainedPrimaryID } from './api';
 import type { FormEvent, ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
@@ -82,22 +83,10 @@ function Fold({ title, open = false, children }: { title: string; open?: boolean
 }
 /** Who a worker is: what it was told, its notes and roles, its settings, then what is rarely needed, folded. */
 export function WorkerDetails({ workerId }: { workerId: string }) {
-  const { session, key, home } = useWorkspace();
-  const worker = useQuery({
-    queryKey: [...key, 'worker', workerId],
-    queryFn: ({ signal }) => session.api.worker(workerId, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
-  const pause = useQuery({
-    queryKey: [...key, 'worker-pause', workerId],
-    queryFn: ({ signal }) => session.api.workerPause(workerId, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
-  const primary = useQuery({
-    queryKey: [...key, 'worker-primary', workerId],
-    queryFn: ({ signal }) => session.api.workerPrimary(workerId, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
+  const { session, home } = useWorkspace();
+  const worker = useRecord(records.worker, workerId);
+  const pause = useRecord(records.pause, workerId);
+  const primary = useRecord(records.primary, workerId);
   // A same-scope retained record can keep unsaved editors mounted while
   // its current read is invalidated, but is never authority for a write.
   const unavailable =
@@ -223,20 +212,7 @@ function RecordedBy({ row }: { row: { actor_id: string; actor_worker_id: string;
   );
 }
 function PauseHistory({ workerId }: { workerId: string }) {
-  const { session, key } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'worker-pause-history', workerId, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.workerPauseHistory(
-        workerId,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnMount: 'always',
-  });
+  const { query, paging } = useHistoryPage(historyPages.pause, workerId);
   return (
     <div className="coordination-history">
       <h4>Pause history</h4>
@@ -259,20 +235,7 @@ function PauseHistory({ workerId }: { workerId: string }) {
   );
 }
 function PrimaryHistory({ workerId }: { workerId: string }) {
-  const { session, key, home } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'worker-primary-history', workerId, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.workerPrimaryHistory(
-        workerId,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnMount: 'always',
-  });
+  const { query, paging, home } = useHistoryPage(historyPages.primary, workerId);
   return (
     <div className="coordination-history">
       <h4>Primary job history</h4>
@@ -579,13 +542,9 @@ export function NoteView() {
   return <CurrentNote key={noteId} noteId={noteId} />;
 }
 function CurrentNote({ noteId }: { noteId: string }) {
-  const { session, key, home } = useWorkspace();
+  const { home } = useWorkspace();
   const [history, setHistory] = useState(false);
-  const query = useQuery({
-    queryKey: [...key, 'note', noteId],
-    queryFn: ({ signal }) => session.api.note(noteId, signalFor(session, signal)),
-    staleTime: Infinity,
-  });
+  const query = useRecord(records.note, noteId);
   return (
     <div className="coordination">
       <ReadState error={query.error} loading={query.isPending} empty={false}>
@@ -630,20 +589,7 @@ export function NoteHistoryRows({ rows, home, noteId }: { rows: NoteHistorySumma
   );
 }
 function NoteHistory({ noteId }: { noteId: string }) {
-  const { session, key, home } = useWorkspace();
-  const paging = usePaging();
-  const query = useQuery({
-    queryKey: [...key, 'note-history', noteId, paging.cursor],
-    queryFn: ({ signal }) =>
-      session.api.noteHistory(
-        noteId,
-        { limit: pageSize, ...(paging.cursor ? { cursor: paging.cursor } : {}) },
-        signalFor(session, signal),
-      ),
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnMount: 'always',
-  });
+  const { query, paging, home } = useHistoryPage(historyPages.note, noteId);
   return (
     <div className="coordination-history">
       <h3>Note history</h3>

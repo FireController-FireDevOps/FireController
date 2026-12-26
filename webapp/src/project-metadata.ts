@@ -1,4 +1,5 @@
 import type { QueryClient, QueryFunction, QueryKey } from '@tanstack/react-query';
+import { historyPages, records } from './project-reads';
 import type { ProjectMetadataPage } from './types';
 import { refreshEventQueries, throwEventQueryFailures } from './queries';
 import { retryOverloaded } from './read-retry';
@@ -155,31 +156,31 @@ export async function refreshProjectMetadata(
       'map-editorial',
       'map-overview',
       'map',
-      'map-entry',
-      'map-history',
-      'job-workstream',
+      records.mapEntry.key,
+      historyPages.map.key,
+      records.workstream.key,
       'job-workstream-history',
       'jobs',
-      'job',
+      records.job.key,
       'job-summary',
       'changes',
       'workers',
       'worker-inboxes',
       'worker-retirement',
       'project-roles',
-      'project-role-history',
-      'worker',
-      'worker-role-brief',
+      historyPages.role.key,
+      records.worker.key,
+      records.brief.key,
       'worker-wake',
-      'worker-pause',
-      'worker-pause-history',
-      'worker-primary',
-      'worker-primary-history',
+      records.pause.key,
+      historyPages.pause.key,
+      records.primary.key,
+      historyPages.primary.key,
       'notes',
-      'note',
-      'note-history',
-      'checklist-current',
-      'checklist-history',
+      records.note.key,
+      historyPages.note.key,
+      records.checklist.key,
+      historyPages.checklist.key,
       'checkpoint-latest',
       'checkpoints',
       'job-updates',
@@ -218,18 +219,18 @@ export async function refreshProjectMetadata(
       add('map-editorial');
       add('map-overview');
       add('map');
-      add('map-entry', id);
-      add('map-history', id);
+      add(records.mapEntry.key, id);
+      add(historyPages.map.key, id);
       // An entry rename/archive affects recorded references in current views.
-      add('job-workstream');
+      add(records.workstream.key);
     } else if (type === 'job.created' || type === 'job.updated') {
       add('delivery');
       add('map-overview');
       add('jobs');
-      add('job', id);
+      add(records.job.key, id);
       add('job-summary', id);
       // Captured revision labels must be compared with the new job revision.
-      add('checklist-current', id);
+      add(records.checklist.key, id);
       add('checkpoint-latest', id);
       add('job-log', id);
       // Who a message from the job page goes to is its current worker.
@@ -241,7 +242,7 @@ export async function refreshProjectMetadata(
       add('job-summary', id);
       add('changes');
     } else if (type === 'job.workstream_changed') {
-      add('job-workstream', id);
+      add(records.workstream.key, id);
       add('job-workstream-history', id);
     } else if (type === 'job.checkpointed') {
       // Append events identify the new record, not its owning job. Refresh only
@@ -254,48 +255,48 @@ export async function refreshProjectMetadata(
       add('job-updates');
     } else if (type === 'job.checklist_replaced') {
       add('delivery');
-      add('job', id);
-      add('checklist-current', id);
-      add('checklist-history', id);
+      add(records.job.key, id);
+      add(records.checklist.key, id);
+      add(historyPages.checklist.key, id);
     } else if (type === 'workers.renamed') {
       add('delivery');
       add('workers');
       add('worker-inboxes');
-      add('worker', id);
+      add(records.worker.key, id);
     } else if (type === 'workers.created' || type === 'workers.retired') {
       add('delivery');
       add('workers');
       add('worker-inboxes');
-      add('worker', id);
+      add(records.worker.key, id);
       add('worker-retirement', id);
       if (type === 'workers.retired') add('project-roles');
     } else if (type === 'worker.pause_changed') {
       add('delivery');
-      add('worker-pause', id);
-      add('worker-pause-history', id);
+      add(records.pause.key, id);
+      add(historyPages.pause.key, id);
     } else if (type === 'worker.wake_location_changed') {
       add('worker-wake', id);
     } else if (type === 'worker.primary_job_changed') {
       add('delivery');
-      add('worker-primary', id);
-      add('worker-primary-history', id);
+      add(records.primary.key, id);
+      add(historyPages.primary.key, id);
     } else if (type === 'note.created' || type === 'note.updated') {
       add('notes');
-      add('job');
-      add('note', id);
-      add('note-history', id);
+      add(records.job.key);
+      add(records.note.key, id);
+      add(historyPages.note.key, id);
     } else if (type === 'page_question.changed') {
       add('page-questions');
       add('my-questions');
     } else if (type === 'job.question_changed') {
       add('job-log');
-      add('job', id);
+      add(records.job.key, id);
       add('my-questions');
     } else if (type === 'job.file_changed') {
-      add('job', id);
+      add(records.job.key, id);
       add('my-questions');
     } else if (type === 'project.question_user_changed') {
-      add('job');
+      add(records.job.key);
       add('my-questions');
     } else if (type === 'review.activity_observed') {
       add('reviews', 'current', 'round-progress');
