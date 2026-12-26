@@ -224,7 +224,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
-          name: go-test-durations-${{ matrix.shard }}-${{ needs.changes.outputs.comparison }}
+          name: go-test-durations-${{ matrix.shard }}-${{ needs.changes.outputs.comparison }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/go-test-durations/*
           if-no-files-found: ignore
           retention-days: 7
@@ -531,7 +531,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: go-test-durations-*-${{ needs.changes.outputs.comparison }}
+          pattern: go-test-durations-*-${{ needs.changes.outputs.comparison }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/go-test-durations
       - name: Report race shard balance
         if: ${{ !cancelled() && needs.linux.result == 'success' }}
