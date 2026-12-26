@@ -3,12 +3,59 @@
 # being pushed with tools/ci/pre-push-check.sh. Bypass once with
 # git push --no-verify only for a push that changes no source.
 set -euo pipefail
+# Push sends the real objects, not local replacement history.
+export GIT_NO_REPLACE_OBJECTS=1
 zero=0000000000000000000000000000000000000000
 status=0
+
+# Multi-ref stack publication cannot have every pinned source at HEAD.
+# Materialize each other commit privately and run the same checker on its
+# exact files; do not change the caller's checkout or skip any ref.
+check_isolated_commit() (
+    commit=$1
+    base=$2
+    source_root=$(git rev-parse --show-toplevel) || exit 1
+    scratch=$(mktemp -d) || exit 1
+    checkout="$scratch/checkout"
+    registered=0
+    cleanup() {
+        result=$?
+        trap - EXIT
+        if [[ "$registered" == 1 ]]; then
+            git worktree remove --force "$checkout" || result=1
+        fi
+        rmdir "$scratch" || result=1
+        exit "$result"
+    }
+    trap cleanup EXIT
+    git worktree add --detach --no-checkout "$checkout" "$commit" || exit 1
+    registered=1
+    (
+        # Hook-local Git environment may name the original index/worktree.
+        # Resolve the private checkout through its own Git metadata instead.
+        git_env=$(git rev-parse --local-env-vars) || exit 1
+        unset $git_env
+        export GIT_NO_REPLACE_OBJECTS=1
+        cd "$checkout" || exit 1
+        git read-tree --reset -u "$commit" || exit 1
+        [[ "$(git rev-parse HEAD)" == "$commit" ]] || exit 1
+        # The committed formatting configuration stays in the private tree.
+        # Reuse already installed local formatter executables, as the normal
+        # checkout check does; missing tools still fail closed.
+        for dep in node_modules webapp/node_modules; do
+            parent=$(dirname "$dep")
+            if [[ -d "$source_root/$dep" && -d "$parent" && ! -L "$parent" && ! -e "$dep" && ! -L "$dep" ]]; then
+                ln -s "$source_root/$dep" "$dep" || exit 1
+            fi
+        done
+        PRE_PUSH_COMMITTED=1 "$source_root/tools/ci/pre-push-check.sh" "$base"
+    )
+)
+
 while read -r local_ref local_sha remote_ref remote_sha; do
     [[ "$local_sha" == "$zero" ]] && continue # a delete pushes no files
-    # The checks read files from the checkout, so they can vouch only for the
-    # checked-out commit. Every non-deletion needs that exact checkout.
+    # Checks must read the exact pinned commit's files. A normal source at
+    # HEAD uses the caller's checkout; stack heads can use a private one.
     # Git gives the tag object ID for annotated tags, not the commit ID.
     # Peel both endpoints to commits; non-commit objects cannot be vouched for.
     if ! local_commit=$(git rev-parse --verify "$local_sha^{commit}" 2>/dev/null); then
@@ -16,10 +63,19 @@ while read -r local_ref local_sha remote_ref remote_sha; do
         status=1
         continue
     fi
-    if [[ "$(git rev-parse HEAD)" != "$local_commit" ]]; then
-        echo "pre-push: check out $local_ref before pushing it to $remote_ref, so its files can be checked" >&2
-        status=1
-        continue
+    checked_out=$(git rev-parse HEAD)
+    if [[ "$checked_out" != "$local_commit" ]]; then
+        case "$remote_ref" in
+            refs/heads/main|refs/heads/develop)
+                echo "pre-push: check out $local_ref before pushing it to $remote_ref, so its files can be checked" >&2
+                status=1
+                continue ;;
+            refs/heads/*) ;;
+            *)
+                echo "pre-push: check out $local_ref before pushing it to $remote_ref, so its files can be checked" >&2
+                status=1
+                continue ;;
+        esac
     fi
     if [[ "$remote_sha" == "$zero" ]] || ! base=$(git rev-parse --verify "$remote_sha^{commit}" 2>/dev/null); then
         # No usable remote tip: use the intended stack base. If it cannot
@@ -30,6 +86,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             continue
         fi
     fi
-    PRE_PUSH_COMMITTED=1 tools/ci/pre-push-check.sh "$base" || status=1
+    if [[ "$checked_out" == "$local_commit" ]]; then
+        PRE_PUSH_COMMITTED=1 tools/ci/pre-push-check.sh "$base" || status=1
+    else
+        check_isolated_commit "$local_commit" "$base" || status=1
+    fi
 done
 exit $status

@@ -2,6 +2,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -132,7 +133,7 @@ class PrePushCheckTest(unittest.TestCase):
                 Path(root, "a.go").write_text("package a\n\nfunc A() {}\n")
                 git("add", "a.go")
                 git("-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                    "commit", "-qm", "formatted checkout")
+                    "commit", "--allow-empty", "-qm", "formatted checkout")
             local_ref, local_object, remote_object = "refs/heads/topic", head, zero
             if annotated_tag:
                 target = git("rev-parse", head + "^{tree}").stdout.strip() if non_commit_tag else head
@@ -188,17 +189,96 @@ class PrePushCheckTest(unittest.TestCase):
                                 deletion=True, missing_base=True)
         self.assertEqual(deleted.returncode, 0, deleted.stderr)
 
-    def test_hook_every_push_requires_exact_checkout_but_deletion_has_no_source(self):
+    def test_hook_every_push_checks_exact_commit_but_deletion_has_no_source(self):
         source = "package a\nfunc  A(){}\n"
         for ref in ("refs/heads/develop", "refs/heads/topic", "refs/tags/test"):
             for missing_base in (False, True):
                 with self.subTest(ref=ref, missing_base=missing_base):
                     mismatch = self.run_hook(source, ref=ref, other_commit=True, missing_base=missing_base)
                     self.assertEqual(mismatch.returncode, 1, mismatch.stderr)
-                    self.assertIn("check out", mismatch.stderr)
-                    self.assertIn(ref, mismatch.stderr)
+                    if ref == "refs/heads/topic":
+                        self.assertIn("no merge base" if missing_base else "a.go", mismatch.stderr)
+                    else:
+                        self.assertIn("check out", mismatch.stderr)
+                        self.assertIn(ref, mismatch.stderr)
+        good = self.run_hook("package a\n\nfunc A() {}\n", other_commit=True)
+        self.assertEqual(good.returncode, 0, good.stderr)
         deleted = self.run_hook(source, deletion=True, missing_base=True, other_commit=True)
         self.assertEqual(deleted.returncode, 0, deleted.stderr)
+
+    def test_atomic_stack_publication_checks_each_pinned_commit_with_hook(self):
+        # Actual atomic Git push against an owned file-only remote, through
+        # the documented publisher and installed real pre-push hook.
+        publisher = SCRIPT.with_name("publish-stack.py")
+        hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
+        for bad_parent, replacement in ((False, False), (True, False), (True, True)):
+            with self.subTest(bad_parent=bad_parent, replacement=replacement), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp) / "repo"
+                remote = Path(temp) / "remote.git"
+                root.mkdir()
+                env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+                env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                           GIT_ALLOW_PROTOCOL="file")
+                def git(*args):
+                    return subprocess.run(["git", *args], cwd=root, env=env,
+                                          check=True, capture_output=True, text=True, timeout=30).stdout.strip()
+                def commit(path, data, message):
+                    (root / path).write_text(data)
+                    git("add", path)
+                    git("commit", "-qm", message)
+                    return git("rev-parse", "HEAD")
+                def remote_heads():
+                    return tuple(git("--git-dir", str(remote), "rev-parse", f"refs/heads/{branch}")
+                                 for branch in ("parent", "child"))
+
+                git("init", "-q", "-b", "parent")
+                git("init", "-q", "--bare", str(remote))
+                git("config", "user.name", "fixture")
+                git("config", "user.email", "fixture@example.invalid")
+                git("remote", "add", "origin", str(remote))
+                old_parent = commit("parent.go", "package a\n", "initial parent")
+                git("switch", "-qc", "child")
+                old_child = commit("child.go", "package a\n", "initial child")
+                git("push", "-q", "origin", "parent", "child")
+                git("switch", "-q", "parent")
+                source = "package a\nfunc  A(){}\n" if bad_parent else "package a\n\nfunc A() {}\n"
+                parent = commit("parent.go", source, "prepared parent")
+                git("switch", "-q", "child")
+                git("merge", "--no-edit", "parent")
+                # The final child always has a clean formatted version,
+                # so checking only that checkout would miss the bad parent.
+                child = commit("parent.go" if bad_parent else "child.go",
+                               "package a\n\nfunc B() {}\n", "prepared child")
+                if replacement:
+                    # A local replacement supplies a formatted tree for the
+                    # bad original SHA. The push sends original objects, and
+                    # any proof from the replacement would be counterfeit.
+                    replaced_tree = git("rev-parse", child + "^{tree}")
+                    replacement_commit = git("commit-tree", replaced_tree, "-p", old_parent,
+                                             "-m", "local replacement")
+                    git("replace", parent, replacement_commit)
+                    self.assertEqual(git("show", parent + ":parent.go"), "package a\n\nfunc B() {}")
+                    self.assertEqual(git("--no-replace-objects", "show", parent + ":parent.go"),
+                                     "package a\nfunc  A(){}")
+                for source_file, dest in ((hook, root / ".githooks" / "pre-push"),
+                                          (SCRIPT, root / "tools" / "ci" / SCRIPT.name)):
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source_file, dest)
+                git("config", "core.hooksPath", ".githooks")
+                before_worktrees = git("worktree", "list", "--porcelain")
+                before_status = git("status", "--porcelain")
+                result = subprocess.run([sys.executable, str(publisher), "--push", "origin", "parent", "child"],
+                                        cwd=root, env=env, capture_output=True, text=True, timeout=30)
+                if bad_parent:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("parent.go", result.stderr)
+                    self.assertEqual(remote_heads(), (old_parent, old_child))
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(remote_heads(), (parent, child))
+                self.assertEqual(git("rev-parse", "HEAD"), child)
+                self.assertEqual(git("status", "--porcelain"), before_status)
+                self.assertEqual(git("worktree", "list", "--porcelain"), before_worktrees)
 
 
 if __name__ == "__main__":

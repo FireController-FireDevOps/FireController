@@ -36,6 +36,15 @@ class TestCoverage(unittest.TestCase):
         root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n", '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
 
+    def test_relative_dot_prefixed_discovery_directory_counts(self):
+        root = self.repo({
+            'Makefile': "check:\n\tpython3 -m unittest discover -s './tools/a/' -p 'test_*.py'\n",
+            '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': '',
+        })
+        self.assertEqual(coverage.check(root), [])
+        (root / '.github/workflows/w.yml').write_text("run: python3 -m unittest discover -s ./tools/a -p 'test_*.py'\n")
+        self.assertEqual(coverage.check(root), [])
+
     def test_list_form_inside_python_c_counts(self):
         make = 'check:\n\tpython3 -c \'subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/a", "-p", "test_*.py"])\'\n'
         root = self.repo({'Makefile': make, '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
@@ -86,8 +95,12 @@ class TestCoverage(unittest.TestCase):
         self.assertIn('tools/b/test_three.py is not run by CI', problems[1])
 
     def test_nested_file_is_not_covered_by_parent_folder(self):
-        root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools -p 'test_*.py'\n", 'tools/a/test_x.py': ''})
-        self.assertEqual(len(coverage.check(root)), 1)
+        root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools -p 'test_*.py'\n", '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': '', 'tools/test_direct.py': ''})
+        problems = coverage.check(root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('tools/a/test_x.py is not run by CI', problems[0])
+        (root / '.github/workflows/w.yml').write_text("run: make check && python3 -m unittest discover -s tools/a -p 'test_*.py'\n")
+        self.assertEqual(coverage.check(root), [])
 
     def test_skip_list_needs_a_reason_and_must_stay_current(self):
         root = self.repo({

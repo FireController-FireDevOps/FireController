@@ -90,6 +90,19 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n"
                          "  one\\'new\n  three\\`new\n  two\\\"new\n")
 
+    def test_js_modifier_nested_and_quoted_arguments_do_not_supply_titles(self):
+        self.commit("retained.test.ts", "it.each([\"fn()('row')\"])(\"retained actual\", () => {})\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("modifier.test.tsx", "it.each([\"fn()('row')\"])(\"actual title\", () => {})\n"
+                    "test.skipIf(check(\"fn()('fake')\", { nested: [foo()] })) ('actual skip', () => {})\n"
+                    "it.each([`fn()('template row')`, {text:'escaped \\\')('}])('another actual', () => {})\n"
+                    "it.skipIf(/* fake )('comment') */ guard())('comment actual', () => {})\n"
+                    "it.each([\"fn()('other row')\"])(\"retained actual\", () => {})\n")
+        result = self.run_script("lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n  actual skip\n  actual title\n  another actual\n  comment actual\n")
+
     def test_bare_go_names_and_existing_suffixes(self):
         self.commit("bare_test.go", 'func Test(t *testing.T) {}\nfunc Fuzz(f *testing.F) {}\nfunc TestNamed(t *testing.T) {}\nfunc FuzzNamed(f *testing.F) {}\nfunc Other(t *testing.T) {}\n')
         result = self.run_script("origin/main", "HEAD")

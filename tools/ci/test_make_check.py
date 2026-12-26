@@ -6,9 +6,24 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
+
+
+# The fixtures assert this Makefile's defaults, not a caller's local test
+# selection. Explicit command-line overrides in individual tests still win.
+MAKE_FIXTURE_ENV = {
+    "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS",
+    "GO", "GOFMT", "ACTIONLINT", "RCLONE", "RACE_BASE", "PREDEPLOY_SLOW_SECONDS",
+    "GO_TEST_PACKAGES", "GO_TEST_RUN", "GO_TEST_TIMEOUT", "GO_TEST_TMPFS",
+    "GO_TEST_JOBS", "GO_TEST_SHARDS", "GO_TEST_SHARD", "FC_TEST_LOCK_HELD",
+}
+
+
+def make_fixture_env():
+    return {k: v for k, v in os.environ.items() if k not in MAKE_FIXTURE_ENV}
 
 
 @unittest.skipUnless(shutil.which("make") and os.name == "posix", "requires GNU Make on POSIX")
@@ -17,9 +32,7 @@ class MakeGatePreviewTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copyfile(MAKEFILE, root / "Makefile")
-            env = dict(os.environ)
-            for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS", "RACE_BASE"):
-                env.pop(name, None)
+            env = make_fixture_env()
             # If make attempts any real command instead of showing the preview,
             # record it and fail; the recursive make process itself is real.
             for name in ("python3", "go", "gofmt", "npm", "node", "actionlint", "fixture-lock"):
@@ -73,6 +86,24 @@ class MakeGatePreviewTest(unittest.TestCase):
         changed = self.preview("-n", "test-changed", "GO_TEST_TIMEOUT=7m", "GO_TEST_TMPFS=1")
         self.assertIn("go-tests.py changed --base 'origin/main' --timeout '7m' --tmpfs", changed)
         self.assertNotIn("--skip", changed)
+
+    def test_inherited_make_defaults_cannot_change_fixture_expectations(self):
+        with patch.dict(os.environ, {'GO_TEST_PACKAGES': './inherited', 'GO_TEST_RUN': 'Inherited',
+                                    'GO_TEST_TIMEOUT': '2m', 'GO_TEST_TMPFS': '1',
+                                    'GO_TEST_JOBS': '7', 'GO_TEST_SHARDS': '8', 'GO_TEST_SHARD': '4',
+                                    'RACE_BASE': 'inherited/base', 'PREDEPLOY_SLOW_SECONDS': '99'}):
+            race = self.preview('-n', 'test-race')
+            self.assertIn("--timeout '20m'", race)
+            self.assertIn("--packages './...'", race)
+            self.assertIn("--run '.'", race)
+            self.assertIn('--disk-temp', race)
+            self.assertIn('--jobs 0 --shards 1 --shard 0', race)
+            predeploy = self.preview('-n', 'check-predeploy')
+            self.assertEqual(predeploy.count("--predeploy-base 'origin/main'"), 2)
+            self.assertEqual(predeploy.count('--slow-seconds 3'), 2)
+            overridden = self.preview('-n', 'test-race', 'GO_TEST_TIMEOUT=7m', 'GO_TEST_TMPFS=1')
+            self.assertIn("--timeout '7m'", overridden)
+            self.assertNotIn('--disk-temp', overridden)
 
     def test_standalone_heavy_targets_queue_behind_the_lock(self):
         makefile = MAKEFILE.read_text()
@@ -187,10 +218,7 @@ class MakeCheckTest(unittest.TestCase):
             command.chmod(0o755)
 
     def make(self, *args):
-        env = {k: v for k, v in os.environ.items() if k not in {
-            "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "GNUMAKEFLAGS", "RACE_BASE",
-            "FC_TEST_LOCK_HELD",
-        }}
+        env = make_fixture_env()
         env["PATH"] = str(self.root) + os.pathsep + env["PATH"]
         return subprocess.run(
             ["make", "--no-print-directory", "GO=go", "GOFMT=gofmt", "ACTIONLINT=actionlint", *args],

@@ -10,13 +10,81 @@ import sys
 
 PATTERN = (
     r"^func (Test|Fuzz)[A-Za-z0-9_]*\(|^[[:blank:]]*(async )?def test_"
-    r"|^\s*(it|test)(\.each\(.*\)|\.skipIf\(.*\))?\("
+    r"|^\s*(it|test)(\.each\(.*\)[[:blank:]]*|\.skipIf\(.*\)[[:blank:]]*)?\("
 )
-# Keep raw title spelling while scanning an escaped character as one unit.
-# A matching quote ends the literal only when it is not escaped.
-NAME = re.compile(
-    r"func (\w+)\(|def (test_\w*)|(?:it|test)(?:\.\w+\(.*?\))?\([ \t]*(['\"`])((?:\\[^\r\n]|(?!\3)[^\\\r\n])+)\3"
-)
+# Go/Python names and supported single-line JS test call forms. Resolve the
+# modifier argument boundary separately; a string or nested call can itself
+# contain the apparent ")(" boundary and must not be mistaken for a title.
+NAME = re.compile(r"^func (\w+)\(|^\s*(?:async )?def (test_\w*)")
+JS_CALL = re.compile(r"^\s*(?:it|test)(?:\.(each|skipIf))?\(")
+
+
+def quoted_end(line, start):
+    """Find a single-line quoted literal's end, keeping raw escape spelling."""
+    quote = line[start]
+    index = start + 1
+    while index < len(line):
+        if line[index] == "\\":
+            index += 2
+        elif line[index] == quote:
+            return index
+        else:
+            index += 1
+    return None
+
+
+def modifier_end(line, start):
+    """Find the matching modifier ')' without consuming quoted delimiters."""
+    closing = {"(": ")", "[": "]", "{": "}"}
+    stack = [")"]
+    while start < len(line):
+        char = line[start]
+        if char in "'\"`":
+            end = quoted_end(line, start)
+            if end is None:
+                return None
+            start = end + 1
+            continue
+        if line.startswith("/*", start):
+            end = line.find("*/", start + 2)
+            if end == -1:
+                return None
+            start = end + 2
+            continue
+        if line.startswith("//", start):
+            return None
+        if char in closing:
+            stack.append(closing[char])
+        elif char in closing.values():
+            if char != stack.pop():
+                return None
+            if not stack:
+                return start
+        start += 1
+    return None
+
+
+def js_name(line):
+    match = JS_CALL.match(line)
+    if match is None:
+        return None
+    start = match.end()
+    if match[1]:
+        end = modifier_end(line, start)
+        if end is None:
+            return None
+        suffix = line[end + 1:].lstrip(" \t")
+        if not suffix.startswith("("):
+            return None
+        title = suffix[1:].lstrip(" \t")
+    else:
+        title = line[start:].lstrip(" \t")
+    if not title or title[0] not in "'\"`":
+        return None
+    end = quoted_end(title, 0)
+    return title[1:end] if end is not None and end > 1 else None
+
+
 FILES = ("*_test.go", "*.py", "*.test.ts", "*.test.tsx")
 
 
@@ -34,8 +102,9 @@ def names(ref):
     found = set()
     for line in output.splitlines():
         match = NAME.search(line)
-        if match:
-            found.add(match[1] or match[2] or match[4])
+        name = (match[1] or match[2]) if match else js_name(line)
+        if name:
+            found.add(name)
     return found
 
 
