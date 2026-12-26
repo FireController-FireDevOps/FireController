@@ -39,18 +39,23 @@ class MakeJobserverTest(unittest.TestCase):
                 "    time.sleep(0.02)\n"
                 'assert other.exists(), "recursive make lost parallel scheduling"\n'
             )
-            for setting in ("", "off"):
-                with self.subTest(setting=setting):
+            runner = root / "runner"
+            runner.write_text('#!/bin/sh\nexec "$@"\n')
+            runner.chmod(0o755)
+            for setting, runner_enabled in (("", False), ("off", False), ("", True)):
+                with self.subTest(setting=setting, runner_enabled=runner_enabled):
                     for name in ("a", "b"):
                         (root / name).unlink(missing_ok=True)
                     env = os.environ.copy()
                     for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "GNUMAKEFLAGS", "CI",
-                                 "FIRECONTROLLER_MACHINE_LOCK_HOLDER"):
+                                 "FIRECONTROLLER_MACHINE_LOCK_HOLDER", "HEAVY_JOB_RUNNER"):
                         env.pop(name, None)
                     env.update(
                         FIRECONTROLLER_MACHINE_LOCK=setting,
                         FIRECONTROLLER_MACHINE_LOCK_PATH=str(root / "heavy-work.lock"),
                     )
+                    if runner_enabled:
+                        env["HEAVY_JOB_RUNNER"] = str(runner)
                     result = subprocess.run(
                         [make, *style, "-j2", "outer"], cwd=root, env=env,
                         capture_output=True, text=True, timeout=12,

@@ -1,3 +1,4 @@
+import json
 import os
 import select
 import subprocess
@@ -14,7 +15,7 @@ class MachineLockTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(prefix="machine lock ")
         self.addCleanup(self.dir.cleanup)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k != "CI"}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k not in ("CI", "HEAVY_JOB_RUNNER")}
         self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = str(Path(self.dir.name) / "heavy.lock")
 
     def run_tool(self, *args, **kw):
@@ -82,6 +83,105 @@ class MachineLockTest(unittest.TestCase):
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn(b"busy", err)
+
+    def test_nested_relative_paths_use_actual_lock_files(self):
+        parent = Path(self.dir.name).resolve()
+        original, other = parent / "original", parent / "other"
+        original.mkdir()
+        other.mkdir()
+        nested = (
+            "import json, os, subprocess, sys; from pathlib import Path; "
+            "tool, other = sys.argv[1:]; "
+            "read = 'from pathlib import Path; import sys; print(Path(sys.argv[1]).read_text().strip())'; "
+            "env = dict(os.environ, FIRECONTROLLER_MACHINE_LOCK_PATH='heavy.lock'); "
+            "subprocess.run([sys.executable, tool, 'run', '--', sys.executable, '-c', read, 'heavy.lock.json'], "
+            "cwd=other, env=env, check=True, timeout=10); "
+            "env['FIRECONTROLLER_MACHINE_LOCK_PATH']='../original/heavy.lock'; "
+            "subprocess.run([sys.executable, tool, 'run', '--', sys.executable, '-c', read, '../original/heavy.lock.json'], "
+            "cwd=other, env=env, check=True, timeout=10)"
+        )
+        self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = "heavy.lock"
+        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.resolve()), str(other), cwd=original)
+        out, err = outer.communicate(timeout=25)
+        self.assertEqual(outer.returncode, 0, err)
+        distinct, same = map(json.loads, out.splitlines())
+        self.assertEqual(distinct["cwd"], str(other))
+        self.assertNotEqual(distinct["pid"], outer.pid)
+        self.assertEqual(same["cwd"], str(original))
+        self.assertEqual(same["pid"], outer.pid)
+
+    def test_optional_runner_comes_before_the_lock_and_once(self):
+        # Shell runner prefix quoting is also required for a lock path with spaces.
+        log, runner = Path(self.dir.name) / "log", Path(self.dir.name) / "runner"
+        runner.write_text(f'#!/bin/sh\ntest -e "{self.dir.name}/heavy.lock.json" && echo locked >> "{log}"\necho turn "$1" >> "{log}"\nshift\nexec "$@"\n')
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = f'"{runner}" --quiet'
+        inner = f"{sys.executable} {TOOL} run -- sh -c 'exit 5'"
+        proc = self.run_tool("run", "--", "sh", "-c", inner)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, log.read_text()), (5, "turn --quiet\n"), err)
+
+        # A program that holds the lock itself keeps one turn for as long.
+        held = (
+            "import os, subprocess, sys; sys.path.insert(0, sys.argv[1]); import machine_lock\n"
+            "with machine_lock.held('x'): subprocess.run([sys.executable, sys.argv[1] + '/machine_lock.py', 'run', '--', 'true'], check=True)\n"
+            "print(os.environ['HEAVY_JOB_RUNNER'])"
+        )
+        log.unlink()
+        done = subprocess.run([sys.executable, "-c", held, str(TOOL.parent)], env=self.env, stdout=subprocess.PIPE, text=True, timeout=20)
+        self.assertEqual((done.returncode, done.stdout, log.read_text()), (0, f'"{runner}" --quiet\n', "turn --quiet\n"))
+
+        # Parent-death signal is Linux-only. Do not run the /proc fixture elsewhere.
+        if sys.platform.startswith("linux"):
+            self.check_killed_holder_releases_turn(runner, held)
+
+        # A runner that gives up stops the work; a missing one does not.
+        runner.write_text("#!/bin/sh\nexit 75\n")
+        proc = self.run_tool("run", "--", "true")
+        proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 75)
+        self.env["HEAVY_JOB_RUNNER"] = f'"{Path(self.dir.name) / "missing"}"'
+        proc = self.run_tool("run", "--", "true")
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn(b"continuing without it", err)
+
+    def test_momentary_read_does_not_enter_external_runner(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text("#!/bin/sh\nexit 77\n")
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = f'"{runner}"'
+        held = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import machine_lock;\n"
+            "with machine_lock.held('read', turn=False): machine_lock.main(['status'])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", held, str(TOOL.parent)],
+            env=self.env, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("held:", result.stdout)
+        self.assertIn("read", result.stdout)
+
+    def check_killed_holder_releases_turn(self, runner, held):
+        waiting = Path(self.dir.name) / "waiting"
+        runner.write_text(f'#!/bin/sh\necho $$ > "{waiting}.new"\nmv "{waiting}.new" "{waiting}"\nexec sleep 20\n')
+        holder = subprocess.Popen([sys.executable, "-c", held, str(TOOL.parent)], env=self.env)
+        deadline = time.monotonic() + 10
+        while not waiting.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        queued = Path("/proc") / waiting.read_text().strip()
+        holder.kill()
+        holder.wait()
+        def still_running():
+            try:
+                return (queued / "stat").read_text().split(") ", 1)[1].split()[0] != "Z"
+            except FileNotFoundError:
+                return False
+
+        while still_running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(still_running())
 
     def test_status_and_exit_code(self):
         proc = self.run_tool("run", "--", sys.executable, "-c", "raise SystemExit(3)")
