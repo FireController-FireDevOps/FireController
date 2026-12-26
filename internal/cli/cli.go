@@ -48,7 +48,6 @@ type options struct {
 }
 
 type invocation struct {
-	clients                *clientsInvocation
 	argumentDiagnostic     *diagnostic
 	roles                  *rolesInvocation
 	roleRead               *string
