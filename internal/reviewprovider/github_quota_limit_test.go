@@ -100,3 +100,41 @@ func TestGitHubCoreLimitDefaultAdapterAndEvidenceBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubCoreLimitOutOfOrderOverlappingAndSeparateEpisodes(t *testing.T) {
+	coreLimit.Lock()
+	savedSince, savedUntil := coreLimit.since, coreLimit.until
+	coreLimit.since, coreLimit.until = time.Time{}, time.Time{}
+	coreLimit.Unlock()
+	t.Cleanup(func() {
+		coreLimit.Lock()
+		coreLimit.since, coreLimit.until = savedSince, savedUntil
+		coreLimit.Unlock()
+	})
+	at := time.Date(2026, 12, 22, 2, 46, 0, 0, time.UTC)
+	report := func(observed, reset int) {
+		recordCoreLimit(RetryTimingEvidence{State: "proven", ObservedAt: at.Add(time.Duration(observed) * time.Minute), NotBefore: at.Add(time.Duration(reset) * time.Minute)})
+	}
+	check := func(start, end, now int) {
+		t.Helper()
+		since, until, ok := GitHubCoreLimit(at.Add(time.Duration(now) * time.Minute))
+		if !ok || !since.Equal(at.Add(time.Duration(start)*time.Minute)) || !until.Equal(at.Add(time.Duration(end)*time.Minute)) {
+			t.Fatalf("expected episode [%d,%d), got %s .. %s (%v)", start, end, since, until, ok)
+		}
+	}
+	report(4, 21)
+	report(1, 20) // An older observation arrives after the newer one.
+	check(1, 21, 5)
+	report(0, 22) // Earlier start and later reset from another concurrent response.
+	check(0, 22, 6)
+	report(30, 40)
+	check(30, 40, 31)
+	report(20, 29) // Delayed evidence from a disjoint older episode.
+	check(30, 40, 31)
+	report(28, 35) // Delayed but overlaps the latest episode.
+	check(28, 40, 32)
+	report(40, 50) // Touching is a new episode, not an overlap.
+	check(40, 50, 41)
+	report(30, 40)
+	check(40, 50, 41)
+}
