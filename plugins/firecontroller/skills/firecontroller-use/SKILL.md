@@ -33,6 +33,8 @@ To find past work, a decision or a finding by its words, use `search all WORDS` 
 
 **Waiting:** don't start helper chats or subagents just to watch a command, CI or a review; FireController wakes you when CI or a review is done. If a long command is all you have left, run it detached, add a `command` blocker with its ID and a time limit, and end your turn. You're woken when it ends.
 
+**Draft means not ready for review.** Put a PR back in draft (`gh pr ready --undo`) the moment you start adding to, rebuilding or reworking it, or hold it for that; fixing review findings or CI on a finished PR, however big, isn't rework.
+
 Use `jobs status JOB_ID` / `job_status_read` for a routine compact progress check. Previews are not complete instructions: read relevant full notes/messages and follow needed pages. Continue job-note pages with `notes list --job JOB_ID --cursor CURSOR` or `note_list(job_id,cursor)`. The current job must contain today's obligations; historical revisions are evidence, not a required instruction lookup.
 
 ## Keep one useful working record
