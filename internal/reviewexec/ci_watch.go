@@ -230,16 +230,21 @@ func (e *Engine) watchCIFromProjected(ctx context.Context, scope core.Scope, tar
 			return bounded(value)
 		}
 		item := &value.Targets[0]
-		if len(item.FailedJobTests) == 0 || time.Until(deadline) <= 250*time.Millisecond {
-			item.FailedJobTests = nil
+		// Job identities came from the failed check itself. Optional log
+		// reads can be unavailable even when the caller asked for both.
+		withoutTests := func() (CIWatchResult, error) {
+			if !targets[0].IncludeFailedJobs {
+				item.FailedJobTests = nil
+			}
 			item.FailureDetailState = "unavailable"
 			return bounded(value)
 		}
+		if len(item.FailedJobTests) == 0 || time.Until(deadline) <= 250*time.Millisecond {
+			return withoutTests()
+		}
 		reader, release := s.claimCIFailureNames(binding)
 		if reader == nil {
-			item.FailedJobTests = nil
-			item.FailureDetailState = "unavailable"
-			return bounded(value)
+			return withoutTests()
 		}
 		defer release()
 		logDeadline := time.Now().Add(ciWatchFailedTestsBudget)

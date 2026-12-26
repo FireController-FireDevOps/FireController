@@ -102,3 +102,34 @@ func TestCIWatchFailedTestsDoesNotHoldOtherWatchers(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+func TestCIWatchFailedJobsSurviveUnavailableLogReader(t *testing.T) {
+	f, s, _, _, scope := ciWatchFixture(t)
+	pull := lifecyclePull(42)
+	for _, wantJobs := range []bool{true, false} {
+		reply, cancel := startCIWatch(t, f, scope, []CIWatchTarget{{PullNumber: 42, HeadSHA: pull.HeadSHA, IncludeFailedTests: true, IncludeFailedJobs: wantJobs}})
+		defer cancel()
+		ciWatchRegistered(t, s, 1)
+		s.mu.Lock()
+		for _, e := range s.watches {
+			e.version++
+			e.result = CIWatchItem{State: "failed", Reason: "ci_required_checks_failed", ObservedHeadSHA: pull.HeadSHA, ObservedBaseSHA: pull.BaseSHA, failedJobRepository: "owner/repo", FailedJobTests: []CIWatchFailedJob{{WorkflowID: 1, RunID: 2, RunAttempt: 3, JobID: 4, CheckRunID: 5, GateCheckRunID: 6, Name: "unit"}}}
+			for sub := range e.owners {
+				sub.changed <- struct{}{}
+			}
+		}
+		s.mu.Unlock()
+		result := receiveCIWatch(t, reply)
+		if result.err != nil || result.value.State != "failed" || result.value.Targets[0].FailureDetailState != "unavailable" {
+			t.Fatal(result)
+		}
+		rows := result.value.Targets[0].FailedJobTests
+		if wantJobs {
+			if len(rows) != 1 || rows[0].Name != "unit" || rows[0].URL != "https://github.com/owner/repo/actions/runs/2/job/4" || len(rows[0].Tests) != 0 {
+				t.Fatalf("lost proven job without log reader: %+v", rows)
+			}
+		} else if len(rows) != 0 {
+			t.Fatalf("unexpected details for tests-only caller: %+v", rows)
+		}
+	}
+}
