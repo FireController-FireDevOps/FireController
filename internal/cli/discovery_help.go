@@ -3,34 +3,35 @@ package cli
 import "strings"
 
 var selectedOperationHelp = map[string]string{
-	"map editorial":    "[--limit N] [--cursor CURSOR]",
-	"map list":         "[--kind KIND] [--archived true|false] [--limit N] [--cursor CURSOR]",
-	"map read":         "ENTRY_ID",
-	"map create":       "--file ABSOLUTE_PATH --key KEY",
-	"map replace":      "ENTRY_ID --file ABSOLUTE_PATH --expect-revision N --key KEY",
-	"map update":       "ENTRY_ID --file ABSOLUTE_PATH --expect-revision N --key KEY",
-	"map history":      "ENTRY_ID [--limit N] [--cursor CURSOR]",
-	"map revision":     "ENTRY_ID REVISION",
-	"workers role":     "[--worker ID]",
-	"workers role-set": "--expect-revision N (--body TEXT | --body-file PATH) --key KEY [--worker ID]",
-	"roles list":       "",
-	"roles history":    "NAME [--limit N] [--cursor CURSOR]",
-	"roles set":        "NAME (WORKER_ID | --holder WORKER_ID | --vacate) --expect-revision N --key KEY",
-	"jobs create":      "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
-	"jobs update":      "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL [--expect-summary-revision N]]",
-	"inbox send":       "--to WORKER_ID|role:NAME|job:JOB_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
-	"jobs status":      "JOB_ID",
-	"inbox read":       "MESSAGE_ID",
-	"inbox outbox":     "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
-	"inbox list":       "[--worker ID] [--attention] [--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
-	"inbox snapshot":   "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR | --assignment-after EVENT_CURSOR]",
-	"inbox events":     "--cursor EVENT_CURSOR [--limit N] [--wait-ms N] [--include-assignments]",
-	"inbox wait":       "--cursor EVENT_CURSOR [--limit N] [--wait-seconds N] [--include-assignments]",
-	"inbox thread":     "CONVERSATION_ID [--limit N] [--cursor CURSOR]",
-	"notes list":       "[--worker ID | --all-workers] [--direct-only] [--job ID] [--phase TEXT] [--kind KIND] [--status STATUS] [--limit N] [--cursor CURSOR]",
-	"notes read":       "NOTE_ID",
-	"notes add":        "(--body TEXT | --body-file PATH) [--worker ID | --clear-worker] [--job ID] [--phase TEXT] [--kind KIND] --key KEY",
-	"notes update":     "NOTE_ID --expect-revision N --key KEY [--body TEXT | --body-file PATH] [--worker ID | --clear-worker] [--job ID | --clear-job] [--phase TEXT | --clear-phase] [--kind KIND] [--status STATUS] [--reason TEXT]",
+	"map editorial":       "[--limit N] [--cursor CURSOR]",
+	"map list":            "[--kind KIND] [--archived true|false] [--limit N] [--cursor CURSOR]",
+	"map read":            "ENTRY_ID",
+	"map create":          "--file ABSOLUTE_PATH --key KEY",
+	"map replace":         "ENTRY_ID --file ABSOLUTE_PATH --expect-revision N --key KEY",
+	"map update":          "ENTRY_ID --file ABSOLUTE_PATH --expect-revision N --key KEY",
+	"map history":         "ENTRY_ID [--limit N] [--cursor CURSOR]",
+	"map revision":        "ENTRY_ID REVISION",
+	"workers wake-report": "[--hours N] [--limit N] [--worker ID]",
+	"workers role":        "[--worker ID]",
+	"workers role-set":    "--expect-revision N (--body TEXT | --body-file PATH) --key KEY [--worker ID]",
+	"roles list":          "",
+	"roles history":       "NAME [--limit N] [--cursor CURSOR]",
+	"roles set":           "NAME (WORKER_ID | --holder WORKER_ID | --vacate) --expect-revision N --key KEY",
+	"jobs create":         "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
+	"jobs update":         "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL [--expect-summary-revision N]]",
+	"inbox send":          "--to WORKER_ID|role:NAME|job:JOB_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
+	"jobs status":         "JOB_ID",
+	"inbox read":          "MESSAGE_ID",
+	"inbox outbox":        "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox list":          "[--worker ID] [--attention] [--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox snapshot":      "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR | --assignment-after EVENT_CURSOR]",
+	"inbox events":        "--cursor EVENT_CURSOR [--limit N] [--wait-ms N] [--include-assignments]",
+	"inbox wait":          "--cursor EVENT_CURSOR [--limit N] [--wait-seconds N] [--include-assignments]",
+	"inbox thread":        "CONVERSATION_ID [--limit N] [--cursor CURSOR]",
+	"notes list":          "[--worker ID | --all-workers] [--direct-only] [--job ID] [--phase TEXT] [--kind KIND] [--status STATUS] [--limit N] [--cursor CURSOR]",
+	"notes read":          "NOTE_ID",
+	"notes add":           "(--body TEXT | --body-file PATH) [--worker ID | --clear-worker] [--job ID] [--phase TEXT] [--kind KIND] --key KEY",
+	"notes update":        "NOTE_ID --expect-revision N --key KEY [--body TEXT | --body-file PATH] [--worker ID | --clear-worker] [--job ID | --clear-job] [--phase TEXT | --clear-phase] [--kind KIND] [--status STATUS] [--reason TEXT]",
 }
 
 var selectedHelpGroups = map[string][]string{
@@ -92,6 +93,10 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 		return operationHelpResponse{}, false
 	}
 	out := operationHelpResponse{Usage: strings.TrimSpace("<bound launcher> " + operation + " " + args), Required: []string{}, Semantics: []string{"Local syntax only; execution uses the selected bound project and worker."}, Documentation: "docs/agent-client.md"}
+	if operation == "workers wake-report" {
+		out.Documentation = "docs/worker-wake.md"
+		out.Semantics = append(out.Semantics, "Read-only bounded retained attention report. Project readers do not receive inbox or wake destination details. Delivery attempts, deliveries, and next-fire timing are unknown.")
+	}
 	if operation == "map editorial" {
 		out.Semantics = append(out.Semantics, "Read one complete active-entry page, ordered by position then ID. Default 5, maximum 10; keep the exact editorial cursor. No provider work, history or mutation.")
 		out.Documentation = "docs/project-map.md"

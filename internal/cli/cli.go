@@ -51,6 +51,7 @@ type invocation struct {
 	argumentDiagnostic     *diagnostic
 	roles                  *rolesInvocation
 	roleRead               *string
+	fleetWakeReport        *client.FleetWakeReportOptions
 	search                 *client.SearchOptions
 	changesDays            int
 	reviewDeferred         client.ReviewDeferredOptions
@@ -377,6 +378,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			Verified bool `json:"verified"`
 			buildinfo.Connection
 		}{identity, true, buildinfo.ConnectionInfo(Version)}
+	case call.fleetWakeReport != nil:
+		value, err = service.FleetWakeReport(requestCtx, *call.fleetWakeReport)
 	case call.roleRead != nil:
 		value, err = service.RoleBrief(requestCtx, *call.roleRead)
 	case call.search != nil:
@@ -523,6 +526,8 @@ func privateTextMutationOption(command, operation, argument string) bool {
 	switch command + " " + operation {
 	case "roles set":
 		return argument == "--key" || argument == "--expect-revision" || argument == "--holder"
+	case "workers wake-report":
+		return argument == "--worker" || argument == "--hours" || argument == "--limit"
 	case "workers role":
 		return argument == "--worker"
 	case "workers role-set":
@@ -677,6 +682,11 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "roles" {
 		var ok bool
 		call.roles, ok = parseRoles(call.subcommand, operationArgs)
+		return call, ok
+	}
+	if call.command == "workers" && call.subcommand == "wake-report" {
+		options, ok := parseFleetWakeReport(operationArgs)
+		call.fleetWakeReport = &options
 		return call, ok
 	}
 	if call.command == "workers" && call.subcommand == "role" {

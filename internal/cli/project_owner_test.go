@@ -18,6 +18,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func TestProjectOwnerCLIExistingOperationsAndPrivateCredentialHash(t *testing.T) {
@@ -258,9 +259,9 @@ func TestManagementGroupHelpIsStructuredAndLocal(t *testing.T) {
 		group, documentation string
 		operations           []string
 	}{
-		{"projects", "docs/project-lifecycle.md", []string{"projects list --help", "projects archive --help", "projects restore --help"}},
+		{"projects", "docs/project-lifecycle.md", []string{"projects list --help", "projects archive --help", "projects restore --help", "projects repository-set --help"}},
 		{"credentials", "docs/local-api.md", []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials update --help", "credentials revoke --help"}},
-		{"workers", "docs/worker-retirement.md", []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]"}},
+		{"workers", "docs/worker-retirement.md", []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]", "workers wake-report --help"}},
 		{"reviews", "docs/review-execution.md", []string{"reviews policy --help", "reviews policy-configure --help", "reviews execution-configure --help", "reviews queue-add --help", "reviews queue-move --help", "reviews queue-remove --help", "reviews queue-restore --help", "reviews queue-reorder --help", "reviews start --help", "reviews run-read --help"}},
 	} {
 		for _, argument := range []string{"help", "--help"} {
@@ -311,5 +312,33 @@ func TestProjectOwnerReceiptOutputFailurePreservesRequestValues(t *testing.T) {
 	code, out, stderr := mutationInvoke(t, profiles, "owner", "credentials", "grant", "--token-sha256", hex.EncodeToString(sum[:]), "--permission", "read", "--key", "original-grant")
 	if code != cli.ExitSuccess || out == "" || stderr != "" {
 		t.Fatal(code, out, stderr)
+	}
+}
+
+func TestProjectOwnerCLIRepositorySetBound(t *testing.T) {
+	f := setupServiceFixture(t)
+	project := f.project(t, "repo-follow")
+	worker := f.worker(t, project, "Owner")
+	handler := server.New(f.store, server.WithRepositoryResolver(func(_ context.Context, repository string) (server.RepositoryIdentity, error) {
+		return server.RepositoryIdentity{ID: 1, FullName: repository}, nil
+	}))
+	service := httptest.NewServer(handler)
+	defer service.Close()
+	profiles := mutationProfiles(t, f, service.URL, map[string][2]string{"owner": {project, worker}})
+	args := []string{"projects", "repository-set", "--repository", "neworg/repo", "--key", "rename"}
+	code, out, stderr := mutationInvoke(t, profiles, "owner", args...)
+	var receipt client.ProjectRepositoryReceipt
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &receipt) != nil || receipt.ID != project || receipt.Repository != "neworg/repo" || receipt.Outcome != "updated" {
+		t.Fatal(code, out, stderr)
+	}
+	code, again, stderr := mutationInvoke(t, profiles, "owner", args...)
+	if code != 0 || again != out || stderr != "" {
+		t.Fatal(code, again, stderr)
+	}
+	for _, bad := range [][]string{{"projects", "repository-set", "--repository", "owner/..", "--key", "bad"}, {"projects", "repository-set", "--repository", "owner/repo", "--project", "another", "--key", "bad"}, {"projects", "repository-set", "--repository", "owner/repo"}} {
+		code, out, _ := mutationInvoke(t, profiles, "owner", bad...)
+		if code != cli.ExitUsage || out != "" {
+			t.Fatal(bad, code, out)
+		}
 	}
 }

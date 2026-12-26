@@ -77,3 +77,18 @@ Before sending the local request, the helper verifies that the connected socket
 peer is the current user (Linux, macOS, and FreeBSD). This verifies the OS
 account, not the peer executable. If the platform cannot verify the peer, or
 the app-server is unavailable, the wake remains queued until the chat opens.
+
+## Read-only fleet report
+
+Use `fc workers wake-report [--hours N] [--limit N] [--worker ID]`, the MCP
+`fleet_wake_report` tool, or `GET /api/v1/projects/{project_id}/wake/report`.
+All select only the bound project. The interval defaults to 24 hours (1168)
+and the ranked result limit defaults to 50 (1100).
+
+This reads at most the newest 10,000 retained project events and 10,000 current
+wake locations, without advancing event cursors, changing approvals, touching
+presence, marking receipts, or attempting delivery. Current state is not evidence
+of historical eligibility. Attempted and delivered counts and next fire are
+explicitly unknown. Project readers see job-ready counts and current worker
+configuration status only; project managers additionally see retained attention
+metadata and destination details, never message bodies or pause reasons.

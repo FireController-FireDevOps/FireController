@@ -51,6 +51,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, options ...Option) {
 	for _, option := range options {
 		option(&config)
 	}
+	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/wake/report", getFleetWakeReport(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", getWakeLocation(store))
 	apiroutes.Client(mux).HandleFunc("PUT /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", claimWakeLocation(store))
 	apiroutes.Client(mux).HandleFunc("DELETE /api/v1/projects/{project_id}/workers/{worker_id}/wake-location", clearWakeLocation(store))

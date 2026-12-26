@@ -11,18 +11,18 @@ import (
 )
 
 type ownerManagementInvocation struct {
-	name, key, id            string
-	includeEffectiveDefaults bool
-	policy                   client.ConfigureReviewPolicyRequest
-	execution                client.ConfigureReviewExecutionRequest
-	worker                   client.CreateWorkerRequest
-	grant                    client.GrantProjectCredentialRequest
-	update                   client.UpdateProjectCredentialRequest
+	name, key, id, repository string
+	includeEffectiveDefaults  bool
+	policy                    client.ConfigureReviewPolicyRequest
+	execution                 client.ConfigureReviewExecutionRequest
+	worker                    client.CreateWorkerRequest
+	grant                     client.GrantProjectCredentialRequest
+	update                    client.UpdateProjectCredentialRequest
 }
 
 func ownerManagementTool(name string) bool {
 	switch name {
-	case "review_policy_read", "review_policy_configure", "review_execution_configure", "worker_create", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update":
+	case "review_policy_read", "review_policy_configure", "review_execution_configure", "worker_create", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_revoke", "project_credential_update", "project_repository_set":
 		return true
 	}
 	return false
@@ -126,6 +126,12 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 		valid = ownerDecode(body, &in.grant, "token_sha256", "permissions") && client.ValidateGrantProjectCredential(in.grant) == nil
 	case "worker_retire", "project_credential_revoke":
 		valid = ownerDecode(body, &struct{}{})
+	case "project_repository_set":
+		var request struct {
+			Repository string `json:"repository"`
+		}
+		valid = ownerDecode(body, &request, "repository") && client.ValidateRepositoryName(request.Repository) == nil
+		in.repository = request.Repository
 	case "project_credential_update":
 		valid = ownerDecode(body, &in.update, "expected_permissions", "permissions") && client.ValidateUpdateProjectCredential(in.id, in.update) == nil
 	}
@@ -156,6 +162,8 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 		return c.GrantProjectCredential(ctx, in.key, in.grant)
 	case "project_credential_revoke":
 		return c.RevokeProjectCredential(ctx, in.key, in.id)
+	case "project_repository_set":
+		return c.FollowProjectRepository(ctx, in.key, in.repository)
 	case "project_credential_update":
 		return c.UpdateProjectCredential(ctx, in.key, in.id, in.update)
 	}
@@ -197,5 +205,6 @@ func ownerManagementDefinitions() []definition {
 	add("project_credential_grant", "Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. Explicit key; no other-project or instance authority.", map[string]any{"idempotency_key": key, "token_sha256": digest, "permissions": permissions}, "idempotency_key", "token_sha256", "permissions")
 	add("project_credential_revoke", "Project manager: revoke a known credential's access to this project only. Preserves its other-project grants; no token or acting identity change. Explicit key, original ID retained after unknown outcome.", map[string]any{"idempotency_key": key, "credential_id": text(128)}, "idempotency_key", "credential_id")
 	add("project_credential_update", "Project manager: replace one existing non-admin credential's permissions in this project under an exact expected_permissions guard. Preserves credential, principal, token and worker binding; changes no other project. manage implies read/write. No hidden role or identity switching.", map[string]any{"idempotency_key": key, "credential_id": text(128), "expected_permissions": permissions, "permissions": permissions}, "idempotency_key", "credential_id", "expected_permissions", "permissions")
+	add("project_repository_set", "Project manager: record the bound repository new OWNER/NAME after GitHub transferred or renamed it. The server checks the immutable repository ID. Retain the original request and key after an unknown outcome.", map[string]any{"idempotency_key": key, "repository": text(140)}, "idempotency_key", "repository")
 	return defs
 }

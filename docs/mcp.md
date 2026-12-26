@@ -69,6 +69,7 @@ Startup validates configuration without opening the credential or contacting the
 | `project_role_history` | Role and optional limit/cursor; one retained newest-first page. |
 | `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
 | `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
+| `fleet_wake_report` | Optional `hours` (1-168), `limit` (1-100), `worker_id`; bounded [retained wake cause report](worker-wake.md). Peer attention and destinations require project management; delivery counts and timing are unknown. |
 | `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
 | `jobs_assigned` | Optional status/limit/cursor; one compact page assigned to the bound worker. |

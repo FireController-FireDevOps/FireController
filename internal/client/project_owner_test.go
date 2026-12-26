@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
 
 func TestProjectOwnerClientActualScopedManagement(t *testing.T) {
@@ -200,5 +202,26 @@ func TestEffectiveReviewPolicyClientAcceptsConfiguredAndUnconfigured(t *testing.
 				t.Fatalf("changed JSON shape: %s (%v)", got, err)
 			}
 		})
+	}
+}
+
+func TestProjectOwnerClientRepositorySetReceipt(t *testing.T) {
+	f := newMutationFixture(t)
+	handler := server.New(f.store, server.WithRepositoryResolver(func(_ context.Context, repository string) (server.RepositoryIdentity, error) {
+		return server.RepositoryIdentity{ID: 1, FullName: repository}, nil
+	}))
+	service := httptest.NewServer(handler)
+	defer service.Close()
+	c := f.newClient(t, f.admin, f.sender, service.URL)
+	receipt, err := c.FollowProjectRepository(t.Context(), "rename", "neworg/repository")
+	if err != nil || receipt.ID != f.project || receipt.PreviousRepository != "owner/repository" || receipt.Repository != "neworg/repository" || receipt.Outcome != "updated" {
+		t.Fatal(receipt, err)
+	}
+	again, err := c.FollowProjectRepository(t.Context(), "rename", "neworg/repository")
+	if err != nil || again != receipt {
+		t.Fatal(again, err)
+	}
+	if _, err = c.FollowProjectRepository(t.Context(), "bad", "owner/.."); err == nil {
+		t.Fatal("dot segment accepted")
 	}
 }
