@@ -3623,10 +3623,14 @@ export class Api {
           typeof item.title === 'string' &&
           typeof item.reason === 'string' &&
           typeof item.run_id === 'string' &&
-          (item.source === 'route_entry'
-            ? /^review_route_[a-f0-9]{32}$/u.test(item.run_id) && item.route_id === item.run_id
-            : /^review_run_[a-f0-9]{32}$/u.test(item.run_id)) &&
-          pullNumber(item.pull_number) &&
+          ((/^review_run_[a-f0-9]{32}$/u.test(item.run_id) && pullNumber(item.pull_number)) ||
+            (item.source === 'route_entry' &&
+              /^review_route_[a-f0-9]{32}$/u.test(item.run_id) &&
+              item.route_id === item.run_id &&
+              (pullNumber(item.pull_number) ||
+                (item.pull_number === 0 &&
+                  item.target_pull_number === undefined &&
+                  options.pullNumber === undefined)))) &&
           nonnegative(item.finding) &&
           typeof item.actor === 'string' &&
           (item.source_run_id === undefined || typeof item.source_run_id === 'string') &&

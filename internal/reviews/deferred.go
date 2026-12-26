@@ -71,7 +71,7 @@ const deferredRouteEntriesSQL = `
  SELECT CASE WHEN e.origin_pull_number>0 THEN e.origin_pull_number ELSE e.target_pull_number END,e.id,0,0,'',0,json_extract(e.body_json,'$.title'),
   json_extract(e.body_json,'$.reason'),json_extract(e.body_json,'$.actor_id'),json_extract(e.body_json,'$.decided_at'),e.id,e.target_pull_number
  FROM review_route_entries e
- WHERE e.project_id=?1 AND json_extract(e.body_json,'$.disposition')='deferred' AND (e.origin_pull_number>0 OR e.target_pull_number>0)`
+ WHERE e.project_id=?1 AND json_extract(e.body_json,'$.disposition')='deferred'`
 
 // Strip the fraction before converting to epoch seconds: SQLite's date
 // functions round sub-millisecond values. Preserve all nine fraction digits

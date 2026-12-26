@@ -60,9 +60,29 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(body);
     const route = 'review_route_' + 'a'.repeat(32);
     const entry = { ...items[0], source: 'route_entry', route_id: route, run_id: route };
-    const withEntry = { ...body, items: [entry, ...items], total: items.length + 1 };
-    vi.stubGlobal('fetch', vi.fn(async () => json(withEntry)));
+    // Imported run sources are free text and can also be named route_entry.
+    const imported = { ...items[0], source: 'route_entry' };
+    const withEntry = { ...body, items: [entry, imported, ...items], total: items.length + 2 };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(withEntry)),
+    );
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(withEntry);
+    const projectPage = { project_id: project.id, items: [{ ...entry, pull_number: 0 }], total: 1, has_more: false };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(projectPage)),
+    );
+    await expect(api.reviewDeferredFindings()).resolves.toEqual(projectPage);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ ...projectPage, pull_number: 27 })),
+    );
+    await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(withEntry)),
+    );
     entry.route_id = 'review_route_' + 'b'.repeat(32);
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
     for (const decided_at of [

@@ -51,7 +51,12 @@ function DeferredRow({ item }: { item: ReviewDeferredFinding }) {
           <EditorialMarkdown compact>{item.reason || 'No reason recorded.'}</EditorialMarkdown>
           <p className="review-routed-direction">
             <span>
-              Source: <Link to={`${home}/reviews/pulls/${item.pull_number}`}>PR #{item.pull_number}</Link>
+              Source:{' '}
+              {item.pull_number === 0 ? (
+                'Project'
+              ) : (
+                <Link to={`${home}/reviews/pulls/${item.pull_number}`}>PR #{item.pull_number}</Link>
+              )}
             </span>
             {item.route_id && item.target_pull_number ? (
               <span>

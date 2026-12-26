@@ -41,7 +41,7 @@ func reviewDeferredArguments(raw json.RawMessage) (arguments, error) {
 }
 
 func reviewDeferredDefinition() definition {
-	return definition{"review_deferred_list", "List this project's current deferred findings, newest decision first: real findings left for later, across native, Hosted, Subagent and routed decisions. Optional pull_number selects one PR (source or routed receiver). Provider-free read. To collect one, re-decide it as accepted (review_finding_decide / review_route_decide) and record its fix; it then leaves the list.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
+	return definition{"review_deferred_list", "List this project's deferred findings across native, Hosted, Subagent and routed decisions, newest first. Omit pull_number to include project route entries with no PR (source route_entry, pull_number 0). Supply it to select one source or receiving PR. Provider-free read. To collect one, re-decide it as accepted (review_finding_decide / review_route_decide) and record its fix to remove it from the list.", map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"pull_number": map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
 		"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
 		"cursor":      map[string]any{"type": "string", "minLength": 1, "maxLength": 4096},

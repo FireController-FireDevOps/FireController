@@ -34,6 +34,12 @@ func TestDeferredPaginationKeepsIndependentRouteEntries(t *testing.T) {
 		VALUES(?,?,?,?,?,?,?,?)`, route, f.project, 7, 8, 1, 0, decidedAt, string(body)); err != nil {
 		t.Fatal(err)
 	}
+	const projectRoute = "review_route_00000000000000000000000000000043"
+	if _, err := f.store.DB().ExecContext(t.Context(),
+		`INSERT INTO review_route_entries(id,project_id,origin_pull_number,target_pull_number,revision,pending,created_at,body_json)
+		VALUES(?,?,0,0,1,0,?,?)`, projectRoute, f.project, decidedAt, string(body)); err != nil {
+		t.Fatal(err)
+	}
 	path := "/api/v1/projects/" + f.project + "/reviews/deferred?pull_number=7&limit=1"
 	read := func(cursor string) DeferredFindings {
 		t.Helper()
@@ -48,6 +54,12 @@ func TestDeferredPaginationKeepsIndependentRouteEntries(t *testing.T) {
 		}
 		return page
 	}
+	filtered := path
+	path = "/api/v1/projects/" + f.project + "/reviews/deferred"
+	if all := read(""); all.Total != 3 || len(all.Items) != 3 || all.Items[1].RunID != projectRoute || all.Items[1].RouteID != projectRoute || all.Items[1].PullNumber != 0 {
+		t.Fatalf("missing project route: %+v", all)
+	}
+	path = filtered
 	first := read("")
 	if first.Total != 2 || len(first.Items) != 1 || !first.HasMore || first.Cursor == "" ||
 		first.Items[0].RunID != route || first.Items[0].Source != "route_entry" || first.Items[0].DecidedAt != decidedAt {
