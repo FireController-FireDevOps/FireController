@@ -193,3 +193,73 @@ func TestConditionalSnapshotHeaderSlotBudget(t *testing.T) {
 		t.Fatal("valid large header refused", err)
 	}
 }
+
+func TestConditionalSnapshotCorruptedExpandedSizeForcesFreshRead(t *testing.T) {
+	var conditional, full atomic.Int32
+	body := []byte(`["` + strings.Repeat("x", 2*conditionalCompressionThreshold) + `"]`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") == "\"v1\"" {
+			conditional.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		full.Add(1)
+		w.Header().Set("ETag", "\"v1\"")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "cache")
+	first := testGitHub(server, "secret")
+	first.LoadConditional(path)
+	read := func(g *GitHub) {
+		t.Helper()
+		data, _, status, err := g.requestBytes(t.Context(), http.MethodGet, "/user", nil, nil)
+		if err != nil || status != http.StatusOK || !bytes.Equal(data, body) {
+			t.Fatal("provider read failed", status, err)
+		}
+	}
+	read(first)
+	original, ok := first.cache[server.URL+"/user?"]
+	if !ok || !original.compressed {
+		t.Fatal("fixture must use real compression")
+	}
+	if err := first.SaveConditional(); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		delta      int
+		wantLoaded int
+	}{
+		{"healthy", 0, 1}, {"size_too_small", -1, 0}, {"size_too_large", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := append([]byte(nil), valid...)
+			// Change only ExpandedSize (after frame length, flags and Used);
+			// the serialized compressed body and its CRC stay untouched.
+			offset := len(conditionalSnapshotMagic) + 64 + 4 + 1 + 8
+			binary.LittleEndian.PutUint32(data[offset:], uint32(original.expandedSize+tc.delta))
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			conditional.Store(0)
+			full.Store(0)
+			g := testGitHub(server, "secret")
+			if got := g.LoadConditional(path); got != tc.wantLoaded {
+				t.Fatal("restored damaged representation", got)
+			}
+			read(g)
+			if got := full.Load(); got != int32(1-tc.wantLoaded) {
+				t.Fatal("wrong initial provider path", got, conditional.Load())
+			}
+			read(g)
+			if full.Load() != int32(1-tc.wantLoaded) || conditional.Load() != int32(1+tc.wantLoaded) {
+				t.Fatal("healthy revalidation was not restored", full.Load(), conditional.Load())
+			}
+		})
+	}
+}

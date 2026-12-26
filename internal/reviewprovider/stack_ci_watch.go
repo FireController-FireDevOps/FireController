@@ -43,7 +43,7 @@ func ScopedStackCIEligible(repositoryID int64, baseRef string) bool {
 // the actual branch authority or the ordinary gate observation.
 func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservation) (*ScopedStackCI, error) {
 	target, authority, candidate := original.Target, original.Authority, original.Candidate
-	actions, results := original.Actions, original.Results
+	actions, results, mergeResults := original.Actions, original.Results, original.TestMergeResults
 	if ctx == nil || !ScopedStackCIEligible(target.RepositoryID, target.BaseRef) || !strings.EqualFold(target.Repository, scopedStackCIRepository) ||
 		!validPullNumber(target.PullNumber) || !lowerCISHA(target.HeadSHA) || !lowerCISHA(target.BaseSHA) ||
 		authority.State != "complete" || authority.Reason != "" || authority.ObservedAt.IsZero() || authority.Branch != "main" ||
@@ -52,6 +52,8 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 		!matchesCITarget(*candidate, target) || original.MergeState != "verified" || candidate.MergeState != "verified" ||
 		!lowerCISHA(candidate.MergeSHA) || candidate.MergeSHA == target.HeadSHA || candidate.MergeSHA == target.BaseSHA || candidate.MergeBaseParentSHA != target.BaseSHA ||
 		original.Selection != "head" || original.SelectedCommitSHA != target.HeadSHA || !scopedStackDefaultCheckMissing(original) ||
+		mergeResults == nil || mergeResults.ObservedAt.IsZero() || !strings.EqualFold(mergeResults.Repository, target.Repository) || mergeResults.HeadSHA != candidate.MergeSHA ||
+		len(mergeResults.Checks) != 0 || slices.ContainsFunc(mergeResults.Statuses, notMergeGateStatus) ||
 		actions == nil || actions.RepositoryID != target.RepositoryID || !strings.EqualFold(actions.Repository, target.Repository) || actions.HeadSHA != target.HeadSHA ||
 		results == nil || results.ObservedAt.IsZero() || !strings.EqualFold(results.Repository, target.Repository) || results.HeadSHA != target.HeadSHA {
 		return nil, nil
@@ -106,6 +108,13 @@ func (g *GitHub) ObserveScopedStackCI(ctx context.Context, original CIObservatio
 	}
 	currentActions, err := g.ActionsRunsForHead(ctx, target.Repository, target.RepositoryID, target.HeadSHA)
 	if err != nil || !sameCIActions(*actions, currentActions) {
+		return nil, err
+	}
+	// Head fallback was justified by the independently observed test merge
+	// having no CI results (other than the merge gate's own status). Recheck
+	// that same evidence before replacing the missing default validate check.
+	currentMergeResults, err := g.CIResults(ctx, target.Repository, candidate.MergeSHA)
+	if err != nil || !sameCIResults(*mergeResults, currentMergeResults) {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
