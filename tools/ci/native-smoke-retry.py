@@ -18,7 +18,7 @@ import sys
 
 MAX_RERUNS = 2
 NATIVE_SMOKE = 'Native smoke ('
-GATES = ('validate', 'stack-validate')
+GATES = ('validate', 'stack-validate', 'review-validate')
 PASSED = ('success', 'skipped', 'neutral')
 
 

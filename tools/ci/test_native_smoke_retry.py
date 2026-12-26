@@ -56,6 +56,11 @@ class DecideTest(unittest.TestCase):
     def test_stack_validate_counts_as_the_gate(self):
         self.assertTrue(retry.decide(RUN, jobs(no_runner(), job('stack-validate', 'failure')), current)[0])
 
+    def test_review_validate_counts_as_the_gate_only_for_an_unstarted_job(self):
+        gate = job('review-validate', 'failure')
+        self.assertTrue(retry.decide(RUN, jobs(no_runner('windows-latest'), gate), current)[0])
+        self.assertFalse(retry.decide(RUN, jobs(no_runner(), job('Go tests', 'failure'), gate), current)[0])
+
     def test_develop_push_reruns(self):
         run = dict(RUN, event='push')
         self.assertTrue(retry.decide(run, jobs(no_runner(), job('validate', 'failure')), current)[0])
