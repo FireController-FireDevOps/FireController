@@ -62,6 +62,7 @@ import { EditorialMarkdown } from './editorial-markdown';
 import { githubRepositoryURL } from './github-links';
 import { Delivery, DeliveryHero } from './delivery';
 import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigation';
+import { Popup } from './popup';
 import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
 import { HeaderUtilitiesSkeleton, PageSkeleton, WorkspaceSkeleton } from './loading';
@@ -265,6 +266,7 @@ function PrivateApp() {
   const openProject = useRef(routeProject);
   openProject.current = routeProject;
   const publishedHistory = useMatch('/projects/:projectId/published/history/:revision');
+  const signInButton = useRef<HTMLButtonElement>(null);
   const [signIn, setSignIn] = useState(() => new URLSearchParams(location.search).has('signin'));
   const publicRoute = Boolean(
     routeProject &&
@@ -989,10 +991,12 @@ function PrivateApp() {
   useLayoutEffect(() => {
     applyPresentationRoot(document.documentElement, document, visibleAppearance);
   }, [visibleAppearance]);
-  const login = (
+  const canSignIn = !connected && Boolean(routeProject) && !restoring && !resumable;
+  const signInForm = (dialog: boolean) => (
     <Connect
       key={routeProject ?? 'root'}
       inline={Boolean(routeProject)}
+      dialog={dialog}
       projectId={routeProject ?? ''}
       busy={connecting}
       notice={notice}
@@ -1000,6 +1004,8 @@ function PrivateApp() {
       cancel={() => clear('Connection cancelled.')}
     />
   );
+  // One form at a time: the page's own steps aside while the dialog is open.
+  const login = !(canSignIn && signIn) && signInForm(false);
   const historyRevision = publishedHistory ? Number(publishedHistory.params.revision) : undefined;
   const historyGeneration = new URLSearchParams(location.search).get('generation') ?? undefined;
   const validHistory =
@@ -1039,8 +1045,8 @@ function PrivateApp() {
           </div>
           {connected && !switchBusy && <HealthBanner key={session.nonce} session={session} placement="badges" />}
           <div className="mast-meta">
-            {!connected && routeProject && !restoring && !resumable && (
-              <button type="button" onClick={() => setSignIn((value) => !value)} aria-expanded={signIn}>
+            {canSignIn && (
+              <button ref={signInButton} type="button" onClick={() => setSignIn(true)} aria-expanded={signIn}>
                 Sign in
               </button>
             )}
@@ -1058,6 +1064,17 @@ function PrivateApp() {
           </div>
         </div>
       </header>
+      {canSignIn && signIn && (
+        <Popup
+          accessibleLabel="Sign in"
+          onClose={() => {
+            setSignIn(false);
+            signInButton.current?.focus({ preventScroll: true });
+          }}
+        >
+          {signInForm(true)}
+        </Popup>
+      )}
       {connected && !switchBusy && <HealthBanner key={session.nonce} session={session} placement="bars" />}
       {connected && switchNotice && (
         <p className="project-switch-notice notice" role="alert">
@@ -1095,28 +1112,19 @@ function PrivateApp() {
           cancel={() => clear('Connection cancelled.')}
         />
       ) : visiting !== undefined && visit.status === 'open' ? (
-        <>
-          {signIn && login}
-          <VisitorWorkspace key={visit.visit.session.nonce} visit={visit.visit} signIn={!signIn && login} />
-        </>
+        <VisitorWorkspace key={visit.visit.session.nonce} visit={visit.visit} signIn={login} />
       ) : visiting !== undefined && visit.status !== 'none' ? (
-        <>
-          {signIn && login}
-          <VisitorOpening state={visit} pathname={location.pathname} />
-        </>
+        <VisitorOpening state={visit} pathname={location.pathname} />
       ) : publicRoute && routeProject && validPublicAddress(routeProject) && validHistory ? (
-        <>
-          {signIn && login}
-          <PublicProjectAddress
-            key={`${routeProject}:${historyRevision ?? ''}:${historyGeneration ?? ''}`}
-            address={routeProject}
-            found={visiting !== undefined && visit.status === 'none' ? visit : undefined}
-            revision={historyRevision}
-            generation={historyGeneration}
-            embedded
-            fallback={signIn ? <p className="empty">This project has no published overview.</p> : login}
-          />
-        </>
+        <PublicProjectAddress
+          key={`${routeProject}:${historyRevision ?? ''}:${historyGeneration ?? ''}`}
+          address={routeProject}
+          found={visiting !== undefined && visit.status === 'none' ? visit : undefined}
+          revision={historyRevision}
+          generation={historyGeneration}
+          embedded
+          fallback={login || <p className="empty">This project has no published overview.</p>}
+        />
       ) : (
         login
       )}
@@ -1322,8 +1330,11 @@ export function Connect({
   onConnect,
   cancel,
   inline = false,
+  dialog = false,
 }: {
   inline?: boolean;
+  /** Shown in a popup, which brings its own frame. */
+  dialog?: boolean;
   projectId: string;
   busy: boolean;
   notice: string;
@@ -1331,12 +1342,57 @@ export function Connect({
   cancel(): void;
 }) {
   const [token, setToken] = useState('');
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (dialog && !busy) field.current?.focus({ preventScroll: true });
+  }, [dialog, busy]);
   function submit(event: FormEvent) {
     event.preventDefault();
     const supplied = token;
     setToken('');
     onConnect(projectId, supplied);
   }
+  const card = (
+    <section className="connect-card">
+      <h2>{inline ? `Sign in to ${projectId}` : 'Sign in'}</h2>
+      {notice && (
+        <div className="notice" role="alert">
+          {notice}
+        </div>
+      )}
+      <form
+        data-browser-draft
+        data-browser-dirty={Boolean(token)}
+        data-browser-busy={busy}
+        onSubmit={submit}
+        autoComplete="off"
+      >
+        <label htmlFor="project-credential">{projectId ? 'Project credential' : 'Credential'}</label>
+        <input
+          ref={field}
+          id="project-credential"
+          name="project-credential"
+          type="password"
+          value={token}
+          onChange={(event) => setToken(event.target.value)}
+          required
+          maxLength={4096}
+          autoComplete="off"
+          disabled={busy}
+        />
+        <p className="field-note">Stay signed in while you use the site. Sign in again after 24 hours away.</p>
+        <button className="primary" type="submit" disabled={busy}>
+          {busy ? 'Connecting…' : projectId ? 'Connect to project' : 'Sign in'}
+        </button>
+        {busy && (
+          <button type="button" onClick={cancel}>
+            Cancel connection
+          </button>
+        )}
+      </form>
+    </section>
+  );
+  if (dialog) return card;
   return (
     <main className={inline ? 'project-signin' : 'connect-layout'}>
       {!inline && (
@@ -1350,43 +1406,7 @@ export function Connect({
           <p className="quiet-light">Sign in with your credential to open your projects.</p>
         </section>
       )}
-      <section className="connect-card">
-        <h2>{inline ? `Sign in to ${projectId}` : 'Sign in'}</h2>
-        {notice && (
-          <div className="notice" role="alert">
-            {notice}
-          </div>
-        )}
-        <form
-          data-browser-draft
-          data-browser-dirty={Boolean(token)}
-          data-browser-busy={busy}
-          onSubmit={submit}
-          autoComplete="off"
-        >
-          <label htmlFor="project-credential">{projectId ? 'Project credential' : 'Credential'}</label>
-          <input
-            id="project-credential"
-            name="project-credential"
-            type="password"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            required
-            maxLength={4096}
-            autoComplete="off"
-            disabled={busy}
-          />
-          <p className="field-note">Stay signed in while you use the site. Sign in again after 24 hours away.</p>
-          <button className="primary" type="submit" disabled={busy}>
-            {busy ? 'Connecting…' : projectId ? 'Connect to project' : 'Sign in'}
-          </button>
-          {busy && (
-            <button type="button" onClick={cancel}>
-              Cancel connection
-            </button>
-          )}
-        </form>
-      </section>
+      {card}
     </main>
   );
 }

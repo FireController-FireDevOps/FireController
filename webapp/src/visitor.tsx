@@ -457,7 +457,7 @@ export function PublicSite() {
             </div>
           </div>
           <div className="mast-meta">
-            <button type="button" onClick={() => void navigate(`/projects/${slug}?signin=1`)}>
+            <button type="button" onClick={() => void navigate(`${own}${search ? '&' : '?'}signin=1`)}>
               Sign in
             </button>
           </div>

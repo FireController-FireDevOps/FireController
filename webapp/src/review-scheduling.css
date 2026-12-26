@@ -66,6 +66,18 @@
 .review-scheduling-editor[popover]::backdrop {
   background: #1a1c2338;
 }
+/* The popup is already the card's frame. */
+.review-scheduling-editor .connect-card {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.review-scheduling-editor .connect-card :is(h2, form, button) {
+  margin: 0;
+}
+.review-scheduling-editor .field-note {
+  margin: 0 0 6px;
+}
 /* Names the PR, as its row heading does, above the editor's own wording. */
 .review-dialog-pull {
   margin: -2px 0 12px;

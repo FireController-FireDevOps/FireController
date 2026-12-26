@@ -21,7 +21,8 @@ function unlockPage() {
 }
 
 export type PopupProps = {
-  label: ReactNode;
+  /** Left out when something else on the page opens the popup: it is then open for as long as it is there. */
+  label?: ReactNode;
   accessibleLabel?: string;
   help?: string;
   /** Names what the popup is about, above its contents. */
@@ -116,6 +117,7 @@ export function Popup({
     <details
       className="review-scheduling-menu"
       ref={ref}
+      open={label === undefined ? true : undefined}
       onToggle={(event) => {
         // A folded section inside the dialog reports its own opening here too.
         if (event.target !== event.currentTarget) return;
@@ -137,7 +139,7 @@ export function Popup({
         }
       }}
     >
-      <summary className={buttonClassName} aria-label={accessibleLabel} title={help}>
+      <summary hidden={label === undefined} className={buttonClassName} aria-label={accessibleLabel} title={help}>
         {label}
       </summary>
       <div

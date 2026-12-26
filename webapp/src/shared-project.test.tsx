@@ -104,11 +104,13 @@ describe('one public/private project address', () => {
     expect(html).not.toContain('Project credential');
     expect(html).not.toContain('CACHED_PRIVATE_BRIEF');
   });
-  it('opens inline sign-in at the same friendly address with the project already selected', () => {
+  it('opens sign-in over the page at the same friendly address with the project already selected', () => {
     const html = paint('/projects/firemud?signin=1');
     expect(html).toContain('Sign in to firemud');
     expect(html).toContain('Project credential');
     expect(html).toContain('public-project-skeleton');
+    expect(html).toMatch(/role="dialog" aria-label="Sign in"><section class="connect-card">/u);
+    expect(html.match(/id="project-credential"/gu)).toHaveLength(1);
     expect(html).not.toContain('<h1>Loading');
     expect(html).not.toContain('Try again');
     expect(html).not.toContain('id="project-id"');

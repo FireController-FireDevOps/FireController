@@ -415,6 +415,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** Ben, 26 Dec 2026 (a closed row was grey with a reddish panel beside it).
 - **Pinned by.** `webapp/src/css-source.test.ts`: "gives the queue side panel the background of the row it joins, in every state".
 
+### Sign in opens over the page
+
+- **Rule.** The header's Sign in button opens the sign-in form in the popup the Scheduling editors use, wherever the page is scrolled to, with the cursor in the field. The page behind it stays where it is, Escape or a tap outside closes it, and signing in stays on the same page. A page that needs a sign-in still shows the form in place.
+- **Origin.** Ben, 26 Dec 2026 (the form opened at the top of the page, out of sight for anyone further down).
+- **Pinned by.** `webapp/src/shared-project.test.tsx`: "opens sign-in over the page at the same friendly address". Placement and focus are checked in a browser.
+
 ### Edit popups open as a centered dialog
 
 - **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause Reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it. In the rounds popup, Save sits right beside the number it saves, whatever state the PR is in, and closing reviews is a quiet link at the foot; nothing saves by itself, because a review can start seconds after the limit goes up. In the others the main button is at the bottom right, and any second button at the bottom left (Ben, 26 Dec 2026).
