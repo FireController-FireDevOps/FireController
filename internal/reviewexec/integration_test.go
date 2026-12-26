@@ -267,7 +267,7 @@ func TestIntegrationQueueMembershipAtSelectionAndPush(t *testing.T) {
 	f.e.SetIntegrator("test-capability", func(ctx context.Context, target IntegrationTarget) (IntegrationOutcome, error) {
 		tried = append(tried, target.PullNumber)
 		if target.PullNumber == 4 {
-			removeFromQueue(t, f, attemptProject, 4, "defunct")
+			setConfiguredQueue(t, f, attemptProject, []int64{2})
 		}
 		if !target.BeforePush(ctx) {
 			return IntegrationOutcome{Outcome: "disabled"}, nil
