@@ -565,7 +565,7 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	insert("op-old", 4, "held", "workspace_unavailable", at(30*time.Minute))
 	insert("op-newer", 4, "queued", "", at(25*time.Minute))
 	insert("op-history", 5, "held", "workspace_unavailable", at(5*24*time.Hour))
-	insert("op-quota", 6, "held", "allowance_provider_lookup_failed", at(15*time.Minute+30*time.Second))
+	insert("op-quota", 6, "held", "allowance_provider_lookup_failed", at(20*time.Minute)) // CLI, still on its retry schedule.
 	if _, err := f.store.DB().Exec(`UPDATE review_operations SET channel='cli' WHERE id='op-quota'`); err != nil {
 		t.Fatal(err)
 	}

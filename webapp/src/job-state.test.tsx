@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { Api } from './api';
+import { BrowserActionMemory } from './browser-actions';
 import { JobBlockersContent, JobDetail, JobProgressContent, jobLogQuery } from './App';
 import { contextualNotesQuery } from './contextual-notes';
 import { WorkspaceContext, type Session } from './workspace';
@@ -184,6 +185,7 @@ describe('unified default job context', () => {
       const session = {
         project,
         controller: new AbortController(),
+        actions: new BrowserActionMemory(),
         api: {
           browserCapabilities: { allow_writes: false, can_edit_presentation: false },
           notes: read,
