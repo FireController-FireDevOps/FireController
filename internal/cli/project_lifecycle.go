@@ -14,7 +14,7 @@ import (
 
 // lifecycleInvocation covers manager-run project setup and lifecycle:
 //
-//	projects list [--archived]
+//	projects list [--archived] [--cursor CURSOR]
 //	projects create --name TEXT --repository OWNER/REPO [--handle H] [--worker NAME] [--watch-branch B]... --key KEY
 //	projects watched-branches [--project ID]
 //	projects repository-set --repository OWNER/REPO [--project ID] --key KEY
@@ -58,7 +58,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 	positions := 0
 	switch operation {
 	case "projects list":
-		allowed = map[string]bool{"--archived": true}
+		allowed = map[string]bool{"--archived": true, "--cursor": true}
 	case "projects create":
 		allowed = map[string]bool{"--key": true, "--name": true, "--repository": true, "--handle": true, "--worker": true, "--watch-branch": true}
 		repeat["--watch-branch"] = true
@@ -144,7 +144,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 	}
 	in.key, in.project, in.confirm = first("--key"), first("--project"), first("--confirm")
 	in.archived = first("--archived") == "true"
-	if operation == "credentials list" {
+	if operation == "credentials list" || operation == "projects list" {
 		in.id, in.cursor = first("--credential-id"), first("--cursor")
 		if len(in.cursor) > 4096 || in.id != "" && (!validResourceID(in.id) || in.cursor == "") {
 			return nil, false
@@ -250,7 +250,7 @@ func executeLifecycle(ctx, parent context.Context, c *client.Client, in *lifecyc
 	var err error
 	switch in.operation {
 	case "projects list":
-		v, err = c.ListProjects(ctx, in.archived, client.PageOptions{Limit: 100})
+		v, err = c.ListProjects(ctx, in.archived, client.PageOptions{Limit: 100, Cursor: in.cursor})
 	case "projects create":
 		v, err = c.CreateProject(ctx, in.key, in.create)
 	case "projects watched-branches":
@@ -315,8 +315,8 @@ func lifecycleHelp(operation string) (operationHelpResponse, bool) {
 		out.Usage = "<bound launcher> projects help"
 		out.Optional = []string{"projects list --help", "projects create --help", "projects watched-branches --help", "projects repository-set --help", "projects work-style --help", "projects work-style-set --help", "projects archive --help", "projects restore --help", "projects delete --help"}
 	case "projects list":
-		out.Usage += " [--archived]"
-		out.Optional = []string{"--archived (include archived projects)"}
+		out.Usage += " [--archived] [--cursor CURSOR]"
+		out.Optional = []string{"--archived (include archived projects)", "--cursor CURSOR (next page with the same archive filter)"}
 		out.Semantics = []string{"Projects your credential can read; the instance administrator sees all. Archived projects are hidden unless --archived."}
 	case "projects create":
 		out.Usage += " --name TEXT --repository OWNER/REPO [--handle HANDLE] [--worker NAME] [--watch-branch BRANCH]... --key KEY"

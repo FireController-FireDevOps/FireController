@@ -9,7 +9,7 @@ A manager is a credential with a `manage` grant on a project. The instance admin
 | Action | Who | fc | MCP |
 | --- | --- | --- | --- |
 | Register a project | A personal credential (not a connector or browser session) that manages at least one active project | `projects create` | `project_create` |
-| List projects | Any bearer credential; it sees the projects it holds a grant in, the administrator sees all | `projects list [--archived]` | `project_list` |
+| List projects | Any bearer credential; it sees the projects it holds a grant in, the administrator sees all | `projects list [--archived] [--cursor CURSOR]` | `project_list` |
 | Archive, restore | Manager of that project | `projects archive`, `projects restore` | `project_archive`, `project_restore` |
 | Follow a repository transfer or rename | Manager of that project | `projects repository-set --repository OWNER/REPO` | `project_repository_set` |
 | Delete | Manager of that project, confirming its handle | `projects delete --confirm HANDLE` | `project_delete` |
@@ -21,6 +21,8 @@ A manager is a credential with a `manage` grant on a project. The instance admin
 | Clear a wake claim | Project writer | `workers wake-clear` | `worker_wake_location_clear` |
 
 The browser settings page offers archive, restore and delete, the access list with label, change access, revoke and add, worker creation and worker restore to a manager's browser session. Registering a project stays an `fc` or MCP operation because a browser session is scoped to one project. A browser session reaches these routes only when it was opened with manage access; any other session gets 403, which the settings panels report as "cannot manage this project" without ending the session.
+
+Project lists return up to 100 entries. To continue, pass the returned cursor as CLI `--cursor` or MCP `cursor` with the same archive filter.
 
 ## Registering a project
 

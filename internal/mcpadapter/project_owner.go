@@ -125,12 +125,13 @@ func ownerManagementArguments(name string, raw json.RawMessage) (arguments, erro
 	}
 	if name == "project_list" {
 		var input struct {
-			IncludeArchived bool `json:"include_archived"`
+			IncludeArchived bool   `json:"include_archived"`
+			Cursor          string `json:"cursor"`
 		}
-		if !ownerDecode(raw, &input) {
+		if !ownerDecode(raw, &input) || len(input.Cursor) > 4096 {
 			return args, invalidArguments()
 		}
-		in.archived = input.IncludeArchived
+		in.archived, in.cursor = input.IncludeArchived, input.Cursor
 		args.ownerManagement = in
 		return args, nil
 	}
@@ -290,7 +291,7 @@ func executeOwnerManagement(ctx context.Context, c *client.Client, in *ownerMana
 	}
 	switch in.name {
 	case "project_list":
-		return c.ListProjects(ctx, in.archived, client.PageOptions{Limit: 100})
+		return c.ListProjects(ctx, in.archived, client.PageOptions{Limit: 100, Cursor: in.cursor})
 	case "project_create":
 		return c.CreateProject(ctx, in.key, in.create)
 	case "project_archive":
@@ -416,7 +417,7 @@ func ownerManagementDefinitions() []definition {
 	branch["minLength"] = 1
 	branchList := map[string]any{"type": "array", "maxItems": 10, "uniqueItems": true, "items": branch}
 	workerList := map[string]any{"type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": text(128)}
-	add("project_list", "List projects your credential can read (the instance administrator sees all). Archived projects are hidden unless include_archived.", map[string]any{"include_archived": map[string]any{"type": "boolean"}})
+	add("project_list", "List projects your credential can read (the instance administrator sees all). Archived projects are hidden unless include_archived. Continue with the returned cursor and the same archive filter.", map[string]any{"include_archived": map[string]any{"type": "boolean"}, "cursor": map[string]any{"type": "string", "maxLength": 4096}})
 	add("project_create", "Project manager: register a GitHub repository as a new project with your own (non-connector) credential, which becomes its manager. Optional worker_name creates the first worker. One repository belongs to one project. See docs/project-lifecycle.md.", map[string]any{"idempotency_key": key, "name": text(200), "repository": text(140), "handle": text(63), "worker_name": text(200), "watched_branches": branchList}, "idempotency_key", "name", "repository")
 	add("project_watched_branches_read", "Read this project's watched branches: the branches whose head CI the instance health monitor watches, with the revision to pass when replacing them.", map[string]any{"target_project": target})
 	add("project_repository_set", "Project manager: record the repository's new OWNER/NAME after GitHub transferred or renamed it. The server checks it is still the same repository.", map[string]any{"idempotency_key": key, "repository": text(140), "target_project": target}, "idempotency_key", "repository")

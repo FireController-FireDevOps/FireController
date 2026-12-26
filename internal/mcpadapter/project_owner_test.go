@@ -340,3 +340,38 @@ func TestInboxAcknowledgementReplaysAcrossAdapters(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectListContinuesWithArchiveFilterAcrossAdapters(t *testing.T) {
+	f := mutationFixture(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/projects" {
+			f.handler.ServeHTTP(w, r)
+			return
+		}
+		q := r.URL.Query()
+		if r.Method != "GET" || q.Get("include_archived") != "true" || q.Get("cursor") != "next.page" || q.Get("limit") != "100" {
+			t.Errorf("project continuation lost its filter or cursor: %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(client.ProjectList{Items: []client.ProjectSummary{{ID: "project_tail", Handle: "tail", Name: "Tail", RepositoryID: 2, Repository: "owner/tail"}}})
+	}))
+	defer server.Close()
+	t.Run("MCP", func(t *testing.T) {
+		session := connect(t, f.adapter(t, server.URL, f.sender), "")
+		var page client.ProjectList
+		decodeResult(t, call(t, session, "project_list", map[string]any{"include_archived": true, "cursor": "next.page"}), &page)
+		if len(page.Items) != 1 || page.Items[0].ID != "project_tail" {
+			t.Fatalf("MCP page: %+v", page)
+		}
+	})
+	t.Run("CLI", func(t *testing.T) {
+		path := profiles(t, map[string]profile.Context{"chosen": {
+			ServerURL: server.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender,
+		}}, f.credential)
+		var out, diagnostic bytes.Buffer
+		args := []string{"--profiles-file", path, "--profile", "chosen", "projects", "list", "--archived", "--cursor", "next.page"}
+		if code := cli.RunContext(t.Context(), args, nil, &out, &diagnostic); code != cli.ExitSuccess || !strings.Contains(out.String(), "project_tail") {
+			t.Fatalf("CLI page exited %d: %s %s", code, out.String(), diagnostic.String())
+		}
+	})
+}
