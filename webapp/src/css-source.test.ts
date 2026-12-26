@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { compactCss } from './css-source.test-support';
 
@@ -6,4 +7,19 @@ it('compacts only CSS whitespace and leaves nonbreaking spaces intact', () => {
   expect(compactCss('\t\r.review-lane\f\n  .review-round-pill\r ')).toBe(descendant);
   expect(compactCss('.review-lane\u00a0.review-round-pill')).not.toBe(descendant);
   expect(compactCss('\u00a0.review-lane\u00a0')).toBe('\u00a0.review-lane\u00a0');
+});
+
+it('gives the queue side panel the background of the row it joins, in every state', () => {
+  const css = ['review-queue', 'review-states', 'queue-card']
+    .map((name) => compactCss(readFileSync(new URL(`./${name}.css`, import.meta.url), 'utf8')))
+    .join('');
+  const background = (selector: string) => css.split(`${selector}{background:`)[1]?.split(/[;}]/u)[0];
+  const panel = '.review-queue-group>.review-queue>.review-queue-schedule';
+  for (const state of ['merged', 'closed']) {
+    const row = background(`.review-queue>li.review-row-${state}`);
+    expect(row).toBeTruthy();
+    expect(background(`${panel}:has(+.review-row-${state})`)).toBe(row);
+  }
+  const shared = css.split(`${panel}{`)[1]!.split('}')[0];
+  expect(shared).toContain(`background:${background('.review-queue>li.review-row-open')}`);
 });

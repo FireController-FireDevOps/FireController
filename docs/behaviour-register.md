@@ -409,6 +409,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 18 Dec 2026 (PR rows jumped on mobile when lane boxes, CI wording and a fourth tile came and went).
 - **Pinned by.** `review-progress.test.tsx` (stale box) and the queue strip test in `review-queue-presentation.test.tsx` (CI wording markup). The 3-tile cut is CSS in `review-queue.css`, checked at 390 px with the row-shift fixture replay.
 
+### A queue row and its side panel are one colour
+
+- **Rule.** On a computer, the panel to the left of a queue row has the same background as the row, whatever state the PR is in: open, draft, priority, merged or closed. The state shows in the row's label and rail, not in the panel.
+- **Origin.** Ben, 26 Dec 2026 (a closed row was grey with a reddish panel beside it).
+- **Pinned by.** `webapp/src/css-source.test.ts`: "gives the queue side panel the background of the row it joins, in every state".
+
 ### Edit popups open as a centered dialog
 
 - **Rule.** Every Scheduling edit popup on a PR row and the queue's Scheduling menu (Pause Reviews, Close, Hosted, CLI, Scheduling) opens as one square-cornered centered dialog over a lightly dimmed page, the same wherever its button sits, on desktop and phones. A PR's dialogs open with a header naming the PR the way its row heading does. The page behind it is locked and does not move. On phones the dialog takes the full width so it fits without an inner scrollbar. Tapping the dimmed page or pressing Escape closes it. In the rounds popup, Save sits right beside the number it saves, whatever state the PR is in, and closing reviews is a quiet link at the foot; nothing saves by itself, because a review can start seconds after the limit goes up. In the others the main button is at the bottom right, and any second button at the bottom left (Ben, 26 Dec 2026).
