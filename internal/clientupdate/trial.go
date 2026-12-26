@@ -44,8 +44,11 @@ func (c *trialCapture) Write(p []byte) (int, error) {
 
 // tryRelease runs the new programs from where they were unpacked, before
 // anything selects them: fc answers and reaches the service, fcmcp completes an
-// MCP handshake, and where the wake helper is installed the new one accepts
-// this machine's configuration.
+// MCP handshake, and where the wake helper is installed the new one
+// passes its read-only local verification. The legacy single-project helper
+// has no discoverable profile selection: its launcher-supplied profile is
+// checked on startup; the later multi-profile helper also checks its discoverable
+// wake configuration here.
 func (i Installation) tryRelease(ctx context.Context, directory, revision string, binding *Binding) error {
 	ctx, cancel := context.WithTimeout(ctx, trialTimeout)
 	defer cancel()

@@ -13,6 +13,39 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/clientupdate"
 )
 
+func TestHelperVerificationDoesNotCreateStateOrContactService(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "not-created")
+	t.Setenv("XDG_STATE_HOME", state)
+	if err := verifyHostConfiguration("", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatal("verification created wake state", err)
+	}
+	profiles := filepath.Join(root, "profiles.json")
+	// A valid local binding deliberately names an absent credential and an
+	// unreachable server. Verification must do neither network nor credential IO.
+	if err := os.WriteFile(profiles, []byte(`{"version":1,"profiles":{"manager":{"server_url":"https://example.invalid","instance_id":"instance-x","project_id":"project-x","worker_id":"worker-x","credential_file":"missing-secret"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyHostConfiguration(profiles, "manager"); err != nil {
+		t.Fatal("valid local profile rejected", err)
+	}
+	if err := verifyHostConfiguration(profiles, "missing"); err == nil {
+		t.Fatal("unknown profile accepted")
+	}
+	if err := verifyHostConfiguration(profiles, ""); err == nil {
+		t.Fatal("incomplete profile selection accepted")
+	}
+	if err := os.WriteFile(state, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyHostConfiguration("", ""); err == nil {
+		t.Fatal("unsafe state path accepted")
+	}
+}
+
 func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "wake", "fc-wake")

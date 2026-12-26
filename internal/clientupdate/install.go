@@ -315,6 +315,34 @@ func hexByte(b byte) bool {
 // incomplete inspection never establishes that an older release is unused.
 func (i Installation) launcherReferences(candidates map[string]bool) (map[string]bool, error) {
 	found := map[string]bool{}
+	physicalRoot, err := filepath.EvalSymlinks(i.Root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve managed release directory: %w", err)
+	}
+	physicalRoot, err = filepath.Abs(physicalRoot)
+	if err != nil {
+		return nil, err
+	}
+	managedBinary := func(path string) bool {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return false
+		}
+		relative, err := filepath.Rel(physicalRoot, absolute)
+		if err != nil || !filepath.IsLocal(relative) {
+			return false
+		}
+		parts := strings.Split(relative, string(filepath.Separator))
+		if len(parts) != 3 || !candidates[parts[0]] || parts[1] != "bin" {
+			return false
+		}
+		for _, binary := range binaries {
+			if parts[2] == binary {
+				return true // Its resolved path already names this revision.
+			}
+		}
+		return false
+	}
 	remember := func(data []byte) {
 		for _, match := range launcherRevisionPattern.FindAllIndex(data, -1) {
 			first, last := match[0], match[1]
@@ -349,8 +377,8 @@ func (i Installation) launcherReferences(candidates map[string]bool) (map[string
 			}
 			switch {
 			case entry.Type()&os.ModeSymlink != 0:
-				// Inspect exact launcher link identity without opening a program
-				// or walking a linked directory.
+				// Inspect the link identity and resolved launcher contents,
+				// without following a linked directory or reading a managed binary.
 				target, err := os.Readlink(path)
 				if err != nil {
 					return err
@@ -364,6 +392,17 @@ func (i Installation) launcherReferences(candidates map[string]bool) (map[string
 					return err
 				}
 				remember([]byte(resolved))
+				info, err := os.Stat(resolved)
+				if err != nil {
+					return err
+				}
+				if !info.IsDir() && !managedBinary(resolved) {
+					data, err := readLauncher(resolved)
+					if err != nil {
+						return err
+					}
+					remember(data)
+				}
 			case entry.Type().IsRegular():
 				data, err := readLauncher(path)
 				if err != nil {

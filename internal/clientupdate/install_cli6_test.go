@@ -57,8 +57,42 @@ func TestPruneRetainsRootlessRevisionTokens(t *testing.T) {
 	}
 }
 
+func TestPruneReadsResolvedExternalLauncher(t *testing.T) {
+	i := pruningFixture(t, keepReleases+3)
+	bin := filepath.Join(i.Home, ".local", "bin")
+	outside := t.TempDir()
+	pinned := fmt.Sprintf("%040d", 0)
+	other := fmt.Sprintf("%040d", 1)
+	if err := writeFile(filepath.Join(outside, "launcher"), []byte("REV="+pinned+"\nexec $FC_ROOT/$REV/bin/fc\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "launcher"), filepath.Join(bin, "fc-old")); err != nil {
+		t.Fatal(err)
+	}
+	// A real managed executable exceeds the launcher-read limit; its resolved
+	// path suffices and must not prevent pruning.
+	managed := filepath.Join(i.Root, other, "bin", "fc")
+	if err := writeFile(managed, []byte(strings.Repeat("x", maxLauncherBytes+1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(managed, filepath.Join(bin, "fc-managed")); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := i.prune(); err != nil || removed != 1 {
+		t.Fatal("unexpected prune result", removed, err)
+	}
+	for _, revision := range []string{pinned, other} {
+		if _, err := os.Stat(filepath.Join(i.Root, revision)); err != nil {
+			t.Fatal("lost pinned revision", revision, err)
+		}
+	}
+}
+
 func TestPruneDoesNotDeleteOnIncompleteLauncherInspection(t *testing.T) {
-	for _, problem := range []string{"oversize", "unresolved-root", "unresolved-link"} {
+	for _, problem := range []string{"oversize", "oversize-linked", "unresolved-root", "unresolved-link"} {
 		t.Run(problem, func(t *testing.T) {
 			i := pruningFixture(t, keepReleases+2)
 			bin := filepath.Join(i.Home, ".local", "bin")
@@ -70,6 +104,18 @@ func TestPruneDoesNotDeleteOnIncompleteLauncherInspection(t *testing.T) {
 			case "oversize":
 				remove = filepath.Join(bin, "large")
 				if err := writeFile(remove, []byte(strings.Repeat("x", maxLauncherBytes+1)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "oversize-linked":
+				outside := filepath.Join(t.TempDir(), "large")
+				if err := writeFile(outside, []byte(strings.Repeat("x", maxLauncherBytes+1)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(bin, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				remove = filepath.Join(bin, "alias")
+				if err := os.Symlink(outside, remove); err != nil {
 					t.Fatal(err)
 				}
 			case "unresolved-root":
