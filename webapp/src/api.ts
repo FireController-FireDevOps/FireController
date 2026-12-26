@@ -1,7 +1,7 @@
 import type { WorkerPresence, WorkerRoleBrief, ProjectRole, ProjectRoles, ProjectRoleHistory } from './generated/api-types';
 import { conforms } from './shape';
 import type { BrowserSession as GeneratedBrowserSession, BrowserSessionProject as GeneratedBrowserSessionProject } from './generated/api-types';
-import type { SearchItem, SearchResults, JobChanges } from './types';
+import type { DeliveryOptions, DeliverySnapshot, SearchItem, SearchResults, JobChanges } from './types';
 import { searchTerms } from './search-words';
 import { retainedTimestampMillis } from './retained-timestamp';
 import { progressPulls, validReviewProgress, type ReviewProgress } from './review-progress';
@@ -242,9 +242,9 @@ function pageOptions(options: PageOptions = {}): URLSearchParams {
   return query;
 }
 function withQuery(path: string, query: URLSearchParams): string { const value = query.toString(); return value ? `${path}?${value}` : path; }
-function validPage(value: unknown, limit: number): value is Record<string, unknown> & { items: unknown[]; has_more: boolean; cursor?: string } {
+function validPage(value: unknown, limit: number, cursorLimit = 4096): value is Record<string, unknown> & { items: unknown[]; has_more: boolean; cursor?: string } {
   if (!record(value) || !keys(value, ['items', 'has_more'], ['cursor']) || !Array.isArray(value.items) || value.items.length > limit || typeof value.has_more !== 'boolean') return false;
-  if (value.cursor !== undefined && (typeof value.cursor !== 'string' || value.cursor.length > 4096 || value.cursor.trim() !== value.cursor || /[\u0000-\u001f\u007f]/u.test(value.cursor))) return false;
+  if (value.cursor !== undefined && (typeof value.cursor !== 'string' || value.cursor.length > cursorLimit || value.cursor.trim() !== value.cursor || /[\u0000-\u001f\u007f]/u.test(value.cursor))) return false;
   return !value.has_more || (!!value.cursor && value.items.length > 0);
 }
 function defaultLimit(options: PageOptions): number { return options.limit ?? 20; }
@@ -312,6 +312,58 @@ function jobOwner(value: unknown): value is string {
 const compactPreviewKeys = ['progress_summary', 'blocker', 'progress_truncated', 'blocker_truncated'];
 function validSummary(value: unknown): value is JobSummary {
   return record(value) && keys(value, ['id', 'title', 'worker_id', 'status', 'revision'], compactPreviewKeys) && (!compactPreviewKeys.some(key => Object.hasOwn(value, key)) || checkpointText(value.progress_summary, 240, false) && checkpointText(value.blocker, 240, false) && typeof value.progress_truncated === 'boolean' && typeof value.blocker_truncated === 'boolean') && retainedJobID(value.id) && contentText(value.title, 240) && jobOwner(value.worker_id) && typeof value.status === 'string' && jobStatuses.has(value.status) && Number.isSafeInteger(value.revision) && Number(value.revision) > 0;
+}
+// Delivery joins retained worker identities, not live navigation selectors.
+// The worker cursor is the server's signed order-bound opaque continuation;
+// its wider limit matches ParseDeliveryWorkerCursor, not ordinary cursors.
+const deliveryWorkerCursorLimit = 4096 + Math.floor((4096 * 4 + 2) / 3);
+const deliveryJobCursorLimit = 4096;
+function deliveryCursor(value: unknown, limit: number): value is string {
+  return contentText(value, limit) && !/[\p{White_Space}\p{Cc}]/u.test(value);
+}
+function deliveryPreview(value: unknown, flag: unknown): boolean {
+  return contentText(value, 240, true) && typeof flag === 'boolean' && (!flag || new TextEncoder().encode(value).byteLength >= 237);
+}
+function deliveryPage(value: unknown, limit: number, cursorLimit: number, skipped: boolean): value is Record<string, unknown> & { items: unknown[]; has_more: boolean; cursor?: string } {
+  return validPage(value, limit, cursorLimit) && (value.has_more ? value.items.length === limit && deliveryCursor(value.cursor, cursorLimit) : value.cursor === undefined) && (!skipped || value.items.length === 0 && !value.has_more);
+}
+function validDelivery(value: unknown, project: string, options: DeliveryOptions): value is DeliverySnapshot {
+  if (!record(value) || !keys(value, ['workers', 'jobs']) || !conforms(value, 'DeliverySnapshot') ||
+      !deliveryPage(value.workers, options.worker_limit ?? 20, deliveryWorkerCursorLimit, options.collection === 'jobs') ||
+      !deliveryPage(value.jobs, options.job_limit ?? 50, deliveryJobCursorLimit, options.collection === 'workers')) return false;
+  const workerIDs = new Set<string>(), jobIDs = new Set<string>();
+  for (const worker of value.workers.items) {
+    if (!record(worker) || !keys(worker, ['id', 'project_id', 'name', 'primary_job_id', 'paused', 'pause_reason', 'pause_reason_truncated']) ||
+        worker.project_id !== project || !contentText(worker.id, 4096) || /[\x00-\x08\x0a-\x1f\x7f]/u.test(worker.id) || workerIDs.has(worker.id) ||
+        !displayName(worker.name) || worker.primary_job_id !== '' && !retainedJobID(worker.primary_job_id) || typeof worker.paused !== 'boolean' ||
+        !deliveryPreview(worker.pause_reason, worker.pause_reason_truncated) || typeof worker.pause_reason !== 'string' || /[^\P{Cc}\t\n]/u.test(worker.pause_reason) ||
+        !worker.paused && (worker.pause_reason !== '' || worker.pause_reason_truncated !== false)) return false;
+    workerIDs.add(worker.id);
+  }
+  const cardKeys = ['id', 'title', 'worker_id', 'worker_name', 'status', 'revision', 'updated_at', 'progress'];
+  for (const job of value.jobs.items) {
+    if (!record(job) || !(options.view === 'cards' ? keys(job, cardKeys) : keys(job, [...cardKeys, 'brief_preview', 'brief_preview_truncated', 'checklist'], ['summary'])) ||
+        !retainedJobID(job.id) || jobIDs.has(job.id) || !contentText(job.title, 240) || /^\p{White_Space}|\p{White_Space}$/u.test(job.title) ||
+        !jobOwner(job.worker_id) || (job.worker_id === '' ? job.worker_name !== '' : !displayName(job.worker_name)) ||
+        (job.status !== 'active' && job.status !== 'blocked' && job.status !== 'parked') || !positive(job.revision) || !retainedRouteAnchorTime(job.updated_at) ||
+        !record(job.progress) || !keys(job.progress, ['summary', 'next', 'blocker', 'summary_truncated', 'next_truncated', 'blocker_truncated'])) return false;
+    for (const field of ['summary', 'next', 'blocker']) {
+      if (!deliveryPreview(job.progress[field], job.progress[`${field}_truncated`]) || !checkpointText(job.progress[field], 240, false)) return false;
+    }
+    if (options.view !== 'cards') {
+      if (!deliveryPreview(job.brief_preview, job.brief_preview_truncated)) return false;
+      const checklist = job.checklist;
+      if (checklist !== null && (!record(checklist) || !keys(checklist, ['revision', 'job_revision', 'total', 'done', 'created_at']) ||
+          !positive(checklist.revision) || !positive(checklist.job_revision) || checklist.job_revision > job.revision ||
+          !nonnegative(checklist.total) || checklist.total > 100 || !nonnegative(checklist.done) || checklist.done > checklist.total || !retainedRouteAnchorTime(checklist.created_at))) return false;
+      const summary = job.summary;
+      if (summary !== undefined && (!record(summary) || !keys(summary, ['job_id', 'job_revision', 'revision', 'title', 'body']) ||
+          summary.job_id !== job.id || !positive(summary.job_revision) || summary.job_revision > job.revision || !positive(summary.revision) ||
+          !contentText(summary.title, 240) || /^\p{White_Space}*$/u.test(summary.title) || /\p{Cc}/u.test(summary.title) || !checkpointText(summary.body, 2000, true))) return false;
+    }
+    jobIDs.add(job.id);
+  }
+  return true;
 }
 // Retained job reads and Changes follow the service primary-ID contract.
 export function retainedJobID(value: unknown): value is string {
@@ -1273,6 +1325,39 @@ export class Api {
       previous = item.revision;
     }
     return value as Page<WorkerPrimaryHistoryEntry>;
+  }
+  async delivery(options: DeliveryOptions = {}, signal?: AbortSignal): Promise<DeliverySnapshot> {
+    const query = new URLSearchParams();
+    if (options.view !== undefined) {
+      if (options.view !== 'cards') throw new ApiError('invalid_request', 'The Delivery view is invalid.');
+      query.set('view', options.view);
+    }
+    if (options.collection !== undefined) {
+      const { collection, job_cursor, job_limit, worker_cursor, worker_limit } = options;
+      if (collection !== 'workers' && collection !== 'jobs' || collection === 'workers' && (job_cursor !== undefined || job_limit !== undefined) || collection === 'jobs' && (worker_cursor !== undefined || worker_limit !== undefined)) {
+        throw new ApiError('invalid_request', 'Choose workers or jobs and supply only their Delivery page options.');
+      }
+      query.set('collection', collection);
+    }
+    for (const name of ['worker_limit', 'job_limit'] as const) {
+      const value = options[name];
+      if (value !== undefined) {
+        if (!Number.isSafeInteger(value) || value < 1 || value > maxItems) throw new ApiError('invalid_request', 'Choose a Delivery page limit from 1 to 100.');
+        query.set(name, String(value));
+      }
+    }
+    for (const name of ['worker_cursor', 'job_cursor'] as const) {
+      const value = options[name];
+      if (value !== undefined) {
+        if (!deliveryCursor(value, name === 'worker_cursor' ? deliveryWorkerCursorLimit : deliveryJobCursorLimit)) throw new ApiError('invalid_request', 'The Delivery cursor is invalid.');
+        query.set(name, value);
+      }
+    }
+    // A full bounded page of retained opaque owners and escaped summaries
+    // can exceed the ordinary 1 MiB response limit. Match WriteJSON here.
+    const value = await this.finiteGet(withQuery(this.projectRoute('delivery'), query), signal, undefined, 16 << 20, assessmentJSON);
+    if (!validDelivery(value, this.projectId, options)) throw new ApiError('invalid_response', 'The service returned an invalid Delivery overview.');
+    return value;
   }
   async workerDeliveryConsole(workerId: string, signal?: AbortSignal): Promise<WorkerDeliverySnapshot> {
     if (!workerIdentity(workerId)) throw new ApiError('invalid_request', 'The worker identifier is invalid.');

@@ -1,5 +1,7 @@
 export type { Project, Worker, ProjectMapPhase, ProjectMapLink, ProjectMapSummary, ProjectMapEntry, ProjectMapHistorySummary, ProjectMapRevision, JobWorkstream, JobWorkstreamHistoryEntry, NoteSummary, Note, NoteHistorySummary, NoteRevision } from './generated/api-types';
 import type { NoteSummary } from './generated/api-types';
+export type { DeliveryWorker, DeliveryProgress, DeliveryChecklist, DeliveryJob, DeliveryPage, DeliverySnapshot } from './generated/api-types';
+export interface DeliveryOptions {collection?: 'workers'|'jobs'; view?: 'cards'; worker_limit?: number; job_limit?: number; worker_cursor?: string; job_cursor?: string}
 export interface PageOptions {limit?: number; cursor?: string}
 export interface Page<T> {items: T[]; cursor?: string; has_more: boolean}
 export interface JobSummary {id: string; title: string; worker_id: string; status: 'active'|'parked'|'blocked'|'completed'; revision: number; progress_summary?: string; blocker?: string; progress_truncated?: boolean; blocker_truncated?: boolean}
