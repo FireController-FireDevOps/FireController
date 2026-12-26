@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
@@ -23,7 +25,7 @@ func TestRetainedImportedMessageCLIHistoricalPendingStateAndReplay(t *testing.T)
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", f.handler)
-	coordimport.Register(mux, f.store)
+	retiredcoordimport.Register(mux, f.store)
 	f.handler = mux
 	srv := httptest.NewServer(f.handler)
 	defer srv.Close()

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
@@ -25,7 +27,7 @@ func coordinationImportRestoreFixture(t *testing.T) (*restoreFixture, coordimpor
 	if err := coordimport.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
-	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	retiredcoordimport.Register(f.handler.(*http.ServeMux), f.store)
 	revision := int64(0)
 	batch := coordimport.Batch{Version: 1, RepositoryID: 991, ExpectedRevision: &revision,
 		Source: "selected-coordination-export", SourceSHA256: strings.Repeat("a", 64), Jobs: []jobs.PreparedJob{{
