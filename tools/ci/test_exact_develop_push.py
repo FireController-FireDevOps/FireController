@@ -93,6 +93,24 @@ class ExactBatchProof(unittest.TestCase):
             self.evaluate([dict(own, head_sha="b" * 40)])
         self.assertFalse(self.evaluate(repeat=[own, run(202, 9, head_branch=self.BRANCH)])[0])
 
+    def test_batch_branch_matches_workflow_glob_and_valid_git_ref(self):
+        for suffix in ('rc+1', 'α', '', 'rc@1'):
+            with self.subTest(suffix=suffix):
+                own = run(201, 8, head_branch='claude/batch-test-' + suffix)
+                self.assertTrue(self.evaluate([own])[0])
+        for branch in ('claude/batch-test-rc/1', 'claude/other-rc+1',
+                       'claude/batch-test-rc.lock', 'claude/batch-test-rc..1',
+                       'claude/batch-test-rc.', 'claude/batch-test-rc@{1',
+                       'claude/batch-test-rc 1', 'claude/batch-test-rc\n1',
+                       'claude/batch-test-rc*1', 'claude/batch-test-rc\\1'):
+            with self.subTest(branch=branch):
+                self.assertFalse(self.evaluate([run(201, 8, head_branch=branch)])[0])
+        # A newly qualifying branch still cannot bypass the immutable proof checks.
+        own = run(201, 8, head_branch='claude/batch-test-rc+1')
+        with self.assertRaises(ValueError):
+            self.evaluate([dict(own, head_sha='b' * 40)])
+        self.assertFalse(self.evaluate([own], validate='failure')[0])
+
     def test_every_other_job_must_be_green(self):
         for changes in ({"conclusion": "failure"}, {"conclusion": None, "status": "in_progress"},
                         {"conclusion": "skipped"}, {"conclusion": "cancelled", **self.NO_MAC}, None):

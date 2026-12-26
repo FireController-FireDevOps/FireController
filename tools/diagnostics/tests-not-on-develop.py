@@ -30,7 +30,7 @@ def git(*args, allowed=(0,)):
 def names(ref):
     git("rev-parse", "--verify", "--quiet", ref + "^{commit}")
     # git grep exits 1 when nothing matches.
-    output = git("grep", "-hE", PATTERN, ref, "--", *FILES, allowed=(0, 1))
+    output = git("grep", "--no-color", "-hE", PATTERN, ref, "--", *FILES, allowed=(0, 1))
     found = set()
     for line in output.splitlines():
         match = NAME.search(line)

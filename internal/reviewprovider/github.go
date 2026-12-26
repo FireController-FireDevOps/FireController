@@ -538,8 +538,16 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 		if err != nil {
 			return nil, nil, 0, invalidResponse(false, response.StatusCode)
 		}
-		g.revalidatedConditional(request, response.Header.Get("Date"))
-		return data, cached.headers.Clone(), http.StatusOK, nil
+		// The returned representation belongs to this in-flight validation,
+		// even if a concurrent cache update or eviction replaced its entry.
+		// Preserve the retained body and links, refreshing only valid Date.
+		headers := cached.headers.Clone()
+		date := response.Header.Get("Date")
+		if _, err := http.ParseTime(date); err == nil {
+			headers.Set("Date", date)
+		}
+		g.revalidatedConditional(request, date)
+		return data, headers, http.StatusOK, nil
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, response.Header.Clone(), response.StatusCode, nil

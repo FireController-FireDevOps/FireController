@@ -89,6 +89,14 @@ func TestAssessRequiredCIAmbiguousLateCrossRunRerun(t *testing.T) {
 	}{
 		{"pending rerun", func(r *ActionsHeadRun) { r.Status, r.Conclusion = "queued", "" }, nil, "unproven"},
 		{"failed rerun", func(r *ActionsHeadRun) { r.Conclusion = "failure" }, nil, "unproven"},
+		{"older queued rerun still active", func(r *ActionsHeadRun) {
+			r.Status, r.Conclusion = "queued", ""
+			r.UpdatedAt = requiredCIFixture().Actions.Runs[0].CreatedAt.Add(-time.Second)
+		}, nil, "unproven"},
+		{"older in-progress rerun still active", func(r *ActionsHeadRun) {
+			r.Status, r.Conclusion = "in_progress", ""
+			r.UpdatedAt = requiredCIFixture().Actions.Runs[0].CreatedAt.Add(-time.Second)
+		}, nil, "unproven"},
 		{"second precision tie", func(r *ActionsHeadRun) {
 			r.Conclusion = "failure"
 			r.UpdatedAt = requiredCIFixture().Actions.Runs[0].CreatedAt
@@ -223,5 +231,45 @@ func TestValidRetainedRequiredCILegacyCrossRunPositiveIsNotCurrentProof(t *testi
 	legacy.Checks[0].RunID = older.ID
 	if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, legacy) {
 		t.Fatal("different historical witness accepted")
+	}
+}
+
+// A stale update on an active attempt is not terminal timing evidence, and a
+// previously credited success must not survive as an immutable retained proof.
+func TestValidRetainedRequiredCIActiveOlderRerunIsNotCurrentProof(t *testing.T) {
+	for _, status := range []string{"queued", "in_progress", "waiting", "pending", "requested"} {
+		t.Run(status, func(t *testing.T) {
+			f := requiredCIFixture()
+			legacy, err := f.assess()
+			if err != nil || legacy.State != "satisfied" {
+				t.Fatal(legacy, err)
+			}
+			older := f.Actions.Runs[0]
+			older.ID, older.CheckSuiteID, older.RunNumber, older.RunAttempt = 70, 89, 11, 2
+			older.CreatedAt = older.CreatedAt.Add(-time.Hour)
+			older.UpdatedAt = f.Actions.Runs[0].CreatedAt.Add(-time.Second)
+			older.Status, older.Conclusion = status, ""
+			f.Actions.Runs = append(f.Actions.Runs, older)
+			before := string(fixtureJSON(t, f))
+			current, err := f.assess()
+			if err != nil || current.State != "unproven" || current.Checks[0].Reason != "ci_later_rerun_unproven" {
+				t.Fatal("active older rerun mistaken for historical terminal evidence", current, err)
+			}
+			if ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, legacy) {
+				t.Fatal("retained positive accepted while older rerun is active")
+			}
+			if !ValidRetainedRequiredCIAssessment(f.Authority, f.Inventory, f.Actions, f.Attempts, current) {
+				t.Fatal("exact conservative hold refused")
+			}
+			if string(fixtureJSON(t, f)) != before {
+				t.Fatal("immutable facts rewritten")
+			}
+			// Only actual completed failure at that earlier time is superseded.
+			f.Actions.Runs[1].Status, f.Actions.Runs[1].Conclusion = "completed", "failure"
+			settled, err := f.assess()
+			if err != nil || settled.State != "satisfied" {
+				t.Fatal("terminal older failure incorrectly blocked later evidence", settled, err)
+			}
+		})
 	}
 }
