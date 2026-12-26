@@ -373,7 +373,10 @@ func agentReviewOperationDiagnostic(channel, state, reason string) *ReviewOperat
 		if channel != "hosted" {
 			return nil
 		}
-		return &ReviewOperationDiagnostic{"The rate-limit query got no reply during preparation, so no review trigger was posted. FireController keeps rechecking that same query, without posting again, for 10 minutes, then re-asks once and waits 30 minutes more before alerting. When CodeRabbit answers, it files one fresh request for the same head under the original requester; that request gets fresh allowance and every normal admission check. A new commit, a closed PR or a newer Hosted request ends the wait.", "Wait; do not repost. A new Hosted review_request for this PR and head is refused with hosted_allowance_reply_waiting while the wait runs. To replace it now, call review_operation_control with action abandon_reply_wait (CLI reviews operation-control --action abandon_reply_wait) and then make one fresh request. If the wait ends without a reply, the lane needs attention: check CodeRabbit, then make one fresh request with a new key. An old available reply is never review permission."}
+		return &ReviewOperationDiagnostic{
+			"The rate-limit query got no reply during preparation. No review trigger was posted. FireController can recheck that query without posting again for 10 minutes, then re-ask once and wait 30 minutes more. A replacement request gets fresh allowance and admission checks. This operation keeps its original hold after the wait ends.",
+			"Check the Hosted lane in review_progress_read (CLI reviews progress) for this operation ID. If still waiting, do not repost. hosted_allowance_reply_waiting protects this head. To end that wait, use review_operation_control with abandon_reply_wait. Follow any replacement or newer request. If the wait expired or was abandoned with no replacement, check the current head, authority and retry deadline before making one fresh request with a new key. An old available reply is never review permission.",
+		}
 	case "hosted_allowance_unproven":
 		return &ReviewOperationDiagnostic{"Hosted preparation could not establish included review availability from its retained query evidence. This is not proof of exhausted local review rounds or a started review.", genericHostedAllowanceCompactAction}
 	case "parent_moved":

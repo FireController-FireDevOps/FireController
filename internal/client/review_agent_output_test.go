@@ -461,7 +461,7 @@ func TestAgentLateHostedAllowanceRetryIsOnlyKnownTerminalPreparation(t *testing.
 		if out.Diagnostic == nil || !strings.Contains(out.Diagnostic.Explanation, "without posting again") || !strings.Contains(out.Diagnostic.Explanation, "fresh allowance") {
 			t.Fatal("reply-wait explanation missing", out)
 		}
-		for _, phrase := range []string{"do not repost", "hosted_allowance_reply_waiting", "abandon_reply_wait", "one fresh request with a new key", "old available reply is never review permission"} {
+		for _, phrase := range []string{"review_progress_read", "replacement or newer request", "abandoned", "do not repost", "hosted_allowance_reply_waiting", "abandon_reply_wait", "one fresh request with a new key", "old available reply is never review permission"} {
 			if !strings.Contains(out.Diagnostic.NextAction, phrase) {
 				t.Fatal("missing safe continuation distinction", out)
 			}
