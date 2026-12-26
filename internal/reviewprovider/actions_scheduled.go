@@ -94,6 +94,14 @@ func (g *GitHub) ScheduledRuns(ctx context.Context, repository string, repositor
 	if !validRepositorySelector(repository) || repositoryID <= 0 || !gitref.ValidBranchName(branch) {
 		return ScheduledRunPage{}, invalidSelector()
 	}
+	// Match ScheduleSettled's getJSON guard before actionsRead dereferences
+	// the HTTP client, preserving selector-first and cancellation semantics.
+	if ctx == nil || ctx.Err() != nil {
+		return ScheduledRunPage{}, providerTransportError(ctx, nil, false)
+	}
+	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
+		return ScheduledRunPage{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
+	}
 	page, err := g.workflowRuns(ctx, repository, "/repos/"+repository+"/actions/runs", repositoryID, branch, "schedule", url.Values{"per_page": {strconv.Itoa(githubPageSize)}})
 	if err != nil {
 		return ScheduledRunPage{}, err

@@ -569,6 +569,16 @@ func TestCIReadFaultsDirectResponseSurvivesLateCallerCancellation(t *testing.T) 
 		failAt, origin      int
 	}{
 		{"initial-authority", "/protection", "authority", 1, 0},
+		{"initial-candidate-first", "/pulls/7", "candidate", 1, 0},
+		{"initial-candidate-first-peer", "/pulls/8", "candidate", 1, 1},
+		{"initial-candidate-before", candidateBranchPath, "candidate", 1, 0},
+		{"initial-candidate-object", "/git/commits/" + candidateMerge, "candidate", 1, 0},
+		{"initial-candidate-after", candidateBranchPath, "candidate", 2, 0},
+		{"initial-candidate-close", "/pulls/7", "candidate", 2, 0},
+		{"final-candidate-first", "/pulls/7", "candidate_recheck", 3, 0},
+		{"final-candidate-before", candidateBranchPath, "candidate_recheck", 3, 0},
+		{"final-candidate-after", candidateBranchPath, "candidate_recheck", 4, 0},
+		{"final-candidate-close", "/pulls/7", "candidate_recheck", 4, 0},
 		{"body", "/check-runs", "merge_results", 2, 1},
 		{"final-authority", "/protection", "authority_recheck", 3, 1},
 		{"final-results", "/check-runs", "results_recheck", 3, 0},
@@ -615,6 +625,57 @@ func TestCIReadFaultsDirectResponseSurvivesLateCallerCancellation(t *testing.T) 
 			}
 			if after, ok := trackedCIRead(t, tracker, peer); !ok || after != peerBefore {
 				t.Fatalf("canceled peer's prior fault changed: %+v present=%v", after, ok)
+			}
+		})
+	}
+}
+
+// Two actual candidate faults may complete in one preparation before an
+// account refusal cancels it. Keep both classified outcomes and neither
+// fabricate nor erase a peer that never completed.
+func TestCIReadFaultsCompletedCandidateBeforePeerRefusal(t *testing.T) {
+	for _, final := range []bool{false, true} {
+		t.Run(fmt.Sprintf("final=%t", final), func(t *testing.T) {
+			tracker := isolatedCIReadTracker(t)
+			failAt := int32(1)
+			stage := "candidate"
+			if final {
+				failAt = 3
+				stage = "candidate_recheck"
+			}
+			for round := 1; round <= CIReadFaultStreak; round++ {
+				var first, second atomic.Int32
+				g, targets, _ := fullCountCohortFixtureHook(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+					if strings.HasSuffix(r.URL.Path, "/pulls/7") && first.Add(1) == failAt {
+						// Parsed JSON, but not a valid candidate witness.
+						fmt.Fprint(w, `{"number":7}`)
+						return true
+					}
+					if strings.HasSuffix(r.URL.Path, "/pulls/8") && second.Add(1) == failAt {
+						w.WriteHeader(http.StatusForbidden)
+						return true
+					}
+					return false
+				})
+				batch, err := g.NewCIGateCohort(t.Context(), targets, "main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = batch.PrepareBatched(t.Context())
+				batch.Close()
+				if _, ok := err.(*CIBatchAccountFailure); !ok || batch.batched != nil {
+					t.Fatalf("account failure did not discard preparation: %v", err)
+				}
+				for i, want := range []string{"ci_provider_invalid_response_" + stage, "ci_provider_unauthorized"} {
+					got, ok := trackedCIRead(t, tracker, targets[i])
+					if !ok || got.count != round || got.cause != want {
+						t.Fatalf("member %d completed cause %s lost: %+v present=%v", i, want, got, ok)
+					}
+				}
+			}
+			faults, _ := tracker.faults(time.Now())
+			if len(faults) != 2 {
+				t.Fatalf("both completed faults must reach the independent streak: %+v", faults)
 			}
 		})
 	}

@@ -256,5 +256,5 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 func (g *GitHub) provenPreviousBaseCohort(ctx context.Context, candidate CICandidate) (CICandidate, error, bool) {
 	live := ctx.Err() == nil
 	candidate, err := g.provenPreviousBase(ctx, candidate)
-	return candidate, err, live && GitHubBackoffEligible(err) && ciReadFaultCause("candidate", err) != ""
+	return candidate, err, live && ciReadFaultCause("candidate", err) != ""
 }
