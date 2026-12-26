@@ -234,7 +234,7 @@ class CurrentAttemptTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     retry.attempt_jobs(self.REPO, run)
 
-    def test_numbered_missing_attempt_is_proven_but_prior_history_is_not(self):
+    def test_numbered_missing_attempt_is_proven_with_prior_numbered_witness(self):
         run = dict(self.run, run_attempt=2)
         def listing(rows):
             return {"total_count": len(rows), "jobs": rows}
@@ -255,10 +255,17 @@ class CurrentAttemptTest(unittest.TestCase):
             self.assertEqual(current, untouched)
         missing_prior = dict(prior[0])
         del missing_prior["run_attempt"]
+        historical = [missing_prior, *prior[1:], *current]
+        untouched_history = copy.deepcopy(historical)
+        with patch.object(retry, "gh", side_effect=[listing(current), listing(historical), listing(prior)]) as provider:
+            effective = retry.attempt_jobs(self.REPO, run)
+            self.assertTrue(retry.only_macos_lost(effective))
+            self.assertEqual({j["id"] for j in effective}, {1, 2, 10, 11})
+            self.assertEqual(provider.call_args_list[2].args, ("repos/fixture/repo/actions/runs/70/attempts/1/jobs?per_page=100",))
+            self.assertEqual(historical, untouched_history)
         unnamed = dict(current[0], name="wrong-name")
         contradiction = dict(current[0], run_attempt=1)
-        for historical in ([missing_prior, *prior[1:], *current],
-                           [*prior, unnamed, current[1]],
+        for historical in ([*prior, unnamed, current[1]],
                            [*prior, contradiction, current[1]],
                            [*prior, dict(current[0], head_sha="c"*40), current[1]]):
             with patch.object(retry, "gh", side_effect=[listing(current), listing(historical)]):
@@ -266,6 +273,65 @@ class CurrentAttemptTest(unittest.TestCase):
                     retry.attempt_jobs(self.REPO, run)
         for wrong in (1, None, True, "2"):
             with patch.object(retry, "gh", return_value=listing([dict(current[0], run_attempt=wrong), current[1]])):
+                with self.assertRaises(ValueError):
+                    retry.attempt_jobs(self.REPO, run)
+
+    def test_prior_attempt_omission_requires_complete_bidirectional_witness(self):
+        run = dict(self.run, run_attempt=3)
+        def listing(rows):
+            return {"total_count": len(rows), "jobs": rows}
+        def numbered(row, id, attempt):
+            return dict(row, id=id, run_id=70, run_attempt=attempt, head_sha=self.HEAD)
+        first = [numbered(job("Detect changes"), 1, 1),
+                 numbered(job("Native smoke (windows-latest)"), 2, 1),
+                 numbered(no_runner(), 3, 1)]
+        second = [numbered(no_runner(), 10, 2)]
+        current = [numbered(no_runner(), 20, 3),
+                   numbered(job("validate", "failure"), 21, 3)]
+        history = [dict(row) for row in first + second + current]
+        for row in history:
+            del row["run_attempt"]
+        with patch.object(retry, "gh", side_effect=[
+                listing(current), listing(list(reversed(history))), listing(first), listing(second)]) as provider:
+            effective = retry.attempt_jobs(self.REPO, run)
+            self.assertEqual({row["id"]: row["run_attempt"] for row in effective}, {1: 1, 2: 1, 20: 3, 21: 3})
+            self.assertTrue(retry.only_macos_lost(effective))
+            self.assertEqual(provider.call_count, 4)
+        for prior1, prior2, all_rows in (
+                (first[:-1], second, history),  # missing numbered row
+                (first + [numbered(job("unlisted"), 99, 1)], second, history),
+                (first, [dict(second[0], id=3), second[0]], history),
+                ([dict(first[0], name="different"), *first[1:]], second, history),
+                ([dict(first[0], conclusion="failure"), *first[1:]], second, history),
+                ([dict(first[0], status="in_progress"), *first[1:]], second, history),
+                (first, second, [dict(history[0], run_attempt=2), *history[1:]]),
+                (first, second, [*history[:-1], dict(history[-1], conclusion="success")]),
+                (first, second, [*history, dict(history[0], id=99)])):
+            with self.subTest(prior1=prior1, prior2=prior2, all_rows=all_rows):
+                with patch.object(retry, "gh", side_effect=[
+                        listing(current), listing(all_rows), listing(prior1), listing(prior2)]):
+                    with self.assertRaises(ValueError):
+                        retry.attempt_jobs(self.REPO, run)
+        for invalid in (None, True, "1", 0, 4):
+            with patch.object(retry, "gh", side_effect=[
+                    listing(current), listing([dict(history[0], run_attempt=invalid), *history[1:]])]):
+                with self.assertRaises(ValueError):
+                    retry.attempt_jobs(self.REPO, run)
+        with patch.object(retry, "gh") as provider:
+            with self.assertRaises(ValueError):
+                retry.attempt_jobs(self.REPO, dict(run, run_attempt=101))
+            provider.assert_not_called()
+
+    def test_explicit_current_history_must_match_numbered_status_and_conclusion(self):
+        run = dict(self.run, run_attempt=2)
+        def listing(rows):
+            return {"total_count": len(rows), "jobs": rows}
+        prior = [dict(j, id=i, run_id=70, run_attempt=1, head_sha=self.HEAD)
+                 for i, j in enumerate(jobs(no_runner()), 1)]
+        current = [dict(j, id=i, run_id=70, run_attempt=2, head_sha=self.HEAD)
+                   for i, j in enumerate([no_runner(), job("validate", "failure")], 10)]
+        for changed in (dict(current[0], status="in_progress"), dict(current[0], conclusion="failure")):
+            with patch.object(retry, "gh", side_effect=[listing(current), listing(prior + [changed, current[1]])]):
                 with self.assertRaises(ValueError):
                     retry.attempt_jobs(self.REPO, run)
 

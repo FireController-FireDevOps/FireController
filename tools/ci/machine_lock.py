@@ -32,6 +32,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -140,41 +141,134 @@ def _runner_turn(path):
     """Keep a turn while this process does the work itself, as deploy.py does."""
     prefix = _runner(path)
     if not prefix:
-        yield
+        yield None
         return
     holder_pid = os.getpid()
-    with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          preexec_fn=lambda: _end_with_parent(holder_pid), start_new_session=True) as turn:
-        try:
-            readiness = turn.stdout.readline()
-        except BaseException:
-            # The runner is in its own session and may still be queued. Before
-            # Popen.__exit__ can detach or reap its leader, settle that group.
-            # A repeated Ctrl+C must not interrupt the termination grace.
-            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    signals = (signal.SIGINT, signal.SIGTERM)
+    handlers = {signum: signal.getsignal(signum) for signum in signals}
+    phase = "starting"
+    interrupted = None
+    lost = threading.Event()
+    stop_monitor = threading.Event()
+    completion_lock = threading.Lock()
+    turn = None
+    failed_readiness = False
+
+    def raise_interrupt(signum):
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise SystemExit(128 + signum)
+
+    def interrupt(signum, _frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+        # Do not interrupt Popen before it yields the group leader, or group
+        # cleanup before it reaps that leader. Remember those signals instead.
+        if phase == "active":
+            raise_interrupt(signum)
+
+    def prepare_runner():
+        # The child must not inherit the holder's Python cancellation handler
+        # before Linux's parent-death signal is armed.
+        for signum in signals:
+            signal.signal(signum, signal.SIG_DFL)
+        _end_with_parent(holder_pid)
+
+    def close_input():
+        with contextlib.suppress(OSError):
+            turn.stdin.close()
+
+    def runner_failure():
+        status = turn.returncode
+        return SystemExit(status if status is not None and status > 0 else 1)
+
+    try:
+        for signum in signals:
+            signal.signal(signum, interrupt)
+        if interrupted is not None:
+            raise_interrupt(interrupted)
+        turn = subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                preexec_fn=prepare_runner, start_new_session=True)
+        phase = "active"
+        if interrupted is not None:
+            raise_interrupt(interrupted)
+        if turn.stdout.readline() != b"ready\n":
+            failed_readiness = True
+            raise SystemExit(1)
+
+        # Observe exit without reaping. An unreaped leader reserves the
+        # group's identity until _stop_owned can settle all its members.
+        with _child_completion(turn.pid) as ended:
+            def check_ended():
+                with completion_lock:
+                    if not lost.is_set():
+                        try:
+                            if ended():
+                                lost.set()
+                        except OSError:
+                            # Inability to prove a live turn is also a loss.
+                            lost.set()
+                    return lost.is_set()
+
+            def require_turn():
+                if check_ended():
+                    raise SystemExit(1)
+
+            def monitor():
+                while not stop_monitor.is_set():
+                    if check_ended():
+                        # Interrupt only our own holder. _run_owned catches
+                        # SIGTERM and settles its owned workload group; a
+                        # direct held() block unwinds through our handler.
+                        os.kill(holder_pid, signal.SIGTERM)
+                        return
+                    stop_monitor.wait(CHILD_POLL_SECONDS)
+
+            require_turn()
+            watcher = threading.Thread(target=monitor, name="machine-lock-runner", daemon=True)
+            previous = os.environ.pop(ENV_RUNNER)
             try:
-                with contextlib.suppress(OSError):
-                    turn.stdin.close()
-                _stop_owned(turn, signal.SIGTERM)
+                watcher.start()
+                yield require_turn
             finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-            raise
-        if readiness != b"ready\n":
-            # A noisy or failed runner has not proved admission. Close its
-            # input before waiting: the sentinel may already be in cat.
-            turn.stdin.close()
-            try:
-                status = turn.wait(timeout=CANCEL_GRACE_SECONDS)
-            except subprocess.TimeoutExpired:
+                phase = "cleanup"
+                stop_monitor.set()
+                if watcher.ident is not None:
+                    watcher.join()
+                check_ended()
+                os.environ[ENV_RUNNER] = previous
+        if lost.is_set():
+            raise SystemExit(1)
+    except BaseException:
+        phase = "cleanup"
+        if turn is not None:
+            close_input()
+            if turn.returncode is None:
                 _stop_owned(turn, signal.SIGTERM)
-                status = turn.returncode
-            raise SystemExit(status if status > 0 else 1)
-        previous = os.environ.pop(ENV_RUNNER)
+            if failed_readiness or lost.is_set():
+                raise runner_failure()
+        raise
+    else:
+        phase = "cleanup"
+        close_input()
         try:
-            yield
-        finally:
-            os.environ[ENV_RUNNER] = previous
-            turn.stdin.close()
+            status = turn.wait(timeout=CANCEL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            _stop_owned(turn, signal.SIGTERM)
+            raise runner_failure()
+        if status != 0:
+            raise runner_failure()
+        if interrupted is not None:
+            raise_interrupt(interrupted)
+    finally:
+        phase = "cleanup"
+        if turn is not None:
+            close_input()
+            turn.stdout.close()
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
 
 
 @contextlib.contextmanager
@@ -187,7 +281,9 @@ def held(label, out=sys.stderr, *, path=None, turn=True):
     if disabled() or _inherited(path):
         yield
         return
-    with _runner_turn(path) if turn else contextlib.nullcontext(), _locked(path, label, out):
+    with _runner_turn(path) if turn else contextlib.nullcontext() as require_turn, _locked(path, label, out):
+        if require_turn is not None:
+            require_turn()
         yield
 
 
