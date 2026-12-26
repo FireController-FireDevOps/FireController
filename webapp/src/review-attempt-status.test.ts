@@ -217,7 +217,7 @@ describe('attempt activity is separate from a PR review verdict', () => {
     });
     const cooldownWindow = { ...replyWait, outcome: 'reply_cooldown_window_elapsed' };
     expect(reviewAttemptStatus(pending, { ...hostedProgress, reply_wait: cooldownWindow })).toMatchObject({
-      text: 'Allowance cooldown reaches deadline',
+      text: 'No time left for another check',
     });
     expect(
       reviewAttemptStatus(pending, {

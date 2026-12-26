@@ -424,7 +424,7 @@ export function roundProgressStop(c?: ReviewRoundProgress): 'tapered' | 'exhaust
 // even when the cooldown rules out another check.
 export const replyCooldownElapsed = 'reply_cooldown_window_elapsed';
 export const replyCooldown = {
-  text: 'Allowance cooldown reaches deadline',
+  text: 'No time left for another check',
   detail: 'CodeRabbit replied, but there is no time left for another check before the deadline. No review has started.',
   notice: 'CodeRabbit replied. No time left for another check.',
 };

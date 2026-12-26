@@ -1395,7 +1395,7 @@ describe('queue position, provider retry, and current decisions are independent'
       expect(roundsStatusText(lane)).toContain('1 waiting for CodeRabbit’s answer');
       const cooldown = { ...lane, reply_wait: { ...reply_wait, outcome: 'reply_cooldown_window_elapsed' } };
       const answered = markup([], [], cooldown);
-      expect(answered).toContain('Allowance cooldown reaches deadline');
+      expect(answered).toContain('No time left for another check');
       expect(answered).not.toContain('Waiting for CodeRabbit');
       expect(roundsStatusText(cooldown)).toContain('CodeRabbit replied.');
     }
