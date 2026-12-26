@@ -41,21 +41,6 @@ class TestCheckEventMerge(unittest.TestCase):
                          "-m", "stale merge", env=self.env)
         self.fresh = git(self.repo, "commit-tree", tree(self.head), "-p", self.live, "-p", self.head,
                          "-m", "fresh merge", env=self.env)
-        # The fake gh answers compare reads from the real repository.
-        stub = self.root / "bin" / "gh"
-        stub.parent.mkdir()
-        stub.write_text(
-            "#!/bin/bash\n"
-            'printf "%s\\n" "$*" >> "$CALLS"\n'
-            '[ "$FAIL_GH" = 1 ] && exit 1\n'
-            '[ "$1" = api ] || exit 97\n'
-            'path="${2%%\\?*}"; range="${path#repos/o/r/compare/}"\n'
-            '[ "$range" != "$path" ] || exit 97\n'
-            'base="${range%%...*}"; head="${range#*...}"\n'
-            'cd "$REPO"\n'
-            'echo "$base $(git rev-parse "$base^{tree}") $(git merge-base "$base" "$head")"\n'
-        )
-        stub.chmod(0o755)
 
     def tearDown(self):
         self.directory.cleanup()
@@ -66,33 +51,38 @@ class TestCheckEventMerge(unittest.TestCase):
         git(self.repo, "commit", "-q", "-m", name, env=self.env)
         return git(self.repo, "rev-parse", "HEAD")
 
-    def check(self, merge, base, head=None, fail_gh=False):
-        calls = self.root / "calls"
-        calls.write_text("")
-        env = dict(self.env, PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", GITHUB_SHA=merge,
-                   PR_BASE_SHA=base, PR_HEAD_SHA=head or self.head, GH_REPO="o/r", GH_TOKEN="fixture",
-                   CALLS=str(calls), REPO=str(self.repo), FAIL_GH="1" if fail_gh else "0")
-        result = subprocess.run(["bash", str(SCRIPT)], cwd=self.repo, env=env, capture_output=True,
-                                text=True, timeout=20)
-        return result, calls.read_text()
+    def check(self, merge, base, head=None, origin=None):
+        """Run in a shallow checkout of the merge commit, as the CI job does."""
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            checkout = Path(directory)
+            git(checkout, "init", "-q", env=self.env)
+            git(checkout, "remote", "add", "origin", self.repo.as_uri(), env=self.env)
+            git(checkout, "fetch", "-q", "--no-tags", "--depth=1", "origin", merge, env=self.env)
+            git(checkout, "checkout", "-q", "--detach", merge, env=self.env)
+            self.assertEqual(git(checkout, "rev-parse", "--is-shallow-repository", env=self.env), "true")
+            if origin is not None:
+                git(checkout, "remote", "set-url", "origin", origin, env=self.env)
+            env = dict(self.env, GITHUB_SHA=merge, PR_BASE_SHA=base, PR_HEAD_SHA=head or self.head)
+            return subprocess.run(["bash", str(SCRIPT)], cwd=checkout, env=env, capture_output=True,
+                                  text=True, timeout=20)
 
-    def test_current_merge_passes_without_github(self):
-        result, calls = self.check(self.fresh, self.live)
+    def assert_refused(self, result):
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(REFUSED, result.stderr)
+
+    def test_current_merge_passes_without_a_fetch(self):
+        result = self.check(self.fresh, self.live, origin="/nonexistent")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, "")
 
     def test_stale_merge_with_identical_content_passes(self):
-        result, calls = self.check(self.stale, self.live)
+        result = self.check(self.stale, self.live)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("same comparison", result.stdout)
-        self.assertEqual(calls.count("api repos/o/r/compare/"), 2)
 
     def test_base_that_changed_content_is_refused(self):
         git(self.repo, "checkout", "-q", "--detach", self.live, env=self.env)
         moved = self.commit("main.txt", "main moved on\n")
-        result, _ = self.check(self.stale, moved)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(REFUSED, result.stderr)
+        self.assert_refused(self.check(self.stale, moved))
 
     def test_same_tree_with_another_merge_base_is_refused(self):
         # The base gained a commit the head also has, then put the tree back:
@@ -107,15 +97,35 @@ class TestCheckEventMerge(unittest.TestCase):
         base = git(self.repo, "rev-parse", "HEAD")
         tree = git(self.repo, "rev-parse", f"{head}^{{tree}}")
         stale = git(self.repo, "commit-tree", tree, "-p", self.parent, "-p", head, "-m", "stale", env=self.env)
-        result, _ = self.check(stale, base, head=head)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(REFUSED, result.stderr)
+        self.assert_refused(self.check(stale, base, head=head))
 
-    def test_other_head_or_unreadable_proof_is_refused(self):
-        for args in ({"head": self.parent}, {"fail_gh": True}):
-            result, _ = self.check(self.stale, self.live, **args)
-            self.assertEqual(result.returncode, 1, args)
-            self.assertIn(REFUSED, result.stderr)
+    def test_same_tree_with_a_second_merge_base_is_refused(self):
+        # Crossed merges: the head merged B into A, the new base merged A into
+        # B and reverted B. A's tree equals the new base's, and A is a merge
+        # base of the head with both, but the new base also shares B.
+        git(self.repo, "checkout", "-q", "--detach", self.main, env=self.env)
+        b = self.commit("b.txt", "B\n")
+        git(self.repo, "checkout", "-q", "--detach", self.main, env=self.env)
+        a = self.commit("a.txt", "A\n")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge B", b, env=self.env)
+        head = self.commit("child.txt", "child\n")
+        tree = lambda sha: git(self.repo, "rev-parse", f"{sha}^{{tree}}")
+        base = git(self.repo, "commit-tree", tree(a), "-p", b, "-p", a, "-m", "revert B", env=self.env)
+
+        def merged(onto):
+            git(self.repo, "checkout", "-q", "--detach", onto, env=self.env)
+            git(self.repo, "merge", "-q", "--no-ff", "-m", "test merge", head, env=self.env)
+            return tree("HEAD")
+
+        self.assertEqual(git(self.repo, "merge-base", "--all", a, head), a)
+        self.assertEqual(set(git(self.repo, "merge-base", "--all", base, head).split()), {a, b})
+        self.assertNotEqual(merged(a), merged(base))
+        stale = git(self.repo, "commit-tree", merged(a), "-p", a, "-p", head, "-m", "stale", env=self.env)
+        self.assert_refused(self.check(stale, base, head=head))
+
+    def test_other_head_or_unreadable_history_is_refused(self):
+        self.assert_refused(self.check(self.stale, self.live, head=self.parent))
+        self.assert_refused(self.check(self.stale, self.live, origin="/nonexistent"))
 
 
 if __name__ == "__main__":
