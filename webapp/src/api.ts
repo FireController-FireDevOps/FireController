@@ -6263,6 +6263,22 @@ export class Api {
     return value as unknown as InboxSnapshot;
   }
 
+  async projectMetadata(signal?: AbortSignal): Promise<Project> {
+    const value = await this.finiteGet(
+      this.projectRoute(""),
+      signal,
+      undefined,
+      32 << 10,
+      assessmentJSON,
+    );
+    if (!validProject(value) || value.id !== this.projectId)
+      throw new ApiError(
+        "invalid_response",
+        "The service returned a project outside this binding.",
+      );
+    return value;
+  }
+
   async presentation(signal?: AbortSignal): Promise<PresentationSnapshot> {
     const value = await this.finiteGet(
       this.projectRoute("presentation"),

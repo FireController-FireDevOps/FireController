@@ -28,6 +28,11 @@ type FleetWakeReportItem = workermodel.FleetWakeReportItem
 
 type FleetWakeReport = workermodel.FleetWakeReport
 
+// A report can carry 100 rows with two retained worker IDs per row. Each
+// 4096-byte ID may expand sixfold in JSON, in addition to the other evidence.
+// Keep this read's larger bound separate from ordinary service responses.
+const fleetWakeReportResponseBytes = 8 << 20
+
 // ValidateFleetWakeReportOptions validates without reading a profile or service.
 func ValidateFleetWakeReportOptions(o FleetWakeReportOptions) error {
 	if o.Hours < 0 || o.Hours > 168 || o.Limit < 0 || o.Limit > 100 || o.WorkerID != "" && !workermodel.ValidFleetWakeWorkerSelector(o.WorkerID) {
@@ -53,7 +58,7 @@ func (c *Client) FleetWakeReport(ctx context.Context, options FleetWakeReportOpt
 		query.Set("worker_id", options.WorkerID)
 	}
 	var result FleetWakeReport
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "report"), query, true, "", nil, http.StatusOK, false, &result, 512<<10, decodeFleetWakeReport); err != nil {
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "report"), query, true, "", nil, http.StatusOK, false, &result, fleetWakeReportResponseBytes, decodeFleetWakeReport); err != nil {
 		return FleetWakeReport{}, err
 	}
 	if !c.matchesProjectReceipt(ctx, result.ProjectID) || !validFleetWakeReport(result, options) {
