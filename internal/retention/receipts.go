@@ -8,7 +8,7 @@ import (
 )
 
 func pruneReceipts(ctx context.Context, p *pass, cutoff time.Time) error {
-	// The queue-add key is also the author binding for the merge gate.
+	// The queue-add key identifies author-enrolled PRs for work waits and retirement.
 	// A restored PR can reuse closed round controls even after a full
 	// observation has dropped its row from review_current_pulls.
 	return p.delete(ctx, "receipts", `created_at < ? AND NOT (
