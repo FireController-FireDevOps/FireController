@@ -230,6 +230,13 @@ func TestAutomaticTransientSourceRetryBothLanesUntilScheduleEnds(t *testing.T) {
 					t.Fatal("retrying hold alerted as stuck", i)
 				}
 				heldAt, _ := attemptRecordedTime(cliWaitRead(t, f, o.ID).UpdatedAt)
+				for _, delta := range []time.Duration{-time.Second, time.Second} {
+					var overdue bool
+					cutoff := heldAt.Add(delay + delta).UTC().Format(time.RFC3339Nano)
+					if err := f.store.DB().QueryRow(`SELECT `+PreparationRetryOverdueSQL("o")+` FROM review_operations o WHERE id=?`, cutoff, o.ID).Scan(&overdue); err != nil || overdue != (delta > 0) {
+						t.Fatalf("retry %d at %v: overdue=%v err=%v", i, delta, overdue, err)
+					}
+				}
 				now = heldAt.Add(delay - time.Nanosecond)
 				generate(t, f, false)
 				if early := cliWaitRead(t, f, o.ID); early.AttemptID != held.ID {

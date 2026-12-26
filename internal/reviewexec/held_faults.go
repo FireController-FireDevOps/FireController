@@ -43,11 +43,15 @@ const CLITimeLimitReason = "cli_time_limit"
 // schedule has run out.
 func FaultStopSQL(o string) string {
 	// A transient hold still on its retry schedule is waiting, not stuck.
-	retrying := unusedRetrySQL(o, o+".reason") + ` AND (SELECT count(*) FROM review_execution_attempts old
- JOIN review_execution_transitions t ON t.attempt_id=old.id AND t.revision=2 WHERE old.operation_id=` + o + `.id AND old.id<>` + o + `.attempt_id
- AND ` + unusedRetrySQL(o, "t.reason") + `)<` + strconv.Itoa(len(unusedPreparationRetrySchedule))
+	retrying := unusedRetrySQL(o, o+".reason") + ` AND ` + unusedRetryCountSQL(o) + `<` + strconv.Itoa(len(unusedPreparationRetrySchedule))
 	faultRetrying := faultRetryableSQL(o) + ` AND ` + faultRetryCountSQL(o) + `<=` + strconv.Itoa(len(unusedPreparationRetrySchedule))
 	return `(` + faultStateSQL(o) + ` AND NOT (` + retrying + `) AND NOT (` + faultRetrying + `))`
+}
+
+func unusedRetryCountSQL(o string) string {
+	return `(SELECT count(*) FROM review_execution_attempts old
+ JOIN review_execution_transitions t ON t.attempt_id=old.id AND t.revision=2 WHERE old.operation_id=` + o + `.id AND old.id<>` + o + `.attempt_id
+ AND ` + unusedRetrySQL(o, "t.reason") + `)`
 }
 
 // faultStateSQL matches a held or failed operation, or one a restart cancelled,
@@ -96,9 +100,30 @@ func faultRetryCountSQL(o string) string {
 // scheduling is off for the lane, or the retry itself is stuck. It alerts like
 // any fault stop instead of waiting on a retry that will not come.
 func FaultRetryOverdueSQL(o string) string {
+	return `(` + faultRetryableSQL(o) + ` AND ` + retryOverdueSQL(o, faultRetryCountSQL(o)) + `)`
+}
+
+// PreparationRetryOverdueSQL is for transient stops retried on the same
+// operation. Only count a missed retry for automatic work still enabled on
+// its original configuration. A manual stop waits for the person who asked.
+func PreparationRetryOverdueSQL(o string) string {
+	return `(` + o + `.state='held' AND ` + unusedRetrySQL(o, o+".reason") + ` AND ` + faultStateSQL(o) + `
+ AND EXISTS(SELECT 1 FROM review_selections s
+ JOIN review_automatic_selections a ON a.project_id=s.project_id AND a.selection_id=s.id
+ JOIN review_scheduling r ON r.project_id=s.project_id
+ JOIN review_execution_config cfg ON cfg.project_id=s.project_id AND cfg.revision=s.configuration_revision
+ WHERE s.operation_id=` + o + `.id AND s.project_id=` + o + `.project_id AND a.pull_number=` + o + `.pull_number
+ AND CASE s.channel WHEN 'cli' THEN r.automatic_cli ELSE r.automatic_hosted END
+ AND cfg.revision=(SELECT max(revision) FROM review_execution_config WHERE project_id=s.project_id)
+ AND json_extract(cfg.body_json,'$.paused')=0
+ AND NOT EXISTS(SELECT 1 FROM review_pull_scheduling p WHERE p.project_id=s.project_id AND p.pull_number=a.pull_number AND p.paused))
+ AND ` + retryOverdueSQL(o, "1+"+unusedRetryCountSQL(o)) + `)`
+}
+
+func retryOverdueSQL(o, ordinal string) string {
 	var delays strings.Builder
 	for i, delay := range unusedPreparationRetrySchedule {
 		delays.WriteString(" WHEN " + strconv.Itoa(i+1) + " THEN " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64))
 	}
-	return `(` + faultRetryableSQL(o) + ` AND julianday(` + o + `.updated_at)+(CASE ` + faultRetryCountSQL(o) + delays.String() + ` ELSE 0 END)/86400.0<julianday(?))`
+	return `coalesce(julianday(` + o + `.updated_at)+(CASE ` + ordinal + delays.String() + ` END)/86400.0<julianday(?),0)`
 }

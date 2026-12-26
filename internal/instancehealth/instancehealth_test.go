@@ -541,7 +541,7 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	worker := f.create("/api/v1/projects/"+f.home+"/workers", map[string]any{"name": "Reviewer"})
 	now := time.Now().UTC()
 	at := func(d time.Duration) string { return now.Add(-d).Format(time.RFC3339Nano) }
-	if err := seedExecutionConfig(t.Context(), f.store.DB(), f.home); err != nil {
+	if err := seedExecutionConfig(t.Context(), f.store.DB(), f.home, 6); err != nil {
 		t.Fatal(err)
 	}
 	insert := func(id string, pull int64, state, reason, updated string) {
@@ -565,7 +565,7 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	insert("op-old", 4, "held", "workspace_unavailable", at(30*time.Minute))
 	insert("op-newer", 4, "queued", "", at(25*time.Minute))
 	insert("op-history", 5, "held", "workspace_unavailable", at(5*24*time.Hour))
-	insert("op-quota", 6, "held", "allowance_provider_lookup_failed", at(20*time.Minute)) // CLI, still on its retry schedule.
+	insert("op-quota", 6, "held", "allowance_provider_lookup_failed", at(15*time.Minute+30*time.Second))
 	if _, err := f.store.DB().Exec(`UPDATE review_operations SET channel='cli' WHERE id='op-quota'`); err != nil {
 		t.Fatal(err)
 	}
@@ -603,6 +603,45 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	if open := check(); len(open) != 0 {
 		t.Fatal("a newer review did not clear the fault", open)
 	}
+
+	// A transient preparation retry is only expected for automatic work.
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO project_roles VALUES(?,'coordinator',?,1,'principal',?)`, f.home, worker, at(time.Hour))
+	exec(`UPDATE review_execution_config SET body_json=json_set(body_json,'$.paused',0) WHERE project_id=?`, f.home)
+	exec(`INSERT INTO review_policy_config VALUES(?,1,'{}','',?)`, f.home, at(time.Hour))
+	exec(`INSERT INTO review_scheduling VALUES(?,1,0,'','','',?,1)`, f.home, at(time.Hour))
+	exec(`INSERT INTO review_selections VALUES('sel',?,'','','cli',1,1,'',6,'selected','',1,'op-quota',?,?)`, f.home, at(time.Hour), at(time.Hour))
+	expect := func(want bool) {
+		t.Helper()
+		if got := check(); got["op-quota"] != want {
+			t.Fatal("overdue preparation", got, want)
+		}
+	}
+	exec(`UPDATE review_operations SET updated_at=? WHERE id='op-quota'`, at(20*time.Minute))
+	expect(false) // manual
+	exec(`INSERT INTO review_automatic_selections(selection_id,project_id,scheduling_revision,basis_sha256,pull_number,actor_id,worker_id,credential_id)
+ VALUES('sel',?,1,?,6,'','','')`, f.home, strings.Repeat("a", 64))
+	exec(`UPDATE review_operations SET updated_at=? WHERE id='op-quota'`, at(15*time.Minute+30*time.Second))
+	expect(false)
+	exec(`UPDATE review_operations SET updated_at=? WHERE id='op-quota'`, at(20*time.Minute))
+	expect(true)
+	expect(true)
+	if messages := strings.Join(pending(t, f.store, worker), "\n"); strings.Count(messages, "retry is overdue") != 1 {
+		t.Fatal("expected one coordinator warning", messages)
+	}
+	exec(`UPDATE review_scheduling SET automatic_cli=0`)
+	expect(false)
+	exec(`UPDATE review_scheduling SET automatic_cli=1`)
+	exec(`UPDATE review_execution_config SET body_json=json_set(body_json,'$.paused',1)`)
+	expect(false)
+	exec(`UPDATE review_execution_config SET body_json=json_set(body_json,'$.paused',0)`)
+	exec(`INSERT INTO review_pull_scheduling VALUES(?,6,1,1,'paused','',?)`, f.home, at(time.Hour))
+	expect(false)
 }
 
 // TestFailingQueueCheckAlertsOnce: a review queue whose checks keep failing is

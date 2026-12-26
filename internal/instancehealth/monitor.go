@@ -901,22 +901,25 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		return f, err
 	}
 	missing.Close()
-	faults, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at`+stuckOperationFrom+`
- WHERE (`+reviewexec.FaultStopSQL("o")+` OR `+reviewexec.FaultRetryOverdueSQL("o")+`) AND o.updated_at<? AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND NOT (o.state='failed' AND `+reviewexec.HostedUnreadUndecidedSQL("o")+`)
+	faultCutoff := stamp(now.Add(-faultStopAfter))
+	faults, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at,
+ `+reviewexec.PreparationRetryOverdueSQL("o")+` AS missed_retry`+stuckOperationFrom+`
+ WHERE (missed_retry OR `+reviewexec.FaultStopSQL("o")+` OR `+reviewexec.FaultRetryOverdueSQL("o")+`) AND o.updated_at<? AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND NOT (o.state='failed' AND `+reviewexec.HostedUnreadUndecidedSQL("o")+`)
  AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel=o.channel AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))
- ORDER BY o.updated_at,o.id`, candidates, stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopMaxAge)))
+ ORDER BY o.updated_at,o.id`, candidates, faultCutoff, faultCutoff, faultCutoff, stamp(now.Add(-faultStopMaxAge)))
 	if err != nil {
 		return f, err
 	}
 	defer faults.Close()
 	type faultStop struct {
+		missedRetry                                             bool
 		id, projectID, project, channel, state, reason, updated string
 		pull                                                    int64
 	}
 	var stops []faultStop
 	for faults.Next() {
 		var s faultStop
-		if err = faults.Scan(&s.id, &s.projectID, &s.project, &s.pull, &s.channel, &s.state, &s.reason, &s.updated); err != nil {
+		if err = faults.Scan(&s.id, &s.projectID, &s.project, &s.pull, &s.channel, &s.state, &s.reason, &s.updated, &s.missedRetry); err != nil {
 			return f, err
 		}
 		stops = append(stops, s)
@@ -926,6 +929,11 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	}
 	for _, s := range stops {
 		detail := fmt.Sprintf("%s PR #%d: the %s review stopped %s (%s %s) and nothing newer has run. This is not a normal wait; check the operation, fix the cause and request the review again.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.state, s.reason)
+		if s.missedRetry {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id, severity: "warning", coordinatorOf: s.projectID,
+				detail: fmt.Sprintf("%s PR #%d: automatic %s preparation stopped %s (%s). Its retry is overdue. Check the queue before requesting another review.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.reason)})
+			continue
+		}
 		if s.reason == reviewexec.HostedRequestLostReason {
 			detail = fmt.Sprintf("%s PR #%d: FireController keeps losing the connection while asking CodeRabbit for a Hosted review, last %s. Its request comment is not on the PR, so nothing was asked and no review was used. Only this PR waits. Check that GitHub accepts a comment on the PR, then request the review again (review_request).", s.project, s.pull, ago(now, s.updated))
 		}
