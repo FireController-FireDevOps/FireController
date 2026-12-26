@@ -265,7 +265,7 @@ func TestReviewExecutionStdioConfiguredReadsAndQueuedReplayNoProviders(t *testin
 	args["head_sha"] = strings.Repeat("b", 40)
 	diagnosticResult(t, call(t, session, "review_request", args), "idempotency_conflict", false)
 	var count int
-	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations WHERE id=?`, first.ID).Scan(&count); err != nil || count != 1 || posts.Load() != 3 || reads.Load() != 3 || schedulingReads.Load() != 1 || f.providers.Load() != beforeProviders {
+	if err := f.store.DB().QueryRow(`SELECT count(*) FROM review_operations WHERE project_id=?`, f.project).Scan(&count); err != nil || count != 1 || posts.Load() != 3 || reads.Load() != 3 || schedulingReads.Load() != 1 || f.providers.Load() != beforeProviders {
 		t.Fatal("execution controls polled, repeated effect or called providers", err)
 	}
 }
