@@ -151,6 +151,12 @@ func (g *GitHub) settledConditional(path string, query url.Values, notBefore tim
 	if entry.liveDate.IsZero() || notBefore.IsZero() || entry.liveDate.Before(notBefore.Add(time.Second)) {
 		return nil, nil, false
 	}
+	// A settled body and its old total are not independent evidence that a
+	// full terminal inventory has no successor. Apply the same freshness
+	// requirement as conditional network revalidation before retaining it.
+	if entry.terminalPageRequiresFresh(query) {
+		return nil, nil, false
+	}
 	data, err := entry.decodedBody()
 	if err != nil {
 		return nil, nil, false
