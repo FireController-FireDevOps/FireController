@@ -29,10 +29,14 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	u := &selfUpdate{installation: clientupdate.Installation{Root: root}, managed: true, executable: path, started: started, look: time.Millisecond, settle: time.Hour,
 		execute: func(program string, _, _ []string) error { moved <- program; return os.ErrPermission }}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	done := make(chan struct{})
+	defer func() { cancel(); <-done }()
 
 	activity.RLock() // a wake is being delivered
-	go u.run(ctx)
+	go func() {
+		defer close(done)
+		u.run(ctx)
+	}()
 	if err := os.WriteFile(path+".new", []byte("new"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -137,21 +141,22 @@ func TestHelperFailedExecKeepsOnlyAttemptedFileIdentity(t *testing.T) {
 		install("C") // A later file arrives while Exec of B fails.
 		return os.ErrPermission
 	}}
+	t.Cleanup(u.closeAttempted)
 	u.replace()
 	if !os.SameFile(u.started, attemptedB) || !u.replaced() {
 		t.Fatal("failed exec of B hid replacement C")
+	}
+	fileB := u.attempted
+	if fileB == nil {
+		t.Fatal("failed exec of B did not pin its inode")
+	}
+	if info, err := fileB.Stat(); err != nil || !os.SameFile(info, attemptedB) {
+		t.Fatalf("B inode not held after replacement: %v", err)
 	}
 	attemptedC, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Keep C's inode alive across removal, so the filesystem cannot reuse
-	// it for D and obscure this identity-specific assertion.
-	fileC, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer fileC.Close()
 	u.execute = func(string, []string, []string) error {
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
@@ -159,12 +164,26 @@ func TestHelperFailedExecKeepsOnlyAttemptedFileIdentity(t *testing.T) {
 		return os.ErrPermission
 	}
 	u.replace()
-	u.replace() // A stat failure must not discard the valid C identity.
-	if u.started == nil || !os.SameFile(u.started, attemptedC) {
+	fileC := u.attempted
+	if fileC == nil || fileC == fileB {
+		t.Fatal("failed exec of C did not replace the pinned inode")
+	}
+	if _, err := fileB.Stat(); err == nil {
+		t.Fatal("previous attempted descriptor stayed open")
+	}
+	if info, err := fileC.Stat(); err != nil || !os.SameFile(info, attemptedC) {
+		t.Fatalf("C inode not held after unlink: %v", err)
+	}
+	u.replace() // An open failure must not discard the valid C identity.
+	if u.started == nil || !os.SameFile(u.started, attemptedC) || u.attempted != fileC {
 		t.Fatal("missing executable discarded last attempted identity")
 	}
 	install("D")
 	if !u.replaced() {
 		t.Fatal("replacement after missing executable was not noticed")
+	}
+	u.run(t.Context()) // unmanaged here: exercise return cleanup without a watcher
+	if _, err := fileC.Stat(); err == nil || u.attempted != nil {
+		t.Fatal("last attempted descriptor stayed open after run returned")
 	}
 }

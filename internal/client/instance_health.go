@@ -283,10 +283,40 @@ func (c *Client) reportProjectID(ctx context.Context) (string, error) {
 	return project.ID, nil
 }
 
+// HealthReportIdentity reads the canonical destination of a report without
+// writing it. Retainers can persist this identity before sending the report.
+func (c *Client) HealthReportIdentity(ctx context.Context, worker, kind, reference string) (string, error) {
+	if worker == "" {
+		worker = c.identity.WorkerID
+	}
+	if !ValidHealthReportWorkerID(worker) || !ValidHealthReport(kind, "open", "", reference) {
+		return "", mutationValidation()
+	}
+	projectID, err := c.reportProjectID(ctx)
+	if err != nil {
+		return "", err
+	}
+	_, identity := healthidentity.Report(projectID, worker, kind, reference)
+	return identity, nil
+}
+
 // ReportHealthIssue opens or resolves a worker's wake_failed, wake_stuck or
 // controller_fault issue. A repeated open only bumps the one open issue; a
 // controller_fault reference (one FireController ID) makes it its own issue.
 func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state, detail, reference string) (HealthReport, error) {
+	return c.reportHealthIssue(ctx, key, worker, kind, state, detail, reference, "")
+}
+
+// ReportHealthIssueForIdentity refuses to send if the authenticated project
+// and worker no longer name the retained report, even after a profile change.
+func (c *Client) ReportHealthIssueForIdentity(ctx context.Context, key, worker, kind, state, detail, reference, expectedIdentity string) (HealthReport, error) {
+	if expectedIdentity == "" {
+		return HealthReport{}, mutationValidation()
+	}
+	return c.reportHealthIssue(ctx, key, worker, kind, state, detail, reference, expectedIdentity)
+}
+
+func (c *Client) reportHealthIssue(ctx context.Context, key, worker, kind, state, detail, reference, expectedIdentity string) (HealthReport, error) {
 	if worker == "" {
 		worker = c.identity.WorkerID
 	}
@@ -298,12 +328,21 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 		return HealthReport{}, err
 	}
 	_, identity := healthidentity.Report(projectID, worker, kind, reference)
+	if expectedIdentity != "" && identity != expectedIdentity {
+		return HealthReport{}, fail("health_report_target_changed", "The retained health report belongs to a different project or worker.", "Restore the original report binding before retrying.", 0)
+	}
 	body := map[string]string{"state": state, "detail": detail}
 	if reference != "" {
 		body["reference"] = reference
 	}
 	var result HealthReport
-	if err := c.mutate(ctx, http.MethodPut, c.projectPath("workers", worker, "health-issues", kind), key, body, http.StatusOK, &result); err != nil {
+	path := c.projectPath("workers", worker, "health-issues", kind)
+	if expectedIdentity != "" {
+		// Use the immutable project ID from the guarded read, not a handle
+		// that might be rebound between reading and sending the mutation.
+		path = []string{"api", "v1", "projects", projectID, "workers", worker, "health-issues", kind}
+	}
+	if err := c.mutate(ctx, http.MethodPut, path, key, body, http.StatusOK, &result); err != nil {
 		return HealthReport{}, err
 	}
 	unchangedResolution := state == "resolved" && result.Outcome == "unchanged" && result.Issue == nil

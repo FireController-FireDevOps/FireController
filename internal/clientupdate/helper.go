@@ -177,7 +177,9 @@ func (i Installation) startHelper(revision string, rename func(string, string) e
 	// .helper.lock and never wait for an updater's service requests.
 	state := i.readState()
 	state.Rollbacks++
-	state.Failure = &Failure{Revision: revision, Attempts: maxAttempts, Reason: fmt.Sprintf("the new fc-wake stopped %d times without settling", helperStarts)}
+	failure := state.failureFor(revision)
+	failure.Attempts, failure.Reason = maxAttempts, fmt.Sprintf("the new fc-wake stopped %d times without settling", helperStarts)
+	state.Failure = failure
 	recordErr := writeJSON(i.statePath(), state)
 	// A bookkeeping error must not strand the broken helper.
 	if err := rename(i.previousHelper(), i.helper()); err != nil {

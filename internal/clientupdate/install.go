@@ -283,9 +283,28 @@ func (i Installation) prune() (int, error) {
 
 func (i Installation) launcherReferences() map[string]bool {
 	found := map[string]bool{}
-	pattern := regexp.MustCompile(regexp.QuoteMeta(i.Root) + `/([0-9a-f]{40})/`)
+	roots := []string{filepath.Clean(i.Root)}
+	if physical, err := filepath.EvalSymlinks(i.Root); err == nil {
+		roots = append(roots, physical)
+		// Locate may already have resolved the managed root, while a
+		// launcher still names the conventional (symlinked) installation.
+		conventional := filepath.Join(i.Home, ".local", "lib", "firecontroller")
+		if target, err := filepath.EvalSymlinks(conventional); err == nil && target == physical {
+			roots = append(roots, conventional)
+		}
+	}
+	var patterns []*regexp.Regexp
+	for _, root := range roots {
+		patterns = append(patterns, regexp.MustCompile(regexp.QuoteMeta(root)+`/([0-9a-f]{40})/`))
+	}
 	for _, directory := range []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")} {
-		_ = filepath.WalkDir(directory, func(path string, entry os.DirEntry, err error) error {
+		// WalkDir does not follow even its starting symlink. Resolve only
+		// these declared roots, not arbitrary directories inside them.
+		physical, err := filepath.EvalSymlinks(directory)
+		if err != nil {
+			continue
+		}
+		_ = filepath.WalkDir(physical, func(path string, entry os.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
@@ -310,8 +329,10 @@ func (i Installation) launcherReferences() map[string]bool {
 			default:
 				return nil
 			}
-			for _, match := range pattern.FindAllSubmatch(data, -1) {
-				found[string(match[1])] = true
+			for _, pattern := range patterns {
+				for _, match := range pattern.FindAllSubmatch(data, -1) {
+					found[string(match[1])] = true
+				}
 			}
 			return nil
 		})

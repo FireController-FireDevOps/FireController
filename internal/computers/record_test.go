@@ -597,3 +597,104 @@ func TestDeferredFinishRunsOnceWhenStepsResume(t *testing.T) {
 		t.Fatal("acknowledged finish was reissued", r)
 	}
 }
+
+func TestLostRecoverySurvivesReportOnlyPressure(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), true)
+	calm := reading(0, 5000)
+	for _, ask := range r.Pending {
+		calm.Answers = append(calm.Answers, Answer{ID: ask.ID, Told: true})
+	}
+	step(t, &r, 1, calm, true)
+	step(t, &r, 4, reading(0, 5000), true)
+	first, second := r.Pending[0], r.Pending[1]
+	want(t, step(t, &r, 5, reading(20, 2000), false), "Nothing was done")
+	if r.Episode == nil || r.Episode.Acted || len(r.Pending) != 2 || r.Pending[0] != first || r.Pending[1] != second {
+		t.Fatal("report-only episode lost recovery", r)
+	}
+	ack := reading(50, 300)
+	ack.Answers = []Answer{{ID: first.ID, Told: true}}
+	want(t, step(t, &r, 6, ack, false), "would have asked")
+	if len(r.Pending) != 1 || r.Pending[0] != second || len(r.Episode.Suppressed) != 0 || r.Episode.Told != 0 {
+		t.Fatal("report-only suppression or ack confused recovery with pressure", r)
+	}
+	r.GoQuiet(start.Add(12 * time.Minute))
+	want(t, step(t, &r, 20, reading(0, 5000), false), "is back")
+	bye := reading(0, 5000)
+	bye.Stopping = true
+	silent(t, step(t, &r, 21, bye, false))
+	silent(t, step(t, &r, 30, reading(0, 5000), false))
+	want(t, step(t, &r, 33, reading(0, 5000), false), "without FireController")
+	if r.Episode != nil || len(r.Pending) != 1 || r.Pending[0] != second {
+		t.Fatal("report-only recovery discarded older recovery order", r)
+	}
+	want(t, step(t, &r, 34, reading(20, 2000), false), "Nothing was done")
+	want(t, step(t, &r, 35, reading(20, 2000), true), "New workers")
+	if !r.Held() || len(r.Pending) != 2 {
+		t.Fatal("enabled hold did not supersede recovery", r)
+	}
+	for _, ask := range r.Pending {
+		if ask.ID == first.ID || ask.ID == second.ID || !strings.Contains(ask.Text, "don't start anything heavy") {
+			t.Fatal("stale recovery survived a new enabled hold", ask)
+		}
+	}
+}
+
+func TestFinishPrioritizesBiggestChatOutsideBoundedHoldRoster(t *testing.T) {
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprint(fresh), func(t *testing.T) {
+			chats := make([]Chat, 0, maxAnswers+1)
+			for i := range maxAnswers {
+				chats = append(chats, Chat{WorkerID: fmt.Sprintf("worker_%d", i), Kind: "codex", Target: fmt.Sprintf("chat-%d", i)})
+			}
+			chats = append(chats, team[0]) // biggest user is beyond the hold cap.
+			var r Record
+			if !fresh {
+				r.Apply(start, reading(20, 2000), true, chats)
+			}
+			r.Apply(start.Add(time.Minute), reading(50, 300), true, chats)
+			if r.Episode.Finish == nil || r.Episode.Finish.WorkerID != team[0].WorkerID ||
+				len(r.Pending) != maxAnswers || !(Order{State: r.State, Asks: r.Pending}).Valid() {
+				t.Fatal("bounded order lost its finish request", r)
+			}
+			seen := map[string]bool{}
+			var finish Ask
+			for _, ask := range r.Pending {
+				if seen[ask.ChatID] {
+					t.Fatal("duplicate chat", ask)
+				}
+				seen[ask.ChatID] = true
+				if strings.Contains(ask.Text, "finish it soon") {
+					finish = ask
+				}
+			}
+			if finish.ChatID != team[0].Target {
+				t.Fatal("no stronger request for biggest chat", r.Pending)
+			}
+			r.Apply(start.Add(2*time.Minute), reading(50, 300), true, chats)
+			if len(r.Pending) != maxAnswers || r.Pending[len(r.Pending)-1] != finish {
+				t.Fatal("stronger request duplicated", r.Pending)
+			}
+			r.Apply(start.Add(3*time.Minute), reading(0, 5000), true, chats)
+			notices := r.Apply(start.Add(6*time.Minute), reading(0, 5000), true, chats)
+			if len(notices) != 2 || notices[0].WorkerID != team[0].WorkerID {
+				t.Fatal("finish worker lost recovery", notices)
+			}
+			wantCount := maxAnswers
+			if fresh {
+				// One hold was displaced before any reply. Do not send a
+				// recovery to that chat; after an earlier reply it may have heard.
+				wantCount--
+			}
+			if len(r.Pending) != wantCount || !(Order{State: r.State, Asks: r.Pending}).Valid() {
+				t.Fatal("wrong recovery recipients", r.Pending)
+			}
+			for _, ask := range r.Pending {
+				if !strings.Contains(ask.Text, "recovered") || ask.ChatID == team[0].Target ||
+					(fresh && ask.ChatID == chats[maxAnswers-1].Target) {
+					t.Fatal("stale or duplicate recovery", ask)
+				}
+			}
+		})
+	}
+}

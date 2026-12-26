@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/computers"
@@ -208,4 +209,58 @@ func TestComputerSampleCopyIsolatesEveryMutableField(t *testing.T) {
 	if empty.reading.Users == nil || empty.reading.Groups == nil || empty.reading.StallPercent != nil {
 		t.Fatalf("empty and nil witnesses changed: %+v", empty.reading)
 	}
+}
+
+func TestProcessChatEnvironmentRefresh(t *testing.T) {
+	root := t.TempDir()
+	proc := filepath.Join(root, "proc")
+	dir := filepath.Join(proc, "10")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(file, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("status", "Name:\tclaude\nPPid:\t1\nRssAnon:\t1024 kB\n")
+	write("stat", "10 (claude) S "+strings.Repeat("1 ", 40))
+	write("environ", "SECRET=hidden")
+	s := &computerSampler{proc: proc, cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	expect := func(kind, id string, observed bool) {
+		t.Helper()
+		got := s.scan()
+		chat := s.known[10]
+		if chat.kind != kind || chat.id != id || (!chat.readAt.IsZero()) != observed ||
+			len(got.users) != 1 || got.users[0].ChatKind != kind || got.users[0].ChatID != id {
+			t.Fatalf("chat=%+v users=%+v, want %s/%s observed=%v", chat, got.users, kind, id, observed)
+		}
+	}
+	expire := func() {
+		chat := s.known[10]
+		chat.readAt = time.Now().Add(-chatEnvironmentRefresh)
+		s.known[10] = chat
+	}
+	expect("", "", true)
+	// Same PID/starttime, new environment: successful empty observations
+	// can be cached only for the bounded interval.
+	write("environ", "CLAUDE_CODE_SESSION_ID=chat-a\x00SECRET=hidden")
+	expect("", "", true)
+	expire()
+	expect("claude", "chat-a", true)
+	write("environ", "CODEX_THREAD_ID=thread-b")
+	expire()
+	expect("codex", "thread-b", true)
+	if err := os.Remove(filepath.Join(dir, "environ")); err != nil {
+		t.Fatal(err)
+	}
+	expire()
+	expect("", "", false)
+	// A failed read must not poison the cache until the next refresh.
+	write("environ", "CLAUDE_CODE_SESSION_ID=chat-c")
+	expect("claude", "chat-c", true)
+	write("environ", "")
+	expire()
+	expect("", "", true)
 }

@@ -42,8 +42,14 @@ type processScan struct {
 	groups []string // cgroup paths the agent chats run in, limited ones only
 }
 
-// processChat is what never changes about a process: which chat started it.
-type processChat struct{ started, kind, id string }
+// processChat retains only the attribution and when it was read. Exec
+// preserves the process start time but can replace its environment.
+type processChat struct {
+	started, kind, id string
+	readAt            time.Time
+}
+
+const chatEnvironmentRefresh = time.Minute
 
 var computerSamplers sync.Map
 
@@ -182,10 +188,16 @@ func (s *computerSampler) scan() processScan {
 		}
 		stat, _ := os.ReadFile(filepath.Join(dir, "stat"))
 		p.chat = s.known[pid]
-		if started := startTime(stat); p.chat.started != started || started == "" {
-			environ, _ := os.ReadFile(filepath.Join(dir, "environ"))
-			p.chat = chatFromEnviron(environ)
-			p.chat.started = started
+		started := startTime(stat)
+		if started == "" || p.chat.started != started || p.chat.readAt.IsZero() ||
+			time.Since(p.chat.readAt) >= chatEnvironmentRefresh {
+			// Do not retain the environment itself, or mark a failed read as
+			// a successful observation. Retry failed reads on the next scan.
+			p.chat = processChat{started: started}
+			if environ, err := os.ReadFile(filepath.Join(dir, "environ")); err == nil {
+				p.chat = chatFromEnviron(environ)
+				p.chat.started, p.chat.readAt = started, time.Now()
+			}
 		}
 		known[pid] = p.chat
 		id, claude := registered[pid]

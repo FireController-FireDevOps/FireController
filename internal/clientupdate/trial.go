@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 const (
@@ -146,36 +148,93 @@ func tryHandshake(ctx context.Context, program string, args []string) error {
 	if err := command.Start(); err != nil {
 		return err
 	}
-	_, writeErr := input.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"firecontroller-client-update","version":"1"}}}` + "\n"))
 	// A child inheriting stdout must not keep the trial blocked after timeout.
 	stop := context.AfterFunc(runCtx, func() { _ = output.Close() })
-	line, readErr := bufio.NewReaderSize(output, trialOutputLimit).ReadSlice('\n')
-	if errors.Is(readErr, bufio.ErrBufferFull) {
-		cancel()
-		_ = output.Close()
+	defer stop()
+	reader := bufio.NewReaderSize(output, trialOutputLimit)
+	send := func(message string) error {
+		_, err := fmt.Fprintln(input, message)
+		return err
 	}
-	stop()
-	_ = input.Close()
-	waitErr := command.Wait()
-	if errors.Is(readErr, bufio.ErrBufferFull) || problem.exceeded {
-		return trialFailure(ctx, errTrialOutputLimit, "")
+	read := func(id int, result any) error {
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			return errTrialOutputLimit
+		}
+		if err != nil {
+			return err
+		}
+		var reply struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      int             `json:"id"`
+			Error   json.RawMessage `json:"error"`
+			Result  json.RawMessage `json:"result"`
+		}
+		if strictjson.Validate(line) != nil || json.Unmarshal(line, &reply) != nil ||
+			reply.JSONRPC != "2.0" || reply.ID != id || reply.Error != nil ||
+			json.Unmarshal(reply.Result, result) != nil {
+			return errors.New("unreadable MCP reply")
+		}
+		return nil
 	}
-	var reply struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      int             `json:"id"`
-		Error   json.RawMessage `json:"error"`
-		Result  struct {
+	exchange := func() error {
+		if err := send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"firecontroller-client-update","version":"1"}}}`); err != nil {
+			return err
+		}
+		var initialized struct {
 			ProtocolVersion string                     `json:"protocolVersion"`
 			Capabilities    map[string]json.RawMessage `json:"capabilities"`
 			ServerInfo      struct {
 				Name string `json:"name"`
 			} `json:"serverInfo"`
-		} `json:"result"`
-	}
-	if writeErr == nil && readErr == nil && waitErr == nil && ctx.Err() == nil &&
-		json.Unmarshal(line, &reply) == nil && reply.JSONRPC == "2.0" && reply.ID == 1 && reply.Error == nil &&
-		reply.Result.ProtocolVersion != "" && reply.Result.Capabilities != nil && reply.Result.ServerInfo.Name != "" {
+		}
+		if err := read(1, &initialized); err != nil {
+			return err
+		}
+		if !trialLegacyProtocol(initialized.ProtocolVersion) || initialized.Capabilities == nil || initialized.ServerInfo.Name == "" {
+			return errors.New("invalid initialize negotiation")
+		}
+		if err := send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`); err != nil {
+			return err
+		}
+		if err := send(`{"jsonrpc":"2.0","id":2,"method":"ping"}`); err != nil {
+			return err
+		}
+		var pong map[string]json.RawMessage
+		if err := read(2, &pong); err != nil {
+			return err
+		}
+		if pong == nil {
+			return errors.New("invalid ping result")
+		}
 		return nil
 	}
-	return trialFailure(ctx, errors.Join(errors.New("no successful initialize reply"), writeErr, readErr, waitErr), problem.buffer.String())
+	exchangeErr := exchange()
+	if exchangeErr != nil {
+		// No successful lifecycle proof: stop the candidate immediately rather
+		// than leave an uncooperative process alive until the trial deadline.
+		cancel()
+		_ = output.Close()
+	}
+	_ = input.Close()
+	waitErr := command.Wait()
+	if errors.Is(exchangeErr, errTrialOutputLimit) || problem.exceeded {
+		return trialFailure(ctx, errTrialOutputLimit, "")
+	}
+	if exchangeErr == nil && waitErr == nil && ctx.Err() == nil {
+		return nil
+	}
+	return trialFailure(ctx, errors.Join(errors.New("no successful MCP handshake"), exchangeErr, waitErr), problem.buffer.String())
+}
+
+// The installed SDK supports legacy initialize negotiation through 2025-11-25.
+// 2026-07-28 instead requires server/discover; this trial intentionally uses the
+// legacy connection protocol and must not accept a different handshake family.
+func trialLegacyProtocol(version string) bool {
+	switch version {
+	case "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25":
+		return true
+	default:
+		return false
+	}
 }

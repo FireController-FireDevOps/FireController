@@ -61,7 +61,7 @@ func TestTrialOutputCapturePreservesSmallReplyAndParentCancellation(t *testing.T
 	if err := trialJSON(t.Context(), &result, "sh", "-c", `printf '{"verified":true}'`); err != nil || !result.Verified {
 		t.Fatal(result, err)
 	}
-	reply := `read -r request; printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture"}}}'`
+	reply := successfulTrialHandshake("2025-06-18")
 	if err := tryHandshake(t.Context(), "sh", []string{"-c", reply}); err != nil {
 		t.Fatal(err)
 	}

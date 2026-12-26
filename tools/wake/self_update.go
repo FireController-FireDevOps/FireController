@@ -41,6 +41,7 @@ type selfUpdate struct {
 	executable   string
 	revision     string
 	started      os.FileInfo
+	attempted    *os.File // pins a failed executable inode against reuse
 	execute      func(string, []string, []string) error
 	confirm      func(string) error
 	look         time.Duration
@@ -123,6 +124,7 @@ func (u *selfUpdate) start() {
 }
 
 func (u *selfUpdate) run(ctx context.Context) {
+	defer u.closeAttempted()
 	if !u.managed {
 		return
 	}
@@ -169,14 +171,31 @@ func (u *selfUpdate) replaced() bool {
 // arguments and environment, so the service manager sees no restart. It only
 // returns when that failed.
 func (u *selfUpdate) replace() {
-	attempted, err := os.Stat(u.executable)
+	file, err := os.Open(u.executable)
 	if err != nil {
 		log.Printf("client update: the installed fc-wake could not be read: %v", err)
 		return
 	}
+	attempted, err := file.Stat()
+	if err != nil {
+		file.Close()
+		log.Printf("client update: the installed fc-wake could not be read: %v", err)
+		return
+	}
 	err = u.execute(u.executable, append([]string{u.executable}, os.Args[1:]...), os.Environ())
-	// Remember the attempted file, not whichever replacement arrived during
-	// exec. A failed stat must never erase the last known identity either.
-	u.started = attempted
+	// Remember and pin the attempted file, not whichever replacement arrived
+	// during exec. A failed open/stat must never erase the last known identity.
+	// The open descriptor is close-on-exec; on failure we retain one until the
+	// next attempt or shutdown, so a removed inode cannot be reused underneath
+	// its cached FileInfo.
+	u.closeAttempted()
+	u.started, u.attempted = attempted, file
 	log.Printf("client update: the installed fc-wake could not be started: %v", err)
+}
+
+func (u *selfUpdate) closeAttempted() {
+	if u.attempted != nil {
+		u.attempted.Close()
+		u.attempted = nil
+	}
 }

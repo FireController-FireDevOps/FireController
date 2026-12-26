@@ -62,7 +62,7 @@ func newRelease(revision string) *release {
 	head := "#!/bin/sh\n# revision " + revision + "\n"
 	return &release{revision: revision, programs: map[string]string{
 		"fc":      head + `case "$*" in version) echo '{"source_revision":"` + revision + `"}';; *doctor) echo '{"verified":true}';; *) exit 2;; esac` + "\n",
-		"fcmcp":   head + `read -r request && echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}'` + "\n",
+		"fcmcp":   head + successfulTrialHandshake("2025-06-18") + "\n",
 		"fc-wake": head + `test "$1" = -verify && echo '{"source_revision":"` + revision + `"}'` + "\n",
 	}}
 }

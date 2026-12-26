@@ -44,10 +44,20 @@ func (b Binding) arguments() []string {
 
 // Failure is the revision this machine could not move to.
 type Failure struct {
-	Revision string `json:"revision"`
-	Attempts int    `json:"attempts"`
-	Reason   string `json:"reason"`
-	Reported bool   `json:"reported"`
+	Revision     string        `json:"revision"`
+	Attempts     int           `json:"attempts"`
+	Reason       string        `json:"reason"`
+	Reported     bool          `json:"reported"`
+	ReportTarget *reportTarget `json:"report_target,omitempty"`
+}
+
+// reportTarget retains only the local profile reference and exact service
+// report identity. It never retains a credential or bearer.
+type reportTarget struct {
+	Binding    Binding `json:"binding"`
+	InstanceID string  `json:"instance_id"`
+	WorkerID   string  `json:"worker_id"`
+	Identity   string  `json:"identity"`
 }
 
 // State is kept between checks by whichever program made the last one.
@@ -280,7 +290,7 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	}
 	defer service.Close()
 	// A helper that went back on its own could not report it.
-	defer func() { i.report(ctx, service) }()
+	defer func() { i.report(ctx, service, binding) }()
 	manifest, err := service.ClientBundles(ctx)
 	if err != nil {
 		return Result{}, err
@@ -309,7 +319,7 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 			return result, err
 		}
 		if state.Failure == nil || state.Failure.Revision != manifest.SourceRevision {
-			state.Failure = &Failure{Revision: manifest.SourceRevision, Reported: state.Failure != nil && state.Failure.Reported}
+			state.Failure = state.failureFor(manifest.SourceRevision)
 		}
 		state.Failure.Attempts++
 		state.Failure.Reason = err.Error()
@@ -322,8 +332,16 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	return result, i.writeState(state)
 }
 
+func (state *State) failureFor(revision string) *Failure {
+	failure := &Failure{Revision: revision}
+	if state.Failure != nil {
+		failure.Reported, failure.ReportTarget = state.Failure.Reported, state.Failure.ReportTarget
+	}
+	return failure
+}
+
 func (state *State) clearFailure() {
-	if state.Failure != nil && state.Failure.Reported {
+	if state.Failure != nil && (state.Failure.Reported || state.Failure.ReportTarget != nil) {
 		// Keep it until the open report is closed.
 		state.Failure.Revision, state.Failure.Attempts, state.Failure.Reason = "", 0, ""
 	} else {
@@ -341,12 +359,13 @@ func outage(ctx context.Context, err error) bool {
 func (i Installation) move(ctx context.Context, revision string, binding *Binding, deferPrune, automatic bool, fetch func(context.Context, string) error) (Result, error) {
 	previous := i.Current()
 	helper := i.HelperRevision()
-	if previous == revision && (helper == "" || helper == revision) {
+	release := filepath.Join(i.Root, revision)
+	valid := verifyRelease(release, revision) == nil
+	if previous == revision && (helper == "" || helper == revision) && valid {
 		return Result{State: "unchanged", SourceRevision: revision}, nil
 	}
-	release := filepath.Join(i.Root, revision)
 	source := release
-	if verifyRelease(release, revision) != nil {
+	if !valid {
 		staged, err := os.MkdirTemp(i.Root, stagedPrefix)
 		if err != nil {
 			return Result{}, err
@@ -378,21 +397,16 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 	}
 	if source != release {
 		syncDisk()
-		// Set a differing folder of the same revision aside; removeStaged and
-		// this call's cleanup drop it.
-		if _, err := os.Lstat(release); err == nil {
-			if err := os.Rename(release, filepath.Join(filepath.Dir(source), "replaced")); err != nil {
-				return Result{}, err
-			}
-		}
-		if err := os.Rename(source, release); err != nil {
+		if err := publishRelease(source, release); err != nil {
 			return Result{}, err
 		}
 	}
 	now := time.Now()
 	_ = os.Chtimes(release, now, now) // pruning keeps the most recently selected
-	if err := i.selectRelease(revision); err != nil {
-		return Result{}, err
+	if previous != revision {
+		if err := i.selectRelease(revision); err != nil {
+			return Result{}, err
+		}
 	}
 	result := Result{State: "updated", SourceRevision: revision, PreviousRevision: previous}
 	if helper != "" && helper != revision {
@@ -416,7 +430,9 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 }
 
 // report opens or closes this machine's one health issue about updates.
-func (i Installation) report(ctx context.Context, service *client.Client) {
+// A pending report always follows its original authenticated destination,
+// not whichever service happens to offer the next client release.
+func (i Installation) report(ctx context.Context, service *client.Client, binding Binding) {
 	state := i.readState()
 	failure := state.Failure
 	if failure == nil {
@@ -425,29 +441,101 @@ func (i Installation) report(ctx context.Context, service *client.Client) {
 	host, _ := os.Hostname()
 	digest := sha256.Sum256([]byte(host + "\x00" + i.Root))
 	machine := hex.EncodeToString(digest[:16])
-	send := func(kind, detail string) bool {
-		key := fmt.Sprintf("client-update-%s-%s-%d", kind, machine[:12], time.Now().UnixNano())
-		if _, err := service.ReportHealthIssue(ctx, key, "", "controller_fault", kind, detail, "machine_"+machine); err != nil {
-			log.Printf("client update: health report not sent: %v", err)
-			return false
-		}
-		return true
-	}
+	reference := "machine_" + machine
+	const kind = "controller_fault"
+	action := ""
 	switch {
 	case failure.Attempts >= maxAttempts && !failure.Reported:
-		if !send("open", fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", failure.Revision, host, failure.Reason)) {
-			return
-		}
-		failure.Reported = true
-	case failure.Attempts == 0 && failure.Reported:
-		if !send("resolved", "") {
-			return
-		}
-		state.Failure = nil
+		action = "open"
+	case failure.Attempts == 0 && (failure.Reported || failure.ReportTarget != nil):
+		action = "resolved"
 	default:
 		return
 	}
-	if err := i.writeState(state); err != nil {
+	target := failure.ReportTarget
+	if target == nil {
+		if failure.Reported {
+			// Legacy bookkeeping has no proof of the original destination.
+			log.Print("client update: retained health report has no verified destination; resolution remains pending")
+			return
+		}
+		identity, err := service.HealthReportIdentity(ctx, "", kind, reference)
+		if err != nil {
+			log.Printf("client update: health report identity unavailable: %v", err)
+			return
+		}
+		path, err := filepath.Abs(binding.ProfilesFile)
+		if err != nil {
+			log.Print("client update: health report profile reference unavailable")
+			return
+		}
+		binding.ProfilesFile = path
+		context := service.Identity()
+		target = &reportTarget{Binding: binding, InstanceID: context.InstanceID, WorkerID: context.WorkerID, Identity: identity}
+		// Persist before the first send: a lost reply cannot move this
+		// possibly open report to a different profile on the next check.
+		unlock, err := i.lockHelper()
+		if err != nil {
+			log.Printf("client update: %v", err)
+			return
+		}
+		current := i.readState()
+		if current.Rollbacks != state.Rollbacks || current.Failure == nil || current.Failure.ReportTarget != nil ||
+			current.Failure.Reported || current.Failure.Attempts < maxAttempts {
+			unlock()
+			return
+		}
+		current.Failure.ReportTarget = target
+		err = writeJSON(i.statePath(), current)
+		unlock()
+		if err != nil {
+			log.Printf("client update: %v", err)
+			return
+		}
+	}
+	// Reopen the exact original profile, using its current credential
+	// reference. A deleted or rebound profile leaves the report pending.
+	bound, profileErr := profile.LoadBinding(target.Binding.ProfilesFile, target.Binding.Profile)
+	if profileErr != nil || bound.Context.InstanceID != target.InstanceID || bound.Context.WorkerID != target.WorkerID {
+		log.Print("client update: original health report profile unavailable or changed; report remains pending")
+		return
+	}
+	reportService, err := client.New(ctx, bound)
+	if err != nil {
+		log.Printf("client update: original health report service unavailable: %v", err)
+		return
+	}
+	defer reportService.Close()
+	detail := ""
+	if action == "open" {
+		detail = fmt.Sprintf("Client update to %s failed on %s, which stays on its current clients: %s", failure.Revision, host, failure.Reason)
+	}
+	key := fmt.Sprintf("client-update-%s-%s-%d", action, machine[:12], time.Now().UnixNano())
+	if _, err := reportService.ReportHealthIssueForIdentity(ctx, key, "", kind, action, detail, reference, target.Identity); err != nil {
+		log.Printf("client update: health report not sent: %v", err)
+		return
+	}
+	// Merge the acknowledged report under the short helper lock. A newly
+	// failed helper retains its own failure even if an older report closed.
+	unlock, err := i.lockHelper()
+	if err != nil {
+		log.Printf("client update: %v", err)
+		return
+	}
+	defer unlock()
+	current := i.readState()
+	if current.Failure == nil || current.Failure.ReportTarget == nil || *current.Failure.ReportTarget != *target {
+		return
+	}
+	if action == "open" {
+		current.Failure.Reported = true
+	} else if current.Failure.Attempts == 0 {
+		current.Failure = nil
+	} else {
+		current.Failure.Reported = false
+		current.Failure.ReportTarget = nil
+	}
+	if err := writeJSON(i.statePath(), current); err != nil {
 		log.Printf("client update: %v", err)
 	}
 }

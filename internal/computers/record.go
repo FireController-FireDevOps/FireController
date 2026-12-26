@@ -232,7 +232,7 @@ const reportOnly = "Nothing was done, because FireController only reports for no
 func (r *Record) Held() bool { return r.StepsOn && r.Episode != nil }
 
 // Apply takes one report and returns the messages it calls for. With steps off
-// it says what it would have done and asks nobody anything.
+// it says what it would have done and issues no new pressure asks.
 func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) []Notice {
 	var notices []Notice
 	name := report.Reading.Name
@@ -304,16 +304,18 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		if level == OK {
 			return notices
 		}
-		// A recovery reply may have been lost. Its carry-on requests would
-		// contradict this hold and consume slots in the new order.
-		r.Pending = nil
+		// An enabled new hold supersedes earlier carry-on requests. A
+		// report-only episode issues no hold and must retain those requests.
+		if steps {
+			r.Pending = nil
+		}
 		r.Episode = &episode{Started: now, Stepped: now, Acted: steps}
 		r.move(Tight, now)
 		did := r.hold(steps, chats, name)
 		saw := name + " is getting tight. "
 		if level == Worse {
 			r.move(Worse, now)
-			did += " " + r.finish(steps, chats, name)
+			did += " " + r.finish(steps, chats, name, true)
 			saw = name + " is very short of memory. "
 		}
 		if lasting {
@@ -361,7 +363,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 			saw = name + " is still very short of memory. "
 		}
 		r.move(Worse, now)
-		tell(saw+report.Reading.Saw(chats), r.finish(steps, chats, name))
+		tell(saw+report.Reading.Saw(chats), r.finish(steps, chats, name, false))
 	default:
 		e.Calm = time.Time{}
 		if !e.Still && level != OK && now.Sub(e.Stepped) >= stillAfter {
@@ -380,6 +382,9 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 // helper is stopped, quiet, or steps are disabled. Only a new pressure reading
 // can restore them; answers can still settle these original request IDs.
 func (r *Record) suppressPressure() {
+	if !r.Episode.Acted {
+		return // Pending belongs to an earlier recovery, not this report-only episode.
+	}
 	r.Episode.Suppressed = append(r.Episode.Suppressed, r.Pending...)
 	r.Pending = nil
 }
@@ -404,7 +409,7 @@ func (r *Record) answered(answers []Answer) {
 				continue
 			}
 			*asks = slices.Delete(*asks, i, i+1)
-			if answer.Told && r.Episode != nil {
+			if answer.Told && r.Episode != nil && r.Episode.Acted {
 				r.Episode.Told++
 			}
 			return true
@@ -423,15 +428,18 @@ func (r *Record) hold(steps bool, chats []Chat, name string) string {
 	if !steps {
 		return reportOnly + fmt.Sprintf("It would have held back new workers there and asked %s, if working, not to start anything heavy.", people(len(chats)))
 	}
-	r.Episode.Asked = chats
 	for _, chat := range chats {
+		if len(r.Pending) >= maxAnswers {
+			break
+		}
+		r.Episode.Asked = append(r.Episode.Asked, chat)
 		r.ask(chat, name+" is short of memory. Please don't start anything heavy there, such as a build, a test run, a local review or another helper chat, until you hear that it has recovered. Carry on with light work.")
 	}
-	return fmt.Sprintf("New workers for it now wait, and %s, if working, will be asked not to start anything heavy.", people(len(chats)))
+	return fmt.Sprintf("New workers for it now wait, and %s, if working, will be asked not to start anything heavy.", people(len(r.Episode.Asked)))
 }
 
 // finish is the second step.
-func (r *Record) finish(steps bool, chats []Chat, name string) string {
+func (r *Record) finish(steps bool, chats []Chat, name string, freshEpisode bool) string {
 	if steps {
 		r.Episode.FinishStepped = true
 	}
@@ -454,6 +462,21 @@ func (r *Record) finish(steps bool, chats []Chat, name string) string {
 	r.Pending = slices.DeleteFunc(r.Pending, func(ask Ask) bool {
 		return ask.ChatKind == chat.Kind && ask.ChatID == chat.Target
 	})
+	// The biggest chat may be beyond the bounded hold roster. Reserve
+	// its stronger request by displacing one weaker unanswered hold.
+	if len(r.Pending) >= maxAnswers {
+		displaced := r.Pending[maxAnswers-1]
+		r.Pending = slices.Delete(r.Pending, maxAnswers-1, len(r.Pending))
+		if freshEpisode {
+			// No order has gone out yet. Do not send recovery to a worker
+			// whose hold was displaced before the first reply.
+			r.Episode.Asked = slices.DeleteFunc(r.Episode.Asked, func(asked Chat) bool {
+				return asked.Kind == displaced.ChatKind && asked.Target == displaced.ChatID
+			})
+		}
+		// After an earlier reply we cannot know whether that hold reached
+		// its recipient. Retain their recovery eligibility.
+	}
 	r.Episode.Finish = chat
 	program := r.Reading.Users[0].Program
 	r.ask(*chat, fmt.Sprintf("%s is very short of memory, and %s in your chat is using the most (%s). Please finish it soon or stop it safely yourself, and note on your job where you got to. Don't start anything heavy until you get the message to carry on.", name, program, size(r.Reading.Users[0].MemoryMB)))
@@ -463,10 +486,10 @@ func (r *Record) finish(steps bool, chats []Chat, name string) string {
 // carryOn tells those asked earlier. The worker asked to stop may be idle by
 // now, so it gets an inbox message, which wakes it.
 func (r *Record) carryOn(name string, chats []Chat) *Notice {
-	r.Pending = nil // an ask nobody received yet is no longer true
 	if !r.Episode.Acted {
-		return nil
+		return nil // keep unanswered recovery from an earlier enabled episode.
 	}
+	r.Pending = nil // an ask nobody received yet is no longer true
 	finish := r.Episode.Finish
 	for _, chat := range r.Episode.Asked {
 		if (finish == nil || chat.WorkerID != finish.WorkerID) && slices.ContainsFunc(chats, func(current Chat) bool {
