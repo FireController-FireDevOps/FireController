@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/f43a592066157bf0678230a37fc828dc88618519/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/82692f2e135f9ed35eaa7a98f21f48d154bad893/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -318,6 +318,7 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/credentials/{credential_id}/workers` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/checklist` | client | write | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/summary` | client | write | |
+| `PUT /api/v1/projects/{project_id}/jobs/{job_id}/visitors` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/jobs/{job_id}/workstream` | client | write | |
 | `PUT /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/presentation` | private | manager | |

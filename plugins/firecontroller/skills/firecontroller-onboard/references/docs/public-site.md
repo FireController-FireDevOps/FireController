@@ -74,7 +74,9 @@ With one of these switches on, a signed-out visitor gets the real pages, read-on
 | Jobs                         | Title, status, who has it, when it last moved; active and blocked jobs only                                                                | Brief, progress, checklist, questions, pictures and pages, who made it, parked jobs |
 | Workers                      | Name, role, current and finished jobs; only workers with a role or a current job                                                           | About text, instructions, computer, wake details, inbox                             |
 
-A project's address opens on the first tab that is on: Project, Review queue, Jobs, Workers, then What changed. Changes to the goal, areas and pieces go public as soon as an agent saves them, and links inside their text show as plain words. The [Project page](browser-experience.md#editorial-project-page) shows visitors its What changed, jobs and PR lists only when those switches are on too. While a project has no goal, areas or big pieces of work, the page opens with the About text and links instead. The two findings switches need the first one. **Hide from visitors** in a job's details keeps that job, and its What changed note, out of every page.
+A project's address opens on the first tab that is on: Project, Review queue, Jobs, Workers, then What changed. Changes to the goal, areas and pieces go public as soon as an agent saves them, and links inside their text show as plain words. The [Project page](browser-experience.md#editorial-project-page) shows visitors its What changed, jobs and PR lists only when those switches are on too. While a project has no goal, areas or big pieces of work, the page opens with the About text and links instead. The two findings switches need the first one.
+
+**Each job says whether visitors see it.** Whoever creates it sends `show_visitors`, and can change it at any time, also once the job is finished; a job without an answer is hidden. A hidden job, and its What changed note, is on none of these pages. A manager can also press **Hide from visitors** or **Show to visitors** in the job's details. A change counts at once.
 
 A PR that waits only for findings sent over from another PR says "Ready" to visitors, because they aren't told about those.
 
@@ -90,7 +92,24 @@ Visitors share one copy of each page for 30 seconds, so many visitors cost one r
 
 **In the browser**, the pages are the signed-in components with a visitor session: `visitor.tsx` picks the pages, `visitor-api.ts` can only call public routes and sends no credentials, and `useVisitor()` tells a component to leave out what visitors can't use. When you add something private to a shared page, hide it there too; the server leaves the data out either way. `/projects/{address}` shows a visitor these pages, and `/public/{slug}` shows them to someone signed in.
 
-**Going back to release 29** needs the Project page switch turned off first, because it can't read that setting. Its database steps must be undone too: this version keeps `inbox` at 16 and `jobs` at 27. Entries on the Project page need the [undo script](project-map.md#top-of-the-project-page) as well.
+**Going back to release 32** needs its database step undone: this version keeps `jobs` at 28. Release 32 lists the hidden jobs in the public page's settings, so stop the service, take a backup and run this first, or every job shows. It can list 500 per project: a project with more has its switches turned off. In a project that isn't open to visitors, nothing is listed and nothing shows, but the choices made there are lost. Check its jobs before you open it on release 32.
+
+```sql
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE hidden AS SELECT j.project_id,j.id FROM jobs j JOIN project_publications p ON p.project_id=j.project_id
+ WHERE p.enabled=1 AND coalesce(json_extract(p.manifest_json,'$.visitors.jobs'),json_extract(p.manifest_json,'$.visitors.workers'),json_extract(p.manifest_json,'$.visitors.changes'),0)
+ AND NOT EXISTS(SELECT 1 FROM job_visitors v WHERE v.project_id=j.project_id AND v.job_id=j.id);
+UPDATE project_publications SET manifest_json=json_remove(manifest_json,'$.visitors') WHERE (SELECT count(*) FROM hidden h WHERE h.project_id=project_publications.project_id)>500;
+UPDATE project_publications SET manifest_json=json_set(manifest_json,'$.visitors.hidden_jobs',
+ json((SELECT json_group_array(id) FROM (SELECT h.id FROM hidden h WHERE h.project_id=project_publications.project_id ORDER BY h.id))))
+WHERE (SELECT count(*) FROM hidden h WHERE h.project_id=project_publications.project_id) BETWEEN 1 AND 500;
+DROP TABLE hidden;
+DROP TABLE job_visitors;
+UPDATE metadata SET value='27' WHERE key='schema:jobs';
+COMMIT;
+```
+
+**Going back to release 29** needs the Project page switch turned off first, because it can't read that setting. Its database steps must be undone too: this version keeps `inbox` at 16 and `jobs` at 28. Entries on the Project page need the [undo script](project-map.md#top-of-the-project-page) as well.
 
 **Going back to release 28 or older** takes two steps. Turn every switch off and show any hidden jobs again, because an older version can't read those settings. Then undo the database step too: this version keeps `public_site` at 2, and an older one doesn't start on that.
 

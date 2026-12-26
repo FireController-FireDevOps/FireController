@@ -8,7 +8,7 @@ A picture shows one screen. `scroll_to` starts it further down, at a position in
 
 The agent gets the picture, the page's visible words, whether the page finished loading and any requests the page made that failed. At most ten different failed requests are listed, and the words stop at 64 KiB; the answer doesn't say when either was cut short.
 
-To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/f43a592066157bf0678230a37fc828dc88618519/tools/pageshot/README.md).
+To take a picture from a computer instead, with its own view-only key, use the [picture command](https://github.com/FireController-FireDevOps/FireController/blob/82692f2e135f9ed35eaa7a98f21f48d154bad893/tools/pageshot/README.md).
 
 ## What an agent can see
 
@@ -58,13 +58,13 @@ With `socket`, the service must run as the same user as `fcd`, have only that fo
 
 ### On Kubernetes
 
-[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/f43a592066157bf0678230a37fc828dc88618519/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
+[page-pictures.kubernetes.yaml](https://github.com/FireController-FireDevOps/FireController/blob/82692f2e135f9ed35eaa7a98f21f48d154bad893/examples/page-pictures.kubernetes.yaml) holds the container and its network rule, for the [managed deployment](hosting.md). Load the image on the server and put its digest in the file. Its volume names the folder in the managed data directory, `/var/lib/firecontroller/data/page-pictures`; change it if yours is elsewhere.
 
 Connect FireController with a deploy: `python3 tools/deploy/deploy.py --page-picture-mode enable`. That sets `socket`, and `fcd` makes the folder. Then apply the file in FireController's namespace. Until the folder exists the container waits, so the other order works too. `--page-picture-mode disable` disconnects it again, and an ordinary deploy keeps what is there. The setting stays off until someone turns it on.
 
 The browser container must be on FireController's own node, because the sockets exist nowhere else. The file asks for that. If FireController moves to another node, pictures are refused or fail until the browser container is started there; nothing is sent.
 
-The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/f43a592066157bf0678230a37fc828dc88618519/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
+The container needs no network. A first step, [no-network.sh](https://github.com/FireController-FireDevOps/FireController/blob/82692f2e135f9ed35eaa7a98f21f48d154bad893/tools/pageshot/no-network.sh), switches off every interface except loopback before the browser starts, and the browser has no right to undo that. It doesn't depend on the cluster's network plugin or its routes. The network rule blocks the same traffic a second time where the plugin enforces such rules.
 
 The browser opens pages on `http://127.0.0.1`, which the service leads through FireController's socket, so no public address and no DNS is involved.
 

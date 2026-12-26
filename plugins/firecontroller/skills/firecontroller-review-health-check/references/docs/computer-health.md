@@ -17,12 +17,18 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/f43a592066157bf0678230a37fc828dc88618519/internal/computers/record.go). They are starting values from one PC on 24 Dec 2026: stall over a minute stayed under 5% in 110 normal builds and tests, and went from 1% to 13% in 20 seconds and to 98% within 9 minutes when the PC froze, with over 5 GB of memory still free.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/82692f2e135f9ed35eaa7a98f21f48d154bad893/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+
+Stall counts:
+
+- for the computer, when under 25% of its memory is free;
+- for a chat group, when it uses 90% or more of its limit;
+- for both, whatever is free, once stall of 10% or more has gone on for 5 minutes.
 
 | State | When |
 | --- | --- |
-| Tight | Stall of 10% or more, for the computer or a chat group; or under 10% memory free; or under 5% disk free |
-| Very tight (`worse`) | Stall of 40% or more, or under 4% memory free. It stays until it recovers |
+| Tight | Stall of 10% or more that counts; or under 10% memory free; or under 5% disk free |
+| Very tight (`worse`) | Stall of 40% or more that counts, or under 4% memory free. It stays until it recovers |
 | Fine again (`ok`) | Three minutes with stall under 5%, at least 15% memory free and at least 7% disk free |
 | Gone quiet (`quiet`) | No reading for 5 minutes, found by the next [health check](instance-health.md#detectors). Time in which FireController itself was down does not count |
 | Off (`off`) | The helper said it was stopping, such as at a normal shutdown. Nobody is alerted |
