@@ -1,6 +1,27 @@
 // Package workermodel defines worker replies shared by the service and client.
 package workermodel
 
+import (
+	"strings"
+	"unicode/utf8"
+)
+
+// FleetWakeWorkerIDBytes follows the core retained-worker identity bound.
+// This projection reads retained identities; it does not enroll or authenticate workers.
+const FleetWakeWorkerIDBytes = 4096
+
+func ValidFleetWakeWorkerID(value string) bool {
+	return value != "" && len(value) <= FleetWakeWorkerIDBytes && utf8.ValidString(value) &&
+		strings.IndexFunc(value, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) < 0
+}
+
+// FleetWakeWorkerSelector accepts the exact retained identity in a read-only
+// query, retaining the existing route-punctuation guard. Membership is checked
+// separately by the service in the authorized project.
+func ValidFleetWakeWorkerSelector(value string) bool {
+	return ValidFleetWakeWorkerID(value) && value != "." && value != ".." && !strings.ContainsAny(value, "/\\%?#")
+}
+
 type FleetWakeReportItem struct {
 	WorkerID         string   `json:"worker_id"`
 	WorkerName       string   `json:"worker_name"`

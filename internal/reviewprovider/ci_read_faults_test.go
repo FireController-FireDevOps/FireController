@@ -176,6 +176,68 @@ func TestCIReadFaultsOversizedSweepsRetainLiveStreaks(t *testing.T) {
 	}
 }
 
+func TestCIReadFaultsOversizedMixedCauseSweepsRetainCoverage(t *testing.T) {
+	start := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	tracker := newCIReadTracker(start.Add(-time.Hour))
+	bad := invalidResponse(false, 200)
+	unauthorized := providerError("provider_unauthorized", "no", 401, 0, false)
+	for sweep := 0; sweep < CIReadFaultStreak; sweep++ {
+		at := start.Add(time.Duration(sweep) * 15 * time.Minute)
+		for n := int64(1); n <= ciReadFaultPulls+10; n++ {
+			tracker.record(CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: n}, "attempt", bad, at.Add(time.Duration(n)*time.Second))
+		}
+		// These distinct causes arrive after an oversized sweep of the first.
+		// Additional targets with the same causes must not displace live samples.
+		for n := int64(1); n <= 3; n++ {
+			tracker.record(CITarget{RepositoryID: 8, Repository: "acme/secret", PullNumber: n}, "", unauthorized, at.Add(9*time.Minute))
+			tracker.record(CITarget{RepositoryID: 9, Repository: "acme/tools", PullNumber: n}, "results", bad, at.Add(9*time.Minute))
+		}
+		if len(tracker.pulls) != ciReadFaultPulls {
+			t.Fatalf("sweep %d: tracker holds %d PRs", sweep, len(tracker.pulls))
+		}
+		faults, settled := tracker.faults(at.Add(10 * time.Minute))
+		if !settled {
+			t.Fatal("tracker should be settled")
+		}
+		if sweep < CIReadFaultStreak-1 {
+			if len(faults) != 0 {
+				t.Fatalf("premature diagnostic after sweep %d: %+v", sweep, faults)
+			}
+			continue
+		}
+		if len(faults) != 3 ||
+			faults[0].Cause != "ci_provider_invalid_response_attempt" || faults[0].Pulls != ciReadFaultPulls-2 ||
+			faults[1].Cause != "ci_provider_invalid_response_results" || faults[1].Pulls != 1 ||
+			faults[2].Cause != "ci_provider_unauthorized" || faults[2].Pulls != 1 {
+			t.Fatalf("distinct cause starved or repeated streak lost: %+v", faults)
+		}
+		for _, f := range faults[1:] {
+			if !f.Since.Equal(start.Add(9 * time.Minute)) {
+				t.Fatalf("new cause's first read was lost: %+v", f)
+			}
+		}
+	}
+}
+
+func TestCIReadFaultsNewCauseRetainsConfirmedRedundantCause(t *testing.T) {
+	at := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	tracker := newCIReadTracker(at.Add(-time.Hour))
+	bad := invalidResponse(false, 200)
+	confirmed := CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: 1}
+	for range CIReadFaultStreak {
+		tracker.record(confirmed, "attempt", bad, at)
+	}
+	for n := int64(2); n <= ciReadFaultPulls; n++ {
+		tracker.record(CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: n}, "attempt", bad, at.Add(time.Minute))
+	}
+	tracker.record(CITarget{RepositoryID: 8, Repository: "acme/secret", PullNumber: 1}, "", providerError("provider_unauthorized", "no", 401, 0, false), at.Add(2*time.Minute))
+	faults, _ := tracker.faults(at.Add(2 * time.Minute))
+	if len(tracker.pulls) != ciReadFaultPulls || len(faults) != 1 ||
+		faults[0].Cause != "ci_provider_invalid_response_attempt" || faults[0].Pulls != 1 {
+		t.Fatalf("new cause erased the only confirmed streak: %+v", faults)
+	}
+}
+
 func isolatedCIReadTracker(t *testing.T) *ciReadTracker {
 	t.Helper()
 	previous := ciReadFaults

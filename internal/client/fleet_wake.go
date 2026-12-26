@@ -30,7 +30,7 @@ type FleetWakeReport = workermodel.FleetWakeReport
 
 // ValidateFleetWakeReportOptions validates without reading a profile or service.
 func ValidateFleetWakeReportOptions(o FleetWakeReportOptions) error {
-	if o.Hours < 0 || o.Hours > 168 || o.Limit < 0 || o.Limit > 100 || o.WorkerID != "" && !validID(o.WorkerID) {
+	if o.Hours < 0 || o.Hours > 168 || o.Limit < 0 || o.Limit > 100 || o.WorkerID != "" && !workermodel.ValidFleetWakeWorkerSelector(o.WorkerID) {
 		return validation()
 	}
 	return nil
@@ -137,7 +137,7 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 	var previousCount int64 = 10001
 	var total int64
 	for _, item := range v.Items {
-		if !validID(item.WorkerID) || o.WorkerID != "" && item.WorkerID != o.WorkerID || len(item.WorkerName) > 240 || len(item.Source) > 128 || item.SourceWorkerID != "" && !validID(item.SourceWorkerID) || !validFleetWakeRelated(item.RelatedKind, item.RelatedID) || item.SampleResourceID != "" && !validID(item.SampleResourceID) || item.Count < 0 || item.Count > 10000 || item.Count > previousCount || item.Flags == nil || len(item.Flags) > 16 {
+		if !workermodel.ValidFleetWakeWorkerID(item.WorkerID) || o.WorkerID != "" && item.WorkerID != o.WorkerID || len(item.WorkerName) > 240 || len(item.Source) > 128 || item.SourceWorkerID != "" && !workermodel.ValidFleetWakeWorkerID(item.SourceWorkerID) || !validFleetWakeRelated(item.RelatedKind, item.RelatedID) || item.SampleResourceID != "" && !validID(item.SampleResourceID) || item.Count < 0 || item.Count > 10000 || item.Count > previousCount || item.Flags == nil || len(item.Flags) > 16 {
 			return false
 		}
 		previousCount = item.Count
@@ -168,7 +168,9 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 				return false
 			}
 		} else if item.Configured {
-			if ValidateWakeLocationClaim(WakeLocationClaim{Kind: item.Kind, Host: item.Host, Target: item.Target}) != nil {
+			// This is retained maintenance evidence, not enrollment or host
+			// delivery authority. Historical Codex targets may begin with "-".
+			if item.Kind != "codex" || !wakeToken(item.Host, 253) || !wakeToken(item.Target, 200) {
 				return false
 			}
 		} else if item.Kind != "" || item.Host != "" || item.Target != "" {

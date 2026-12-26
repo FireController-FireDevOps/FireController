@@ -21,7 +21,7 @@ const (
 	// CIReadFaultLive is how long a failing PR counts without another read.
 	// A PR that is closed or no longer read drops out after it.
 	CIReadFaultLive = time.Hour
-	// ciReadFaultPulls bounds the tracker; only a stale entry makes way.
+	// ciReadFaultPulls bounds the tracker; stale or redundant entries make way.
 	ciReadFaultPulls = 512
 )
 
@@ -103,17 +103,40 @@ func (t *ciReadTracker) record(target CITarget, stage string, err error, now tim
 	if !found && len(t.pulls) >= ciReadFaultPulls {
 		var oldest ciReadKey
 		first := true
+		counts := map[string]int{}
 		for k, s := range t.pulls {
+			counts[s.cause]++
 			if first || s.last.Before(t.pulls[oldest].last) {
 				oldest, first = k, false
 			}
 		}
-		// Keep a stable live sample. Evicting a live streak on every new
-		// PR would make repeated oversized sweeps forget every prior read.
-		if now.Sub(t.pulls[oldest].last) < CIReadFaultLive {
-			return
+		if now.Sub(t.pulls[oldest].last) >= CIReadFaultLive {
+			delete(t.pulls, oldest)
+		} else {
+			// Keep a stable sample for represented causes, but make room for
+			// an unseen cause rather than letting one busy cause hide another.
+			if counts[cause] != 0 {
+				return
+			}
+			var redundant ciReadKey
+			selected := false
+			for k, s := range t.pulls {
+				if counts[s.cause] < 2 {
+					continue
+				}
+				prior := t.pulls[redundant]
+				// Prefer the weakest streak, then oldest, so even a cause
+				// with just one confirmed streak retains its diagnostic.
+				if !selected || s.count < prior.count ||
+					s.count == prior.count && s.last.Before(prior.last) {
+					redundant, selected = k, true
+				}
+			}
+			if !selected {
+				return
+			}
+			delete(t.pulls, redundant)
 		}
-		delete(t.pulls, oldest)
 	}
 	t.pulls[key] = streak
 }
