@@ -91,7 +91,14 @@ def is_current(repository: str, run: dict) -> bool:
         branch = run.get('head_branch')
         if not isinstance(branch, str) or not branch:
             return False
-        ref = gh(f"repos/{repository}/git/ref/heads/{branch}")
+        try:
+            ref = gh(f"repos/{repository}/git/ref/heads/{branch}")
+        except subprocess.CalledProcessError as exc:
+            # A deleted branch cannot be current. Do not convert auth,
+            # transport or other provider errors into a missing ref.
+            if re.search(r"\(HTTP 404\)\s*$", exc.stderr or ""):
+                return False
+            raise
         return ref.get('object', {}).get('sha') == head
     if run.get('event') != 'pull_request':
         return False
@@ -125,18 +132,64 @@ def is_current(repository: str, run: dict) -> bool:
             and comparison(live) == expected)
 
 
-def attempt_jobs(repository: str, run: dict) -> list[dict]:
+def checked_jobs(response, run: dict, *, exact: bool, numbered=None) -> list[dict]:
     run_id, attempt = run['id'], run['run_attempt']
-    response = gh(f'repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')
-    jobs = response.get('jobs')
+    jobs = response.get('jobs') if isinstance(response, dict) else None
     if (not isinstance(jobs, list) or type(response.get('total_count')) is not int
-            or response['total_count'] != len(jobs) or not 0 < len(jobs) <= 100
-            or any(not isinstance(job, dict) or type(job.get('id')) is not int or job['id'] <= 0
-                   or job.get('run_id') != run_id or job.get('run_attempt') != attempt
-                   or job.get('head_sha') != run['head_sha'] for job in jobs)
-            or len({job['id'] for job in jobs}) != len(jobs)):
+            or response['total_count'] != len(jobs) or not 0 < len(jobs) <= 100):
+        raise ValueError('incomplete or ambiguous attempt jobs')
+    # The numbered endpoint itself proves attempt identity if the optional
+    # field is absent. An unnumbered history row needs the independent exact
+    # current ID/name witness; a prior attempt can never be inferred.
+    jobs = [
+        dict(job, run_attempt=attempt)
+        if isinstance(job, dict) and 'run_attempt' not in job and (
+            exact or numbered is not None
+            and type(job.get('id')) is int and numbered.get(job['id']) == job.get('name')
+        ) else job
+        for job in jobs
+    ]
+    if (any(not isinstance(job, dict) or type(job.get('id')) is not int or job['id'] <= 0
+                   or type(job.get('run_id')) is not int or job['run_id'] != run_id
+                   or type(job.get('run_attempt')) is not int or not 1 <= job['run_attempt'] <= attempt
+                   or exact and job['run_attempt'] != attempt
+                   or job.get('head_sha') != run['head_sha']
+                   or not isinstance(job.get('name'), str) or not job['name'] for job in jobs)
+            or len({job['id'] for job in jobs}) != len(jobs)
+            or len({(job['run_attempt'], job['name']) for job in jobs}) != len(jobs)):
         raise ValueError('incomplete or ambiguous attempt jobs')
     return jobs
+
+
+def attempt_jobs(repository: str, run: dict) -> list[dict]:
+    run_id, attempt = run['id'], run['run_attempt']
+    endpoint = f'repos/{repository}/actions/runs/{run_id}'
+    current = checked_jobs(gh(f'{endpoint}/attempts/{attempt}/jobs?per_page=100'), run, exact=True)
+    if attempt == 1:
+        return current
+    # Failed-only reruns retain successful jobs from earlier executions. The
+    # numbered endpoint is current-attempt evidence, not the effective full
+    # set. GitHub's "latest" filter is also scoped to its latest execution;
+    # use the complete bounded history to identify carried jobs explicitly.
+    present = {job['id']: job['name'] for job in current}
+    history = checked_jobs(gh(f'{endpoint}/jobs?filter=all&per_page=100'), run, exact=False, numbered=present)
+    if len({job['run_attempt'] for job in history}) != attempt:
+        raise ValueError('incomplete job attempt history')
+    historical_current = {job['id']: job['name'] for job in history if job['run_attempt'] == attempt}
+    if historical_current != present:
+        raise ValueError('current attempt jobs changed during observation')
+    latest = {}
+    for job in history:
+        name = job['name']
+        if name not in latest or latest[name]['run_attempt'] < job['run_attempt']:
+            latest[name] = job
+    # The exact current read, not the historical endpoint, supplies any
+    # missing-runner evidence. Never carry a failure or an unsettled job from
+    # an older attempt as grounds for a new retry/waiver.
+    carried = [job for job in latest.values() if job['run_attempt'] < attempt]
+    if any(job.get('status') != 'completed' or job.get('conclusion') not in PASSED for job in carried):
+        raise ValueError('older job did not pass before carryover')
+    return current + carried
 
 
 def main(argv: list[str]) -> int:
@@ -156,7 +209,11 @@ def main(argv: list[str]) -> int:
         return 0
     if args.macos_lost:
         jobs = attempt_jobs(args.repository, run)
-        print(f'macos_lost={str(only_macos_lost(jobs)).lower()}')
+        final = gh(endpoint)
+        unchanged = all(final.get(key) == run.get(key) for key in (
+            'id', 'run_attempt', 'head_sha', 'repository', 'head_repository',
+        ))
+        print(f'macos_lost={str(unchanged and only_macos_lost(jobs)).lower()}')
         return 0
     if args.attempt > MAX_RERUNS:
         return 0

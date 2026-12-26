@@ -35,8 +35,11 @@ jobs:
       && (github.event.action != 'edited' || github.event.changes.base != null)
     # A head status is shared by every open PR at that exact commit. Serialize
     # eligible scans across event types; the next scan covers all open heads.
+    # queue: max keeps every waiting run. By default GitHub cancels all but one,
+    # and a cancelled run on a PR's head reads as failed CI there.
     concurrency:
       group: develop-contains-head-${{ github.repository }}
+      queue: max
       cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10

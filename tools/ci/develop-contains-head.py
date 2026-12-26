@@ -17,15 +17,26 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 CONTEXT = 'Develop contains head'
 INTEGRATION = 'develop'
+RETRY_SECONDS = 5
 READ_ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
 
 
 def gh(*args: str) -> object:
     out = subprocess.run(['gh', 'api', *args], check=True, capture_output=True, text=True, timeout=45).stdout
     return json.loads(out) if out.strip() else None
+
+
+def read(*args: str) -> object:
+    """Read once more after a failure, so one bad answer can't turn a PR red."""
+    try:
+        return gh(*args)
+    except READ_ERRORS:
+        time.sleep(RETRY_SECONDS)
+        return gh(*args)
 
 
 def decide(base_ref: str, compare: dict | None) -> tuple[str, str]:
@@ -67,11 +78,11 @@ def groups(pages: list) -> dict[str, list[tuple[int, str, str]]]:
 
 
 def open_groups(repository: str) -> dict[str, list[tuple[int, str, str]]]:
-    return groups(gh('--paginate', '--slurp', f'repos/{repository}/pulls?state=open&per_page=100'))
+    return groups(read('--paginate', '--slurp', f'repos/{repository}/pulls?state=open&per_page=100'))
 
 
 def develop_pin(repository: str) -> str:
-    value = gh(f'repos/{repository}/git/ref/heads/{INTEGRATION}')
+    value = read(f'repos/{repository}/git/ref/heads/{INTEGRATION}')
     if (not isinstance(value, dict) or value.get('ref') != f'refs/heads/{INTEGRATION}'
             or not isinstance(value.get('object'), dict)
             or value['object'].get('type') != 'commit'
@@ -91,7 +102,7 @@ def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]]
     # branch requires actual ancestry. Pin develop before comparing.
     try:
         pin = develop_pin(repository)
-        compare = gh(f'repos/{repository}/compare/{head}...{pin}?per_page=1')
+        compare = read(f'repos/{repository}/compare/{head}...{pin}?per_page=1')
     except READ_ERRORS:
         return 'failure', 'could not verify develop contains this exact head', None
     if (not isinstance(compare, dict) or not isinstance(compare.get('base_commit'), dict)
@@ -136,7 +147,7 @@ def invalidate_heads(repository: str, heads: set[str], description: str) -> None
 
 
 def live_trigger(repository: str, number: int) -> tuple[tuple[int, str, str], str]:
-    pull = gh(f'repos/{repository}/pulls/{number}')
+    pull = read(f'repos/{repository}/pulls/{number}')
     identity = pull_identity(pull)
     state = pull.get('state')
     owner = pull.get('head', {}).get('repo')
@@ -173,7 +184,7 @@ def main(argv: list[str]) -> int:
             # a failed optional lookup suppress otherwise safe full scans.
             print("Could not verify the live trigger pull", file=sys.stderr)
     if args.pull is not None:
-        pull = gh(f'repos/{args.repository}/pulls/{args.pull}')
+        pull = read(f'repos/{args.repository}/pulls/{args.pull}')
         selected_state = pull.get('state')
         selected = pull_identity(pull)
         if selected[0] != args.pull or selected_state not in ('open', 'closed'):

@@ -33,12 +33,12 @@ class TestCoverage(unittest.TestCase):
         return root
 
     def test_discover_line_covers_its_folder(self):
-        root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n", 'tools/a/test_x.py': ''})
+        root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n", '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
 
     def test_list_form_inside_python_c_counts(self):
         make = 'check:\n\tpython3 -c \'subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/a", "-p", "test_*.py"])\'\n'
-        root = self.repo({'Makefile': make, 'tools/a/test_x.py': ''})
+        root = self.repo({'Makefile': make, '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
 
     def test_workflow_lines_count(self):
@@ -54,7 +54,7 @@ class TestCoverage(unittest.TestCase):
         self.assertEqual(len(coverage.check(root)), 1)
 
     def test_unrun_file_fails(self):
-        root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_one.py'\n", 'tools/a/test_one.py': '', 'tools/a/test_two.py': '', 'tools/b/test_three.py': ''})
+        root = self.repo({'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_one.py'\n", '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_one.py': '', 'tools/a/test_two.py': '', 'tools/b/test_three.py': ''})
         problems = coverage.check(root)
         self.assertEqual(len(problems), 2)
         self.assertIn('tools/a/test_two.py is not run by CI', problems[0])
@@ -67,6 +67,7 @@ class TestCoverage(unittest.TestCase):
     def test_skip_list_needs_a_reason_and_must_stay_current(self):
         root = self.repo({
             'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n",
+            '.github/workflows/w.yml': 'run: make check\n',
             'tools/a/test_run.py': '', 'tools/b/test_skipped.py': '', 'tools/b/test_bare.py': '',
             coverage.SKIPS: '# comment\ntools/b/test_skipped.py Needs hardware.\ntools/b/test_bare.py\ntools/a/test_run.py Was flaky.\ntools/gone/test_old.py Removed.\n',
         })
@@ -75,6 +76,31 @@ class TestCoverage(unittest.TestCase):
         self.assertIn('test_bare.py needs a reason', problems[0])
         self.assertIn('tools/a/test_run.py is run by CI but still listed', problems[1])
         self.assertIn('tools/gone/test_old.py, which is not a tracked test file', problems[2])
+
+    def test_local_only_make_targets_do_not_claim_ci_coverage(self):
+        root = self.repo({
+            'Makefile': "ci: prereq # local\n\t$(CHECK_MACHINE_LOCK) $(MAKE) recursive\n"
+                        "prereq: | ordered\n\tpython3 -m unittest discover -s tools/a -p 'test_a.py'\n"
+                        "ordered: ; python3 -m unittest discover -s tools/a -p 'test_b.py'\n"
+                        "recursive:\n\t$(MAKE) leaf\n"
+                        "leaf:\n\tpython3 -m unittest discover -s tools/a -p 'test_c.py'\n"
+                        "local:\n\tpython3 -m unittest discover -s tools/a -p 'test_local.py'\n",
+            '.github/workflows/w.yml': "steps:\n  - name: make local\n    run: |\n      echo 'make local'\n      # make local\n      python3 -I tools/ci/unless-source-failed.py -- make ci MODE=ci\n    env:\n      INERT: make local\n",
+            **{f'tools/a/{name}': '' for name in ('test_a.py', 'test_b.py', 'test_c.py', 'test_local.py')},
+        })
+        problems = coverage.check(root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn('test_local.py is not run by CI', problems[0])
+        (root / '.github/workflows/w.yml').write_text('run: make ci local\n')
+        self.assertEqual(coverage.check(root), [])
+
+    def test_uninvoked_makefile_and_non_command_workflow_fields_do_not_count(self):
+        root = self.repo({
+            'Makefile': "local:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n",
+            '.github/workflows/w.yml': "steps:\n  - run: |\n      echo 'no tests'\n    env:\n      EXAMPLE: python3 -m unittest discover -s tools/a -p 'test_*.py'\n  - name: make local\n    run: echo 'make local'\n",
+            'tools/a/test_x.py': '',
+        })
+        self.assertEqual(len(coverage.check(root)), 1)
 
     def test_this_repository_passes(self):
         self.assertEqual(coverage.check(HERE.parents[1]), [])

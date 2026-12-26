@@ -101,9 +101,8 @@ def exact_develop_push_green(source, read):
         read(f"{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"), "jobs",
     )
     verdicts = [job for job in jobs if job["name"] == "validate"]
-    if len(verdicts) != 1 or not all(
+    if len(verdicts) != 1 or not exact_job_owner(verdicts[0], run_id, source, attempt) or not all(
         verdicts[0][key] == expected for key, expected in (
-            ("run_id", run_id), ("run_attempt", attempt), ("head_sha", source),
             ("status", "completed"), ("conclusion", "success"),
         )
     ):
@@ -112,6 +111,27 @@ def exact_develop_push_green(source, read):
     return confirmed is not None and all(
         confirmed[key] == run[key] for key in ("id", "run_number", "run_attempt", "conclusion")
     )
+
+
+def exact_job_owner(job, run_id, source, attempt, *, retained=False):
+    """The numbered endpoint binds an attempt even if a job omits run_attempt."""
+    if not identifier(job["run_id"]) or job["run_id"] != run_id or job["head_sha"] != source:
+        return False
+    if "run_attempt" not in job:
+        return True
+    observed = job["run_attempt"]
+    return identifier(observed) and (observed <= attempt if retained else observed == attempt)
+
+
+def exact_job_inventory(response, run_id, source, attempt, *, retained=False):
+    jobs = complete_items(response, "jobs")
+    by_name = {job["name"]: job for job in jobs}
+    if (len(by_name) != len(jobs) or any(
+            not isinstance(name, str) or not name
+            or not exact_job_owner(job, run_id, source, attempt, retained=retained)
+            for name, job in by_name.items())):
+        raise ValueError("ambiguous GitHub jobs")
+    return by_name
 
 
 # The workflow's single '*' matches zero or more non-slash characters.
@@ -158,14 +178,53 @@ def exact_batch_push(source, read):
         return False, "no claude/batch-test-* push run for this commit; push exactly this commit to one"
     if run["status"] != "completed" or run["conclusion"] != "success":
         return False, "not green in run %s: run is not a completed success" % run["id"]
-    jobs = complete_items(
-        read(f"{repo}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"), "jobs")
-    by_name = {job["name"]: job for job in jobs}
-    if len(by_name) != len(jobs) or any(
-        job["run_id"] != run["id"] or job["head_sha"] != source or job["run_attempt"] != run["run_attempt"]
-        for job in jobs
-    ):
-        raise ValueError("ambiguous GitHub jobs")
+    run_id, attempt = run["id"], run["run_attempt"]
+    endpoint = f"{repo}/runs/{run_id}"
+    by_name = exact_job_inventory(
+        read(f"{endpoint}/attempts/{attempt}/jobs?per_page=100"), run_id, source, attempt)
+    # The numbered attempt must contain the current validate verdict. A
+    # prior successful validate cannot qualify a failed-only rerun.
+    verdict = by_name.get("validate")
+    if verdict is None or verdict["status"] != "completed" or verdict["conclusion"] != "success":
+        return False, "not green in run %s: validate" % run_id
+    if attempt > 1 and BATCH_JOBS - set(by_name):
+        # A failed-only rerun may leave successful jobs in earlier attempts.
+        # Read the bounded full run inventory (not filter=latest, which can
+        # describe only the most recent execution). Reconcile current rows
+        # against the numbered attempt and choose the highest attempt per
+        # job name, never an arbitrary prior success.
+        history = complete_items(
+            read(f"{endpoint}/jobs?filter=all&per_page=100"), "jobs")
+        current_ids = {job["id"]: name for name, job in by_name.items()}
+        seen_current = set()
+        seen_name_attempt = set()
+        latest = {}
+        for job in history:
+            name = job["name"]
+            if (not isinstance(name, str) or not name
+                    or not exact_job_owner(job, run_id, source, attempt, retained=True)):
+                raise ValueError("ambiguous GitHub jobs")
+            if job["id"] in current_ids:
+                current = by_name[current_ids[job["id"]]]
+                if (name != current["name"] or not exact_job_owner(job, run_id, source, attempt)
+                        or any(job[key] != current[key] for key in ("status", "conclusion"))):
+                    raise ValueError("job history contradicts the numbered attempt")
+                observed = attempt  # current endpoint authoritatively binds omission
+                seen_current.add(job["id"])
+            else:
+                observed = job.get("run_attempt")
+                # An old history row has no independently numbered witness;
+                # require explicit positive earlier attempt identity.
+                if not identifier(observed) or observed >= attempt:
+                    raise ValueError("job history contradicts the numbered attempt")
+            if (name, observed) in seen_name_attempt:
+                raise ValueError("ambiguous GitHub jobs")
+            seen_name_attempt.add((name, observed))
+            if name not in latest or observed > latest[name][0]:
+                latest[name] = (observed, job)
+        if seen_current != set(current_ids):
+            raise ValueError("job history omits current numbered jobs")
+        by_name = {name: pair[1] for name, pair in latest.items()}
     by_name.pop("Publish tested container", None)
     red = sorted({name for name, job in by_name.items()
                   if job["status"] != "completed" or job["conclusion"] != "success"} | (BATCH_JOBS - set(by_name)))

@@ -14,13 +14,13 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 SKIPS = 'tools/ci/test-coverage-skips.txt'
-RUNNERS = ('Makefile', '.github/workflows/*.yml')
 TEST_FILE = re.compile(r'(^|/)test_[^/]*\.py$')
 # Matches both `discover -s DIR -p 'PAT'` and the list form
 # `"discover", "-s", "DIR", "-p", "PAT"` used inside python -c.
@@ -32,15 +32,150 @@ def tracked(root: Path) -> list[str]:
     return [p for p in out.decode().split('\0') if p]
 
 
-def discover_lines(root: Path, files: list[str]) -> list[tuple[str, str]]:
-    found = []
-    for path in files:
-        if not any(fnmatch.fnmatch(path, glob) for glob in RUNNERS):
+# CI currently uses literal make goals, optionally through its source-failure
+# wrapper, and the root Makefile's simple named prerequisites and recursive
+# recipes. Unknown or dynamic goal expressions are not coverage evidence.
+GOAL = re.compile(r'^[A-Za-z0-9_.][A-Za-z0-9_.-]*$')
+ASSIGNMENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+RUN = re.compile(r'^(\s*)(?:-\s+)?run:\s*(.*)$')
+MAKE_RULE = re.compile(r'^([A-Za-z0-9_. -]+):(?!=)(.*)$')
+SIMPLE_VAR = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)\s*(?::=|\?=|=)\s*([A-Za-z0-9_. $()\t-]+)$')
+VAR = re.compile(r'\$\(([A-Za-z_][A-Za-z0-9_]*)\)')
+
+
+def workflow_commands(text: str) -> list[str]:
+    """Extract inline and indented run steps; names/comments are not commands."""
+    lines = text.splitlines()
+    commands = []
+    i = 0
+    while i < len(lines):
+        match = RUN.match(lines[i])
+        i += 1
+        if not match:
             continue
-        text = (root / path).read_text(encoding='utf-8')
-        executable = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith('#'))
-        found.extend((m.group(1).rstrip('/'), m.group(2)) for m in DISCOVER.finditer(executable))
-    return found
+        indent, value = len(match.group(1)), match.group(2).strip()
+        if lines[i - 1].lstrip().startswith("-"):
+            indent += 2
+        if value.startswith(('|', '>')):
+            block = []
+            while i < len(lines):
+                line = lines[i]
+                if line.strip() and len(line) - len(line.lstrip()) <= indent:
+                    break
+                i += 1
+                if line.strip() and not line.lstrip().startswith('#'):
+                    block.append(line.strip())
+            commands.append((' ' if value.startswith('>') else '\n').join(block))
+        elif value and not value.startswith('#'):
+            # Conventional single-quoted YAML inline strings are common.
+            # Keep their shell command text, including inner quoted arguments.
+            if value[0] in "\"'" and value[-1] == value[0]:
+                value = value[1:-1]
+            commands.append(value)
+    return commands
+
+
+def make_goals(command: str, recursive: bool = False) -> set[str]:
+    """Recognize literal named targets only in actual make command positions."""
+    goals = set()
+    # The repository's conventional continuation joins do not alter targets.
+    for line in command.replace('\\\n', ' ').splitlines():
+        if line.lstrip().startswith('#'):
+            continue
+        try:
+            lex = shlex.shlex(line.lstrip('@+-'), posix=True, punctuation_chars=';&|')
+            lex.whitespace_split = True
+            tokens = list(lex)
+        except ValueError:
+            continue
+        # Find shell command starts, not mentions inside echo/printf strings.
+        segments = [[]]
+        for token in tokens:
+            if token in (';', '&&', '||', '|', '&'):
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        for words in segments:
+            while words and (ASSIGNMENT.match(words[0]) or words[0] in ('env', 'then', 'do')):
+                words.pop(0)
+            if recursive and words and words[0] == '$(CHECK_MACHINE_LOCK)':
+                words.pop(0)
+            if words and words[0] in ('python', 'python3') and 'tools/ci/unless-source-failed.py' in words and '--' in words:
+                words = words[words.index('--') + 1:]
+            if not words or words[0] not in ('make', 'gmake', '$(MAKE)', '${MAKE}'):
+                continue
+            # Options such as -C/-f could select a different Makefile; do not
+            # claim root coverage from one. Unknown options fail closed.
+            args = words[1:]
+            if any(arg.startswith('-') for arg in args):
+                continue
+            for word in args:
+                if ASSIGNMENT.match(word):
+                    continue
+                if not GOAL.fullmatch(word):
+                    break
+                goals.add(word)
+    return goals
+
+
+def make_recipes(text: str) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+    dependencies: dict[str, set[str]] = {}
+    recipes: dict[str, list[str]] = {}
+    variables: dict[str, str] = {}
+    current: list[str] = []
+    for line in text.replace('\\\n', ' ').splitlines():
+        if line.startswith('\t'):
+            if not line.lstrip().startswith('#'):
+                for target in current:
+                    recipes.setdefault(target, []).append(line.strip())
+            continue
+        line = line.split('#', 1)[0].rstrip()
+        if not line.strip():
+            continue
+        current = []
+        variable = SIMPLE_VAR.fullmatch(line)
+        if variable:
+            variables[variable.group(1)] = variable.group(2)
+            continue
+        rule = MAKE_RULE.fullmatch(line)
+        if not rule:
+            continue
+        targets, prereqs = rule.groups()
+        current = [target for target in targets.split() if GOAL.fullmatch(target) and not target.startswith('.')]
+        # Support declared simple variable prerequisites, not evaluated Make
+        # functions or shell expressions. Inline recipes follow a semicolon.
+        prereqs, sep, inline = prereqs.partition(';')
+        for _ in range(8):
+            expanded = VAR.sub(lambda m: variables.get(m.group(1), m.group(0)), prereqs)
+            if expanded == prereqs:
+                break
+            prereqs = expanded
+        for target in current:
+            dependencies.setdefault(target, set()).update(p for p in prereqs.split() if GOAL.fullmatch(p))
+            if sep and inline.strip():
+                recipes.setdefault(target, []).append(inline.strip())
+    return dependencies, recipes
+
+
+def discover_lines(root: Path, files: list[str]) -> list[tuple[str, str]]:
+    commands = []
+    for path in files:
+        if fnmatch.fnmatch(path, '.github/workflows/*.yml'):
+            commands.extend(workflow_commands((root / path).read_text(encoding='utf-8')))
+    if 'Makefile' in files:
+        deps, recipes = make_recipes((root / 'Makefile').read_text(encoding='utf-8'))
+        pending = set().union(*(make_goals(command) for command in commands))
+        visited = set()
+        while pending:
+            target = pending.pop()
+            if target in visited:
+                continue
+            visited.add(target)
+            pending.update(deps.get(target, ()))
+            for command in recipes.get(target, ()):
+                commands.append(command)
+                pending.update(make_goals(command, recursive=True))
+    return [(m.group(1).rstrip('/'), m.group(2)) for command in commands for m in DISCOVER.finditer(command)]
 
 
 def covered(path: str, lines: list[tuple[str, str]]) -> bool:

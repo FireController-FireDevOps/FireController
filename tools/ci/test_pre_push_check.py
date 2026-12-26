@@ -34,6 +34,29 @@ class PrePushCheckTest(unittest.TestCase):
             args = [str(SCRIPT)] if base is None else [str(SCRIPT), base]
             return subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
 
+    def test_deletion_only_diff_does_not_expand_unset_arrays(self):
+        # Invoke the system Bash explicitly: Apple's /bin/bash is 3.2, where
+        # set -u treats an initialized empty array as unset.
+        with tempfile.TemporaryDirectory() as root:
+            env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            def git(*args):
+                subprocess.run(["git", "-C", root, *args], check=True, env=env, capture_output=True)
+            git("init", "-q")
+            Path(root, "a.go").write_text("package a\n")
+            git("add", "a.go")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+            git("rm", "a.go")
+            git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "deleted")
+            for committed in (False, True):
+                with self.subTest(committed=committed):
+                    run_env = dict(env)
+                    run_env.pop("PRE_PUSH_COMMITTED", None)
+                    if committed:
+                        run_env["PRE_PUSH_COMMITTED"] = "1"
+                    result = subprocess.run(["/bin/bash", str(SCRIPT), "HEAD~1"], cwd=root, env=run_env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_unformatted_go_fails(self):
         result = self.run_check("package a\nfunc  A(){}\n")
         self.assertEqual(result.returncode, 1, result.stderr)

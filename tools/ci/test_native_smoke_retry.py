@@ -1,5 +1,6 @@
 import copy
 import importlib.util
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -136,6 +137,18 @@ class CurrentAttemptTest(unittest.TestCase):
         self.run = dict(RUN, id=70, head_sha=self.HEAD, head_branch="topic",
                         repository=self.OWNER, head_repository=self.OWNER, pull_requests=[self.pull])
 
+    def test_deleted_push_branch_is_not_current(self):
+        run = dict(self.run, event="push")
+        missing = subprocess.CalledProcessError(1, ["gh", "api"], stderr="gh: Not Found (HTTP 404)\n")
+        with patch.object(retry, "gh", side_effect=missing) as provider:
+            self.assertFalse(retry.is_current(self.REPO, run))
+            provider.assert_called_once_with("repos/fixture/repo/git/ref/heads/topic")
+        for error in ("gh: Forbidden (HTTP 403)", "gh: Server Error (HTTP 500)", "network failure"):
+            failed = subprocess.CalledProcessError(1, ["gh", "api"], stderr=error)
+            with patch.object(retry, "gh", side_effect=failed):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    retry.is_current(self.REPO, run)
+
     def test_same_head_retarget_or_changed_base_is_not_current(self):
         with patch.object(retry, "gh", return_value=self.pull) as provider:
             self.assertTrue(retry.is_current(self.REPO, self.run))
@@ -157,6 +170,106 @@ class CurrentAttemptTest(unittest.TestCase):
         with patch.object(retry, "gh") as provider:
             self.assertFalse(retry.is_current(self.REPO, dict(self.run, pull_requests=[fork])))
             provider.assert_not_called()
+
+    def test_failed_only_rerun_carries_only_proven_prior_passes(self):
+        run = dict(self.run, run_attempt=2)
+        def numbered(j, id, attempt):
+            return dict(j, id=id, run_id=70, run_attempt=attempt, head_sha=self.HEAD)
+        def listing(rows):
+            return {"total_count": len(rows), "jobs": rows}
+        prior = [numbered(j, i, 1) for i, j in enumerate(
+            jobs(no_runner(), job("validate", "failure")), 1)]
+        current = [numbered(j, i, 2) for i, j in enumerate(
+            [no_runner(), job("validate", "failure")], 10)]
+        history = list(reversed(prior + current))
+        self.assertFalse(retry.only_macos_lost(current), "current-only listing has no Windows witness")
+        with patch.object(retry, "gh", side_effect=[listing(current), listing(history)]) as provider:
+            effective = retry.attempt_jobs(self.REPO, run)
+            self.assertTrue(retry.only_macos_lost(effective))
+            self.assertTrue(retry.decide(run, effective, lambda: True)[0])
+            self.assertEqual({j["id"] for j in effective}, {1, 2, 10, 11})
+            self.assertEqual(provider.call_args_list[0].args, ("repos/fixture/repo/actions/runs/70/attempts/2/jobs?per_page=100",))
+            self.assertEqual(provider.call_args_list[1].args, ("repos/fixture/repo/actions/runs/70/jobs?filter=all&per_page=100",))
+        # A real native failure on the exact current attempt cannot be waived.
+        real_fail = [dict(current[0], conclusion="failure"), current[1]]
+        with patch.object(retry, "gh", side_effect=[listing(real_fail), listing(prior + real_fail)]):
+            effective = retry.attempt_jobs(self.REPO, run)
+            self.assertFalse(retry.only_macos_lost(effective))
+            self.assertFalse(retry.decide(run, effective, lambda: True)[0])
+        # Do not resurrect an older unpassed job, or guess from missing,
+        # duplicate, future or conflicting history.
+        bad_histories = [
+            [dict(prior[0], conclusion="failure"), *prior[1:], *current],
+            [*prior, current[0]],  # current listing mismatch
+            [*prior, dict(current[0], name="different"), current[1]],  # same ID, different name
+            [*prior, *current, dict(prior[0], id=99)],  # duplicate job name in attempt
+            [dict(prior[0], run_attempt=3), *prior[1:], *current],
+            [dict(prior[0], head_sha="b"*40), *prior[1:], *current],
+            current,  # prior attempt history absent
+            # No current macOS witness: earlier loss cannot be carried.
+            [*prior, current[1]],
+        ]
+        for bad in bad_histories:
+            with self.subTest(bad=bad):
+                with patch.object(retry, "gh", side_effect=[listing(current), listing(bad)]):
+                    with self.assertRaises(ValueError):
+                        retry.attempt_jobs(self.REPO, run)
+
+        over_cap = [numbered(job(f"job-{i}"), 1000+i, 1) for i in range(101)]
+        for incomplete in ({"total_count": len(history)+1, "jobs": history},
+                           listing(over_cap + current)):
+            with patch.object(retry, "gh", side_effect=[listing(current), incomplete]):
+                with self.assertRaises(ValueError):
+                    retry.attempt_jobs(self.REPO, run)
+
+    def test_numbered_missing_attempt_is_proven_but_prior_history_is_not(self):
+        run = dict(self.run, run_attempt=2)
+        def listing(rows):
+            return {"total_count": len(rows), "jobs": rows}
+        prior = [dict(j, id=i, run_id=70, run_attempt=1, head_sha=self.HEAD)
+                 for i, j in enumerate(jobs(no_runner(), job("validate", "failure")), 1)]
+        current = [dict(j, id=i, run_id=70, head_sha=self.HEAD)
+                   for i, j in enumerate([no_runner(), job("validate", "failure")], 10)]
+        untouched = copy.deepcopy(current)
+        with patch.object(retry, "gh", side_effect=[listing(current), listing(prior + current)]):
+            effective = retry.attempt_jobs(self.REPO, run)
+            self.assertTrue(retry.only_macos_lost(effective))
+            self.assertEqual({j["run_attempt"] for j in effective}, {1, 2})
+            self.assertEqual(current, untouched)
+        # The numbered attempt 1 path also knows the missing attempt label.
+        with patch.object(retry, "gh", return_value=listing(current)):
+            effective = retry.attempt_jobs(self.REPO, self.run)
+            self.assertTrue(all(j["run_attempt"] == 1 for j in effective))
+            self.assertEqual(current, untouched)
+        missing_prior = dict(prior[0])
+        del missing_prior["run_attempt"]
+        unnamed = dict(current[0], name="wrong-name")
+        contradiction = dict(current[0], run_attempt=1)
+        for historical in ([missing_prior, *prior[1:], *current],
+                           [*prior, unnamed, current[1]],
+                           [*prior, contradiction, current[1]],
+                           [*prior, dict(current[0], head_sha="c"*40), current[1]]):
+            with patch.object(retry, "gh", side_effect=[listing(current), listing(historical)]):
+                with self.assertRaises(ValueError):
+                    retry.attempt_jobs(self.REPO, run)
+        for wrong in (1, None, True, "2"):
+            with patch.object(retry, "gh", return_value=listing([dict(current[0], run_attempt=wrong), current[1]])):
+                with self.assertRaises(ValueError):
+                    retry.attempt_jobs(self.REPO, run)
+
+    def test_macos_lost_changed_attempt_after_history_is_false(self):
+        run = dict(self.run, run_attempt=2)
+        prior = [dict(j, id=i, run_id=70, run_attempt=1, head_sha=self.HEAD)
+                 for i, j in enumerate(jobs(no_runner(), job("validate", "failure")), 1)]
+        current_jobs = [dict(j, id=i, run_id=70, run_attempt=2, head_sha=self.HEAD)
+                        for i, j in enumerate([no_runner(), job("validate", "in_progress")], 10)]
+        history = prior + current_jobs
+        args = ["--repository", self.REPO, "--run", "70", "--attempt", "2", "--macos-lost"]
+        with patch.object(retry, "gh", side_effect=[run, {"total_count": len(current_jobs), "jobs": current_jobs},
+                          {"total_count": len(history), "jobs": history}, dict(run, run_attempt=3)]):
+            with patch("builtins.print") as printed:
+                self.assertEqual(retry.main(args), 0)
+                printed.assert_called_once_with("macos_lost=false")
 
     def test_changed_run_attempt_after_job_read_never_posts(self):
         exact_jobs = [dict(j, id=i, run_id=70, run_attempt=1, head_sha=self.HEAD)
