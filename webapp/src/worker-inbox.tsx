@@ -35,17 +35,13 @@ export function useInboxFeed(workerId: string): void {
       () => {},
       signal,
     );
-    let first = true;
     void session.api
       .watchMessages(
         workerId,
         { limit: 1 },
         {
-          // The page has just read its first messages itself. A later snapshot follows a gap.
-          snapshot: () => {
-            if (!first) refresh.request(true);
-            first = false;
-          },
+          // Cached pages and pending reads can both predate the first snapshot.
+          snapshot: () => refresh.request(true),
           events: (value) => {
             if (value.items.length) refresh.request(true);
           },

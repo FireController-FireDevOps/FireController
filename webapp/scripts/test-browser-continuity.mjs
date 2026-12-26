@@ -24,12 +24,13 @@ const server = await createServer({
           "import { createElement as h } from 'react';",
           "import { createRoot } from 'react-dom/client';",
           "import { BrowserUpdate } from '/src/browser-update.tsx';",
+          "import { useInboxFeed } from '/src/worker-inbox.tsx';",
           "import { WorkerDetails } from '/src/coordination.tsx';",
           "import { SearchPage } from '/src/search-page.tsx';",
           "import { WorkspaceContext } from '/src/workspace.tsx';",
           "import { BrowserActionMemory } from '/src/browser-actions.tsx';",
           "import { BrowserRouter, MemoryRouter, Route, Routes } from 'react-router';",
-          "import { QueryClient, QueryClientProvider } from '@tanstack/react-query';",
+          "import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';",
           'const controller = new AbortController();',
           'const query = new QueryClient({ defaultOptions: { queries: { retry: false } } });',
           "const mode = new URLSearchParams(location.search);",
@@ -40,6 +41,17 @@ const server = await createServer({
           "  query.setQueryData([...workerKey, 'worker-role-brief', target.id], { worker_id: target.id, revision: 0, body: 'Old brief' });",
           "  query.setQueryData([...workerKey, 'project-roles'], []);",
           "  window.roleReads = 0;",
+          "  const inbox = [...workerKey, 'inbox', target.id, {}, ''];",
+          "  query.setQueryData(inbox, 0);",
+          "  window.reads = 0;",
+          "  function View() {",
+          "    const { data } = useQuery({ queryKey: inbox, staleTime: Infinity, queryFn: async () => ++window.reads });",
+          "    return h('output', { className: 'read-count' }, data);",
+          "  }",
+          "  function Details() {",
+          "    useInboxFeed(target.id);",
+          "    return h('div', null, h(View), h(View), h(WorkerDetails, { workerId: target.id }));",
+          "  }",
           "  let pendingRead, pauseRead = false, writes = 0;",
           "  const forbiddenWrite = async () => { writes++; throw new Error('Unexpected fixture write'); };",
           "  const management = {",
@@ -48,6 +60,7 @@ const server = await createServer({
           "      worker: { id: 'manager', project_id: 'project_one', name: 'Manager', retired: false }, actions: new BrowserActionMemory(),",
           "      api: { browserCapabilities: { allow_writes: true, can_edit_presentation: true },",
           "        worker: async () => pauseRead ? new Promise(resolve => { pendingRead = resolve; }) : target,",
+          "        watchMessages: async (_, opts, feed) => { window.reconnect = feed.snapshot; feed.snapshot(); },",
           "        workerPause: async () => ({ worker_id: target.id, revision: 1, paused: false, reason: '' }),",
           "        workerPrimary: async () => ({ worker_id: target.id, revision: 1, job_id: '' }),",
           "        workerRoleBrief: async () => ({ worker_id: target.id, revision: 1, body: 'Stored brief' }),",
@@ -63,7 +76,7 @@ const server = await createServer({
           "    finishRefresh: () => { if (!pendingRead) throw new Error('Expected actual worker refresh'); pauseRead = false; pendingRead(target); pendingRead = undefined; },",
           "    writeCount: () => writes,",
           "  };",
-          "  mount(MemoryRouter, { initialEntries: ['/projects/project_one/workers/worker_one'] }, management, h(Routes, null, h(Route, { path: '/projects/:projectId/workers/:workerId', element: h(WorkerDetails, { workerId: target.id }) })));",
+          "  mount(MemoryRouter, { initialEntries: ['/projects/project_one/workers/worker_one'] }, management, h(Routes, null, h(Route, { path: '/projects/:projectId/workers/:workerId', element: h(Details) })));",
           "} else {",
           "  window.searchReads = 0;",
           "  const search = { key: ['fixture-search'], home: '/projects/project_one', fail: error => { throw error; },",
@@ -166,6 +179,10 @@ try {
   management.setDefaultTimeout(8000);
   await management.goto(base + '?management');
   await management.locator("summary").filter({ hasText: "Retire Exact Worker" }).click();
+  // Two active views share one read both on reopening and across a burst of snapshots.
+  await management.waitForFunction(() => [...document.querySelectorAll('.read-count')].map(el => el.value).join() === '1,1');
+  await management.evaluate(() => { window.reconnect(); window.reconnect(); });
+  await management.waitForFunction(() => [...document.querySelectorAll('.read-count')].map(el => el.value).join() === '2,2');
   const retire = management.getByRole('button', { name: 'Retire Exact Worker' });
   await retire.waitFor();
   await management.getByText('Stored brief', { exact: true }).waitFor();
@@ -199,6 +216,7 @@ try {
   assert.equal(await role.inputValue(), 'review-lead');
   for (const button of [saveName, saveBrief, saveRole]) assert.equal(await button.isEnabled(), true);
   assert.equal(await management.evaluate(() => window.workerManagementFixture.writeCount()), 0);
+  assert.equal(await management.evaluate(() => window.reads), 2);
   await management.close();
   console.log('Canonical browser continuity: keyboard search and stale/current worker drafts passed');
 } finally {
