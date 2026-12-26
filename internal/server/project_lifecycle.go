@@ -140,7 +140,7 @@ func (a *api) deleteProject(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	snapshot, err := a.store.SnapshotBeforeProjectDeletion(ctx, handle)
+	snapshot, err := a.store.SnapshotBeforeProjectDeletion(ctx, scope.ProjectID, handle)
 	if err != nil {
 		core.WriteError(w, err)
 		return

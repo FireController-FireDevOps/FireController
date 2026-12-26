@@ -320,3 +320,20 @@ func TestProjectSaysWhenItIsPublished(t *testing.T) {
 		t.Fatal("an unpublished project still says it is published")
 	}
 }
+
+func TestOperationsHomeRefusalPreservesDeletionSnapshots(t *testing.T) {
+	f := setup(t)
+	project := f.project(t, "owner/one")
+	if _, err := f.store.DB().Exec(`INSERT INTO instance_health_settings VALUES (1, ?, 'fixture', '2026-10-20T00:00:00Z')`, project); err != nil {
+		t.Fatal(err)
+	}
+	handle := require(t, request(f.handler, "GET", "/api/v1/projects/"+project, f.admin, "", "", ""), 200)["handle"].(string)
+	result := require(t, request(f.handler, "DELETE", "/api/v1/projects/"+project, f.admin, "delete-home", "", `{"confirm_handle":"`+handle+`"}`), 409)
+	if errorCode(t, result) != "project_is_operations_home" {
+		t.Fatal(result)
+	}
+	entries, err := os.ReadDir(filepath.Join(f.dir, "project-deletions"))
+	if (err != nil && !os.IsNotExist(err)) || len(entries) != 0 {
+		t.Fatalf("a refused delete rotated the snapshots: %v %v", entries, err)
+	}
+}

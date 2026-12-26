@@ -183,7 +183,10 @@ func (s *Store) CallerCredentialID(ctx context.Context, tx *sql.Tx, scope Scope)
 
 // SnapshotBeforeProjectDeletion writes a full database snapshot to
 // <data dir>/project-deletions and keeps the newest five there.
-func (s *Store) SnapshotBeforeProjectDeletion(ctx context.Context, handle string) (string, error) {
+func (s *Store) SnapshotBeforeProjectDeletion(ctx context.Context, project, handle string) (string, error) {
+	if err := checkOperationsHome(ctx, s.db, project); err != nil {
+		return "", err
+	}
 	if s.dataDir == "" {
 		return "", snapshotUnavailable()
 	}
@@ -221,23 +224,32 @@ func (s *Store) SnapshotBeforeProjectDeletion(ctx context.Context, handle string
 	return name, nil
 }
 
+// Check before rotating snapshots, then again in the deleting transaction
+// in case the operations home changed while the snapshot ran.
+func checkOperationsHome(ctx context.Context, q querier, project string) error {
+	var home bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='instance_health_settings')`).Scan(&home); err != nil {
+		return storageError(err)
+	}
+	if home {
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_settings WHERE operations_home_project_id=?)`, project).Scan(&home); err != nil {
+			return storageError(err)
+		}
+		if home {
+			return Fail("project_is_operations_home", "This project receives instance health alerts; choose another operations home first.", 409)
+		}
+	}
+	return nil
+}
+
 // DeleteProjectRows permanently removes every row that belongs to a project,
 // found from the live schema so new tables are covered. Triggers on deletes are
 // dropped and recreated with their exact SQL inside this transaction: some
 // forbid deletes, others write records about the deleted ones, which would
 // outlive the project. Credentials left with no active grant are revoked.
 func DeleteProjectRows(ctx context.Context, tx *sql.Tx, project, keepCredential string) (int64, error) {
-	var home bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='instance_health_settings')`).Scan(&home); err != nil {
-		return 0, storageError(err)
-	}
-	if home {
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM instance_health_settings WHERE operations_home_project_id=?)`, project).Scan(&home); err != nil {
-			return 0, storageError(err)
-		}
-		if home {
-			return 0, Fail("project_is_operations_home", "This project receives instance health alerts; choose another operations home first.", 409)
-		}
+	if err := checkOperationsHome(ctx, tx, project); err != nil {
+		return 0, err
 	}
 	tables, err := listStrings(ctx, tx, `SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
 	if err != nil {
