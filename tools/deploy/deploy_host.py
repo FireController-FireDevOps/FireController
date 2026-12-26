@@ -1273,9 +1273,13 @@ def prune_after_deploy(keep_images, releases=HELPER_RELEASES, dropins=None, keep
             continue
         if all(name.startswith(ours + ("sha256:",)) for name in refs):
             mine = refs
+        removed = True
         for name in mine:
-            subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "rm", name], capture_output=True, timeout=60)
-        removed_images += 1
+            result = subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "rm", name], capture_output=True, timeout=60)
+            if result.returncode:
+                removed = False
+        if removed:
+            removed_images += 1
     referenced = set()
     units = list(Path("/etc/systemd/system").glob("firecontroller-*.service")) + list(Path("/etc/systemd/system").glob("firecontroller-*.service.d/*.conf"))
     for unit in (dropins if dropins is not None else units):

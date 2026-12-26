@@ -520,7 +520,7 @@ class DropIns(unittest.TestCase):
                 h.prune_staging(root / "unrelated")
 
     def test_prune_only_removes_images_in_the_controller_repository(self):
-        listing = Mock(stdout=("REF TYPE DIGEST\n"
+        listing = Mock(returncode=0, stdout=("REF TYPE DIGEST\n"
                                "localhost/firecontroller:old application sha256:old\n"
                                "localhost/firecontroller:current application sha256:current\n"
                                "localhost/firecontroller-backup:other application sha256:other\n"))
@@ -532,8 +532,17 @@ class DropIns(unittest.TestCase):
         run.assert_called_with(["k3s", "ctr", "-n", "k8s.io", "images", "rm",
                                 "localhost/firecontroller:old"], capture_output=True, timeout=60)
 
+    def test_prune_only_counts_images_whose_removals_all_succeeded(self):
+        refs = {"localhost/firecontroller:old": "old", "sha256:old": "old",
+                "localhost/firecontroller:other": "other"}
+        with patch.object(h, "image_references", return_value=refs), patch.object(
+                h.subprocess, "run", side_effect=[Mock(returncode=1), Mock(returncode=0), Mock(returncode=0)]) as run:
+            result = h.prune_after_deploy(set(), self.releases, [], selector=self.selector, launcher=self.launcher)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(result["images_removed"], 1)
+
     def test_prune_removes_every_name_of_an_old_image_and_nothing_shared(self):
-        listing = Mock(stdout=("REF TYPE DIGEST\n"
+        listing = Mock(returncode=0, stdout=("REF TYPE DIGEST\n"
                                "localhost/firecontroller:old application sha256:old\n"
                                "localhost/firecontroller@sha256:old application sha256:old\n"
                                "sha256:id-old application sha256:old\n"
@@ -1631,7 +1640,7 @@ class Prune(unittest.TestCase):
                 os.utime(releases / n, (time.time() - 100 + i, time.time() - 100 + i))
             unit = d / "60.conf"
             unit.write_text("ExecStart=/x/releases/" + names[0] + "/fcd backup-push-batch\n")
-            listing = mock.Mock(stdout="REF TYPE DIGEST\nlocalhost/firecontroller@sha256:1 t sha256:1\nlocalhost/firecontroller@sha256:2 t sha256:2\ndocker.io/x t sha256:3\n")
+            listing = mock.Mock(returncode=0, stdout="REF TYPE DIGEST\nlocalhost/firecontroller@sha256:1 t sha256:1\nlocalhost/firecontroller@sha256:2 t sha256:2\ndocker.io/x t sha256:3\n")
             with mock.patch.object(h.subprocess, "run", return_value=listing) as run:
                 out = h.prune_after_deploy({"sha256:1"}, releases, [unit],
                                            selector=d / "helper-generation.json")
