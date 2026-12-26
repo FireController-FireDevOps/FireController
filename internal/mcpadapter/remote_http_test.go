@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 )
 
 const connectorOrigin = "https://connector.example.test"
+const connectorWriteTimeout = 500 * time.Millisecond
 
 type connectorTestTransport struct {
 	next  http.RoundTripper
@@ -68,7 +70,7 @@ func connectorFixture(t *testing.T) (*mutationAPI, *httptest.Server, <-chan stru
 			}
 		}
 	}))
-	s.Config.WriteTimeout = 500 * time.Millisecond
+	s.Config.WriteTimeout = connectorWriteTimeout
 	handler, closeRemote, err := mcpadapter.NewRemoteHandler(t.Context(), f.store, mcpadapter.RemoteConfig{Origin: connectorOrigin, AllowedOrigins: []string{"https://client.example.test"}, WakeResult: func(ctx context.Context, project, worker, detail string) error {
 		return instancehealth.ObserveWake(ctx, f.store, project, worker, detail)
 	}}, s.Listener.Addr().String())
@@ -300,6 +302,46 @@ func TestRemoteConnectorSDKCatalogBindingAndNativeReplay(t *testing.T) {
 
 	connectorNative(t, f, "DELETE", path+"/credentials/"+id, f.admin, "", "revoke-connector", map[string]any{}, 200)
 	connectorNative(t, f, "GET", path, bearer, f.sender, "", nil, 401)
+}
+
+// The callback can finish after the HTTP server's ordinary write deadline.
+// The caller must still receive the subscription it just created.
+func TestRemoteConnectorSlowEventVerification(t *testing.T) {
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(connectorWriteTimeout + 100*time.Millisecond)
+		_, _ = io.Copy(w, r.Body) // Echo the verification challenge.
+	}))
+	t.Cleanup(receiver.Close)
+	mcpadapter.UseTestEventCallbacks(receiver.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+	f, service, _, _, _ := connectorFixture(t)
+	if err := f.store.EnsureConnectorEventsSchema(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	bearer := core.NewID("synthetic")
+	connectorGrant(t, f, bearer, f.recipient, "slow-events", []string{"read"}, http.StatusOK)
+	secret := "whsec_" + base64.StdEncoding.EncodeToString(make([]byte, 32))
+	body := `{"jsonrpc":"2.0","id":7,"method":"events/subscribe","params":{
+		"name":"worker.attention","arguments":{"project":"` + f.project + `"},
+		"delivery":{"mode":"webhook","url":"` + receiver.URL + `/cb","secret":"` + secret + `"}}}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, service.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	client := http.Client{Transport: connectorTestTransport{next: service.Client().Transport, token: bearer}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		ID     int
+		Result struct{ ID string }
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil || resp.StatusCode != http.StatusOK || reply.ID != 7 || !strings.HasPrefix(reply.Result.ID, "sub_") {
+		t.Fatalf("delayed subscription response: status %d, reply %+v, error %v", resp.StatusCode, reply, err)
+	}
 }
 
 func TestRemoteConnectorHTTPAdmission(t *testing.T) {

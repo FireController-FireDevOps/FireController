@@ -77,7 +77,7 @@ Validate the canonical Host at the trusted proxy and application boundary, and v
 
 ### Local transport limits
 
-The 110-second request deadline starts before authentication. Project selection and service setup use the same clock as the [quiet wait](agent-client.md#quiet-asynchronous-waiting) and final read. Tool execution leaves two seconds for a fresh access check and ten seconds for delivery. Response writes and flushes share the original deadline.
+The 110-second request deadline starts before authentication. Project selection and service setup use the same clock as the [quiet wait](agent-client.md#quiet-asynchronous-waiting) and final read. Tool execution leaves two seconds for a fresh access check and ten seconds for delivery. Response writes and flushes share the original deadline. This also covers event subscriptions, so the server can return the subscription ID when callback verification takes longer than the ordinary HTTP write timeout.
 
 The endpoint admits 32 concurrent HTTP requests and eight concurrent tool calls with extended wait budgets. Each POST accepts one JSON-RPC object up to 2 MiB plus 16 KiB. The application accepts its canonical Origin and additional exact HTTPS origins configured by repeated `--remote-mcp-allowed-origin` flags. Clients that omit Origin remain eligible. The pinned SDK advertises 2026-07-28, 2025-11-25, 2025-06-18, and 2025-03-26; discovery and tool execution are qualified locally with 2026-07-28 and 2025-11-25.
 

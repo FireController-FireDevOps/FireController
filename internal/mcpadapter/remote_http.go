@@ -189,15 +189,16 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		if !ok {
 			return
 		}
-		if strings.HasPrefix(method, "events/") {
-			remote.events.serveEvents(w, ctx, method, body, token)
-			return
-		}
 		// Replace the ordinary server write timeout with bounded writes
 		// inside this request's deadline (privateRemoteResponse).
 		deadline, _ := ctx.Deadline()
 		controller := http.NewResponseController(w)
 		if err := controller.SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return
+		}
+		response := privateRemoteResponse{w, deadline}
+		if strings.HasPrefix(method, "events/") {
+			remote.events.serveEvents(response, ctx, method, body, token)
 			return
 		}
 		request := &connectorRequest{
@@ -214,10 +215,10 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		if method == "initialize" || method == "server/discover" {
 			capture := &capabilityWriter{header: http.Header{}}
 			streamable.ServeHTTP(privateRemoteResponse{capture, deadline}, r)
-			capture.finish(privateRemoteResponse{w, deadline})
+			capture.finish(response)
 			return
 		}
-		streamable.ServeHTTP(privateRemoteResponse{w, deadline}, r)
+		streamable.ServeHTTP(response, r)
 	})
 	return handler, remote.pool.Close, nil
 }
