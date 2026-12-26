@@ -212,7 +212,7 @@ func (scan issueScan) reconcile(ctx context.Context, tx *sql.Tx, now time.Time, 
 	if err = retireOwnedEscalations(ctx, tx, ops, at); err != nil {
 		return err
 	}
-	var verifiedIdle []string
+	var verifiedReviews []string
 	var verifiedJobAttention []string
 	for _, f := range findings {
 		if !f.ok {
@@ -240,8 +240,8 @@ func (scan issueScan) reconcile(ctx context.Context, tx *sql.Tx, now time.Time, 
 			} else {
 				present[o.subject] = true
 			}
-			if isReviewIdle(o.kind, o.subject) {
-				verifiedIdle = append(verifiedIdle, o.subject)
+			if o.kind == reviewIdleKind {
+				verifiedReviews = append(verifiedReviews, o.subject)
 			}
 			if o.kind == jobQuietKind || o.kind == workerStartupKind {
 				verifiedJobAttention = append(verifiedJobAttention, o.subject)
@@ -277,7 +277,7 @@ func (scan issueScan) reconcile(ctx context.Context, tx *sql.Tx, now time.Time, 
 			}
 		}
 	}
-	return remind(ctx, tx, ops, now, verifiedIdle, verifiedJobAttention)
+	return remind(ctx, tx, ops, now, verifiedReviews, verifiedJobAttention)
 }
 
 // issueScan belongs to one monitor pass. A detector and the writer
@@ -569,8 +569,8 @@ func ownerNoticeBody(issue Issue, key string, now time.Time) string {
 }
 
 // remind sends due first notices, reminders and escalations.
-func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedIdle []string, verifiedJobAttention ...[]string) error {
-	if err := remindOwners(ctx, tx, ops, now, verifiedIdle, verifiedJobAttention...); err != nil {
+func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedReviews []string, verifiedJobAttention ...[]string) error {
+	if err := remindOwners(ctx, tx, ops, now, verifiedReviews, verifiedJobAttention...); err != nil {
 		return err
 	}
 	if len(ops.workers) == 0 {
@@ -618,11 +618,11 @@ func remind(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verif
 
 // remindOwners runs the owned-condition schedule. A reminder counter only
 // grows while its condition stays open, so each notice key is used once.
-func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedIdle []string, verifiedJobAttention ...[]string) error {
+func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time, verifiedReviews []string, verifiedJobAttention ...[]string) error {
 	// A bounded/uncertain monitor pass retains the row silently. Repeated
 	// notices require affirmative debt and owner proof from this very
 	// reconciliation, not merely an old open row.
-	idleKeys, err := json.Marshal(verifiedIdle)
+	reviewKeys, err := json.Marshal(verifiedReviews)
 	if err != nil {
 		return err
 	}
@@ -637,10 +637,9 @@ func remindOwners(ctx context.Context, tx *sql.Tx, ops operators, now time.Time,
 	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND recipient<>'' AND (notified_at=''
  OR reminders=0 AND max(notified_at,last_reminder_at)<=? OR reminders>0 AND max(notified_at,last_reminder_at)<=?)
  AND (kind<>'job_blocked' OR NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=instance_health_issues.project_id))
- AND (kind<>'review_blocked' OR subject NOT LIKE 'owner-idle PR #%'
- OR subject IN (SELECT value FROM json_each(?)))
+ AND (kind<>'review_blocked' OR subject IN (SELECT value FROM json_each(?)))
  AND (kind NOT IN ('job_quiet','worker_startup_missing') OR subject IN (SELECT value FROM json_each(?))) ORDER BY first_seen_at LIMIT 500`,
-		stamp(now.Add(-ownerReminderFloor)), stamp(now.Add(-ownerReminderFloor)), string(idleKeys), string(jobKeys))
+		stamp(now.Add(-ownerReminderFloor)), stamp(now.Add(-ownerReminderFloor)), string(reviewKeys), string(jobKeys))
 	if err != nil {
 		return err
 	}

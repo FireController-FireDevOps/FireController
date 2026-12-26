@@ -866,8 +866,16 @@ func TestBlockedReviewRemindsOnlyTheOwner(t *testing.T) {
 	if count(owner, "reminder") != 0 {
 		t.Fatal("reminded before an hour")
 	}
+	// These old holds are all due, but have recovered. The last is
+	// outside this pass's 24 rows. Only the current decision warrants a reminder.
+	if _, err := f.store.DB().Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<25)
+        INSERT INTO instance_health_issues(id,kind,subject,severity,state,first_seen_at,last_seen_at,occurrences,detail,
+        resolved_at,resolution_note,notified_at,reminders,last_reminder_at,last_push_at,clear_pushed_at,project_id,recipient)
+        SELECT printf('health_issue_%032x',i),'review_blocked',printf('z #%d aaaaaaaaaaaa parent_moved',i),'warning','open',?1,?1,1,'old hold','','',?1,0,'','','',?2,?3 FROM n`, start.Format(time.RFC3339Nano), f.other, owner); err != nil {
+		t.Fatal(err)
+	}
 	step(61 * time.Minute)
-	if count(owner, "still blocked after") != 1 {
+	if count(owner, "still blocked after") != 1 || count(owner, "old hold") != 0 {
 		t.Fatal("no one-hour reminder", pending(t, f.store, owner))
 	}
 	step(4 * time.Hour)

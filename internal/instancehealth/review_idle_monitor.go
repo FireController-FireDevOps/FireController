@@ -19,10 +19,6 @@ const reviewIdlePrefix = "owner-idle PR #"
 // subject "unowned <project> #<pr>".
 const reviewUnownedPrefix = "unowned "
 
-func isReviewIdle(kind, subject string) bool {
-	return kind == reviewIdleKind && strings.HasPrefix(subject, reviewIdlePrefix)
-}
-
 // reviewIdleRef finds the PR an owner-idle or unowned row is about. A row in
 // any other subject shape is not a current episode and is left to clear.
 func reviewIdleRef(issue Issue) (ref reviewIdleCursor, ok bool) {
