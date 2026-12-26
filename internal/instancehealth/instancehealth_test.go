@@ -569,12 +569,16 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	if _, err := f.store.DB().Exec(`UPDATE review_operations SET channel='cli' WHERE id='op-quota'`); err != nil {
 		t.Fatal(err)
 	}
-	m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
-		return backuphealth.LocalRecord{}, nil
-	}})
 	check := func() map[string]bool {
 		t.Helper()
-		_ = m.Check(t.Context())
+		// The eight eligible holds fill a discovery page exactly. Start at
+		// the first page so each assertion sees this fixture's latest change.
+		m := instancehealth.New(f.store, instancehealth.Config{DataDir: f.dir, LocalBackup: func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error) {
+			return backuphealth.LocalRecord{}, nil
+		}})
+		if err := m.Check(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		open := map[string]bool{}
 		for name, issue := range issues(t, f.store) {
 			if issue.Kind == "stuck_review_operation" && strings.HasSuffix(name, "/open") {
