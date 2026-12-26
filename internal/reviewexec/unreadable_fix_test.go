@@ -346,3 +346,25 @@ func TestUnreadableReportClearsOnlyWhatIsClean(t *testing.T) {
 		t.Fatal("a PR with a recent unreadable record was cleared", n)
 	}
 }
+
+func TestDamagedPreparingReviewEndsItsWorkspaceAttemptWhenRequeued(t *testing.T) {
+	f := attemptProjectionFixture(t, true)
+	a := f.start(t, attemptProject, f.enqueue(t, attemptProject, "unsent", "cli", 2, 1))
+	if _, shown := projectedAttempt(t, f, a); shown.State != "preparing" {
+		t.Fatal(shown)
+	}
+	fixFixture{f}.damage(t, `UPDATE review_execution_attempts SET revision=-1 WHERE id=?`, a.ID)
+	holds, err := f.e.RecordHolds(t.Context(), attemptProject)
+	if err != nil || len(holds) != 1 || !holds[0].settles {
+		t.Fatal(holds, err)
+	}
+	if ended, err := f.e.endByItself(t.Context(), holds[0]); !ended || err != nil {
+		t.Fatal(ended, err)
+	}
+	if attemptCount(t, f.store, `SELECT count(*) FROM review_operations WHERE id=? AND state='queued' AND attempt_id=''`, a.OperationID) != 1 {
+		t.Fatal("unsent operation not returned")
+	}
+	if _, shown := projectedAttempt(t, f, a); shown.State != "cancelled" || shown.FinishedAt == "" {
+		t.Fatal(shown)
+	}
+}

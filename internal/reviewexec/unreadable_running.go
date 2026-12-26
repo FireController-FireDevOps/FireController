@@ -302,6 +302,7 @@ func (e *Engine) endUnreadableReview(ctx context.Context, tx *sql.Tx, f recordFi
 	if _, err := tx.ExecContext(ctx, `UPDATE review_execution_attempts SET state='cancelled',revision=CASE WHEN typeof(revision)='integer' THEN revision+1 ELSE revision END WHERE id=?`, attempt); err != nil {
 		return err
 	}
+	endedAttempt := attempt
 	state, reason := "cancelled", unreadableWithdrawnReason
 	if preparing {
 		sent, err := possiblySent(ctx, tx, hold.OperationID)
@@ -322,7 +323,7 @@ func (e *Engine) endUnreadableReview(ctx context.Context, tx *sql.Tx, f recordFi
 		return err
 	}
 	// The website's own copy of the review would otherwise run forever.
-	if refused, err := unlessRefused(ctx, tx, func() error { return anyRefusal(publishEndedAttempt(ctx, tx, hold, attempt, actor, worker, at)) }); err != nil {
+	if refused, err := unlessRefused(ctx, tx, func() error { return anyRefusal(publishEndedAttempt(ctx, tx, hold, endedAttempt, actor, worker, at)) }); err != nil {
 		return err
 	} else if refused != nil {
 		slog.WarnContext(ctx, "Ended review not shown as ended", "project_id", hold.ProjectID, "operation_id", hold.OperationID)
