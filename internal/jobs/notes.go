@@ -413,6 +413,7 @@ func compactNote(n note) noteSummary {
 		for !utf8.ValidString(preview) {
 			preview = preview[:len(preview)-1]
 		}
+		preview = strings.Clone(preview)
 	}
 	return noteSummary{ID: n.ID, ProjectID: n.ProjectID, Revision: n.Revision, WorkerID: n.WorkerID, JobID: n.JobID, Phase: n.Phase, Kind: n.Kind, Status: n.Status, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt, BodyPreview: preview, BodyTruncated: len(preview) != len(n.Body)}
 }
@@ -562,29 +563,23 @@ func readNotePage(ctx context.Context, tx *sql.Tx, store *core.Store, scope core
 	if err != nil {
 		return result, err
 	}
-	values := make([]note, 0, limit)
+	defer rows.Close()
 	for rows.Next() {
 		n, err := scanNote(rows)
 		if err != nil {
-			rows.Close()
 			return result, err
 		}
-		if len(values) == limit {
+		if len(result.Items) == limit {
 			result.HasMore = true
 			break
 		}
-		values = append(values, n)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return result, err
-	}
-	for _, n := range values {
 		result.Items = append(result.Items, compactNote(n))
 	}
+	if err := rows.Err(); err != nil {
+		return result, err
+	}
 	if result.HasMore {
-		last := values[len(values)-1]
+		last := result.Items[len(result.Items)-1]
 		data, _ := json.Marshal(notePosition{CreatedAt: last.CreatedAt, ID: last.ID})
 		result.Cursor = store.Cursor(scope, filterKey, string(data))
 	}
