@@ -212,6 +212,7 @@ func (s *Store) authenticate(r *http.Request) (Scope, error) {
 	if scope.ProjectID, err = s.resolveRequestProjectID(r, scope.ProjectID); err != nil {
 		return Scope{}, err
 	}
+	s.observeCredential(credential.id)
 	return scope, nil
 }
 

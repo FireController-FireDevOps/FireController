@@ -170,6 +170,8 @@ type projectCredential struct {
 	Permissions []string `json:"permissions"`
 	WorkerIDs   []string `json:"worker_ids,omitempty"`
 	OAuthClient string   `json:"oauth_client,omitempty"`
+	CreatedAt   string   `json:"created_at,omitempty"`
+	LastUsedAt  string   `json:"last_used_at,omitempty"`
 	Yours       bool     `json:"yours,omitempty"`
 	// OtherProjects lists the handles of this credential's other projects
 	// that the caller can also read, to tell credentials apart.
@@ -225,10 +227,11 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 		if id != "" {
 			afterID = ""
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT c.id,g.can_read,g.can_write,g.can_manage,
+		rows, err := tx.QueryContext(ctx, `SELECT c.id,COALESCE(d.created_at,''),COALESCE(d.last_used_at,''),g.can_read,g.can_write,g.can_manage,
 			EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id),`+client+`,
 			COALESCE((SELECT l.label FROM credential_labels l WHERE l.credential_id=c.id),'')
 			FROM grants g JOIN credentials c ON c.id=g.credential_id
+			LEFT JOIN credential_dates d ON d.credential_id=c.id
 			WHERE g.project_id=? AND c.is_admin=0 AND c.revoked=0 AND g.can_read=1 AND c.id>? AND (?='' OR c.id=?) ORDER BY c.id LIMIT ?`, scope.ProjectID, afterID, id, id, listSize+1)
 		if err != nil {
 			return err
@@ -237,7 +240,7 @@ func (a *api) listCredentials(w http.ResponseWriter, r *http.Request) {
 			var item projectCredential
 			var read, write, manage int
 			var connector bool
-			if err = rows.Scan(&item.ID, &read, &write, &manage, &connector, &item.OAuthClient, &item.Label); err != nil {
+			if err = rows.Scan(&item.ID, &item.CreatedAt, &item.LastUsedAt, &read, &write, &manage, &connector, &item.OAuthClient, &item.Label); err != nil {
 				rows.Close()
 				return err
 			}

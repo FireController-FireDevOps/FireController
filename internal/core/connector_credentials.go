@@ -190,7 +190,7 @@ func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAcc
 	// Mode and active grants share one read snapshot. Counting historical bindings
 	// separately from filtering active grants prevents implicit legacy fallback.
 	match, args := credentialMatch(bearerHash(token))
-	rows, err := s.db.QueryContext(ctx, `SELECT b.project_id,w.id,g.can_write,g.can_manage,
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,b.project_id,w.id,g.can_write,g.can_manage,
 		(SELECT count(DISTINCT all_bindings.project_id) FROM connector_credentials all_bindings WHERE all_bindings.credential_id=c.id)
 		FROM credentials c JOIN connector_credentials b ON b.credential_id=c.id
 		JOIN grants g ON g.credential_id=b.credential_id AND g.project_id=b.project_id
@@ -202,12 +202,13 @@ func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAcc
 		return ConnectorAccess{}, storageError(err)
 	}
 	defer rows.Close()
+	var credentialID string
 	var access ConnectorAccess
 	for rows.Next() {
 		var project, worker string
 		var write, manage bool
 		var total int
-		if err := rows.Scan(&project, &worker, &write, &manage, &total); err != nil {
+		if err := rows.Scan(&credentialID, &project, &worker, &write, &manage, &total); err != nil {
 			return ConnectorAccess{}, storageError(err)
 		}
 		if n := len(access.Bindings); n == 0 || access.Bindings[n-1].ProjectID != project {
@@ -230,5 +231,6 @@ func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAcc
 			access.MultiWorker = true
 		}
 	}
+	s.observeCredential(credentialID)
 	return access, nil
 }

@@ -40,6 +40,10 @@ For a release that changes a policy field or a required response field, also qua
 
 Once a build puts reviews stopped by CodeRabbit's chat limit back in the queue, don't go back past `166980010` ("Hold every Hosted request while CodeRabbit's chat limit lasts"). Those reviews leave stopped attempts that no longer belong to their request, and earlier builds can't read them. For the same reason `166980010` must be live, in its own deploy, before the build that requeues them.
 
+#### Going back from credential labels schema two
+
+To return to batch 40, stop the service and take a safety copy as in steps 1–3 below, substituting [undo_credential_dates.sql](../internal/core/testdata/undo_credential_dates.sql) and `schema:credential_labels`. Version 1 needs no undo. For version 2, use the same exclusive lock and `sqlite3 -bail` procedure in step 4 with that script. This drops only the two dates and their recording trigger. All credentials, grants and labels remain. Check version 1 and `PRAGMA quick_check` before restarting the older image and matching helper. Keep the safety copy if the date history is needed.
+
 #### Going back from reviews schema fifteen
 
 Reviews schema fifteen stores each repeated pull summary once ([why](review-history-growth.md)). An older release refuses to open that database, so run [the undo script](../internal/reviews/testdata/undo_pull_texts.sql) before starting one. It puts every summary back where it was, whether or not the old rows had finished moving, and keeps everything written since the upgrade. On a copy on the managed host, the safety copy took 42 s, the undo 6 s and the check 14 s. Prefer a forward fix if the service still works.

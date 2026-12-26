@@ -84,6 +84,8 @@ type ProjectCredential struct {
 	Permissions         []string `json:"permissions"`
 	WorkerIDs           []string `json:"worker_ids,omitempty"`
 	OAuthClient         string   `json:"oauth_client,omitempty"`
+	CreatedAt           string   `json:"created_at,omitempty"`
+	LastUsedAt          string   `json:"last_used_at,omitempty"`
 	Yours               bool     `json:"yours,omitempty"`
 	OtherProjects       []string `json:"other_projects,omitempty"`
 	OtherProjectsCursor string   `json:"other_projects_cursor,omitempty"`

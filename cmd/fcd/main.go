@@ -282,7 +282,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 			return err
 		}
 		var openErr error
-		store, openErr = openGuardedDaemonStore(ctx, *dataDir, storeOption)
+		store, openErr = openGuardedDaemonStore(ctx, *dataDir, storeOption, core.WithCredentialTracking())
 		if openErr != nil {
 			return openErr
 		}

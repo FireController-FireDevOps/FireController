@@ -72,7 +72,7 @@ export function CredentialsPanel() {
         <h3>Access</h3>
         <p>
           Logins and connectors that can reach this project. Revoking removes access here only; their other projects
-          keep working.
+          keep working. Last use covers all projects and updates about once an hour.
         </p>
         <ReadState error={query.error} loading={query.isPending} empty={query.data?.length === 0}>
           <ul className="credential-list">
@@ -129,6 +129,26 @@ function CredentialRow({ item, names }: { item: ProjectCredential; names: Map<st
         {item.yours && <span className="setting-changed">This is you</span>}
         <p>
           <CredentialFacts item={item} names={names} />
+        </p>
+        <p className="credential-dates">
+          <DetailJoin
+            parts={[
+              item.created_at ? (
+                <span>
+                  Created <RelativeTime value={item.created_at} />
+                </span>
+              ) : (
+                'Creation date unknown'
+              ),
+              item.last_used_at ? (
+                <span>
+                  Last used <RelativeTime value={item.last_used_at} />
+                </span>
+              ) : (
+                'Last use unknown'
+              ),
+            ]}
+          />
         </p>
         <code>{item.id}</code>
       </div>

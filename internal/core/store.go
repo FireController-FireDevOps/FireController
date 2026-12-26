@@ -27,6 +27,7 @@ const SchemaVersion = 7
 type OpenOption func(*storeOptions) error
 
 type storeOptions struct {
+	trackCredentialDates   bool
 	schemaMigrationTimeout time.Duration
 }
 
@@ -54,6 +55,9 @@ type Store struct {
 	eventCount       int
 	principalWaiters map[string]int
 	workerContact    workerContactState
+	credentialUses   chan credentialUse
+	stopCredentials  context.CancelFunc
+	credentialDone   chan struct{}
 	readerPool       readerPoolReport
 	changes          changeWatch
 	dataDir          string
@@ -65,6 +69,10 @@ type Store struct {
 func (s *Store) InstanceID() string { return s.instanceID }
 func (s *Store) DB() *sql.DB        { return s.db }
 func (s *Store) Close() error {
+	if s.stopCredentials != nil {
+		s.stopCredentials()
+		<-s.credentialDone
+	}
 	s.closeWorkerContact()
 	return errors.Join(s.changes.close(), s.db.Close(), s.writer.Close())
 }
@@ -153,11 +161,18 @@ func Open(ctx context.Context, dataDir string, options ...OpenOption) (*Store, e
 		return nil, storageError(err)
 	}
 	s.readerPool.observe(s.db, time.Now())
-	for _, domain := range []string{"project_handles", "project_management", "worker_retirements", "project_archives", "credential_labels", "project_watched_branches"} {
+	for _, domain := range []string{"project_handles", "project_management", "worker_retirements", "project_archives", "project_watched_branches"} {
 		if err = s.EnsureSchema(ctx, domain); err != nil {
 			_ = s.Close()
 			return nil, err
 		}
+	}
+	if err = s.EnsureSchema(ctx, "credential_labels", []string{credentialDatesTable, credentialCreatedTrigger}); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
+	if configuration.trackCredentialDates {
+		s.trackCredentials()
 	}
 	s.dataDir = filepath.Dir(absolute)
 	return s, nil

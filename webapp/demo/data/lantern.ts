@@ -778,6 +778,8 @@ export const lantern: DemoProject = {
       items: [
         {
           id: 'credential_robin',
+          created_at: ago(30 * days),
+          last_used_at: ago(20),
           label: 'Robin’s laptop',
           kind: 'personal',
           permissions: ['read', 'write', 'manage'],
@@ -785,6 +787,7 @@ export const lantern: DemoProject = {
         },
         {
           id: 'credential_agents',
+          last_used_at: ago(4 * hours),
           label: 'Agents',
           kind: 'connector',
           permissions: ['read', 'write'],

@@ -327,6 +327,9 @@ h3 + .operator-setting {
   color: var(--fc-surface_muted, #666874);
   font-size: var(--text-m);
 }
+.credential-dates > span {
+  display: inline-block;
+}
 .credential-list code {
   color: var(--fc-surface_muted, #666874);
   font-size: var(--text-s);

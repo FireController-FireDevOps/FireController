@@ -83,6 +83,11 @@ func TestManagerProjectLifecycle(t *testing.T) {
 	require(t, request(f.handler, "POST", add, manager, "a2", "", `{"permissions":["read"],"worker_ids":["*"]}`), 409)
 	require(t, request(f.handler, "POST", "/api/v1/projects/"+project+"/jobs", connector, "j1", overseer, `{"title":"hello"}`), 201)
 	listed := require(t, request(f.handler, "GET", "/api/v1/projects/"+project+"/credentials", manager, "", "", ""), 200)["items"].([]any)
+	for _, row := range listed {
+		if created, _ := row.(map[string]any)["created_at"].(string); created == "" {
+			t.Fatal("missing creation time")
+		}
+	}
 	if len(listed) != 2 {
 		t.Fatalf("credentials: %v", listed)
 	}

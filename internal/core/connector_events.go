@@ -66,6 +66,7 @@ func (s *Store) ConnectorEventTarget(ctx context.Context, token, project, worker
 	if !slices.Contains(binding.Workers, worker) {
 		return ConnectorEventTarget{}, Fail("forbidden", "The connector does not grant that worker.", http.StatusForbidden)
 	}
+	s.observeCredential(credential.id)
 	return ConnectorEventTarget{CredentialID: credential.id, PrincipalID: credential.principal, ProjectID: projectID, WorkerID: worker}, nil
 }
 
