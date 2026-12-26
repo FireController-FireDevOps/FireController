@@ -1,6 +1,8 @@
 package core_test
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -70,5 +72,37 @@ func TestConnectorSubscriptionRefreshRetainsDeliveryProgress(t *testing.T) {
 		if got.After != cursor || !got.LastReminderAt.Equal(reminder) || !got.ExpiresAt.Equal(sub.ExpiresAt) {
 			t.Fatalf("%s progress: cursor=%d reminder=%s expiry=%s", check.source, got.After, got.LastReminderAt, got.ExpiresAt)
 		}
+	}
+}
+
+func TestConnectorSubscriptionLimitAtCommitAllowsRefresh(t *testing.T) {
+	f := newAdmissionFixture(t)
+	ctx := t.Context()
+	if err := f.store.EnsureConnectorEventsSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sub := core.ConnectorEventSubscription{ProjectID: f.project, WorkerID: f.worker, Name: "worker.attention", Arguments: "{}"}
+	if err := f.store.DB().QueryRowContext(ctx, "SELECT id,principal_id FROM credentials WHERE is_admin=1").Scan(&sub.CredentialID, &sub.PrincipalID); err != nil {
+		t.Fatal(err)
+	}
+	save := func(i int) error {
+		sub.ID = fmt.Sprintf("sub_%d", i)
+		sub.CallbackURL = fmt.Sprintf("https://fixture.invalid/%d", i)
+		_, err := f.store.SaveConnectorEventSubscription(ctx, sub)
+		return err
+	}
+	for i := range 8 {
+		if err := save(i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two callers that had both counted seven now compete for the last
+	// slot. Only the first write can create a new subscription.
+	var failure *core.Error
+	if err := save(8); !errors.As(err, &failure) || failure.Code != "validation_failed" {
+		t.Fatalf("ninth subscription returned %v", err)
+	}
+	if err := save(0); err != nil {
+		t.Fatalf("refresh at capacity: %v", err)
 	}
 }

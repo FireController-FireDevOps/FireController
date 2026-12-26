@@ -39,7 +39,6 @@ const (
 	eventDefaultTTL           = 7 * 24 * time.Hour
 	eventMaxTTL               = 30 * 24 * time.Hour
 	eventMinTTL               = time.Hour
-	eventSubscriptionsPerKey  = 8
 	eventPausedRecheck        = time.Minute
 	eventVerificationTTL      = 24 * time.Hour
 	eventVerificationLimit    = 1024
@@ -234,19 +233,8 @@ func (d *eventDispatcher) subscribe(ctx context.Context, raw json.RawMessage, to
 		return nil, eventTargetFailure(err)
 	}
 	id := subscriptionID(target, params.Delivery.URL)
-	existing, err := d.store.ConnectorEventSubscriptions(ctx)
-	if err != nil {
+	if err := d.store.CheckConnectorEventCapacity(ctx, target.CredentialID, id); err != nil {
 		return nil, eventTargetFailure(err)
-	}
-	owned, present := 0, false
-	for _, sub := range existing {
-		if sub.CredentialID == target.CredentialID {
-			owned++
-		}
-		present = present || sub.ID == id
-	}
-	if !present && owned >= eventSubscriptionsPerKey {
-		return nil, invalidEventParams("This connector already has the maximum number of event subscriptions; unsubscribe one first.")
 	}
 	if err := d.verify(ctx, target.CredentialID, params.Delivery.URL, params.Delivery.Secret, id); err != nil {
 		return nil, &rpcError{code: -32015, message: "The callback endpoint failed verification.", data: map[string]string{"reason": err.Error()}}

@@ -102,6 +102,26 @@ func scanSubscription(row interface{ Scan(...any) error }) (ConnectorEventSubscr
 	return sub, err
 }
 
+// CheckConnectorEventCapacity avoids a callback challenge if a new
+// subscription cannot fit. A refresh still works at the limit.
+func (s *Store) CheckConnectorEventCapacity(ctx context.Context, credential, id string) error {
+	return checkConnectorEventCapacity(ctx, s.db, credential, id)
+}
+
+func checkConnectorEventCapacity(ctx context.Context, q querier, credential, id string) error {
+	var count int
+	var present bool
+	err := q.QueryRowContext(ctx, `SELECT count(*),coalesce(max(id=?),0)
+		FROM connector_event_subscriptions WHERE credential_id=?`, id, credential).Scan(&count, &present)
+	if err != nil {
+		return storageError(err)
+	}
+	if !present && count >= 8 {
+		return Fail("validation_failed", "This connector already has the maximum number of event subscriptions; unsubscribe one first.", http.StatusBadRequest)
+	}
+	return nil
+}
+
 // SaveConnectorEventSubscription creates or refreshes a subscription. A new
 // subscription starts at the project's current event head, so it never
 // delivers history. A refresh keeps the delivery position; a changed secret
@@ -113,6 +133,10 @@ func (s *Store) SaveConnectorEventSubscription(ctx context.Context, sub Connecto
 		current, err := scanSubscription(tx.QueryRowContext(ctx, `SELECT `+subscriptionColumns+` FROM connector_event_subscriptions s JOIN credentials c ON c.id=s.credential_id WHERE s.id=?`, sub.ID))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			// A concurrent subscription may have used the last slot during verification.
+			if err := checkConnectorEventCapacity(ctx, tx, sub.CredentialID, sub.ID); err != nil {
+				return err
+			}
 			if err := tx.QueryRowContext(ctx, "SELECT coalesce(max(sequence),0) FROM events WHERE project_id=?", sub.ProjectID).Scan(&sub.After); err != nil {
 				return err
 			}
