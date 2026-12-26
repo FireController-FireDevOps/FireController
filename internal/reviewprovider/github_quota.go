@@ -135,6 +135,22 @@ func quotaNumber(header http.Header, name string) int64 {
 
 func (q *GitHubQuota) observe(ctx context.Context, now time.Time, path string, response *http.Response, conditional, gated bool) {
 	recordGitHubAnswer(now, path, response, gated)
+	var header http.Header
+	var status int
+	if response != nil {
+		header, status = response.Header, response.StatusCode
+	}
+	remaining := quotaNumber(header, "X-RateLimit-Remaining")
+	// Health records proven provider refusals even when this adapter has no
+	// credential-scoped quota telemetry. It never establishes a local gate.
+	var primaryCoreTiming RetryTimingEvidence
+	if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && remaining == 0 && len(header.Values("X-RateLimit-Resource")) == 1 && header.Get("X-RateLimit-Resource") == "core" {
+		timing := sourceRetryTiming(header, now)
+		if timing.State == "proven" && timing.NotBefore.After(now) {
+			primaryCoreTiming = timing
+			recordCoreLimit(timing)
+		}
+	}
 	if q == nil {
 		return
 	}
@@ -143,13 +159,9 @@ func (q *GitHubQuota) observe(ctx context.Context, now time.Time, path string, r
 		caller = "other"
 	}
 	key := githubQuotaKey{caller, observedGitHubEndpoint(ctx, path), "unknown"}
-	var header http.Header
-	var status int
 	if response != nil {
-		header, status = response.Header, response.StatusCode
 		key.resource = githubQuotaResource(header)
 	}
-	remaining := quotaNumber(header, "X-RateLimit-Remaining")
 	reset := quotaNumber(header, "X-RateLimit-Reset")
 	retryAfter := quotaNumber(header, "Retry-After")
 	if retryAfter < 0 {
@@ -162,12 +174,8 @@ func (q *GitHubQuota) observe(ctx context.Context, now time.Time, path string, r
 	q.mu.Lock()
 	// Only an unambiguous primary-core refusal establishes this floor. A
 	// successful concurrent request must not erase an unexpired refusal.
-	if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && remaining == 0 && len(header.Values("X-RateLimit-Resource")) == 1 && header.Get("X-RateLimit-Resource") == "core" {
-		timing := sourceRetryTiming(header, now)
-		if timing.State == "proven" && timing.NotBefore.After(now) && timing.NotBefore.After(q.coreFloor.NotBefore) {
-			q.coreFloor = timing
-			recordCoreLimit(timing)
-		}
+	if primaryCoreTiming.State == "proven" && primaryCoreTiming.NotBefore.After(q.coreFloor.NotBefore) {
+		q.coreFloor = primaryCoreTiming
 	}
 	previousEnd := q.next
 	if q.next.IsZero() || !now.Before(q.next) {
@@ -250,7 +258,18 @@ func recordCoreLimit(timing RetryTimingEvidence) {
 	coreLimit.Lock()
 	defer coreLimit.Unlock()
 	if !coreLimit.until.After(timing.ObservedAt) {
-		coreLimit.since = timing.ObservedAt // A new episode.
+		// A separate later episode replaces the previous interval.
+		coreLimit.since, coreLimit.until = timing.ObservedAt, timing.NotBefore
+		return
+	}
+	// A delayed observation of a disjoint older episode cannot alter the
+	// current one. Concurrent observations with overlapping intervals may
+	// arrive in either order; retain the earliest start and latest reset.
+	if !timing.NotBefore.After(coreLimit.since) {
+		return
+	}
+	if timing.ObservedAt.Before(coreLimit.since) {
+		coreLimit.since = timing.ObservedAt
 	}
 	if timing.NotBefore.After(coreLimit.until) {
 		coreLimit.until = timing.NotBefore
