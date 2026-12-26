@@ -227,7 +227,7 @@ func hostedFindingLocation(f HostedFinding) string {
 // counts and attribution facts keep an import incomplete.
 func requireLayoutTolerated(t *testing.T, got HostedFindingInventory) {
 	t.Helper()
-	if !got.Complete {
+	if !got.Complete || len(got.Findings) == 0 {
 		t.Fatalf("layout-only change made the import incomplete: %s/%s", got.Reason, got.Publication.Reason)
 	}
 	for _, finding := range got.Findings {
