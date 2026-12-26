@@ -8,8 +8,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var ValidateImportSnapshotForTest = validateImportSnapshot
-
 func TestImportSQLProjectionsDoNotReturnOversizeBodies(t *testing.T) {
 	ctx := t.Context()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -44,18 +42,14 @@ CREATE TABLE project_map_entry_history(project_id,entry_id,revision,state_json,a
 				t.Fatal(err)
 			}
 		}
-		for _, rev := range []int64{0, 1} {
-			var raw sql.NullString
-			var rowRevision int64
-			var actor, worker, stamp string
-			err := importRecordRow(ctx, tx, "p", tc.key, rev).Scan(&rowRevision, &raw, &actor, &worker, &stamp)
-			if err != nil || rowRevision != 1 || raw.Valid != tc.visible || (raw.Valid && raw.String != tc.importBody) {
-				t.Fatalf("import projection %s revision %d: row=%d visible=%t bytes=%d err=%v", tc.key, rev, rowRevision, raw.Valid, len(raw.String), err)
-			}
-		}
 		var raw sql.NullString
-		var actor string
-		err := importCapturedEntryRow(ctx, tx, "p", tc.key, 1).Scan(&raw, &actor)
+		var rowRevision int64
+		var actor, worker, stamp string
+		err := importRecordRow(ctx, tx, "p", tc.key).Scan(&rowRevision, &raw, &actor, &worker, &stamp)
+		if err != nil || rowRevision != 1 || raw.Valid != tc.visible || (raw.Valid && raw.String != tc.importBody) {
+			t.Fatalf("import projection %s: row=%d visible=%t bytes=%d err=%v", tc.key, rowRevision, raw.Valid, len(raw.String), err)
+		}
+		err = importCapturedEntryRow(ctx, tx, "p", tc.key, 1).Scan(&raw, &actor)
 		if err != nil || actor != "actor" || raw.Valid != tc.visible || (raw.Valid && raw.String != tc.entryBody) {
 			t.Fatalf("captured entry projection %s: visible=%t bytes=%d err=%v", tc.key, raw.Valid, len(raw.String), err)
 		}

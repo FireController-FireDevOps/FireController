@@ -13,9 +13,7 @@ var discoveryGroups = map[string]string{
 	"jobs":                      "create list assigned status read revision log history progress-history summary summary-set checklist checklist-set checklist-item checklist-history ask question file-add file-read file-remove primary primary-set primary-clear primary-history workstream workstream-set workstream-history update changes",
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",
-	"map":                       "overview list read history revision create replace update import-preview import-apply import-read import-history import-revision",
-	"items":                     "list read history revision create set link unlink upsert",
-	"milestones":                "list read history revision create set",
+	"map":                       "overview list read history revision create replace update",
 	"presentation":              "read history revision replace",
 	"publication":               "read preview prepare apply unpublish",
 	"settings":                  "list get set reset history",
@@ -23,8 +21,6 @@ var discoveryGroups = map[string]string{
 	"health":                    "list read stuck backups computers phone-alerts resolve settings test-push report",
 	"clients":                   "status update prune auto-update",
 	"search":                    "all jobs notes findings",
-	"history":                   "collect collection pages export-page resume cancel",
-	"import":                    "state preview apply",
 	"reviews":                   "following follow unfollow policy execution execution-configure attempt-settle hosted-recover hosted-release ci-pass record-holds record-fix hosted-unread settle-hosted next progress queue queue-add queue-move queue-remove queue-restore queue-reorder queue-priority queue-edit pull runs attempts run evidence adjudication route-create route-add route routes route-decide route-fix assess source-assess ci-assess ci-wait actions-liveness actions-run actions-job-log activity decision-compare decision-history lane-diagnostic deferred scheduling readiness operations watch operation-control decide fix correct-fix operational-fix decide-batch fix-batch finalize publish publication publication-recover source-operation request start run-read operation source-refresh subagent-record subagent-read subagent-update import-preview import-apply transfer-preview transfer-apply rounds obligations",
 	"reviews rounds":            "read grant close taper adopt",
 	"reviews rounds adopt":      "preview apply",
@@ -188,24 +184,6 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "jobs workstream-set":
 			args = "JOB_ID (--workstream ENTRY_ID | --clear) --expect-revision N --key KEY"
 		}
-	case "items list", "milestones list", "items read", "milestones read", "items history", "milestones history", "items revision", "milestones revision":
-		out.Documentation = "docs/tracking.md"
-		semantics = "Read project tracking records using stable keys. Lists and history return one explicit page; no automatic pagination, provider work or writes."
-		parts := strings.Fields(operation)
-		switch parts[1] {
-		case "list":
-			if parts[0] == "items" {
-				args = "[--limit N] [--cursor CURSOR] [--status STATUS] [--milestone KEY] [--parent KEY] [--label LABEL] [--link TYPE:REF]"
-			} else {
-				args = "[--state open|closed]"
-			}
-		case "read":
-			args = "KEY"
-		case "history":
-			args = "KEY [--limit N] [--cursor CURSOR]"
-		case "revision":
-			args = "KEY REVISION"
-		}
 	case "presentation read", "presentation history", "presentation revision", "presentation replace":
 		out.Documentation = "docs/project-presentation.md"
 		semantics = "Read or explicitly replace project presentation settings; replacement requires management authority, a private JSON file and the current revision. Retain the exact request, key and binding after uncertain output."
@@ -267,45 +245,13 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 		case "report":
 			args = "controller_fault --state open [--detail TEXT] [--reference ID] [--worker WORKER_ID] [--key KEY]"
 		}
-	case "history collect", "history collection", "history pages", "history export-page", "history resume", "history cancel":
-		out.Documentation = "docs/history-collection.md"
-		semantics = "Administrator-only selected historical collection. Collect/resume explicitly authorize provider acquisition; reads and export use retained captures, and no command automatically imports history."
-		switch strings.TrimPrefix(operation, "history ") {
-		case "collect":
-			args = "--pulls N,N --key KEY [--wait N]"
-		case "collection":
-			args = "COLLECTION_ID [--wait N]"
-		case "pages":
-			args = "COLLECTION_ID [--limit N] [--cursor CURSOR]"
-		case "export-page":
-			args = "COLLECTION_ID PAGE_ID --output NEW_ABSOLUTE_PATH"
-		default:
-			args = "COLLECTION_ID --expect-revision N --key KEY"
-		}
-	case "import state", "import preview", "import apply", "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply", "map import-preview", "map import-apply":
+	case "reviews import-preview", "reviews import-apply", "reviews transfer-preview", "reviews transfer-apply", "reviews rounds adopt preview", "reviews rounds adopt apply", "reviews obligations adopt preview", "reviews obligations adopt apply":
 		out.Documentation = "docs/legacy-adoption.md"
 		semantics = "Privileged prepared import/transfer, not routine worker mutation. Preview validates without applying; apply retains source provenance and requires the exact preview fingerprint and explicit key. No provider acquisition or automatic review request. Preserve the exact file, fingerprint, key and binding after uncertain output."
-		if operation == "import apply" {
-			semantics += " Import is not an automatic Remote MCP or Codex wake. Plan an explicit destination-worker handoff for non-completed assignments or unacknowledged messages; after the confirmed or recovered receipt, recipients read their current inbox and assigned jobs using their own bindings."
+		args = "--file ABSOLUTE_PRIVATE_JSON_PATH"
+		if strings.HasSuffix(operation, "apply") {
+			args += " --preview HASH --key KEY"
 		}
-		if operation != "import state" {
-			args = "--file ABSOLUTE_PRIVATE_JSON_PATH"
-			if strings.HasSuffix(operation, "apply") {
-				args += " --preview HASH --key KEY"
-				if strings.HasPrefix(operation, "map ") {
-					args = "--file ABSOLUTE_PRIVATE_JSON_PATH --preview-sha256 HASH --key KEY"
-				}
-			}
-		}
-	case "map import-read", "map import-history", "map import-revision":
-		args, semantics = "SOURCE_KEY", "Read retained map-import provenance without applying or acquiring source data."
-		if operation == "map import-history" {
-			args += " [--limit N] [--cursor CURSOR]"
-		}
-		if operation == "map import-revision" {
-			args += " REVISION"
-		}
-		out.Documentation = "docs/map-import.md"
 	case "reviews queue-edit":
 		args, semantics = "--file ABSOLUTE_PRIVATE_JSON_PATH --key KEY", "Project-write selected queue metadata/order edit. Preserves omitted entries and retained review history; no provider refresh or review request. Retain the exact file, key and binding after uncertain output."
 		out.Documentation = "docs/review-workspace.md"

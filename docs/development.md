@@ -166,8 +166,6 @@ Supply `FC_PROFILE` through the agent host's process environment or select `--pr
 
 Project management also supports [prepared review import](review-import.md#selected-sources-and-destination) through `fc reviews import-preview --file ABSOLUTE_PATH` and `fc reviews import-apply --file ABSOLUTE_PATH --preview SHA256 --key KEY`. Preview is provider-free and read-only; apply uses the existing guarded observation receipt. Select a profile with the owning contract's project-management or instance-administration authority; ordinary project read/write permission is insufficient.
 
-Opt-in [selected history collection](history-collection.md#operator-and-agent-interfaces) adds administrator `fc history` commands for explicit PR acquisition, bounded waits, retained operation/page reads, guarded resume/cancel and private capture export. It performs no automatic import and adds no MCP inventory. Its owning contract records current proof and deployment limits.
-
 Review queue/run lists accept `--limit` and `--cursor`; omitted limits select five entries. Review selectors validate before credentials or HTTP, and reads perform no provider refresh or review execution. Source timestamps and completeness remain observations, not readiness.
 
 List/history/thread reads accept `--limit` and `--cursor`; jobs accept `--status`, and `jobs list` also accepts `--worker`. The list-only `--status open` filter selects active, blocked and parked jobs in priority order across pages; see [job read filters](local-api.md#basic-jobs). MCP `jobs_list` and `jobs_assigned` support the same filter, while job mutations accept only stored statuses. Assigned jobs are a compact assignment list, without primary-job or full current-job context claims. A full inbox read can mark a report seen. Job status and configuration require explicit mutations. Unknown flags, repeated options and unsupported commands fail before credential loading or network work.
@@ -239,8 +237,6 @@ These small samples use one small checkpoint on one developer machine. They esta
 ## Public website administration
 
 The profile-bound `fc publication read`, `preview`, `apply` and `unpublish` commands configure opt-in anonymous project content under a project-management or instance-administrator profile. The [public website contract](public-site.md#agent-setup-commands) owns the input format, preview hash, exact retry and private/public field boundary. Routine worker commands do not load publication manifests or expose private records to the public site.
-
-Native `fc import` setup commands support selected jobs/checkpoints and historical messages; their scope is documented at the [adoption owner](legacy-adoption.md).
 
 ## Per-PR review round controls
 

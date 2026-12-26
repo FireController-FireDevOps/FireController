@@ -98,7 +98,7 @@ These are live, but each belongs to one PR, worker or role, is a list of PRs, or
 | S4 | Store history retention: interval, horizons, dry run | `--retention-*`, `deploy.py --retention-mode` | Add a live pause (9) | Pause pruning during disk pressure; horizons stay at startup. |
 | S5 | Merge gate App, projects, branches, checks | `--merge-gate-config` | Keep startup (11) | Binds a site's own GitHub App. |
 | S6 | GitHub token, webhook secret, observation batching | `--github-*`, `--lifecycle-*` | Keep startup (24) | Use signed webhooks where ingress allows, polling elsewhere. |
-| S7 | Interfaces: listen address, remote MCP origins, history collection | `--listen`, `--remote-mcp-*`, `--history-collection`, `deploy.py --remote-mcp-mode` | Keep startup (25) | Private sites can leave network MCP off. |
+| S7 | Interfaces: listen address, remote MCP origins | `--listen`, `--remote-mcp-*`, `deploy.py --remote-mcp-mode` | Keep startup (25) | Private sites can leave network MCP off. |
 | S8 | Queue-sort write gate | `--queue-sorting-writes` | Keep startup (22) | Guards writes until rollback readers are qualified. |
 | S9 | Health push destination and health file | `--health-*`, `deploy.py --instance-health-mode` | Keep startup | A live quiet switch was built and taken out again; the user [turned it down](../../behaviour-register.md#ideas-the-user-turned-down). |
 | S10 | Schema migration timeout | `--schema-migration-timeout` | Keep startup | Large databases need longer migrations. |

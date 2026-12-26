@@ -25,9 +25,10 @@ const (
 const deliveryPending = `m.outbox_state IN (1,2) AND (m.outbox_state=1 OR m.kind='question' OR m.origin_kind='controller')`
 
 // messageKindProjection pairs with scanFields. The last column marks a message
-// written by a prepared coordination import: its sender was supplied by an
-// importing administrator, not authenticated as a native send. Absence is not
-// proof of a native send. Coordination imports are an optional later schema.
+// written by a coordination import, a tool since removed: its sender was
+// supplied by an importing administrator, not authenticated as a native send.
+// Absence is not proof of a native send. The import tables are an optional
+// later schema.
 func messageKindProjection(imports bool) string {
 	if !imports {
 		return `m.kind,m.question_state,m.close_reason,0`
@@ -35,7 +36,7 @@ func messageKindProjection(imports bool) string {
 	return `m.kind,m.question_state,m.close_reason,EXISTS(SELECT 1 FROM coordination_import_messages i WHERE i.project_id=m.project_id AND i.message_id=m.id)`
 }
 
-// importedMessagesInstalled reports whether coordination imports are installed.
+// importedMessagesInstalled reports whether the import tables are installed.
 func importedMessagesInstalled(ctx context.Context, q queryer) (bool, error) {
 	var installed bool
 	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='coordination_import_messages')`).Scan(&installed)

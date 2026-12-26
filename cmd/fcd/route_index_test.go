@@ -16,7 +16,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/clientbundle"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/oauth"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
 	"github.com/FireController-FireDevOps/FireController/internal/permissions"
@@ -55,11 +54,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	collection, err := historycollect.New(store, nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The real composition mounts disabled optional history routes, all private
+	// The real composition mounts all private
 	// controls, and (in the second case) an installed provider hook. No workers run.
 	for _, installedHook := range []bool{false, true} {
 		t.Run(map[bool]string{false: "without hook", true: "with hook"}[installedHook], func(t *testing.T) {
@@ -67,7 +62,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 			if installedHook {
 				hook = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(418) })
 			}
-			mux := newDaemonRoutes(ctx, store, execution, collection, hook, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, nil, nil)
+			mux := newDaemonRoutes(ctx, store, execution, hook, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, nil, nil)
 			if installedHook {
 				oauth.New(store, "https://permission-test.invalid").Register(mux)
 				// Named CI watch enrollment is mounted only when a reader is
@@ -129,7 +124,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				if !strings.HasPrefix(route.Path, "/api/v1") || route.Method == "HEAD" {
 					t.Fatalf("invalid scope: %v", route)
 				}
-				for _, hidden := range []string{"browser-session", "/credentials", "/operator/", "/hooks/", "/map/import", "/coordination/import", "/adoption-obligations/preview", "/adoption-obligations/apply", "/history/collections"} {
+				for _, hidden := range []string{"browser-session", "/credentials", "/operator/", "/hooks/", "/adoption-obligations/preview", "/adoption-obligations/apply"} {
 					if strings.Contains(route.Path, hidden) {
 						t.Fatalf("private route advertised: %v", route)
 					}
@@ -196,8 +191,11 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{"POST", "/api/v1/projects/index-project/jobs", token, "", 403},
 				{"GET", "/api/v1/projects", token, "", 200}, // lists only its own projects
 				{"GET", "/api/v1/projects/index-project/browser-session", "", "", 401},
-				{"POST", "/api/v1/projects/index-project/history/collections", token, "", 403},
 				{"POST", "/api/v1/projects/index-project/reviews/attempts/synthetic/retained-recovery", token, "", 403},
+				{"POST", "/api/v1/projects/index-project/history/collections", token, "", 410}, // removed; older clients still ask
+				{"GET", "/api/v1/projects/index-project/coordination/imports", token, "", 410},
+				{"POST", "/api/v1/projects/index-project/map/import/preview", token, "", 410},
+				{"GET", "/api/v1/projects/index-project/tracking/items", token, "", 410},
 				{"GET", "/api/v1/operator/deployment-drain", token, "", 403},
 				{"GET", "/api/v1/public/projects/not-published", token, "", 404},
 				{"GET", "/api/v1/public/projects/not-published", "", "", 404},
@@ -228,30 +226,12 @@ func TestDaemonRouteIndex(t *testing.T) {
 	if _, err := store.DB().ExecContext(ctx, `UPDATE credentials SET revoked=1 WHERE id='index-credential'`); err != nil {
 		t.Fatal(err)
 	}
-	mux := newDaemonRoutes(ctx, store, execution, collection, nil, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, nil, nil)
+	mux := newDaemonRoutes(ctx, store, execution, nil, nil, nil, &clientbundle.Catalog{}, search.New(store, t.TempDir()), pagepicture.Config{}, nil, nil)
 	r := httptest.NewRequest("GET", "/api/v1", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
 	if w.Code != 401 {
 		t.Fatalf("revoked credential: %d", w.Code)
-	}
-	// Import routes stay out of the catalogue, but the daemon still installs
-	// them behind authentication (from #228's selected-import route check).
-	for _, route := range []struct{ method, path string }{
-		{"GET", "coordination/imports"},
-		{"POST", "coordination/imports/preview"},
-		{"POST", "coordination/imports/apply"},
-		{"POST", "map/import/preview"},
-		{"POST", "map/import"},
-		{"GET", "map/imports/source"},
-		{"GET", "map/imports/source/history"},
-		{"GET", "map/imports/source/history/1"},
-	} {
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest(route.method, "/api/v1/projects/index-project/"+route.path, nil))
-		if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
-			t.Fatalf("import route not installed behind authentication: %s %s status=%d", route.method, route.path, w.Code)
-		}
 	}
 }

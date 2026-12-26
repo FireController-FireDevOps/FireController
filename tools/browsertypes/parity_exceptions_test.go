@@ -193,26 +193,27 @@ var fieldExceptions = map[string]string{
 }
 
 var websiteOnlyRoutes = map[string]string{
-	"GET browser-session":                                    "by design: website sign-in and its project header; agents use a profile and project_list",
-	"DELETE browser-session":                                 "by design: website sign-in and its project header; agents use a profile and project_list",
-	"POST browser-session*":                                  "by design: website sign-in and its project header; agents use a profile and project_list",
-	"GET project-events/stream":                              "by design: tells an open page to refresh; agents have quiet waits",
-	"GET page-questions":                                     "by design: agents use the inbox (docs/page-questions.md)",
-	"POST page-questions":                                    "by design: agents use the inbox (docs/page-questions.md)",
-	"POST page-questions/read":                               "by design: agents use the inbox (docs/page-questions.md)",
-	"GET my-questions":                                       "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"POST my-questions/{question_id}/answers":                "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"GET jobs/{job_id}/files/{file_id}/view":                 "by design: what the website's pictures and frames load; agents read the file itself (docs/job-files.md)",
-	"POST my-profile":                                        "by design: only the signed-in user has these; agents read names with people_list (docs/job-questions.md)",
-	"PUT jobs/{job_id}/visitors":                             "by design: agents set show_visitors with job_update (docs/job-state.md)",
-	"GET question-devices":                                   "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"POST question-devices":                                  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"POST question-devices/{device_id}/remove":               "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
-	"GET delivery":                                           "by design: one-page board of workers, jobs and pause, which agents read separately",
-	"GET jobs/{job_id}/checkpoints/latest":                   "by design: superseded by job progress",
-	"GET reviews/queue-sorting":                              "by design: agents read the review.queue_sort setting",
-	"GET reviews/routed-findings":                            "by design: agents list routes and obligations separately",
-	"POST reviews/pulls/{pull_number}/merge":                 "by design: the user merges",
+	"GET browser-session":                      "by design: website sign-in and its project header; agents use a profile and project_list",
+	"DELETE browser-session":                   "by design: website sign-in and its project header; agents use a profile and project_list",
+	"POST browser-session*":                    "by design: website sign-in and its project header; agents use a profile and project_list",
+	"GET project-events/stream":                "by design: tells an open page to refresh; agents have quiet waits",
+	"GET page-questions":                       "by design: agents use the inbox (docs/page-questions.md)",
+	"POST page-questions":                      "by design: agents use the inbox (docs/page-questions.md)",
+	"POST page-questions/read":                 "by design: agents use the inbox (docs/page-questions.md)",
+	"GET my-questions":                         "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST my-questions/{question_id}/answers":  "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"GET jobs/{job_id}/files/{file_id}/view":   "by design: what the website's pictures and frames load; agents read the file itself (docs/job-files.md)",
+	"POST my-profile":                          "by design: only the signed-in user has these; agents read names with people_list (docs/job-questions.md)",
+	"PUT jobs/{job_id}/visitors":               "by design: agents set show_visitors with job_update (docs/job-state.md)",
+	"GET question-devices":                     "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST question-devices":                    "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"POST question-devices/{device_id}/remove": "by design: only the signed-in user has these; agents read questions on the job (docs/job-questions.md)",
+	"GET ":                                   "by design: one project's name and repository, which agents read with project_list",
+	"GET delivery":                           "by design: one-page board of workers, jobs and pause, which agents read separately",
+	"GET jobs/{job_id}/checkpoints/latest":   "by design: superseded by job progress",
+	"GET reviews/queue-sorting":              "by design: agents read the review.queue_sort setting",
+	"GET reviews/routed-findings":            "by design: agents list routes and obligations separately",
+	"POST reviews/pulls/{pull_number}/merge": "by design: the user merges",
 	"GET reviews/pulls/{number}/hosted-attempt/{attempt_id}": "by design: raw detail of one Hosted request for a user looking into it; agents read its state in reviews progress",
 }
 
@@ -226,7 +227,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET jobs/{job_id}/progress/history":              "by design: the job's History shows the same updates",
 	"GET jobs/{job_id}/history":                       "by design: audit detail behind the job's History; the job shows who wrote its brief",
 	"GET jobs/{job_id}/history/{revision}":            "by design: audit detail behind the job's History; the job shows who wrote its brief",
-	"GET tracking/*":                                  "gap: milestones and tracked items wait for the new project page (docs/tracking.md)",
 	"GET wake/report":                                 "by design: a count of wake causes for tuning noisy wakes; the worker page shows whether it can be woken (docs/worker-wake.md)",
 	"GET reviews/lanes/*":                             "by design: diagnostics behind the queue's next review and its reason",
 	"GET reviews/activity":                            "gap: review counts per hour",
@@ -258,20 +258,15 @@ var agentOnlyRoutes = map[string]string{
 	"GET reviews/selections/{selection_id}":           "by design: receipts for work an agent started; the PR page shows the outcome",
 	"GET reviews/source-refreshes/{refresh_id}":       "by design: receipts for work an agent started; the PR page shows the outcome",
 	"GET reviews/source/*":                            "by design: receipts for work an agent started; the PR page shows the outcome",
-	"GET coordination/imports":                        "by design: operator set-up and import tools",
-	"GET history/collections/*":                       "by design: operator set-up and import tools",
-	"GET map/imports/*":                               "by design: operator set-up and import tools",
 	"GET page-picture":                                "by design: gives agents a picture of a page the user already sees",
 }
 
 // oneSidedOperations are on only one of the CLI and MCP.
 var oneSidedOperations = map[string]string{
-	"PagePicture":             "by design: on a computer with the repository, tools/pageshot takes the picture itself",
-	"EnrollCISuccessNotices":  "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
-	"WatchCIWithFailedTests":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
-	"PreviewMapImport":        "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
-	"PreviewMapImportCompact": "by design: same preview; the CLI leaves out the document it just read from the file (docs/map-import.md)",
-	"WatchCIWithFailedJobs":   "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
+	"PagePicture":            "by design: on a computer with the repository, tools/pageshot takes the picture itself",
+	"EnrollCISuccessNotices": "by design: only the CLI wait can return early, so only it needs the later notice (docs/ci-wait.md)",
+	"WatchCIWithFailedTests": "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
+	"WatchCIWithFailedJobs":  "by design: same wait; only the CLI may omit the head SHA (docs/ci-wait.md)",
 }
 
 // websitePrefixes are projectRoute calls that build or compare a path prefix.
@@ -280,7 +275,6 @@ var websitePrefixes = []string{"reviews/", "jobs/", "{}/stream"}
 // dynamicAgentPaths name the routes of client methods that fill a fixed route
 // word from a value, which the test cannot read from the call.
 var dynamicAgentPaths = map[string][]string{
-	"ChangeHistoryCollection": {"POST history/collections/{}/cancel", "POST history/collections/{}/resume"},
 	"transition":              {"POST messages/{}/ack", "POST messages/{}/seen"},
 	"MarkMessages":            {"POST messages/ack", "POST messages/seen"},
 	"setArchived":             {"POST archive", "POST restore"},
@@ -292,7 +286,6 @@ var dynamicAgentPaths = map[string][]string{
 	"reviewRouteControl":      {"POST reviews/routes/{}/decisions", "POST reviews/routes/{}/fixes"},
 	"RecordSubagentReview":    {"POST reviews/subagent-reports"},
 	"UpdateSubagentReview":    {"POST reviews/subagent-reports/{}/updates"},
-	"TrackingHistory":         {"GET tracking/items/{}/history", "GET tracking/milestones/{}/history"},
 	"claimWorkerLaunch":       {"POST wake/launches/{}/claim", "POST wake/launches/{}/claim-verified"},
 }
 

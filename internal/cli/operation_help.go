@@ -771,53 +771,6 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 			out.Example = "<bound launcher> notes update NOTE_ID --expect-revision 2 --key reminder-consumed-1 --status consumed"
 		}
 		out.Documentation = "docs/notes.md"
-	case "items set", "items create", "items link", "items unlink", "items upsert", "milestones create", "milestones set":
-		out.Usage = "<bound launcher> " + operation + " KEY"
-		out.Required = []string{"KEY (items/milestones key, e.g. v1 or GR-2.1)"}
-		out.Optional = []string{"--key KEY (generated when omitted)"}
-		out.Semantics = []string{"Writes are keyed upserts or set changes: repeating one converges on the same state and returns outcome unchanged."}
-		switch operation {
-		case "items create", "milestones create", "items set", "milestones set":
-			out.Optional = append(out.Optional, "--description TEXT", "--position N")
-			if strings.HasPrefix(operation, "items ") {
-				out.Optional = append(out.Optional, "--status planned|active|blocked|deferred|done|dropped", "--milestone KEY", "--parent KEY", "--labels a,b", "--revisit-when TEXT")
-			} else {
-				out.Optional = append(out.Optional, "--target-date YYYY-MM-DD")
-			}
-			if strings.HasSuffix(operation, " create") {
-				out.Usage += " --title TEXT [options]"
-				out.Required = append(out.Required, "--title TEXT")
-				out.Semantics = append(out.Semantics, "Create-only revision 0 is implicit; no --expect-revision flag.")
-				out.Example = "<bound launcher> " + operation + " v1 --title Release"
-			} else {
-				out.Usage += " [changes]"
-				out.Required = append(out.Required, "at least one change")
-				out.Optional = append(out.Optional, "--title TEXT", "--expect-revision N (optional positive guard; required for --title/--description)")
-				out.Semantics = append(out.Semantics, "Omitted fields stay unchanged. Title and description edits require the current positive --expect-revision.")
-				if operation == "items set" {
-					out.Optional = append(out.Optional, "--clear-milestone", "--clear-parent", "--add-labels a,b", "--remove-labels a,b")
-					out.Example = "<bound launcher> items set GR-2.1 --status done"
-				} else {
-					out.Optional = append(out.Optional, "--state open|closed")
-					out.Example = "<bound launcher> milestones set v1 --state closed"
-				}
-			}
-		case "items link", "items unlink":
-			out.Usage += " TYPE:REF [options]"
-			out.Required = append(out.Required, "TYPE:REF")
-			out.Optional = append(out.Optional, "--expect-revision N (optional positive guard)", "--role delivers|proof|blocks|related")
-			out.Semantics = append(out.Semantics, "Types: job, pr, route, note, item, url; pr:N uses the project repository. Link defaults to role delivers. Unlink without --role removes every role.")
-			if operation == "items link" {
-				out.Optional = append(out.Optional, "--label TEXT")
-			}
-			out.Example = "<bound launcher> " + operation + " GR-2.1 pr:42"
-		case "items upsert":
-			out.Usage = "<bound launcher> items upsert --file ABSOLUTE_JSON_PATH [--key KEY]"
-			out.Required = []string{"--file ABSOLUTE_JSON_PATH"}
-			out.Semantics = append(out.Semantics, "Declares up to 20 milestones and 100 items atomically from a JSON batch file. Record keys and optional revision guards belong in the batch, not positional arguments or --expect-revision.")
-			out.Example = "<bound launcher> items upsert --file /private/batch.json"
-		}
-		out.Documentation = "docs/tracking.md"
 	case "map update":
 		out.Usage = "<bound launcher> map update ENTRY_ID --expect-revision N --file /absolute/changes.json --key KEY"
 		out.Required = []string{"ENTRY_ID", "--expect-revision N", "--file ABSOLUTE_PATH", "--key KEY"}

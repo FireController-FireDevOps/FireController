@@ -201,20 +201,6 @@ export async function refreshProjectMetadata(
       add('workers');
       add('delivery');
       add('reviews', 'current');
-    } else if (type === 'coordination.imported') {
-      // One batch notification replaces replay of historical operational events.
-      // Refresh active imported domains, leaving unopened bodies unfetched.
-      for (const domain of [
-        'delivery',
-        'jobs',
-        'job',
-        'checkpoint-latest',
-        'checkpoints',
-        'job-log',
-        'inbox',
-        'thread',
-      ])
-        add(domain);
     } else if (type.startsWith('map.')) {
       add('map-editorial');
       add('map-overview');

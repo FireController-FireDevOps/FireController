@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestExistingManagementSchemasAndMalformedInputsStayLocal(t *testing.T) {
@@ -21,14 +20,10 @@ func TestExistingManagementSchemasAndMalformedInputsStayLocal(t *testing.T) {
 		}
 	}
 	for name, raw := range map[string]string{
-		"publication_unpublish":      `{"expected_revision":null,"idempotency_key":"chosen"}`,
-		"history_collection_read":    `{"collection_id":""}`,
-		"history_collection_enqueue": `{"pull_numbers":[2,2],"idempotency_key":"chosen"}`,
-		"presentation_replace":       `{"document":{},"idempotency_key":"chosen"}`,
-		"review_import_apply":        `{"document":{},"preview_sha256":"short","idempotency_key":"chosen"}`,
-		"review_obligations_list":    `{"status":""}`,
-		"map_import_read":            `{"source_key":"../escape"}`,
-		"history_collection_pages":   `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","limit":0}`,
+		"publication_unpublish":   `{"expected_revision":null,"idempotency_key":"chosen"}`,
+		"presentation_replace":    `{"document":{},"idempotency_key":"chosen"}`,
+		"review_import_apply":     `{"document":{},"preview_sha256":"short","idempotency_key":"chosen"}`,
+		"review_obligations_list": `{"status":""}`,
 	} {
 		if _, err := parseExistingManagementArguments(name, []byte(raw)); err == nil {
 			t.Fatal("malformed native input accepted", name)
@@ -115,29 +110,5 @@ func TestPresentationReplacementRejectsExplicitNullConfig(t *testing.T) {
 	args, err := parseExistingManagementArguments("presentation_replace", []byte(raw))
 	if err != nil || args.presentation.ExpectedRevision != 7 || args.presentation.Presentation.BrandName != "Custom" {
 		t.Fatal("valid replacement changed", args, err)
-	}
-}
-
-func TestHistoryImmediateToolBudgetsReserveIdentityBootstrap(t *testing.T) {
-	for _, tc := range []struct {
-		label string
-		tool  string
-		input string
-		want  time.Duration
-	}{
-		{"zero enqueue", "history_collection_enqueue", `{"pull_numbers":[2],"wait_seconds":0,"idempotency_key":"budget-fixture"}`, 15 * time.Second},
-		{"default read", "history_collection_read", `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, 18 * time.Second},
-		{"zero read", "history_collection_read", `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","wait_seconds":0}`, 18 * time.Second},
-		{"explicit read wait", "history_collection_read", `{"collection_id":"history_collection_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","wait_seconds":7}`, 25 * time.Second},
-	} {
-		t.Run(tc.label, func(t *testing.T) {
-			args, err := parseExistingManagementArguments(tc.tool, json.RawMessage(tc.input))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := toolCallBudget(tc.tool, arguments{existingManagement: args}); got != tc.want {
-				t.Fatalf("outer budget = %s; want %s with identity bootstrap", got, tc.want)
-			}
-		})
 	}
 }

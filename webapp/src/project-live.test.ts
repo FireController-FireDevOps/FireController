@@ -408,56 +408,6 @@ describe('live private project views', () => {
     }
   });
 
-  it('refreshes active job and message views once for an import without opening bodies or crossing identities', async () => {
-    const f = fixture();
-    const jobs = f.add(['jobs', '', false, '']);
-    const checkpoint = f.add(['checkpoint-latest', 'job_one']);
-    const inactive = f.add(['job', 'not_open'], false);
-    const inbox = f.add(['inbox', '']);
-    const thread = f.add(['thread', 'conversation_one', '']);
-    const unopenedThread = f.add(['thread', 'not_open', ''], false);
-    const unopenedInboxPage = f.add(['inbox', 'older_cursor'], false);
-    const reviews = f.add(['reviews', 'current', 'queue', '']);
-    const captured = f.add(['reviews', 'snapshot_old', 'run', 'run_one']);
-    const otherIdentities = [
-      ['fc', 'other_session', 'instance', 'project', 'worker'],
-      ['fc', 'session', 'other_instance', 'project', 'worker'],
-      ['fc', 'session', 'instance', 'other_project', 'worker'],
-      ['fc', 'session', 'instance', 'project', 'other_worker'],
-    ].flatMap((prefix) => [
-      f.add(['inbox', ''], true, prefix),
-      f.add(['thread', 'conversation_one', ''], true, prefix),
-    ]);
-    try {
-      // A message-only import emits this batch hint, not historical message events.
-      await refreshProjectMetadata(
-        f.client,
-        key,
-        page([
-          { event_type: 'coordination.imported', resource_id: 'project' },
-          { event_type: 'coordination.imported', resource_id: 'project' },
-        ]),
-        new AbortController().signal,
-      );
-      for (const query of [jobs, checkpoint, inbox, thread]) {
-        expect(query.reads()).toBe(1);
-        expect(query.state()?.data).toBe('committed');
-      }
-      for (const query of [inactive, unopenedThread, unopenedInboxPage]) {
-        expect(query.reads()).toBe(0);
-        expect(query.state()?.isInvalidated).toBe(true);
-        expect(query.state()?.data).toBe('old');
-      }
-      for (const query of [reviews, captured, ...otherIdentities]) {
-        expect(query.reads()).toBe(0);
-        expect(query.state()?.isInvalidated).toBe(false);
-        expect(query.state()?.data).toBe('old');
-      }
-      expect(f.client.getMutationCache().getAll()).toHaveLength(0);
-    } finally {
-      f.close();
-    }
-  });
   it('refreshes unified current progress and invalidates only its explicit history on job changes', async () => {
     const f = fixture(),
       job = f.add(['job', 'job_one']),

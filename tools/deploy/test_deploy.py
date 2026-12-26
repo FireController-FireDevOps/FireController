@@ -1465,12 +1465,12 @@ class TrialStart(unittest.TestCase):
 
     LIVE = ["--data-dir", "/data", "--listen", "127.0.0.1:8081", "--review-catalog", "/operator/catalog.json",
             "--backup-destination", "/managed-backups", "--backup-interval", "1h", "--github-webhook-secret-file=/operator/secret",
-            "--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--history-collection"]
+            "--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--retention-dry-run"]
     WITHHELD = ["backup-destination", "backup-interval", "github-webhook-secret-file", "review-catalog"]
 
     def test_no_live_file_reaches_the_copy(self):
         self.assertEqual(h.trial_options(self.LIVE), (
-            ["--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--history-collection"], self.WITHHELD))
+            ["--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--retention-dry-run"], self.WITHHELD))
 
     def start(self, code=0, accept=""):
         answer = subprocess.CompletedProcess([], code, '{"reads": 17}', "it exited with 3")

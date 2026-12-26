@@ -35,11 +35,9 @@ var (
 
 // Identifiers shaped like tool names that are storage tables, not tools.
 var docToolNameExceptions = map[string]bool{
-	"inbox_messages":             true,
-	"project_archives":           true,
-	"tracking_item_history":      true,
-	"tracking_milestone_history": true,
-	"worker_retired":             true, // error code
+	"inbox_messages":   true,
+	"project_archives": true,
+	"worker_retired":   true, // error code
 }
 
 type docSpan struct {
@@ -173,9 +171,6 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"parseInvocation":               {{"", `call.command + " " + call.subcommand`, token.ILLEGAL}},
 		"ownerManagementOperation":      {{"", "operation", token.ILLEGAL}},
 		"lifecycleOperation":            {{"", "operation", token.ILLEGAL}},
-		"parseCoordinationImport":       {{"import", "call.subcommand", token.EQL}, {"import", "call.subcommand", token.NEQ}},
-		"parseMapImport":                {{"map", "operation", token.ILLEGAL}},
-		"parseTracking":                 {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseSettings":                 {{"settings", "operation", token.ILLEGAL}},
 		"parseRoles":                    {{"roles", "operation", token.ILLEGAL}},
 		"parseSearch":                   {{"search", "operation", token.ILLEGAL}},
@@ -185,7 +180,6 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"isMutation":                    {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseProjectMap":               {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseProfileSetup":             {{"profile", "command", token.ILLEGAL}},
-		"parseHistory":                  {{"history", "operation", token.ILLEGAL}},
 		"parsePublication":              {{"publication", "operation", token.ILLEGAL}},
 		"parseHealth":                   {{"health", "operation", token.ILLEGAL}},
 		"parsePresentation":             {{"presentation", "operation", token.ILLEGAL}},
@@ -429,15 +423,6 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	return false
 }
 
-// The two retained legacy-adoption notices explicitly say this group is
-// unavailable. They are not runnable examples and never whitelist a command
-// path elsewhere.
-func unavailableDocCommand(span docSpan, words []string) bool {
-	return strings.Join(words, " ") == "import" &&
-		(span.file == "docs/legacy-adoption.md" && strings.Contains(span.lineText, "does not ship an `fc import`") ||
-			span.file == "skills/firecontroller-onboard/SKILL.md" && strings.Contains(span.lineText, "no `fc import` CLI"))
-}
-
 func mcpDocumentedTools(t *testing.T) map[string]bool {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(docRepoRoot, "docs", "mcp.md"))
@@ -544,12 +529,6 @@ func TestDocumentedCommandsAndToolsExist(t *testing.T) {
 			continue
 		}
 		if command && len(args) > 0 {
-			if unavailableDocCommand(span, args) {
-				if documentedCLIInvocation(args, cliPaths) {
-					t.Errorf("%s:%d describes an available CLI command as unavailable", span.file, span.line)
-				}
-				continue
-			}
 			commands++
 			if !documentedCLIInvocation(args, cliPaths) {
 				t.Errorf("%s:%d names invalid fc command or arguments: %s", span.file, span.line, span.text)

@@ -33,7 +33,7 @@ docker run -d --name firecontroller --platform linux/amd64 \
 
 The default command uses `/data` and `127.0.0.1:8081`. Host networking in this Linux example makes that loopback address reachable by a same-host TLS reverse proxy; publishing a Docker bridge port does not make a daemon bound to the container's loopback reachable. A same-pod proxy can instead share the daemon's network namespace. Keep the application listener loopback-only. The [hosting contract](hosting.md) owns proxy headers, HTTPS termination, buffering, ownership and single-writer replacement. The inbound TLS certificate belongs to the proxy; CA certificates in this image validate outbound HTTPS.
 
-The root filesystem may stay read-only. `/data` must be writable and private; `/tmp` supplies bounded writable SQLite temporary storage. The initial bootstrap credential is written privately under `/data`; obtain it through the explicit administrator setup procedure, never through image layers or access logs. The default empty catalog starts no native provider workers, and history collection, scheduled backups and public publication remain opt-in.
+The root filesystem may stay read-only. `/data` must be writable and private; `/tmp` supplies bounded writable SQLite temporary storage. The initial bootstrap credential is written privately under `/data`; obtain it through the explicit administrator setup procedure, never through image layers or access logs. The default empty catalog starts no native provider workers, and scheduled backups and public publication remain opt-in.
 
 ## Optional review capabilities
 

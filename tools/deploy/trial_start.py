@@ -26,7 +26,7 @@ LIMIT_SECONDS = 420
 READ_SECONDS = 60
 # What the website and the agents open first, for every project.
 PROJECT_READS = ("", "/workers", "/jobs", "/delivery", "/notes", "/changes", "/roles", "/settings", "/health/issues",
-                 "/tracking/items", "/reviews/queue", "/reviews/next", "/reviews/scheduling", "/reviews/deferred")
+                 "/reviews/queue", "/reviews/next", "/reviews/scheduling", "/reviews/deferred")
 # The pages a browser opens on the copy: these for every project, then the PRs
 # at the front of each queue, until the time is used up.
 PROJECT_PAGES = ("", "/project", "/reviews", "/jobs", "/workers", "/inbox", "/changes", "/health", "/settings")

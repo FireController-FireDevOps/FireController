@@ -14,7 +14,6 @@ import (
 
 // Register mounts provider-free project-map and job association endpoints.
 func Register(mux apiroutes.Registrar, store *core.Store, pulls PullCounts) {
-	registerImport(mux, store)
 	base := "/api/v1/projects/{project_id}"
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/map/entries", createEntry(store))
 	apiroutes.Client(mux).HandleFunc("PUT "+base+"/map/entries/{entry_id}", replaceEntry(store))
@@ -422,8 +421,8 @@ func getRevision(store *core.Store) http.HandlerFunc {
 	}
 }
 
-// These transaction helpers are shared by ordinary mutations and prepared
-// imports. Their caller owns authorization, admission, receipt and commit.
+// The caller of these transaction helpers owns authorization, admission,
+// receipt and commit.
 func createEntryTx(ctx context.Context, tx *sql.Tx, scope core.Scope, value Editable) (Receipt, error) {
 	if err := validateEditable(value); err != nil {
 		return Receipt{}, err

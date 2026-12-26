@@ -230,8 +230,6 @@ Treat creation of a new catalog as a separate qualification from opening a retai
 
 ## Optional history acquisition
 
-A deployment may enable explicitly selected GitHub history reads with `--history-collection`, using the optional existing `--github-token-file`. This is independent of native review executable catalogs. The service remains the provider owner; clients enqueue selected work and read retained captures. Default deployments perform no collection. Restore holds apply before credentials or worker startup. See the [collection contract](history-collection.md) for bounded work, agent commands and proof limits.
-
 ## Proof records
 
 Executed proof, QA and validation records for this contract are in [records/hosting.md](records/hosting.md).

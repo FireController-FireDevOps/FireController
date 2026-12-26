@@ -18,7 +18,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
@@ -28,7 +27,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/publicsite"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
-	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 )
 
 // ensureDaemonSchemas checks every storage domain and applies any pending
@@ -36,11 +34,16 @@ import (
 // deploy can rehearse exactly what the new binary will run.
 func ensureDaemonSchemas(ctx context.Context, store *core.Store) error {
 	steps := []func(context.Context, *core.Store) error{
-		jobs.EnsureSchema, projectmap.EnsureSchema, tracking.EnsureSchema, presentation.EnsureSchema,
+		jobs.EnsureSchema, projectmap.EnsureSchema, ensureTrackingTables, presentation.EnsureSchema,
 		opvars.EnsureSchema, inbox.EnsureSchema, coordimport.EnsureSchema, reviews.EnsureSchema,
 		publicsite.EnsureSchema, reviewexec.EnsureSchema, reviewexec.EnsureEvidenceSchema,
 		reviewexec.EnsureAdjudicationSchema, reviewexec.EnsurePolicySchema,
-		reviews.EnsureActiveQueueProjectionSchema, retireTerminalPullNotices, backup.EnsureManagedSchema, historycollect.EnsureSchema, instancehealth.EnsureSchema,
+		reviews.EnsureActiveQueueProjectionSchema, retireTerminalPullNotices, backup.EnsureManagedSchema,
+		// History collection was removed; its records stay in their tables.
+		func(ctx context.Context, store *core.Store) error {
+			return store.EnsureSchema(ctx, "history_collection")
+		},
+		instancehealth.EnsureSchema,
 		func(ctx context.Context, store *core.Store) error { return store.EnsureOAuthSchema(ctx) },
 		func(ctx context.Context, store *core.Store) error { return store.EnsureConnectorEventsSchema(ctx) },
 	}
@@ -50,6 +53,12 @@ func ensureDaemonSchemas(ctx context.Context, store *core.Store) error {
 		}
 	}
 	return store.CheckBackfills(ctx, daemonBackfills())
+}
+
+// ensureTrackingTables keeps the tables of the removed milestones and tracked
+// items, so any stored rows stay and backups still find the schema they expect.
+func ensureTrackingTables(ctx context.Context, store *core.Store) error {
+	return store.EnsureSchema(ctx, "project_tracking")
 }
 
 // retireTerminalPullNotices clears notices a closed PR left behind. It has the

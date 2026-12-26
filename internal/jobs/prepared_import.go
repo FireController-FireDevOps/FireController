@@ -1,15 +1,11 @@
 package jobs
 
 import (
-	"context"
-	"database/sql"
-	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
 )
 
 // PreparedJob is an explicitly selected historical snapshot. SourceRevision and
@@ -54,93 +50,4 @@ func NormalizePreparedJob(item PreparedJob) (PreparedJob, error) {
 	}
 	item.Checkpoints = checkpoints
 	return item, nil
-}
-
-// InsertPreparedJob adds one selected snapshot as native revision 1. The caller
-// owns authorization, the transaction, provenance, and rollback on any error.
-// No events, receipts, source revisions, or historical deliveries are created.
-func InsertPreparedJob(ctx context.Context, tx *sql.Tx, projectID, jobID string, item PreparedJob, checkpointIDs []string) error {
-	if ctx == nil || tx == nil || !validPrimaryID(projectID) || !validPrimaryID(jobID) {
-		return preparedJobInvalid()
-	}
-	item, err := NormalizePreparedJob(item)
-	if err != nil {
-		return err
-	}
-	if len(checkpointIDs) != len(item.Checkpoints) {
-		return preparedJobInvalid()
-	}
-	seenIDs := make(map[string]bool, len(checkpointIDs))
-	for _, id := range checkpointIDs {
-		if !validPrimaryID(id) || seenIDs[id] {
-			return preparedJobInvalid()
-		}
-		seenIDs[id] = true
-	}
-	if item.WorkerID != "" {
-		checkWorker := core.CheckWorker
-		if item.Status != "completed" {
-			checkWorker = core.CheckActiveWorker
-		}
-		if err := checkWorker(ctx, tx, projectID, item.WorkerID); err != nil {
-			return err
-		}
-	}
-	for _, checkpoint := range item.Checkpoints {
-		if checkpoint.WorkerID != "" {
-			if err := core.CheckWorker(ctx, tx, projectID, checkpoint.WorkerID); err != nil {
-				return err
-			}
-		}
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at)
-		VALUES(?,?,?,?,NULLIF(?,''),?,1,?,?)`, projectID, jobID, item.Title, item.Brief, item.WorkerID, item.Status, item.CreatedAt, item.UpdatedAt)
-	if err != nil {
-		return err
-	}
-	current := job{ID: jobID, ProjectID: projectID, Title: item.Title, Brief: item.Brief, WorkerID: item.WorkerID,
-		Status: item.Status, Revision: 1, CreatedAt: item.CreatedAt, UpdatedAt: item.UpdatedAt}
-
-	for i, checkpoint := range item.Checkpoints {
-		evidence, err := json.Marshal(checkpoint.Evidence)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO job_checkpoints
-			(id,project_id,job_id,job_revision,actor_id,worker_id,done,next,blocker,evidence_json,created_at)
-			VALUES(?,?,?,1,?,?,?,?,?,?,?)`, checkpointIDs[i], projectID, jobID, checkpoint.ActorID, checkpoint.WorkerID,
-			checkpoint.Done, checkpoint.Next, checkpoint.Blocker, string(evidence), checkpoint.CreatedAt)
-		if err != nil {
-			return err
-		}
-	}
-	if err := seedPreparedProgress(ctx, tx, current, checkpointIDs, item.Checkpoints); err != nil {
-		return err
-	}
-	p, _, err := readProgress(ctx, tx, projectID, jobID, current.Revision)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(p.Blocker) != "" && current.Status != "completed" {
-		if err = addJobBlocker(ctx, tx, current, nil, jobblocker.Input{Kind: jobblocker.Text, Text: p.Blocker}, core.NewID("blocker")); err != nil {
-			return err
-		}
-		if current.Status == "active" {
-			current.Status = "blocked"
-			if _, err = tx.ExecContext(ctx, `UPDATE jobs SET status=? WHERE project_id=? AND id=?`, current.Status, projectID, jobID); err != nil {
-				return err
-			}
-		}
-	}
-	if p.Blocker != "" {
-		p.Blocker = ""
-		if err = storeProgress(ctx, tx, current, p, core.NewID("job_progress"), "imported-history", "", current.UpdatedAt); err != nil {
-			return err
-		}
-	}
-	blockers, err := readBlockers(ctx, tx, projectID, jobID)
-	if err != nil {
-		return err
-	}
-	return appendBlockerHistory(ctx, tx, core.Scope{PrincipalID: "imported-history"}, current, p, blockers, 0, nil)
 }

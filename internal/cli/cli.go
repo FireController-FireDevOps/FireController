@@ -17,6 +17,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 const (
@@ -75,7 +76,6 @@ type invocation struct {
 	setup                 *profileSetupInvocation
 	notes                 *noteInvocation
 	projectMap            *projectMapInvocation
-	tracking              *trackingInvocation
 	presentation          *presentationInvocation
 	settings              *settingsInvocation
 	roles                 *rolesInvocation
@@ -103,9 +103,6 @@ type invocation struct {
 	reviewImport        *reviewImportInvocation
 	subagentReview      *subagentReviewInvocation
 	reviewTransfer      *reviewTransferInvocation
-	coordinationImport  *coordinationImportInvocation
-	mapImport           *mapImportInvocation
-	history             *historyInvocation
 	reviewRun           *reviewRunInvocation
 	rounds              *reviewRoundsInvocation
 	roundAdoption       *roundAdoptionInvocation
@@ -125,6 +122,15 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
 	call, ok := parseInvocation(args)
 	if !ok {
+		command, subcommand := call.command, call.subcommand
+		if command == "help" { // help GROUP [OPERATION]
+			if _, words, valid := splitInvocationOptions(args); valid && len(words) > 1 {
+				command, subcommand = words[1], strings.Join(words[2:], " ")
+			}
+		}
+		if feature, gone := removed.Command(command, subcommand); gone {
+			return report(stderr, ExitUsage, removed.Code, feature.Message(), feature.Action())
+		}
 		if call.argumentDiagnostic != nil {
 			return reportDetails(stderr, ExitUsage, *call.argumentDiagnostic)
 		}
@@ -138,11 +144,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			return reportDetails(stderr, ExitUsage, *call.mutation.argumentDiagnostic)
 		}
 		return report(stderr, ExitUsage, "invalid_arguments", "The command or its arguments are not supported.", argumentHelpAction(call))
-	}
-	if call.history != nil && call.history.operation == "export-page" {
-		if err := prepareHistoryExport(call.history.output); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
 	}
 	if call.command == "version" {
 		return emit(stdout, stderr, buildinfo.Current(Version))
@@ -158,18 +159,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			return reportClientError(stderr, err, ctx)
 		}
 	}
-	if call.mapImport != nil {
-		if err := prepareMapImport(ctx, call.mapImport); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
 	if call.projectMap != nil {
 		if err := prepareProjectMap(ctx, call.projectMap); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
-	if call.tracking != nil {
-		if err := prepareTracking(ctx, call.tracking); err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
 	}
@@ -210,11 +201,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.adoptionObligations != nil {
 		if err := prepareAdoptionObligations(ctx, call.adoptionObligations); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
-	if call.coordinationImport != nil {
-		if err := prepareCoordinationImport(ctx, call.coordinationImport); err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
 	}
@@ -259,12 +245,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before connecting.", "No service operation was sent; retry when cancellation is no longer requested.")
 	}
 	timeout := serviceTimeout
-	if call.history != nil && (call.subcommand == "collect" || call.subcommand == "collection") {
-		timeout = client.HistoryCollectionBudget(call.history.waitSeconds) + 2*serviceTimeout
-		if call.subcommand == "collection" {
-			timeout = client.HistoryCollectionReadBudget(call.history.waitSeconds) + 2*serviceTimeout
-		}
-	}
 	// Quiet inbox and CI waits keep their full selected budget after bounded
 	// instance verification, matching the MCP adapters for these operations.
 	if call.command == "inbox" && call.subcommand == "wait" {
@@ -320,12 +300,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.rounds != nil {
 		return executeReviewRounds(requestCtx, ctx, service, call.rounds, stdout, stderr)
 	}
-	if call.history != nil {
-		return executeHistory(requestCtx, ctx, service, call.history, stdout, stderr)
-	}
-	if call.mapImport != nil {
-		return executeMapImport(requestCtx, ctx, service, call.mapImport, stdout, stderr)
-	}
 	if call.publication != nil {
 		return executePublication(requestCtx, ctx, service, call.publication, stdout, stderr)
 	}
@@ -371,9 +345,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.reviewTransfer != nil {
 		return executeReviewTransfer(requestCtx, ctx, service, call.reviewTransfer, stdout, stderr)
 	}
-	if call.coordinationImport != nil {
-		return executeCoordinationImport(requestCtx, ctx, service, call.coordinationImport, stdout, stderr)
-	}
 	if call.projectMap != nil {
 		value, err := executeProjectMap(requestCtx, service, call.projectMap)
 		if err != nil {
@@ -392,19 +363,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			}
 			if err != nil {
 				return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The map mutation receipt could not be written.", Action: "Retry the exact same key, request and bound instance; do not use a replacement key.", OutcomeUnknown: true})
-			}
-			return ExitSuccess
-		}
-		return emit(stdout, stderr, value)
-	}
-	if call.tracking != nil {
-		value, err := executeTracking(requestCtx, service, call.tracking)
-		if err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-		if call.tracking.write() {
-			if err = json.NewEncoder(stdout).Encode(value); err != nil {
-				return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The tracking receipt could not be written.", Action: "Read the record to see its current state; tracking writes are keyed upserts, so repeating the change is safe.", OutcomeUnknown: true})
 			}
 			return ExitSuccess
 		}
@@ -686,7 +644,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "history" && call.command != "import" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "credentials" && call.command != "projects" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -705,19 +663,6 @@ func parseInvocation(args []string) (invocation, bool) {
 			call.command = "help"
 			return call, validHelpOptions(call.options)
 		}
-	}
-	if call.command == "import" {
-		return parseCoordinationImport(call, operationArgs)
-	}
-	if call.command == "history" {
-		var ok bool
-		call.history, ok = parseHistory(call.subcommand, operationArgs)
-		return call, ok
-	}
-	if call.command == "map" && strings.HasPrefix(call.subcommand, "import-") {
-		var ok bool
-		call.mapImport, ok = parseMapImport(call.subcommand, operationArgs)
-		return call, ok
 	}
 	if call.command == "publication" {
 		var ok bool
@@ -809,11 +754,6 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "notes" {
 		var ok bool
 		call.notes, ok = parseNotes(call.subcommand, operationArgs)
-		return call, ok
-	}
-	if trackingCommand(call.command) {
-		var ok bool
-		call.tracking, ok = parseTracking(call.command, call.subcommand, operationArgs)
 		return call, ok
 	}
 	if call.command == "jobs" && call.subcommand == "file-read" {
