@@ -94,6 +94,7 @@ import {
 } from './review-progress-view';
 import {
   roundProgressStop,
+  waitsForCodeRabbit,
   roundProgressHasMore,
   type HostedLaneHold,
   type ReviewActivityEvidence,
@@ -2989,7 +2990,7 @@ function ReviewLane({
       : undefined;
   const after: { text: string; detail: string }[] = [];
   // Line 1 names what is owed now, so a review queued behind it is named here.
-  const showNextQueue = !nextAfter && currentObligation && queued && !roundStop;
+  const showNextQueue = !nextAfter && currentObligation && queued;
   if (showNextQueue) {
     const text = queueLabel(progress?.queue);
     after.push({ text, detail: queueDescription ?? text });
@@ -2998,7 +2999,14 @@ function ReviewLane({
   const laneOutlasts =
     waitIsProviderRetry && Date.parse(hostedCooldownUntil ?? '') > Date.parse(waiting?.retry_not_before ?? '');
   // Decisions or fixes on line 1 replace the wait that line 1 would show.
-  const coveredWait = !nextAfter && (ownAdjudication || (fixesDue ?? 0) > 0) ? waiting : undefined;
+  // A stopped lane keeps what it already asked for, but line 1 leaves its wait
+  // out. A closed one shows no countdown, only the count of what is pending.
+  const stoppedWait =
+    roundStop && !progress?.closed && !paused && !historical && (progress?.pending ?? 0) > 0
+      ? progress?.wait
+      : undefined;
+  const owedFirst = !!ownAdjudication || (fixesDue ?? 0) > 0;
+  const coveredWait = !nextAfter && owedFirst && waiting ? waiting : stoppedWait;
   const rateLimit = !waitIsProviderRetry
     ? sharedWait
       ? { ...sharedWait, chatLimit: hostedCooldownChatLimit }
@@ -3016,6 +3024,14 @@ function ReviewLane({
     });
   }
   if (placeWait && !rateLimit) after.push(placeWait);
+  if (owedFirst && progress && waitsForCodeRabbit(progress))
+    after.push({
+      text: 'Waiting for CodeRabbit',
+      detail: 'FireController asked CodeRabbit whether a review may start and is waiting for the answer.',
+    });
+  // A queued review takes line 1, so fixes from an earlier commit follow it.
+  if (!historical && !paused && !currentObligation && progress?.fixes_pending && (progress.pending_execution ?? 0) > 0)
+    after.push({ text: 'Fixes due', detail: 'An earlier review still has fixes due.' });
   if (nextAfter) after.push(nextAfter);
   const currentStatus = (paused || (!providerPill && (placed || waiting || badge || waitingOnHosted))) && (
     <span className="review-lane-current-state" aria-label={`${channel} current review state`}>

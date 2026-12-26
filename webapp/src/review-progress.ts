@@ -475,6 +475,15 @@ export function heldReviews(c: ReviewRoundProgress): string[] {
   return parts;
 }
 
+/**
+ * A request that holds no round yet: it waits for CodeRabbit to say whether a
+ * review may start, and FireController files it again after that. The service
+ * stores it as held, outside `pending`, so its round is still among the ones left.
+ */
+export function waitsForCodeRabbit(c: ReviewRoundProgress): string | undefined {
+  return c.reply_wait?.state === 'waiting' ? '1 waiting for CodeRabbit’s answer' : undefined;
+}
+
 // Whether the lane can still take a review beyond those already pending.
 export function roundProgressHasMore(c?: ReviewRoundProgress): boolean {
   if (!c?.configured) return true;
