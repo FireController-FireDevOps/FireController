@@ -1019,6 +1019,26 @@ class RunEndToEndTests(unittest.TestCase):
         code, output = self.main("run", "--no-race", "--jobs", "1", "--predeploy-base", "HEAD", "--disk-temp")
         self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail", "user"]), output)
 
+    def test_changed_since_race_includes_race_tag_only_test_importer(self):
+        race_user = self.module / "raceuser"
+        race_user.mkdir()
+        (race_user / "fixture_test.go").write_text(FIXTURE_TEST.format(name="raceuser", title="RaceUser"))
+        (race_user / "race_import_test.go").write_text(
+            '//go:build race\n\npackage raceuser_test\n\nimport _ "example.com/fixture/pass"\n')
+        self.git_fixture()
+        common = ("--jobs", "1", "--changed-since", "HEAD")
+        code, plain = self.main("plan", "--no-race", *common)
+        self.assertEqual(code, 0, plain)
+        self.assertIn("pass run=.", plain)
+        self.assertIn("user run=.", plain)
+        self.assertNotIn("raceuser run=.", plain)
+        code, race = self.main("plan", "--race", *common)
+        self.assertEqual(code, 0, race)
+        self.assertIn("raceuser run=.", race)
+        self.assertNotIn("fail run=.", race)
+        code, output = self.main("run", "--race", *common, "--disk-temp")
+        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (0, ["pass", "raceuser", "user"]), output)
+
     def test_record_command_merges_kept_logs(self):
         logs, durations = self.root / "logs", self.root / "durations.json"
         self.assertEqual(self.main("run", "--no-race", "--jobs", "1", "--packages", "./pass/...", "--keep-logs", str(logs), "--disk-temp")[0], 0)
