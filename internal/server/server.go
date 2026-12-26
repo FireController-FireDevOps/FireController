@@ -325,7 +325,11 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	after, err := a.store.ParseCursor(scope, "projects", query.Get("cursor"))
+	filter := "projects"
+	if includeArchived {
+		filter = "projects:include_archived"
+	}
+	after, err := a.store.ParseCursor(scope, filter, query.Get("cursor"))
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -357,7 +361,7 @@ func (a *api) listProjects(w http.ResponseWriter, r *http.Request) {
 	cursor := ""
 	if more {
 		values = values[:limit]
-		cursor = a.store.Cursor(scope, "projects", values[len(values)-1].ID)
+		cursor = a.store.Cursor(scope, filter, values[len(values)-1].ID)
 	}
 	core.WriteJSON(w, 200, struct {
 		Items   []projectValue `json:"items"`

@@ -337,3 +337,19 @@ func TestOperationsHomeRefusalPreservesDeletionSnapshots(t *testing.T) {
 		t.Fatalf("a refused delete rotated the snapshots: %v %v", entries, err)
 	}
 }
+
+func TestProjectCursorKeepsArchiveFilter(t *testing.T) {
+	f := setup(t)
+	f.project(t, "owner/one")
+	f.project(t, "owner/two")
+	const path = "/api/v1/projects?limit=1"
+	for _, filter := range []string{"", "&include_archived=true"} {
+		page := require(t, request(f.handler, "GET", path+filter, f.admin, "", "", ""), 200)
+		next := path + "&cursor=" + page["cursor"].(string)
+		require(t, request(f.handler, "GET", next+filter, f.admin, "", "", ""), 200)
+		if filter == "" {
+			next += "&include_archived=true"
+		}
+		require(t, request(f.handler, "GET", next, f.admin, "", "", ""), 400)
+	}
+}
