@@ -119,7 +119,7 @@ describe('reading position across layout changes', () => {
     vi.spyOn(performance, 'now').mockReturnValue(1000);
     const row = {
       dataset: { readingAnchor: 'review-reading' },
-      getBoundingClientRect: () => ({ top, bottom: top + 500, height: 500 }),
+      getBoundingClientRect: vi.fn(() => ({ top, bottom: top + 500, height: 500 })),
     };
     const following = {
       dataset: { readingAnchor: 'review-following' },
@@ -180,7 +180,9 @@ describe('reading position across layout changes', () => {
         mutate();
         expect(frames.size).toBe(1);
       }
+      row.getBoundingClientRect.mockClear();
       resize();
+      if (queue && native) expect(row.getBoundingClientRect).toHaveBeenCalledTimes(2);
       expect(frames.size).toBe(0);
       expect(document.documentElement.style.overflowAnchor).toBe(queue ? '' : 'none');
       if (corrects) expect(scrollBy).toHaveBeenCalledWith({ top: 300, left: 0, behavior: 'instant' });

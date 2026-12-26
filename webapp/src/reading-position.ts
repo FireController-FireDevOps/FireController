@@ -169,6 +169,7 @@ export function useReadingPosition(
       history.scrollRestoration = items.length || pendingRestore ? 'manual' : 'auto';
       const reading = touching || scrollbarPointer !== undefined || performance.now() < readerUntil;
       if (anchorQueue && !pendingRestore && !followingTarget) {
+        const scrollBefore = window.scrollY;
         const rows = landmarks(queueRows);
         const current = rows.find((row) => row.id === queuePoint?.anchor);
         if (queuePoint && !reading) {
@@ -183,8 +184,10 @@ export function useReadingPosition(
             if (offset !== undefined) moveBy(offset);
           }
         }
-        queuePoint = capture(landmarks(queueRows));
-        point = capture();
+        // The rectangles are still current unless the correction moved the viewport.
+        const moved = window.scrollY !== scrollBefore;
+        queuePoint = capture(moved ? landmarks(queueRows) : rows);
+        point = capture(moved ? landmarks() : items);
         return;
       }
       if (reading) {
