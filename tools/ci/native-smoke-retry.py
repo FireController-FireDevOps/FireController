@@ -133,52 +133,91 @@ def is_current(repository: str, run: dict) -> bool:
             and comparison(live) == expected)
 
 
-def checked_jobs(response, run: dict, *, exact: bool, numbered=None) -> list[dict]:
+def checked_job_rows(response, run: dict) -> list[dict]:
     run_id, attempt = run['id'], run['run_attempt']
     jobs = response.get('jobs') if isinstance(response, dict) else None
     if (not isinstance(jobs, list) or type(response.get('total_count')) is not int
-            or response['total_count'] != len(jobs) or not 0 < len(jobs) <= 100):
-        raise ValueError('incomplete or ambiguous attempt jobs')
-    # The numbered endpoint itself proves attempt identity if the optional
-    # field is absent. An unnumbered history row needs the independent exact
-    # current ID/name witness; a prior attempt can never be inferred.
-    jobs = [
-        dict(job, run_attempt=attempt)
-        if isinstance(job, dict) and 'run_attempt' not in job and (
-            exact or numbered is not None
-            and type(job.get('id')) is int and numbered.get(job['id']) == job.get('name')
-        ) else job
-        for job in jobs
-    ]
-    if (any(not isinstance(job, dict) or type(job.get('id')) is not int or job['id'] <= 0
+            or response['total_count'] != len(jobs) or not 0 < len(jobs) <= 100
+            or any(not isinstance(job, dict) or type(job.get('id')) is not int or job['id'] <= 0
                    or type(job.get('run_id')) is not int or job['run_id'] != run_id
-                   or type(job.get('run_attempt')) is not int or not 1 <= job['run_attempt'] <= attempt
-                   or exact and job['run_attempt'] != attempt
+                   or ('run_attempt' in job and (type(job['run_attempt']) is not int
+                                                or not 1 <= job['run_attempt'] <= attempt))
                    or job.get('head_sha') != run['head_sha']
-                   or not isinstance(job.get('name'), str) or not job['name'] for job in jobs)
-            or len({job['id'] for job in jobs}) != len(jobs)
-            or len({(job['run_attempt'], job['name']) for job in jobs}) != len(jobs)):
+                   or not isinstance(job.get('name'), str) or not job['name']
+                   or not isinstance(job.get('status'), str) or 'conclusion' not in job
+                   for job in jobs)
+            or len({job['id'] for job in jobs}) != len(jobs)):
         raise ValueError('incomplete or ambiguous attempt jobs')
     return jobs
 
 
+def checked_jobs(response, run: dict) -> list[dict]:
+    """The numbered endpoint itself binds an omitted attempt identity."""
+    attempt = run['run_attempt']
+    jobs = [dict(job, run_attempt=attempt) if 'run_attempt' not in job else job
+            for job in checked_job_rows(response, run)]
+    if (any(job['run_attempt'] != attempt for job in jobs)
+            or len({job['name'] for job in jobs}) != len(jobs)):
+        raise ValueError('incomplete or ambiguous attempt jobs')
+    return jobs
+
+
+def bind_numbered_history(endpoint, run, current, history):
+    """Only complete numbered evidence may identify omitted prior attempts."""
+    attempt = run['run_attempt']
+    all_rows = {job['id']: job for job in history}
+    owners = {}
+    for number in range(1, attempt + 1):
+        numbered = current if number == attempt else checked_jobs(
+            gh(f'{endpoint}/attempts/{number}/jobs?per_page=100'),
+            dict(run, run_attempt=number))
+        for row in numbered:
+            historical = all_rows.get(row['id'])
+            if (row['id'] in owners or historical is None
+                    or historical.get('run_attempt', number) != number
+                    or any(historical[key] != row[key] for key in ('name', 'status', 'conclusion'))):
+                raise ValueError('job history contradicts the numbered attempt')
+            owners[row['id']] = number
+    if set(owners) != set(all_rows):
+        raise ValueError('job history lacks exact numbered attempt identity')
+    return owners
+
+
 def attempt_jobs(repository: str, run: dict) -> list[dict]:
     run_id, attempt = run['id'], run['run_attempt']
+    if type(attempt) is not int or not 1 <= attempt <= 100:
+        raise ValueError('numbered job history exceeds evidence budget')
     endpoint = f'repos/{repository}/actions/runs/{run_id}'
-    current = checked_jobs(gh(f'{endpoint}/attempts/{attempt}/jobs?per_page=100'), run, exact=True)
+    current = checked_jobs(gh(f'{endpoint}/attempts/{attempt}/jobs?per_page=100'), run)
     if attempt == 1:
         return current
-    # Failed-only reruns retain successful jobs from earlier executions. The
-    # numbered endpoint is current-attempt evidence, not the effective full
-    # set. GitHub's "latest" filter is also scoped to its latest execution;
-    # use the complete bounded history to identify carried jobs explicitly.
-    present = {job['id']: job['name'] for job in current}
-    history = checked_jobs(gh(f'{endpoint}/jobs?filter=all&per_page=100'), run, exact=False, numbered=present)
-    if len({job['run_attempt'] for job in history}) != attempt:
-        raise ValueError('incomplete job attempt history')
-    historical_current = {job['id']: job['name'] for job in history if job['run_attempt'] == attempt}
-    if historical_current != present:
-        raise ValueError('current attempt jobs changed during observation')
+    # Failed-only reruns retain successful jobs from earlier executions.
+    # Read complete bounded history, not filter=latest. Missing historical
+    # attempt labels require independent evidence from every numbered read.
+    present = {job['id']: job for job in current}
+    raw = checked_job_rows(gh(f'{endpoint}/jobs?filter=all&per_page=100'), run)
+    owners = {}
+    if any(job['id'] not in present and 'run_attempt' not in job for job in raw):
+        owners = bind_numbered_history(endpoint, run, current, raw)
+    history = []
+    seen_current = set()
+    for job in raw:
+        current_row = present.get(job['id'])
+        if current_row is not None:
+            if (job.get('run_attempt', attempt) != attempt
+                    or any(job[key] != current_row[key] for key in ('name', 'status', 'conclusion'))):
+                raise ValueError('current attempt jobs changed during observation')
+            number = attempt
+            seen_current.add(job['id'])
+        else:
+            number = job.get('run_attempt', owners.get(job['id']))
+            if type(number) is not int or not 1 <= number < attempt:
+                raise ValueError('job history lacks exact prior attempt identity')
+        history.append(dict(job, run_attempt=number))
+    if (seen_current != set(present)
+            or len({job['run_attempt'] for job in history}) != attempt
+            or len({(job['run_attempt'], job['name']) for job in history}) != len(history)):
+        raise ValueError('incomplete or ambiguous job attempt history')
     latest = {}
     for job in history:
         name = job['name']

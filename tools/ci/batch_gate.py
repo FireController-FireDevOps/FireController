@@ -92,15 +92,15 @@ def hosted_run(commit):
 
 
 
-def make_ignores_errors(flags):
-    """Recognize GNU Make's inherited ignore-errors switch, not its argument text."""
+def make_disallowed_mode(flags):
+    """Recognize inherited GNU Make modes that do not prove recipe success."""
     # MAKEFLAGS/GNUMAKEFLAGS use blank-separated words with backslash escapes.
     # The first compact group may omit its leading dash. Variables and values
     # following '--', and attached option arguments, are not short flags.
     words = [re.sub(r"\\(.)", r"\1", word)
              for word in re.findall(r"(?:\\.|[^\s\\])+", flags)]
     if not words:
-        return False
+        return None
     if not words[0].startswith("-") and "=" not in words[0]:
         words[0] = "-" + words[0]
     argument_options = {
@@ -108,6 +108,14 @@ def make_ignores_errors(flags):
         "old-file", "assume-old", "what-if", "new-file", "assume-new",
         "jobserver-auth", "jobserver-fds", "jobserver-style",
     }
+    long_modes = {
+        "ignore-errors": "ignore-errors",
+        "dry-run": "dry-run",
+        "just-print": "dry-run",
+        "recon": "dry-run",
+        "touch": "touch",
+    }
+    short_modes = {"i": "ignore-errors", "n": "dry-run", "t": "touch"}
     skip_argument = False
     for word in words:
         if skip_argument:
@@ -118,19 +126,20 @@ def make_ignores_errors(flags):
         if word.startswith("--"):
             name, equals, _ = word[2:].partition("=")
             # GNU getopt accepts unambiguous long-option abbreviations.
-            if len(name) >= 2 and "ignore-errors".startswith(name):
-                return True
+            for option, mode in long_modes.items():
+                if len(name) >= 2 and option.startswith(name):
+                    return mode
             skip_argument = not equals and name in argument_options
         elif word.startswith("-"):
             for index, letter in enumerate(word[1:], 1):
-                if letter == "i":
-                    return True
+                if letter in short_modes:
+                    return short_modes[letter]
                 if letter in "CEfIoW":
                     skip_argument = index == len(word) - 1
                     break  # required argument: attached remainder or next word
                 if letter in "jlO":
                     break  # optional argument, if any, is attached
-    return False
+    return None
 
 
 def main(argv):
@@ -138,8 +147,8 @@ def main(argv):
         raise SystemExit("usage: batch_gate.py [--local]")
     if argv:
         for name in ("MAKEFLAGS", "GNUMAKEFLAGS"):
-            if make_ignores_errors(os.environ.get(name, "")):
-                print("batch gate: refusing inherited Make ignore-errors mode in", name, file=sys.stderr)
+            if mode := make_disallowed_mode(os.environ.get(name, "")):
+                print("batch gate: refusing inherited Make", mode, "mode in", name, file=sys.stderr)
                 return 1
     commit = clean_head()
     if not argv:
