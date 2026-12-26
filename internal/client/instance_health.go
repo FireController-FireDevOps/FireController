@@ -163,7 +163,7 @@ func (c *Client) ResolveHealthIssue(ctx context.Context, key, id, note string) (
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("health", "issues", id, "resolve"), key, map[string]string{"note": note}, http.StatusOK, &result); err != nil {
 		return HealthIssue{}, err
 	}
-	if result.ID != id || result.State != "resolved" {
+	if result.ID != id || result.State != "resolved" || !validHealthIssue(result) {
 		return HealthIssue{}, unknownMutation("invalid_response", "The service returned an invalid health issue receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
@@ -227,6 +227,9 @@ func (c *Client) HealthTestPush(ctx context.Context, key string) (map[string]str
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("health", "test-push"), key, map[string]string{}, http.StatusOK, &result); err != nil {
 		return nil, err
 	}
+	if result["outcome"] != "sent" {
+		return nil, unknownMutation("invalid_response", "The test alert receipt was invalid. Delivery is unknown.", http.StatusOK)
+	}
 	return result, nil
 }
 
@@ -254,7 +257,10 @@ func (c *Client) ReportHealthIssue(ctx context.Context, key, worker, kind, state
 	if err := c.mutate(ctx, http.MethodPut, c.projectPath("workers", worker, "health-issues", kind), key, body, http.StatusOK, &result); err != nil {
 		return HealthReport{}, err
 	}
-	if result.Outcome != state && result.Outcome != "unchanged" || result.Issue != nil && result.Issue.Kind != kind {
+	if result.Outcome == "unchanged" && state == "resolved" && result.Issue == nil {
+		return result, nil
+	}
+	if result.Outcome != state || result.Issue == nil || !validHealthIssue(*result.Issue) || result.Issue.Kind != kind || result.Issue.State != state {
 		return HealthReport{}, unknownMutation("invalid_response", "The service returned an invalid health report receipt; its outcome is unknown.", http.StatusOK)
 	}
 	return result, nil
