@@ -4,10 +4,13 @@ import io
 import json
 import contextlib
 import os
+import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -18,28 +21,12 @@ from unittest.mock import Mock, patch
 import deploy
 import deploy_host as h
 import helper_generation as g
+from browser_asset_binding import page_digest
+import trial_start
 
 OLD = "b59eb13e2406075995b037ce594a03c9f760f4af"
 NEW = "a15c23296c72ff2cb43dfa500515ca6a90627799"
 HEALTH_SOURCE = "9530c8a8660be56a5dbcae0952c4b053b430e352"
-
-
-class LocalImageStore(unittest.TestCase):
-    def test_classic_store_is_refused_before_anything_is_created(self):
-        digest = "sha256:" + "a" * 64
-
-        def run_command(args, **kwargs):
-            if "archive" in args:
-                Path(args[args.index("--output") + 1]).touch()
-            if "--metadata-file" in args:
-                Path(args[args.index("--metadata-file") + 1]).write_text(
-                    json.dumps({"containerimage.digest": digest, "containerimage.config.digest": digest}))
-
-        with tempfile.TemporaryDirectory() as directory, patch.object(deploy, "run", side_effect=run_command), \
-                patch.object(deploy, "out") as docker, contextlib.redirect_stdout(io.StringIO()), \
-                self.assertRaisesRegex(SystemExit, "containerd image store"):
-            deploy.build(SimpleNamespace(managed_coderabbit_cli=False, settings_values={}), NEW, Path(directory))
-        docker.assert_not_called()
 
 
 def temporary_git_environment():
@@ -103,6 +90,89 @@ class GitFixtureEnvironmentTest(unittest.TestCase):
             finally:
                 test.doCleanups()
             self.assertEqual(dict(os.environ), poisoned)
+
+
+class RolloutArgumentValidation(unittest.TestCase):
+    host_args = ["--source", NEW, "--image", "localhost/firecontroller@sha256:" + "d" * 64,
+                 "--fcd-sha256", "e" * 64, "--settings", "synthetic-settings.json"]
+
+    def test_rollout_formats_refused_before_local_or_host_work(self):
+        cases = (
+            (["--memory-limit", "2G"], "memory limit"),
+            (["--memory-limit", "0Mi"], "memory limit"),
+            (["--tmp-size-limit", "01Gi"], "tmp size limit"),
+            (["--tmp-size-limit", "1000000Mi"], "tmp size limit"),
+            (["--detach-coderabbit-mount", "Bad-Volume", "--require-idle"], "exact volume name"),
+            (["--detach-coderabbit-mount", "", "--require-idle"], "exact volume name"),
+            (["--drain-seconds", "3601"], "drain seconds"),
+            (["--drain-seconds", "-1"], "drain seconds"),
+            (["--backup-max-bytes", "0"], "managed backup byte budget"),
+            (["--backup-max-bytes", "-1"], "managed backup byte budget"),
+            (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
+            (["--backup-max-bytes", "not-an-int"], "invalid int value"),
+            (["--backup-max-bytes", "1", "--backup-max-bytes", "0"], "managed backup byte budget"),
+        )
+        for argv, message in cases:
+            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
+                with self.subTest(entry=entry.__module__, argv=argv), \
+                        patch.object(deploy, "load_settings", side_effect=AssertionError("settings read")) as local_settings, \
+                        patch.object(h.Path, "read_text", side_effect=AssertionError("host settings read")) as host_settings, \
+                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")) as lock, \
+                        patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+                    with self.assertRaises(SystemExit) as refused:
+                        entry(prefix + argv)
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn(message, stderr.getvalue())
+                    local_settings.assert_not_called()
+                    host_settings.assert_not_called()
+                    lock.assert_not_called()
+
+    def test_host_detach_without_idle_refused_before_settings(self):
+        with patch.object(h.Path, "read_text", side_effect=AssertionError("settings read")), \
+                patch.object(h, "flock_wait", side_effect=AssertionError("host custody")), \
+                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
+            with self.assertRaises(SystemExit) as refused:
+                h.main(self.host_args + ["--detach-coderabbit-mount", "legacy-cli"])
+            self.assertEqual(refused.exception.code, 2)
+            self.assertIn("idle rollout", stderr.getvalue())
+
+    def test_valid_rollout_formats_pass_preflight_without_work(self):
+        class ReachedSettings(Exception):
+            pass
+
+        for argv in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
+                     ["--backup-max-bytes", "0", "--backup-max-bytes", "1"],
+                     ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
+                          "--detach-coderabbit-mount", "a" + "-" * 61 + "z", "--require-idle",
+                          "--drain-seconds", "3600"]):
+            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
+                with self.subTest(entry=entry.__module__, argv=argv), \
+                        patch.dict(os.environ, {deploy.PINNED_ENV: ""}), \
+                        patch.object(deploy, "load_settings", side_effect=ReachedSettings), \
+                        patch.object(h.Path, "read_text", side_effect=ReachedSettings), \
+                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")):
+                    with self.assertRaises(ReachedSettings):
+                        entry(prefix + argv)
+
+
+
+class LocalImageStore(unittest.TestCase):
+    def test_classic_store_is_refused_before_anything_is_created(self):
+        digest = "sha256:" + "a" * 64
+
+        def run_command(args, **kwargs):
+            if "archive" in args:
+                Path(args[args.index("--output") + 1]).touch()
+            if "--metadata-file" in args:
+                Path(args[args.index("--metadata-file") + 1]).write_text(
+                    json.dumps({"containerimage.digest": digest, "containerimage.config.digest": digest}))
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(deploy, "run", side_effect=run_command), \
+                patch.object(deploy, "prepare_client_bundles"), \
+                patch.object(deploy, "out") as docker, contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(SystemExit, "containerd image store"):
+            deploy.build(SimpleNamespace(managed_coderabbit_cli=False, settings_values={}), NEW, Path(directory))
+        docker.assert_not_called()
 
 
 class GoSDKDiscovery(unittest.TestCase):
@@ -180,7 +250,7 @@ class DropIns(unittest.TestCase):
             "[Service]\nExecStart=\nExecStart=" + str(self.releases / OLD / "fcd")
             + " backup-push-batch --config /etc/firecontroller/offsite-batch.json --verbose\n"
         )
-        self.dropins = {"backup-health": self.health, "offsite-batch": self.batch}
+        self.dropins = {"offsite-batch": self.batch}
 
     def _release(self, source, content):
         directory = self.releases / source
@@ -207,62 +277,25 @@ class DropIns(unittest.TestCase):
     def _record(self):
         return g.read_record(self.selector)
 
-    def test_validates_known_legacy_roles_and_installs_one_shared_wrapper(self):
-        health = g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                   self.selector, self.releases)
+    def test_validates_known_legacy_batch_and_installs_its_wrapper(self):
         batch = g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                   self.selector, self.releases)
-        self.assertEqual(health["state"], "legacy")
         self.assertEqual(batch["state"], "legacy")
-        self.assertEqual(g.coherent_template("health", health["argv"], self.releases),
-                         {"source": OLD, "sha256": self.old_sha})
         self.assertEqual(g.coherent_template("batch", batch["argv"], self.releases),
                          {"source": OLD, "sha256": self.old_sha})
 
-        self.assertEqual(sorted(self._install(reload=False)), ["backup-health", "offsite-batch"])
+        self.assertEqual(self._install(reload=False), ["offsite-batch"])
         record = self._record()
         self.assertEqual(record["current"], {"source": OLD, "sha256": self.old_sha})
         self.assertIsNone(record["previous"])
         selector_mode = self.selector.stat().st_mode & 0o777
         self.assertEqual(selector_mode & 0o007, 0)
         self.assertEqual(selector_mode & 0o222, 0)
-        health_wrapper = g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                           self.selector, self.releases)
         batch_wrapper = g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                           self.selector, self.releases)
-        self.assertEqual(health_wrapper["state"], "wrapper")
         self.assertEqual(batch_wrapper["state"], "wrapper")
-        self.assertEqual(health_wrapper["argv"], health["argv"])
         self.assertEqual(batch_wrapper["argv"], batch["argv"])
-        self.assertIn("/private/health.json", health_wrapper["argv"])
         self.assertIn("--verbose", batch_wrapper["argv"])
-
-    def test_invalid_pair_fails_before_any_mutation(self):
-        original_health = self.health.read_text()
-        original_batch = self.batch.read_text()
-        other_source = "c" * 40
-        self._release(other_source, b"a different verified old release")
-        self.batch.write_text(original_batch.replace("/releases/" + OLD + "/fcd",
-                                                     "/releases/" + other_source + "/fcd"))
-        invalid_batch = self.batch.read_text()
-        with self.assertRaises(h.DeployError):
-            self._install()
-        self.assertEqual(self.health.read_text(), original_health)
-        self.assertEqual(self.batch.read_text(), invalid_batch)
-        self.assertEqual((self.releases / other_source / "fcd").read_bytes(),
-                         b"a different verified old release")
-        self.assertFalse(self.selector.exists())
-        self.assertFalse((self.releases / NEW).exists())
-        self.assertFalse(self.launcher.exists())
-
-    def test_legacy_health_hash_is_checked_before_any_mutation(self):
-        original = self.health.read_text().replace(self.old_sha, "0" * 64)
-        self.health.write_text(original)
-        with self.assertRaises(h.DeployError):
-            self._install()
-        self.assertEqual(self.health.read_text(), original)
-        self.assertFalse(self.selector.exists())
-        self.assertFalse((self.releases / NEW).exists())
 
     def test_unsupported_systemd_quoting_is_refused_without_guessing(self):
         original = self.batch.read_text().replace("/etc/firecontroller/offsite-batch.json",
@@ -280,7 +313,6 @@ class DropIns(unittest.TestCase):
         with self.assertRaises(h.DeployError):
             self._install()
         self.assertEqual(self.batch.read_text(), original)
-        self.assertEqual(self.health.read_text().splitlines()[1], "ExecStart=")
         self.assertFalse(self.selector.exists())
         self.assertFalse((self.releases / NEW).exists())
 
@@ -299,8 +331,6 @@ class DropIns(unittest.TestCase):
             with self.assertRaises(h.DeployError):
                 self._install()
         self.assertEqual(self._record()["current"], {"source": OLD, "sha256": self.old_sha})
-        self.assertEqual(g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                           self.selector, self.releases)["state"], "wrapper")
         self.assertEqual(g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                            self.selector, self.releases)["state"], "legacy")
 
@@ -329,11 +359,9 @@ class DropIns(unittest.TestCase):
                 with self.assertRaisesRegex(h.DeployError, "active legacy unit"):
                     h.install_helpers(self.fcd, NEW, self.new_sha, self.releases, self.dropins, True,
                                       self.selector, self.launcher, self.phase_lock)
-        self.assertEqual(checked, [h.HELPER_UNITS["backup-health"], h.HELPER_UNITS["offsite-batch"]])
+        self.assertEqual(checked, [h.HELPER_UNITS["offsite-batch"]])
         self.assertEqual(self._record()["current"], {"source": OLD, "sha256": self.old_sha})
         self.assertFalse(g.manager_fenced(self.selector, self.phase_lock))
-        self.assertEqual(g.classify_dropin(self.health.read_text(), "health", self.launcher,
-                                           self.selector, self.releases)["state"], "wrapper")
         self.assertEqual(g.classify_dropin(self.batch.read_text(), "batch", self.launcher,
                                            self.selector, self.releases)["state"], "wrapper")
 
@@ -350,9 +378,9 @@ class DropIns(unittest.TestCase):
                  "NeedDaemonReload=no\nExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 "
                  "/tmp/launcher.py launch ; ignore_errors=no ; pid=0 }\n")
         with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, state)) as run:
-            h._verify_helper_unit("firecontroller-backup-health.service", argv, True)
+            h._verify_helper_unit("firecontroller-offsite-batch.service", argv, True)
         command = run.call_args.args[0]
-        self.assertEqual(command[:3], ["systemctl", "show", "firecontroller-backup-health.service"])
+        self.assertEqual(command[:3], ["systemctl", "show", "firecontroller-offsite-batch.service"])
         self.assertEqual({item.split("=", 1)[1] for item in command if item.startswith("--property=")},
                          {"LoadState", "ActiveState", "SubState", "MainPID", "ControlPID", "NeedDaemonReload", "ExecStart"})
         for previous, invalid in (("ActiveState=inactive", "ActiveState=active"),
@@ -361,10 +389,10 @@ class DropIns(unittest.TestCase):
             with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess(
                     [], 0, state.replace(previous, invalid))):
                 with self.assertRaises(h.DeployError):
-                    h._verify_helper_unit("firecontroller-backup-health.service", argv, True)
+                    h._verify_helper_unit("firecontroller-offsite-batch.service", argv, True)
         with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "ActiveState=inactive\n")):
             with self.assertRaises(h.DeployError):
-                h._verify_helper_unit("firecontroller-backup-health.service", argv, True)
+                h._verify_helper_unit("firecontroller-offsite-batch.service", argv, True)
 
     def test_manager_fence_is_never_visible_before_its_contents_are_ready(self):
         with patch.object(g.os, "fsync", side_effect=OSError("simulated interrupted write")):
@@ -619,6 +647,17 @@ class DropIns(unittest.TestCase):
             child.kill()
         child.communicate(timeout=5)
 
+    def test_health_report_skips_a_deploy_instead_of_timing_out(self):
+        self._prepare_process_generations()
+        lease_fd = g.acquire_generation_exclusive(self.selector)
+        try:
+            with patch.object(g.os, "execv") as execute, contextlib.redirect_stdout(io.StringIO()) as shown:
+                self.assertEqual(g.launch("health", self.selector, self.releases, ""), 0)
+        finally:
+            os.close(lease_fd)
+        execute.assert_not_called()
+        self.assertIn("previous backup health reports kept", shown.getvalue())
+
     def test_helper_started_under_exclusive_custody_reads_only_after_switch(self):
         old, new = self._prepare_process_generations()
         attempt = self.root / "lock-attempted"
@@ -677,14 +716,22 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
             lease_fd = g.acquire_generation_exclusive(self.selector)
             os.close(lease_fd)
 
-    def test_batch_retry_releases_custody_and_reselects_the_helper(self):
-        old, new = self._prepare_process_generations()
-        binary = self.releases / OLD / "fcd"
-        binary.chmod(0o755)
-        with binary.open("a") as script:
-            script.write("sys.exit(75 if os.environ.get('FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL') == '1' else 3)\n")
-        binary.chmod(0o555)
-        old["sha256"] = g.sha256(binary)
+    def test_batch_retries_after_every_deploy_that_cancels_it(self):
+        self._prepare_process_generations()
+        attempts = self.root / "attempts"
+        generations = {}
+        # Both releases report a deploy cancellation; NEW completes on its second attempt.
+        for source, finished_at in ((OLD, 99), (NEW, 3)):
+            binary = self.releases / source / "fcd"
+            binary.chmod(0o755)
+            binary.write_text("#!" + sys.executable + "\nimport os, sys\n"
+                              "assert os.environ['FC_OFFSITE_BATCH_RETRY_ON_DEPLOY_CANCEL'] == '1'\n"
+                              f"with open({str(attempts)!r}, 'a+') as f:\n"
+                              f"    f.write({source!r} + '\\n'); f.seek(0); count = len(f.readlines())\n"
+                              f"sys.exit(0 if count >= {finished_at} else 75)\n")
+            binary.chmod(0o555)
+            generations[source] = {"source": source, "sha256": g.sha256(binary)}
+        old, new = generations[OLD], generations[NEW]
         g.write_record(self.selector, old, None)
 
         def deploy_during_retry_delay(seconds):
@@ -693,85 +740,101 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
                 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 g.write_record(self.selector, new, old)
 
-        # Exercise the actual child and its timeout wrapper before intercepting
-        # exec on the second attempt.
         with patch.dict(os.environ, {"FC_OFFSITE_BATCH_ACTIVE_TIMEOUT": "75m"}), \
                 patch.object(g.time, "sleep", side_effect=deploy_during_retry_delay) as delay, \
-                patch.object(g.os, "execv", side_effect=RuntimeError("exec intercepted")) as execute, \
                 contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(RuntimeError, "exec intercepted"):
-                g.launch_batch(self.selector, self.releases, self._launch_command()[-1])
-        delay.assert_called_once()
-        self.assertEqual(execute.call_args.args[1][-5:], [
-            str(self.releases / NEW / "fcd"), "backup-push-batch", "--config", str(self.root / "private-batch.json"), "--verbose",
-        ])
+            self.assertEqual(g.launch_batch(self.selector, self.releases, self._launch_command()[-1]), 0)
+        self.assertEqual(delay.call_count, 2)
+        self.assertEqual(attempts.read_text().split(), [OLD, NEW, NEW])
 
-    def test_pending_rollout_holds_new_launches_and_can_reconcile_after_process_loss(self):
+    def test_pending_rollout_holds_new_launches_until_the_next_deploy_settles_it(self):
         old, new = self._prepare_process_generations()
         old_image = "localhost/firecontroller@sha256:" + "b" * 64
         new_image = "localhost/firecontroller@sha256:" + "d" * 64
-        args = SimpleNamespace(source=NEW, fcd_sha256=new["sha256"], image=new_image, assets=None)
         h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
         self.assertEqual(self._record()["pending"]["candidate"], new)
         result = subprocess.run(self._launch_command(), capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("held", result.stderr)
-        with patch.object(h, "verify", side_effect=h.DeployError("not ready")):
-            with self.assertRaisesRegex(h.DeployError, "not ready"):
-                h._reconcile_pending_helpers_locked(self.selector, self.releases, NEW, new_image, args)
-        self.assertEqual(self._record()["pending"]["candidate"], new)
         with patch.object(h.subprocess, "run") as run:
             with self.assertRaisesRegex(h.DeployError, "pending"):
                 h.prune_after_deploy(set(), self.releases, [], selector=self.selector)
             run.assert_not_called()
-        with patch.object(h, "verify") as verify, patch.object(h, "verify_assets") as verify_assets, patch.object(h, "log"):
-            self.assertTrue(h._reconcile_pending_helpers_locked(self.selector, self.releases, NEW, new_image, args))
-            verify.assert_called_once_with(NEW, new_image)
-            verify_assets.assert_called_once_with(None, NEW)
-        self.assertIsNone(self._record()["pending"])
-        self.assertEqual(self._record()["current"], new)
-        self.assertEqual(self._record()["previous"], old)
+        live = {"spec": {"template": {"metadata": {"annotations": {"firecontroller.dev/source-commit": NEW}},
+                                      "spec": {"containers": [{"name": "controller", "image": new_image}]}}}}
+        with patch.object(h, "fence_deployment", return_value=live), patch.object(h, "verify"), \
+                patch.object(h, "resume_admission"), patch.object(h, "log"):
+            self.assertEqual(h._settle_pending_rollout_locked(self.selector, self.releases), "candidate")
+        self.assertEqual(self._record(), g.make_record(new, old))
 
-    def test_reconcile_verified_old_generation_before_retry(self):
+    def _settle_unready_candidate(self, serving):
+        """The deployment names the new release, whose pod never became ready.
+        serving answers, per look, whether the previous release's pod still serves."""
         old, new = self._prepare_process_generations()
-        old_image = "localhost/firecontroller@sha256:" + "b" * 64
-        new_image = "localhost/firecontroller@sha256:" + "d" * 64
-        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
-        with patch.object(h, "verify") as verify:
-            with self.assertRaisesRegex(h.DeployError, "replacement may still arrive"):
-                h._reconcile_pending_helpers_locked(self.selector, self.releases, OLD, old_image,
-                                                   SimpleNamespace(confirm_prior_outcome=False))
-            verify.assert_not_called()
-        self.assertEqual(self._record()["pending"]["candidate"], new)
-        with patch.object(h, "verify") as verify, patch.object(h, "log"):
-            self.assertFalse(h._reconcile_pending_helpers_locked(self.selector, self.releases, OLD, old_image,
-                                                                SimpleNamespace(confirm_prior_outcome=True)))
-            verify.assert_called_once_with(OLD, old_image)
-        self.assertIsNone(self._record()["pending"])
-        self.assertEqual(self._record()["current"], old)
+        images = {OLD: "localhost/firecontroller@sha256:" + "b" * 64, NEW: "localhost/firecontroller@sha256:" + "d" * 64}
+        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, images[OLD], NEW, new["sha256"], images[NEW])
 
-    def test_crashloop_recovery_preserves_a_stale_hold_until_replacement(self):
-        old, new = self._prepare_process_generations()
-        old_image = "localhost/firecontroller@sha256:" + "b" * 64
-        new_image = "localhost/firecontroller@sha256:" + "d" * 64
-        h._begin_helper_rollout_locked(self.selector, self.releases, OLD, old_image, NEW, new["sha256"], new_image)
-        for observed in ((OLD, old_image), (NEW, new_image)):
-            with patch.object(h, "verify", side_effect=h.DeployError("crash-looping")) as verify:
-                with self.assertRaises(h.DeployError):
-                    h._reconcile_pending_helpers_locked(self.selector, self.releases, *observed,
-                                                       SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=False,
-                                                                       source=NEW, fcd_sha256=new["sha256"], image=new_image, assets=None))
-                self.assertIsNotNone(self._record()["pending"])
-                with patch.object(h, "log"):
-                    self.assertFalse(h._reconcile_pending_helpers_locked(
-                        self.selector, self.releases, *observed,
-                        SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True)))
-            self.assertEqual(self._record()["pending"]["candidate"], new)
-            self.assertEqual(self._record()["current"], old)
-        with self.assertRaises(h.DeployError):
-            h._reconcile_pending_helpers_locked(self.selector, self.releases, "c" * 40, "localhost/firecontroller@sha256:" + "e" * 64,
-                                               SimpleNamespace(recover_crashloop=True, confirm_prior_outcome=True,
-                                                               source=NEW, fcd_sha256=new["sha256"], image=new_image, assets=None))
+        def template(source, **labels):
+            return {"metadata": {"annotations": {"firecontroller.dev/source-commit": source}, "labels": {"app": "fc", **labels}},
+                    "spec": {"containers": [{"name": "controller", "image": images[source]}]}}
+
+        live = {"metadata": {"generation": 1}, "status": {"observedGeneration": 1},
+                "spec": {"selector": {"matchLabels": {"app": "fc"}}, "template": template(NEW)}}
+        looks, paused = iter(serving), []
+
+        def read(*args):
+            if args[1] == "deployment":
+                return json.loads(json.dumps(live))
+            if args[1] == "replicasets":
+                self.assertTrue(live["spec"].get("paused"))
+                return {"items": [{"spec": {"replicas": 1, "template": template(source, **{"pod-template-hash": source[:5]})}}
+                                  for source in (NEW, OLD)]}
+            return {"items": [{"metadata": {}, "status": {"phase": "Running", "containerStatuses": [
+                {"name": "controller", "ready": next(looks), "imageID": images[OLD]}]}}]}
+
+        def patch_live(command, **_):
+            for operation in json.loads(command[-1]):
+                field = operation["path"].removeprefix("/spec/")
+                if operation["op"] == "remove":
+                    del live["spec"][field]
+                else:
+                    live["spec"][field] = operation["value"]
+            paused.append(live["spec"].get("paused", False))
+
+        def ready(source, _):
+            if source == NEW:
+                raise h.DeployError("running controller is not the deployed image")
+
+        with patch.object(h, "fence_deployment", side_effect=lambda: read("get", "deployment")), \
+                patch.object(h, "kubectl_json", side_effect=read), patch.object(h.subprocess, "run", side_effect=patch_live), \
+                patch.object(h, "verify_when_ready", side_effect=ready), \
+                patch.object(h, "resume_admission") as resume, patch.object(h, "log"):
+            try:
+                outcome = h._settle_pending_rollout_locked(self.selector, self.releases)
+            except h.DeployError:
+                outcome = None
+        self.assertEqual(resume.called, outcome is not None)
+        self.assertEqual(self._record()["pending"] is None, outcome is not None)
+        return outcome, paused, live["spec"]["template"] == template(OLD)
+
+    def test_a_release_that_never_started_gives_way_to_the_one_still_serving(self):
+        self.assertEqual(self._settle_unready_candidate([True, True]), ("prior", [True, False], True))
+
+    def test_the_old_release_never_returns_once_it_stopped_serving(self):
+        # The new release may have migrated the database by then.
+        self.assertEqual(self._settle_unready_candidate([False]), (None, [], False))
+
+    def test_the_old_release_never_returns_when_it_stops_during_the_check(self):
+        self.assertEqual(self._settle_unready_candidate([True, False]), (None, [True, False], False))
+
+    def test_a_deploy_refuses_a_disk_it_would_nearly_fill(self):
+        with tempfile.NamedTemporaryFile() as database:
+            database.truncate(1000)
+            disk = SimpleNamespace(total=100_000, free=15_000, used=85_000)
+            with patch.object(h.shutil, "disk_usage", return_value=disk):
+                h.require_free_space(("/",), 1000, Path(database.name))
+                with self.assertRaisesRegex(h.DeployError, "not enough free space"):
+                    h.require_free_space(("/",), 1001, Path(database.name))
 
     def test_rollback_waits_for_execed_helper_then_selects_previous(self):
         old, new = self._prepare_process_generations()
@@ -809,7 +872,6 @@ print(json.dumps(generation.rollback_previous(selector, releases, phase_lock,
             process = subprocess.Popen(self._launch_command(), env=env, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, text=True)
             cleanup.callback(reap, process)
-            cleanup.callback(release.write_text, "finish")
             self._wait_for_file(started, process)
             worker = subprocess.Popen(
                 [sys.executable, "-c", rollback_probe, str(self.selector), str(self.releases),
@@ -856,47 +918,18 @@ class MergeGateMode(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
-    def test_snapshot_callback_deadline_preserves_previous_completion(self):
-        for expires in (False, True):
-            with self.subTest(expires=expires), tempfile.TemporaryDirectory() as d:
-                root = Path(d)
-                previous = root / "20261118T000000Z-aaaaaaaa"
-                previous.mkdir()
-                (previous / "firecontroller.sqlite").write_bytes(b"prior fixture")
-                (previous / ".snapshot-complete").touch()
-                source, destination = Mock(), Mock()
-                deadline = 10 + h.SNAPSHOT_COPY_TIMEOUT_SECONDS
-
-                def backup(dst, *, pages, progress, sleep):
-                    self.assertIs(dst, destination)
-                    self.assertGreater(pages, 0)
-                    self.assertGreater(sleep, 0)
-                    progress(sqlite3.SQLITE_OK, 1, 2)
-                    progress(sqlite3.SQLITE_DONE, 0, 2)
-
-                source.backup.side_effect = backup
-
-                def connect(path, **options):
-                    if options.get("uri"):
-                        return source
-                    Path(path).write_bytes(b"completed fixture")
-                    return destination
-
-                clock = [10, deadline - 1, deadline if expires else deadline - 1]
-                label = "20261118T010000Z-bbbbbbbb"
-                with (patch.object(h.sqlite3, "connect", side_effect=connect),
-                      patch.object(h.time, "monotonic", side_effect=clock)):
-                    if expires:
-                        with self.assertRaisesRegex(h.DeployError, "snapshot copy exceeded"):
-                            h.snapshot(root / "source.sqlite", root, label, keep=1)
-                        self.assertEqual(set(root.iterdir()), {previous})
-                        self.assertEqual((previous / "firecontroller.sqlite").read_bytes(), b"prior fixture")
-                    else:
-                        target = h.snapshot(root / "source.sqlite", root, label, keep=2)
-                        self.assertEqual(target.read_bytes(), b"completed fixture")
-                        self.assertTrue((target.parent / ".snapshot-complete").is_file())
-                source.close.assert_called_once()
-                destination.close.assert_called_once()
+    def test_snapshot_past_its_time_limit_keeps_the_previous_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            source, root = Path(d) / "live.sqlite", Path(d) / "snapshots"
+            with contextlib.closing(sqlite3.connect(source)) as live:
+                live.execute("CREATE TABLE t(v)")
+                live.executemany("INSERT INTO t VALUES(?)", ((b"x" * 4000,) for _ in range(1000)))
+                live.commit()
+            h.snapshot(source, root, "s1")
+            with patch.object(h.time, "monotonic", side_effect=[0, 1, h.SNAPSHOT_COPY_TIMEOUT_SECONDS]):
+                with self.assertRaisesRegex(h.DeployError, "snapshot copy exceeded"):
+                    h.snapshot(source, root, "s2")
+            self.assertEqual([p.name for p in root.iterdir()], ["s1"])
 
     def test_snapshot_finishes_while_another_connection_writes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -917,30 +950,11 @@ class Snapshots(unittest.TestCase):
                     return clock[0]
 
                 with patch.object(h.time, "monotonic", side_effect=tick):
-                    copy = h.snapshot(source, Path(d) / "snapshots", "20261118T010000Z-bbbbbbbb")
+                    copy = h.snapshot(source, Path(d) / "snapshots", "s1")
             self.assertGreater(len(writes), 3)
-            self.assertTrue((copy.parent / ".snapshot-complete").is_file())
             with contextlib.closing(sqlite3.connect(copy)) as db:
                 self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
                 self.assertEqual(db.execute("SELECT count(*) FROM t").fetchone(), (1000,))
-                self.assertEqual(db.execute("SELECT v FROM t WHERE rowid=1").fetchone(), (b"x" * 4000,))
-
-    def test_snapshot_pruning_keeps_new_completion_after_clock_steps_back(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            newest = root / "20261118T010000Z-cccccccc"
-            older = root / "20261118T020000Z-aaaaaaaa"
-            retained = root / "20261118T030000Z-bbbbbbbb"
-            incomplete = root / "20261118T000000Z-dddddddd"
-            for path in (newest, older, retained, incomplete):
-                path.mkdir()
-                (path / "firecontroller.sqlite").write_text("synthetic fixture")
-            for path in (newest, older, retained):
-                (path / ".snapshot-complete").touch()
-            h.prune_snapshots(root, 2, preserve=newest)
-            self.assertEqual(set(root.iterdir()), {newest, retained, incomplete})
-            h.prune_snapshots(root, 1, preserve=newest)
-            self.assertEqual(set(root.iterdir()), {newest, incomplete})
 
     def test_snapshot_copies_live_rows_from_literal_path_and_keeps_two(self):
         with tempfile.TemporaryDirectory() as d:
@@ -958,10 +972,64 @@ class Snapshots(unittest.TestCase):
                 path = h.snapshot(live, root, label)
             c.close()
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"])
+            # A copy cut off by a killed deploy is neither kept nor counted.
+            (root / ".20261118T040000Z-dddddddd.partial").mkdir()
+            with patch.object(h, "prune_snapshots", side_effect=AssertionError), \
+                    self.assertRaises(sqlite3.OperationalError):
+                h.snapshot(root / "missing.sqlite", root, "20261118T050000Z-eeeeeeee")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["20261118T020000Z-bbbbbbbb", "20261118T030000Z-cccccccc"])
             s = sqlite3.connect(path)
             self.assertEqual(s.execute("SELECT count(*) FROM t").fetchone()[0], 2)
             s.close()
             self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+
+
+    def test_snapshot_retains_the_new_copy_after_clock_rollback_and_leaves_other_folders(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "snapshots"
+            kept = root / "before-manual-repair"
+            kept.mkdir(parents=True)
+            (kept / "firecontroller.sqlite").write_bytes(b"operator copy")
+            live = Path(d) / "source.sqlite"
+            with contextlib.closing(sqlite3.connect(live)) as opening:
+                opening.execute("CREATE TABLE samples(value INTEGER)")
+                opening.execute("INSERT INTO samples VALUES (1)")
+                opening.commit()
+                old = h.snapshot(live, root, "20261118T030000Z-33333333")
+                newest = h.snapshot(live, root, "20261118T040000Z-44444444")
+                opening.execute("INSERT INTO samples VALUES (2)")
+                opening.commit()
+                backdated = h.snapshot(live, root, "20261118T020000Z-22222222", keep=2)
+            self.assertFalse(old.parent.exists())
+            self.assertTrue(newest.is_file())
+            self.assertEqual((kept / "firecontroller.sqlite").read_bytes(), b"operator copy")
+            with contextlib.closing(sqlite3.connect(backdated)) as recovered:
+                self.assertEqual(recovered.execute("SELECT count(*) FROM samples").fetchone(), (2,))
+
+
+class MigrationRehearsal(unittest.TestCase):
+    def test_uses_the_pod_deadline_and_clears_a_killed_rehearsal(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "fc-migrate-killed").mkdir()
+            (root / "operator-notes").mkdir()
+            source = root / "snapshot.sqlite"
+            source.write_bytes(b"synthetic")
+            done = subprocess.CompletedProcess([], 0, '{"state":"migrated","quick_check":"ok","source_validation":"ok"}', "")
+            for deadline, total in (("30s", "600s"), ("20m", "1200s")):
+                with patch.object(h.subprocess, "run", return_value=done) as run:
+                    h.rehearse_migration("/synthetic/fcd", source, work_root=root, domain_timeout=deadline)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("--domain-timeout") + 1], deadline)
+                self.assertEqual(command[command.index("--timeout") + 1], total)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["operator-notes", "snapshot.sqlite"])
+
+    def test_go_durations(self):
+        for value, seconds in (("30s", 30), ("1h2m3.5s", 3723.5), ("1500ms", 1.5), ("+2m", 120)):
+            self.assertAlmostEqual(h.duration_seconds(value), seconds)
+        for value in ("", "30", "5 m", "m"):
+            with self.subTest(value=value), self.assertRaises(h.DeployError):
+                h.duration_seconds(value)
 
 
 class Locks(unittest.TestCase):
@@ -987,7 +1055,35 @@ class HelperActivation(unittest.TestCase):
         install, _ = self.exercise_rollout(slow, extra=["--accept-migration-pause"])
         install.assert_called_once()
 
-    def exercise_rollout(self, rehearsal, expect_refusal=False, extra=()):
+    def test_a_stopped_deploy_ends_its_rollout_and_opens_admission_at_once(self):
+        """A real stop signal arrives while a real rollout process holds the drain."""
+        real_run, started = subprocess.run, []
+        rollout = "import os, pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); " \
+                  "pathlib.Path(sys.argv[2]).write_text(str(os.getpid())); os.kill(int(sys.argv[1]), signal.SIGTERM); time.sleep(60)"
+
+        def drain_then_wait(command, **_):
+            self.assertIn("--drain-seconds", command)
+            started.append(time.monotonic())
+            return real_run([sys.executable, "-c", rollout, str(os.getpid()), str(drained)], timeout=50)
+
+        def resume():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(drained.read_text()), 0)
+            drained.unlink()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(h, "resume_admission", side_effect=resume) as resumed, \
+                patch.object(h, "verify_when_ready"), patch.object(h, "restore_review_catalog", return_value=False):
+            drained = Path(directory) / "drained"
+            previous = signal.signal(signal.SIGTERM, h.session_ended)
+            try:
+                self.exercise_rollout({}, stopped=drain_then_wait)
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+            self.assertFalse(drained.exists())
+        resumed.assert_called_once_with()
+        self.assertLess(time.monotonic() - started[0], 30)
+
+    def exercise_rollout(self, rehearsal, expect_refusal=False, extra=(), stopped=None):
         def main_or_refusal(argv):
             try:
                 return h.main(argv)
@@ -1027,6 +1123,10 @@ class HelperActivation(unittest.TestCase):
             snapshot = root / "snapshot"
             snapshot.write_bytes(b"snapshot")
             rollout = subprocess.CompletedProcess([], 1, "", "replacement outcome unknown")
+            fence = patch.object(h, "fence_deployment", return_value=before) if stopped else \
+                patch.object(h, "fence_deployment", side_effect=subprocess.CalledProcessError(1, "kubectl"))
+            fence.start()
+            self.addCleanup(fence.stop)
 
             with patch.object(h, "DEPLOY_LOCK", root / "deploy" / "deploy.lock"), \
                     patch.object(h, "PHASE_LOCK", phase), \
@@ -1044,7 +1144,7 @@ class HelperActivation(unittest.TestCase):
                     patch.object(h, "verify_assets") as verify_assets, \
                     patch.object(h, "_select_verified_helper_generation_locked") as activate, \
                     patch.object(h, "log"), \
-                    patch.object(h.subprocess, "run", return_value=rollout) as run, \
+                    patch.object(h.subprocess, "run", return_value=rollout, side_effect=stopped) as run, \
                     patch.object(h, "CREDENTIAL", root / "private-admin.token"):
                 argv = ["--source", NEW, "--image", image, "--fcd", str(candidate), "--fcd-sha256", candidate_sha, *extra]
                 result = main_or_refusal(argv)
@@ -1052,7 +1152,10 @@ class HelperActivation(unittest.TestCase):
                 self.assertRegex(str(result), "online backfill")
                 return install, run
             self.assertEqual(result, 1)
-            if extra:
+            if stopped:
+                record = g.read_record(selector)
+                self.assertEqual((record["current"], record["pending"]), (old_generation, None))
+            if extra or stopped:
                 return install, run
             self.assertEqual(g.read_record(selector)["current"], old_generation)
             self.assertEqual(g.read_record(selector)["pending"]["candidate"], {"source": NEW, "sha256": candidate_sha})
@@ -1113,22 +1216,45 @@ class HelperCandidateDurability(unittest.TestCase):
 
 
 class ReviewCatalogCheck(unittest.TestCase):
+    def switch(self, catalog, staged):
+        """Prepare on the host, then the rename kubernetes.py does before it replaces the pod."""
+        before = catalog.read_text() if catalog.exists() else None
+        h.prepare_review_catalog(catalog, staged)
+        self.assertEqual(catalog.read_text() if catalog.exists() else None, before)
+        os.replace(staged, catalog)
+
     def test_switch_checked_catalog_with_or_without_a_previous_file(self):
         for present in (True, False):
             with self.subTest(present=present), tempfile.TemporaryDirectory() as d:
                 catalog = Path(d) / "catalog.json"
                 staged = catalog.with_name("catalog.json.next")
                 previous = catalog.with_name("catalog.json.previous")
+                database = Path(d) / "database"
+                database.touch()
                 if present:
                     catalog.write_text('{"label":"old"}')
+                    catalog.chmod(0o640)
                 staged.write_text('{"label":"new"}')
-                h.switch_review_catalog(catalog, staged)
+                staged.chmod(0o400)
+                intent = h.catalog_switch_intent(catalog, staged)
+                with patch.object(h, "DATA_DB", database):
+                    self.switch(catalog, staged)
+                # The daemon reads it with the live file's access, not the staged one's.
+                self.assertEqual(catalog.stat().st_mode & 0o777, 0o640 if present else 0o600)
                 self.assertEqual(catalog.read_text(), '{"label":"new"}')
                 self.assertFalse(staged.exists())
                 if present:
                     self.assertEqual(previous.read_text(), '{"label":"old"}')
                 else:
                     self.assertFalse(previous.exists())
+                self.assertTrue(h.restore_review_catalog(intent))
+                self.assertEqual(staged.read_text(), '{"label":"new"}')
+                self.assertEqual(catalog.exists(), present)
+                if present:
+                    self.assertEqual(catalog.read_text(), '{"label":"old"}')
+                catalog.write_text('{"label":"operator edit"}')
+                self.assertFalse(h.restore_review_catalog(intent))
+                self.assertEqual(catalog.read_text(), '{"label":"operator edit"}')
 
     def deployment(self, args):
         return {"spec": {"template": {"spec": {
@@ -1230,10 +1356,205 @@ class ReviewCatalogCheck(unittest.TestCase):
                 h.check_review_catalog(fcd, live)
             staged.write_text("good next")
             self.assertEqual(h.check_review_catalog(fcd, live), staged)
-            h.switch_review_catalog(live, staged)
+            self.switch(live, staged)
             self.assertEqual(live.read_text(), "good next")
             self.assertEqual((Path(d) / "catalog.json.previous").read_text(), "good")
             self.assertFalse(staged.exists())
+
+
+class ReviewReplay(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "replay"
+        self.calls = []
+
+    def replay(self, summary, accept=False, code=0):
+        def run(command, **_):
+            self.calls.append(command)
+            Path(command[command.index("--results") + 1]).write_text("this build")
+            return subprocess.CompletedProcess(command, code, summary if isinstance(summary, str) else json.dumps(summary), "reader failed")
+        with patch.object(h.subprocess, "run", side_effect=run):
+            return h.replay_reviews("fcd", "/copy", "/live/data", self.root, accept=accept)
+
+    regressed = {"state": "regressed", "regression_count": 1,
+                 "regressions": [{"channel": "hosted", "attempt": "review_attempt_1", "kind": "findings_lost", "detail": "2 of 6"}]}
+
+    def test_a_worse_reading_stops_the_deploy_and_keeps_the_old_results(self):
+        self.root.mkdir()
+        (self.root / "deployed.json").write_text("live build")
+        with self.assertRaisesRegex(h.DeployError, r"reads 1 retained .*review_attempt_1: findings_lost \(2 of 6\)"):
+            self.replay(self.regressed)
+        h.keep_replay_results(self.root)
+        self.assertEqual((self.root / "deployed.json").read_text(), "live build")
+
+    def test_an_accepted_or_clean_reading_becomes_the_next_baseline_only_after_rollout(self):
+        self.assertTrue(self.replay(self.regressed, accept=True)["accepted"])
+        self.assertFalse(self.replay({"state": "passed"})["accepted"])
+        self.assertFalse((self.root / "deployed.json").exists())
+        h.keep_replay_results(self.root)
+        self.assertEqual((self.root / "deployed.json").read_text(), "this build")
+
+    def test_an_unfinished_replay_stops_the_deploy_unless_accepted(self):
+        for summary, code in (("", 0), ({"state": "mystery"}, 0), ({"state": "passed"}, 3)):
+            with self.assertRaisesRegex(h.DeployError, "did not finish"):
+                self.replay(summary, code=code)
+            self.assertEqual(self.replay(summary, accept=True, code=code)["state"], "failed")
+            self.assertFalse((self.root / "candidate.json").exists())
+
+    def test_running_out_of_time_before_every_ending_is_said_plainly(self):
+        fields = self.replay({"state": "passed", "skipped": 9, "skipped_polls": 6})
+        self.assertIn("NOT EVERYTHING WAS CHECKED", fields["incomplete"])
+        self.assertIn("how 3 reviews ended", fields["incomplete"])
+        self.assertNotIn("incomplete", self.replay({"state": "passed", "skipped": 6, "skipped_polls": 6}))
+
+    def test_the_replay_cannot_compete_with_the_live_controller(self):
+        self.replay({"state": "passed"})
+        command = self.calls[0]
+        self.assertEqual(command[:3], ["systemd-run", "--quiet", "--scope"])
+        limits = command[3:command.index("--")]
+        self.assertLessEqual({"CPUWeight=1", "CPUQuota=50%", "IOWeight=1", "MemoryMax=1G"}, set(limits))
+        self.assertEqual(command[command.index("--") + 1:command.index("--") + 3], ["fcd", "replay-reviews"])
+        self.assertNotIn("--workers", command)
+
+    def test_the_rehearsal_hands_over_the_migrated_copy(self):
+        self.root.mkdir()
+        snapshot = self.root / "snapshot"
+        snapshot.write_bytes(b"database")
+        done = subprocess.CompletedProcess([], 0, json.dumps({"state": "migrated", "quick_check": "ok", "source_validation": "ok"}), "")
+        seen = []
+        with patch.object(h.subprocess, "run", return_value=done):
+            h.rehearse_migration("fcd", snapshot, work_root=self.root, on_copy=lambda copy: seen.append((copy / "firecontroller.sqlite").read_bytes()))
+        self.assertEqual(seen, [b"database"])
+
+
+FAKE_SERVICE = """#!/usr/bin/env python3
+import http.server, json, os, pathlib, signal, sys, threading
+mode = pathlib.Path(__file__).with_name("mode").read_text()
+if mode == "refuses":
+    sys.exit('{"error":{"code":"backup_invalid"}}')
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path
+        body = {"/": '<title>Tools</title><meta property="og:title" content="Tools" /><script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">', "/api/v1/instance": '{"instance_id":"instance_1"}',
+                "/api/v1/projects": '{"items":[{"id":"project_1"}]}'}.get(path, "{}")
+        known = path in ("/", "/readyz", "/assets/app.js", "/assets/app.css") or self.headers["Authorization"].startswith("Bearer fc_admin_")
+        if path.endswith("/reviews/queue"):
+            body = '{"items":[{"number":7},{"number":9}]}'
+        self.send_response(500 if mode == "breaks" and path.endswith("/reviews/queue") else 200 if known else 401)
+        self.end_headers()
+        self.wfile.write(body.encode())
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(201)
+        self.send_header("Set-Cookie", "fc-local-browser-" + "a" * 32 + "=secret; Path=/; HttpOnly")
+        self.end_headers()
+    def log_message(self, *_):
+        pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+signal.signal(signal.SIGTERM, lambda *_: os._exit(3 if mode == "untidy" else 0))
+print(json.dumps({"event": "listening", "address": "127.0.0.1:%d" % server.server_port, "instance_id": "instance_1"}), flush=True)
+while True:
+    signal.pause()
+"""
+
+
+class TrialStart(unittest.TestCase):
+    """The new release serves a copy of the live database once before it goes live."""
+
+    LIVE = ["--data-dir", "/data", "--listen", "127.0.0.1:8081", "--review-catalog", "/operator/catalog.json",
+            "--backup-destination", "/managed-backups", "--backup-interval", "1h", "--github-webhook-secret-file=/operator/secret",
+            "--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--retention-dry-run"]
+    WITHHELD = ["backup-destination", "backup-interval", "github-webhook-secret-file", "review-catalog"]
+
+    def test_no_live_file_reaches_the_copy(self):
+        self.assertEqual(h.trial_options(self.LIVE), (
+            ["--queue-sorting-writes=true", "--remote-mcp-origin", "https://fc.example.net", "--retention-dry-run"], self.WITHHELD))
+
+    def start(self, code=0, accept=""):
+        answer = subprocess.CompletedProcess([], code, '{"reads": 17}', "it exited with 3")
+        with patch.object(h.subprocess, "run", return_value=answer) as run:
+            return h.start_trial("/new/fcd", Path("/copy"), self.LIVE, accept=accept), run.call_args.args[0]
+
+    def test_the_copy_runs_sealed_and_gently_and_a_failure_stops_the_deploy(self):
+        result, command = self.start()
+        self.assertEqual((result["state"], result["reads"], result["withheld"]), ("passed", 17, self.WITHHELD))
+        self.assertEqual(command[:len(h.COPY_SCOPE) + 2], [*h.COPY_SCOPE, "unshare", "--net"])
+        self.assertFalse([part for part in command if "operator" in part or "managed-backups" in part])
+        with self.assertRaisesRegex(h.DeployError, "live service unchanged.*it exited with 3"):
+            self.start(code=1)
+        accepted = self.start(code=1, accept="known slow page")[0]
+        self.assertEqual((accepted["state"], accepted["failure_accepted_because"]), ("failed", "known slow page"))
+
+    def trial(self, mode, browser_image="", binding=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "fcd").write_text(FAKE_SERVICE)
+            (root / "fcd").chmod(0o700)
+            (root / "mode").write_text(mode)
+            with contextlib.closing(sqlite3.connect(root / "firecontroller.sqlite")) as db, db:
+                db.execute("CREATE TABLE credentials(id,principal_id,token_sha256,is_admin,revoked)")
+            return trial_start.trial(root / "fcd", root, [], browser_image, binding)
+
+    def test_it_must_start_answer_and_stop(self):
+        result = self.trial("works")
+        self.assertEqual((result["projects"], result["reads"]), (1, 6 + len(trial_start.PROJECT_READS)))
+        for mode, reason in (("refuses", "while starting: it exited with 1 .*backup_invalid"),
+                             ("breaks", "while answering: .*/reviews/queue answered 500"), ("untidy", "while stopping: it exited with 3")):
+            with self.subTest(mode=mode), self.assertRaisesRegex(trial_start.TrialError, reason):
+                self.trial(mode)
+
+    def test_the_site_must_be_the_build_before_it_goes_live(self):
+        built = b'<title>FireController</title><script src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css">'
+        answer = hashlib.sha256(b"{}").hexdigest()
+        binding = {"source": "a" * 40, "index_sha256": page_digest(built), "assets": {"/assets/app.css": answer, "/assets/app.js": answer}}
+        self.assertEqual(self.trial("works", binding=binding)["projects"], 1)
+        for change, reason in (({"index_sha256": page_digest(built + b"<p>")}, "entry HTML differs"),
+                               ({"assets": {**binding["assets"], "/assets/app.js": "0" * 64}}, "served asset bytes differ")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(trial_start.TrialError, "while answering: .*" + reason):
+                self.trial("works", binding={**binding, **change})
+        with patch.object(h.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "{}", "")) as run:
+            h.start_trial("/new/fcd", Path("/copy"), self.LIVE, assets=Path("/stage/assets.json"))
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--assets") + 1], "/stage/assets.json")
+        self.assertLess(command.index("--assets"), command.index("--", len(h.COPY_SCOPE)))
+
+    def open_pages(self, answer):
+        """The trial with a browser that gives this answer; returns the pages asked for too."""
+        asked, real = [], subprocess.run
+
+        def run(command, **options):
+            if command[0] != "k3s":
+                return real(command, **options)
+            if "run" not in command:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            source = next(part for part in command if "dst=/tmp/pages.json" in part).split("src=")[1].split(",")[0]
+            asked.append(json.loads(Path(source).read_text()))
+            return subprocess.CompletedProcess(command, 0 if answer else 1, json.dumps(answer), "no such image")
+        with patch.object(trial_start.subprocess, "run", side_effect=run), \
+                patch.object(trial_start, "WALK", h.HERE.parent / "pageshot" / "walk.mjs"):
+            return self.trial("works", "pages@sha256:1"), asked[0]
+
+    def test_a_browser_opens_the_pages_and_a_broken_one_stops_the_deploy(self):
+        answer = {"opened": 11, "not_opened": 0, "slow": [], "broken": []}
+        result, asked = self.open_pages(answer)
+        self.assertEqual((result["pages"]["state"], result["pages"]["opened"]), ("passed", 11))
+        self.assertEqual([page["path"] for page in asked["pages"]][-2:],
+                         ["/projects/project_1/reviews/pulls/7", "/projects/project_1/reviews/pulls/9"])
+        self.assertEqual(asked["pages"][0]["cookie"], {"name": "fc-local-browser-" + "a" * 32, "value": "secret"})
+        broken = [{"path": "/projects/project_1/reviews/pulls/7", "faults": ["Unreadable answer: The service returned invalid JSON."]}]
+        with self.assertRaisesRegex(trial_start.TrialError, "1 of 11 pages could not use .*pulls/7.*invalid JSON"):
+            self.open_pages({**answer, "broken": broken})
+        # A browser that can't run says nothing about the release.
+        self.assertEqual(self.open_pages(None)[0]["pages"]["state"], "not_run")
+
+    def test_it_refuses_a_network_with_a_way_out(self):
+        with patch.object(trial_start.socket, "if_nameindex", return_value=[(1, "lo"), (2, "eth0")]), \
+                patch.object(trial_start.subprocess, "run") as run, \
+                self.assertRaisesRegex(trial_start.TrialError, "eth0"):
+            trial_start.require_sealed_network()
+        run.assert_not_called()
 
 
 class MigrationPause(unittest.TestCase):
@@ -1315,6 +1636,32 @@ class Prune(unittest.TestCase):
                 h.helper_generation.referenced_sources(bad, launcher, selector, releases)
 
 
+class SendRelease(unittest.TestCase):
+    def send(self, receiver, stall):
+        with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(io.StringIO()) as output:
+            image = Path(work) / "image.tar"
+            image.write_bytes(bytes(2 << 20))  # more than a pipe holds
+            with patch.object(deploy, "UPLOAD_STALL_SECONDS", stall):
+                code = deploy.send_release([sys.executable, "-c", "import sys, time\n" + receiver], (image,))
+        return code, output.getvalue()
+
+    READY = "print('{\"event\": \"deploy_upload_ready\"}', flush=True)\n"
+
+    def test_stalled_receiver_ends_the_upload(self):
+        started = time.monotonic()
+        code, output = self.send(self.READY + "time.sleep(60)", .3)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertNotEqual(code, 0)
+        self.assertIn("deploy upload stalled for 0.3 s", output)
+
+    def test_waits_before_and_after_the_upload_are_never_cut_off(self):
+        code, output = self.send("time.sleep(1.2)\n" + self.READY + "assert len(sys.stdin.buffer.read()) == (2 << 20) + 1\n"
+                                 "time.sleep(1.2)\nprint('rolled out', flush=True)", .8)
+        self.assertEqual(code, 0, output)
+        self.assertIn("rolled out", output)
+        self.assertNotIn("stalled", output)
+
+
 class RestoreProofInstall(unittest.TestCase):
     def test_stages_batch_queue_policy_with_the_proof_unit(self):
         def stage(command, stdout=None):
@@ -1324,16 +1671,17 @@ class RestoreProofInstall(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(deploy, "run", side_effect=stage) as run:
             root = Path(tmp)
-            deploy.install_restore_proof(["git"], NEW, root, ["ssh", "host"], "host", "/staged", "/custom/")
+            deploy.install_restore_proof(["git"], NEW, root, ["ssh", "host"], "host", "/staged", "/custom")
             proof = (root / "restore-proof" / "firecontroller-restore-proof.service").read_text()
             self.assertIn("/custom/operator-offsite-v1/helper_generation.py restore-proof", proof)
-            self.assertIn("--work /custom/restore-proof-work", proof)
-            self.assertNotIn("/custom//", proof)
-            heartbeat = (root / "restore-proof" / "firecontroller-heartbeat.service").read_text()
-            self.assertNotIn("/custom//", heartbeat)
             queue = (root / "restore-proof" / deploy.BATCH_QUEUE).read_text()
             self.assertIn("TimeoutStartSec=infinity", queue)
             self.assertIn("FC_OFFSITE_BATCH_ACTIVE_TIMEOUT=75m", queue)
+            key = (root / "restore-proof" / deploy.BACKUP_KEY[1]).read_text()
+            # The dash keeps a failed key copy from failing the batch.
+            self.assertRegex(key, "(?m)^ExecStartPost=-.* /custom/operator-offsite-v1/backup_key.py --tries 3$")
+            # The batch's sandbox is read-only elsewhere, so statuses need this.
+            self.assertRegex(key, "(?m)^ReadWritePaths=-/custom/operator-health$")
             timeout = (root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT).read_text()
             self.assertEqual(timeout, "[Service]\nTimeoutStartSec=93900s\n")
             policy = (root / "restore-proof" / deploy.NEEDRESTART).read_text()
@@ -1342,54 +1690,65 @@ class RestoreProofInstall(unittest.TestCase):
         scp = run.call_args_list[-2].args[0]
         self.assertIn(str(root / "restore-proof" / deploy.BATCH_QUEUE), scp)
         install = run.call_args.args[0][-1]
-        self.assertIn("install -d -m 0700 /custom/restore-proof-work", install)
-        self.assertNotIn("/custom//", install)
         installed_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BATCH_QUEUE
         self.assertLess(install.index(installed_dropin), install.index("systemctl daemon-reload"))
+        key_dropin = "/etc/systemd/system/firecontroller-offsite-batch.service.d/" + deploy.BACKUP_KEY[1]
+        self.assertLess(install.index("/custom/operator-offsite-v1/backup_key.py"), install.index(key_dropin))
+        self.assertLess(install.index(key_dropin), install.index("systemctl daemon-reload"))
         proof_dropin = "/etc/systemd/system/firecontroller-restore-proof.service.d/" + deploy.RESTORE_PROOF_TIMEOUT
         self.assertIn(str(root / "restore-proof" / deploy.RESTORE_PROOF_TIMEOUT), scp)
         self.assertLess(install.index(proof_dropin), install.index("systemctl daemon-reload"))
         self.assertIn(str(root / "restore-proof" / deploy.NEEDRESTART), scp)
         self.assertIn("/etc/needrestart/conf.d/" + deploy.NEEDRESTART, install)
+        self.assertIn(str(root / "restore-proof" / deploy.DATABASE_COPIES), scp)
+        self.assertIn("/etc/tmpfiles.d/" + deploy.DATABASE_COPIES, install)
+        made = next(step for step in install.split(" && ") if step.startswith("install -d -m 0700 "))
+        self.assertIn("/custom/database-copies", made.split())
 
+    def test_database_copies_clear_after_two_days(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copies = Path(tmp) / "database-copies"
+            copies.mkdir()
+            policy = deploy.database_copies_policy(tmp)
+            self.assertEqual(policy.splitlines()[-1], f"e {copies} - - - 2d")
+            if not shutil.which("systemd-tmpfiles"):
+                self.skipTest("systemd-tmpfiles is not installed")
+            (copies / "today").mkdir()
+            (copies / "today" / "firecontroller.db").write_text("copy")
+            (Path(tmp) / "live.db").write_text("live")
+            conf = Path(tmp) / deploy.DATABASE_COPIES
 
-class WakeHelperRefresh(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.home = Path(self.temporary.name)
+            def clean(text):
+                conf.write_text(text)
+                subprocess.run(["systemd-tmpfiles", "--clean", str(conf)], check=True, capture_output=True)
 
-    def test_skips_a_machine_without_the_helper(self):
-        with patch.object(Path, "home", return_value=self.home), patch.object(deploy.subprocess, "run") as run:
-            deploy.prepare_wake_helper(self.home, {})
-            deploy.refresh_wake_helper(NEW, self.home)
-        run.assert_not_called()
-
-    def test_builds_an_installed_helper_then_passes_it_to_the_installer(self):
-        unit = self.home / ".config/systemd/user/fc-wake.service"
-        unit.parent.mkdir(parents=True)
-        unit.write_text("[Unit]\n")
-        binary = self.home / "fc-wake"
-        failed = SimpleNamespace(returncode=1, stderr="build failed")
-        with patch.object(Path, "home", return_value=self.home), \
-                patch.object(deploy, "find_go", return_value="/sdk/go"), \
-                patch.object(deploy, "run") as build, \
-                patch.object(deploy.subprocess, "run", return_value=failed) as run, \
-                patch("builtins.print") as printed:
-            deploy.prepare_wake_helper(self.home, {})
-            build.assert_called_once()
-            self.assertEqual(build.call_args.args[0], ["/sdk/go", "build", "-trimpath", "-o", str(binary), "./tools/wake"])
-            run.assert_not_called()
-            binary.touch()
-            deploy.refresh_wake_helper(NEW, self.home)
-        command = run.call_args.args[0]
-        self.assertEqual(command, ["sh", str(deploy.REPO / "tools/wake/install.sh"), str(binary)])
-        self.assertIn("NOT refreshed", printed.call_args.args[0])
+            clean(policy)
+            self.assertTrue((copies / "today" / "firecontroller.db").exists())
+            # File ages cannot be faked, so let a one-second limit pass instead.
+            time.sleep(2.1)
+            clean(policy.replace(" 2d", " 1s"))
+            self.assertFalse((copies / "today" / "firecontroller.db").exists())
+            self.assertTrue(copies.is_dir())
+            self.assertTrue((Path(tmp) / "live.db").exists())
 
 
 class DeployQueue(unittest.TestCase):
     def setUp(self):
         isolate_temporary_git_environment(self)
+
+    def test_only_a_successful_run_is_a_candidate(self):
+        tip, failed, green = ("%040d" % i for i in range(3))
+        runs = [{"head_sha": tip, "conclusion": "cancelled"}, {"head_sha": failed, "conclusion": "failure"},
+                {"head_sha": green, "conclusion": "success"}]
+        proof = Mock(**{"github_reader.return_value.return_value": {"workflow_runs": runs}})
+        proof.exact_develop_push_green = lambda c, _: True
+        with patch.object(deploy.importlib.util, "spec_from_file_location"), \
+                patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                patch.object(deploy, "gated_commits", return_value=[tip, failed, green]), \
+                patch.object(deploy, "out", return_value="\n".join((tip, failed, green))), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.require_develop_ci(tip, SimpleNamespace(urgent=None, recover_crashloop=False)), green)
+        self.assertIn("status=completed", proof.github_reader.return_value.call_args.args[0])
 
     def test_pinned_phase_ignores_inherited_git_repository_location(self):
         locations = dict.fromkeys((
@@ -1417,6 +1776,96 @@ class DeployQueue(unittest.TestCase):
         self.assertEqual(deploy.newest_green([tip, green], {green, tip}, exact), tip)
         self.assertIsNone(deploy.newest_green([tip, running], {running}, exact))
 
+    def test_a_live_commit_is_not_rolled_out_again_unless_asked(self):
+        def options(*argv, managed):
+            with tempfile.TemporaryDirectory() as tmp:
+                settings = Path(tmp) / "deploy.json"
+                settings.write_text(json.dumps({"host": "root@host", "url": "https://fc.example.net", "instance_file": "/instance",
+                                                "managed_coderabbit_cli": managed}))
+                with patch.object(deploy, "require_clean_develop", return_value=NEW), \
+                        patch.object(deploy, "deploy_queue", return_value=contextlib.nullcontext()), \
+                        patch.object(deploy, "run_pinned", return_value=0) as pinned:
+                    deploy.main(["--settings", str(settings), *argv])
+            return pinned.call_args.args[0]
+        # The saved setting describes the live image, so it asks for nothing new.
+        saved = options(managed=True)
+        self.assertTrue(saved.managed_coderabbit_cli)
+        self.assertTrue(deploy.may_skip_rollout(saved))
+        self.assertFalse(deploy.may_skip_rollout(options("--managed-coderabbit-cli", managed=False)))
+        self.assertFalse(deploy.may_skip_rollout(options("--redeploy", managed=True)))
+        # An older green commit than the live one is skipped as well, never rolled back to.
+        a = SimpleNamespace(dry_run=False, settings_values={})
+        with patch.object(deploy, "may_skip_rollout", return_value=True), \
+                patch.object(deploy, "develop_after_wait", return_value=NEW), \
+                patch.object(deploy, "read_live_source", return_value=OLD), \
+                patch.object(deploy, "require_develop_ci", return_value=OLD), \
+                patch.object(deploy, "already_live", side_effect=lambda source, live: source == live), \
+                patch.object(deploy, "local_machine_lock", return_value=Mock(held=lambda _: contextlib.nullcontext())), \
+                patch.object(deploy, "postflight_complete", return_value=True), \
+                patch.object(deploy, "gated_commits", return_value=[NEW]) as gated, \
+                patch.object(deploy, "run_phase") as phase, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.run_pinned(a, NEW, [], Mock()), 0)
+            # Without the newest commit's gate, "already live" would hide that it was not deployed.
+            gated.return_value = [OLD]
+            with self.assertRaisesRegex(SystemExit, "batch gate has not passed for " + NEW):
+                deploy.run_pinned(a, NEW, [], Mock())
+        phase.assert_not_called()
+
+    def test_deploys_only_a_commit_with_green_ci_and_a_passed_gate(self):
+        tip, green, older = "a" * 40, "b" * 40, "c" * 40
+        runs = {"workflow_runs": [{"head_sha": c, "conclusion": "success"} for c in (tip, green, older)]}
+        proof = SimpleNamespace(github_reader=lambda: lambda _: runs, exact_develop_push_green=lambda *_: True,
+                                CANONICAL_REPOSITORY="o/r", CANONICAL_CI_WORKFLOW_ID=1)
+        spec = SimpleNamespace(loader=Mock())
+        with patch.object(deploy.importlib.util, "spec_from_file_location", return_value=spec), \
+                patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                patch.object(deploy, "out", return_value="\n".join((tip, green, older))), \
+                patch.object(deploy, "gated_commits") as gated, contextlib.redirect_stdout(io.StringIO()):
+            ordinary = SimpleNamespace(urgent=None, recover_crashloop=False)
+            for commits, chosen in (([older, tip], tip), ([older, green], green)):
+                gated.return_value = commits
+                self.assertEqual(deploy.require_develop_ci(tip, ordinary), chosen)
+            gated.return_value = ["d" * 40]
+            with self.assertRaisesRegex(SystemExit, "make batch-gate"):
+                deploy.require_develop_ci(tip, ordinary)
+            # The record stays on the machine that ran the gate.
+            gated.return_value = []
+            with self.assertRaisesRegex(SystemExit, "no batch gate is recorded on this machine"):
+                deploy.require_develop_ci(tip, ordinary)
+            recovery = SimpleNamespace(urgent=None, recover_crashloop=True)
+            self.assertEqual(deploy.require_develop_ci(tip, recovery), tip)
+            runs["workflow_runs"] = []
+            with self.assertRaisesRegex(SystemExit, "CI has not passed"):
+                deploy.require_develop_ci(tip, recovery)
+
+    def test_urgent_deploy_takes_the_pushed_tip_and_records_what_it_skipped(self):
+        tip = "a" * 40
+        urgent = SimpleNamespace(urgent="sign-in is broken", recover_crashloop=False)
+        proof = SimpleNamespace(github_reader=lambda: None)
+        with tempfile.TemporaryDirectory() as state, \
+                patch.object(deploy, "URGENT_LOG", Path(state) / "new" / "urgent.jsonl"), \
+                patch.object(deploy.importlib.util, "spec_from_file_location", return_value=SimpleNamespace(loader=Mock())), \
+                patch.object(deploy.importlib.util, "module_from_spec", return_value=proof), \
+                patch.object(deploy, "gated_commits", return_value=[]) as gated, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            proof.exact_develop_push_green = Mock(side_effect=OSError("GitHub is down"))
+            self.assertEqual(deploy.require_develop_ci(tip, urgent), tip)
+            self.assertIn("without a pass from: develop push CI, batch gate", output.getvalue())
+            proof.exact_develop_push_green = Mock(return_value=True)
+            gated.return_value = [tip]
+            for _ in range(deploy.URGENT_KEEP):
+                deploy.require_develop_ci(tip, urgent)
+            entries = [json.loads(line) for line in deploy.URGENT_LOG.read_text().splitlines()]
+            self.assertEqual(len(entries), deploy.URGENT_KEEP)
+            self.assertEqual((entries[-1]["source"], entries[-1]["reason"], entries[-1]["skipped"]),
+                             (tip, "sign-in is broken", []))
+            deploy.URGENT_LOG.unlink()
+            gated.return_value = []
+            deploy.require_develop_ci(tip, urgent)
+            self.assertEqual(json.loads(deploy.URGENT_LOG.read_text())["skipped"], ["batch gate"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            deploy.main(["--urgent", " "])
+
     def test_after_the_wait_deploys_newest_develop_that_contains_this_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             origin, clone = Path(tmp) / "origin.git", Path(tmp) / "clone"
@@ -1440,18 +1889,30 @@ class DeployQueue(unittest.TestCase):
 
     def test_ssh_queue_keeps_target_lock_until_session_closes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            a = SimpleNamespace(remote_root=tmp, host="fixture", ssh=["ssh", "fixture"])
+            a = SimpleNamespace(remote_root=tmp, data_root=tmp + "/data", host="fixture", ssh=["ssh", "fixture"])
+            record = Path(a.data_root) / "operator-offsite-v1/helper-generation.json"
             popen = subprocess.Popen
             with patch.object(deploy.subprocess, "Popen",
                               side_effect=lambda args, **kw: popen(["sh", "-c", args[-1]], **kw)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 with deploy.deploy_queue(a) as ensure_queued:
                     ensure_queued()
+                    h.require_rollout_record(record, a.rollout_record)
                     with (Path(tmp) / "deploy-queue.lock").open() as check:
                         with self.assertRaises(BlockingIOError):
                             fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 with (Path(tmp) / "deploy-queue.lock").open() as check:
                     fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Another deploy that finishes after the queue was joined wins.
+                record.parent.mkdir(parents=True)
+                record.write_text("first")
+                with self.assertRaisesRegex(h.DeployError, "another deploy finished"):
+                    h.require_rollout_record(record, a.rollout_record)
+                with deploy.deploy_queue(a):
+                    h.require_rollout_record(record, a.rollout_record)
+                record.write_text("second")
+                with self.assertRaisesRegex(h.DeployError, "another deploy finished"):
+                    h.require_rollout_record(record, a.rollout_record)
 
     def test_skip_requires_equal_or_ancestor_revision(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1490,9 +1951,14 @@ class DeployQueue(unittest.TestCase):
         a.memory_limit = "2Gi"
         with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
             self.assertIsNone(deploy.read_live_source(a))
-        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+        with (patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]),
+              patch.object(deploy, "already_live", return_value=True) as ancestry,
+              patch.object(deploy, "read_interrupted_sources") as interrupted):
             deploy.require_forward_ci_fallback(a, NEW)
-        with patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps({**record, "pending": {}})]):
+        ancestry.assert_called_once_with(NEW, NEW)
+        interrupted.assert_not_called()
+        with (patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps({**record, "pending": {}})]),
+              patch.object(deploy, "read_interrupted_sources", return_value=None)):
             with self.assertRaisesRegex(SystemExit, "exact live release could not be verified"):
                 deploy.require_forward_ci_fallback(a, NEW)
         a.memory_limit = "1536Mi"
@@ -1505,11 +1971,41 @@ class DeployQueue(unittest.TestCase):
         with patch.object(deploy, "out", side_effect=subprocess.TimeoutExpired("ssh", 10)):
             self.assertIsNone(deploy.read_live_source(a))
 
+    def test_ci_fallback_after_an_interrupted_deploy_contains_every_release_it_named(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git = ["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+            subprocess.run(git + ["init", "-q"], check=True)
+
+            def commit():
+                subprocess.run(git + ["commit", "-qm", "c", "--allow-empty"], check=True)
+                return subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+
+            old, between, candidate, newer = commit(), commit(), commit(), commit()
+            a = SimpleNamespace(host_settings={}, data_root="/srv/fc", ssh=["ssh", "fixture"], memory_limit="1536Mi")
+            deployment = {"spec": {"template": {"metadata": {"annotations": {"firecontroller.dev/source-commit": old}}}}}
+            record = {"version": 1, "current": {"source": old}, "pending": {"candidate": {"source": candidate}}}
+
+            def check(source, record):
+                with patch.object(deploy, "REPO", repo), patch.object(deploy, "read_live_source", return_value=None), \
+                        patch.object(deploy, "out", side_effect=[json.dumps(deployment), json.dumps(record)]):
+                    deploy.require_forward_ci_fallback(a, source)
+
+            check(candidate, record)
+            check(newer, record)
+            with self.assertRaisesRegex(SystemExit, "not proven to contain"):
+                check(between, record)
+            for unreadable in ({**record, "pending": None}, {**record, "pending": {}},
+                               {**record, "current": {"source": "main"}}):
+                with self.assertRaisesRegex(SystemExit, "could not be verified"):
+                    check(newer, unreadable)
+
     def test_already_live_skips_build_and_host_phase_runs_outside_machine_lock(self):
         a = SimpleNamespace(dry_run=False, settings_values={})
         lock_script = deploy.REPO / "tools/ci/machine_lock.py"
         machine_lock = deploy.local_machine_lock()
         phases = []
+        a.rollout_record = "c" * 64
         queued = Mock()
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -1518,25 +2014,26 @@ class DeployQueue(unittest.TestCase):
             subprocess.run(git + ["commit", "-qm", "candidate", "--allow-empty"], check=True)
             source = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
 
-            def check_ci(selected):
+            def check_ci(selected, _):
                 self.assertEqual(selected, source)
                 worktrees = subprocess.check_output(git + ["worktree", "list", "--porcelain"], text=True)
                 self.assertEqual(sum(line.startswith("worktree ") for line in worktrees.splitlines()), 1)
                 return selected
 
             def phase(command, pinned_env, name):
-                require_ci.assert_called_once_with(source)
+                require_ci.assert_called_once_with(source, a)
                 self.assertEqual(pinned_env[deploy.PINNED_ENV], source)
                 status = subprocess.check_output([sys.executable, str(lock_script), "status"], text=True)
                 self.assertEqual(status.startswith("held: "), name == "build")
                 if name == "host":
                     queued.assert_called_once()
+                    self.assertEqual(pinned_env[deploy.ROLLOUT_RECORD_ENV], a.rollout_record)
                 phases.append(name)
                 return 0
 
             with patch.dict(os.environ, {
                 machine_lock.ENV_PATH: str(Path(tmp) / "heavy.lock"),
-                machine_lock.ENV_SWITCH: "on", "CI": "false",
+                machine_lock.ENV_SWITCH: "on", machine_lock.ENV_RUNNER: "", "CI": "false",
             }), patch.object(deploy, "REPO", repo), \
                     patch.object(deploy, "local_machine_lock", return_value=machine_lock), \
                     patch.object(deploy, "develop_after_wait", return_value=source), \
@@ -1552,7 +2049,7 @@ class DeployQueue(unittest.TestCase):
                 queued.assert_called_once()
                 queued.reset_mock()
                 self.assertEqual(deploy.run_pinned(a, OLD, [], queued), 0)
-            require_ci.assert_called_once_with(source)
+            require_ci.assert_called_once_with(source, a)
             self.assertEqual(phases, ["build", "host"])
 
 
@@ -1565,9 +2062,9 @@ class Postflight(unittest.TestCase):
 
     def test_already_live_source_without_receipts_runs_only_postflight(self):
         source = "a" * 40
-        a = SimpleNamespace(dry_run=False, recover_crashloop=False, confirm_prior_outcome=False, managed_coderabbit_cli=False,
-                            retention_mode=None, backup_max_bytes=None, remote_mcp_mode=None, page_picture_mode=None, instance_health_mode=None,
-                            merge_gate_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
+        a = SimpleNamespace(dry_run=False, recover_crashloop=False, redeploy=False,
+                            retention_mode=None, backup_max_bytes=None, backup_keep=None, remote_mcp_mode=None, instance_health_mode=None,
+                            merge_gate_mode=None, page_picture_mode=None, tmp_size_limit=None, detach_coderabbit_mount=None)
         queued = Mock()
         with patch.object(deploy, "develop_after_wait", return_value=source), \
                 patch.object(deploy, "read_live_source", return_value=source), \
@@ -1595,13 +2092,11 @@ class Postflight(unittest.TestCase):
             self.assertFalse(receipt.exists())
             with patch.object(deploy, "install_restore_proof"), \
                     patch.object(deploy, "refresh_local_clients", return_value=False), \
-                    patch.object(deploy, "refresh_wake_helper", return_value=True), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 1)
             self.assertFalse(receipt.exists())
             with patch.object(deploy, "install_restore_proof"), \
-                    patch.object(deploy, "refresh_local_clients", return_value=True), \
-                    patch.object(deploy, "refresh_wake_helper", return_value=True):
+                    patch.object(deploy, "refresh_local_clients", return_value=True):
                 self.assertEqual(deploy.postflight(a, source, Path(state), ["git"], "/deploy/x"), 0)
                 machine.return_value.held.assert_called_with("deploy.py local postflight " + source)
                 machine.reset_mock()
@@ -1610,10 +2105,55 @@ class Postflight(unittest.TestCase):
                 machine.assert_not_called()
             with patch.object(deploy, "out", return_value=source + "\n"):
                 self.assertTrue(deploy.postflight_complete(a, source))
+            machine.return_value.held.assert_called_with("deploy.py postflight check " + source, turn=False)
+            a.settings_values["plugin"] = {"branch": "plugin"}
+            with patch.object(deploy, "out", return_value=source):
+                self.assertFalse(deploy.postflight_complete(a, source))
+                with patch.object(deploy, "postflight", side_effect=SystemExit("host failed")), \
+                        patch.object(deploy, "publish_plugin", side_effect=[False, True]) as publish:
+                    for finished in (False, True):
+                        with self.assertRaisesRegex(SystemExit, "host failed"):
+                            deploy.finish_release(a, source, Path(state), ["git"])
+                        self.assertEqual(deploy.postflight_complete(a, source), finished)
+                    publish.assert_called_with(source, a.settings_values)
             with patch.object(deploy, "out", return_value="c" * 40):
                 self.assertFalse(deploy.postflight_complete(a, source))
             with patch.object(deploy, "out", return_value=source):
                 self.assertFalse(deploy.postflight_complete(SimpleNamespace(**{**vars(a), "host": "other"}), source))
+
+    def test_a_receipt_stops_counting_when_another_host_moved_the_shared_clients(self):
+        with tempfile.TemporaryDirectory() as state, patch.object(deploy, "local_machine_lock"), \
+                patch.object(deploy.Path, "home", return_value=Path(state)), \
+                patch.object(deploy, "out", side_effect=lambda command, **_: NEW if "root@first" in command else OLD):
+            root = Path(state) / "clients"
+            root.mkdir()
+            settings = {"clients": {"root": str(root), "platforms": [deploy.local_platform()]}}
+            first, second = (SimpleNamespace(host=host, ssh=["ssh", host], data_root="/data", settings_values=settings)
+                             for host in ("root@first", "root@second"))
+
+            def finish(a, source):
+                (root / "current").unlink(missing_ok=True)
+                (root / "current").symlink_to(source)
+                deploy.record_machine_step(a, source)
+
+            finish(first, NEW)
+            self.assertTrue(deploy.postflight_complete(first, NEW))
+            finish(second, OLD)
+            self.assertTrue(deploy.postflight_complete(second, OLD))
+            self.assertFalse(deploy.postflight_complete(first, NEW))
+            finish(first, NEW)
+            self.assertTrue(deploy.postflight_complete(first, NEW))
+            # A receipt for one root says nothing about another.
+            other = root.with_name("other")
+            other.mkdir()
+            (other / "current").symlink_to(NEW)
+            moved = SimpleNamespace(**{**vars(first), "settings_values": {"clients": {**settings["clients"], "root": str(other)}}})
+            self.assertFalse(deploy.postflight_complete(moved, NEW))
+            # A machine this release has no clients for keeps its own selection.
+            settings["clients"]["platforms"] = []
+            (root / "current").unlink()
+            (root / "current").symlink_to(OLD)
+            self.assertTrue(deploy.postflight_complete(first, NEW))
 
     def test_host_receipt_is_the_last_install_step(self):
         commands = []
@@ -1632,67 +2172,6 @@ class Postflight(unittest.TestCase):
         self.assertIn(NEW, steps[-2])
 
 
-class RolloutArgumentValidation(unittest.TestCase):
-    host_args = ["--source", NEW, "--image", "localhost/firecontroller@sha256:" + "d" * 64,
-                 "--fcd-sha256", "e" * 64, "--settings", "synthetic-settings.json"]
-
-    def test_rollout_formats_refused_before_local_or_host_work(self):
-        cases = (
-            (["--memory-limit", "2G"], "memory limit"),
-            (["--memory-limit", "0Mi"], "memory limit"),
-            (["--tmp-size-limit", "01Gi"], "tmp size limit"),
-            (["--tmp-size-limit", "1000000Mi"], "tmp size limit"),
-            (["--detach-coderabbit-mount", "Bad-Volume", "--require-idle"], "exact volume name"),
-            (["--detach-coderabbit-mount", "", "--require-idle"], "exact volume name"),
-            (["--drain-seconds", "3601"], "drain seconds"),
-            (["--drain-seconds", "-1"], "drain seconds"),
-            (["--backup-max-bytes", "0"], "managed backup byte budget"),
-            (["--backup-max-bytes", "-1"], "managed backup byte budget"),
-            (["--backup-max-bytes", str((1 << 40) + 1)], "managed backup byte budget"),
-            (["--backup-max-bytes", "not-an-int"], "invalid int value"),
-        )
-        for argv, message in cases:
-            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
-                with self.subTest(entry=entry.__module__, argv=argv), \
-                        patch.object(deploy, "load_settings", side_effect=AssertionError("settings read")) as local_settings, \
-                        patch.object(h.Path, "read_text", side_effect=AssertionError("host settings read")) as host_settings, \
-                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")) as lock, \
-                        patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
-                    with self.assertRaises(SystemExit) as refused:
-                        entry(prefix + argv)
-                    self.assertEqual(refused.exception.code, 2)
-                    self.assertIn(message, stderr.getvalue())
-                    local_settings.assert_not_called()
-                    host_settings.assert_not_called()
-                    lock.assert_not_called()
-
-    def test_host_detach_without_idle_refused_before_settings(self):
-        with patch.object(h.Path, "read_text", side_effect=AssertionError("settings read")), \
-                patch.object(h, "flock_wait", side_effect=AssertionError("host custody")), \
-                patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:
-            with self.assertRaises(SystemExit) as refused:
-                h.main(self.host_args + ["--detach-coderabbit-mount", "legacy-cli"])
-            self.assertEqual(refused.exception.code, 2)
-            self.assertIn("idle rollout", stderr.getvalue())
-
-    def test_valid_rollout_formats_pass_preflight_without_work(self):
-        class ReachedSettings(Exception):
-            pass
-
-        for argv in ([], ["--backup-max-bytes", "1"], ["--backup-max-bytes", str(1 << 40)],
-                     ["--memory-limit", "1Mi", "--tmp-size-limit", "999999Gi",
-                          "--detach-coderabbit-mount", "a" + "-" * 61 + "z", "--require-idle",
-                          "--drain-seconds", "3600"]):
-            for entry, prefix in ((deploy.main, []), (h.main, self.host_args)):
-                with self.subTest(entry=entry.__module__, argv=argv), \
-                        patch.dict(os.environ, {deploy.PINNED_ENV: ""}), \
-                        patch.object(deploy, "load_settings", side_effect=ReachedSettings), \
-                        patch.object(h.Path, "read_text", side_effect=ReachedSettings), \
-                        patch.object(h, "flock_wait", side_effect=AssertionError("host custody")):
-                    with self.assertRaises(ReachedSettings):
-                        entry(prefix + argv)
-
-
 class DeploySettings(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -1709,23 +2188,22 @@ class DeploySettings(unittest.TestCase):
             deploy.load_settings(path)
 
     def test_host_settings_move_every_path(self):
-        saved = {name: getattr(h, name) for name in ("DATA_DB", "SNAPSHOTS", "WORK", "HELPER_RELEASES", "PHASE_LOCK", "HELPER_ROOT",
+        saved = {name: getattr(h, name) for name in ("DATA_DB", "SNAPSHOTS", "WORK", "REPLAY_DIR", "HELPER_RELEASES", "PHASE_LOCK", "HELPER_ROOT",
                                                      "HELPER_LAUNCHER", "HELPER_SELECTOR", "DEPLOY_LOCK", "INSTANCE_FILE", "CREDENTIAL",
                                                      "URL", "KUBECTL_COMMAND", "NAMESPACE", "DEPLOYMENT", "KUBECTL", "KEEP_SNAPSHOTS",
-                                                     "HEALTH_HOST_FILES", "MERGE_GATE_HOST_FILES")}
+                                                     "HEALTH_HOST_FILES")}
         self.addCleanup(lambda: [setattr(h, name, value) for name, value in saved.items()])
         h.apply_settings({"data_root": "/srv/fc", "deploy_root": "/srv/deploy", "instance_file": "/srv/instance",
                           "url": "https://fc.example.net", "kubectl": ["kubectl", "--context", "x"], "namespace": "fc",
                           "deployment": "controller", "keep_snapshots": 4})
         self.assertEqual(h.DATA_DB, Path("/srv/fc/data/firecontroller.sqlite"))
+        self.assertEqual(h.REPLAY_DIR, Path("/srv/fc/predeploy-replay"))
         self.assertEqual(h.PHASE_LOCK, Path("/srv/fc/operator-offsite-v1/coordination/phase.lock"))
         self.assertEqual(h.HELPER_SELECTOR, Path("/srv/fc/operator-offsite-v1/helper-generation.json"))
         self.assertEqual(h.DEPLOY_LOCK, Path("/srv/deploy/deploy.lock"))
         self.assertEqual(h.KUBECTL, ["kubectl", "--context", "x", "-n", "fc"])
         self.assertEqual((h.URL, h.DEPLOYMENT, h.KEEP_SNAPSHOTS), ("https://fc.example.net", "controller", 4))
         self.assertTrue(all(str(path).startswith("/srv/fc/") for path in h.HEALTH_HOST_FILES))
-        self.assertEqual(h.MERGE_GATE_HOST_FILES, (Path("/srv/fc/operator-hosted-v1/merge-gate.json"),
-                                                  Path("/srv/fc/operator-hosted-v1/merge-gate.pem")))
         with self.assertRaises(h.DeployError):
             h.apply_settings({"data_root": "relative"})
         with self.assertRaises(h.DeployError):
@@ -1733,11 +2211,50 @@ class DeploySettings(unittest.TestCase):
 
     def test_reference_defaults_unchanged(self):
         self.assertEqual(h.DATA_DB, Path("/var/lib/firecontroller/data/firecontroller.sqlite"))
-        self.assertEqual(h.MERGE_GATE_HOST_FILES, (Path("/var/lib/firecontroller/operator-hosted-v1/merge-gate.json"),
-                                                  Path("/var/lib/firecontroller/operator-hosted-v1/merge-gate.pem")))
         self.assertEqual(h.KUBECTL, ["k3s", "kubectl", "-n", "firecontroller"])
         self.assertIsNone(deploy.HOST)
         self.assertIsNone(h.URL)
+
+
+class GoSDKDiscovery(unittest.TestCase):
+    def test_sdk_fallback_orders_release_components_and_preserves_precedence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            for name, layout in (
+                ("go1.9", "bin/go"),
+                ("go1.27.5", "go/bin/go"),
+                ("go1.27.10", "bin/go"),
+                ("go1.28beta12", "bin/go"),
+                ("go1.28rc2", "bin/go"),
+                ("go1.28rc10", "bin/go"),
+                ("go1.28.0", "bin/go"),
+                ("go-custom", "bin/go"),
+            ):
+                candidate = home / "sdk" / name / layout
+                candidate.parent.mkdir(parents=True)
+                candidate.touch()
+            (home / "sdk" / "go1.99").mkdir()
+            with patch.object(deploy.Path, "home", return_value=home), patch.object(deploy.shutil, "which") as which:
+                which.return_value = "/synthetic/path/go"
+                self.assertEqual(deploy.find_go({"go": "/synthetic/override/go"}), "/synthetic/override/go")
+                which.assert_not_called()
+                self.assertEqual(deploy.find_go(), "/synthetic/path/go")
+                which.return_value = None
+                for expected in (
+                    "go1.28.0/bin/go",
+                    "go1.28rc10/bin/go",
+                    "go1.28rc2/bin/go",
+                    "go1.28beta12/bin/go",
+                    "go1.27.10/bin/go",
+                    "go1.27.5/go/bin/go",
+                    "go1.9/bin/go",
+                    "go-custom/bin/go",
+                ):
+                    candidate = home / "sdk" / expected
+                    self.assertEqual(deploy.find_go(), str(candidate))
+                    candidate.unlink()
+                self.assertIsNone(deploy.find_go())
+
 
 
 class LocalClientRefresh(unittest.TestCase):
@@ -1768,233 +2285,109 @@ class LocalClientRefresh(unittest.TestCase):
         self.assertEqual(pinned.stat().st_mode & 0o777, 0o755)
         self.assertIn("b" * 40, other.read_text())
 
-    def test_fctl_follows_current_and_preserves_existing_command(self):
-        first = self.release("b" * 40, 0)
-        second = self.release("c" * 40, 0)
-        for release in (first, second):
-            (release / "bin/fc").touch()
-        current = self.root / "current"
-        current.symlink_to(first.name)
-        bin_dir = self.home / ".local/bin"
-        deploy.install_fctl(current, bin_dir)
-        launcher = bin_dir / "fctl"
-        self.assertEqual(launcher.resolve(), first / "bin/fc")
-        current.unlink()
-        current.symlink_to(second.name)
-        deploy.install_fctl(current, bin_dir)
-        self.assertEqual(launcher.resolve(), second / "bin/fc")
-        launcher.unlink()
-        launcher.write_text("user command")
-        deploy.install_fctl(current, bin_dir)
-        self.assertEqual(launcher.read_text(), "user command")
+    def bundle(self, exit_code):
+        """A built bundle whose fc records how it was called."""
+        folder = self.home / deploy.CLIENT_BUNDLES
+        folder.mkdir()
+        archive = folder / ("firecontroller-%s.tar.gz" % deploy.local_platform())
+        program = ("#!/bin/sh\nprintf '%%s\\n' \"$@\" >%s/called-$2\nexit %d\n" % (self.home, exit_code)).encode()
+        with tarfile.open(archive, "w:gz") as out:
+            info = tarfile.TarInfo("bin/fc")
+            info.mode, info.size = 0o755, len(program)
+            out.addfile(info, io.BytesIO(program))
+        (folder / "manifest.json").write_text(json.dumps(
+            {"source_revision": NEW, "bundles": [{"platform": deploy.local_platform(), "sha256": "d" * 64}]}))
+        return archive
 
-    def test_prune_keeps_current_newest_and_pinned(self):
-        active = self.release("a" * 40, 1000)
-        newest = self.release("c" * 40, 10)
-        old = self.release("d" * 40, 500)
-        pinned = self.release("e" * 40, 900)
-        (self.root / "current").symlink_to(active.name)
-        launcher = self.home / ".local/bin/fc-legacy"
-        launcher.parent.mkdir(parents=True)
-        launcher.write_text("exec %s/bin/fc\n" % pinned)
-        with patch.object(Path, "home", return_value=self.home):
-            removed = deploy.prune_releases(self.root, self.root / "current", 2)
-        self.assertEqual(removed, 1)
-        self.assertFalse(old.exists())
-        self.assertTrue(active.exists() and newest.exists() and pinned.exists())
+    def test_the_new_release_updates_this_machine_before_launchers_follow(self):
+        (self.root / "current").symlink_to("b" * 40)
+        settings = {"clients": {"root": str(self.root), "skills": [], "platforms": [deploy.local_platform()]}}
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code), patch.object(deploy, "repin_launchers", return_value=[]) as repin, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                archive = self.bundle(exit_code)
+                self.assertEqual(deploy.refresh_local_clients(NEW, self.home, settings), exit_code == 0)
+                self.assertEqual((self.home / "called-update").read_text().splitlines(),
+                                 ["clients", "update", "--root", str(self.root), "--bundle", str(archive),
+                                  "--sha256", "d" * 64, "--source", NEW, "--defer-prune"])
+                prune = self.home / "called-prune"
+                if exit_code == 0:
+                    self.assertEqual(prune.read_text().splitlines(),
+                                     ["clients", "prune", "--root", str(self.root), "--source", NEW])
+                    prune.unlink()
+                else:
+                    self.assertFalse(prune.exists())
+                self.assertEqual(repin.called, exit_code == 0)
+                shutil.rmtree(archive.parent)
 
-    def test_partial_archive_extraction_only_removes_its_private_staging(self):
+    def test_failed_skill_install_does_not_prune_local_releases(self):
+        settings = {"clients": {"root": str(self.root), "platforms": [deploy.local_platform()]}}
+        scope = {"client": "codex", "scope_root": str(self.home), "managed": True}
+        calls = []
+        for failure in (True, False):
+            with self.subTest(failure=failure), \
+                    patch.object(Path, "is_symlink", return_value=True), \
+                    patch.object(Path, "read_text", return_value=json.dumps(
+                        {"bundles": [{"platform": deploy.local_platform(), "sha256": "d" * 64}]})), \
+                    patch.object(deploy.tempfile, "TemporaryDirectory") as temp, \
+                    patch.object(deploy.tarfile, "open"), \
+                    patch.object(deploy, "repin_launchers", return_value=[]), \
+                    patch.object(deploy, "skill_scopes", return_value=[scope]), \
+                    patch.object(deploy, "run", side_effect=lambda args: calls.append(args[2])), \
+                    patch.object(deploy.subprocess, "run", side_effect=lambda *args, **kwargs: (
+                        calls.append("skills") or SimpleNamespace(returncode=int(failure), stderr="fixture"))):
+                temp.return_value.__enter__.return_value = str(self.home / "work")
+                calls.clear()
+                self.assertEqual(deploy.refresh_local_clients(NEW, self.home, settings), not failure)
+                self.assertEqual(calls, ["update", "skills"] if failure else ["update", "skills", "prune"])
+
+    def test_only_an_installed_and_offered_platform_is_refreshed(self):
+        offered = {"clients": {"root": str(self.root)}}
+        none = {"clients": {"root": str(self.root), "platforms": []}}
+        with patch.object(deploy, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+            deploy.prepare_local_clients(NEW, self.home, offered)
+            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, offered))
+            (self.root / "current").symlink_to("b" * 40)
+            deploy.prepare_local_clients(NEW, self.home, none)
+            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, none))
+        run.assert_not_called()
+
+    def test_failed_bootstrap_extraction_cleans_only_its_private_stage(self):
         current = self.root / "current"
         current.symlink_to(self.release(OLD, 0).name)
-        unrelated = self.root / ("." + NEW + ".unrelated")
-        unrelated.mkdir(mode=0o700)
-        (unrelated / "keep").write_text("existing work")
-        archive = self.home / "local-clients" / deploy.local_client_archive()
-        archive.parent.mkdir()
-        archive.touch()
-        archive.with_name(archive.name + ".sha256").write_text("fixture\n")
-        staging_paths = []
+        untouched = self.root / ("." + NEW + ".unrelated")
+        untouched.mkdir()
+        (untouched / "keep").write_text("existing work")
+        self.bundle(0)
+        settings = {"clients": {"root": str(self.root), "skills": [], "platforms": [deploy.local_platform()]}}
+        stages = []
 
-        def partial_extract(staging, *, filter):
-            self.assertEqual(filter, "data")
-            staging_paths.append(staging)
-            (staging / "partly-extracted").write_text("synthetic client")
-            raise deploy.tarfile.ReadError("truncated fixture")
+        def partial_extract(member, work, *, filter):
+            self.assertEqual((member, filter), ("bin/fc", "data"))
+            stage = Path(work)
+            self.assertEqual(stage.parent, self.home)
+            (stage / "partial-client").write_text("synthetic partial bytes")
+            stages.append(stage)
+            raise tarfile.ReadError("truncated fixture")
 
-        with patch.object(deploy.tarfile, "open") as opener, patch.object(deploy, "install_fctl") as fctl:
-            opener.return_value.__enter__.return_value.extractall.side_effect = partial_extract
-            self.assertFalse(deploy.refresh_local_clients(NEW, self.home, {"clients": {"root": str(self.root)}}))
-            fctl.assert_not_called()
-        self.assertEqual(len(staging_paths), 1)
-        self.assertEqual(staging_paths[0].parent, self.root)
-        self.assertFalse(staging_paths[0].exists())
+        with patch.object(deploy.tarfile, "open") as opener, patch.object(deploy, "run") as run, \
+                patch.object(deploy, "repin_launchers") as repin, contextlib.redirect_stdout(io.StringIO()):
+            opener.return_value.__enter__.return_value.extract.side_effect = partial_extract
+            self.assertFalse(deploy.refresh_local_clients(NEW, self.home, settings))
+        run.assert_not_called()
+        repin.assert_not_called()
+        self.assertEqual(len(stages), 1)
+        self.assertFalse(stages[0].exists())
         self.assertFalse((self.root / NEW).exists())
         self.assertEqual(current.readlink(), Path(OLD))
-        self.assertEqual((unrelated / "keep").read_text(), "existing work")
+        self.assertEqual((untouched / "keep").read_text(), "existing work")
 
-    def test_successful_archive_refresh_keeps_the_renamed_release(self):
-        current = self.root / "current"
-        current.symlink_to(self.release(OLD, 0).name)
-        archive = self.home / "local-clients" / deploy.local_client_archive()
-        archive.parent.mkdir()
-        payload = b"synthetic client"
-        with deploy.tarfile.open(archive, "w:gz") as bundle:
-            member = deploy.tarfile.TarInfo("client")
-            member.size = len(payload)
-            bundle.addfile(member, io.BytesIO(payload))
-        archive.with_name(archive.name + ".sha256").write_text("fixture\n")
-
-        unreferenced = self.release("d" * 40, 500)
-        custom_pinned = self.release("e" * 40, 900)
-        default_pinned = self.release("f" * 40, 1000)
-        custom = self.home / "custom-launchers"
-        custom.mkdir()
-        custom_launcher = custom / "run-agent"
-        custom_text = "exec %s/bin/fcmcp\n" % custom_pinned
-        custom_launcher.write_text(custom_text)
-        default_launcher = self.home / ".local/bin/run-default"
-        default_launcher.parent.mkdir(parents=True)
-        default_launcher.write_text("exec %s/bin/fc\n" % default_pinned)
-        settings = {"clients": {"root": str(self.root), "keep": 1, "launcher_dirs": [str(custom)]}}
-        with patch.object(Path, "home", return_value=self.home), patch.object(deploy, "install_fctl"), \
-                patch.object(deploy, "skill_scopes", return_value=[]):
-            self.assertTrue(deploy.refresh_local_clients(NEW, self.home, settings))
-        self.assertTrue(custom_pinned.exists() and default_pinned.exists())
-        self.assertFalse(unreferenced.exists())
-        self.assertEqual(custom_launcher.read_text(), custom_text)
-        self.assertEqual(current.readlink(), Path(NEW))
-        self.assertEqual((self.root / NEW / "client").read_bytes(), payload)
-        self.assertFalse(any(self.root.glob("." + NEW + ".*")))
-
-    def test_binds_browser_assets_before_the_local_fcd_build(self):
-        self.release("b" * 40, 0)
-        (self.root / "current").symlink_to("b" * 40)
-        tree = self.home / "tree"
-        tree.mkdir()
-        tmp = self.home / "build"
-        tmp.mkdir()
-        settings = {"clients": {"root": str(self.root)}}
-        calls = []
-
-        def install(source, build):
-            calls.append(("browser", source, build))
-
-        def run(args, **kwargs):
-            calls.append(("command", args, kwargs["cwd"]))
-            if args[1].endswith("package-clients.py"):
-                Path(args[4]).mkdir()
-
-        with patch.object(deploy, "REPO", tree), patch.object(deploy, "find_go", return_value="/bin/go"), \
-                patch.object(deploy, "install_local_browser_assets", side_effect=install), patch.object(deploy, "run", side_effect=run):
-            deploy.prepare_local_clients(NEW, tmp, settings)
-
-        self.assertEqual(calls[0], ("browser", NEW, tmp))
-        self.assertEqual([args[-1] for _, args, _ in calls[1:4]], ["./cmd/fc", "./cmd/fcd", "./cmd/fcmcp"])
-        self.assertTrue(all(cwd == tree for _, _, cwd in calls[1:]))
-        self.assertTrue((tmp / "local-clients").is_dir())
-
-    def test_native_platform_is_used_for_build_and_archive(self):
-        for system, machine, target in (
-                ("Linux", "x86_64", "linux-amd64"),
-                ("Linux", "aarch64", "linux-arm64"),
-                ("Darwin", "arm64", "darwin-arm64")):
-            with self.subTest(target=target), \
-                    patch.object(deploy.platform, "system", return_value=system), \
-                    patch.object(deploy.platform, "machine", return_value=machine), \
-                    patch.object(Path, "is_symlink", return_value=True), \
-                    patch.object(Path, "rename"), \
-                    patch.object(deploy.tempfile, "TemporaryDirectory") as temp, \
-                    patch.object(deploy, "find_go", return_value="/bin/go"), \
-                    patch.object(deploy, "install_local_browser_assets"), \
-                    patch.object(deploy, "run") as run:
-                temp.return_value.__enter__.return_value = str(self.home / "work")
-                settings = {"clients": {"root": str(self.root)}}
-                deploy.prepare_local_clients(NEW, self.home, settings)
-                self.assertEqual(run.call_count, 4)
-                for call in run.call_args_list:
-                    env = call.kwargs["env"]
-                    self.assertEqual((env["GOOS"], env["GOARCH"]), tuple(target.split("-")))
-                self.assertEqual(run.call_args.args[0][3], target)
-                self.assertEqual(deploy.local_client_archive(), "firecontroller-" + target + ".tar.gz")
-
-    def test_unsupported_installed_platform_refuses_before_build_or_refresh(self):
-        settings = {"clients": {"root": str(self.root)}}
-        with patch.object(deploy.platform, "system", return_value="Darwin"), \
-                patch.object(deploy.platform, "machine", return_value="x86_64"), \
-                patch.object(Path, "is_symlink", return_value=True), \
-                patch.object(deploy, "find_go", return_value="/bin/go"), \
-                patch.object(deploy, "install_local_browser_assets") as assets, \
-                patch.object(deploy, "run") as run, \
-                patch.object(deploy, "_refresh_local_clients") as refresh:
-            deploy.prepare_local_clients(NEW, self.home, settings)
-            self.assertFalse(deploy.refresh_local_clients(NEW, self.home, settings))
-            assets.assert_not_called()
-            run.assert_not_called()
-            refresh.assert_not_called()
-
-    def test_failed_skill_install_prevents_pruning_predecessor(self):
-        current = self.root / "current"
-        archive = self.home / "archive.tar.gz"
-        scope = {"client": "codex", "scope_root": str(self.home), "managed": True}
-        with patch.object(Path, "exists", return_value=True), \
-                patch.object(Path, "is_symlink", return_value=False), \
-                patch.object(Path, "read_text", return_value="fixture-checksum"), \
-                patch.object(Path, "symlink_to"), patch.object(deploy.os, "replace"), \
-                patch.object(deploy, "install_fctl"), \
-                patch.object(deploy, "repin_launchers", return_value=[]), \
-                patch.object(deploy, "skill_scopes", return_value=[scope]), \
-                patch.object(deploy.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr="fixture failure")), \
-                patch.object(deploy, "prune_releases") as prune:
-            with self.assertRaisesRegex(deploy.LocalClientRefreshIncomplete, "install skills: skills not installed for codex"):
-                deploy._refresh_local_clients(NEW, {"keep": 1}, self.root, current, archive)
-            prune.assert_not_called()
-
-    def test_postflight_without_assets_exports_the_pinned_revision(self):
-        tree = self.home / "tree"
-        tree.mkdir()
-        tmp = self.home / "build"
-        tmp.mkdir()
-
-        def export(source, build, context, config):
-            self.assertEqual((source, build, context, config),
-                             (NEW, tmp, tmp / "context.tar", tmp / "docker-config"))
-            assets = tmp / "web-assets"
-            (assets / "assets").mkdir(parents=True)
-            (assets / "index.html").write_text(
-                '<script src="/assets/main.js"></script><link rel="stylesheet" href="/assets/main.css">')
-            (assets / "assets/main.js").write_text("fixture")
-            (assets / "assets/main.css").write_text("fixture")
-            from browser_asset_binding import source_binding
-            (tmp / "assets.json").write_text(json.dumps(source_binding(assets, NEW)))
-
-        with patch.object(deploy, "REPO", tree), patch.object(deploy, "run") as archive, \
-                patch.object(deploy, "export_browser_assets", side_effect=export):
-            deploy.install_local_browser_assets(NEW, tmp)
-        archive.assert_called_once_with(
-            ["git", "--no-replace-objects", "-C", str(tree), "archive",
-             "--output", str(tmp / "context.tar"), NEW, *deploy.CONTEXT])
-        self.assertEqual((tree / "internal/webui/assets/assets/main.js").read_text(), "fixture")
-
-    def test_refuses_incomplete_browser_assets_before_any_client_build(self):
-        self.release("b" * 40, 0)
-        (self.root / "current").symlink_to("b" * 40)
-        tmp = self.home / "build"
-        tmp.mkdir()
-        (tmp / "assets.json").write_text("{}")
-        (tmp / "web-assets").mkdir()
-        settings = {"clients": {"root": str(self.root)}}
-        with patch.object(deploy, "find_go", return_value="/bin/go"), patch.object(deploy, "run") as run:
-            deploy.prepare_local_clients(NEW, tmp, settings)
-        run.assert_not_called()
-        self.assertFalse((tmp / "local-clients").exists())
-
-    def test_skips_machine_without_clients(self):
-        settings = {"clients": {"root": str(self.root)}}
-        with patch.object(deploy, "run") as build, patch.object(deploy, "_refresh_local_clients") as inner:
-            deploy.prepare_local_clients(NEW, self.root, settings)
-            deploy.refresh_local_clients(NEW, self.root, settings)
-        build.assert_not_called()
-        inner.assert_not_called()
+    def test_bundles_need_go_unless_none_are_offered(self):
+        with patch.object(deploy, "find_go", return_value=None):
+            deploy.prepare_client_bundles(NEW, self.home / "none", {}, [])
+            self.assertEqual(list((self.home / "none").iterdir()), [])
+            with self.assertRaisesRegex(SystemExit, "Go toolchain"):
+                deploy.prepare_client_bundles(NEW, self.home / "some", {}, ["linux-amd64"])
 
 
 class PluginPublication(unittest.TestCase):
@@ -2059,41 +2452,97 @@ class PluginPublication(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", latest + "^"), first)
         self.assertEqual(json.loads(self.git("show", latest + ":source.json"))["source_revision"], self.changed)
 
-    def test_account_hashes_the_archive_and_only_records_success(self):
-        plugin_id = "fixture"
-        cache = self.root / ".codex/plugins/cache/fixture/test"
-        manifest = cache / "1.0.0/.codex-plugin/plugin.json"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(json.dumps({"name": "fixture", "version": "1.0.0", "apps": "./.app.json"}))
-        (cache / ".codex-remote-plugin-install.json").write_text(json.dumps({"remote_plugin_id": plugin_id}))
+    def account_plugin(self, live):
+        """Stand in for Plugin Creator: `live` is the plugin's current release and files."""
         state = self.root / "account-plugin.json"
-        state.write_text("unreadable JSON")
         launches = []
         run = subprocess.run
 
-        def publish(command, **kwargs):
+        def event(tool, arguments, answer):
+            return json.dumps({"type": "item.completed", "item": {
+                "type": "mcp_tool_call", "tool": "plugin_creator." + tool, "arguments": arguments, "status": "completed",
+                "error": None, "result": {"structured_content": {"isError": not answer, "structuredContent": answer}}}})
+
+        def codex(command, **kwargs):
             if command[0] != "codex":
                 return run(command, **kwargs)
-            archive = Path(command[command.index("-C") + 1]) / "skills-update.tar.gz"
-            launches.append(hashlib.sha256(archive.read_bytes()).hexdigest())
-            ok = len(launches) != 2
-            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": ok, "release_id": "release-%d" % len(launches)}), stderr="")
+            prompt, ok = command[-1], True
+            if "This only reads" in prompt:
+                launches.append("read")
+                events = [event("get_plugin_files", {"plugin_id": live["id"]}, {
+                    "plugin": {"plugin_id": live["id"], "current_release_id": live["release"]}, "contents": live["files"]})]
+                live.get("after_read", lambda: None)()
+            else:
+                archive = Path(command[command.index("-C") + 1]) / "skills-update.tar.gz"
+                expected = live.get("sent") or re.search(r"expected_release_id=([\w-]+)", prompt)[1]
+                launches.append(hashlib.sha256(archive.read_bytes()).hexdigest())
+                ok = expected == live["release"] and not live.get("fail")
+                if ok:
+                    live["release"] = "release-%d" % len(launches)
+                events = [event("update_plugin", {"plugin_id": live["id"], "expected_release_id": expected},
+                                {"release_id": live["release"], "version": "1"} if ok else {})]
+            message = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps({"ok": ok})}}
+            return SimpleNamespace(returncode=0, stdout="\n".join([*events, json.dumps(message)]), stderr="")
 
-        with patch.object(Path, "home", return_value=self.root), patch.object(deploy, "ACCOUNT_PLUGIN_STATE", state), \
-                patch.object(deploy.shutil, "which", return_value="codex"), patch.object(deploy.subprocess, "run", side_effect=publish):
-            deploy.publish_account_plugin(self.first, plugin_id)
-            previous = state.read_text()
-            self.assertEqual(json.loads(previous)[plugin_id]["sha256"], launches[0])
-            deploy.publish_account_plugin(self.same, plugin_id)
-            self.assertEqual(len(launches), 1)
-            # The cached account manifest is also part of the exact upload.
-            manifest.write_text(json.dumps({"name": "fixture", "version": "1.0.1", "apps": "./.app.json", "description": "changed"}))
-            deploy.publish_account_plugin(self.same, plugin_id)
-            self.assertNotIn(plugin_id, json.loads(state.read_text()))
-            deploy.publish_account_plugin(self.same, plugin_id)
-        self.assertEqual(len(launches), 3)
-        self.assertEqual(launches[1], launches[2])
-        self.assertEqual(json.loads(state.read_text())[plugin_id]["sha256"], launches[2])
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        for change in (patch.object(deploy, "ACCOUNT_PLUGIN_STATE", state), patch.object(deploy.shutil, "which", return_value="codex"),
+                       patch.object(deploy.subprocess, "run", side_effect=codex)):
+            stack.enter_context(change)
+        return state, launches
+
+    @staticmethod
+    def account_manifest(**fields):
+        return {".codex-plugin/plugin.json": json.dumps({"name": "fixture", "version": "1.0.0", "apps": "./.app.json", **fields})}
+
+    def test_account_update_hashes_the_archive_and_only_records_success(self):
+        live = {"id": "fixture", "release": "release-0", "files": self.account_manifest()}
+        state, launches = self.account_plugin(live)
+        state.write_text("unreadable JSON")
+        deploy.publish_account_plugin(self.first, "fixture")
+        recorded = json.loads(state.read_text())["fixture"]
+        self.assertEqual([launches[0], recorded["sha256"], recorded["release_id"]], ["read", launches[1], live["release"]])
+        deploy.publish_account_plugin(self.same, "fixture")
+        self.assertEqual(len(launches), 2, "unchanged skills need no Codex run")
+        live["fail"] = True
+        deploy.publish_account_plugin(self.changed, "fixture")
+        self.assertNotIn("fixture", json.loads(state.read_text()))
+        live["fail"] = False
+        deploy.publish_account_plugin(self.changed, "fixture")
+        self.assertEqual(launches[3], launches[5])
+        self.assertEqual(json.loads(state.read_text())["fixture"]["sha256"], launches[5])
+
+    def test_account_update_carries_the_live_settings_not_the_last_published_ones(self):
+        live = {"id": "fixture", "release": "release-0", "files": self.account_manifest()}
+        state, _ = self.account_plugin(live)
+        deploy.publish_account_plugin(self.first, "fixture")
+        live["files"] = self.account_manifest(description="edited since", publicationPolicy={"scope": "private"})
+        live["release"] = "edited"
+        deploy.publish_account_plugin(self.changed, "fixture")
+        manifest = json.loads(json.loads(state.read_text())["fixture"]["manifest"])
+        self.assertEqual([manifest["description"], manifest["publicationPolicy"]], ["edited since", {"scope": "private"}])
+
+    def test_account_update_is_refused_when_the_release_moved_or_is_unproven(self):
+        manifest = self.account_manifest()
+        policy = {"extensions": {"com.openai": {"apps": "./.app.json", "publicationPolicy": {"scope": "private"}}}}
+        same = {"extensions": {"com.openai": {"apps": "./.app.json"}}}
+        for name, change, runs, message in (
+                ("moved after the read", {"after_read": lambda: live.update(release="moved")}, 2, "NOT confirmed"),
+                ("another release named", {"after_read": lambda: live.update(release="moved"), "sent": "moved"}, 2, "NOT confirmed"),
+                ("no release", {"release": None}, 1, "could not be read together"),
+                ("no manifest", {"files": {}}, 1, "could not be read together"),
+                ("other policy in the root manifest", {"files": {**manifest, "plugin.json": json.dumps(policy)}}, 1, "would change"),
+                ("same root manifest", {"files": {**manifest, "plugin.json": json.dumps(same)}}, 2, "account plugin updated")):
+            with self.subTest(name):
+                live = {"id": "fixture", "release": "release-0", "files": manifest, **change}
+                state, launches = self.account_plugin(live)
+                state.unlink(missing_ok=True)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), patch.object(deploy, "_publish_plugin", return_value=None), \
+                        patch.object(deploy, "refresh_local_plugins"):
+                    self.assertTrue(deploy.publish_plugin(self.first, {"plugin": {"codex_account_plugin": "fixture"}}))
+                self.assertIn(message, out.getvalue())
+                self.assertEqual((len(launches), state.exists()), (runs, message == "account plugin updated"))
 
 
 class ScriptEntry(unittest.TestCase):

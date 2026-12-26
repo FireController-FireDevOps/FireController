@@ -60,13 +60,20 @@ describe('reading position across layout changes', () => {
     { view: 'the queue with native anchoring', queue: true, native: true, corrects: false },
     { view: 'the queue without native anchoring', queue: true, native: false, corrects: true },
     {
+      view: 'a non-queue page during a long scrollbar drag',
+      queue: false,
+      native: false,
+      corrects: false,
+      drags: true,
+    },
+    {
       view: 'the queue after removal of its anchor',
       queue: true,
       native: false,
       corrects: true,
       removesAnchor: true,
     },
-  ])('preserves continuity through a layout change on $view', ({ queue, native, corrects, removesAnchor }) => {
+  ])('preserves continuity through a layout change on $view', ({ queue, native, corrects, removesAnchor, drags }) => {
     const events = new EventTarget(),
       frames = new Map<number, FrameRequestCallback>();
     let nextFrame = 0,
@@ -138,6 +145,25 @@ describe('reading position across layout changes', () => {
       );
       const saved = JSON.parse(vi.mocked(sessionStorage.setItem).mock.calls.at(-1)![1]);
       expect(saved[0].point).toMatchObject({ anchor: 'review-reading', offset: -50, y: 1000 });
+      if (drags) {
+        const down = Object.assign(new Event('pointerdown'), { button: 0, pointerId: 7 });
+        Object.defineProperty(down, 'target', { value: document.documentElement });
+        events.dispatchEvent(down);
+        vi.spyOn(performance, 'now').mockReturnValue(2000);
+        mutate();
+        expect(frames.size).toBe(1);
+        browser.scrollY += 300;
+        top -= 300;
+        events.dispatchEvent(new Event('scroll'));
+        flush();
+        expect(scrollBy).not.toHaveBeenCalled();
+        events.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 7 }));
+        vi.spyOn(performance, 'now').mockReturnValue(3000);
+        top += 100;
+        resize();
+        expect(scrollBy).toHaveBeenCalledWith({ top: 100, left: 0, behavior: 'instant' });
+        return;
+      }
       if (removesAnchor) {
         removed = true;
         nextTop = -50;
@@ -188,6 +214,101 @@ describe('reading position across layout changes', () => {
       if (typeof cleanup === 'function') cleanup();
     }
   });
+
+  it.each(['delivery', 'reviews', 'no region', 'no landmarks'])(
+    'uses the available layout for a legacy review anchor (%s)',
+    (layout) => {
+      const reviewsPresent = layout === 'reviews';
+      const deliveryPresent = reviewsPresent || layout === 'delivery';
+      const hasLandmark = layout !== 'no landmarks';
+      let deliveryReady = false;
+      let reviewsReady = false;
+      let resize = () => {};
+      let frame: FrameRequestCallback | undefined;
+      const scrollBy = vi.fn();
+      vi.stubGlobal('window', Object.assign(new EventTarget(), { innerHeight: 800, scrollY: 0, scrollBy }));
+      vi.stubGlobal('history', { scrollRestoration: 'auto' });
+      vi.stubGlobal('document', { documentElement: { style: { overflowAnchor: '' } }, querySelector: () => null });
+      vi.stubGlobal('sessionStorage', {
+        getItem: () =>
+          JSON.stringify([
+            {
+              scope: 'legacy',
+              point: { anchor: 'review-missing', offset: 30, y: 750, before: [], after: ['inbox-neighbor'] },
+            },
+          ]),
+        setItem: vi.fn(),
+      });
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frame = callback;
+        return 1;
+      });
+      vi.stubGlobal('cancelAnimationFrame', () => {
+        frame = undefined;
+      });
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      );
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resize = callback;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const row = {
+        dataset: { readingAnchor: 'inbox-neighbor' },
+        getBoundingClientRect: () => ({ top: 1100, bottom: 1700, height: 600 }),
+      };
+      const readiness = (ready: boolean) => ({
+        getAttribute: (name: string) => (name === 'data-reading-ready' ? String(ready) : null),
+      });
+      const root = {
+        querySelector: (selector: string) => {
+          if (selector === '[data-reading-region="reviews"]') return reviewsPresent ? readiness(reviewsReady) : null;
+          if (selector === '[data-reading-region="delivery"]') return deliveryPresent ? readiness(deliveryReady) : null;
+          return selector === '[data-reading-anchor]' ? row : null;
+        },
+        querySelectorAll: (selector: string) => (selector === '[data-reading-anchor]' && hasLandmark ? [row] : []),
+      } as unknown as HTMLElement;
+      useReadingPosition({ current: root }, 'legacy', true);
+      const cleanup = hooks.effect!();
+      try {
+        frame?.(1000);
+        if (!deliveryPresent) {
+          resize();
+          if (hasLandmark) {
+            expect(scrollBy).toHaveBeenCalledExactlyOnceWith({ top: 1088, left: 0, behavior: 'instant' });
+          } else {
+            expect(scrollBy).not.toHaveBeenCalled();
+            expect(history.scrollRestoration).toBe('auto');
+            expect(document.documentElement.style.overflowAnchor).toBe('');
+          }
+          expect(sessionStorage.setItem).not.toHaveBeenCalled();
+          return;
+        }
+        expect(scrollBy).not.toHaveBeenCalled();
+        deliveryReady = true;
+        resize();
+        if (reviewsPresent) {
+          expect(scrollBy).not.toHaveBeenCalled();
+          reviewsReady = true;
+          resize();
+        }
+        expect(scrollBy).toHaveBeenCalledTimes(1);
+        expect(scrollBy).toHaveBeenCalledWith({ top: 1088, left: 0, behavior: 'instant' });
+      } finally {
+        if (typeof cleanup === 'function') cleanup();
+      }
+    },
+  );
 
   it.each([false, true])('holds a clamped queue offset as content loads (restore: %s)', (restore) => {
     const events = new EventTarget();

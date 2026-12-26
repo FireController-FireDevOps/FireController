@@ -11,22 +11,18 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-func TestSchedulingRequestRequiresCanonicalNonNullCLIChoice(t *testing.T) {
+func TestSchedulingRequestRejectsExplicitNullWithFoldedKeys(t *testing.T) {
 	for _, key := range []string{"automatic_cli", "AUTOMATIC_CLI", "Automatic_Cli"} {
 		var r SchedulingRequest
 		if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"`+key+`":null}`), &r); err == nil {
 			t.Errorf("accepted explicit null for %s", key)
 		}
 	}
-	var folded SchedulingRequest
-	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"AUTOMATIC_CLI":false}`), &folded); err == nil {
-		t.Fatal("accepted a noncanonical CLI field name")
-	}
 	var omitted, disabled SchedulingRequest
 	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true}`), &omitted); err != nil || omitted.AutomaticCLI != nil {
 		t.Fatal("omission did not preserve CLI", err)
 	}
-	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"automatic_cli":false}`), &disabled); err != nil || disabled.AutomaticCLI == nil || *disabled.AutomaticCLI {
+	if err := json.Unmarshal([]byte(`{"expected_revision":1,"automatic_hosted":true,"AUTOMATIC_CLI":false}`), &disabled); err != nil || disabled.AutomaticCLI == nil || *disabled.AutomaticCLI {
 		t.Fatal("explicit opt-out did not decode", err)
 	}
 }
@@ -67,7 +63,7 @@ func TestSchedulingAutomaticConflictRollsBackSelectionAndEvent(t *testing.T) {
 	}
 }
 
-func TestFrontTreatsCoveredPausedParentAsComplete(t *testing.T) {
+func TestNextReviewTreatsCoveredPausedParentAsComplete(t *testing.T) {
 	f := roundFixture(t)
 	roundGrant(t, f, 2, "cli", 0, 1, 1, "parent-round")
 	a, id := roundCapture(t, f, 1, false)
@@ -80,7 +76,7 @@ func TestFrontTreatsCoveredPausedParentAsComplete(t *testing.T) {
 	parent := SourcePlan{Repository: repo, Pull: reviewprovider.Pull{Number: 2, RepositoryID: repo.ID, State: "open", HeadSHA: a.Anchor.CandidateSHA, BaseSHA: a.Anchor.BaseSHA, BaseRef: "main"}, ParentSHA: a.Anchor.BaseSHA}
 	child := SourcePlan{Repository: repo, Pull: reviewprovider.Pull{Number: 4, RepositoryID: repo.ID, State: "open", HeadSHA: strings.Repeat("3", 40), BaseSHA: parent.Pull.HeadSHA, BaseRef: "parent"}, ParentSHA: parent.Pull.HeadSHA, ParentPullNumber: 2}
 	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		target, reason, err := f.e.runFront(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, repo.ID, []SourcePlan{parent, child})
+		target, reason, err := f.e.runNextReview(ctx, tx, Run{ProjectID: attemptProject, Channel: "cli"}, repo.ID, []SourcePlan{parent, child})
 		if err == nil && (target != 4 || reason != "") {
 			t.Errorf("covered open parent no longer satisfies dependency: target=%d reason=%q", target, reason)
 		}

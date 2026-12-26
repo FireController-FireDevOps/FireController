@@ -18,144 +18,217 @@ type HostedRecoveryReader interface {
 	ObserveHosted(context.Context, string, int64) (reviewprovider.HostedPublicationSnapshot, error)
 }
 
-type hostedOriginalCheckReader interface {
-	ObserveHostedActivity(context.Context, string, string, reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, error)
+// hostedCheckReader is the optional read of CodeRabbit's own check run (or
+// commit status) on the head. The driver binds the capability's progress
+// surface; readers without it simply skip this display signal.
+type hostedCheckReader interface {
+	ObserveHostedCheck(context.Context, string, string, time.Time, time.Time, int64) (reviewprovider.HostedActivity, error)
 }
 
-type hostedOriginalCheckCommentReader interface {
-	IssueComments(context.Context, string, int64) ([]reviewprovider.IssueComment, error)
+// observedHostedCheck is what one pass proved about the review's own check.
+type observedHostedCheck struct {
+	running, stopped bool
+	// ended means a newer imported review settled the attempt.
+	ended bool
+	// finishedAt is set once an earlier pass had already seen the check end,
+	// so this pass's source read came after it.
+	finishedAt time.Time
 }
 
-func hostedRecoveryRetryAfter(err error, now time.Time) int64 {
-	var failure *reviewprovider.Error
-	if errors.As(err, &failure) && failure != nil {
-		retry := max(0, failure.RetryAfterSeconds)
-		if failure.RetryTiming.State == "proven" {
-			if remaining := failure.RetryTiming.NotBefore.Sub(now); remaining > 0 {
-				seconds := int64(remaining / time.Second)
-				if remaining%time.Second != 0 {
-					seconds++
-				}
-				retry = max(retry, seconds)
-			}
-		}
-		return retry
+// observeHostedCheck binds a progress or stop observation to the original
+// trigger. A missing or ambiguous read cannot settle the attempt.
+func observeHostedCheck(ctx context.Context, reader HostedRecoveryReader, engine *reviewexec.Engine, project string, attempt reviewexec.Attempt, repository string, trigger reviewprovider.HostedTriggerRecovery, settle bool) (seen observedHostedCheck) {
+	checks, ok := reader.(hostedCheckReader)
+	if !ok || trigger.CreatedAt.IsZero() || attempt.Anchor == nil {
+		return observedHostedCheck{}
 	}
-	return 0
-}
-
-func hostedOriginalCheck(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor, trigger reviewprovider.HostedTriggerRecovery, selector reviewprovider.HostedActivitySelector) (reviewprovider.HostedActivity, int64, error) {
-	checks, ok := reader.(hostedOriginalCheckReader)
-	if !ok || selector.Mode != "check_run" || trigger.State != "adopted" || trigger.CommentID <= 0 || trigger.CreatedAt.IsZero() {
-		return reviewprovider.HostedActivity{}, 0, nil
-	}
-	selector.TriggerAt = trigger.CreatedAt
-	if selector.CheckID != 0 {
-		// The command window admits a new identity; it cannot revoke the
-		// already-bound check's exact diagnostic observation.
-		selector.StartedBefore = time.Time{}
-	}
-	// Share one optional budget between the activity and its attribution read.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	got, err := checks.ObserveHostedActivity(ctx, repository, anchor.CandidateSHA, selector)
+	prior, err := engine.ReadHostedAttemptActivity(ctx, project, attempt)
 	if err != nil {
-		return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now()), optionalHostedObserverFailure(err)
+		return observedHostedCheck{}
 	}
-	if got.SourceID <= 0 || selector.CheckID != 0 && got.SourceID != selector.CheckID || got.StartedAt.Before(trigger.CreatedAt) || got.StartedAt.After(got.ObservedAt) || !selector.StartedBefore.IsZero() && !got.StartedAt.Before(selector.StartedBefore) || got.State != "active" && got.State != "idle" {
-		return reviewprovider.HostedActivity{}, 0, nil
+	var checkID int64
+	if prior != nil {
+		checkID = prior.CheckRunID
 	}
-	if got.State == "idle" && (got.CompletedAt.IsZero() || got.CompletedAt.Before(got.StartedAt) || got.CompletedAt.After(got.ObservedAt)) {
-		return reviewprovider.HostedActivity{}, 0, nil
-	}
-	if selector.CheckID == 0 {
-		// A competing command may have been posted after the publication
-		// snapshot but before the candidate check. Do not bind a previously
-		// unbound source without a post-activity command window.
-		history, ok := reader.(hostedOriginalCheckCommentReader)
-		if !ok || ctx.Err() != nil {
-			return reviewprovider.HostedActivity{}, 0, nil
-		}
-		comments, err := history.IssueComments(ctx, repository, anchor.PullNumber)
+	var startedBefore time.Time
+	if checkID == 0 {
+		publications, err := engine.NewerHostedPublications(ctx, attempt, trigger.CreatedAt)
 		if err != nil {
-			return reviewprovider.HostedActivity{}, hostedRecoveryRetryAfter(err, time.Now()), optionalHostedObserverFailure(err)
+			return observedHostedCheck{}
 		}
-		if ctx.Err() != nil {
-			return reviewprovider.HostedActivity{}, 0, nil
-		}
-		var triggerPresent bool
-		for _, comment := range comments {
-			if comment.ID == trigger.CommentID && comment.CreatedAt.Equal(trigger.CreatedAt) {
-				triggerPresent = true
-				break
+		for _, publication := range publications {
+			if publication.HeadSHA == attempt.Anchor.CandidateSHA && !publication.RequestedAt.IsZero() &&
+				(startedBefore.IsZero() || publication.RequestedAt.Before(startedBefore)) {
+				startedBefore = publication.RequestedAt
 			}
 		}
-		before := hostedOriginalCheckBefore(comments, trigger)
-		if !triggerPresent || !before.IsZero() && !got.StartedAt.Before(before) || hostedOriginalCheckHasAmbiguousEdit(comments, trigger, got.StartedAt) {
-			return reviewprovider.HostedActivity{}, 0, nil
+	}
+	activity, err := checks.ObserveHostedCheck(ctx, repository, attempt.Anchor.CandidateSHA, trigger.CreatedAt, startedBefore, checkID)
+	if err != nil || activity.SourceID <= 0 || checkID != 0 && activity.SourceID != checkID {
+		return observedHostedCheck{}
+	}
+	started := activity.StartedAt
+	if started.IsZero() {
+		started = activity.CreatedAt
+	}
+	if started.IsZero() && checkID != 0 {
+		started, _ = time.Parse(time.RFC3339Nano, prior.CheckStartedAt)
+	}
+	if started.IsZero() || started.Before(trigger.CreatedAt) || started.After(activity.ObservedAt) ||
+		checkID != 0 && prior.CheckStartedAt != started.UTC().Format(time.RFC3339Nano) {
+		return observedHostedCheck{}
+	}
+	v := reviewexec.ActivityEvidence{
+		AttemptID: attempt.ID, HeadSHA: attempt.Anchor.CandidateSHA, Kind: "hosted_check_observed",
+		ObservedAt: activity.ObservedAt.Format(time.RFC3339Nano), TriggerID: strconv.FormatInt(trigger.CommentID, 10),
+		CheckRunID: activity.SourceID, CheckStartedAt: started.UTC().Format(time.RFC3339Nano),
+	}
+	// A commit status can prove progress, but it has no exact terminal check
+	// identity. A successful check may still publish a result after it ends.
+	if activity.State != "active" {
+		if activity.State != "idle" || activity.CompletedAt.IsZero() || activity.CompletedAt.Before(started) || activity.CompletedAt.After(activity.ObservedAt) {
+			return observedHostedCheck{}
+		}
+		v.CheckFinishedAt = activity.CompletedAt.UTC().Format(time.RFC3339Nano)
+		switch activity.Conclusion {
+		case "cancelled", "failure", "timed_out", "stale", "action_required":
+			v.CheckStopped = true
 		}
 	}
-	return got, 0, nil
+	if err := engine.RecordActivityEvidence(ctx, project, attempt.ID, v); err != nil {
+		return observedHostedCheck{}
+	}
+	seen.running = v.CheckFinishedAt == ""
+	if prior != nil && prior.CheckFinishedAt != "" {
+		seen.stopped = prior.CheckStopped && v.CheckStopped
+		if !seen.running {
+			seen.finishedAt, _ = time.Parse(time.RFC3339Nano, prior.CheckFinishedAt)
+		}
+		return seen
+	}
+	if settle && activity.CheckStatus == "in_progress" {
+		seen.ended = settleFromNewerHostedReview(ctx, checks, engine, attempt, repository, v, started)
+		return seen
+	}
+	seen.stopped = v.CheckStopped
+	return seen
 }
 
-// A current body is not proof of the text a competing comment had when
-// the check started. An edit can introduce a command during attribution, or
-// remove a command after the check has already started.
-func hostedOriginalCheckHasAmbiguousEdit(comments []reviewprovider.IssueComment, trigger reviewprovider.HostedTriggerRecovery, startedAt time.Time) bool {
-	for _, comment := range comments {
-		if comment.ID != trigger.CommentID && !comment.CreatedAt.After(startedAt) &&
-			comment.UpdatedAt.After(comment.CreatedAt) && !comment.UpdatedAt.Before(trigger.CreatedAt) {
+func settleFromNewerHostedReview(ctx context.Context, checks hostedCheckReader, engine *reviewexec.Engine, attempt reviewexec.Attempt, repository string, original reviewexec.ActivityEvidence, started time.Time) bool {
+	publications, err := engine.NewerHostedPublications(ctx, attempt, started)
+	if err != nil {
+		return false
+	}
+	for _, publication := range publications {
+		earliest := publication.RequestedAt
+		if earliest.IsZero() {
+			earliest = started.Add(time.Nanosecond)
+		}
+		check, err := checks.ObserveHostedCheck(ctx, repository, publication.HeadSHA, earliest, publication.PublishedAt.Add(time.Nanosecond), 0)
+		if err == nil && reviewexec.HostedNewerCheckMatches(original.CheckRunID, started, publication, check) &&
+			engine.SettleHostedAfterNewerReview(ctx, attempt, original, publication, check) == nil {
 			return true
 		}
 	}
 	return false
 }
 
-// Later explicit review commands bound attribution of an as-yet-unbound
-// check. A same-timestamp command has no provable ordering.
-func hostedOriginalCheckBefore(comments []reviewprovider.IssueComment, trigger reviewprovider.HostedTriggerRecovery) time.Time {
-	var before time.Time
-	for _, comment := range comments {
-		if comment.ID == trigger.CommentID || comment.CreatedAt.Before(trigger.CreatedAt) {
-			continue
-		}
-		if !reviewprovider.HasVisibleHostedReviewCommand(comment.Body) {
-			continue
-		}
-		if before.IsZero() || comment.CreatedAt.Before(before) {
-			before = comment.CreatedAt
-		}
+func (d *HostedDriver) observeAbandonedHostedCheck(ctx context.Context, candidate reviewexec.HostedRecoveryCandidate) {
+	ctx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "hosted_recovery"), hostedRecoveryInterval)
+	defer cancel()
+	a, prior, submitted, err := d.engine.AbandonedHostedCheck(ctx, candidate, d.capability.ID)
+	if err != nil || a.Anchor == nil {
+		return
 	}
-	return before
+	triggerID, err := strconv.ParseInt(a.ExternalID, 10, 64)
+	if err != nil {
+		return
+	}
+	if submitted == "" && prior.CheckRunID != 0 {
+		submitted = prior.CheckStartedAt
+	}
+	triggerAt, err := time.Parse(time.RFC3339Nano, submitted)
+	if err != nil {
+		return
+	}
+	observeHostedCheck(ctx, d.abandonedCheckReader(), d.engine, candidate.ProjectID, a, a.Anchor.Repository,
+		reviewprovider.HostedTriggerRecovery{CommentID: triggerID, CreatedAt: triggerAt}, true)
+}
+
+// hostedStopConfirmation is how long after its check ended a review whose
+// PR moved is read once more before it is settled. A result published
+// around the end is found by that read.
+const hostedStopConfirmation = 3 * time.Minute
+
+// hostedSupersededGrace is the trigger age after which a review whose PR
+// moved or closed is settled without waiting for that second read.
+var hostedSupersededGrace = 40 * time.Minute
+
+type hostedPullReader interface {
+	Pull(context.Context, string, int64) (reviewprovider.Pull, error)
+}
+
+// hostedMovedSettlement names the reason that ends a review with no usable
+// result once its check is over, or "" to keep waiting. The caller passes
+// this pass's fresh read time: a reused unchanged capture keeps its first
+// observation time, which never ages past the grace (FireController #203).
+// Only a PR that really moved is settled (hostedMove).
+func hostedMovedSettlement(reason string, check observedHostedCheck, triggered, observedAt time.Time) string {
+	confirmed := !check.finishedAt.IsZero() && observedAt.Sub(check.finishedAt) >= hostedStopConfirmation
+	aged := !triggered.IsZero() && observedAt.Sub(triggered) >= hostedSupersededGrace
+	switch {
+	case !confirmed && !aged || check.running:
+		return ""
+	case reason == "publication_not_proven" && check.stopped:
+		return reviewexec.HostedSupersededReason
+	case reason == "comparison_unproven":
+		// CodeRabbit finished, but its range is not the one asked for.
+		return reviewexec.HostedComparisonChangedReason
+	}
+	return ""
+}
+
+// hostedMove reads the PR afresh and reports whether it moved away from the
+// posted comparison: a new head, another base branch, or no longer open.
+// The base branch's own new commits don't count; a review survives those.
+func hostedMove(ctx context.Context, reader HostedRecoveryReader, repository string, anchor reviewexec.Anchor) (reviewexec.HostedMove, bool) {
+	pulls, ok := reader.(hostedPullReader)
+	if !ok {
+		return reviewexec.HostedMove{}, false
+	}
+	pull, err := pulls.Pull(ctx, repository, anchor.PullNumber)
+	if err != nil || pull.Number != anchor.PullNumber || pull.HeadSHA == "" {
+		return reviewexec.HostedMove{}, false
+	}
+	return reviewexec.HostedMove{HeadSHA: pull.HeadSHA, BaseRef: pull.BaseRef, State: pull.State},
+		pull.HeadSHA != anchor.CandidateSHA || pull.State != "open" || pull.BaseRef != "" && pull.BaseRef != anchor.BaseRef
 }
 
 // RecoveredHosted reports one bounded recovery pass, not policy sufficiency or
 // finalization. Pending findings remain pending after execution completes.
 type RecoveredHosted struct {
-	State                   string `json:"state"`
-	Reason                  string `json:"reason"`
-	EvidenceID              string `json:"evidence_id,omitempty"`
-	TriggerCommentID        int64  `json:"trigger_comment_id,omitempty"`
-	retryAfterSeconds       int64
-	optionalObserverFailure error
+	State            string `json:"state"`
+	Reason           string `json:"reason"`
+	EvidenceID       string `json:"evidence_id,omitempty"`
+	TriggerCommentID int64  `json:"trigger_comment_id,omitempty"`
 }
 
 // RecoverHosted observes exactly one retained attempt through its original
 // operator capability. It journals source before adoption, publishes complete
 // evidence before settlement, and can resume those local steps after failure.
 // The caller owns scheduling; this function does not poll, repost or spend.
-func RecoverHosted(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author, selectors ...reviewprovider.HostedActivitySelector) (RecoveredHosted, error) {
-	return observeHostedAttempt(ctx, reader, captures, engine, project, attemptID, capabilityID, postingActor, providerActor, true, selectors...)
+func RecoverHosted(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author) (RecoveredHosted, error) {
+	return observeHostedAttempt(ctx, reader, captures, engine, project, attemptID, capabilityID, postingActor, providerActor, true)
 }
 
 // A live driver leaves terminal settlement to its supervising journal owner.
 // Restart recovery uses the identical observation and publication path, then
 // settles itself because no live supervisor owns that interrupted dispatch.
-func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author, settle bool, selectors ...reviewprovider.HostedActivitySelector) (result RecoveredHosted, failure error) {
+func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, captures *HostedCaptureStore, engine *reviewexec.Engine, project, attemptID, capabilityID string, postingActor, providerActor reviewprovider.Author, settle bool) (result RecoveredHosted, failure error) {
 	if ctx == nil || reader == nil || captures == nil || engine == nil {
 		return RecoveredHosted{}, core.Fail("validation_failed", "Use the configured hosted recovery capability.", 400)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(reviewprovider.WithGitHubCaller(ctx, "hosted_recovery"), 20*time.Second)
 	defer cancel()
 	bound, err := engine.ReadHostedRecovery(ctx, project, attemptID, capabilityID)
 	if err != nil {
@@ -167,7 +240,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		result.Reason = "already_completed"
 		return result, nil
 	}
-	if attempt.State == "rate_limited" || attempt.State == "failed" && bound.Operation.Reason == "hosted_review_skipped" {
+	if attempt.State == "rate_limited" || attempt.State == "failed" && (bound.Operation.Reason == "hosted_review_skipped" || bound.Operation.Reason == reviewexec.HostedSupersededReason || bound.Operation.Reason == reviewexec.HostedComparisonChangedReason || bound.Operation.Reason == reviewexec.HostedFinishedIncompleteReason) {
 		result.Reason = bound.Operation.Reason
 		return result, nil
 	}
@@ -175,7 +248,10 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	var sourceAt time.Time
 	defer func() {
 		reason := hostedRecoveryObserverReason(result.Reason, failure)
-		engine.FinishHostedObserver(check, time.Now().UTC(), sourceAt, reason, result.observerFailure(reason, failure))
+		engine.FinishHostedObserver(check, time.Now().UTC(), sourceAt, reason, hostedObserverFailure(reason, failure))
+		if failure == nil && (result.State == "cancelled" || result.State == "completed" || result.State == "rate_limited" || result.State == "failed") {
+			engine.ForgetHostedObserver(check)
+		}
 	}()
 	if !settle && attempt.State != "active" {
 		result.Reason = "trigger_recording_pending"
@@ -248,7 +324,7 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 				return result, err
 			}
 			if captured.Complete {
-				result.TriggerCommentID = trigger.CommentID
+				result.TriggerCommentID, sourceAt = trigger.CommentID, record.Snapshot.ObservedAt
 				return finish(captured.Receipt.ID)
 			}
 		}
@@ -297,8 +373,17 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 	trigger, err := reviewprovider.RecoverHostedTrigger(retained.Snapshot.IssueComments, true, intent, retained.PostingActor, retained.EarliestPosting, retained.Snapshot.ObservedAt)
 	if err != nil || trigger.State != "adopted" {
 		result.Reason = trigger.Reason
+		if err == nil && settle && attempt.State == "uncertain" && attempt.ExternalID == "" && trigger.Reason == "trigger_not_proven" {
+			// The PR was read in full and our comment is not there.
+			lost, err := engine.ReleaseLostHosted(ctx, project, attempt.ID, attempt.Revision, snapshot.ObservedAt)
+			if lost {
+				result.State, result.Reason = "failed", reviewexec.HostedRequestLostReason
+			}
+			return result, err
+		}
 		return result, err
 	}
+	engine.ForgetLostHosted(attempt.ID)
 	result.TriggerCommentID = trigger.CommentID
 	externalID := strconv.FormatInt(trigger.CommentID, 10)
 	if attempt.ExternalID != "" && attempt.ExternalID != externalID {
@@ -317,28 +402,41 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 		}
 		result.State = attempt.State
 	}
-	if bound.SubmissionAt == "" {
-		// Optional diagnostics do not stop capture or change scheduling.
-		_ = engine.RecordHostedSubmissionEvidence(ctx, project, attempt.ID, anchor, trigger, retained.Snapshot.ObservedAt)
-	}
 	captured, err := RetainHosted(ctx, captures, engine, attempt, retained)
 	if err != nil || !captured.Complete {
-		result.Reason = captured.Reason
-		// Optional original-head diagnostics cannot settle review work or turn a
-		// local observation into proof that CodeRabbit is still running.
-		if len(selectors) == 1 && err == nil && !captured.publicationFinished {
-			selector := selectors[0]
-			selector.CheckID = engine.HostedObserverOriginalCheckID(check)
-			if mayObserveOriginalHostedCheck(captured.Reason, selector.CheckID) {
-				if selector.CheckID == 0 {
-					selector.StartedBefore = hostedOriginalCheckBefore(snapshot.IssueComments, trigger)
+		if err == nil && captured.rejectionState == "" && !captured.commandFinished && !captured.publicationFinished {
+			check := observeHostedCheck(ctx, reader, engine, project, attempt, repository.FullName, trigger, settle)
+			if check.ended {
+				result.State, result.Reason = "cancelled", reviewexec.HostedEndedWithoutResultReason
+				return result, nil
+			}
+			if settle && attempt.State == "active" {
+				if reason := hostedMovedSettlement(captured.Reason, check, trigger.CreatedAt, snapshot.ObservedAt); reason != "" {
+					if move, moved := hostedMove(ctx, reader, repository.FullName, anchor); moved {
+						// Pushes still arriving would stop the replacement too.
+						if reason == reviewexec.HostedSupersededReason && move.State == "open" && move.HeadSHA != anchor.CandidateSHA && snapshot.ObservedAt.Sub(trigger.CreatedAt) < hostedSupersededGrace {
+							if quiet, err := engine.HostedHeadQuiet(ctx, project, anchor.PullNumber, move.HeadSHA, snapshot.ObservedAt); err != nil || !quiet {
+								result.State, result.Reason = attempt.State, captured.Reason
+								return result, err
+							}
+						}
+						result.State, result.Reason = "failed", reason
+						_, err = engine.SettleHostedMoved(ctx, attempt, reason, externalID, move)
+						return result, err
+					}
 				}
-				activity, retryAfter, optionalFailure := hostedOriginalCheck(ctx, reader, repository.FullName, anchor, trigger, selector)
-				result.retryAfterSeconds = retryAfter
-				result.optionalObserverFailure = optionalFailure
-				engine.RecordHostedObserverCheckActivity(check, activity)
 			}
 		}
+		// On a pending result, backfill even when this pass reused identical
+		// source. Successful repeats need no diagnostic write transaction.
+		if bound.SubmissionAt != trigger.CreatedAt.Format(time.RFC3339Nano) {
+			defer func() {
+				if result.State == "active" || result.State == "uncertain" {
+					_ = engine.RecordHostedSubmissionEvidence(ctx, project, attempt.ID, anchor, trigger, retained.Snapshot.ObservedAt)
+				}
+			}()
+		}
+		result.Reason = captured.Reason
 		if err == nil && captured.rejectionState != "" {
 			result.State = captured.rejectionState
 			if settle {
@@ -346,19 +444,28 @@ func observeHostedAttempt(ctx context.Context, reader HostedRecoveryReader, capt
 			}
 			return result, err
 		}
-		if err == nil && (captured.Reason == "hosted_finished_inventory_unproven" || captured.publicationFinished) {
+		if err == nil && (captured.commandFinished || captured.publicationFinished) {
 			result.State, result.Reason = "uncertain", "hosted_finished_inventory_unproven"
 			if settle && !finishedUnproven {
 				_, err = engine.Advance(ctx, project, attempt.ID, attempt.Revision, "uncertain", result.Reason, externalID)
+			} else if settle && finishedUnproven && captured.commandFinished {
+				// A fresh, complete collection has again proved the original
+				// provider command finished. Missing inventory remains incomplete,
+				// but cannot occupy the repository lane indefinitely.
+				_, err = engine.ReleaseFinishedHosted(ctx, project, attempt.ID, attempt.Revision, reviewexec.HostedIncompleteCapture{
+					CaptureID: captured.Capture.ID, SHA256: captured.Capture.SHA256, Bytes: captured.Capture.Bytes,
+				})
+				var refusal *core.Error
+				if errors.As(err, &refusal) && refusal.Code == "hosted_incomplete_grace" {
+					err = nil
+				} else if err == nil {
+					result.State, result.Reason = "failed", reviewexec.HostedFinishedIncompleteReason
+				}
 			}
 		}
 		return result, err
 	}
 	return finish(captured.Receipt.ID)
-}
-
-func mayObserveOriginalHostedCheck(reason string, boundCheckID int64) bool {
-	return reason == "publication_not_proven" || reason == "attribution_window_closed" && boundCheckID > 0
 }
 
 // Diagnostic classification does not change execution or retry semantics.
@@ -374,30 +481,4 @@ func hostedObserverFailure(reason string, failure error) error {
 		return &reviewprovider.Error{Code: "provider_invalid_response"}
 	}
 	return failure
-}
-
-// Keep the optional observer diagnostic separate from settlement and retain no
-// upstream detail in the result shared with the scheduler.
-func optionalHostedObserverFailure(err error) error {
-	if errors.Is(err, context.Canceled) {
-		return context.Canceled
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return context.DeadlineExceeded
-	}
-	var failure *reviewprovider.Error
-	if errors.As(err, &failure) && failure != nil {
-		switch failure.Code {
-		case "provider_rate_limited", "provider_unauthorized", "provider_not_found", "provider_invalid_response", "provider_unavailable":
-			return &reviewprovider.Error{Code: failure.Code}
-		}
-	}
-	return &reviewprovider.Error{Code: "provider_unavailable"}
-}
-
-func (result RecoveredHosted) observerFailure(reason string, failure error) error {
-	if failure == nil && result.optionalObserverFailure != nil {
-		return result.optionalObserverFailure
-	}
-	return hostedObserverFailure(reason, failure)
 }

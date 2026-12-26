@@ -16,7 +16,7 @@ func attemptClockRows(t *testing.T, f *attemptFixture) string {
 	t.Helper()
 	result := ""
 	for _, table := range []string{"review_operations", "review_execution_attempts", "review_execution_transitions", "review_execution_reservations", "events", "receipts"} {
-		rows, err := f.store.DB().Query(`SELECT * FROM ` + table + ` ORDER BY rowid`)
+		rows, err := f.store.DB().Query(`SELECT * FROM ` + table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,6 +146,7 @@ func TestAttemptClockInterruptedRecoveryAfterReopen(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				markLaunched(t, f.e, a)
 			}
 			var path string
 			if err = f.store.DB().QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {

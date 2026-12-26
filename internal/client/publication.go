@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -28,6 +29,7 @@ type PublicationConfiguration struct {
 	Enabled      bool                 `json:"enabled"`
 	Manifest     *PublicationManifest `json:"manifest"`
 	RefreshError string               `json:"refresh_error"`
+	ConfirmedAt  string               `json:"confirmed_at"`
 }
 
 type PublicationPreview struct {
@@ -137,15 +139,16 @@ func (c *Client) Publication(ctx context.Context) (PublicationConfiguration, err
 			Enabled      *bool   `json:"enabled"`
 			Manifest     any     `json:"manifest"`
 			RefreshError *string `json:"refresh_error"`
+			ConfirmedAt  *string `json:"confirmed_at"`
 		}
-		if strictjson.Decode(data, &wire) != nil || wire.Revision == nil || wire.Enabled == nil || wire.RefreshError == nil {
+		if strictjson.Decode(data, &wire) != nil || wire.Revision == nil || wire.Enabled == nil || wire.RefreshError == nil || wire.ConfirmedAt == nil {
 			return invalidResponse()
 		}
 		var fields map[string]json.RawMessage
-		if json.Unmarshal(data, &fields) != nil || len(fields) != 4 {
+		if json.Unmarshal(data, &fields) != nil || len(fields) != 5 {
 			return invalidResponse()
 		}
-		result = PublicationConfiguration{Revision: *wire.Revision, Enabled: *wire.Enabled, RefreshError: *wire.RefreshError}
+		result = PublicationConfiguration{Revision: *wire.Revision, Enabled: *wire.Enabled, RefreshError: *wire.RefreshError, ConfirmedAt: *wire.ConfirmedAt}
 		if !bytes.Equal(bytes.TrimSpace(fields["manifest"]), []byte("null")) {
 			manifest, err := decodeCanonicalPublicationManifest(fields["manifest"], publicsitemodel.DecodeRetainedManifest)
 			if err != nil {
@@ -203,46 +206,74 @@ func (c *Client) PreviewPublication(ctx context.Context, input PublicationInput)
 	if err = c.requestBounded(ctx, http.MethodPost, c.projectPath("publication", "preview"), nil, true, "", body, http.StatusOK, false, &result, 2*MaxPublicationDocumentBytes+2048, decode); err != nil {
 		return PublicationPreview{}, err
 	}
-	if result.ExpectedRevision != input.ExpectedRevision || result.Enabled != input.Enabled || !reflect.DeepEqual(result.Manifest, input.Manifest) || !matchesPublicationPreviewContent(result.Content, input.Manifest) || !controlHex(result.SHA256, 64) {
+	if result.ExpectedRevision != input.ExpectedRevision || result.Enabled != input.Enabled || !reflect.DeepEqual(result.Manifest, input.Manifest) || !publicationContentMatchesManifest(result.Content, input.Manifest) || !controlHex(result.SHA256, 64) {
 		return PublicationPreview{}, invalidResponse()
 	}
 	return result, nil
 }
 
-// The server resolves approved source references into ordered public cards and
-// lanes after the static entries. Validate that projection shape separately;
-// all unchanged editorial values must still match the exact approved input.
-func matchesPublicationPreviewContent(content publicsitemodel.Content, approved PublicationManifest) bool {
+// The authenticated server resolves pinned source prose. The client can check
+// the selected public keys and editorial prefix without fetching private source
+// records; the preview remains the operator's approval surface for that prose.
+func publicationContentMatchesManifest(content PublicationContent, selected PublicationManifest) bool {
 	editorial := publicsitemodel.EditorialManifest(content)
-	maps, progress, workers := len(approved.ProjectMap), len(approved.Progress), len(approved.WorkerLanes)
-	if len(editorial.ProjectMap) != maps+len(approved.MapRefs) ||
-		len(editorial.Progress) != progress+len(approved.JobRefs) ||
-		len(editorial.WorkerLanes) != workers+len(approved.WorkerRefs) {
+	if len(editorial.ProjectMap) != len(selected.ProjectMap)+len(selected.MapRefs) || len(editorial.Progress) != len(selected.Progress)+len(selected.JobRefs) || len(editorial.WorkerLanes) != len(selected.WorkerLanes)+len(selected.WorkerRefs) {
 		return false
 	}
-	for i, ref := range approved.MapRefs {
-		card := editorial.ProjectMap[maps+i]
+	for i, ref := range selected.MapRefs {
+		card := editorial.ProjectMap[len(selected.ProjectMap)+i]
 		if card.Key != ref.Key || card.Phase != "" || len(card.Links) != 0 {
 			return false
 		}
 	}
-	for i, ref := range approved.JobRefs {
-		card := editorial.Progress[progress+i]
-		if card.Key != ref.Key || card.Phase != "" || len(card.Links) != 0 {
+	jobs := editorial.Progress[len(selected.Progress):]
+	for i, ref := range selected.JobRefs {
+		card := jobs[i]
+		if card.Key != ref.Key || card.Phase != "" || len(card.Links) != 0 || !validStatus(card.Status) || strings.TrimSpace(card.Title) == "" || strings.TrimSpace(card.Description) == "" || len(card.Description) > 2000 {
 			return false
 		}
 	}
-	for i, ref := range approved.WorkerRefs {
-		lane := editorial.WorkerLanes[workers+i]
+	for i, ref := range selected.WorkerRefs {
+		lane := editorial.WorkerLanes[len(selected.WorkerLanes)+i]
 		if lane.Key != ref.Key || lane.Label != ref.Label {
 			return false
 		}
+		if lane.Headline == "" {
+			if lane.Status != "idle" || len(lane.Milestones) != 0 {
+				return false
+			}
+			continue
+		}
+		// Assignment is server-owned. A non-idle lane must nevertheless refer
+		// to selected public job prose, never another private job's title.
+		matched := false
+		for _, job := range jobs {
+			matched = matched || lane.Headline == job.Title && lane.Status == job.Status
+		}
+		if !matched || len(lane.Milestones) == 0 || lane.Milestones[0] != lane.Headline {
+			return false
+		}
+		position := 0
+		for _, title := range lane.Milestones {
+			for position < len(jobs) && jobs[position].Title != title {
+				position++
+			}
+			if position == len(jobs) {
+				return false
+			}
+			position++
+		}
 	}
-	editorial.ProjectMap = editorial.ProjectMap[:maps]
-	editorial.Progress = editorial.Progress[:progress]
-	editorial.WorkerLanes = editorial.WorkerLanes[:workers]
-	approved.MapRefs, approved.JobRefs, approved.WorkerRefs = nil, nil, nil
-	return reflect.DeepEqual(editorial, approved)
+	// Truncate only the verified source tails, restoring private selections
+	// exclusively for the exact comparison with the authenticated manifest.
+	editorial.ProjectMap = editorial.ProjectMap[:len(selected.ProjectMap)]
+	editorial.Progress = editorial.Progress[:len(selected.Progress)]
+	editorial.WorkerLanes = editorial.WorkerLanes[:len(selected.WorkerLanes)]
+	editorial.JobRefs = selected.JobRefs
+	editorial.MapRefs = selected.MapRefs
+	editorial.WorkerRefs = selected.WorkerRefs
+	editorial.Visitors = selected.Visitors
+	return reflect.DeepEqual(editorial, selected)
 }
 
 func (c *Client) ApplyPublication(ctx context.Context, key, previewSHA string, input PublicationInput) (PublicationReceipt, error) {

@@ -1,0 +1,139 @@
+package reviewworkspace
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestPruneContinuesAfterConfirmedLocalRenameRefusal(t *testing.T) {
+	type testCase struct {
+		name string
+		err  error
+		want int
+	}
+	cases := []testCase{{"permission", os.ErrPermission, 1}, {"systemic", errors.New("synthetic storage failure"), 0}}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, testCase{"sharing violation", syscall.Errno(32), 1})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "isolated")
+			workspaces := filepath.Join(dir, "workspaces")
+			for _, path := range []string{dir, filepath.Join(dir, "repositories"), workspaces} {
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ids := []string{"review_attempt_" + strings.Repeat("1", 32), "review_attempt_" + strings.Repeat("2", 32)}
+			for _, id := range ids {
+				if err := os.Mkdir(filepath.Join(workspaces, id), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var blocked string
+			checked := make(map[string]int)
+			m := &Manager{root: dir}
+			n, err := m.pruneWithRename(t.Context(), func(_ context.Context, id string) (bool, error) { checked[id]++; return true, nil }, func(root *os.Root, name, target string) error {
+				if blocked == "" {
+					blocked = name
+					return &os.LinkError{Op: "rename", Old: name, New: target, Err: tc.err}
+				}
+				return root.Rename(name, target)
+			})
+			if n != tc.want || !errors.Is(err, tc.err) || len(checked) != tc.want+1 || checked[blocked] != 1 {
+				t.Fatalf("removed=%d err=%v authorization checks=%v", n, err, checked)
+			}
+			for _, id := range ids {
+				_, err := os.Lstat(filepath.Join(workspaces, id))
+				if id == blocked || tc.want == 0 {
+					if err != nil {
+						t.Fatalf("untouched checkout %q missing: %v", id, err)
+					}
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("independent checkout %q not removed: %v", id, err)
+				}
+				if _, err := os.Lstat(filepath.Join(workspaces, ".retired-"+id)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected retired path for %q: %v", id, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPruningMaintenanceRunsOnlyAfterNonfatalSweep(t *testing.T) {
+	storageErr := errors.New("synthetic storage failure")
+	maintenanceErr := errors.New("synthetic maintenance failure")
+	for _, tc := range []struct {
+		name     string
+		wantCall bool
+		wantErr  error
+	}{
+		{"local refusal", true, os.ErrPermission},
+		{"local and maintenance failures", true, maintenanceErr},
+		{"local then storage failure", false, storageErr},
+		{"marker returned by authorization callback", false, os.ErrPermission},
+		{"cancelled after local refusal", false, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "isolated")
+			workspaces := filepath.Join(root, "workspaces")
+			dirs := []string{root, filepath.Join(root, "repositories"), workspaces,
+				filepath.Join(workspaces, "review_attempt_"+strings.Repeat("3", 32)),
+				filepath.Join(workspaces, "review_attempt_"+strings.Repeat("4", 32))}
+			for _, dir := range dirs {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := &Manager{root: root}
+			pass, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			renames := 0
+			authorized := 0
+			maintenanceCalled := false
+			prior := &checkoutRenameRefusal{cause: os.ErrPermission}
+			err := m.runPrunePass(pass, func(context.Context, string) (bool, error) {
+				authorized++
+				if authorized == 2 && tc.name == "marker returned by authorization callback" {
+					return false, prior
+				}
+				return true, nil
+			}, func(got context.Context) error {
+				if got != pass || got.Err() != nil {
+					t.Fatal("maintenance was not given the live original pass")
+				}
+				maintenanceCalled = true
+				if tc.wantErr == maintenanceErr {
+					return maintenanceErr
+				}
+				return nil
+			}, func(r *os.Root, name, target string) error {
+				renames++
+				if renames == 1 {
+					return os.ErrPermission
+				}
+				if tc.wantErr == storageErr {
+					return storageErr
+				}
+				if tc.wantErr == context.Canceled {
+					cancel()
+					return os.ErrPermission
+				}
+				return r.Rename(name, target)
+			})
+			if maintenanceCalled != tc.wantCall || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("maintenance=%t err=%v", maintenanceCalled, err)
+			}
+			if tc.wantCall && !errors.Is(err, os.ErrPermission) {
+				t.Fatal("lost original cleanup signal", err)
+			}
+		})
+	}
+}

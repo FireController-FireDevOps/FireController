@@ -6,7 +6,9 @@ backup phase lock (managed backups and the offsite batch wait while a deploy
 holds it):
 
 1. Snapshot the live database (SQLite online backup) as the rollback point.
-2. Rehearse the new binary's migrations on a copy of that snapshot.
+2. Rehearse the new binary's migrations on a copy of that snapshot, replay the
+   retained review captures with it (docs/review-replay.md), and start and use
+   it there once (docs/hosting.md#trial-start).
 3. Stage the immutable helper generation and reconcile both stable role wrappers, keeping the verified old selection.
 4. Drain and replace the deployment image (kubernetes.py), then verify.
 """
@@ -15,6 +17,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -29,6 +32,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -47,14 +51,13 @@ INSTANCE_FILE = None  # required setting instance_file
 CREDENTIAL = Path("/var/lib/firecontroller/data/bootstrap-admin.token")
 URL = None  # required setting url
 DROPINS = {
-    "backup-health": Path("/etc/systemd/system/firecontroller-backup-health.service.d/50-develop-release.conf"),
     "offsite-batch": Path("/etc/systemd/system/firecontroller-offsite-batch.service.d/60-backup-phase.conf"),
 }
 HELPER_UNITS = {
-    "backup-health": "firecontroller-backup-health.service",
     "offsite-batch": "firecontroller-offsite-batch.service",
 }
 KEEP_SNAPSHOTS = 2
+SNAPSHOT_COPY_TIMEOUT_SECONDS = 300
 KUBECTL_COMMAND = ["k3s", "kubectl"]
 NAMESPACE = "firecontroller"
 DEPLOYMENT = "firecontroller"
@@ -256,24 +259,31 @@ def _verify_helper_unit(unit, expected_argv, require_inactive):
         raise DeployError("first helper conversion requires " + unit + " to be inactive; retry after it exits")
 
 
-SNAPSHOT_COPY_TIMEOUT_SECONDS = 300
+PARTIAL_SUFFIX = ".partial"
 
 
 def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
-    """Publish a complete online backup before considering retention."""
+    """Online-backup the live database into root/<label>/ and keep the newest `keep` snapshots.
+
+    The copy is built under a hidden name and renamed once it is complete, so
+    an interrupted deploy never leaves a partial copy that counts as a snapshot."""
     root.mkdir(mode=0o700, exist_ok=True)
     target_dir = root / label
     if target_dir.exists() or target_dir.is_symlink():
         raise FileExistsError(target_dir)
-    with tempfile.TemporaryDirectory(prefix=".snapshot-incomplete-", dir=root) as work:
-        staging = Path(work)
-        target = staging / "firecontroller.sqlite"
+    # The caller holds the deploy lock: any old hidden partial is abandoned.
+    for abandoned in root.glob(".*" + PARTIAL_SUFFIX):
+        shutil.rmtree(abandoned)
+    partial = root / ("." + label + PARTIAL_SUFFIX)
+    partial.mkdir(mode=0o700)
+    target = partial / "firecontroller.sqlite"
+    try:
         src = sqlite3.connect(Path(source).absolute().as_uri() + "?mode=ro", uri=True)
         try:
             dst = sqlite3.connect(str(target))
             try:
-                # Pin one read snapshot. Otherwise every live write can restart
-                # the stepped backup before it finishes.
+                # Read from one snapshot. Otherwise SQLite restarts a stepwise copy at
+                # every write by the running controller and it never finishes.
                 src.execute("BEGIN")
                 src.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
                 deadline = time.monotonic() + SNAPSHOT_COPY_TIMEOUT_SECONDS
@@ -289,40 +299,67 @@ def snapshot(source, root, label, keep=KEEP_SNAPSHOTS):
             src.close()
         os.chmod(target, 0o600)
         _fsync_path(target)
-        marker = staging / ".snapshot-complete"
-        marker.touch(mode=0o600, exist_ok=False)
-        _fsync_path(marker)
-        _fsync_path(staging, directory=True)
-        staging.rename(target_dir)
+        _fsync_path(partial, directory=True)
+        partial.rename(target_dir)
         _fsync_path(root, directory=True)
+    except BaseException:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
     prune_snapshots(root, keep, preserve=target_dir)
     return target_dir / "firecontroller.sqlite"
 
 
 def prune_snapshots(root, keep, *, preserve=None):
-    # Untagged legacy directories and incomplete staging dirs have no completion
-    # evidence. Neither counts toward retention or becomes eligible for deletion.
-    dirs = []
-    for path in root.iterdir():
-        if (path.is_symlink() or not path.is_dir()
-                or not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|unknown)", path.name)):
-            continue
-        marker, database = path / ".snapshot-complete", path / "firecontroller.sqlite"
-        if not marker.is_symlink() and marker.is_file() and not database.is_symlink() and database.is_file():
-            dirs.append(path)
+    # Only names a deploy gives its copies: anything else here is an operator's.
+    dirs = [path for path in root.iterdir() if path.is_dir() and not path.is_symlink()
+            and re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|unknown)", path.name)]
     if keep > 0 and preserve in dirs:
-        # A backward clock step can give the new completion the oldest label.
+        # A backward clock step can give this newly published copy the oldest label.
         dirs.remove(preserve)
         keep -= 1
     dirs.sort(key=lambda path: path.name)
     for old in dirs[:-keep] if keep > 0 else dirs:
         shutil.rmtree(old)
 
-# The controller pod starts with fcd's default per-domain schema deadline
-# (core.DefaultSchemaMigrationTimeout). Rehearse with the same deadline, so a
-# migration too slow to finish at pod startup fails here, before any rollout,
-# instead of leaving a half-migrated database that the old image refuses.
+
+# The controller pod's per-domain schema deadline when its arguments set none
+# (core.DefaultSchemaMigrationTimeout). The rehearsal uses the pod's own
+# deadline, so a migration too slow to finish at pod startup fails here, before
+# any rollout, instead of leaving a half-migrated database that the old image
+# refuses.
 STARTUP_MIGRATION_TIMEOUT = "30s"
+REHEARSAL_SECONDS = 600
+REHEARSAL_PREFIX = "fc-migrate-"
+DURATION_SECONDS = {"h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "\u00b5s": 1e-6, "ns": 1e-9}
+
+
+def controller_args(deployment):
+    return next((c.get("args", []) for c in deployment["spec"]["template"]["spec"].get("containers", [])
+                 if c.get("name") == "controller"), [])
+
+
+def controller_option(deployment, name):
+    """The value the controller uses for one flag: the last one before `--`."""
+    selected = None
+    tokens = iter(controller_args(deployment))
+    for token in tokens:
+        if token == "--":
+            break
+        flag, equals, value = token.partition("=")
+        if flag not in ("-" + name, "--" + name):
+            continue
+        selected = value if equals else next(tokens, None)
+        if not selected:
+            raise DeployError("the controller's --%s argument has no value; live service unchanged" % name)
+    return selected
+
+
+def duration_seconds(value):
+    """Seconds in a Go duration the running controller already accepted."""
+    parts = re.findall(r"([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(h|ms|m|us|\u00b5s|ns|s)", value)
+    if not parts or "".join(number + unit for number, unit in parts) != value.removeprefix("+"):
+        raise DeployError("the controller's --schema-migration-timeout is not a duration; live service unchanged")
+    return sum(float(number) * DURATION_SECONDS[unit] for number, unit in parts)
 
 
 # A schema change runs after the new daemon takes the lock, so it pauses the
@@ -346,22 +383,148 @@ def migration_pause_seconds(rehearsal):
         raise DeployError("migration rehearsal did not report its schema timing; live service unchanged") from None
 
 
-def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=()):
+# Results of the last deployed build: identifiers, states and hashes only.
+REPLAY_DIR = Path("/var/lib/firecontroller/predeploy-replay")
+# Enough for how every review ended (estimated at 100 s here, December 2026) with
+# some to spare. The deploy says so when it isn't.
+REPLAY_BUDGET_SECONDS = 120
+# The replay and the trial start share the host with the live controller, which runs in its own
+# cgroup: nice does not protect it there (21 Dec 2026: a trial at normal weight
+# made it refuse 47 requests). A scope with the lowest weights and a hard cap of
+# half a core does (22 Dec 2026: request times unchanged).
+COPY_SCOPE = ["systemd-run", "--quiet", "--scope", "-p", "CPUWeight=1", "-p", "CPUQuota=50%", "-p", "IOWeight=1",
+                "-p", "MemoryMax=1G", "--"]
+
+
+def replay_reviews(fcd, copy, captures, root, accept=False, custody_fds=()):
+    """Read the retained provider captures with the new build and refuse it when
+    it reads one worse than the last deployed build did. Runs on the migrated
+    copy; the live capture directories are only read. Returns the log fields."""
+    root.mkdir(mode=0o700, exist_ok=True)
+    candidate = root / "candidate.json"
+    candidate.unlink(missing_ok=True)
+    try:
+        p = subprocess.run([*COPY_SCOPE, str(fcd), "replay-reviews", "--data-dir", str(copy), "--captures-dir", str(captures),
+                            "--baseline", str(root / "deployed.json"), "--results", str(candidate),
+                            "--budget", "%ds" % REPLAY_BUDGET_SECONDS], capture_output=True, text=True,
+                           timeout=REPLAY_BUDGET_SECONDS + 120, pass_fds=custody_fds)
+        if p.returncode != 0:
+            raise ValueError(p.stderr[-400:])
+        result = json.loads(p.stdout)
+        if result.get("state") not in ("baseline", "passed", "regressed"):
+            raise ValueError(p.stdout[:200])
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        candidate.unlink(missing_ok=True)
+        if not accept:
+            raise DeployError("the review replay did not finish; live service unchanged. Fix it, or rerun with --accept-review-replay: " + str(error)[-400:]) from None
+        return {"state": "failed", "accepted": True, "error": str(error)[-400:]}
+    if result["state"] == "regressed" and not accept:
+        candidate.unlink(missing_ok=True)
+        shown = "; ".join("%s %s: %s (%s)" % (r["channel"], r["attempt"], r["kind"], r["detail"]) for r in result["regressions"][:5])
+        raise DeployError("the new build reads %d retained review captures worse than the deployed build; live service unchanged. %s. "
+                          "Fix the reader, or rerun with --accept-review-replay when the change is intended (docs/review-replay.md)."
+                          % (result["regression_count"], shown))
+    fields = {**result, "accepted": result["state"] == "regressed"}
+    unread = result.get("skipped", 0) - result.get("skipped_polls", 0)
+    if unread > 0:
+        # First, so that it shows at the front of the log line.
+        fields = {"incomplete": "NOT EVERYTHING WAS CHECKED: time ran out before the new build read how %d reviews ended. "
+                                "Raise REPLAY_BUDGET_SECONDS (docs/review-replay.md)." % unread, **fields}
+    return fields
+
+
+def keep_replay_results(root):
+    """The rolled-out build's readings become what the next build is held to."""
+    candidate = root / "candidate.json"
+    if candidate.is_file():
+        candidate.replace(root / "deployed.json")
+
+
+TRIAL_SECONDS = 420
+# A network of its own with nothing but loopback, so the trial copy can reach
+# nobody; the process namespace ends the service with its driver.
+SEALED = ["unshare", "--net", "--pid", "--fork", "--kill-child"]
+
+
+def trial_options(arguments):
+    """Split the live controller's arguments into the ones the trial copy starts
+    with and the names it must not get: every file (keys, catalog, alert
+    addresses, health records) and the backup schedule."""
+    options, withheld = [], []
+    tokens = list(arguments)
+    while tokens:
+        token = tokens.pop(0)
+        if token == "--":
+            break
+        name, equals, value = token.lstrip("-").partition("=")
+        parts = [token]
+        if not equals and tokens and not tokens[0].startswith("-"):
+            value = tokens.pop(0)
+            parts.append(value)
+        if name in ("data-dir", "listen"):
+            continue
+        if value.startswith("/") or name.startswith("backup-"):
+            withheld.append(name)
+        else:
+            options.extend(parts)
+    return options, sorted(set(withheld))
+
+
+def page_browser_image():
+    """The page picture browser's image, or "" when this server has none."""
+    p = subprocess.run([*KUBECTL, "get", "deployment", "firecontroller-page-pictures", "--ignore-not-found", "-o",
+                        "jsonpath={.spec.template.spec.containers[0].image}"], capture_output=True, text=True, timeout=30)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def start_trial(fcd, copy, arguments, accept="", custody_fds=(), browser_image="", assets=None):
+    """Start the new release on the migrated copy, ask its main pages and API,
+    and stop it. A failure stops the deploy before anything live changes,
+    unless accept says why it may go on. Returns the log fields."""
+    started = time.monotonic()
+    options, withheld = trial_options(arguments)
+    try:
+        p = subprocess.run([*COPY_SCOPE, *SEALED, sys.executable, "-I", str(HERE / "trial_start.py"), "--fcd", str(fcd),
+                            "--data-dir", str(copy), "--browser-image", browser_image, *(["--assets", str(assets)] if assets else []), "--", *options], capture_output=True, text=True,
+                           timeout=TRIAL_SECONDS + 30, pass_fds=custody_fds)
+        if p.returncode != 0:
+            raise ValueError(p.stderr.strip()[-900:])
+        result = {"state": "passed", **json.loads(p.stdout)}
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        if not accept:
+            raise DeployError("the new release failed its trial start on a copy of the database; live service unchanged. "
+                              "Fix it, or rerun with --accept-trial-start 'REASON': " + str(error)) from None
+        result = {"state": "failed", "error": str(error)}
+    if accept:
+        result["failure_accepted_because"] = accept
+    return {**result, "withheld": withheld, "seconds": round(time.monotonic() - started, 2)}
+
+
+def rehearse_migration(fcd, snapshot_path, work_root=WORK, custody_fds=(), domain_timeout=STARTUP_MIGRATION_TIMEOUT, on_copy=None):
     """Test-start the new release on a private copy of the snapshot: migrate it
     within the pod's per-domain deadline, then run the startup backup-source
-    validation the daemon runs. Any failure stops the deploy before rollout."""
+    validation the daemon runs. Any failure stops the deploy before rollout.
+
+    The deploy lock follows the rehearsal process, so a working copy that is
+    already here belongs to a deploy that ended without cleaning up.
+    on_copy receives the migrated copy before it is removed."""
     work_root.mkdir(mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="fc-migrate-", dir=str(work_root)) as work:
+    for abandoned in work_root.glob(REHEARSAL_PREFIX + "*"):
+        shutil.rmtree(abandoned)
+    seconds = max(REHEARSAL_SECONDS, math.ceil(duration_seconds(domain_timeout)))
+    with tempfile.TemporaryDirectory(prefix=REHEARSAL_PREFIX, dir=str(work_root)) as work:
         os.chmod(work, 0o700)
         shutil.copy2(snapshot_path, Path(work) / "firecontroller.sqlite")
-        p = subprocess.run([str(fcd), "migrate", "--data-dir", work, "--timeout", "10m", "--domain-timeout",
-                            STARTUP_MIGRATION_TIMEOUT, "--validate-source"], capture_output=True, text=True,
-                           timeout=660, pass_fds=custody_fds)
+        p = subprocess.run([str(fcd), "migrate", "--data-dir", work, "--timeout", str(seconds) + "s", "--domain-timeout",
+                            domain_timeout, "--validate-source"], capture_output=True, text=True,
+                           timeout=seconds + 60, pass_fds=custody_fds)
         if p.returncode != 0:
             raise DeployError("migration rehearsal failed within the pod's startup deadline; live service unchanged. A slower migration needs its own plan: " + p.stderr[-400:])
         result = json.loads(p.stdout)
         if result.get("state") != "migrated" or result.get("quick_check") != "ok" or result.get("source_validation") != "ok":
             raise DeployError("migration rehearsal reported " + p.stdout[:200])
+        if on_copy is not None:
+            on_copy(Path(work))
         return result
 
 
@@ -370,20 +533,7 @@ def host_review_catalog(deployment):
     controller runs without one. The path inside the pod maps through its
     volume mount to the hostPath volume."""
     spec = deployment["spec"]["template"]["spec"]
-    controller = [c for c in spec.get("containers", []) if c.get("name") == "controller"]
-    args = controller[0].get("args", []) if controller else []
-    catalog = None
-    flags = {"-review-catalog", "--review-catalog"}
-    tokens = iter(args)
-    for token in tokens:
-        if token == "--":
-            break
-        flag, equals, value = token.partition("=")
-        if flag not in flags:
-            continue
-        catalog = value if equals else next(tokens, None)
-        if not catalog:
-            raise DeployError("the controller's --review-catalog argument has no path; live service unchanged")
+    catalog = controller_option(deployment, "review-catalog")
     if catalog is None:
         return None
     inside = PurePosixPath(catalog)
@@ -391,7 +541,8 @@ def host_review_catalog(deployment):
     # A nested mount hides its parent at this path, even when it cannot be
     # mapped to a static host file. Select by visibility before validating.
     deepest = None
-    for mount in controller[0].get("volumeMounts", []):
+    controller = next(c for c in spec["containers"] if c.get("name") == "controller")
+    for mount in controller.get("volumeMounts", []):
         root = PurePosixPath(mount["mountPath"])
         if (inside == root or root in inside.parents) and (
             deepest is None or len(root.parts) > len(deepest[0].parts)
@@ -448,25 +599,55 @@ def check_review_catalog(fcd, catalog, custody_fds=()):
     return staged if target is staged else None
 
 
-def switch_review_catalog(catalog, staged):
-    """Put a checked `<catalog>.next` in place just before rollout. The old
-    daemon keeps the catalog it loaded at startup. Copy the previous file to
-    `<catalog>.previous` if it exists.
+def catalog_switch_intent(catalog, staged):
+    """What the rollout hold records before a staged catalog goes live."""
+    if staged is None:
+        return None
+    return {"path": str(catalog), "previous": sha256(catalog) if catalog.exists() else None,
+            "candidate": sha256(staged)}
 
-    This copy is not an outcome-bound rollback receipt; a failed or interrupted
-    rollout can leave the staged catalog live. Do not treat a visible old image
-    as proof that restoration is safe, or restage before the owner reconciles
-    the pending rollout and the exact catalog identities.
-    """
+
+def prepare_review_catalog(catalog, staged):
+    """Make a checked `<catalog>.next` ready to rename over the live file, which
+    stays untouched: the rollout checks it as the pod's user and renames it just
+    before it replaces the pod. The daemon does not run as root, so the staged
+    file takes the live file's owner and mode, or the database owner's on first
+    use. The live file is copied to `<catalog>.previous`."""
     if staged is None:
         return
     try:
-        catalog.lstat()
+        info = catalog.stat()
+        mode = stat.S_IMODE(info.st_mode)
     except FileNotFoundError:
-        pass
+        info, mode = DATA_DB.stat(), 0o600
     else:
-        shutil.copy2(catalog, catalog.with_name(catalog.name + ".previous"))
-    os.replace(staged, catalog)
+        _atomic_replace(catalog.with_name(catalog.name + ".previous"), catalog.read_bytes().decode("utf-8"),
+                        mode, info.st_uid, info.st_gid)
+    _atomic_replace(staged, staged.read_bytes().decode("utf-8"), mode, info.st_uid, info.st_gid)
+
+
+def restore_review_catalog(intent):
+    """Undo a recorded switch whose release never went live, and stage the
+    candidate again for the retry. A file that no longer matches the record was
+    changed by an operator since, and is left alone."""
+    if intent is None:
+        return False
+    catalog = Path(intent["path"])
+    if not catalog.exists() or sha256(catalog) != intent["candidate"] or intent["candidate"] == intent["previous"]:
+        return False
+    staged, previous = (catalog.with_name(catalog.name + suffix) for suffix in (".next", ".previous"))
+    info = catalog.stat()
+    owner = (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
+    if intent["previous"] is not None and (not previous.exists() or sha256(previous) != intent["previous"]):
+        raise DeployError("the review catalog the live controller uses is no longer kept beside " + str(catalog))
+    if not staged.exists():
+        _atomic_replace(staged, catalog.read_text(encoding="utf-8"), *owner)
+    if intent["previous"] is None:
+        catalog.unlink()
+        _fsync_path(catalog.parent, directory=True)
+    else:
+        _atomic_replace(catalog, previous.read_text(encoding="utf-8"), *owner)
+    return True
 
 
 def _fsync_path(path, *, directory=False):
@@ -547,7 +728,7 @@ def _record_or_none(selector, releases):
 
 
 def _ensure_helper_generation_lease(selector, phase_lock, releases, dropins, launcher):
-    """Create the lease only for a validated legacy first-conversion pair."""
+    """Create the lease only for a validated legacy first conversion."""
     selector = Path(selector)
     releases = Path(releases)
     lease = helper_generation.lease_path(selector)
@@ -559,18 +740,14 @@ def _ensure_helper_generation_lease(selector, phase_lock, releases, dropins, lau
     fence = helper_generation.manager_fence_path(selector)
     if selector.exists() or selector.is_symlink() or fence.exists() or fence.is_symlink():
         raise DeployError("installed helpers are missing their stable lease; refusing to recreate it")
-    templates = []
     try:
-        for name, role in (("backup-health", "health"), ("offsite-batch", "batch")):
-            config = helper_generation.classify_dropin(
-                Path(dropins[name]).read_text(), role, launcher, selector, releases)
-            if config["state"] != "legacy":
-                raise DeployError("converted helper wrappers require their existing lease and selector")
-            templates.append(helper_generation.coherent_template(role, config["argv"], releases))
+        config = helper_generation.classify_dropin(
+            Path(dropins["offsite-batch"]).read_text(), "batch", launcher, selector, releases)
+        if config["state"] != "legacy":
+            raise DeployError("converted helper wrappers require their existing lease and selector")
+        helper_generation.coherent_template("batch", config["argv"], releases)
     except (KeyError, OSError, helper_generation.GenerationError) as error:
         raise DeployError("cannot provision first-conversion helper lease: " + str(error)) from error
-    if templates[0] != templates[1]:
-        raise DeployError("cannot provision first-conversion lease for mismatched helper role templates")
     try:
         return helper_generation.ensure_generation_lease(selector, phase_lock)
     except (OSError, helper_generation.GenerationError) as error:
@@ -579,11 +756,11 @@ def _ensure_helper_generation_lease(selector, phase_lock, releases, dropins, lau
 
 def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, dropins=DROPINS, reload=True,
                             selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK):
-    """Stage static wrappers and reconcile manager without activating a candidate.
+    """Stage the static batch wrapper and reconcile manager without activating a candidate.
 
-    Both legacy launch shapes are parsed and verified before any file is changed.
-    During conversion the selector stays on the coherent old fcd until both role
-    wrappers have been written and systemd has reconciled them. The candidate is
+    The legacy launch shape is parsed and verified before any file is changed.
+    During conversion the selector stays on the old fcd until the wrapper has
+    been written and systemd has reconciled it. The candidate is
     selected only after the controller rollout is independently verified.
     """
     releases = Path(releases)
@@ -595,7 +772,7 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
             or not Path(fcd).stat().st_mode & 0o111 or sha256(fcd) != fcd_sha):
         raise DeployError("candidate fcd does not match its source hash")
 
-    roles = {"backup-health": "health", "offsite-batch": "batch"}
+    roles = {"offsite-batch": "batch"}
     parsed = {}
     templates = {}
     try:
@@ -609,10 +786,7 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
     except (KeyError, OSError, helper_generation.GenerationError) as error:
         raise DeployError("helper drop-in preflight failed: " + str(error)) from error
 
-    old_generations = list(templates.values())
-    if any(value != old_generations[0] for value in old_generations[1:]):
-        raise DeployError("backup-health and offsite-batch do not reference one coherent old fcd generation")
-    old_generation = old_generations[0]
+    old_generation = templates["offsite-batch"]
     selector_record = _record_or_none(selector, releases)
     try:
         phase_info = Path(phase_lock).lstat()
@@ -647,8 +821,6 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
     else:
         if states == {"legacy"} and selector_record["current"] != old_generation:
             raise DeployError("legacy helper drop-ins do not match the existing selected generation")
-        if len(states) > 1 and selector_record["current"] != old_generation:
-            raise DeployError("interrupted helper conversion no longer selects its verified old generation")
 
     target = releases / source / "fcd"
     try:
@@ -698,7 +870,7 @@ def _install_helpers_locked(fcd, source, fcd_sha, releases=HELPER_RELEASES, drop
             _verify_helper_unit(HELPER_UNITS[name], argv, require_inactive=not fenced)
         # On first conversion, legacy processes launched before daemon-reload
         # never held the new generation lease. Do not activate any candidate
-        # until both effective units are confirmed stopped. Their state output
+        # until the effective unit is confirmed stopped. Their state output
         # is restricted to non-secret systemd properties.
         if not fenced:
             try:
@@ -740,22 +912,23 @@ def _pending_controller_locked(record, source, image):
     """Return the recorded generation for an exact observed controller pair."""
     pending = record["pending"]
     prior = pending.get("prior_controller", record["current"])
-    if (source, image) == (prior["source"], pending["old_image"]):
-        return prior
+    # Redeploying one release names the same pair twice; either way it is live.
     if (source, image) == (pending["candidate"]["source"], pending["image"]):
         return pending["candidate"]
+    if (source, image) == (prior["source"], pending["old_image"]):
+        return prior
     return None
 
 
 def _begin_helper_rollout_locked(selector, releases, previous_source, previous_image, source, sha, image, *,
-                                 confirmed_crashloop=False):
+                                 recover_crashloop=False, catalog=None):
     record = _record_or_none(selector, releases)
     if record is None:
         raise DeployError("active controller and helper generations must agree before rollout")
     if record["pending"] is None:
         prior = record["current"] if record["current"]["source"] == previous_source else None
     else:
-        prior = _pending_controller_locked(record, previous_source, previous_image) if confirmed_crashloop else None
+        prior = _pending_controller_locked(record, previous_source, previous_image) if recover_crashloop else None
     if prior is None:
         raise DeployError("active controller and helper generations must agree before rollout")
     candidate = {"source": source, "sha256": sha}
@@ -767,52 +940,170 @@ def _begin_helper_rollout_locked(selector, releases, previous_source, previous_i
             # Its identity comes only from the existing durable hold.
             helper_generation.verify_generation(prior, releases)
             pending["prior_controller"] = prior
+        if catalog is not None:
+            pending["catalog"] = catalog
         helper_generation.write_record(selector, record["current"], record["previous"], pending=pending)
     except (OSError, helper_generation.GenerationError) as error:
         raise DeployError("could not persist helper rollout hold: " + str(error)) from error
 
 
-def _reconcile_pending_helpers_locked(selector, releases, observed_source, observed_image, args):
+SETTLE_READY_SECONDS = 150
+
+
+def fence_deployment():
+    """Read the deployment and make every replacement prepared earlier fail.
+
+    kubernetes.py replaces the deployment at the resource version it read. This
+    patch moves that version on, so a replacement still in flight from an
+    interrupted rollout conflicts, and what this returns stays true."""
+    marker = {"metadata": {"annotations": {"firecontroller.dev/rollout-fence": uuid.uuid4().hex}}}
+    result = subprocess.run(KUBECTL + ["patch", "deployment", DEPLOYMENT, "--type", "merge", "-p", json.dumps(marker), "-o", "json"],
+                            check=True, capture_output=True, text=True, timeout=60)
+    return json.loads(result.stdout)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None
+
+
+def resume_admission():
+    """Lift a drain that an interrupted rollout left on the running controller."""
+    request = urllib.request.Request(URL + "/api/v1/operator/deployment-drain", method="DELETE", headers={
+        "Authorization": "Bearer " + CREDENTIAL.read_text().strip(), "X-FC-Instance": INSTANCE_FILE.read_text().strip()})
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=10) as response:
+        if json.loads(response.read(16385)).get("draining") is not False:
+            raise DeployError("the running controller still refuses new review work")
+
+
+def prior_still_serving(deployment, image):
+    """Whether the previous release's pod is still up and ready.
+
+    A rolling replacement keeps it until the new pod is ready, and it holds the
+    daemon lock, so while it serves the new release has not opened the database."""
+    selector = ",".join(k + "=" + v for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+    digest = image.split("@", 1)[1]
+    return any(p["status"].get("phase") == "Running" and not p["metadata"].get("deletionTimestamp")
+               and any(c["name"] == "controller" and c.get("ready") and digest in c.get("imageID", "")
+                       for c in p["status"].get("containerStatuses", []))
+               for p in kubectl_json("get", "pods", "-l", selector)["items"])
+
+
+def return_to_prior(pending, prior):
+    """Point the deployment back at the release whose pod never stopped serving.
+
+    An old image can't open a database the new release migrated. While the
+    rollout is paused Kubernetes can't stop the old pod, so once it is seen
+    serving after the pause, the new release can't get the daemon lock before
+    the old template is back."""
+    image = pending["old_image"]
+
+    def patch(*operations):
+        subprocess.run(KUBECTL + ["patch", "deployment", DEPLOYMENT, "--type", "json", "-p", json.dumps(operations)],
+                       check=True, capture_output=True, text=True, timeout=60)
+
+    patch({"op": "add", "path": "/spec/paused", "value": True})
+    operations = [{"op": "remove", "path": "/spec/paused"}]
+    try:
+        deadline = time.monotonic() + 30
+        while (deployment := kubectl_json("get", "deployment", DEPLOYMENT))["status"].get("observedGeneration") != deployment["metadata"]["generation"]:
+            if time.monotonic() >= deadline:
+                raise DeployError("Kubernetes did not confirm the paused rollout")
+            time.sleep(1)
+        if not prior_still_serving(deployment, image):
+            raise DeployError("the previous release stopped serving, so the new one may have changed the database")
+        labels = ",".join(k + "=" + v for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+        template = next((r["spec"]["template"] for r in kubectl_json("get", "replicasets", "-l", labels)["items"]
+                         if r["spec"].get("replicas") and (controller_source({"spec": r["spec"]}), controller_image({"spec": r["spec"]})) == (prior["source"], image)), None)
+        if template is None:
+            raise DeployError("the previous release's pod template is gone")
+        template["metadata"]["labels"].pop("pod-template-hash", None)
+        operations.append({"op": "replace", "path": "/spec/template", "value": template})
+    finally:
+        patch(*operations)
+    verify_when_ready(prior["source"], image)
+
+
+def verify_when_ready(source, image):
+    """An interrupted rollout may still be starting its pod."""
+    deadline = time.monotonic() + SETTLE_READY_SECONDS
+    while True:
+        try:
+            return verify(source, image)
+        except (DeployError, OSError, subprocess.SubprocessError) as error:
+            if time.monotonic() >= deadline:
+                raise DeployError("the live controller is not ready: %s. If it is crash-looping, deploy a fixed release with --recover-crashloop"
+                                  % str(error)[:200]) from error
+        time.sleep(5)
+
+
+def controller_source(deployment):
+    return deployment["spec"]["template"]["metadata"].get("annotations", {}).get("firecontroller.dev/source-commit", "unknown")
+
+
+def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
+    """Finish what an interrupted rollout left, from its hold and the live deployment.
+
+    The caller holds the deploy, helper and backup locks, so no earlier deploy
+    is still running, and the fence stops its last request. The controller that
+    is live and ready is then the outcome: its helper is selected, and if the
+    new release never arrived its catalog switch and drain are undone. Returns
+    "candidate", "prior", "crashloop" (hold kept for the replacement) or None
+    when nothing was pending."""
     record = _record_or_none(selector, releases)
     if record is None or record["pending"] is None:
-        return False
+        return None
     pending = record["pending"]
-    candidate = pending["candidate"]
+    deployment = fence_deployment()
+    source, image = controller_source(deployment), controller_image(deployment)
+    live = _pending_controller_locked(record, source, image)
+    if live is None:
+        raise DeployError("the live controller is neither release of the interrupted rollout; restore one of them before deploying")
+    if recover_crashloop:
+        log("rollout_hold_kept_for_crashloop_recovery", source=source, image=image)
+        return "crashloop"
     prior = pending.get("prior_controller", record["current"])
-    if (getattr(args, "recover_crashloop", False) and args.confirm_prior_outcome
-            and _pending_controller_locked(record, observed_source, observed_image) is not None):
-        # Do not clear the old hold before the replacement has its own durable
-        # record. Host and controller-side crash-loop guards still run.
-        log("helper_rollout_held_for_crashloop_recovery", source=observed_source, image=observed_image)
-        return False
-    if (observed_source, observed_image) == (prior["source"], pending["old_image"]):
-        if not args.confirm_prior_outcome:
-            raise DeployError("the prior image is visible, but a pending replacement may still arrive; confirm its outcome before resuming")
-        if prior != record["current"]:
-            if (args.source, args.fcd_sha256, args.image) != (prior["source"], prior["sha256"], pending["old_image"]):
-                raise DeployError("retry the exact prior controller image and helper before deploying a different release")
-            verify(observed_source, observed_image)
-            verify_assets(args.assets, observed_source)
-            try:
-                helper_generation.verify_generation(prior, releases)
-                helper_generation.write_record(selector, prior, record["current"])
-            except (OSError, helper_generation.GenerationError) as error:
-                raise DeployError("could not select the verified prior controller helper: " + str(error)) from error
-            log("helper_rollout_reconciled", source=observed_source, image=observed_image)
-            return True
-        verify(observed_source, observed_image)
-        helper_generation.write_record(selector, record["current"], record["previous"])
-        log("helper_rollout_reconciled", source=observed_source, image=observed_image)
-        return False
-    if (observed_source, observed_image) != (candidate["source"], pending["image"]):
-        raise DeployError("cannot reconcile helpers until one of the recorded controller images is verified")
-    if (args.source, args.fcd_sha256, args.image) != (candidate["source"], candidate["sha256"], pending["image"]):
-        raise DeployError("retry the exact pending controller image and helper before deploying a different release")
-    verify(observed_source, observed_image)
-    verify_assets(args.assets, observed_source)
-    _select_verified_helper_generation_locked(selector, releases, candidate["source"], candidate["sha256"])
-    log("helper_rollout_reconciled", source=observed_source, image=observed_image)
-    return True
+    try:
+        verify_when_ready(source, image)
+    except DeployError:
+        # The new release never became ready, for example because its image is gone.
+        if live != pending["candidate"] or image == pending["old_image"] or not prior_still_serving(deployment, pending["old_image"]):
+            raise
+        return_to_prior(pending, prior)
+        live, source, image = prior, prior["source"], pending["old_image"]
+    catalog_restored = False
+    outcome = "candidate" if live == pending["candidate"] else "prior"
+    try:
+        helper_generation.verify_generation(live, releases)
+        if outcome == "prior":
+            catalog_restored = restore_review_catalog(pending.get("catalog"))
+        resume_admission()
+        helper_generation.write_record(selector, live, record["previous"] if live == record["current"] else record["current"])
+    except (OSError, ValueError, helper_generation.GenerationError) as error:
+        raise DeployError("could not settle the interrupted rollout: " + str(error)) from error
+    log("rollout_settled", outcome=outcome, source=source, image=image, catalog_restored=catalog_restored)
+    return outcome
+
+
+def require_rollout_record(selector, expected):
+    """Refuse a release selected before another deploy changed what is live."""
+    if expected is None:
+        return
+    record = selector.read_bytes() if selector.exists() else b""
+    if hashlib.sha256(record).hexdigest() != expected:
+        raise DeployError("another deploy finished after this one chose its release; live service unchanged. Run the deploy again")
+
+
+def _fail_rollout_locked(event, **fields):
+    """Report a failed rollout after settling it, so that offsite backups can
+    continue unless the live controller itself needs attention."""
+    try:
+        outcome = _settle_pending_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES)
+        fields.update(helper_state="settled", live=outcome)
+    except (DeployError, OSError, ValueError, subprocess.SubprocessError) as error:
+        fields.update(helper_state="held", settle_error=str(error)[:300])
+    log(event, **fields)
+    return 1
 
 
 HEALTH_HOST_FILES = (Path("/var/lib/firecontroller/operator-hosted-v1/health-push.url"),
@@ -828,7 +1119,7 @@ HOST_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", 
 
 def apply_settings(values):
     """Point this run at another host layout. Unknown keys are refused."""
-    global DATA_DB, SNAPSHOTS, WORK, HELPER_RELEASES, PHASE_LOCK, HELPER_ROOT, HELPER_LAUNCHER, HELPER_SELECTOR
+    global DATA_DB, SNAPSHOTS, WORK, REPLAY_DIR, HELPER_RELEASES, PHASE_LOCK, HELPER_ROOT, HELPER_LAUNCHER, HELPER_SELECTOR
     global DEPLOY_LOCK, INSTANCE_FILE, CREDENTIAL, URL, KUBECTL_COMMAND, NAMESPACE, DEPLOYMENT, KUBECTL
     global KEEP_SNAPSHOTS, HEALTH_HOST_FILES, MERGE_GATE_HOST_FILES
     unknown = set(values) - set(HOST_SETTINGS)
@@ -841,6 +1132,7 @@ def apply_settings(values):
         DATA_DB = root / "data" / "firecontroller.sqlite"
         CREDENTIAL = root / "data" / "bootstrap-admin.token"
         SNAPSHOTS, WORK = root / "predeploy", root / "predeploy-work"
+        REPLAY_DIR = root / "predeploy-replay"
         HELPER_RELEASES = root / "operator-offsite-v1" / "releases"
         PHASE_LOCK = root / "operator-offsite-v1" / "coordination" / "phase.lock"
         HELPER_ROOT = HELPER_RELEASES.parent
@@ -1006,12 +1298,42 @@ def prune_staging(current, keep_recent=2):
     return {"staging_removed": len(removed)}
 
 
-def copy_receipt(stream, target, size):
+# A deploy holds every custody lock while it receives a release, which usually
+# takes about two minutes. deploy.py's UPLOAD_STALL_SECONDS outlasts the longest
+# time this side can go without reading.
+RECEIPT_IDLE_SECONDS = 120  # without one byte moving
+RECEIPT_SECONDS = 30 * 60  # for the whole upload, including feeding the image import
+MATERIALIZE_SECONDS = 300
+IMPORT_FINISH_SECONDS = 300  # for the import once it has the whole image
+IMPORT_STOP_SECONDS = (10, 10, 30)  # after end of input, after TERM, after KILL
+
+
+class ImporterStillRunning(DeployError):
+    """The importer may still write, so what it uses must stay."""
+
+
+def wait_to_move(fd, event, deadline, what):
+    """Wait until fd can move bytes, but not past the idle or overall limit."""
+    left = deadline - time.monotonic()
+    poll = select.poll()
+    poll.register(fd, event)
+    if left <= 0 or not poll.poll(min(RECEIPT_IDLE_SECONDS, left) * 1000):
+        limit = ("took longer than %g s" % RECEIPT_SECONDS if deadline <= time.monotonic()
+                 else "stalled for %g s" % RECEIPT_IDLE_SECONDS)
+        raise DeployError(what + " " + limit + "; live service unchanged")
+
+
+def read_upload(stream, size, deadline):
+    wait_to_move(stream.fileno(), select.POLLIN, deadline, "deploy upload")
+    return stream.read(size)
+
+
+def copy_receipt(stream, write, size, deadline):
     while size:
-        block = stream.read(min(size, 1 << 20))
+        block = read_upload(stream, min(size, 1 << 20), deadline)
         if not block:
             raise DeployError("deploy upload disconnected before receipt completed")
-        target.write(block)
+        write(block)
         size -= len(block)
 
 
@@ -1045,42 +1367,100 @@ def cleanup_failed_import(before, tag, image, fds):
         log("partial_image_cleanup_unavailable")
 
 
-def import_image(stream, size, source, image, fds):
+def stop_importer(importer):
+    """End and reap a failed import. A stop request that arrives now waits for it."""
+    stops = [signal.SIGHUP, signal.SIGINT, signal.SIGTERM]
+    signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+    importer.stdin.close()
+    for end, seconds in zip((lambda: None, importer.terminate, importer.kill), IMPORT_STOP_SECONDS):
+        end()
+        try:
+            importer.wait(seconds)
+        except subprocess.TimeoutExpired:
+            continue
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
+        return
+    # Its inherited descriptors keep all three locks held until it is really gone.
+    raise ImporterStillRunning("host image import could not be stopped; the deploy locks stay held until process %d ends; "
+                               "live service unchanged" % importer.pid)
+
+
+def import_image(stream, size, source, image, fds, deadline):
     tag = "localhost/firecontroller:" + source
     before = image_references()
     try:
-        with subprocess.Popen(["k3s", "ctr", "-n", "k8s.io", "images", "import", "-"],
-                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, pass_fds=fds) as importer:
-            try:
-                with importer.stdin:
-                    copy_receipt(stream, importer.stdin, size)
-                    if stream.read(1) != b"\n":
-                        raise DeployError("deploy upload disconnected before image receipt was confirmed")
-            except BrokenPipeError as error:
-                raise DeployError("host image import stopped during receipt") from error
-            if importer.wait() != 0:
+        importer = subprocess.Popen(["k3s", "ctr", "-n", "k8s.io", "images", "import", "-"], bufsize=0,
+                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, pass_fds=fds)
+        try:
+            pipe = importer.stdin.fileno()
+            os.set_blocking(pipe, False)
+
+            def feed(block):
+                left = memoryview(block)
+                while left:
+                    wait_to_move(pipe, select.POLLOUT, deadline, "host image import")
+                    with contextlib.suppress(BlockingIOError):
+                        left = left[os.write(pipe, left):]
+
+            copy_receipt(stream, feed, size, deadline)
+            if read_upload(stream, 1, deadline) != b"\n":
+                raise DeployError("deploy upload disconnected before image receipt was confirmed")
+            importer.stdin.close()
+            if importer.wait(IMPORT_FINISH_SECONDS) != 0:
                 raise DeployError("host image import failed")
+        except BrokenPipeError as error:
+            stop_importer(importer)
+            raise DeployError("host image import stopped during receipt") from error
+        except subprocess.TimeoutExpired as error:
+            stop_importer(importer)
+            raise DeployError("host image import did not finish within %g s; live service unchanged" % IMPORT_FINISH_SECONDS) from error
+        except BaseException:
+            stop_importer(importer)
+            raise
         if image_references().get(tag) != image.split("@", 1)[1]:
             raise DeployError("host image digest differs from the verified generation package")
         # An imported OCI index needs the explicit digest alias for CRI.
         subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "tag", "--force", tag, image],
-                       check=True, stdout=subprocess.DEVNULL, pass_fds=fds)
+                       check=True, stdout=subprocess.DEVNULL, timeout=60, pass_fds=fds)
+        # Kubernetes' image clean-up deletes unused images on a full disk, and a
+        # staged image is unused until the switch. prune_after_deploy still removes it.
+        for name in (tag, image):
+            subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "label", name, "io.cri-containerd.pinned=pinned"],
+                           check=True, stdout=subprocess.DEVNULL, timeout=60, pass_fds=fds)
+    except ImporterStillRunning:
+        raise
     except BaseException:
         cleanup_failed_import(before, tag, image, fds)
         raise
 
 
+FREE_SPACE_RESERVE = 0.10  # of the disk, left free at the deploy's peak
+
+
+def require_free_space(paths, upload_bytes, database):
+    """Refuse before the upload when the deploy's peak would nearly fill a disk:
+    the upload, its unpacked image, the snapshot and the rehearsal's copy."""
+    need = 3 * upload_bytes + 2 * database.stat().st_size
+    for path in paths:
+        disk = shutil.disk_usage(path)
+        if disk.free - need < FREE_SPACE_RESERVE * disk.total:
+            raise DeployError("not enough free space for a deploy on the disk of %s: %.1f GB free, %.1f GB needed plus a %.1f GB reserve; "
+                              "live service unchanged. Free space there, then retry."
+                              % (path, disk.free / 1e9, need / 1e9, FREE_SPACE_RESERVE * disk.total / 1e9))
+
+
 def receive_release(a, stream, work, fds):
     started = time.monotonic()
+    deadline = started + RECEIPT_SECONDS
     package, assets, payload = work / "generation.tar", work / "assets.json", work / "payload"
     log("deploy_upload_ready")
     for path, size in ((package, a.package_bytes), (assets, a.assets_bytes)):
         with path.open("xb") as target:
-            copy_receipt(stream, target, size)
+            copy_receipt(stream, target.write, size, deadline)
     subprocess.run([sys.executable, "-I", str(HERE / "generation_package.py"), "materialize",
                     "--source", a.source, "--image", a.image, "--package", str(package),
                     "--package-sha256", a.package_sha256, "--output", str(payload)],
-                   check=True, stdout=subprocess.DEVNULL, pass_fds=fds)
+                   check=True, stdout=subprocess.DEVNULL, timeout=MATERIALIZE_SECONDS, pass_fds=fds)
     for module in ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py"):
         if sha256(HERE / module) != sha256(payload / module):
             raise DeployError("host bootstrap differs from verified package: " + module)
@@ -1088,7 +1468,7 @@ def receive_release(a, stream, work, fds):
     a.fcd, a.assets = payload / "fcd", assets
     if sha256(a.fcd) != a.fcd_sha256:
         raise DeployError("fcd binary does not match its hash")
-    import_image(stream, a.image_bytes, a.source, a.image, fds)
+    import_image(stream, a.image_bytes, a.source, a.image, fds, deadline)
     # Recovery can replay the recorded candidate from its immutable helper
     # release. Retain only the small rollout script and exact asset binding.
     shutil.copyfile(payload / "kubernetes.py", HERE / "kubernetes.py")
@@ -1122,6 +1502,7 @@ def main(argv=None):
     p.add_argument("--image-bytes", type=int)
     p.add_argument("--drain-seconds", type=int, default=600)
     p.add_argument("--recover-crashloop", action="store_true")
+    p.add_argument("--expect-rollout-record", help="SHA-256 of the rollout record when deploy.py joined the queue; refuse if another deploy changed it")
     p.add_argument("--settings", type=Path, help="host settings JSON from deploy.py; omitted keys keep the reference setup")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with the image")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"])
@@ -1129,14 +1510,14 @@ def main(argv=None):
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
+    p.add_argument("--accept-review-replay", action="store_true", help="roll out although the new build reads retained review captures differently or could not replay them")
+    p.add_argument("--accept-trial-start", metavar="REASON", default="", help="roll out even if the new build fails its trial start on a copy of the database; the reason is logged")
     p.add_argument("--backup-max-bytes", type=int)
-    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="enable or disable page pictures at startup; provision the private service first")
+    p.add_argument("--backup-keep", type=int)
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
-    p.add_argument("--instance-health-mode", choices=["enable", "disable"],
-                   help="set or remove the instance health file flags; omission enables when both staged host files exist or health push is already configured; enable requires both files; to keep disabled, unstage health-push.url and deploy with --instance-health-mode disable")
+    p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
-    p.add_argument("--confirm-prior-outcome", action="store_true",
-                   help="confirm the pending replacement ended and the recorded prior image is authoritative")
+    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="connect or disconnect the page picture service; apply its manifest first (docs/page-pictures.md); omit to preserve current args")
     a = p.parse_args(argv)
     # Match the rollout driver's pure argument checks before doing any work.
     if a.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.memory_limit):
@@ -1197,40 +1578,46 @@ def main(argv=None):
                                                         backup_cancellation=cancellation))
         lock_descriptors = tuple(lock.fileno() for lock in (deploy_lock, helper_lock, backup_lock))
         payload = HERE
+        if INSTANCE_FILE is None or URL is None:
+            raise DeployError("deploy settings must give url and instance_file")
+        require_rollout_record(HELPER_SELECTOR, a.expect_rollout_record)
+        # Before the upload, so a drain left by the last run ends as soon as possible.
+        _settle_pending_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, a.recover_crashloop)
         if receive:
             prune_abandoned_receipts(HERE)
+            require_free_space((HERE, SNAPSHOTS.parent), a.package_bytes + a.assets_bytes + a.image_bytes, DATA_DB)
             work = HERE / "bulk"
             work.mkdir(mode=0o700)
-            held.callback(shutil.rmtree, work)
+            # A later deploy removes what a running importer still needs.
+            held.push(lambda kind, *_: None if kind is ImporterStillRunning else shutil.rmtree(work))
             stream = held.enter_context(open(input_fd, "rb", buffering=0, closefd=False))
             payload = receive_release(a, stream, work, lock_descriptors)
         before = kubectl_json("get", "deployment", DEPLOYMENT)
-        old_source = before["spec"]["template"]["metadata"].get("annotations", {}).get("firecontroller.dev/source-commit", "unknown")
+        old_source = controller_source(before)
         old_image = controller_image(before)
-        controller = [c for c in before["spec"]["template"]["spec"]["containers"] if c.get("name") == "controller"]
-        health_mode = instance_health_mode(a.instance_health_mode, controller[0].get("args", []) if controller else [],
+        health_mode = instance_health_mode(a.instance_health_mode, controller_args(before),
                                            all(path.is_file() for path in HEALTH_HOST_FILES))
-        gate_mode = merge_gate_mode(a.merge_gate_mode, controller[0].get("args", []) if controller else [],
+        gate_mode = merge_gate_mode(a.merge_gate_mode, controller_args(before),
                                     all(path.is_file() for path in MERGE_GATE_HOST_FILES))
         log("locked", previous_source=old_source, previous_image=old_image)
-        reconciled = _reconcile_pending_helpers_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image, a)
-        # Reconciliation confirms release identity, not the configuration
-        # requested by this invocation. Apply it through the ordinary rollout.
-        # An explicitly requested recovery must never silently become an
-        # ordinary rollout after the controller has recovered.
-        if reconciled and a.recover_crashloop:
-            raise DeployError("the pending controller is verified healthy; retry without --recover-crashloop to apply requested settings")
-
-        source_label = old_source[:8] if re.fullmatch(r"[0-9a-f]{40}", old_source) else "unknown"
-        label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + source_label
-        if INSTANCE_FILE is None or URL is None:
-            raise DeployError("deploy settings must give url and instance_file")
+        label = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + old_source[:8]
         started = time.monotonic()
         snap = snapshot(DATA_DB, SNAPSHOTS, label, keep=KEEP_SNAPSHOTS)
         log("snapshot", path=str(snap), bytes=snap.stat().st_size, seconds=round(time.monotonic() - started, 2))
 
         started = time.monotonic()
-        rehearsal = rehearse_migration(a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors)
+        # Crash-loop recovery is held up by neither review reading nor the trial.
+        def try_on_copy(copy):
+            log("reviews_replayed", **replay_reviews(
+                a.fcd, copy, DATA_DB.parent, REPLAY_DIR, accept=a.accept_review_replay or a.recover_crashloop,
+                custody_fds=lock_descriptors))
+            log("trial_started", **start_trial(
+                a.fcd, copy, controller_args(before), accept=a.accept_trial_start or ("crash-loop recovery" if a.recover_crashloop else ""),
+                custody_fds=lock_descriptors, browser_image=page_browser_image(), assets=a.assets))
+        rehearsal = rehearse_migration(
+            a.fcd, snap, work_root=WORK, custody_fds=lock_descriptors,
+            domain_timeout=controller_option(before, "schema-migration-timeout") or STARTUP_MIGRATION_TIMEOUT,
+            on_copy=try_on_copy)
         log("migration_rehearsed", seconds=round(time.monotonic() - started, 2), **rehearsal)
         catalog = host_review_catalog(before)
         staged_catalog = check_review_catalog(a.fcd, catalog, custody_fds=lock_descriptors)
@@ -1245,6 +1632,7 @@ def main(argv=None):
         staged = _install_helpers_locked(a.fcd, a.source, a.fcd_sha256, releases=HELPER_RELEASES, dropins=DROPINS,
                                          selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER, phase_lock=PHASE_LOCK)
         log("helpers_staged", wrappers_updated=staged, seconds=round(time.monotonic() - started, 2))
+
         instance = INSTANCE_FILE.read_text().strip()
         rollout_cmd = [sys.executable, "-I", str(payload / "kubernetes.py"), "--image", a.image, "--source-revision", a.source,
                        "--url", URL, "--instance-id", instance, "--credential-file", str(CREDENTIAL),
@@ -1259,41 +1647,43 @@ def main(argv=None):
             rollout_cmd.append("--require-idle")
         if a.backup_max_bytes is not None:
             rollout_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
-        if a.page_picture_mode is not None:
-            rollout_cmd.extend(["--page-picture-mode",a.page_picture_mode])
+        if a.backup_keep is not None:
+            rollout_cmd.extend(["--backup-keep", str(a.backup_keep)])
         if a.remote_mcp_mode is not None:
             rollout_cmd.extend(["--remote-mcp-mode", a.remote_mcp_mode])
         if health_mode is not None:
             rollout_cmd.extend(["--instance-health-mode", health_mode])
         if gate_mode is not None:
             rollout_cmd.extend(["--merge-gate-mode", gate_mode])
+        if a.page_picture_mode is not None:
+            rollout_cmd.extend(["--page-picture-mode", a.page_picture_mode])
         if a.recover_crashloop:
             rollout_cmd.append("--recover-crashloop")
+        if catalog is not None:
+            rollout_cmd.extend(["--review-catalog", controller_option(before, "review-catalog")])
+        if staged_catalog is not None:
+            rollout_cmd.extend(["--switch-review-catalog", str(catalog)])
+        prepare_review_catalog(catalog, staged_catalog)
         rollout_cmd.extend(["--namespace", NAMESPACE, "--deployment", DEPLOYMENT, "--kubectl", *KUBECTL_COMMAND])
         _begin_helper_rollout_locked(HELPER_SELECTOR, HELPER_RELEASES, old_source, old_image,
                                      a.source, a.fcd_sha256, a.image,
-                                     confirmed_crashloop=a.recover_crashloop and a.confirm_prior_outcome)
+                                     recover_crashloop=a.recover_crashloop,
+                                     catalog=catalog_switch_intent(catalog, staged_catalog))
+        rollback = {"rollback_image": old_image, "rollback_snapshot": str(snap)}
         try:
             rollout_env = {**os.environ, "FC_ROLLOUT_CUSTODY_FDS": ",".join(map(str, lock_descriptors))}
-            switch_review_catalog(catalog, staged_catalog)
             rollout = subprocess.run(rollout_cmd, capture_output=True, text=True,
                                      timeout=a.drain_seconds + 600, pass_fds=lock_descriptors, env=rollout_env)
-        except (OSError, subprocess.SubprocessError) as error:
-            log("rollout_failed_reconciliation_required", state="unknown", helper_state="held",
-                error=str(error)[:300], rollback_image=old_image, rollback_snapshot=str(snap))
-            return 1
+        except (DeployError, OSError, ValueError, subprocess.SubprocessError) as error:
+            return _fail_rollout_locked("rollout_failed", error=str(error)[:300], **rollback)
         if rollout.returncode != 0:
-            log("rollout_failed_reconciliation_required", state="unknown", helper_state="held",
-                stderr=rollout.stderr[-600:], rollback_image=old_image, rollback_snapshot=str(snap))
-            return 1
+            return _fail_rollout_locked("rollout_failed", stderr=rollout.stderr[-600:], **rollback)
         log("rolled_out", result=rollout.stdout.strip()[-600:])
         try:
             checked = verify(a.source, a.image)
             assets = verify_assets(a.assets, a.source)
         except (DeployError, OSError, subprocess.SubprocessError) as error:
-            log("rollout_unverified_reconciliation_required", state="unknown", helper_state="held",
-                error=str(error)[:300], rollback_image=old_image, rollback_snapshot=str(snap))
-            return 1
+            return _fail_rollout_locked("rollout_unverified", error=str(error)[:300], **rollback)
         # The image and its embedded source are now independently observed.
         # Keep the old helper generation until this point, and write the new
         # selection while both the generation and phase locks remain held.
@@ -1301,12 +1691,13 @@ def main(argv=None):
             selected = _select_verified_helper_generation_locked(HELPER_SELECTOR, HELPER_RELEASES,
                                                                   a.source, a.fcd_sha256)
         except DeployError as error:
-            log("helper_selection_failed_reconciliation_required", state="image_verified",
-                helper_state="held", error=str(error)[:300], rollback_image=old_image,
-                rollback_snapshot=str(snap))
-            return 1
+            return _fail_rollout_locked("helper_selection_failed", error=str(error)[:300], **rollback)
         log("verified", source=a.source, image=a.image, assets=assets,
             helper_generation=selected["current"]["source"], **checked)
+        try:
+            keep_replay_results(REPLAY_DIR)
+        except OSError as e:
+            log("replay_results_not_kept", error=str(e)[:200])
         try:
             log("pruned", **prune_after_deploy({a.image.split("@", 1)[1], old_image.split("@", 1)[1]},
                                               releases=HELPER_RELEASES, selector=HELPER_SELECTOR,

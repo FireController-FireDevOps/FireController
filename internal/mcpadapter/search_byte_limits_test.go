@@ -56,7 +56,7 @@ func TestWhatChangedSchemaDocumentsUTF8ByteLimits(t *testing.T) {
 	} {
 		raw, err := json.Marshal(map[string]any{
 			"job_id": "job-1", "idempotency_key": "key", "expected_revision": 1,
-			"what_changed": map[string]any{"expected_revision": 0, "title": tc.title, "body": tc.body},
+			"what_changed": map[string]any{"title": tc.title, "body": tc.body},
 		})
 		if err != nil {
 			t.Fatal(err)

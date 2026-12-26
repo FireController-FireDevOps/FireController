@@ -75,7 +75,7 @@ func TestCISourceCohortFullFactsAndCalls(t *testing.T) {
 			}
 			after, ac := f.snapshot()
 			if mode == "" {
-				if len(before) != 56 || len(after) != 47 {
+				if len(before) != 49 || len(after) != 43 {
 					t.Fatal("full green counts", len(before), len(after))
 				}
 				for path, n := range bc {
@@ -83,8 +83,6 @@ func TestCISourceCohortFullFactsAndCalls(t *testing.T) {
 					switch path {
 					case candidateBranchPath:
 						want -= 4
-					case candidateCommitPath:
-						want -= 3
 					case "/repos/owner/repo/branches/main/protection", "/repos/owner/repo/rules/branches/main":
 						want--
 					}
@@ -92,7 +90,7 @@ func TestCISourceCohortFullFactsAndCalls(t *testing.T) {
 						t.Fatal("unexpected endpoint change", path, ac[path], want)
 					}
 				}
-				t.Log("2 full green targets: ordinary56,source-phase cohort47; same facts and all final witnesses")
+				t.Log("2 full green targets: ordinary50,existing authority cohort48,source-phase cohort44; same facts and all final witnesses")
 			}
 		})
 	}

@@ -59,7 +59,7 @@ func loadGitHubCredential(tokenFile string) (string, error) {
 			return "", core.Fail("configuration_invalid", "The GitHub credential file is unavailable.", 500)
 		}
 		opened, err := f.Stat()
-		if err != nil || !opened.Mode().IsRegular() {
+		if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || (runtime.GOOS != "windows" && opened.Mode().Perm()&0077 != 0) {
 			_ = f.Close()
 			return "", core.Fail("configuration_invalid", "The GitHub credential must be a private regular file.", 500)
 		}
@@ -68,6 +68,11 @@ func loadGitHubCredential(tokenFile string) (string, error) {
 		token = strings.TrimSpace(string(data))
 		if err != nil || closeErr != nil || len(data) > 4096 || token == "" || strings.ContainsAny(token, " \t\r\n") {
 			return "", core.Fail("configuration_invalid", "The GitHub credential file is invalid.", 500)
+		}
+		for i := 0; i < len(token); i++ {
+			if token[i] < 0x21 || token[i] > 0x7e {
+				return "", core.Fail("configuration_invalid", "The GitHub credential file is invalid.", 500)
+			}
 		}
 	}
 	return token, nil
@@ -109,10 +114,11 @@ func githubResolver(token string, client *http.Client) RepositoryResolver {
 		var result struct {
 			ID       int64  `json:"id"`
 			FullName string `json:"full_name"`
+			Private  *bool  `json:"private"`
 		}
 		if json.Unmarshal(data, &result) != nil || result.ID <= 0 || !validRepository(result.FullName) {
 			return RepositoryIdentity{}, core.Fail("provider_unavailable", "GitHub returned an invalid repository identity.", 503)
 		}
-		return RepositoryIdentity{result.ID, result.FullName}, nil
+		return RepositoryIdentity{ID: result.ID, FullName: result.FullName, Public: result.Private != nil && !*result.Private}, nil
 	}
 }

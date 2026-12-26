@@ -1,16 +1,14 @@
-import { queryOptions, useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router';
-import { ApiError } from './api';
-import { terminalBrowserSession } from './browser-session';
+import { useQuery } from '@tanstack/react-query';
 import { DetailJoin } from './detail-separator';
+import { JobLink } from './record-names';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
 import type { JobChange } from './types';
-import { ReadState, signalFor, useWorkspace, type Session } from './workspace';
+import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
 import './changes-page.css';
 
-const possibleStartDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const dayName = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+const possibleStartDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Splits newest-first changes into the reader's own calendar days. */
 export function changeDays(items: JobChange[], now = new Date()): { label: string; items: JobChange[] }[] {
@@ -27,45 +25,62 @@ export function changeDays(items: JobChange[], now = new Date()): { label: strin
   return days;
 }
 
+export function ChangeAge({ item }: { item: JobChange }) {
+  return item.at_is_latest_possible_start ? (
+    <span>by {possibleStartDate.format(new Date(retainedTimestampMillis(item.at)))}</span>
+  ) : (
+    <RelativeTime value={item.at} />
+  );
+}
+
 function ChangeRow({ item }: { item: JobChange }) {
-  const { home } = useWorkspace();
+  const visitor = useVisitor();
   return (
     <li>
       <div>
         <h4>{item.title}</h4>
         <p className="change-body">{item.body}</p>
         <p className="change-detail">
-          <DetailJoin
-            parts={[
-              item.at_is_latest_possible_start ? <span>by {possibleStartDate.format(new Date(retainedTimestampMillis(item.at)))}</span> : <RelativeTime value={item.at} />,
-              <Link to={`${home}/jobs/${encodeURIComponent(item.job_id)}`}>Job</Link>,
-            ]}
-          />
+          <DetailJoin parts={[<ChangeAge item={item} />, !visitor && <JobLink id={item.job_id}>Job</JobLink>]} />
         </p>
       </div>
     </li>
   );
 }
 
-export function changesQueryOptions(session: Session, key: readonly string[]) {
-  return queryOptions({
+/** One-liners, folded so the day shows what people would notice first. */
+function SmallerChanges({ items }: { items: JobChange[] }) {
+  if (!items.length) return null;
+  return (
+    <details className="smaller-changes">
+      <summary>Smaller changes ({items.length})</summary>
+      <ul>
+        {items.map((item) => (
+          <li key={`${item.job_id}:${item.title}`}>
+            <JobLink id={item.job_id}>{item.title}</JobLink>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** The project's recent changes, one read shared by What changed and the Project page. */
+export function useChanges() {
+  const { session, key } = useWorkspace();
+  const read = useQuery({
     queryKey: [...key, 'changes'],
-    queryFn: ({ signal }) => session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
+    queryFn: ({ signal }) =>
+      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
     staleTime: 60_000,
-    // The service owns the calendar-day cutoff, including its timezone.
-    // Refresh its projection instead of deriving an approximate local cutoff.
-    refetchInterval: ({ state: { error } }) =>
-      error instanceof ApiError && terminalBrowserSession(error) ? false : 60_000,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    refetchInterval: 300_000,
   });
+  return { read, changes: read.data?.project_id === session.project.id ? read.data : undefined };
 }
 
 export function ChangesPage() {
-  const { session, key } = useWorkspace();
   useMinuteRefresh(true);
-  const read = useQuery(changesQueryOptions(session, key));
-  const changes = read.data?.project_id === session.project.id ? read.data : undefined;
+  const { read, changes } = useChanges();
   return (
     <>
       <div className="page-heading tab-heading">
@@ -83,11 +98,16 @@ export function ChangesPage() {
               <div className="section-heading">
                 <h3>{day.label}</h3>
               </div>
-              <ul className="job-list">
-                {day.items.map((item) => (
-                  <ChangeRow key={`${item.job_id}:${item.title}`} item={item} />
-                ))}
-              </ul>
+              {day.items.some((item) => item.size !== 'small') && (
+                <ul className="job-list">
+                  {day.items
+                    .filter((item) => item.size !== 'small')
+                    .map((item) => (
+                      <ChangeRow key={`${item.job_id}:${item.title}`} item={item} />
+                    ))}
+                </ul>
+              )}
+              <SmallerChanges items={day.items.filter((item) => item.size === 'small')} />
             </section>
           ))}
         {changes?.truncated && <p className="notice">Older changes are left out.</p>}

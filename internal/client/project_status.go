@@ -6,7 +6,98 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
+
+// StuckWork is one of this project's own waits that needs someone: a blocked
+// PR nobody has moved, a PR with no review owner, a quiet job, a missing worker
+// startup or a stalled review.
+type StuckWork struct {
+	ProjectID       string   `json:"project_id"`
+	ProjectName     string   `json:"project_name"`
+	PullNumber      int64    `json:"pull_number,omitempty"`
+	JobID           string   `json:"job_id,omitempty"`
+	Kind            string   `json:"kind,omitempty"`
+	Detail          string   `json:"detail"`
+	Since           string   `json:"since"`
+	Reminders       int      `json:"reminders"`
+	Unowned         bool     `json:"unowned,omitempty"`
+	Channel         string   `json:"channel,omitempty"`
+	OperationID     string   `json:"operation_id,omitempty"`
+	IssueID         string   `json:"issue_id,omitempty"`
+	RelatedIssueIDs []string `json:"related_issue_ids,omitempty"`
+}
+
+type StuckWorkList struct {
+	ProjectID string      `json:"project_id"`
+	Items     []StuckWork `json:"items"`
+}
+
+// StuckWork lists the project's stuck work, which the website shows as a banner.
+// Any reader of the project may read it; it needs no instance health access.
+func (c *Client) StuckWork(ctx context.Context) (StuckWorkList, error) {
+	var result HealthIssueList
+	if err := c.get(ctx, c.projectPath("health", "issues"), url.Values{"stuck_work": {"true"}}, true, &result); err != nil {
+		return StuckWorkList{}, err
+	}
+	out := StuckWorkList{ProjectID: c.identity.ProjectID, Items: []StuckWork{}}
+	for _, item := range result.StuckWork {
+		if item.ProjectID != c.identity.ProjectID || item.Detail == "" || !validTimestamp(item.Since) || item.PullNumber != 0 && !validPullNumber(item.PullNumber) {
+			return StuckWorkList{}, invalidResponse()
+		}
+		out.Items = append(out.Items, item)
+	}
+	return out, nil
+}
+
+type BackupHealthRow struct {
+	Label          string `json:"label,omitempty"`
+	State          string `json:"state"`
+	LastSuccessAt  string `json:"last_success_at,omitempty"`
+	LastAttemptAt  string `json:"last_attempt_at,omitempty"`
+	LastTransferAt string `json:"last_transfer_at,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+}
+
+// BackupHealth is the retained state of the local backup, each offsite copy and
+// the last restore test. The read starts no backup.
+type BackupHealth struct {
+	Version   int               `json:"version"`
+	CheckedAt string            `json:"checked_at"`
+	Local     BackupHealthRow   `json:"local"`
+	Offsite   []BackupHealthRow `json:"offsite"`
+	Restore   *BackupHealthRow  `json:"restore,omitempty"`
+}
+
+func (c *Client) BackupHealth(ctx context.Context) (BackupHealth, error) {
+	var out BackupHealth
+	if err := c.get(ctx, c.projectPath("backup-health"), nil, true, &out); err != nil {
+		return BackupHealth{}, err
+	}
+	if out.Version != 1 || !validTimestamp(out.CheckedAt) || out.Local.State == "" || out.Offsite == nil {
+		return BackupHealth{}, invalidResponse()
+	}
+	return out, nil
+}
+
+// Computers lists the computers this project's agents run on, with each one's
+// latest reading and what FireController recently saw and did about it.
+func (c *Client) Computers(ctx context.Context) (computers.List, error) {
+	var out computers.List
+	if err := c.get(ctx, c.projectPath("health", "computers"), nil, true, &out); err != nil {
+		return computers.List{}, err
+	}
+	if out.ProjectID != c.identity.ProjectID || out.Items == nil {
+		return computers.List{}, invalidResponse()
+	}
+	for _, item := range out.Items {
+		if item.Host == "" || item.State == "" || !validTimestamp(item.SeenAt) || !validTimestamp(item.Since) || !item.Reading.Valid() || item.Events == nil {
+			return computers.List{}, invalidResponse()
+		}
+	}
+	return out, nil
+}
 
 // JobChange is one What changed entry, written with a job's shareable summary.
 type JobChange struct {
@@ -15,6 +106,8 @@ type JobChange struct {
 	Body                    string `json:"body"`
 	At                      string `json:"at"`
 	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
+	// Size is big, or small for a one-liner under Smaller changes.
+	Size string `json:"size,omitempty"`
 }
 
 type JobChanges struct {
@@ -48,6 +141,39 @@ func (c *Client) JobChanges(ctx context.Context, days int) (JobChanges, error) {
 			return JobChanges{}, invalidResponse()
 		}
 		previous = at
+	}
+	return out, nil
+}
+
+// RenameWorkerRequest names the current name too, so a stale rename is refused.
+type RenameWorkerRequest struct {
+	ExpectedName string `json:"expected_name"`
+	Name         string `json:"name"`
+}
+
+type WorkerRenameReceipt struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func ValidateRenameWorker(r RenameWorkerRequest) error {
+	if ValidateCreateWorker(CreateWorkerRequest{Name: r.Name}) != nil || ValidateCreateWorker(CreateWorkerRequest{Name: r.ExpectedName}) != nil {
+		return mutationValidation()
+	}
+	return nil
+}
+
+// RenameWorker changes only the display name; the worker keeps its ID.
+func (c *Client) RenameWorker(ctx context.Context, key, worker string, r RenameWorkerRequest) (WorkerRenameReceipt, error) {
+	if !validID(worker) || !validMutationKey(key) || ValidateRenameWorker(r) != nil {
+		return WorkerRenameReceipt{}, mutationValidation()
+	}
+	var out WorkerRenameReceipt
+	if err := c.mutate(ctx, http.MethodPost, c.projectPath("workers", worker, "rename"), key, r, http.StatusOK, &out); err != nil {
+		return WorkerRenameReceipt{}, err
+	}
+	if out.ID != worker || out.Name != r.Name {
+		return WorkerRenameReceipt{}, unknownMutation("invalid_response", "The worker rename receipt was invalid; its outcome is unknown.", http.StatusOK)
 	}
 	return out, nil
 }

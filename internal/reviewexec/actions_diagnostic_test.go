@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"fmt"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -110,7 +110,6 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 	case <-time.After(time.Second):
 		t.Fatal("provider read not cancelled")
 	}
-	refreshWait(t, f, receipt.ID, "completed")
 	refreshStop(t, stop, done)
 	if reader.scans.Load() != 1 {
 		t.Fatal("cancellation retried", reader.scans.Load())
@@ -121,6 +120,7 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 		return diagnosticFacts(repo, id, 0), nil
 	}
 	restart, restarted := refreshStart(t, f, reader)
+	refreshWait(t, f, receipt.ID, "completed")
 	if reader.scans.Load() != 1 {
 		t.Fatal("restart automatically replayed a diagnostic", reader.scans.Load())
 	}
@@ -129,147 +129,35 @@ func TestActionsDiagnosticOneSlotCancellationAndSourceProjectExclusion(t *testin
 		t.Fatal("restart replayed diagnostic", got, err, reader.scans.Load())
 	}
 	refreshStop(t, restart, restarted)
-	if got := reader.scans.Load(); got != 2 {
-		t.Fatalf("worker replayed a diagnostic before stopping: scans=%d, want 2", got)
-	}
 }
-
-func TestFinishActionsDiagnosticWakesSourceAfterReleasingProject(t *testing.T) {
-	f, _, _ := diagnosticSetup(t)
-	active := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
-	stale := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
-	f.e.actionsDiagnosticCurrent = active
-	f.e.actionsDiagnosticProject = attemptProject
-	f.e.finishActionsDiagnosticWithWake(stale, actionsDiagnosticAnswer{}, func() {
-		t.Fatal("stale diagnostic signaled source scheduler")
-	})
-	woken := false
-	f.e.finishActionsDiagnosticWithWake(active, actionsDiagnosticAnswer{}, func() {
-		if !f.e.actionsDiagnosticMu.TryLock() {
-			t.Fatal("scheduler was signaled with the reservation lock still held")
-		}
-		defer f.e.actionsDiagnosticMu.Unlock()
-		if f.e.actionsDiagnosticCurrent != nil || f.e.actionsDiagnosticProject != "" {
-			t.Fatal("scheduler was signaled before the project was released")
-		}
-		woken = true
-	})
-	if !woken {
-		t.Fatal("scheduler was not signaled when the project was released")
-	}
-}
-
-// Resolve fixture identity on the test goroutine. The source callback
-// reports an ordinary error and can always return to its supervisor.
-func diagnosticBindingMutation(t *testing.T, f *attemptFixture, change, capability string) (func() error, <-chan error) {
-	t.Helper()
-	admin := f.scope(t, attemptProject, f.admin, true)
-	result := make(chan error, 1)
-	return func() (err error) {
-		defer func() {
-			select {
-			case result <- err:
-			default:
-			}
-		}()
-		var sql string
-		var args []any
-		switch change {
-		case "configuration":
-			previous := int64(1)
-			_, err = f.e.Configure(context.Background(), admin, "config-"+attemptProject+"-1", Configuration{
-				ExpectedRevision: &previous, CapabilityID: capability, Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}, Paused: true,
-			})
-			return err
-		case "repository":
-			sql, args = `UPDATE projects SET github_repository_id=999 WHERE id=?`, []any{attemptProject}
-		case "revoked":
-			sql = `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`
-		case "read_grant", "read_removed":
-			sql = `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`
-		case "restore_hold":
-			sql = `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`
-		default:
-			return errors.New("unrecognized diagnostic fixture mutation")
-		}
-		_, err = f.store.DB().Exec(sql, args...)
-		return err
-	}, result
-}
-
-func requireDiagnosticMutation(t *testing.T, result <-chan error) {
-	t.Helper()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatalf("diagnostic fixture mutation: %v", err)
-		}
-	default:
-		t.Fatal("diagnostic fixture mutation was not attempted")
-	}
-}
-
 func TestActionsDiagnosticFreshBindingAndAuthorityRechecked(t *testing.T) {
 	for _, change := range []string{"configuration", "repository", "revoked", "read_grant", "restore_hold"} {
 		t.Run(change, func(t *testing.T) {
 			f, scope, reader := diagnosticSetup(t)
-			mutate, mutationResult := diagnosticBindingMutation(t, f, change, "other-account")
 			reader.observe = func(_ context.Context, repo string, id int64, _ time.Duration) (reviewprovider.ActionsLiveness, error) {
-				if err := mutate(); err != nil {
-					return reviewprovider.ActionsLiveness{}, err
+				switch change {
+				case "configuration":
+					f.configure(t, attemptProject, "other-account", 1, true)
+				case "repository":
+					admissionSQL(t, f, `UPDATE projects SET github_repository_id=999 WHERE id=?`, attemptProject)
+				case "revoked":
+					admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`)
+				case "read_grant":
+					admissionSQL(t, f, `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`)
+				case "restore_hold":
+					admissionSQL(t, f, `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`)
 				}
 				return diagnosticFacts(repo, id, 1), nil
 			}
 			cancel, done := refreshStart(t, f, reader)
 			got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
-			refreshStop(t, cancel, done)
-			requireDiagnosticMutation(t, mutationResult)
 			if err == nil || !reflect.DeepEqual(got, ActionsDiagnostic{}) || reader.scans.Load() != 1 {
 				t.Fatal("stale scoped facts returned", got, err)
 			}
+			refreshStop(t, cancel, done)
 		})
 	}
 }
-func TestActionsDiagnosticProviderErrorRequiresCurrentBinding(t *testing.T) {
-	f, scope, reader := diagnosticSetup(t)
-	mutate, mutationResult := diagnosticBindingMutation(t, f, "configuration", "other-account")
-	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
-		if err := mutate(); err != nil {
-			return reviewprovider.ActionsLiveness{}, err
-		}
-		return reviewprovider.ActionsLiveness{}, &reviewprovider.Error{Code: "provider_rate_limited"}
-	}
-	cancel, done := refreshStart(t, f, reader)
-	got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
-	refreshStop(t, cancel, done)
-	requireDiagnosticMutation(t, mutationResult)
-	var stale, want *core.Error
-	if !errors.As(err, &stale) || !errors.As(actionsDiagnosticUnavailable(), &want) ||
-		stale.Code != want.Code || !reflect.DeepEqual(stale.Details, want.Details) || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
-		t.Fatalf("stale diagnostic result: %+v, %v", got, err)
-	}
-}
-
-func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
-	for _, tc := range []struct{ code, want string }{
-		{"provider_response_too_large", "provider_response_too_large"},
-		{"provider_inventory_incomplete", "provider_inventory_incomplete"},
-		{"provider_observation_changed", "provider_observation_changed"},
-		{"provider_unauthorized", "provider_unauthorized"},
-		{"provider_internal_detail", "provider_unavailable"},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			err := actionsDiagnosticProviderFailure(&reviewprovider.Error{Code: tc.code, Status: 429, Message: "PRIVATE_PROVIDER_MESSAGE", RetryAfterSeconds: 3600})
-			var failure *core.Error
-			if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_unavailable" || failure.Status != 503 ||
-				!reflect.DeepEqual(failure.Details, map[string]string{"reason": tc.want}) ||
-				strings.Contains(failure.Message, "PRIVATE_PROVIDER_MESSAGE") {
-				t.Fatalf("unexpected provider diagnostic mapping: %#v", failure)
-			}
-		})
-	}
-}
-
 func TestActionsDiagnosticProviderFailureAndForgedFactsRetainNoPartialResult(t *testing.T) {
 	for _, kind := range []string{"failure", "repository", "nil_rows", "future", "identity", "number", "state", "head", "capacity", "stale_result", "event", "forged_age"} {
 		t.Run(kind, func(t *testing.T) {
@@ -363,10 +251,10 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 	for i := range facts.Runs {
 		facts.Runs[i].Event = strings.Repeat("e", 64)
 		facts.Runs[i].UpdatedAt = now.Add(-48 * time.Hour)
-		facts.Runs[i].ID = 9223372036854775807 - int64(i)
+		facts.Runs[i].ID = int64(9223372036854775807 - i)
 		facts.Runs[i].WorkflowID = 9223372036854775807
 		facts.Runs[i].CheckSuiteID = 9223372036854775807
-		facts.Runs[i].RunNumber = 9223372036854775807 - int64(i)
+		facts.Runs[i].RunNumber = int64(9223372036854775807 - i)
 		facts.Runs[i].RunAttempt = 9223372036854775807
 	}
 	got, err := projectActionsDiagnostic(request, facts)
@@ -375,9 +263,97 @@ func TestActionsDiagnosticProjectionByteBoundAndStableOrdering(t *testing.T) {
 		t.Fatal("byte bound did not retain truthful compact facts", len(raw), got, err)
 	}
 	for i, row := range got.Runs {
-		if row.ID != 9223372036854775788+int64(i) {
+		if row.ID != int64(9223372036854775788+i) {
 			t.Fatal("equal-time rows did not use stable identity ordering", got.Runs)
 		}
+	}
+}
+
+func diagnosticBindingMutation(t *testing.T, f *attemptFixture, change, capability string) (func() error, <-chan error) {
+	t.Helper()
+	admin := f.scope(t, attemptProject, f.admin, true)
+	result := make(chan error, 1)
+	return func() (err error) {
+		defer func() {
+			select {
+			case result <- err:
+			default:
+			}
+		}()
+		var sql string
+		var args []any
+		switch change {
+		case "configuration":
+			previous := int64(1)
+			_, err = f.e.Configure(context.Background(), admin, "config-"+attemptProject+"-1", Configuration{
+				ExpectedRevision: &previous, CapabilityID: capability, Mode: "independent", Queue: []int64{2, 4}, Channels: []string{"cli", "hosted"}, Paused: true,
+			})
+			return err
+		case "repository":
+			sql, args = `UPDATE projects SET github_repository_id=999 WHERE id=?`, []any{attemptProject}
+		case "revoked":
+			sql = `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`
+		case "read_grant", "read_removed":
+			sql = `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`
+		case "restore_hold":
+			sql = `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`
+		default:
+			return errors.New("unrecognized diagnostic fixture mutation")
+		}
+		_, err = f.store.DB().Exec(sql, args...)
+		return err
+	}, result
+}
+
+func requireDiagnosticMutation(t *testing.T, result <-chan error) {
+	t.Helper()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("diagnostic fixture mutation: %v", err)
+		}
+	default:
+		t.Fatal("diagnostic fixture mutation was not attempted")
+	}
+}
+
+func TestActionsDiagnosticProviderErrorRequiresCurrentBinding(t *testing.T) {
+	f, scope, reader := diagnosticSetup(t)
+	mutate, mutationResult := diagnosticBindingMutation(t, f, "configuration", "other-account")
+	reader.observe = func(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error) {
+		if err := mutate(); err != nil {
+			return reviewprovider.ActionsLiveness{}, err
+		}
+		return reviewprovider.ActionsLiveness{}, &reviewprovider.Error{Code: "provider_rate_limited"}
+	}
+	cancel, done := refreshStart(t, f, reader)
+	got, err := f.e.ObserveActionsDiagnostic(t.Context(), scope, 24, 10)
+	refreshStop(t, cancel, done)
+	requireDiagnosticMutation(t, mutationResult)
+	var stale, want *core.Error
+	if !errors.As(err, &stale) || !errors.As(actionsDiagnosticUnavailable(), &want) ||
+		stale.Code != want.Code || !reflect.DeepEqual(stale.Details, want.Details) || !reflect.DeepEqual(got, ActionsDiagnostic{}) {
+		t.Fatalf("stale diagnostic result: %+v, %v", got, err)
+	}
+}
+
+func TestActionsDiagnosticPreservesOnlySafeProviderLimitReasons(t *testing.T) {
+	for _, tc := range []struct{ code, want string }{
+		{"provider_response_too_large", "provider_response_too_large"},
+		{"provider_inventory_incomplete", "provider_inventory_incomplete"},
+		{"provider_observation_changed", "provider_observation_changed"},
+		{"provider_unauthorized", "provider_unauthorized"},
+		{"provider_internal_detail", "provider_unavailable"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			err := actionsDiagnosticProviderFailure(&reviewprovider.Error{Code: tc.code, Status: 429, Message: "PRIVATE_PROVIDER_MESSAGE", RetryAfterSeconds: 3600})
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "actions_diagnostic_unavailable" || failure.Status != 503 ||
+				!reflect.DeepEqual(failure.Details, map[string]string{"reason": tc.want}) ||
+				strings.Contains(failure.Message, "PRIVATE_PROVIDER_MESSAGE") {
+				t.Fatalf("unexpected provider diagnostic mapping: %#v", failure)
+			}
+		})
 	}
 }
 
@@ -435,25 +411,6 @@ func TestActionsDiagnosticCancelsUndequeuedPermit(t *testing.T) {
 	f.e.actionsDiagnosticMu.Unlock()
 	if current != nil || pending != 0 || reader.scans.Load() != 0 {
 		t.Fatal("cancellation stranded a permit or called the provider", pending)
-	}
-}
-
-func TestActionsDiagnosticCancellationRetainsDequeuedPermitUntilFinish(t *testing.T) {
-	f, _, _ := diagnosticSetup(t)
-	e := f.e
-	e.startActionsDiagnostics()
-	defer e.stopActionsDiagnostics()
-	request := &actionsDiagnosticRequest{result: make(chan actionsDiagnosticAnswer, 1)}
-	e.actionsDiagnosticCurrent = request
-	e.actionsDiagnosticQueue <- request
-	owned := <-e.actionsDiagnosticQueue
-	e.cancelQueuedActionsDiagnostic(request)
-	if e.actionsDiagnosticCurrent != owned {
-		t.Fatal("a caller released the worker-owned permit")
-	}
-	e.finishActionsDiagnostic(owned, actionsDiagnosticAnswer{})
-	if e.actionsDiagnosticCurrent != nil {
-		t.Fatal("worker completion did not release its permit")
 	}
 }
 

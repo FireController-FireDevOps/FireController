@@ -41,12 +41,11 @@ func HostedUnreadReader(captures *HostedCaptureStore) reviewexec.HostedUnreadRea
 // could first have been requested: the summary and other PR comments, review
 // bodies, and inline root comments with their file and line.
 func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadComment {
-	provider, since := record.ProviderActor, record.EarliestPosting
+	provider, since, head := record.ProviderActor, record.EarliestPosting, record.Intent.HeadSHA
 	trigger, err := reviewprovider.RecoverHostedTrigger(record.Snapshot.IssueComments, record.Snapshot.Complete, record.Intent, record.PostingActor, record.EarliestPosting, record.Snapshot.ObservedAt)
 	if err == nil && trigger.State == "adopted" {
 		since = trigger.CreatedAt
 	}
-	head := record.Intent.HeadSHA
 	mine := func(a reviewprovider.Author) bool { return a.ID == provider.ID && a.Kind == provider.Kind }
 	stamp := func(t time.Time) string {
 		if t.IsZero() {
@@ -58,11 +57,11 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 		comment reviewexec.HostedUnreadComment
 		created time.Time
 	}
-	var comments []datedComment
+	var dated []datedComment
 	add := func(c reviewexec.HostedUnreadComment, created time.Time, body string) {
 		c.CreatedAt = stamp(created)
 		c.Body, c.Truncated = clipUnread(body)
-		comments = append(comments, datedComment{c, created})
+		dated = append(dated, datedComment{c, created})
 	}
 	snapshot := record.Snapshot
 	for _, c := range snapshot.IssueComments {
@@ -80,7 +79,8 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 			continue
 		}
 		item := reviewexec.HostedUnreadComment{Kind: "inline", CommentID: c.ID, ReviewID: c.ReviewID, Path: c.Path, UpdatedAt: stamp(c.UpdatedAt)}
-		// Unread comments are returned against the operation's original head.
+		// Take both lines from one revision: the reviewed head's, or the
+		// current ones while the comment still sits on that head.
 		start, line := c.OriginalStartLine, c.OriginalLine
 		if start == nil && line == nil && c.HeadSHA == head {
 			start, line = c.StartLine, c.Line
@@ -93,17 +93,10 @@ func HostedUnreadComments(record HostedCaptureRecord) []reviewexec.HostedUnreadC
 		}
 		add(item, c.CreatedAt, c.Body)
 	}
-	sort.SliceStable(comments, func(i, j int) bool {
-		left, right := comments[i].created, comments[j].created
-		// Keep unspecified timestamps first, as with the original empty wire value.
-		if left.IsZero() || right.IsZero() {
-			return left.IsZero() && !right.IsZero()
-		}
-		return left.Before(right)
-	})
+	sort.SliceStable(dated, func(i, j int) bool { return dated[i].created.Before(dated[j].created) })
 	var out []reviewexec.HostedUnreadComment
-	for _, item := range comments {
-		out = append(out, item.comment)
+	for _, d := range dated {
+		out = append(out, d.comment)
 	}
 	return out
 }

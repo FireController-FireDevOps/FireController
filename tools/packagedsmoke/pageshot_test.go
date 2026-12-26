@@ -62,7 +62,7 @@ func TestPackagedPageShot(t *testing.T) {
 	}{
 		{"desktop", "viewer", "shots", "", []string{"delivery"}, 2880, 1800},
 		{"phone", "viewer", "shots", "", []string{"reviews", "--size", "phone"}, 780, 1688},
-		{"attenuated writable key", "writer", "shots", "", []string{"delivery"}, 2880, 1800},
+		{"writable key", "writer", "shots", "This key can make changes", []string{"delivery"}, 0, 0},
 		{"inside a checkout", "viewer", "checkout/shots", "must stay out of Git", []string{"delivery"}, 0, 0},
 		{"local copy without a key", "missing", "shots", "The page asked for a sign-in", []string{"delivery", "--project", project, "--base-url", "http://" + daemon.address}, 0, 0},
 		{"base address elsewhere", "viewer", "shots", "only accepts an address on this computer", []string{"delivery", "--base-url", "https://example.invalid"}, 0, 0},
@@ -107,6 +107,9 @@ func TestPackagedPageShot(t *testing.T) {
 			}
 			if text, _ := os.ReadFile(result.Text); !strings.Contains(strings.ToLower(string(text)), "packaged smoke") {
 				t.Fatal("the picture does not show the signed-in project page")
+			}
+			if proof := browserProofDirectory(t); proof != "" {
+				_ = os.WriteFile(filepath.Join(proof, "page-shot-"+tc.name+".png"), image, 0600)
 			}
 		})
 	}

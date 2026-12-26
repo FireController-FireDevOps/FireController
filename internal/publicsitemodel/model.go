@@ -101,6 +101,27 @@ type WorkerRef struct {
 	Label    string `json:"label"`
 }
 
+// Visitors picks which pages of the project a signed-out visitor can look at.
+// Everything is off until a manager switches it on. Each job says for itself
+// whether visitors may see it.
+type Visitors struct {
+	Project        bool `json:"project,omitempty"`
+	Reviews        bool `json:"reviews,omitempty"`
+	HostedFindings bool `json:"hosted_findings,omitempty"`
+	CLIFindings    bool `json:"cli_findings,omitempty"`
+	Changes        bool `json:"changes,omitempty"`
+	Jobs           bool `json:"jobs,omitempty"`
+	Workers        bool `json:"workers,omitempty"`
+}
+
+func normalizeVisitors(in *Visitors) *Visitors {
+	if in == nil || *in == (Visitors{}) {
+		return nil
+	}
+	out := *in
+	return &out
+}
+
 // Manifest is a complete approved editorial selection. It carries no private
 // source revision, worker identity, repository binding or publication clock.
 type Manifest struct {
@@ -115,6 +136,7 @@ type Manifest struct {
 	JobRefs      []JobRef                 `json:"job_refs,omitempty"`
 	MapRefs      []MapRef                 `json:"map_refs,omitempty"`
 	WorkerRefs   []WorkerRef              `json:"worker_refs,omitempty"`
+	Visitors     *Visitors                `json:"visitors,omitempty"`
 }
 
 // RoundFacts is a narrow input boundary for retained review summaries. Key is
@@ -220,32 +242,6 @@ func normalizeLinks(in []Link) ([]Link, error) {
 	return out, nil
 }
 
-// Public presentation consists of the appearance fields only. Keep the
-// shared normalizer without sharing private settings across this boundary.
-func publicAppearance(config presentationmodel.Config) presentationmodel.Config {
-	return presentationmodel.Config{Name: config.Name, BrandName: config.BrandName, Tagline: config.Tagline,
-		Headings: config.Headings, Theme: config.Theme}
-}
-
-func decodePublicAppearance(raw []byte, retained bool) (presentationmodel.Config, error) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return presentationmodel.Config{}, invalidModel()
-	}
-	for field := range fields {
-		switch field {
-		case "name", "brand_name", "tagline", "headings", "theme":
-		case "suggested_max_pr_files":
-			if !retained {
-				return presentationmodel.Config{}, invalidModel()
-			}
-		default:
-			return presentationmodel.Config{}, invalidModel()
-		}
-	}
-	return presentationmodel.Decode(raw)
-}
-
 func NormalizeManifest(in Manifest) (Manifest, error) {
 	return normalizeManifest(in, false)
 }
@@ -258,17 +254,13 @@ func NormalizeRetainedManifest(in Manifest) (Manifest, error) {
 
 func normalizeManifest(in Manifest, retained bool) (Manifest, error) {
 	// The retained exception is limited to the previously approved size hint.
-	if in.Presentation.ReviewGroups != nil || in.Presentation.WorkerOrder != nil || !retained && in.Presentation.SuggestedMaxPRFiles != 0 {
+	if len(in.Presentation.ReviewGroups) != 0 || len(in.Presentation.WorkerOrder) != 0 || !retained && in.Presentation.SuggestedMaxPRFiles != 0 {
 		return Manifest{}, invalidModel()
 	}
 	if !slugPattern.MatchString(in.Slug) || !publicText(in.Description, 8<<10, true, false) || len(in.ProjectMap)+len(in.MapRefs) > MaxCards || len(in.Progress)+len(in.JobRefs) > MaxCards || len(in.WorkerLanes)+len(in.WorkerRefs) > MaxWorkerLanes || len(in.Reviews) > MaxReviews {
 		return Manifest{}, invalidModel()
 	}
-	appearance := publicAppearance(in.Presentation)
-	if retained {
-		appearance.SuggestedMaxPRFiles = in.Presentation.SuggestedMaxPRFiles
-	}
-	presentation, err := presentationmodel.Normalize(appearance)
+	presentation, err := presentationmodel.Normalize(in.Presentation)
 	if err != nil {
 		return Manifest{}, invalidModel()
 	}
@@ -276,6 +268,7 @@ func normalizeManifest(in Manifest, retained bool) (Manifest, error) {
 	if out.Links, err = normalizeLinks(in.Links); err != nil {
 		return Manifest{}, err
 	}
+	out.Visitors = normalizeVisitors(in.Visitors)
 	keys := make(map[string]bool)
 	for _, group := range []struct{ in, out []Card }{{in.ProjectMap, out.ProjectMap}, {in.Progress, out.Progress}} {
 		for i, card := range group.in {
@@ -373,7 +366,7 @@ func decodeManifest(raw []byte, retained bool) (Manifest, error) {
 	if json.Unmarshal(raw, &fields) != nil {
 		return Manifest{}, invalidModel()
 	}
-	presentation, err := decodePublicAppearance(fields["presentation"], retained)
+	presentation, err := presentationmodel.Decode(fields["presentation"])
 	if err != nil {
 		return Manifest{}, invalidModel()
 	}
@@ -450,11 +443,6 @@ func publicRounds(in []RoundFacts, keys map[string]bool, limit int) ([]PublicRou
 }
 
 func normalizeContent(manifest Manifest, facts []ReviewFacts, roundLimit int, retained bool) (Content, error) {
-	// References are selections, not public content. Only the authenticated
-	// resolver can materialize them; a pure builder must not drop them.
-	if len(manifest.JobRefs) != 0 || len(manifest.MapRefs) != 0 || len(manifest.WorkerRefs) != 0 {
-		return Content{}, invalidModel()
-	}
 	approved, err := normalizeManifest(manifest, retained)
 	if err != nil {
 		return Content{}, err
@@ -491,8 +479,7 @@ func normalizeContent(manifest Manifest, facts []ReviewFacts, roundLimit int, re
 }
 
 // BuildContent remains the strict retained-content boundary. Historical reads
-// never trim a selected round or reinterpret earlier canonical content. Resolve
-// linked editorial references before calling the builder.
+// never trim a selected round or reinterpret earlier canonical content.
 func BuildContent(manifest Manifest, facts []ReviewFacts) (Content, error) {
 	out, err := normalizeContent(manifest, facts, MaxChannelRounds, false)
 	if err != nil {
@@ -506,14 +493,12 @@ func BuildContent(manifest Manifest, facts []ReviewFacts) (Content, error) {
 
 // BuildWindowContent admits the bounded union of prior approved and current
 // eligible summaries. It preserves every editorial selection while exposing an
-// honest finite review window, without mutating either input. Resolve linked
-// editorial references before calling the builder.
+// honest finite review window, without mutating either input.
 func BuildWindowContent(manifest Manifest, facts []ReviewFacts) (Content, error) {
 	return buildWindowContent(manifest, facts, false)
 }
 
-// BuildRetainedWindowContent refreshes an already approved retained publication
-// after its linked editorial references have been resolved.
+// BuildRetainedWindowContent refreshes an already approved retained publication.
 func BuildRetainedWindowContent(manifest Manifest, facts []ReviewFacts) (Content, error) {
 	return buildWindowContent(manifest, facts, true)
 }

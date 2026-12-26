@@ -13,16 +13,19 @@ holder is printed while waiting. See tools/ci/README.md#machine-lock.
 Nested heavy steps started under the holder (for example go-tests.py inside
 `make check-predeploy`) reuse its lock instead of waiting on themselves. CI
 (CI=true) never takes the lock. FIRECONTROLLER_MACHINE_LOCK=off disables it.
+
+HEAVY_JOB_RUNNER may name a command that this machine runs heavy work through,
+for example to share one turn with other projects. It is optional and is taken
+before this lock, never after it, so the two cannot block each other.
 """
 import contextlib
+import ctypes
 import fcntl
 import json
 import os
-import re
-import select
+import shlex
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import time
@@ -31,9 +34,8 @@ from pathlib import Path
 ENV_HOLDER = "FIRECONTROLLER_MACHINE_LOCK_HOLDER"
 ENV_SWITCH = "FIRECONTROLLER_MACHINE_LOCK"
 ENV_PATH = "FIRECONTROLLER_MACHINE_LOCK_PATH"
+ENV_RUNNER = "HEAVY_JOB_RUNNER"
 REPORT_SECONDS = 60
-CANCEL_GRACE_SECONDS = 2
-CHILD_POLL_SECONDS = 0.05
 
 
 def lock_path():
@@ -48,35 +50,16 @@ def disabled():
     return os.environ.get("CI", "").lower() == "true" or os.environ.get(ENV_SWITCH, "").lower() == "off"
 
 
-def _parent_pid(pid):
-    if sys.platform == "darwin":
-        # macOS does not have procfs. Query the kernel's parent PID through
-        # the system ps, not through PATH or another inherited environment value.
-        try:
-            parent = subprocess.run(
-                ["/bin/ps", "-o", "ppid=", "-p", str(pid)],
-                check=True, capture_output=True, text=True, timeout=2,
-            ).stdout.strip()
-            return int(parent) if parent.isascii() and parent.isdecimal() else 0
-        except (OSError, subprocess.SubprocessError, ValueError):
-            return 0
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        return int(stat[stat.rindex(")") + 2:].split()[1])
-    except (OSError, ValueError, IndexError):
-        return 0
-
-
 def _ancestors():
     pid, seen = os.getpid(), set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
-        pid = _parent_pid(pid)
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            break
+        pid = int(stat[stat.rindex(")") + 2:].split()[1])
     return seen
-
-
-def _metadata_path(path):
-    return path.with_name(path.name + ".json")
 
 
 def _inherited(path):
@@ -96,15 +79,68 @@ def _describe(meta):
     return "pid {pid} since {started} in {cwd}: {command}".format(**{k: info.get(k, "?") for k in ("pid", "started", "cwd", "command")})
 
 
+def _runner():
+    """The machine's own heavy-work command as a list, or None to go without one."""
+    prefix = shlex.split(os.environ.get(ENV_RUNNER, ""))
+    if not prefix or disabled() or _inherited(lock_path()):
+        return None
+    if not shutil.which(prefix[0]):
+        print(f"{ENV_RUNNER} names a command that is not here ({prefix[0]}); continuing without it", file=sys.stderr, flush=True)
+        return None
+    return prefix
+
+
+def enter_runner(command):
+    """Restart this program under the machine's heavy-work command, if there is one."""
+    prefix = _runner()
+    if prefix:
+        # Cleared for the restarted program, so nested steps do not queue again.
+        os.execvpe(prefix[0], [*prefix, *command], {k: v for k, v in os.environ.items() if k != ENV_RUNNER})
+
+
+def _end_with_parent():
+    """A killed holder must not leave its place in the queue behind (Linux only)."""
+    with contextlib.suppress(AttributeError, OSError):
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)
+
+
 @contextlib.contextmanager
-def held(label, out=sys.stderr, *, path=None):
-    """Hold the machine lock for the duration of the block, waiting as long as needed."""
-    path = lock_path() if path is None else path
+def _runner_turn():
+    """Keep a turn while this process does the work itself, as deploy.py does."""
+    prefix = _runner()
+    if not prefix:
+        yield
+        return
+    with subprocess.Popen([*prefix, "sh", "-c", "echo ready; exec cat"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          preexec_fn=_end_with_parent) as turn:
+        if turn.stdout.readline() != b"ready\n":
+            raise SystemExit(turn.wait() or 1)
+        previous = os.environ.pop(ENV_RUNNER)
+        try:
+            yield
+        finally:
+            os.environ[ENV_RUNNER] = previous
+            turn.stdin.close()
+
+
+@contextlib.contextmanager
+def held(label, out=sys.stderr, *, turn=True):
+    """Hold the machine lock for the duration of the block, waiting as long as needed.
+
+    turn=False is for a moment's read: it excludes other holders without
+    queueing for the machine's heavy-work command."""
+    path = lock_path()
     if disabled() or _inherited(path):
         yield
         return
+    with _runner_turn() if turn else contextlib.nullcontext(), _locked(path, label, out):
+        yield
+
+
+@contextlib.contextmanager
+def _locked(path, label, out):
     path.parent.mkdir(parents=True, exist_ok=True)
-    meta = _metadata_path(path)
+    meta = path.with_suffix(".json")
     with open(path, "a+") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -139,127 +175,10 @@ def held(label, out=sys.stderr, *, path=None):
                     meta.unlink()
 
 
-@contextlib.contextmanager
-def _child_completion(pid):
-    """Report exit without reaping the group leader."""
-    waitid = getattr(os, "waitid", None)
-    if waitid is not None:
-        yield lambda: waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-        return
-    # macOS Python before 3.13 has kqueue but no os.waitid.
-    with select.kqueue() as queue:
-        event = select.kevent(
-            pid, filter=select.KQ_FILTER_PROC,
-            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-            fflags=select.KQ_NOTE_EXIT,
-        )
-        try:
-            queue.control([event], 0, 0)
-        except ProcessLookupError:
-            # Our only child may already have exited. We never reaped it.
-            yield lambda: True
-        else:
-            yield lambda: bool(queue.control(None, 1, 0))
-
-
-def _stop_owned(child, signum):
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(child.pid, signum)
-    # The leader may finish before the rest of its workload. Keep its PID
-    # reserved throughout grace and the final group signal.
-    grace_end = time.monotonic() + CANCEL_GRACE_SECONDS
-    while (remaining := grace_end - time.monotonic()) > 0:
-        time.sleep(remaining)
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(child.pid, signal.SIGKILL)
-    child.wait()
-
-
-def _make_jobserver_fds(command):
-    """Keep only an inherited anonymous jobserver pipe from recursive make.
-
-    Linux procfs verifies both endpoints against the parent make. On other
-    systems leave numeric jobservers to make's existing serial fallback.
-    """
-    if not sys.platform.startswith("linux") or Path(command[0]).name not in {"make", "gmake"}:
-        return ()
-    flags = re.findall(r"(?:^|\s)--jobserver-(?:auth|fds)=([^\s]+)", os.environ.get("MAKEFLAGS", ""))
-    if len(flags) != 1:
-        return ()
-    pair = re.fullmatch(r"([0-9]{1,10}),([0-9]{1,10})", flags[0])
-    if pair is None:  # Named FIFO jobservers don't need inherited descriptors.
-        return ()
-    read_fd, write_fd = map(int, pair.groups())
-    if not (3 <= read_fd < 2**31 and 3 <= write_fd < 2**31) or read_fd == write_fd:
-        return ()
-    executable = shutil.which(command[0])
-    parent = Path("/proc") / str(os.getppid())
-    try:
-        if not executable or not (parent / "exe").samefile(executable):
-            return ()
-        read_stat = os.fstat(read_fd)
-        write_stat = os.fstat(write_fd)
-        if not (
-            stat.S_ISFIFO(read_stat.st_mode)
-            and stat.S_ISFIFO(write_stat.st_mode)
-            and read_stat.st_ino
-            and os.path.samestat(read_stat, write_stat)
-        ):
-            return ()
-        pipe = f"pipe:[{read_stat.st_ino}]"
-        for fd, access in ((read_fd, os.O_RDONLY), (write_fd, os.O_WRONLY)):
-            if (
-                not os.get_inheritable(fd)
-                or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != access
-                or os.readlink(parent / "fd" / str(fd)) != pipe
-            ):
-                return ()
-    except (OSError, ValueError):
-        return ()
-    return read_fd, write_fd
-
-
-
-def _run_owned(command, pass_fds=()):
-    """Keep an owned workload group inside the lock through cancellation."""
-    interrupted = None
-
-    def remember_signal(signum, _frame):
-        nonlocal interrupted
-        if interrupted is None:
-            interrupted = signum
-
-    signals = (signal.SIGINT, signal.SIGTERM)
-    handlers = {signum: signal.getsignal(signum) for signum in signals}
-    try:
-        for signum in signals:
-            signal.signal(signum, remember_signal)
-        if interrupted is not None:
-            return 128 + interrupted
-        child = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds)
-        try:
-            with _child_completion(child.pid) as ended:
-                while interrupted is None:
-                    if ended():
-                        break
-                    time.sleep(CHILD_POLL_SECONDS)
-        except OSError:
-            # A platform watcher failure must not release a live workload.
-            _stop_owned(child, interrupted or signal.SIGTERM)
-            raise
-        if interrupted is None:
-            return child.wait()
-        _stop_owned(child, interrupted)
-        return 128 + interrupted
-    finally:
-        for signum, handler in handlers.items():
-            signal.signal(signum, handler)
-
-
 def main(argv):
     if argv[:1] == ["status"]:
         path = lock_path()
-        meta = _metadata_path(path)
+        meta = path.with_suffix(".json")
         with open(path, "a+") if path.parent.exists() else contextlib.nullcontext() as handle:
             if handle is None:
                 print("free")
@@ -274,13 +193,9 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     command = argv[argv.index("--") + 1:]
-    # Inspect inherited descriptors before opening a lock file that could reuse one.
-    pass_fds = _make_jobserver_fds(command)
-    path = None if disabled() else lock_path()
-    if path is None or _inherited(path):
-        return subprocess.run(command, pass_fds=pass_fds).returncode
-    with held(" ".join(command), path=path):
-        return _run_owned(command, pass_fds=pass_fds)
+    enter_runner([sys.executable, os.path.abspath(__file__), *argv])
+    with held(" ".join(command)):
+        return subprocess.run(command).returncode
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 name: Base change
 
-# Report when a base retarget needs a fresh PR CI event. Title and body edits
-# still skip the job before any runner starts.
+# Fail on the PR head when a base retarget leaves the new base without CI.
+# Title and body edits still skip the job before any runner starts.
 on:
   pull_request:
     types: [edited]
@@ -12,11 +12,14 @@ jobs:
   rerun-ci:
     # Keep the same-repository boundary. After a fork retarget, synchronize
     # the PR head to trigger ordinary CI, rather than rerunning an old check.
-    if: github.event.changes.base != null && github.event.pull_request.head.repo.full_name == github.repository
+    # The draft develop-into-stack PR runs no CI by design (ci.yml), so its
+    # retargets need none either.
+    if: >-
+      github.event.changes.base != null &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !(github.event.pull_request.draft && github.head_ref == 'develop')
     uses: ./.github/workflows/rerun-ci-on-base-change.yml
     permissions:
-      actions: write
-      contents: read
       pull-requests: read
     with:
       workflow: ci.yml

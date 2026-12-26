@@ -1,17 +1,33 @@
 import type { Project } from './types';
 
-// Canonical IDs remain the cache and URL identity in this stack. A server-
-// verified stable handle may identify the same project when opening a link.
-export function projectMatches(project: Pick<Project, 'id'|'handle'>, selector: string | undefined): boolean {
+export function projectAddress(project: Project): string {
+  return project.handle ?? project.id;
+}
+export function projectHome(project: Project): string {
+  return `/projects/${encodeURIComponent(projectAddress(project))}`;
+}
+export function projectMatches(project: Project, selector: string | undefined): boolean {
   return selector === project.id || (project.handle !== undefined && selector === project.handle);
 }
-export function projectHome(project: Pick<Project, 'id'>): string {
-  return '/projects/' + encodeURIComponent(project.id);
-}
-export function canonicalProjectLocation(project: Pick<Project, 'id'|'handle'>, location: {pathname:string;search:string;hash:string}): string {
+export function canonicalProjectLocation(
+  project: Project,
+  location: { pathname: string; search: string; hash: string },
+  authenticatedSelector?: string,
+): string {
   const prefix = /^\/projects\/([^/]+)(?=\/|$)/u.exec(location.pathname);
-  let selected: string | undefined;
-  try { if (prefix) selected = decodeURIComponent(prefix[1]); } catch { /* malformed route has no verified alias */ }
-  if (!prefix || !projectMatches(project, selected)) return projectHome(project);
-  return projectHome(project) + location.pathname.slice(prefix[0].length) + location.search + location.hash;
+  // Only the completed connection may attest an extra initial address alias.
+  // Do not retain arbitrary aliases in caches or weaken resumed ID binding.
+  let selector: string | undefined;
+  try {
+    if (prefix) selector = decodeURIComponent(prefix[1]);
+  } catch {
+    return projectHome(project);
+  }
+  const suffix =
+    prefix &&
+    (projectMatches(project, selector ?? undefined) ||
+      (authenticatedSelector !== undefined && selector === authenticatedSelector))
+      ? location.pathname.slice(prefix[0].length)
+      : '';
+  return `${projectHome(project)}${suffix}${location.search}${location.hash}`;
 }

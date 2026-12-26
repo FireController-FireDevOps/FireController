@@ -52,9 +52,9 @@ func reviewRunDefinitions() []definition {
 	schema := func(properties map[string]any, required ...string) map[string]any {
 		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
 	}
-	wait := map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds, "description": "MCP applies at most 180 seconds; explicit longer requests report wait_capped."}
+	wait := map[string]any{"type": "integer", "minimum": 0, "maximum": maxToolWaitSeconds}
 	return []definition{
-		{"review_start", "Select this channel's earliest unfinished review target and request at most one review. Can consume included provider allowance. Expected PR is an assertion, never a forced target. Waits briefly for the result; pending work returns its original compact selection receipt. Retain the exact key and arguments for uncertain-output recovery; the client never resubmits. A held selection without a child is terminal: address its source issue before a still-authorized fresh start/key/current configuration. Preserve pending or selected child identities.", schema(map[string]any{
+		{"review_start", "Select this channel's earliest unfinished review target and request at most one review. Can consume included provider allowance. Expected PR is an assertion, never a forced target. Waits briefly for the result; pending work returns its original compact selection receipt. Retain the exact key and arguments for uncertain-output recovery; the client never resubmits. The server retains the same accepted child operation through proven CLI quota waits or Hosted cooldowns and automatically rechecks its original comparison and guards. This does not select another CLI PR or round. A held selection without a child is terminal: address its source issue before a still-authorized fresh start/key/current configuration. Preserve pending or selected child identities.", schema(map[string]any{
 			"channel":                         map[string]any{"type": "string", "enum": []string{"cli", "hosted"}},
 			"expected_pull_number":            map[string]any{"type": "integer", "minimum": 1, "maximum": 2147483647},
 			"expected_configuration_revision": map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)},
@@ -62,7 +62,7 @@ func reviewRunDefinitions() []definition {
 			"wait_seconds":                    wait,
 		}, "channel", "idempotency_key")},
 		{"review_selection_read", "Read one retained selection and its linked review operation, with optional bounded waiting. No new provider work, retry or acknowledgment. Held source diagnostics distinguish known failures from unretained historical cause. Replaying the old key does not resume a terminal hold; any later authorized start needs a new key/current configuration after the issue is addressed.", schema(map[string]any{
-			"selection_id": map[string]any{"type": "string", "pattern": "^review_selection_[a-f0-9]{32}$", "maxLength": 128},
+			"selection_id": prefixedID("review_selection_"),
 			"wait_seconds": wait,
 		}, "selection_id")},
 	}

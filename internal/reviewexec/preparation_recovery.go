@@ -2,6 +2,7 @@ package reviewexec
 
 import (
 	"context"
+
 	"log/slog"
 )
 
@@ -26,7 +27,7 @@ func (e *Engine) reconcilePreparingDrivers(ctx context.Context, drivers map[stri
 	}
 	rows, err := e.store.DB().QueryContext(ctx, `SELECT a.project_id,a.id,a.operation_id,
  EXISTS(SELECT 1 FROM review_hosted_allowance_queries q WHERE q.attempt_id=a.id)
- OR EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=a.id)
+ AND EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=a.id)
  FROM review_execution_attempts a
  JOIN review_operations o ON o.id=a.operation_id AND o.attempt_id=a.id
  WHERE a.state='preparing' AND o.state='preparing' AND o.channel='hosted'
@@ -53,45 +54,14 @@ func (e *Engine) reconcilePreparingDrivers(ctx context.Context, drivers map[stri
 		return nil, err
 	}
 	for _, id := range ids {
-		a, err := readAttempt(ctx, e.store.DB(), id.project, id.attempt)
+		replayed, err := e.replayPreparation(ctx, drivers, id.project, id.attempt, id.operation)
 		if err != nil {
-			if isStoredUnavailable(err, storedReviewAdmission) {
-				skipped[id.attempt] = true
-				slog.WarnContext(ctx, "Hosted preparation attempt is unavailable", "attempt_id", id.attempt, "project_id", id.project)
-				continue
-			}
-			return nil, err
-		}
-		o, err := readOperationIdentity(ctx, e.store.DB(), id.project, id.operation)
-		if err != nil {
-			if isStoredUnavailable(err, storedOperationIdentity) || isRetainedOperationDecodeError(err) {
-				skipped[id.attempt] = true
-				slog.WarnContext(ctx, "Hosted preparation identity is unavailable", "operation_id", id.operation, "attempt_id", id.attempt)
-				continue
-			}
-			return nil, err
-		}
-		o.Wait, err = readOperationWait(ctx, e.store.DB(), o)
-		if err != nil {
-			if !isWaitUnavailable(err) {
+			// A review with damaged records is left to the interruption pass,
+			// which reports it, so the service still starts.
+			if err = e.unlessUnreadable(ctx, err, id.operation); err != nil {
 				return nil, err
 			}
-			skipped[id.attempt] = true
-			slog.WarnContext(ctx, "Hosted preparation wait is unavailable", "operation_id", id.operation, "attempt_id", id.attempt)
 			continue
-		}
-		var replayed bool
-		for key, capability := range e.capabilities {
-			if capability.Fingerprint != o.CapabilityFingerprint || capability.Provider != a.Provider || capability.Account != a.Account {
-				continue
-			}
-			if driver, ok := drivers[key].(preparationRecoveryDriver); ok {
-				replayed = true
-				if err := driver.RecoverPreparation(ctx, o, a); err != nil {
-					return nil, err
-				}
-			}
-			break
 		}
 		if !replayed && id.hasRecoveryEvidence {
 			// The ordinary interruption pass would cancel this undispatched
@@ -101,4 +71,25 @@ func (e *Engine) reconcilePreparingDrivers(ctx context.Context, drivers map[stri
 		}
 	}
 	return skipped, nil
+}
+
+func (e *Engine) replayPreparation(ctx context.Context, drivers map[string]Driver, project, attempt, operation string) (bool, error) {
+	a, err := readAttempt(ctx, e.store.DB(), project, attempt)
+	if err != nil {
+		return false, err
+	}
+	o, err := readOperationBase(ctx, e.store.DB(), project, operation)
+	if err != nil {
+		return false, err
+	}
+	for key, capability := range e.capabilities {
+		if capability.Fingerprint != o.CapabilityFingerprint || capability.Provider != a.Provider || capability.Account != a.Account {
+			continue
+		}
+		if driver, ok := drivers[key].(preparationRecoveryDriver); ok {
+			return true, driver.RecoverPreparation(ctx, o, a)
+		}
+		break
+	}
+	return false, nil
 }

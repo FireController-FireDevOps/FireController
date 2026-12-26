@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,12 +75,8 @@ func TestActionsRunDiagnosticSharedPermitSurvivesCallerCancellation(t *testing.T
 		t.Run(first, func(t *testing.T) {
 			f, scope, r := runDiagnosticSetup(t)
 			entered, release := make(chan struct{}), make(chan struct{})
-			unblock := sync.OnceFunc(func() { close(release) })
 			if first == "run" {
-				r.readRun = func(ctx context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
-					if r.runCalls.Load() > 1 {
-						return diagnosticRunFacts(repo, id, runID, attempt), nil
-					}
+				r.readRun = func(ctx context.Context, _ string, _, _, _ int64) (reviewprovider.ActionsRunObservation, error) {
 					close(entered)
 					<-release
 					return reviewprovider.ActionsRunObservation{}, ctx.Err()
@@ -94,7 +89,7 @@ func TestActionsRunDiagnosticSharedPermitSurvivesCallerCancellation(t *testing.T
 				}
 			}
 			stop, done := refreshStart(t, f, r)
-			defer func() { unblock(); refreshStop(t, stop, done) }()
+			defer func() { close(release); refreshStop(t, stop, done) }()
 			ctx, cancel := context.WithCancel(t.Context())
 			answer := make(chan error, 1)
 			go func() {
@@ -132,14 +127,9 @@ func TestActionsRunDiagnosticSharedPermitSurvivesCallerCancellation(t *testing.T
 				t.Fatal("same-project source claim escaped", worked, err)
 			}
 			// Release the deliberately noncooperative controlled provider before stop.
-			unblock()
-			refreshWait(t, f, receipt.ID, "completed")
+			release <- struct{}{}
 			if r.scans.Load()+r.runCalls.Load() != 1 {
 				t.Fatal("diagnostic repeated", r.scans.Load(), r.runCalls.Load())
-			}
-			fresh, err := f.e.ObserveActionsRunDiagnostic(t.Context(), scope, 50, 2, 10)
-			if err != nil || fresh.Run.ID != 50 || r.scans.Load()+r.runCalls.Load() != 2 {
-				t.Fatal("fresh diagnostic did not acquire the released permit", fresh, err, r.scans.Load(), r.runCalls.Load())
 			}
 		})
 	}
@@ -148,17 +138,24 @@ func TestActionsRunDiagnosticCurrentBindingRecheck(t *testing.T) {
 	for _, kind := range []string{"repository", "configuration", "read_removed", "revoked", "restore_hold"} {
 		t.Run(kind, func(t *testing.T) {
 			f, scope, r := runDiagnosticSetup(t)
-			mutate, mutationResult := diagnosticBindingMutation(t, f, kind, "test-capability")
 			r.readRun = func(_ context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
-				if err := mutate(); err != nil {
-					return reviewprovider.ActionsRunObservation{}, err
+				switch kind {
+				case "repository":
+					admissionSQL(t, f, `UPDATE projects SET github_repository_id=999 WHERE id=?`, attemptProject)
+				case "configuration":
+					f.configure(t, attemptProject, "test-capability", 1, true)
+				case "read_removed":
+					admissionSQL(t, f, `UPDATE grants SET can_read=0 WHERE credential_id='exec-reader-cred'`)
+				case "revoked":
+					admissionSQL(t, f, `UPDATE credentials SET revoked=1 WHERE id='exec-reader-cred'`)
+				case "restore_hold":
+					admissionSQL(t, f, `INSERT INTO metadata(key,value) VALUES('restore:provider_state','held')`)
 				}
 				return diagnosticRunFacts(repo, id, runID, attempt), nil
 			}
 			stop, done := refreshStart(t, f, r)
 			got, err := f.e.ObserveActionsRunDiagnostic(t.Context(), scope, 50, 2, 10)
 			refreshStop(t, stop, done)
-			requireDiagnosticMutation(t, mutationResult)
 			if err == nil || !reflect.DeepEqual(got, ActionsRunDiagnostic{}) || r.runCalls.Load() != 1 {
 				t.Fatal("stale authority returned facts", got, err)
 			}
@@ -197,16 +194,16 @@ func TestActionsRunDiagnosticRefusesForgedFactsWithoutPartialRows(t *testing.T) 
 				case "job_state":
 					v.Jobs[0].Status = "unknown"
 				case "job_name":
-					v.Jobs[0].Name = "bad\x1bname"
+					v.Jobs[0].Name = "bad\x00name"
 				case "job_time":
 					v.Jobs[2].StartedAt = time.Time{}
 				case "future_in_progress_start":
-					v.Jobs[2].StartedAt = v.ObservedAt.Add(5*time.Second + time.Nanosecond)
+					v.Jobs[2].StartedAt = v.ObservedAt.Add(reviewprovider.ActionsDiagnosticClockSkew + time.Nanosecond)
 				case "future_completed_start":
 					v.Jobs[0].Conclusion = "skipped"
-					v.Jobs[0].StartedAt = v.ObservedAt.Add(5*time.Second + time.Nanosecond)
+					v.Jobs[0].StartedAt = v.ObservedAt.Add(reviewprovider.ActionsDiagnosticClockSkew + time.Nanosecond)
 				case "future_completion":
-					v.Jobs[0].CompletedAt = v.ObservedAt.Add(5*time.Second + time.Nanosecond)
+					v.Jobs[0].CompletedAt = v.ObservedAt.Add(reviewprovider.ActionsDiagnosticClockSkew + time.Nanosecond)
 				case "stale_result":
 					v.ObservedAt = time.Now().Add(-time.Hour)
 				case "future_result":
@@ -223,34 +220,12 @@ func TestActionsRunDiagnosticRefusesForgedFactsWithoutPartialRows(t *testing.T) 
 		})
 	}
 }
-func TestActionsRunDiagnosticKeepsFailedJobsAtBoundedCut(t *testing.T) {
-	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
-	facts.Run.Status, facts.Run.Conclusion = "completed", "failure"
-	facts.Jobs = []reviewprovider.ActionsJob{}
-	for _, row := range []struct {
-		id         int64
-		conclusion string
-	}{{50, "failure"}, {2, "neutral"}, {3, "skipped"}, {40, "timed_out"}, {1, "success"}, {4, "success"}} {
-		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{
-			ID: row.id, CheckRunID: row.id + 100, HeadSHA: facts.Run.HeadSHA,
-			Name: "matrix", Status: "completed", Conclusion: row.conclusion,
-			StartedAt: facts.ObservedAt.Add(-time.Minute), CompletedAt: facts.ObservedAt,
-		})
-	}
-	request := &actionsDiagnosticRequest{started: time.Now().Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 2}
-	got, err := projectActionsRunDiagnostic(request, facts)
-	if err != nil || got.Run.RunAttempt != 2 || got.Completed != len(facts.Jobs) || got.Omitted != 4 || len(got.Jobs) != 2 ||
-		got.Jobs[0].ID != 40 || got.Jobs[0].CheckRunID != 140 || got.Jobs[1].ID != 50 || got.Jobs[1].CheckRunID != 150 {
-		t.Fatal(got, err)
-	}
-}
-
 func TestActionsRunDiagnosticByteBoundStableOrderAndCanonicalSkippedTimes(t *testing.T) {
 	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
 	request := &actionsDiagnosticRequest{started: time.Now().Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 20}
 	facts.Jobs = nil
 	for i := int64(20); i > 0; i-- {
-		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{ID: i, CheckRunID: i + 100, HeadSHA: facts.Run.HeadSHA, Name: strings.Repeat("<", 255), Status: "completed", Conclusion: "skipped", StartedAt: facts.ObservedAt.Add(5 * time.Second), CompletedAt: facts.ObservedAt.Add(-time.Minute)})
+		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{ID: i, CheckRunID: i + 100, HeadSHA: facts.Run.HeadSHA, Name: strings.Repeat("<", 255), Status: "completed", Conclusion: "skipped", StartedAt: facts.ObservedAt.Add(reviewprovider.ActionsDiagnosticClockSkew), CompletedAt: facts.ObservedAt.Add(-time.Minute)})
 	}
 	got, err := projectActionsRunDiagnostic(request, facts)
 	raw, _ := json.Marshal(got)
@@ -304,6 +279,28 @@ func TestActionsRunDiagnosticHTTPReadScopeAndStrictInputs(t *testing.T) {
 	var got ActionsRunDiagnostic
 	if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&got) != nil || got.ProjectID != attemptProject || reader.runCalls.Load() != 1 {
 		t.Fatal("bound read grant failed", response.StatusCode, got, reader.runCalls.Load())
+	}
+}
+
+func TestActionsRunDiagnosticKeepsFailedJobsAtBoundedCut(t *testing.T) {
+	facts := diagnosticRunFacts("owner/repo", 801, 50, 2)
+	facts.Run.Status, facts.Run.Conclusion = "completed", "failure"
+	facts.Jobs = []reviewprovider.ActionsJob{}
+	for _, row := range []struct {
+		id         int64
+		conclusion string
+	}{{50, "failure"}, {2, "neutral"}, {3, "skipped"}, {40, "timed_out"}, {1, "success"}, {4, "success"}} {
+		facts.Jobs = append(facts.Jobs, reviewprovider.ActionsJob{
+			ID: row.id, CheckRunID: row.id + 100, HeadSHA: facts.Run.HeadSHA,
+			Name: "matrix", Status: "completed", Conclusion: row.conclusion,
+			StartedAt: facts.ObservedAt.Add(-time.Minute), CompletedAt: facts.ObservedAt,
+		})
+	}
+	request := &actionsDiagnosticRequest{started: time.Now().Add(-time.Second), binding: actionsDiagnosticBinding{project: attemptProject, repository: "owner/repo", repositoryID: 801}, runID: 50, attempt: 2, limit: 2}
+	got, err := projectActionsRunDiagnostic(request, facts)
+	if err != nil || got.Run.RunAttempt != 2 || got.Completed != len(facts.Jobs) || got.Omitted != 4 || len(got.Jobs) != 2 ||
+		got.Jobs[0].ID != 40 || got.Jobs[0].CheckRunID != 140 || got.Jobs[1].ID != 50 || got.Jobs[1].CheckRunID != 150 {
+		t.Fatal(got, err)
 	}
 }
 

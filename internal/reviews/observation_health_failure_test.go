@@ -62,7 +62,7 @@ func TestQueueObservationHealthFailurePreservesSnapshot(t *testing.T) {
 				return ObserverHealth{State: "running"}, map[int64]PullObservationHealth{2: {State: "current"}}, tc.failure
 			}
 			mux := http.NewServeMux()
-			Register(mux, f.store, reader)
+			Register(mux, f.store, Readers{Health: reader})
 			req := httptest.NewRequest("GET", base+"&include_observation=true", nil).WithContext(ctx)
 			req.Header.Set("Authorization", "Bearer "+f.readToken)
 			got := httptest.NewRecorder()

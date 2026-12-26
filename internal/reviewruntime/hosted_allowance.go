@@ -25,6 +25,9 @@ type ObservedHostedAllowance struct {
 	Capture     CaptureReference
 	Observation reviewprovider.HostedAllowanceObservation
 	Reason      string
+	// ChatLimitUnparsed marks a chat limit held for the fallback hour because
+	// its wait could not be read.
+	ChatLimitUnparsed bool
 }
 
 func sameHostedQueryTarget(current, original reviewexec.Anchor) bool {
@@ -45,7 +48,8 @@ func ObserveHostedAllowance(ctx context.Context, provider HostedAllowanceProvide
 		err != nil || observed.IsZero() || anchor.ObservedAt != observed.UTC().Format(time.RFC3339Nano) || time.Since(observed) > time.Minute || observed.After(time.Now().Add(5*time.Second)) {
 		return result, core.Fail("validation_failed", "Use the fresh source and its configured hosted allowance capability.", 400)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	// Room for a write that runs to its full limit and the history read after it.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	query, err := engine.ReadHostedAllowanceQuery(ctx, attempt.ProjectID, attempt.ID)
 	created := false
@@ -64,23 +68,31 @@ func ObserveHostedAllowance(ctx context.Context, provider HostedAllowanceProvide
 		result.Reason = "query_binding_changed"
 		return result, nil
 	}
+	var postErr error
 	if created {
 		comment, err := provider.PostIssueComment(ctx, repository.FullName, query.Anchor.PullNumber, query.Intent)
 		if err != nil {
-			result.Reason = "query_post_unproven"
-			return result, err
-		}
-		query, err = engine.ConfirmHostedAllowanceQuery(ctx, attempt.ProjectID, attempt.ID, query.Revision, comment)
-		if err != nil {
-			result.Reason = "query_recording_pending"
-			return result, err
+			// A refused post is known not to exist. A lost response is not:
+			// observe the history below, which adopts the query if it landed.
+			var failure *reviewprovider.Error
+			if !errors.As(err, &failure) || !failure.OutcomeUnknown {
+				result.Reason = "query_post_unproven"
+				return result, err
+			}
+			postErr = err
+		} else {
+			query, err = engine.ConfirmHostedAllowanceQuery(ctx, attempt.ProjectID, attempt.ID, query.Revision, comment)
+			if err != nil {
+				result.Reason = "query_recording_pending"
+				return result, err
+			}
 		}
 	}
 	started := time.Now().UTC()
 	comments, err := provider.IssueComments(ctx, repository.FullName, query.Anchor.PullNumber)
 	if err != nil {
 		result.Reason = "query_history_incomplete"
-		return result, err
+		return result, reviewexec.PreserveIssuedHostedAllowanceGate(query, err)
 	}
 	observedAt := time.Now().UTC()
 	earliest, err := time.Parse(time.RFC3339Nano, query.EarliestPosting)
@@ -111,12 +123,23 @@ func ObserveHostedAllowance(ctx context.Context, provider HostedAllowanceProvide
 		result.Reason = "query_capture_recording_pending"
 		return result, err
 	}
-	result.Observation, err = reviewprovider.ResolveHostedAllowance(reviewprovider.HostedAllowanceSnapshot{IssueComments: retained.Snapshot.IssueComments, Complete: retained.Snapshot.Complete, ObservedAt: retained.Snapshot.ObservedAt}, intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
+	result.Observation, err = reviewprovider.ResolveHostedAllowance(reviewprovider.HostedAllowanceSnapshot{IssueComments: retained.Snapshot.IssueComments, Complete: retained.Snapshot.Complete, ObservedAt: retained.Snapshot.ObservedAt}, retained.Intent, retained.PostingActor, retained.ProviderActor, retained.EarliestPosting)
 	if err != nil {
 		return result, err
 	}
 	result.Reason = result.Observation.Reason
+	for _, comment := range retained.Snapshot.IssueComments {
+		if comment.ID == result.Observation.ResponseCommentID && result.Observation.Reason == reviewprovider.HostedChatCooldownReason {
+			result.ChatLimitUnparsed = reviewprovider.HostedChatLimitUnparsed(comment.Body, comment.CreatedAt)
+		}
+	}
 	if result.Observation.QueryCommentID == 0 {
+		if postErr != nil {
+			// The lost post is not visible yet. The caller may reobserve this
+			// journaled query, never post it again.
+			result.Reason = "query_post_unproven"
+			return result, postErr
+		}
 		return result, nil
 	}
 	if query.Comment != nil && query.Comment.ID != result.Observation.QueryCommentID {

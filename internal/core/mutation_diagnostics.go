@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -76,10 +75,7 @@ func observeMutationOverload(err, cause error, stage string, elapsed, admission 
 	return &mutationOverload{err, stage, class, elapsed.Milliseconds(), admission.Milliseconds()}
 }
 
-func logMutationOverload(err error, requestID string, status int) {
-	if status != http.StatusServiceUnavailable {
-		return
-	}
+func logMutationOverload(err error, requestID string) {
 	var observation *mutationOverload
 	if !errors.As(err, &observation) {
 		return

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,6 +31,8 @@ type memoryTransport struct {
 	corruptDownload  bool
 	failDelete       bool
 	block            chan struct{}
+	gets             int
+	failCheck        bool
 }
 
 func memory() *memoryTransport {
@@ -70,18 +71,18 @@ func (m *memoryTransport) put(ctx context.Context, source, name string) error {
 func (m *memoryTransport) get(_ context.Context, name, dest string, limits ...int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gets++
 	v, ok := m.files[name]
 	if !ok {
 		return notFound
 	}
-	if len(limits) > 0 {
-		// A bounded receipt download requires exactly the registered size.
-		if int64(len(v)) > limits[0] {
-			return failure("offsite_size_limit")
-		}
-		if int64(len(v)) < limits[0] {
-			return failure("offsite_archive_invalid")
-		}
+	if len(limits) > 0 && int64(len(v)) > limits[0] {
+		// The receipt writer refuses a stream longer than the receipt.
+		return failure("offsite_size_limit")
+	}
+	if len(limits) > 0 && int64(len(v)) < limits[0] {
+		// A short stream leaves no file behind.
+		return failure("offsite_archive_invalid")
 	}
 	v = bytes.Clone(v)
 	if m.corruptDownload && len(v) > 0 {
@@ -97,6 +98,28 @@ func (m *memoryTransport) remove(_ context.Context, name string) error {
 	}
 	delete(m.files, name)
 	m.deletes++
+	return nil
+}
+
+func (m *memoryTransport) size(_ context.Context, name string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.files[name]
+	if !ok {
+		return 0, notFound
+	}
+	return int64(len(v)), nil
+}
+func (m *memoryTransport) check(_ context.Context, source, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	if m.failCheck || !bytes.Equal(b, m.files[name]) {
+		return failure("offsite_transport_failed")
+	}
 	return nil
 }
 
@@ -126,7 +149,9 @@ func newFixture(t *testing.T) *fixture {
 	f.handler = server.New(store, server.WithRepositoryResolver(func(_ context.Context, name string) (server.RepositoryIdentity, error) {
 		return server.RepositoryIdentity{ID: int64(f.count), FullName: name}, nil
 	}))
-	f.c = Config{Version: 1, SourceRoot: filepath.Join(root, "backups"), InstanceID: store.InstanceID(), StateDir: filepath.Join(root, "transfer"), RcloneBinary: filepath.Join(root, "rclone"), RcloneConfig: filepath.Join(root, "rclone.conf"), Remote: "cloud:firecontroller", Keep: 1, Timeout: "5s", MaxBundleBytes: 16 << 20}
+	// The transfer timeout is a hang guard, not a speed check: 5 s failed batch
+	// tests under a heavily loaded machine. Timeout tests set their own value.
+	f.c = Config{Version: 1, SourceRoot: filepath.Join(root, "backups"), InstanceID: store.InstanceID(), StateDir: filepath.Join(root, "transfer"), RcloneBinary: filepath.Join(root, "rclone"), RcloneConfig: filepath.Join(root, "rclone.conf"), Remote: "cloud:firecontroller", Keep: 1, Timeout: "2m", MaxBundleBytes: 16 << 20}
 	return f
 }
 func (f *fixture) addProject(t *testing.T) {
@@ -345,9 +370,10 @@ func TestOffsitePendingCancellationAndExclusiveWorkerLeaveCoreFree(t *testing.T)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { _, err := push(ctx, f.c, m); done <- err }()
+	// Packing comes first and is slow under the race detector, so these waits only catch a hang.
 	select {
 	case <-entered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("transfer never started")
 	}
 	_, err := push(t.Context(), f.c, m)
@@ -357,7 +383,7 @@ func TestOffsitePendingCancellationAndExclusiveWorkerLeaveCoreFree(t *testing.T)
 	select {
 	case err := <-done:
 		wantCode(t, err, "offsite_cancelled")
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("cancellation did not join")
 	}
 	if state(t, f.c).LastSuccess != nil || state(t, f.c).Pending == nil {
@@ -519,7 +545,7 @@ lsjson)
 cat)
   printf 'PRIVATE_PROVIDER_TOKEN_SENTINEL' >&2
   case "$2" in
-    remote:fixture) printf archive; exit 0;;
+    remote:fixture/archive.tar.gz) printf archive; exit 0;;
     *) exit 1;;
   esac;;
 copyto) printf 'PRIVATE_PROVIDER_TOKEN_SENTINEL' >&2; exit 8;;
@@ -625,21 +651,5 @@ func TestRcloneTransferFlagsByOperation(t *testing.T) {
 		} else if !slices.Equal(cmd.Args[index:], tt.args) {
 			t.Fatalf("mode %d flags: %v, want %v", tt.mode, cmd.Args[index:], tt.args)
 		}
-	}
-}
-
-func TestRcloneReceiptArchiveStreamSelectsOnlyLiteralObject(t *testing.T) {
-	r := &rclone{c: Config{RcloneBinary: "rclone", MaxBundleBytes: 131071}}
-	cmd, err := r.archiveStreamCommand(t.Context(), "remote:fixture/archive.tar.gz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"cat", "remote:fixture", "--no-traverse", "--files-from-raw", "-"}
-	if !slices.Equal(cmd.Args[len(cmd.Args)-len(want):], want) {
-		t.Fatalf("unexpected archive stream argument vector: %v", cmd.Args)
-	}
-	selection, err := io.ReadAll(cmd.Stdin)
-	if err != nil || string(selection) != "archive.tar.gz\n" {
-		t.Fatalf("unexpected archive selection %q: %v", selection, err)
 	}
 }

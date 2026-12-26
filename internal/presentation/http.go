@@ -15,11 +15,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/presentationmodel"
 )
 
-// octet_length measures stored bytes in SQLite's database encoding. Use a
-// coarse pre-scan bound for either supported UTF-16 byte order; decodeState
-// still enforces the exact canonical UTF-8 limit after the driver transcodes.
-const maxStoredStateBytes = 2 * maxStateBytes
-
 func Register(mux apiroutes.Registrar, store *core.Store) {
 	base := "/api/v1/projects/{project_id}/presentation"
 	apiroutes.Client(mux).HandleFunc("GET "+base, current(store))
@@ -35,7 +30,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 	core.WriteJSON(w, 200, v)
 }
 func readScope(store *core.Store, w http.ResponseWriter, r *http.Request, keys ...string) (core.Scope, bool) {
-	scope, err := store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "invalid_query", keys...)
 	}
@@ -51,8 +46,8 @@ func readCurrent(ctx context.Context, tx *sql.Tx, project string) (State, error)
 		return State{}, err
 	}
 	var rev int64
-	var raw sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT revision,CASE WHEN octet_length(state_json)<=? THEN state_json ELSE NULL END FROM project_presentations WHERE project_id=?`, maxStoredStateBytes, project).Scan(&rev, &raw)
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT revision,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END FROM project_presentations WHERE project_id=?`, maxStateBytes, project).Scan(&rev, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Preserve a retained name verbatim, even if it predates the current
 		// name contract. Reads do not repair it; an administrator can replace
@@ -64,10 +59,7 @@ func readCurrent(ctx context.Context, tx *sql.Tx, project string) (State, error)
 	if err != nil {
 		return State{}, err
 	}
-	if !raw.Valid {
-		return State{}, unavailable()
-	}
-	s, err := decodeState(raw.String)
+	s, err := decodeState(raw)
 	if err != nil {
 		return State{}, err
 	}
@@ -107,11 +99,12 @@ type replacement struct {
 
 func replace(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.AdminScope(r)
+		scope, err := apiroutes.Authorize(store, r)
 		if err == nil {
 			_, err = core.QueryKeys(r, "invalid_query")
 		}
-		if err == nil && scope.WorkerID == "" {
+		// The website saves as its user, who has no worker.
+		if err == nil && scope.WorkerID == "" && !scope.BrowserSession() {
 			err = core.Fail("worker_required", "Bind an explicit worker before replacing project presentation.", 400)
 		}
 		if err != nil {
@@ -187,18 +180,15 @@ func selectedRevision(v string) (int64, error) {
 }
 func readRevision(ctx context.Context, tx *sql.Tx, project string, n int64) (Revision, error) {
 	var out Revision
-	var raw sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT revision,actor_id,created_at,CASE WHEN octet_length(state_json)<=? THEN state_json ELSE NULL END FROM project_presentation_history WHERE project_id=? AND revision=?`, maxStoredStateBytes, project, n).Scan(&out.Revision, &out.ActorID, &out.CreatedAt, &raw)
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT revision,actor_id,created_at,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END FROM project_presentation_history WHERE project_id=? AND revision=?`, maxStateBytes, project, n).Scan(&out.Revision, &out.ActorID, &out.CreatedAt, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Revision{}, notFound()
 	}
 	if err != nil {
 		return Revision{}, err
 	}
-	if !raw.Valid {
-		return Revision{}, unavailable()
-	}
-	out.State, err = decodeState(raw.String)
+	out.State, err = decodeState(raw)
 	if err != nil {
 		return Revision{}, err
 	}

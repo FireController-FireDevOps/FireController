@@ -33,6 +33,8 @@ F_OFD_SETLKW = getattr(fcntl, "F_OFD_SETLKW", 38)
 SOURCE = re.compile(r"[0-9a-f]{40}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 IMAGE_REFERENCE = re.compile(r"localhost/[a-z0-9._/-]+@sha256:[0-9a-f]{64}\Z")
+# The "health" role only serves the status unit older releases set up, until it
+# is removed from the host. The offsite batch writes those reports itself.
 HEALTH_SCRIPT = re.compile(r"publish-backup-health\.py\Z")
 LEGACY_RELEASE_REFERENCE = re.compile(r"/releases/([0-9a-f]{40})/")
 SYSTEMD_FORBIDDEN = set("'\"\\$%")
@@ -165,7 +167,7 @@ def ensure_generation_lease(selector, phase_lock):
         raise GenerationError("could not provision helper generation lease: " + str(error)) from error
 
 
-def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False, on_backup_acquired=None):
+def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exclusion=False, on_backup_acquired=None, wait=True):
     path = validate_generation_lease(selector, phase_gid)
     flags = os.O_RDWR if exclusive or backup_exclusion else os.O_RDONLY
     flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -184,7 +186,7 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exc
             fcntl.fcntl(fd, F_OFD_SETLKW, region)
             if on_backup_acquired is not None:
                 on_backup_acquired()
-        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (0 if wait else fcntl.LOCK_NB))
         selector_gid = _selector_group(selector)
         if phase_gid is not None and selector_gid != phase_gid:
             raise GenerationError("generation selector group differs from the backup phase lock")
@@ -200,9 +202,9 @@ def _acquire_generation_lease(selector, exclusive, phase_gid=None, *, backup_exc
         raise
 
 
-def acquire_generation_shared(selector, *, backup_exclusion=False):
+def acquire_generation_shared(selector, *, backup_exclusion=False, wait=True):
     """Take shared custody before selector access; caller retains fd through exec."""
-    return _acquire_generation_lease(selector, exclusive=False, backup_exclusion=backup_exclusion)
+    return _acquire_generation_lease(selector, exclusive=False, backup_exclusion=backup_exclusion, wait=wait)
 
 
 def acquire_generation_exclusive(selector, phase_gid=None):
@@ -272,8 +274,9 @@ def _generation(value, label):
 def make_record(current, previous=None, pending=None):
     current = _generation(current, "current")
     if pending is not None:
-        legacy = {"candidate", "image", "old_image"}
-        if not isinstance(pending, dict) or set(pending) not in (legacy, legacy | {"prior_controller"}):
+        required = {"candidate", "image", "old_image"}
+        if (not isinstance(pending, dict) or not required <= set(pending)
+                or set(pending) - required - {"prior_controller", "catalog"}):
             raise GenerationError("pending helper rollout has an unsupported shape")
         if not all(isinstance(pending[key], str) and IMAGE_REFERENCE.fullmatch(pending[key])
                    for key in ("image", "old_image")):
@@ -286,6 +289,14 @@ def make_record(current, previous=None, pending=None):
             if prior["source"] == pending["candidate"]["source"] and prior != pending["candidate"]:
                 raise GenerationError("one controller source cannot name two helper hashes")
             pending["prior_controller"] = prior
+        if "catalog" in pending:
+            catalog = pending["catalog"]
+            if (not isinstance(catalog, dict) or set(catalog) != {"path", "previous", "candidate"}
+                    or not isinstance(catalog["path"], str) or not Path(catalog["path"]).is_absolute()
+                    or not isinstance(catalog["candidate"], str) or not SHA256.fullmatch(catalog["candidate"])
+                    or catalog["previous"] is not None and not (
+                        isinstance(catalog["previous"], str) and SHA256.fullmatch(catalog["previous"]))):
+                raise GenerationError("pending review catalog switch has an unsupported shape")
     return {
         "version": 1,
         "current": current,
@@ -635,7 +646,13 @@ def launch(role, selector, releases, encoded_argv, *, report_deploy_cancel=False
     # Shared custody starts before selector inspection and survives os.execv.
     # A deploy/rollback holding the exclusive lease can therefore switch only
     # after every launched helper has exited.
-    lease_fd = acquire_generation_shared(selector, backup_exclusion=(role == "batch"))
+    try:
+        lease_fd = acquire_generation_shared(selector, backup_exclusion=(role == "batch"), wait=(role != "health"))
+    except BlockingIOError:
+        # The report runs every minute, so skip it rather than wait out a
+        # deploy and fail. A report left too old raises its own alert.
+        print("deploy in progress; previous backup health reports kept", flush=True)
+        return 0
     try:
         record = read_record(selector)
         if record["pending"] is not None:
@@ -655,14 +672,14 @@ def launch(role, selector, releases, encoded_argv, *, report_deploy_cancel=False
 
 
 def launch_batch(selector, releases, encoded_argv):
-    status = launch("batch", selector, releases, encoded_argv, report_deploy_cancel=True)
-    if status != BATCH_DEPLOY_RETRY_EXIT:
-        return status if status >= 0 else 128 - status
-    # The first attempt has exited and released both leases. A concurrent
-    # rollout can finish before the retry acquires custody and reads its source.
-    print(f"offsite batch cancelled by deploy; retrying after {BATCH_DEPLOY_RETRY_DELAY} seconds", flush=True)
-    time.sleep(BATCH_DEPLOY_RETRY_DELAY)
-    return launch("batch", selector, releases, encoded_argv)
+    # Several deploys can land within one batch, so every cancelled attempt
+    # starts again rather than leaving the copies to the next hourly run. Each
+    # attempt has exited and released both leases, so the rollout finishes
+    # before the next one acquires custody and reads its source.
+    while (status := launch("batch", selector, releases, encoded_argv, report_deploy_cancel=True)) == BATCH_DEPLOY_RETRY_EXIT:
+        print(f"offsite batch cancelled by deploy; retrying after {BATCH_DEPLOY_RETRY_DELAY} seconds", flush=True)
+        time.sleep(BATCH_DEPLOY_RETRY_DELAY)
+    return status if status >= 0 else 128 - status
 
 
 def timed_command(duration, argv):
@@ -694,9 +711,19 @@ def launch_restore_proof(selector, releases, script, proof_args):
     lease_fd = None
     try:
         lease_fd = _acquire_generation_lease(selector, False, backup_exclusion=True, on_backup_acquired=acquired)
-        binary = verify_generation(read_record(selector)["current"], releases)
+        record = read_record(selector)
+        binary = verify_generation(record["current"], releases)
         binary_fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
+        previous_fd = None
         try:
+            # The newest offsite copy can predate the last upgrade. Only the
+            # release before it can read that copy's database layout.
+            if record["previous"] is not None:
+                try:
+                    previous_fd = os.open(verify_generation(record["previous"], releases), os.O_RDONLY | os.O_NOFOLLOW)
+                    os.set_inheritable(previous_fd, True)
+                except (GenerationError, OSError):
+                    pass  # The proof reports a mismatch itself if it needs this release.
             # The open executable survives unlink. Deploy can switch and prune
             # as soon as we drop flock, while the disk exclusion stays held.
             fcntl.flock(lease_fd, fcntl.LOCK_UN)
@@ -708,11 +735,13 @@ def launch_restore_proof(selector, releases, script, proof_args):
             argv = ["/usr/bin/timeout", f"--kill-after={RESTORE_PROOF_GRACE_SECONDS}s", f"{remaining:.6f}s",
                     "/usr/bin/python3", "-I", script, "--fcd-fd", str(binary_fd), "--lease-fd", str(lease_fd),
                     "--custody-acquired-at", custody_at.isoformat(), "--attempt-deadline-at", deadline_at.isoformat(),
-                    *proof_args]
+                    *(["--previous-fcd-fd", str(previous_fd)] if previous_fd is not None else []), *proof_args]
             signal.setitimer(signal.ITIMER_REAL, 0)
             os.execv(argv[0], argv)
         finally:
             os.close(binary_fd)
+            if previous_fd is not None:
+                os.close(previous_fd)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         if lease_fd is not None:

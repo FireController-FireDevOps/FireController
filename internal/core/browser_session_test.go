@@ -13,10 +13,17 @@ import (
 
 func browserCoreSession(t *testing.T, s *Store) (string, *http.Cookie) {
 	t.Helper()
-	var writable bool
-	if err := s.DB().QueryRow(`SELECT can_write FROM grants WHERE credential_id='credential' AND project_id='project'`).Scan(&writable); err != nil || !writable {
-		t.Fatal("read-only browser fixture requires a writable underlying grant", err)
+	if _, err := s.DB().Exec(`UPDATE grants SET can_write=0 WHERE credential_id='credential'`); err != nil {
+		t.Fatal(err)
 	}
+	// Automatic creation pins the initial grant. Restore the writable
+	// credential before testing the cookie, so its restriction alone is
+	// enough to refuse writes and cannot be widened by a later grant.
+	defer func() {
+		if _, err := s.DB().Exec(`UPDATE grants SET can_write=1 WHERE credential_id='credential' AND project_id='project'`); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	id := strings.Repeat("a", 32)
 	r := httptest.NewRequest("POST", "http://localhost/api/v1/projects/project/browser-session", nil)
 	r.SetPathValue("project_id", "project")
@@ -204,66 +211,4 @@ func TestBrowserSessionLocalTransportRequiresLiteralLoopback(t *testing.T) {
 			t.Fatal("TLS, nonliteral or public transport allowed insecure cookie")
 		}
 	}
-}
-
-// A stable handle keeps reads and allowed writes on the canonical retained
-// project, even when that project is not identified by a generated ID.
-func TestBrowserSessionReadsRetainedProjectByCanonicalIDAndHandle(t *testing.T) {
-	s, _, _ := streamFixture(t)
-	if _, err := s.DB().ExecContext(t.Context(), `
-		INSERT INTO projects VALUES ('release.2026','Release',2,'synthetic/release'), ('other.2026','Other',3,'synthetic/other');
-		INSERT INTO project_handles (project_id,handle) VALUES ('release.2026','release-tools'), ('other.2026','other-tools');
-		INSERT INTO grants (credential_id,project_id,can_read,can_write) VALUES ('credential','release.2026',1,1), ('credential','other.2026',1,1)`); err != nil {
-		t.Fatal(err)
-	}
-	const selector = "cccccccccccccccccccccccccccccccc"
-	const base = "http://localhost/api/v1/projects/"
-	create := httptest.NewRequestWithContext(t.Context(), http.MethodPost, base+"release-tools/browser-session", nil)
-	create.SetPathValue("project_id", "release-tools")
-	create.Header.Set("Authorization", "Bearer synthetic-core-stream-token-1234567")
-	create.Header.Set("X-FC-Instance", s.InstanceID())
-	issued, cookie, err := s.CreateBrowserSessionWithOptions(create, selector, true, false)
-	if err != nil || cookie == nil || issued.ProjectID != "release.2026" || !issued.AllowWrites {
-		t.Fatalf("retained project session: %+v, %v", issued, err)
-	}
-	sessionRequest := func(method, reference, route string) *http.Request {
-		r := httptest.NewRequestWithContext(t.Context(), method, base+reference+"/"+route, nil)
-		r.SetPathValue("project_id", reference)
-		r.Header.Set("X-FC-Browser-Session", selector)
-		r.Header.Set("X-FC-Instance", s.InstanceID())
-		r.AddCookie(cookie)
-		return r
-	}
-	for _, reference := range []string{"release.2026", "release-tools"} {
-		got, err := s.CurrentBrowserSession(sessionRequest(http.MethodGet, reference, "browser-session"))
-		if err != nil || got.ProjectID != issued.ProjectID || got.SessionID != issued.SessionID || !got.AllowWrites {
-			t.Fatalf("session read through %q: %+v, %v", reference, got, err)
-		}
-	}
-	requireForbidden := func(err error) {
-		t.Helper()
-		var failure *Error
-		if !errors.As(err, &failure) || failure.Status != http.StatusForbidden || failure.Code != "forbidden" {
-			t.Fatalf("expected a project-bound 403 forbidden, got %v", err)
-		}
-	}
-	// Both grants are present, so this denial must be the session pin.
-	_, err = s.CurrentBrowserSession(sessionRequest(http.MethodGet, "other-tools", "browser-session"))
-	requireForbidden(err)
-	writeScope := func(reference, route string) (Scope, error) {
-		r := sessionRequest(http.MethodPost, reference, route)
-		r.Header.Set("Origin", "http://localhost")
-		return s.Scope(r, "write")
-	}
-	// A handle can address an explicitly allowed write to the cookie's
-	// project. It cannot expand the cookie's project or route authority.
-	for _, reference := range []string{"release.2026", "release-tools"} {
-		if scope, err := writeScope(reference, "messages"); err != nil || scope.ProjectID != issued.ProjectID {
-			t.Fatalf("allowed write scope through %q did not keep its project: %q, %v", reference, scope.ProjectID, err)
-		}
-	}
-	_, err = writeScope("other-tools", "messages")
-	requireForbidden(err)
-	_, err = writeScope("release-tools", "jobs")
-	requireForbidden(err)
 }

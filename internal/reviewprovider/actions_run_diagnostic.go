@@ -16,14 +16,14 @@ type ActionsRunObservation struct {
 	Jobs       []ActionsJob
 }
 
-// ObserveActionsRunAttempt brackets at most eight exact-attempt job pages with
-// direct run reads. No discovery list, retry, mutation or automatic scan occurs.
-// All errors discard the entire observation. The aggregate limit is fifteen
-// seconds and ten GETs, with the existing body and provider admission bounds.
 // ActionsDiagnosticClockSkew is the shared allowance for an upstream run or
 // job timestamp relative to the local completed-observation time.
 const ActionsDiagnosticClockSkew = 5 * time.Second
 
+// ObserveActionsRunAttempt brackets at most eight exact-attempt job pages with
+// direct run reads. No discovery list, retry, mutation or automatic scan occurs.
+// All errors discard the entire observation. The aggregate limit is fifteen
+// seconds and ten GETs, with the existing body and provider admission bounds.
 func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string, repositoryID, runID, expectedAttempt int64) (ActionsRunObservation, error) {
 	if ctx == nil || !validRepositorySelector(repository) || repositoryID <= 0 || runID <= 0 || expectedAttempt <= 0 {
 		return ActionsRunObservation{}, invalidSelector()
@@ -68,7 +68,7 @@ func (g *GitHub) ObserveActionsRunAttempt(ctx context.Context, repository string
 		return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
 	}
 	for _, job := range jobs {
-		if job.StartedAt.After(latestObservedTime) || job.CompletedAt.After(latestObservedTime) {
+		if job.CompletedAt.After(latestObservedTime) {
 			return ActionsRunObservation{}, invalidResponse(false, http.StatusOK)
 		}
 	}

@@ -18,6 +18,11 @@ import tempfile
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 
+RELEASE_BINARIES = ("fc", "fcd", "fcmcp")
+# What a service hands to the machines that use it: no fcd, plus the wake helper.
+SERVER_BUNDLE_BINARIES = {"fc": "./cmd/fc", "fcmcp": "./cmd/fcmcp", "fc-wake": "./tools/wake"}
+SERVER_BUNDLE_FILES = ("tools/wake/install.sh",)
+SERVER_BUNDLE_PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-arm64")
 REPOSITORY = "https://github.com/FireController-FireDevOps/FireController"
 OPERATIONAL_SKILLS = ("firecontroller-use", "firecontroller-reviews")
 SKILL_ROOTS = {
@@ -189,11 +194,11 @@ def build_target(metadata):
     return target.get("GOOS"), target.get("GOARCH")
 
 
-def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
+def qualified_native_binaries(binary_dir, suffix, revision, expected_target, names=RELEASE_BINARIES):
     """Qualify a private copy of exactly the bytes retained for the archive."""
     binaries = {}
     with tempfile.TemporaryDirectory(prefix=".fc-client-build-") as temporary:
-        for name in ("fc", "fcd", "fcmcp"):
+        for name in names:
             filename = name + suffix
             body = (Path(binary_dir) / filename).read_bytes()
             snapshot = Path(temporary) / filename
@@ -210,7 +215,7 @@ def qualified_native_binaries(binary_dir, suffix, revision, expected_target):
     return binaries
 
 
-def package(binary_dir, platform, destination, revision):
+def package(binary_dir, platform, destination, revision, names=RELEASE_BINARIES, extra=()):
     root = Path(__file__).resolve().parents[2]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("revision must be a full Git commit")
@@ -221,8 +226,8 @@ def package(binary_dir, platform, destination, revision):
         raise ValueError("package revision does not match this checkout")
     expected_target = tuple(platform.split("-"))
     suffix = ".exe" if expected_target[0] == "windows" else ""
-    binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target)
-    public = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
+    binaries = qualified_native_binaries(binary_dir, suffix, revision, expected_target, names)
+    public = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", revision, "LICENSE", "NOTICE", "docs", "skills", *extra], cwd=root, env=git_repository_env())
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     archive = destination / ("firecontroller-" + platform + ".tar.gz")
@@ -264,6 +269,30 @@ def package(binary_dir, platform, destination, revision):
         staged_checksum.write_text(checksum + "  " + archive.name + "\n", encoding="ascii")
         publish_release_pair(staged, archive, staged_checksum, checksum_path)
     print(archive)
+    return checksum
+
+
+def build_server_bundles(revision, output, platforms):
+    """Build what the service image carries: one bundle for each platform and a manifest."""
+    root = Path(__file__).resolve().parents[2]
+    output = Path(output)
+    output.mkdir(parents=True)
+    bundles = []
+    for platform in platforms:
+        system, _, machine = platform.partition("-")
+        if system not in ("linux", "darwin"):
+            raise ValueError("the clients on this platform cannot update themselves: " + platform)
+        with tempfile.TemporaryDirectory(prefix=".fc-server-bundle-") as binaries:
+            env = {**git_repository_env(), "CGO_ENABLED": "0", "GOOS": system, "GOARCH": machine}
+            for name, source in SERVER_BUNDLE_BINARIES.items():
+                subprocess.run(["go", "build", "-trimpath", "-ldflags", "-s -w", "-o", str(Path(binaries) / name), source],
+                               cwd=root, env=env, check=True)
+            checksum = package(binaries, platform, output, revision, tuple(SERVER_BUNDLE_BINARIES), SERVER_BUNDLE_FILES)
+        archive = output / f"firecontroller-{platform}.tar.gz"
+        archive.with_name(archive.name + ".sha256").unlink()  # the manifest has it
+        bundles.append({"platform": platform, "sha256": checksum, "bytes": archive.stat().st_size})
+    # Last: a folder without it offers nothing.
+    (output / "manifest.json").write_text(json.dumps({"source_revision": revision, "bundles": bundles}, indent=2) + "\n")
 
 
 def _fsync_staged_file(path):
@@ -419,132 +448,19 @@ def existing_managed_link(entry, current, *, target=None):
     )
 
 
-def require_owned_copy_path(path, info, file_type):
-    if not file_type(info.st_mode):
-        raise ValueError("destination has an unsupported type: " + str(path))
-    if info.st_uid != os.geteuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise ValueError("destination is not exclusively writable by the selected owner: " + str(path))
-
-
-def check_copy_directories(root, relative, *, create=False):
-    """Check the selected root and installed ancestors before examining a candidate."""
-    require_owned_copy_path(root, root.lstat(), stat.S_ISDIR)
-    directory = root
-    for component in relative.parts:
-        directory /= component
-        try:
-            info = directory.lstat()
-        except FileNotFoundError:
-            if not create:
-                return
-            directory.mkdir(mode=0o700, exist_ok=True)
-            info = directory.lstat()
-        require_owned_copy_path(directory, info, stat.S_ISDIR)
-
-
-def copy_destination_matches(path, body):
-    """Return False for a missing destination, never for an unverified occupant."""
-    try:
-        expected = path.lstat()
-    except FileNotFoundError:
+def installed_manifest_matches(text, skill):
+    header = re.match(r"\A---[ \t]*\n(.*?)^---[ \t]*(?:\n|$)", text, re.M | re.S)
+    if header is None:
         return False
-    require_owned_copy_path(path, expected, stat.S_ISREG)
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        opened = os.fstat(stream.fileno())
-        require_owned_copy_path(path, opened, stat.S_ISREG)
-        if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
-            raise ValueError("destination changed during verification: " + str(path))
-        if stream.read(len(body) + 1) != body:
-            raise ValueError("differing file has no verified predecessor: " + str(path))
-    return True
+    # Read only the single top-level identity field. The operational names are
+    # plain ASCII slugs, so their literal YAML scalar forms need no dependency
+    # or evaluation of tags, aliases, or the rest of the manifest.
+    values = re.findall(r"""(?m)^(?:name|'name'|"name")[ \t]*:([^\r\n]*)$""", header[1])
+    if len(values) != 1:
+        return False
+    spellings = "|".join(re.escape(value) for value in (skill, f'"{skill}"', f"'{skill}'"))
+    return re.fullmatch(r"[ \t]+(?:" + spellings + r")(?:[ \t]+#.*)?[ \t]*", values[0]) is not None
 
-
-def install_copied_skills(root, layout, files, *, apply):
-    if not sys.platform.startswith("linux") or not hasattr(os, "O_NOFOLLOW"):
-        raise ValueError("copy mode is not supported on this platform yet: destination ACLs "
-                         "have not been verified. Use managed mode with --managed-current.")
-    # Linux directory flock needs no lock file, follows the selected scope inode,
-    # and is released by close even when preflight, publication or rollback fails.
-    import fcntl
-
-    expected = root.lstat()
-    require_owned_copy_path(root, expected, stat.S_ISDIR)
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        opened = os.fstat(fd)
-        require_owned_copy_path(root, opened, stat.S_ISDIR)
-        if not os.path.samestat(expected, opened):
-            raise ValueError("selected scope changed while opening its lock: " + str(root))
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        current = root.lstat()
-        require_owned_copy_path(root, current, stat.S_ISDIR)
-        if not os.path.samestat(opened, current):
-            raise ValueError("selected scope changed while waiting for its lock: " + str(root))
-        return install_copied_skills_locked(root, layout, files, apply=apply)
-    finally:
-        os.close(fd)
-
-
-def install_copied_skills_locked(root, layout, files, *, apply):
-    # There is no verified earlier copy release yet. Preflight every skill before
-    # touching any destination, and never infer file provenance from a manifest name.
-    actions = []
-    blocked = {}
-    for relative, body in sorted(files.items()):
-        target = layout / relative
-        path = root / target
-        try:
-            check_copy_directories(root, target.parent)
-            if not copy_destination_matches(path, body):
-                actions.append((path, body))
-        except (OSError, ValueError) as error:
-            blocked.setdefault(relative.parts[0], []).append(f"{path}: {error}")
-    if blocked:
-        details = "; ".join(f"{skill} not upgraded: " + "; ".join(reasons)
-                            for skill, reasons in sorted(blocked.items()))
-        raise ValueError(details)
-
-    for path, _ in actions:
-        if path.name == "SKILL.md":
-            print(f"copy {path}")
-    if not apply:
-        return len(actions)
-
-    published = []
-    try:
-        # Recheck reused members as well as missing paths before publishing any file.
-        missing = {path for path, _ in actions}
-        for relative, body in sorted(files.items()):
-            target = layout / relative
-            path = root / target
-            check_copy_directories(root, target.parent)
-            matches = copy_destination_matches(path, body)
-            if matches != (path not in missing):
-                raise ValueError("destination changed after planning: " + str(path))
-        for path, body in actions:
-            check_copy_directories(root, path.relative_to(root).parent, create=True)
-            with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
-                replacement = Path(work) / path.name
-                replacement.write_bytes(body)
-                replacement.chmod(0o600)
-                info = replacement.lstat()
-                # Link only to an absent name; never replace even if the scope changed.
-                # Record the candidate before linking: an interrupted link may have committed.
-                published.append((path, info.st_dev, info.st_ino))
-                os.link(replacement, path)
-    except BaseException:
-        # Leave pre-existing and unrelated files alone if an apply does not finish.
-        for path, device, inode in reversed(published):
-            try:
-                check_copy_directories(root, path.relative_to(root).parent)
-                current = path.lstat()
-                if (current.st_dev, current.st_ino) == (device, inode):
-                    path.unlink()
-            except (OSError, ValueError):
-                # Preserve the original failure and leave any unverified path alone.
-                pass
-        raise
-    return len(actions)
 
 
 def install_skills(archive, checksum, revision, client, scope_root, *, managed_current=None, apply=False):
@@ -554,10 +470,9 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
         raise ValueError("the selected client scope root must be a directory")
     layout = SKILL_ROOTS[client]
     destination = root / layout
+    actions = []
 
-    if managed_current is None:
-        changes = install_copied_skills(root, layout, files, apply=apply)
-    else:
+    if managed_current is not None:
         current = Path(os.path.abspath(managed_current))
         generation = current.resolve(strict=True)
         if not generation_matches(generation, revision):
@@ -569,36 +484,63 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
             if path_kind(installed) != "file" or installed.read_bytes() != body:
                 raise ValueError("managed generation differs from the verified bundle: " + str(relative))
 
-        actions = []
-        for skill in OPERATIONAL_SKILLS:
-            entry = destination / skill
-            check_parents(root, layout / skill)
-            kind = path_kind(entry)
+    for skill in OPERATIONAL_SKILLS:
+        entry = destination / skill
+        check_parents(root, layout / skill)
+        kind = path_kind(entry)
+        if managed_current is not None:
             target = current / "skills" / skill
             if kind == "link":
                 previous_target = skill_link_target(entry)
                 if not existing_managed_link(entry, current, target=previous_target):
                     raise ValueError("managed skill destination is occupied: " + str(entry))
                 if previous_target != target:
-                    actions.append((entry, target, previous_target))
+                    actions.append(("link", entry, (target, previous_target)))
             elif kind == "missing":
-                actions.append((entry, target, None))
+                actions.append(("link", entry, (target, None)))
             else:
                 raise ValueError("managed skill destination is occupied: " + str(entry))
-
-        for path, target, previous_target in actions:
-            print(f"link {path}")
-            if not apply:
+            continue
+        if kind not in {"missing", "directory"}:
+            raise ValueError("skill destination is occupied: " + str(entry))
+        manifest = entry / "SKILL.md"
+        has_installed_manifest = path_kind(manifest) == "file"
+        if has_installed_manifest:
+            if not installed_manifest_matches(manifest.read_text(encoding="utf-8"), skill):
+                raise ValueError("skill manifest belongs to a different skill: " + str(manifest))
+        for relative, body in files.items():
+            if relative.parts[0] != skill:
                 continue
-            check_parents(root, path.relative_to(root))
-            path.parent.mkdir(parents=True, exist_ok=True)
+            check_parents(root, layout / relative)
+            path = destination / relative
+            kind = path_kind(path)
+            if kind not in {"missing", "file"}:
+                raise ValueError("skill file destination is occupied: " + str(path))
+            if kind == "file":
+                if path.read_bytes() == body:
+                    continue
+                if not has_installed_manifest:
+                    raise ValueError("existing skill file has no matching installed manifest: " + str(path))
+            actions.append(("copy", path, body))
+
+    for action, path, payload in actions:
+        if action == "link" or path.name == "SKILL.md":
+            print(f"{action} {path}")
+        if not apply:
+            continue
+        check_parents(root, path.relative_to(root))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if action == "link":
+            target, previous_target = payload
             if current.resolve(strict=True) != generation:
                 raise ValueError("managed current generation changed during installation")
             if previous_target is None:
                 path.symlink_to(target, target_is_directory=True)
                 continue
-            with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
-                replacement = Path(work) / path.name
+        # Replace one checked entry atomically. Leave unrelated paths alone.
+        with tempfile.TemporaryDirectory(prefix=".firecontroller-skill-", dir=path.parent) as work:
+            replacement = Path(work) / path.name
+            if action == "link":
                 replacement.symlink_to(target, target_is_directory=True)
                 if current.resolve(strict=True) != generation:
                     raise ValueError("managed current generation changed during installation")
@@ -606,11 +548,14 @@ def install_skills(archive, checksum, revision, client, scope_root, *, managed_c
                         or skill_link_target(path) != previous_target
                         or not existing_managed_link(path, current, target=previous_target)):
                     raise ValueError("managed skill destination changed: " + str(path))
-                os.replace(replacement, path)
-        if current.resolve(strict=True) != generation:
-            raise ValueError("managed current generation changed during installation")
-        changes = len(actions)
-    print(f"{'installed' if apply else 'planned'} {changes} changes for {revision} in {destination}")
+            else:
+                if path_kind(path) not in {"missing", "file"}:
+                    raise ValueError("skill file destination changed: " + str(path))
+                replacement.write_bytes(payload)
+            os.replace(replacement, path)
+    if managed_current is not None and current.resolve(strict=True) != generation:
+        raise ValueError("managed current generation changed during installation")
+    print(f"{'installed' if apply else 'planned'} {len(actions)} changes for {revision} in {destination}")
 
 
 PLUGIN = "firecontroller"
@@ -815,7 +760,8 @@ def account_plugin_archive(revision, base_manifest, output, *, published_source=
     # Match the name rule of the portable manifest schema emitted below.
     if len(name) > 64 or not re.fullmatch(r"(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", name):
         raise ValueError("existing account plugin name does not satisfy Agent Plugins 1.0.0")
-    if "skills" in base and base["skills"] != "./skills/":
+    # Plugin Creator writes "./skills" without the slash: the same folder.
+    if "skills" in base and base["skills"] not in ("./skills/", "./skills"):
         raise ValueError("account overlay cannot preserve a non-default skills path")
     if "mcpServers" in base:
         raise ValueError("account overlay cannot preserve legacy mcpServers in portable mcp.json")
@@ -928,6 +874,21 @@ def build_plugin_command(arguments):
         parser.exit(1, f"build-plugin: {error}\n")
 
 
+def server_bundles_command(arguments):
+    parser = argparse.ArgumentParser(
+        prog="package-clients.py build-server-bundles",
+        description="Build the client bundles and manifest a service image offers, in a new output directory.",
+    )
+    parser.add_argument("--source", required=True, help="full source revision")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--platforms", nargs="+", default=SERVER_BUNDLE_PLATFORMS, help="default: %(default)s")
+    parsed = parser.parse_args(arguments)
+    try:
+        build_server_bundles(parsed.source, parsed.output, parsed.platforms)
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
+        parser.exit(1, f"build-server-bundles: {error}\n")
+
+
 def install_skill_command(arguments):
     parser = argparse.ArgumentParser(
         prog="package-clients.py install-skills",
@@ -951,6 +912,8 @@ def install_skill_command(arguments):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["install-skills"]:
         install_skill_command(sys.argv[2:])
+    elif sys.argv[1:2] == ["build-server-bundles"]:
+        server_bundles_command(sys.argv[2:])
     elif sys.argv[1:2] == ["build-plugin"]:
         build_plugin_command(sys.argv[2:])
     elif sys.argv[1:2] == ["account-plugin-archive"]:

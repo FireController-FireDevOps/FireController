@@ -3,7 +3,10 @@ package webui
 
 import (
 	"bytes"
+	"compress/gzip"
+	"context"
 	"embed"
+	"html"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -17,19 +20,21 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 )
 
-// Keep the placeholder embeddable when the browser has not been built.
+// all: keeps the tracked .gitkeep embeddable so a checkout without a browser
+// build still compiles; the UI then answers 503 browser_unavailable.
 //
 //go:embed all:assets
 var assets embed.FS
 
 const contentSecurityPolicy = "default-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
-var healthIssueRoute = regexp.MustCompile(`^health_issue_[0-9a-f]{32}$`)
-
 var bundledHash = regexp.MustCompile(`-[A-Za-z0-9_-]{8}\.[a-z0-9]+$`)
 
+// PageText names the project published at an address, for link previews.
+type PageText func(ctx context.Context, address string) (title, description string, ok bool)
+
 // Handler serves the compiled browser without access to the host filesystem.
-func Handler(acceptsOAuthHost func(string) bool) http.Handler {
+func Handler(text PageText) http.Handler {
 	files, err := fs.Sub(assets, "assets")
 	if err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,10 +42,11 @@ func Handler(acceptsOAuthHost func(string) bool) http.Handler {
 			writeError(w, r, "browser_unavailable", "The browser build is unavailable.", http.StatusServiceUnavailable)
 		})
 	}
-	return handlerFS(files, acceptsOAuthHost)
+	return handlerFS(files, text)
 }
 
-func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
+func handlerFS(files fs.FS, text PageText) http.Handler {
+	compressed := compressAssets(files)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
 		path := r.URL.Path
@@ -53,15 +59,18 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 			writeError(w, r, "method_not_allowed", "Use GET or HEAD for browser resources.", http.StatusMethodNotAllowed)
 			return
 		}
+		name, contentType, cache := "", "", "no-store"
 		if path == "/browser-build.json" {
 			serveBrowserBuild(w, r, files)
 			return
 		}
-		name, contentType, cache := "", "", "no-store"
 		if uiRoute(path) {
 			name, contentType = "index.html", "text/html; charset=utf-8"
 		} else if path == "/third-party-licenses.txt" {
 			name, contentType = "third-party-licenses.txt", "text/plain; charset=utf-8"
+		} else if path == "/notifications.js" {
+			// At the root, because a background script only covers the pages below it.
+			name, contentType = "notifications.js", "text/javascript; charset=utf-8"
 		} else if path == "/assets/site.webmanifest" {
 			name, contentType = "assets/site.webmanifest", "application/manifest+json"
 		} else if strings.HasPrefix(path, "/assets/") {
@@ -75,17 +84,32 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 			writeError(w, r, "not_found", "This browser resource is unavailable.", http.StatusNotFound)
 			return
 		}
-		data, err := fs.ReadFile(files, name)
-		if err != nil {
-			if name == "index.html" {
-				writeError(w, r, "browser_unavailable", "The browser build is unavailable.", http.StatusServiceUnavailable)
-			} else {
-				writeError(w, r, "not_found", "This browser resource is unavailable.", http.StatusNotFound)
-			}
-			return
+		variant := compressed[name]
+		accepted := r.Header.Values("Accept-Encoding")
+		if variant.gzip != nil || variant.brotli != nil {
+			w.Header().Add("Vary", "Accept-Encoding")
 		}
-		if name == "index.html" && acceptsOAuthHost != nil && acceptsOAuthHost(r.Host) {
-			data = bytes.Replace(data, []byte("</head>"), []byte(`<meta name="firecontroller-connected-apps" content="enabled"></head>`), 1)
+		var data []byte
+		if variant.brotli != nil && core.AcceptsBrotli(accepted) {
+			data = variant.brotli
+			w.Header().Set("Content-Encoding", "br")
+		} else if variant.gzip != nil && core.AcceptsGzip(accepted) {
+			data = variant.gzip
+			w.Header().Set("Content-Encoding", "gzip")
+		} else {
+			var err error
+			data, err = fs.ReadFile(files, name)
+			if err != nil {
+				if name == "index.html" {
+					writeError(w, r, "browser_unavailable", "The browser build is unavailable.", http.StatusServiceUnavailable)
+				} else {
+					writeError(w, r, "not_found", "This browser resource is unavailable.", http.StatusNotFound)
+				}
+				return
+			}
+		}
+		if name == "index.html" {
+			data = withPageText(r, data, text)
 		}
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", cache)
@@ -95,6 +119,73 @@ func handlerFS(files fs.FS, acceptsOAuthHost func(string) bool) http.Handler {
 			_, _ = w.Write(data)
 		}
 	})
+}
+
+const (
+	serviceName        = "FireController"
+	serviceDescription = "See what your AI agents are doing, and what needs you."
+	pageTitle          = "<title>" + serviceName + "</title>"
+)
+
+// withPageText gives the page the title and description other apps show for a
+// shared link. Only a published project's own address names the project; every
+// other page, an unpublished project's included, says the same general text.
+func withPageText(r *http.Request, page []byte, text PageText) []byte {
+	title, description := serviceName, serviceDescription
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if text != nil && len(parts) == 2 && (parts[0] == "projects" || parts[0] == "public") {
+		if name, line, ok := text(r.Context(), parts[1]); ok {
+			title, description = name, line
+		}
+	}
+	title, description = html.EscapeString(title), html.EscapeString(description)
+	return bytes.Replace(page, []byte(pageTitle), []byte("<title>"+title+"</title>"+
+		`<meta name="description" content="`+description+`" />`+
+		`<meta property="og:type" content="website" />`+
+		`<meta property="og:site_name" content="`+serviceName+`" />`+
+		`<meta property="og:title" content="`+title+`" />`+
+		`<meta property="og:description" content="`+description+`" />`+
+		`<meta name="twitter:card" content="summary" />`), 1)
+}
+
+// The public build emits its bundles directly in assets. Only retain useful
+// variants of existing immutable JS/CSS; never compress request-derived data.
+//
+// The build adds Brotli copies (webapp/scripts/finish-embed.mjs), because Go has
+// no Brotli writer. A build without them is served as gzip.
+type assetVariants struct{ gzip, brotli []byte }
+
+func compressAssets(files fs.FS) map[string]assetVariants {
+	variants := make(map[string]assetVariants)
+	entries, err := fs.ReadDir(files, "assets")
+	if err != nil {
+		return variants
+	}
+	for _, entry := range entries {
+		name := "assets/" + entry.Name()
+		if entry.IsDir() || !bundledHash.MatchString(name) || (!strings.HasSuffix(name, ".js") && !strings.HasSuffix(name, ".css")) {
+			continue
+		}
+		data, err := fs.ReadFile(files, name)
+		if err != nil {
+			continue
+		}
+		var variant assetVariants
+		if brotli, err := fs.ReadFile(files, name+".br"); err == nil && len(brotli) > 0 && len(brotli) < len(data) {
+			variant.brotli = brotli
+		}
+		var buf bytes.Buffer
+		writer := gzip.NewWriter(&buf)
+		_, writeErr := writer.Write(data)
+		closeErr := writer.Close()
+		if writeErr == nil && closeErr == nil && buf.Len() < len(data) {
+			variant.gzip = buf.Bytes()
+		}
+		if variant.gzip != nil || variant.brotli != nil {
+			variants[name] = variant
+		}
+	}
+	return variants
 }
 
 func securityHeaders(w http.ResponseWriter) {
@@ -135,11 +226,6 @@ func safePath(r *http.Request) bool {
 		if segment == "" || segment[0] == '.' {
 			return false
 		}
-		if i == 1 && segments[0] == "projects" && uiRoute(path) {
-			// Known browser routes accept the same bounded project identity
-			// as the browser session. Other segments and assets stay ASCII.
-			continue
-		}
 		for _, ch := range segment {
 			if !asciiID(ch) && ch != '.' {
 				return false
@@ -159,7 +245,10 @@ func reservedPath(path string) bool {
 }
 
 func uiRoute(path string) bool {
-	if path == "/" || path == "/oauth/authorize" || path == "/oauth/apps" {
+	if path == "/" {
+		return true
+	}
+	if path == "/oauth/authorize" || path == "/oauth/apps" {
 		return true
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
@@ -171,22 +260,38 @@ func uiRoute(path string) bool {
 			revision, err := strconv.ParseInt(parts[3], 10, 64)
 			return err == nil && revision > 0 && strconv.FormatInt(revision, 10) == parts[3]
 		}
+		// The pages a visitor can have. The rest need a sign-in, at /projects/.
+		switch parts[2] {
+		case "project", "changes", "jobs":
+			return len(parts) == 3
+		case "workers":
+			return len(parts) == 3 || len(parts) == 4 && validID(parts[3])
+		case "reviews":
+			return uiRoute("/projects/" + strings.Join(parts[1:], "/"))
+		}
 		return false
 	}
-	if len(parts) < 2 || parts[0] != "projects" || !core.ValidRetainedProjectID(parts[1]) {
+	if len(parts) < 2 || parts[0] != "projects" || !validID(parts[1]) {
 		return false
 	}
 	if len(parts) == 2 {
 		return true
 	}
 	if len(parts) == 3 {
-		return parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "reviews" || parts[2] == "map" || parts[2] == "notes" || parts[2] == "health" || parts[2] == "settings" || parts[2] == "search" || parts[2] == "changes"
+		return parts[2] == "project" || parts[2] == "changes" || parts[2] == "search" || parts[2] == "jobs" || parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "reviews" || parts[2] == "map" || parts[2] == "notes" || parts[2] == "health" || parts[2] == "settings"
+	}
+	if len(parts) == 5 && parts[2] == "published" && parts[3] == "history" {
+		revision, err := strconv.ParseInt(parts[4], 10, 64)
+		return err == nil && revision > 0 && strconv.FormatInt(revision, 10) == parts[4]
+	}
+	if len(parts) == 4 && parts[2] == "reviews" && parts[3] == "history" {
+		return true
 	}
 	if len(parts) == 6 && parts[2] == "notes" && validID(parts[3]) && parts[4] == "history" {
 		revision, err := strconv.ParseInt(parts[5], 10, 64)
 		return err == nil && revision > 0 && strconv.FormatInt(revision, 10) == parts[5]
 	}
-	if parts[2] == "map" && len(parts) >= 5 && parts[3] == "entries" && validID(parts[4]) {
+	if (parts[2] == "map" || parts[2] == "project") && len(parts) >= 5 && parts[3] == "entries" && validID(parts[4]) {
 		if len(parts) == 5 {
 			return true
 		}
@@ -204,13 +309,10 @@ func uiRoute(path string) bool {
 			return err == nil && number > 0 && strconv.FormatInt(number, 10) == parts[4]
 		}
 	}
-	if len(parts) == 4 && parts[2] == "health" {
-		return healthIssueRoute.MatchString(parts[3])
-	}
 	if len(parts) == 4 && parts[2] == "jobs" {
 		return validJobID(parts[3])
 	}
-	return len(parts) == 4 && (parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "notes") && validID(parts[3])
+	return len(parts) == 4 && (parts[2] == "inbox" || parts[2] == "workers" || parts[2] == "notes" || parts[2] == "health") && validID(parts[3])
 }
 
 // Match the service's retained job primary-ID contract, not other UI resource IDs.

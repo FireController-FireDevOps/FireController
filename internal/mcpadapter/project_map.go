@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"strconv"
-	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -24,7 +22,7 @@ type projectMapToolCall struct {
 
 func projectMapTool(name string) bool {
 	switch name {
-	case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+	case "map_overview_read", "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 		return true
 	}
 	return false
@@ -32,81 +30,6 @@ func projectMapTool(name string) bool {
 func projectMapWrite(name string) bool {
 	return name == "map_entry_create" || name == "map_entry_replace" || name == "map_entry_update" || name == "job_workstream_replace"
 }
-
-// MCP advertises a mathematical JSON Schema integer, whereas the HTTP
-// client uses an int64 wire token. Normalize only this already validated
-// JSON number, preserving exactness and never expanding a large exponent.
-func canonicalProjectMapPosition(raw json.RawMessage) (json.RawMessage, bool) {
-	value, ok := exactProjectMapInteger(raw, 1000000)
-	if !ok {
-		return nil, false
-	}
-	return json.RawMessage(strconv.FormatInt(value, 10)), true
-}
-
-func exactProjectMapInteger(raw json.RawMessage, maximum int64) (int64, bool) {
-	token := string(bytes.TrimSpace(raw))
-	if token == "" || (token[0] != '-' && (token[0] < '0' || token[0] > '9')) {
-		return 0, false
-	}
-	mantissa, negative := strings.CutPrefix(token, "-")
-	var exponentText string
-	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
-		mantissa, exponentText = mantissa[:i], mantissa[i+1:]
-	}
-	before, fraction, _ := strings.Cut(mantissa, ".")
-	digits := strings.TrimLeft(before+fraction, "0")
-	if digits == "" {
-		return 0, true
-	}
-	if negative {
-		return 0, false
-	}
-	var exponent int64
-	if exponentText != "" {
-		var err error
-		exponent, err = strconv.ParseInt(exponentText, 10, 32)
-		if err != nil {
-			return 0, false
-		}
-	}
-	whole := strings.TrimRight(digits, "0")
-	padding := exponent - int64(len(fraction)) + int64(len(digits)-len(whole))
-	// The output never exceeds the digit count of int64, even if there
-	// are many exponent digits in the bounded request.
-	if padding < 0 || int64(len(whole))+padding > 19 {
-		return 0, false
-	}
-	value, err := strconv.ParseInt(whole+strings.Repeat("0", int(padding)), 10, 64)
-	return value, err == nil && value <= maximum
-}
-
-// The caller has already validated JSON syntax and duplicate object keys.
-func canonicalizeMapPositionField(raw json.RawMessage) (json.RawMessage, bool) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return nil, false
-	}
-	position, present := fields["position"]
-	if !present {
-		return raw, true
-	}
-	canonical, valid := canonicalProjectMapPosition(position)
-	if !valid {
-		return nil, false
-	}
-	fields["position"] = canonical
-	// Preserve ordinary literal prose at this intermediate step. The
-	// client still checks the raw and the final canonical encoded bounds.
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(fields); err != nil {
-		return nil, false
-	}
-	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), true
-}
-
 func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 	var args arguments
 	if len(data) == 0 {
@@ -122,6 +45,7 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 	allowed := map[string]bool{}
 	var required []string
 	switch name {
+	case "map_overview_read":
 	case "map_entry_create":
 		required = []string{"idempotency_key", "entry"}
 	case "map_entry_update":
@@ -159,18 +83,18 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 	}
 	var in struct {
-		EntryID          string          `json:"entry_id"`
-		JobID            string          `json:"job_id"`
-		Key              string          `json:"idempotency_key"`
-		Entry            json.RawMessage `json:"entry"`
-		Changes          json.RawMessage `json:"changes"`
-		ExpectedRevision json.RawMessage `json:"expected_revision"`
-		Revision         json.RawMessage `json:"revision"`
-		WorkstreamID     *string         `json:"workstream_id"`
-		Kind             *string         `json:"kind"`
-		Archived         *bool           `json:"archived"`
-		Limit            json.RawMessage `json:"limit"`
-		Cursor           *string         `json:"cursor"`
+		EntryID          string                     `json:"entry_id"`
+		JobID            string                     `json:"job_id"`
+		Key              string                     `json:"idempotency_key"`
+		Entry            *client.ProjectMapEditable `json:"entry"`
+		Changes          json.RawMessage            `json:"changes"`
+		ExpectedRevision *int64                     `json:"expected_revision"`
+		Revision         *int64                     `json:"revision"`
+		WorkstreamID     *string                    `json:"workstream_id"`
+		Kind             *string                    `json:"kind"`
+		Archived         *bool                      `json:"archived"`
+		Limit            *int                       `json:"limit"`
+		Cursor           *string                    `json:"cursor"`
 	}
 	if strictjson.Decode(data, &in) != nil {
 		return args, invalidArguments()
@@ -193,10 +117,6 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		return args, invalidArguments()
 	}
 	if raw, ok := fields["entry"]; ok {
-		raw, valid := canonicalizeMapPositionField(raw)
-		if !valid {
-			return args, invalidArguments()
-		}
 		var err error
 		m.entry, err = client.DecodeProjectMapEditable(raw)
 		if err != nil {
@@ -204,25 +124,14 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 	}
 	if name == "map_entry_update" {
-		if len(in.Changes) > 64<<10 {
-			return args, invalidArguments()
-		}
-		raw, valid := canonicalizeMapPositionField(in.Changes)
-		if !valid {
-			return args, invalidArguments()
-		}
 		var err error
-		m.changes, err = client.DecodeProjectMapChanges(raw)
+		m.changes, err = client.DecodeProjectMapChanges(in.Changes)
 		if err != nil {
 			return args, invalidArguments()
 		}
 	}
 	if in.ExpectedRevision != nil {
-		var valid bool
-		m.revision, valid = exactProjectMapInteger(in.ExpectedRevision, math.MaxInt64-1)
-		if !valid {
-			return args, invalidArguments()
-		}
+		m.revision = *in.ExpectedRevision
 	}
 	if name == "map_entry_update" && client.ValidateUpdateProjectMapEntryRequest(client.UpdateProjectMapEntryRequest{ExpectedRevision: m.revision, Changes: m.changes}) != nil {
 		return args, invalidArguments()
@@ -237,11 +146,10 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		}
 	}
 	if in.Revision != nil {
-		revision, valid := exactProjectMapInteger(in.Revision, math.MaxInt64)
-		if !valid || revision < 1 {
+		if *in.Revision < 1 {
 			return args, invalidArguments()
 		}
-		m.revision = revision
+		m.revision = *in.Revision
 	}
 	if in.Kind != nil {
 		if *in.Kind != "workstream" && *in.Kind != "return_point" && *in.Kind != "section" {
@@ -253,11 +161,10 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		m.filter.Archived = *in.Archived
 	}
 	if in.Limit != nil {
-		limit, valid := exactProjectMapInteger(in.Limit, 100)
-		if !valid || limit < 1 {
+		if *in.Limit < 1 || *in.Limit > 100 {
 			return args, invalidArguments()
 		}
-		m.page.Limit = int(limit)
+		m.page.Limit = *in.Limit
 	}
 	if in.Cursor != nil {
 		if !validEventCursor(*in.Cursor) {
@@ -269,6 +176,8 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 }
 func executeProjectMapTool(ctx context.Context, c *client.Client, m *projectMapToolCall) (any, error) {
 	switch m.name {
+	case "map_overview_read":
+		return c.ProjectMapOverview(ctx)
 	case "map_entry_create":
 		return c.CreateProjectMapEntry(ctx, m.key, m.entry)
 	case "map_entry_update":
@@ -304,18 +213,35 @@ func projectMapDefinitions() []definition {
 	revision := map[string]any{"type": "integer", "minimum": 1, "maximum": int64(math.MaxInt64 - 1)}
 	phase := object(map[string]any{"id": map[string]any{"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"}, "name": text(160), "state": text(240), "archived": map[string]any{"type": "boolean"}}, "id", "name")
 	link := object(map[string]any{"label": text(120), "url": text(2048)}, "label", "url")
-	entry := object(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"workstream", "return_point", "section"}, "description": "A section has empty where, next, trigger and phases. A return point may use a nonempty trigger."}, "title": text(240), "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}, "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": []string{"array", "null"}, "items": phase, "maxItems": 64}, "links": map[string]any{"type": []string{"array", "null"}, "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}}, "kind", "title")
-	changes := object(map[string]any{"title": text(240), "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": "array", "items": phase, "maxItems": 64}, "links": map[string]any{"type": "array", "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}, "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}})
+	entry := object(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"workstream", "return_point", "section"}}, "title": text(240), "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": []string{"array", "null"}, "items": phase, "maxItems": 64}, "links": map[string]any{"type": []string{"array", "null"}, "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}, "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}, "placement": map[string]any{"type": "string", "enum": []string{"", "goal", "area", "piece"}}}, "kind", "title")
+	changes := object(map[string]any{"title": text(240), "description": text(8192), "state": text(240), "where": text(8192), "next": text(8192), "trigger": text(8192), "phases": map[string]any{"type": "array", "items": phase, "maxItems": 64}, "links": map[string]any{"type": "array", "items": link, "maxItems": 12}, "archived": map[string]any{"type": "boolean"}, "position": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000}, "placement": map[string]any{"type": "string", "enum": []string{"", "goal", "area", "piece"}}})
 	changes["minProperties"] = 1
+	// Explain optional editorial fields where agents discover their schemas.
+	// Keep each description short; detailed workflow guidance stays in the skill.
+	for _, schema := range []map[string]any{entry, changes} {
+		properties := schema["properties"].(map[string]any)
+		for name, description := range map[string]string{
+			"description": "Optional purpose and high-level context; detailed execution belongs in linked jobs.",
+			"state":       "Optional short project-level state; omit when narrative or phases already suffice.",
+			"where":       "Optional current high-level position; omit facts already covered by description or linked jobs.",
+			"next":        "Optional next project milestone; avoid copying job steps or checklist text.",
+			"trigger":     "Optional return-point reconsideration condition; actionable reminders belong in notes or jobs.",
+			"placement":   "Shows a workstream at the top of the Project page. goal: where the project is heading, one per project. piece: a big piece of work. area: a part of the project and how far along it is. Phase states are then fixed: done, now, next or later for a goal or piece, with an optional short note after \": \"; not started, partly built, proven or finished for an area. state shows as a label, such as Draft.",
+			"phases":      "Optional named milestones; operational steps belong in job checklists. Retain existing phase IDs.",
+		} {
+			properties[name].(map[string]any)["description"] = description
+		}
+	}
 	pages := func(extra map[string]any) map[string]any {
 		extra["limit"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 100}
 		extra["cursor"] = map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}
 		return extra
 	}
 	return []definition{
-		{"map_entry_create", "Create one project-scoped workstream, return point or section. Entry is editable plain text, at most 64 KiB encoded; kind/title are required and omitted optional fields default empty. No provider work. Retain the exact key and request after an uncertain result.", object(map[string]any{"idempotency_key": id, "entry": entry}, "idempotency_key", "entry")},
-		{"map_entry_replace", "Replace the complete editable map entry using its expected revision; omitted optional fields clear/default. Carry the current position to preserve it. Keep every previously introduced phase ID, optionally archived. Does not change job status or provider state. Retain the exact key/request after uncertainty.", object(map[string]any{"idempotency_key": id, "entry_id": id, "expected_revision": revision, "entry": entry}, "idempotency_key", "entry_id", "expected_revision", "entry")},
+		{"map_entry_create", "Create one project-scoped entry. Prefer a narrative section with title/description; use workstream metadata only for distinct milestones, without duplicating job logs. Prose supports safe browser Markdown; position selects editorial order. Entry is bounded text, at most 64 KiB encoded; kind/title are required and omitted optional fields default empty. No provider work. Retain the exact key and request after an uncertain result.", object(map[string]any{"idempotency_key": id, "entry": entry}, "idempotency_key", "entry")},
 		{"map_entry_update", "Update only selected editable fields using the expected revision; omitted fields are preserved atomically. Explicit empty values clear where valid; kind is immutable, null is refused and phase arrays must retain every existing phase ID. No provider work or automatic publication. Retain exact key/request after uncertainty.", object(map[string]any{"idempotency_key": id, "entry_id": id, "expected_revision": revision, "changes": changes}, "idempotency_key", "entry_id", "expected_revision", "changes")},
+		{"map_entry_replace", "Replace the complete editable map entry using its expected revision; omitted optional fields clear/default. Keep every previously introduced phase ID, optionally archived. Does not change job status or provider state. Retain the exact key/request after uncertainty.", object(map[string]any{"idempotency_key": id, "entry_id": id, "expected_revision": revision, "entry": entry}, "idempotency_key", "entry_id", "expected_revision", "entry")},
+		{"map_overview_read", "Read the top of the Project page: its goal, big pieces of work and areas, when they last changed, active jobs and merged pull request counts. The counts come from GitHub about once an hour; pulls is missing until the first answer, so read again a little later. Change the handwritten parts with map_entry_update.", object(map[string]any{})},
 		{"map_entry_list", "Read one compact map-entry page, default 25 active entries. Optional exact kind/archived filters; no bodies, automatic pagination or provider reads.", object(pages(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"workstream", "return_point", "section"}}, "archived": map[string]any{"type": "boolean"}}))},
 		{"map_entry_read", "Read one complete current map entry in the bound project.", object(map[string]any{"entry_id": id}, "entry_id")},
 		{"map_entry_history", "Read one newest-first compact map revision page, default 25; select full historical content explicitly.", object(pages(map[string]any{"entry_id": id}), "entry_id")},

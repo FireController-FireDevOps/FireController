@@ -1,16 +1,18 @@
-import { ReviewRunsView } from './App';
-import { ReviewRunView } from './App';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './api';
+import { findingSourceAnchor } from './review-finding-display';
 import {
   InlineReviewFindings,
   ReviewHistoryGroups,
   ReviewHistoryRow,
+  ReviewRunsView,
   ReviewAcceptedCounts,
+  ReviewRunView,
   reviewDuration,
+  startedAheadText,
 } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewRunDetail, ReviewRunSummary } from './types';
@@ -66,7 +68,13 @@ const detail = (value: ReviewRunSummary): ReviewRunDetail => ({
 });
 function markup(
   node: React.ReactNode,
-  seed?: { value: ReviewRunDetail; error?: ApiError; selectedKey?: readonly string[]; runView?: boolean },
+  seed?: {
+    value: ReviewRunDetail;
+    error?: ApiError;
+    selectedKey?: readonly string[];
+    runView?: boolean;
+    hash?: string;
+  },
 ) {
   const read = vi.fn();
   const session = {
@@ -99,11 +107,13 @@ function markup(
   }
   try {
     const html = renderToStaticMarkup(
-      <MemoryRouter initialEntries={seed?.runView ? [`/runs/${seed.value.run.id}?snapshot=${snapshot}`] : undefined}>
+      <MemoryRouter
+        initialEntries={
+          seed?.runView ? [`/runs/${seed.value.run.id}?snapshot=${snapshot}${seed.hash ?? ''}`] : undefined
+        }
+      >
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project', ready: true, fail: () => {}, selectWorker: () => {} }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project', fail: () => {} }}>
             {seed?.runView ? (
               <Routes>
                 <Route path="/runs/:runId" element={node} />
@@ -156,10 +166,12 @@ describe('per-PR inline retained review history', () => {
     const value = { ...run('status-row'), finalized, current_accepted: 1, current_pending_fixes: pending, files: 16 };
     const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
     const age = html.slice(html.indexOf('class="review-history-age"'), html.indexOf('class="review-history-counts"'));
-    expect(age).toContain(`>${status}</span> · <time`);
+    expect(age).toContain(`>${status}</span><span class="review-detail-gap">, </span><time`);
     expect(age).toContain('dateTime="2026-10-18T00:00:00Z"');
-    expect(age).toContain('</time> <span class="review-history-duration">· 1m 0s');
-    expect(age).toContain('>· 16 files</span>');
+    expect(age).toContain(
+      '</time><span class="review-detail-gap">, </span><span class="review-history-duration">1m 0s',
+    );
+    expect(age).toContain('>16 files</span>');
     expect(
       markup(<ReviewHistoryRow number={27} run={{ ...value, files: undefined }} snapshot={snapshot} head="head" />),
     ).not.toContain('review-history-files');
@@ -178,9 +190,12 @@ describe('per-PR inline retained review history', () => {
     [undefined, undefined, 'Current fix inventory unavailable'],
   ] as const)('labels current inventory only when both counts are present (%s, %s)', (accepted, pending, title) => {
     const value = { ...run('inventory'), current_accepted: accepted, current_pending_fixes: pending };
-    const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
-    expect(html).toContain(`title="${title}"`);
-    expect(html).not.toContain('undefined currently accepted');
+    const history = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
+    const detailPage = markup(<ReviewRunView />, { value: detail(value), runView: true });
+    for (const html of [history, detailPage]) {
+      expect(html).toContain(`title="${title}"`);
+      expect(html).not.toContain('undefined currently accepted');
+    }
   });
   it('ends the heading line with the stated file count, and shows none when unknown', () => {
     const many = markup(
@@ -188,14 +203,32 @@ describe('per-PR inline retained review history', () => {
     );
     const age = many.slice(many.indexOf('class="review-history-age"'), many.indexOf('class="review-history-counts"'));
     expect(age).toMatch(
-      /review-history-duration">· 1m 0s<\/span> <span class="review-history-files"[^>]*>· 42 files<\/span><\/span>/u,
+      /review-history-duration">1m 0s<\/span><span class="review-detail-gap">, <\/span><span class="review-history-files"[^>]*>42 files<\/span><\/span>/u,
     );
     const one = markup(
       <ReviewHistoryRow number={27} run={{ ...run('file'), files: 1 }} snapshot={snapshot} head="head" />,
     );
-    expect(one).toContain('>· 1 file</span>');
+    expect(one).toContain('>1 file</span>');
     expect(markup(<ReviewHistoryRow number={27} run={run('none')} snapshot={snapshot} head="head" />)).not.toContain(
       'review-history-files',
+    );
+  });
+  it.each([
+    [0, 7, '+0 −7'],
+    [999, 1000, '+999 −1k'],
+    [1299, 12_999, '+1.2k −12k'],
+    [999_999, 1_250_000, '+999k −1.2M'],
+  ])('puts a short line change after the file count: +%i −%i', (additions, deletions, shown) => {
+    const value = { ...run('lines'), files: 33, lines: { additions, deletions } };
+    const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
+    expect(html).toMatch(
+      />33 files<\/span><span class="review-detail-gap">, <\/span><span class="review-history-lines"/u,
+    );
+    expect(html).toContain(`>${shown}</span>`);
+    expect(html).toContain(additions.toLocaleString('en-US'));
+    const { lines: _, ...unknown } = value;
+    expect(markup(<ReviewHistoryRow number={27} run={unknown} snapshot={snapshot} head="head" />)).not.toContain(
+      'review-history-lines',
     );
   });
   it('interleaves channels in supplied chronology and numbers each channel across a partial newest prefix', () => {
@@ -239,7 +272,7 @@ describe('per-PR inline retained review history', () => {
       />,
     );
     const lanes = markup(
-      <ReviewRunsView number={27} snapshot={snapshot} head="head" attempts={[{ source_attempt_id: "synthetic-subagent", channel: "subagent", head_sha: "head", state: "failed", started_at: "", finished_at: "", duration_seconds: null, source_run_id: "", trigger_id: "", provider_review_id: "" }]} expected={1} />,
+      <ReviewRunsView number={27} snapshot={snapshot} head="head" attempts={[]} expected={1} channelTotals={totals} />,
     );
     expect(history).toContain('Subagent #1');
     expect(lanes).toContain('<h4>Subagent Reviews</h4>');
@@ -249,12 +282,12 @@ describe('per-PR inline retained review history', () => {
     const value = {
       ...run('counts'),
       accepted: 4,
-      accepted_severity: { critical: 1, major: 1, minor: 1, trivial: 0, unknown: 1, complete: true },
+      accepted_severity: { major: 2, minor: 1, trivial: 0, unknown: 1, complete: true },
     };
     const html = markup(<ReviewAcceptedCounts run={value} />);
-    for (const text of ['Critical', 'Major / Minor / Trivial', 'severity unknown']) expect(html).toContain(text);
+    for (const text of ['Major / Minor / Trivial', 'severity unknown']) expect(html).toContain(text);
     expect(html).toContain('4 accepted · Major / Minor / Trivial');
-    expect(html).toContain('Accepted: <strong>1/1/0</strong>');
+    expect(html).toContain('Accepted: <strong>2/1/0</strong>');
     expect(html).not.toContain('review-severity-high');
     const incomplete = markup(
       <ReviewAcceptedCounts run={{ ...value, accepted_severity: { ...value.accepted_severity, complete: false } }} />,
@@ -269,7 +302,7 @@ describe('per-PR inline retained review history', () => {
       accepted: 1,
       current_accepted: 0,
       current_pending_fixes: 0,
-      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
     };
     const counts = markup(<ReviewAcceptedCounts run={value} />);
     expect(counts).toContain('Accepted: <strong>0</strong>');
@@ -286,29 +319,31 @@ describe('per-PR inline retained review history', () => {
       routed: 0,
       current_accepted: 2,
       current_routed: 1,
-      accepted_severity: { critical: 0, major: 1, minor: 2, trivial: 0, unknown: 0, complete: true },
-      current_accepted_severity: { critical: 0, major: 0, minor: 2, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 2, trivial: 0, unknown: 0, complete: true },
+      current_accepted_severity: { major: 0, minor: 2, trivial: 0, unknown: 0, complete: true },
     };
     const row = markup(<ReviewHistoryRow number={27} run={routedLater} snapshot={snapshot} head="head" />);
     expect(row).toContain('Accepted: <strong>0/2/0</strong>');
     expect(row).toContain('(was 3)');
     expect(row).toContain('Routed: <strong>1</strong>');
-    expect(markup(<ReviewRunView />, { value: detail(routedLater), runView: true })).toContain(
-      'Accepted: 2 (was 3) · Routed: 1',
+    expect(markup(<ReviewRunView />, { value: detail(routedLater), runView: true })).toMatch(
+      />Accepted: <strong>2<\/strong> \(was 3\)<\/span>.*Routed: <strong>1<\/strong>/u,
     );
   });
   it('uses complete current accepted severities without a count-change annotation', () => {
     const value = {
       ...run('reclassified'),
       current_accepted: 1,
-      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
-      current_accepted_severity: { critical: 0, major: 0, minor: 1, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+      current_accepted_severity: { major: 0, minor: 1, trivial: 0, unknown: 0, complete: true },
     };
     const html = markup(<ReviewAcceptedCounts run={value} />);
     expect(html).toContain('Accepted: <strong>0/1/0</strong>');
     expect(html).not.toContain('(was 1)');
     const fallback = markup(
-      <ReviewAcceptedCounts run={{ ...value, current_accepted_severity: { ...value.current_accepted_severity, complete: false } }} />,
+      <ReviewAcceptedCounts
+        run={{ ...value, current_accepted_severity: { ...value.current_accepted_severity, complete: false } }}
+      />,
     );
     expect(fallback).toContain('Accepted: <strong>1</strong>');
     expect(fallback).not.toContain('1/0/0');
@@ -320,7 +355,7 @@ describe('per-PR inline retained review history', () => {
       found: 7,
       accepted: 4,
       routed: 3,
-      accepted_severity: { critical: 1, major: 1, minor: 1, trivial: 0, unknown: 1, complete: true },
+      accepted_severity: { major: 2, minor: 1, trivial: 0, unknown: 1, complete: true },
     };
     const before = JSON.stringify(value);
     const counts = markup(<ReviewAcceptedCounts run={value} />);
@@ -329,24 +364,24 @@ describe('per-PR inline retained review history', () => {
     for (const html of [counts, row]) expect(html).toContain('Accepted: <strong>?</strong>');
     expect(row).toContain('Found: <strong>7</strong>');
     expect(row).toContain('Routed: <strong>?</strong>');
-    expect(page).toContain('Accepted: ? · Routed: ?');
-    expect(page).toContain('7 found');
+    expect(page).toMatch(/Accepted: <strong>\?<\/strong>.*Routed: <strong>\?<\/strong>/u);
+    expect(page).toContain('Found: <strong>7</strong>');
     for (const html of [counts, row, page]) {
-      if (html !== page) expect(html).not.toContain('Counts not finalized');
+      expect(html).not.toContain('Counts not finalized');
       expect(html).not.toContain('4 accepted findings');
       expect(html).not.toContain('Major / Minor / Trivial');
       expect(html).not.toContain('severity unknown');
     }
-    expect(page).toContain('unfinalized source evidence');
-    expect(page).toContain('<h3>Findings</h3>');
+    expect(page).not.toContain('Review warnings');
+    expect(page).toContain('>Findings</h3>');
     expect(page).not.toContain('recorded /');
     expect(JSON.stringify(value)).toBe(before);
     const finalized = { ...value, finalized: true };
     const finalRow = markup(<ReviewHistoryRow number={27} run={finalized} snapshot={snapshot} head="head" />);
     const finalPage = markup(<ReviewRunView />, { value: detail(finalized), runView: true });
-    expect(finalRow).toContain('Accepted: <strong>1/1/0</strong>');
+    expect(finalRow).toContain('Accepted: <strong>2/1/0</strong>');
     expect(finalRow).toContain('Routed: <strong>3</strong>');
-    expect(finalPage).toContain('Accepted: 4 · Routed: 3');
+    expect(finalPage).toMatch(/Accepted: <strong>4<\/strong>.*Routed: <strong>3<\/strong>/u);
     for (const changes of [{ complete: false }, { attributable: false }]) {
       const qualified = markup(<ReviewRunView />, { value: detail({ ...value, ...changes }), runView: true });
       expect(qualified).toContain('This run has incomplete or unattributed source evidence.');
@@ -365,22 +400,68 @@ describe('per-PR inline retained review history', () => {
       accepted: 5,
       routed: 0,
       retained_undecided: 1,
-      accepted_severity: { critical: 1, major: 1, minor: 1, trivial: 1, unknown: 1, complete: true },
+      accepted_severity: { major: 2, minor: 1, trivial: 1, unknown: 1, complete: true },
     };
     const render = (summary: ReviewRunSummary) =>
       markup(<ReviewHistoryRow number={27} run={summary} snapshot={snapshot} head="head" />);
     const pending = render(value);
     expect(pending).toContain('Accepted: <strong>?</strong>');
     expect(pending).toContain('Routed: <strong>?</strong>');
-    expect(pending).toContain('Partial review · 1 undecided');
+    expect(pending).toContain('Partial review<span class="review-detail-gap">, </span>1 undecided');
     const settled = { ...value, finalized: true, retained_undecided: 0 };
     const html = render(settled);
-    expect(html).toContain('Accepted: <strong>1/1/1</strong>');
-    expect(html).toContain('Critical');
+    expect(html).toContain('Accepted: <strong>2/1/1</strong>');
     expect(html).toContain('severity unknown');
     expect(html).toContain('Partial review');
     expect(html).toContain('Routed: <strong>0</strong>');
     expect(render({ ...settled, accepted_severity: undefined })).toContain('Accepted: <strong>5</strong>');
+  });
+  it("opens a review's page with which review it was, how it ended and what it found", () => {
+    const base = detail(run('page'));
+    const value = {
+      ...base,
+      round: 6,
+      run: { ...base.run, found: 3, files: 48, lines: { additions: 3320, deletions: 29 } },
+      findings: (['high', 'low', 'medium'] as const).map((severity, index) => ({
+        ...base.findings[0],
+        source_finding_id: `finding-${index}`,
+        severity,
+      })),
+    };
+    const html = markup(<ReviewRunView />, { value, runView: true });
+    expect(html).toContain('<h2>CodeRabbit CLI #6</h2>');
+    expect(html).toContain('48 files');
+    expect(html).toContain('+3.3k −29');
+    expect(html).toMatch(/Found: <strong>3<\/strong>.*Major: <strong>1<\/strong>.*Minor: <strong>2<\/strong>/u);
+    expect(html).not.toContain('Trivial:');
+    // The explanation of review states belongs to the queue page only.
+    expect(html).not.toContain('Review states');
+    expect(html).not.toContain('Review warnings');
+    // What nobody needs at a glance waits, closed, below the findings.
+    expect(html.indexOf('Run details')).toBeGreaterThan(html.indexOf('review-finding-compact'));
+    expect(html).toContain('<details class="review-guide fold review-run-record"><summary>');
+  });
+  it('puts what to doubt about a review above everything else', () => {
+    const base = detail(run('doubtful', 'hosted'));
+    const page = (changes: Partial<ReviewRunSummary>) =>
+      markup(<ReviewRunView />, { value: { ...base, run: { ...base.run, ...changes } }, runView: true });
+    const failed = page({
+      outcome: 'failed',
+      complete: false,
+      attributable: false,
+      coverage_limits: ['Half was read.'],
+    });
+    for (const text of ['Failed', 'Incomplete record', 'Attribution unconfirmed', 'Half was read.']) {
+      expect(failed).toContain(text);
+      expect(failed.indexOf(text)).toBeLessThan(failed.indexOf('<h2>CodeRabbit Hosted</h2>'));
+    }
+    expect(page({ missing_findings: true })).toContain('Some CodeRabbit findings could not be read.');
+    const none = markup(<ReviewRunView />, {
+      value: { ...base, run: { ...base.run, found: 0, accepted: 0, routed: 0 }, findings: [] },
+      runView: true,
+    });
+    expect(none).toContain('No findings recorded for this run.');
+    expect(none).not.toContain('Found:');
   });
   it('shows review duration only when original timing is known and ordered', () => {
     expect(reviewDuration(run('timed'))).toBe('1m 0s');
@@ -399,7 +480,8 @@ describe('per-PR inline retained review history', () => {
     const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="other-head" />);
     for (const text of ['Incomplete record', 'Attribution unconfirmed', `dateTime="${value.started_at}"`])
       expect(html).toContain(text);
-    expect(html).toContain('Different observed head');
+    // Older rounds always sit on an older commit, so the row does not say so.
+    expect(html).not.toContain('observed head');
     const missing = markup(
       <ReviewHistoryRow number={27} run={{ ...value, started_at: '', head_sha: '' }} snapshot={snapshot} head="head" />,
     );
@@ -452,6 +534,57 @@ describe('per-PR inline retained review history', () => {
     expect(html).not.toContain('<img');
     expect(html).not.toContain('href="javascript:');
   });
+  it('lists findings by severity, then decision, and keeps each link on its own finding', () => {
+    const value = { ...run('ordered'), found: 10, accepted: 7, routed: 1 };
+    const base = detail(value);
+    const findings = (
+      [
+        ['unknown', 'accepted'],
+        ['info', 'accepted'],
+        ['low', 'accepted'],
+        ['medium', 'accepted'],
+        ['high', 'rejected'],
+        ['high', 'deferred'],
+        ['high', 'accepted'],
+        ['high', 'routed'],
+        ['high', 'unadjudicated'],
+        ['unknown', 'accepted', 'high'],
+      ] as const
+    ).map(([severity, disposition, display_severity], index) => ({
+      ...base.findings[0],
+      source_finding_id: `finding-id-${index}`,
+      title: `Title ${index}.`,
+      detail: '',
+      severity,
+      disposition,
+      ...(display_severity && { display_severity }),
+    }));
+    const seed = { value: { ...base, findings } };
+    const order = [8, 7, 6, 9, 5, 4, 2, 3, 1, 0];
+    const titles = (html: string) => [...html.matchAll(/<h4[^>]*>Title (\d+)\./gu)].map((match) => Number(match[1]));
+    expect(titles(markup(<InlineReviewFindings number={27} run={value} snapshot={snapshot} />, seed))).toEqual(order);
+    const page = markup(<ReviewRunView />, { ...seed, runView: true });
+    expect(titles(page)).toEqual(order);
+    for (const position of order)
+      expect(page).toMatch(
+        new RegExp(
+          `id="${findingSourceAnchor(findings[position].source_finding_id)}"><div[^>]*><h4[^>]*>Title ${position}\\.`,
+          'u',
+        ),
+      );
+  });
+  it('reports a missing stable finding without opening another retained finding', () => {
+    const value = detail(run('stable-link'));
+    const present = value.findings[0].source_finding_id;
+    const id = findingSourceAnchor(present);
+    const found = markup(<ReviewRunView />, { value, runView: true, hash: `#${id}` });
+    expect(found).toContain(`id="${id}"`);
+    expect(found).not.toContain('This finding is no longer available');
+    const gone = markup(<ReviewRunView />, { value, runView: true, hash: `#${findingSourceAnchor('gone')}` });
+    expect(gone).toContain('This finding is no longer available in this review run.');
+    expect(gone).toContain(`id="${id}"`);
+  });
+
   it('distinguishes zero findings from an incomplete snapshot with missing finding text', () => {
     const zero = { ...run('zero'), found: 0, accepted: 0, routed: 0 };
     expect(
@@ -502,7 +635,9 @@ describe('per-PR inline retained review history', () => {
       };
       const html = markup(<ReviewHistoryRow number={27} run={value} snapshot={snapshot} head="head" />);
       expect(html).toContain('Found: <strong>3</strong>');
-      expect(html).toContain('Partial review · 3 undecided · Needs adjudication');
+      expect(html).toContain(
+        'Partial review<span class="review-detail-gap">, </span>3 undecided<span class="review-detail-gap">, </span>Needs adjudication',
+      );
       const unknown = markup(
         <ReviewHistoryRow
           number={27}
@@ -514,4 +649,11 @@ describe('per-PR inline retained review history', () => {
       expect(unknown).toContain('Adjudication status unknown');
     },
   );
+});
+
+it('says on the review itself which PRs it started before', () => {
+  expect(startedAheadText([4])).toBe(
+    'This review started before #4, ahead of it in the queue. That PR could not be checked within two minutes, so the free review slot went to this one.',
+  );
+  expect(startedAheadText([4, 7, 9])).toContain('before #4, #7, and #9, ahead of it in the queue. Those PRs could');
 });

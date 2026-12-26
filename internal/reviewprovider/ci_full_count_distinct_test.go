@@ -160,7 +160,7 @@ func TestCIFullCountDistinctMembersEquivalent(t *testing.T) {
 			t.Fatalf("member%d differs: %+v vs %+v", i, row, want[i])
 		}
 	}
-	if calls.Load() != 44 || seqCalls.Load() != 54 || ordinaryCalls.Load() != 56 {
+	if calls.Load() != 40 || seqCalls.Load() != 48 || ordinaryCalls.Load() != 50 {
 		t.Fatal("actual HTTP counts", calls.Load(), seqCalls.Load(), ordinaryCalls.Load())
 	}
 	if got[0].Observation.Results.Checks[0].ID == got[1].Observation.Results.Checks[0].ID || got[0].Observation.Attempts[0].RunID == got[1].Observation.Attempts[0].RunID {

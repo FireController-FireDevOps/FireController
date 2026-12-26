@@ -42,12 +42,12 @@ func hostedObservationsPrunedThrough(ctx context.Context, q rowQuerier, attemptI
 const HostedObservationPruneValidSQL = `(a.state IN ` + hostedTerminalAttemptStates + `
 AND NOT EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id AND h.position<=p.pruned_through)
 AND EXISTS(SELECT 1 FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id AND h.position=p.pruned_through+1)
-AND (SELECT count(*)=max(h.position)-p.pruned_through FROM review_hosted_observations h WHERE h.attempt_id=p.attempt_id)
 AND julianday(p.pruned_at) IS NOT NULL)`
 
 // prunableHostedAttempts selects finished attempts past the cutoff whose PR is
 // closed or merged since before the cutoff, with an observation below the
-// latest, and no Hosted continuation still waiting to start its child.
+// latest, and no retained Hosted continuation referencing the root. Legacy
+// receipts retain their full bounded journal even after a child is assigned.
 const prunableHostedAttempts = `SELECT a.id,a.project_id FROM review_execution_attempts a
 JOIN review_operations o ON o.id=a.operation_id
 WHERE a.id>? AND a.state IN ` + hostedTerminalAttemptStates + `
@@ -58,7 +58,7 @@ AND EXISTS(SELECT 1 FROM review_current_pulls p
  JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
  JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
  WHERE p.project_id=o.project_id AND p.number=o.pull_number AND v.state IN ('closed','merged') AND julianday(s.recorded_at)<julianday(?))
-AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=a.id AND c.child_operation IS NULL)
+AND NOT EXISTS(SELECT 1 FROM review_hosted_continuations c WHERE c.root_attempt=a.id)
 ORDER BY a.id LIMIT ?`
 
 // hostedObservationKeep is the first position an attempt must keep: its
@@ -206,7 +206,20 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 			}
 			return nil
 		}
-		var err error
+		// Find the next eligible attempt on a reader first, so an idle pass
+		// over every attempt never holds the single writer.
+		eligible := true
+		err := store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var id, project string
+			err := tx.QueryRowContext(ctx, prunableHostedAttempts, after, at, at, 1).Scan(&id, &project)
+			if errors.Is(err, sql.ErrNoRows) {
+				eligible, err = false, nil
+			}
+			return err
+		})
+		if err != nil || !eligible {
+			return total, err
+		}
 		if dryRun {
 			err = readTx(ctx, store, run)
 		} else {
@@ -224,6 +237,31 @@ func PruneHostedObservations(ctx context.Context, store *core.Store, cutoff time
 		}
 		after = last
 	}
+}
+
+// PruneReviewInternals runs every raw review internals family in order and
+// returns rows per table, for the maintenance pass.
+func PruneReviewInternals(ctx context.Context, store *core.Store, cutoff time.Time, dryRun bool) (map[string]int64, error) {
+	n, err := PruneHostedObservations(ctx, store, cutoff, dryRun)
+	counts := map[string]int64{"review_hosted_observations": n.Observations, "review_hosted_capture_releases": n.Releases, "events": n.Events}
+	if err != nil {
+		return counts, err
+	}
+	s, err := PruneHeldSelections(ctx, store, cutoff, dryRun)
+	counts["review_selections"], counts["review_automatic_selections"] = s.Selections, s.Automatic
+	counts["events"] += s.Events
+	if err != nil {
+		return counts, err
+	}
+	report := InternalsPruneReport{}
+	err = PruneCheckpointRevisions(ctx, store, cutoff, dryRun, report)
+	if err == nil {
+		err = PruneSourceRefreshes(ctx, store, cutoff, dryRun, report)
+	}
+	for table, n := range report {
+		counts[table] += n
+	}
+	return counts, err
 }
 
 func readTx(ctx context.Context, store *core.Store, run func(context.Context, *sql.Tx) error) error {

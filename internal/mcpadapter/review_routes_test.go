@@ -97,6 +97,28 @@ func TestReviewRoutesMCPActualPublicLostResponseRecoveryAndReceiverProof(t *test
 	if !page.Items[0].HasFix || page.Items[0].Disposition != "accepted" {
 		t.Fatal("compact route summary lost effective receiver proof")
 	}
+	// An entry has no finding behind it, and the service sends it alone.
+	decodeResult(t, call(t, session, "review_route_create", map[string]any{"idempotency_key": "entry-once", "title": "Known gap", "detail": "What is missing", "origin_pull_number": 2, "target_pull_number": 0, "reason": "No pull request owns it yet"}), &control)
+	entryID := control.ID
+	readEntry := func() client.ReviewRouteEntry {
+		t.Helper()
+		result := call(t, session, "review_route_read", map[string]any{"route_id": entryID})
+		var read client.ReviewRouteDetail
+		decodeResult(t, result, &read)
+		data, _ := json.Marshal(result.StructuredContent)
+		if read.Entry == nil || strings.Contains(string(data), "source_finding") {
+			t.Fatal("entry not readable on its own", string(data))
+		}
+		return *read.Entry
+	}
+	if entry := readEntry(); entry.Title != "Known gap" || entry.OriginPullNumber != 2 || entry.Revision != 1 || entry.Disposition != "unadjudicated" {
+		t.Fatal("undecided entry", entry)
+	}
+	decodeResult(t, call(t, session, "review_route_decide", map[string]any{"route_id": entryID, "idempotency_key": "entry-accept", "expected_revision": 1, "disposition": "accepted", "reason": "Confirmed"}), &control)
+	decodeResult(t, call(t, session, "review_route_fix", map[string]any{"route_id": entryID, "idempotency_key": "entry-fix", "expected_revision": 2, "expected_sha": "", "fix_sha": strings.Repeat("e", 40), "proof_note": "Fixed"}), &control)
+	if entry := readEntry(); entry.Revision != 3 || entry.FixSHA != strings.Repeat("e", 40) {
+		t.Fatal("fixed entry", entry)
+	}
 	if f.providers.Load() != providers {
 		t.Fatal("routing invoked provider")
 	}
@@ -118,6 +140,19 @@ func TestReviewRoutesMCPDiscoveryAndInvalidBeforeCredentials(t *testing.T) {
 		shape, ok := want[tool.Name]
 		if !ok {
 			continue
+		}
+
+		if tool.Name == "review_finding_route" {
+			data, _ := json.Marshal(tool.InputSchema)
+			var schema map[string]any
+			if err := json.Unmarshal(data, &schema); err != nil {
+				t.Fatal(err)
+			}
+			props := schema["properties"].(map[string]any)
+			target := props["target_pull_number"].(map[string]any)
+			if target["minimum"] != float64(0) {
+				t.Fatal("explicit unassigned target missing")
+			}
 		}
 		delete(want, tool.Name)
 		var schema struct {

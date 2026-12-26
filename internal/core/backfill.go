@@ -17,7 +17,7 @@ import (
 // step, after the daemon starts serving, in short batches that share the one
 // writer with live traffic. The schema step stays small (DDL plus a pending
 // marker), so a large retained history cannot push startup past its
-// per-domain deadline or block a deploy.
+// per-domain deadline or block a deploy. See docs/hosting.md#online-backfills.
 //
 // Contract for one backfill:
 //   - The schema step that creates the need appends BackfillPendingSQL(name)

@@ -11,16 +11,17 @@ import { fileURLToPath } from 'node:url';
 import { capture, launch, SIZES, Stop, stop, MAX_FULL_HEIGHT } from './capture.mjs';
 import { prune } from './retention.mjs';
 
-const PAGES = ['settings', 'jobs', 'changes', 'search', 'health', 'workers', 'notes', 'inbox', 'reviews'];
 const configHome = process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config');
 const stateHome = process.env.XDG_STATE_HOME || path.join(homedir(), '.local', 'state');
 const USAGE = `Usage: node tools/pageshot/pageshot.mjs PAGE [options]
 
-PAGE is a page name (delivery, ${PAGES.join(', ')}), a page
-below one (jobs/JOB_ID, reviews/pulls/12) or a path (/projects/HANDLE/reviews).
+PAGE is a page's address after /projects/HANDLE/, such as reviews, jobs/JOB_ID or
+"settings?section=reviews". delivery is the first page. A full path works too
+(/projects/HANDLE/reviews).
 
   --size desktop|phone   screen size (default desktop)
   --full                 the whole page, up to ${MAX_FULL_HEIGHT}px tall, not one screen
+  --scroll-to PLACE      start further down: a position in pixels, or words from the section to show
   --project HANDLE       another project that the view-only key can read
   --base-url URL         a local copy on this computer, opened without any key (needs --project
                          unless PAGE is a full path)
@@ -120,8 +121,8 @@ export function pagePath(page, project) {
   if (!project) stop('Name the project with --project, or give the full /projects/... path.');
   if (!validProjectSegment(project)) stop('The project must be one safe path segment.');
   const home = `/projects/${encodeURIComponent(project)}`;
-  if (page === 'delivery' || page === 'jobs') return home;
-  if (!PAGES.includes(page.split(/[/?#]/u)[0])) stop(`Unknown page "${page}".\n\n${USAGE}`);
+  if (page === 'delivery') return home;
+  if (!/^[A-Za-z0-9_-]+(?:[/?#]|$)/u.test(page)) stop(`Unknown page "${page}".\n\n${USAGE}`);
   return checkedProjectPath(`${home}/${page}`);
 }
 
@@ -146,7 +147,7 @@ export async function signIn({ origin, instance, project, token }) {
     response = await fetch(`${origin}/api/v1/projects/${encodeURIComponent(project)}/browser-session`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'X-FC-Instance': instance, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: sessionID, allow_writes: false, project_switching:false }),
+      body: JSON.stringify({ session_id: sessionID, project_switching: true }),
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
     });
@@ -165,9 +166,10 @@ export async function signIn({ origin, instance, project, token }) {
   } catch {
     stop('The server returned an invalid sign-in response.');
   }
-  // The server explicitly attenuates the session to read-only, even for a writable key.
+  // The server enforces view-only. This refusal stops anyone pointing the
+  // command at a login that could change something.
   if (view.allow_writes !== false || view.can_edit_presentation !== false)
-    stop('The server returned a session that permits changes. No picture was taken.');
+    stop('This key can make changes. Page pictures only work with a key that has read permission alone.');
   const suffix = `fc-browser-${sessionID}=`;
   const localSuffix = `fc-local-browser-${sessionID}=`;
   const line = response.headers
@@ -176,7 +178,7 @@ export async function signIn({ origin, instance, project, token }) {
   if (!line) stop('The server returned no sign-in cookie.');
   const pair = line.split(';', 1)[0];
   const at = pair.indexOf('=');
-  return { cookie: {name:pair.slice(0,at), value:pair.slice(at+1)}, binding:{version:1, projectID:view.project_id, instanceID:view.instance_id, sessionID:view.session_id, expiresAt:view.expires_at, selectedworkerID:""} };
+  return { name: pair.slice(0, at), value: pair.slice(at + 1) };
 }
 
 async function main() {
@@ -187,6 +189,7 @@ async function main() {
       options: {
         size: { type: 'string', default: 'desktop' },
         full: { type: 'boolean', default: false },
+        'scroll-to': { type: 'string', default: '' },
         project: { type: 'string' },
         'base-url': { type: 'string' },
         out: { type: 'string', default: path.join(stateHome, 'firecontroller', 'page-shots') },
@@ -207,16 +210,15 @@ async function main() {
     return;
   }
   if (positionals.length !== 1 || !Object.hasOwn(SIZES, values.size)) stop(USAGE);
+  if (values.full && values['scroll-to']) stop('Use --full or --scroll-to, not both.');
   const profile =
     values['base-url'] === undefined
       ? await loadProfile(path.resolve(values['profiles-file']), values.profile)
       : localCopy(values['base-url']);
-  let target = pagePath(positionals[0], values.project ?? profile.project);
+  const target = pagePath(positionals[0], values.project ?? profile.project);
   const directory = await outputDirectory(values.out);
 
-  const project = decodeURIComponent(new URL(target,profile.origin).pathname.split('/')[2]);
-  const signed = profile.token ? await signIn({...profile,project}) : null;
-  if (signed) target = target.replace(/^\/projects\/[^/?#]+/u, "/projects/" + encodeURIComponent(signed.binding.projectID));
+  const cookie = profile.token ? await signIn(profile) : null;
   const browser = await launch();
   try {
     const { image, text, ...shot } = await capture(browser, {
@@ -224,7 +226,8 @@ async function main() {
       target,
       size: values.size,
       full: values.full,
-      ...(signed ?? {}),
+      scrollTo: values['scroll-to'].trim(),
+      cookie,
     });
     const stamp = new Date().toISOString().replace(/[-:]|\.\d+Z/gu, '');
     const slug = target
@@ -236,7 +239,7 @@ async function main() {
     const base = path.join(directory, `${stamp}-${slug}-${values.size}-${randomBytes(3).toString('hex')}`);
     await writeFile(`${base}.png`, image, { mode: 0o600, flag: 'wx' });
     await writeFile(`${base}.txt`, text, { mode: 0o600, flag: 'wx' });
-    await prune(directory, path.basename(base));
+    await prune(directory);
     console.log(
       JSON.stringify({
         image: `${base}.png`,

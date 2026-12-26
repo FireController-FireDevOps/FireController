@@ -2,8 +2,6 @@ package projectmap
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/url"
@@ -13,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -26,6 +23,8 @@ var importKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 // fallback parser can normalize them to a different valid instant.
 var importTimeZone = regexp.MustCompile(`(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
+// The Import types are the stored records of the removed Project Map import.
+// Nothing writes new ones; backups still verify them.
 type ImportSource struct {
 	Key                   string `json:"key"`
 	RepositoryID          int64  `json:"repository_id"`
@@ -52,36 +51,9 @@ type ImportDocument struct {
 	Source  ImportSource `json:"source"`
 	Entries []ImportItem `json:"entries"`
 }
-type ImportPlanItem struct {
-	SourceKey       string `json:"source_key"`
-	Action          string `json:"action"`
-	EntryID         string `json:"entry_id"`
-	CurrentRevision int64  `json:"current_revision"`
-	Reason          string `json:"reason"`
-
-	// Derived by rechecking the retained approval in the owner transaction.
-	// Preview wire format and request fingerprints do not include it.
-	priorEntryRevision  int64
-	priorSourceRevision int64
-}
-type ImportPreview struct {
-	Document      ImportDocument   `json:"document"`
-	Ready         bool             `json:"ready"`
-	PreviewSHA256 string           `json:"preview_sha256"`
-	Plan          []ImportPlanItem `json:"plan"`
-	Conflicts     int              `json:"conflicts"`
-}
 type ImportApplyRequest struct {
 	Document      ImportDocument `json:"document"`
 	PreviewSHA256 string         `json:"preview_sha256"`
-}
-type ImportReceipt struct {
-	SourceKey string `json:"source_key"`
-	Revision  int64  `json:"revision"`
-	Outcome   string `json:"outcome"`
-	Created   int    `json:"created"`
-	Updated   int    `json:"updated"`
-	Unchanged int    `json:"unchanged"`
 }
 type ImportMapping struct {
 	SourceKey      string `json:"source_key"`
@@ -97,12 +69,6 @@ type ImportRecord struct {
 	ActorID   string          `json:"actor_id"`
 	WorkerID  string          `json:"worker_id"`
 	CreatedAt string          `json:"created_at"`
-}
-type ImportHistorySummary struct {
-	Revision  int64  `json:"revision"`
-	ActorID   string `json:"actor_id"`
-	WorkerID  string `json:"worker_id"`
-	CreatedAt string `json:"created_at"`
 }
 
 func requiredImportFields(data []byte, names ...string) error {
@@ -142,14 +108,6 @@ func (p *ImportProvenance) UnmarshalJSON(data []byte) error {
 	if json.Unmarshal(data, &fields) != nil || fields["inferred"] == nil {
 		return invalid()
 	}
-	// Check wire names exactly before Go's case-insensitive field matching.
-	for name := range fields {
-		switch name {
-		case "inferred", "confidence", "references", "uncertainty":
-		default:
-			return invalid()
-		}
-	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return err
 	}
@@ -181,13 +139,6 @@ func (i *ImportItem) UnmarshalJSON(data []byte) error {
 	}
 	*i = ImportItem{value.SourceKey, *value.ExpectedRevision, e, *value.Provenance}
 	return nil
-}
-func DecodeImportDocument(data []byte) (ImportDocument, error) {
-	var doc ImportDocument
-	if len(data) > MaxImportBytes || strictjson.Decode(data, &doc) != nil {
-		return ImportDocument{}, invalid()
-	}
-	return NormalizeImportDocument(doc)
 }
 func NormalizeImportDocument(doc ImportDocument) (ImportDocument, error) {
 	if doc.Version != 1 || !importKey.MatchString(doc.Source.Key) || doc.Source.RepositoryID < 1 || doc.Source.Kind != "prepared" || doc.Source.TransformationVersion != 1 || !text(doc.Source.Snapshot, 512) || strings.TrimSpace(doc.Source.Snapshot) == "" || !text(doc.Source.Scope, 1024) || strings.TrimSpace(doc.Source.Scope) == "" || len(doc.Entries) < 1 || len(doc.Entries) > 100 {
@@ -259,50 +210,8 @@ func NormalizeImportDocument(doc ImportDocument) (ImportDocument, error) {
 	}
 	return doc, nil
 }
-func importFingerprint(instance string, scope core.Scope, doc ImportDocument, sourceRevision int64) (string, error) {
-	body, err := json.Marshal(struct {
-		Domain         string         `json:"domain"`
-		Instance       string         `json:"instance"`
-		Project        string         `json:"project"`
-		Principal      string         `json:"principal"`
-		Worker         string         `json:"worker"`
-		Document       ImportDocument `json:"document"`
-		SourceRevision int64          `json:"source_revision"`
-	}{"firecontroller.map-import.preview/v2", instance, scope.ProjectID, scope.PrincipalID, scope.WorkerID, doc, sourceRevision})
-	if err != nil {
-		return "", invalid()
-	}
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:]), nil
-}
 func sameImportDocument(a, b ImportDocument) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return bytes.Equal(x, y)
-}
-
-func legacyImportFingerprint(instance string, scope core.Scope, doc ImportDocument) (string, error) {
-	body, err := json.Marshal(struct {
-		Domain    string         `json:"domain"`
-		Instance  string         `json:"instance"`
-		Project   string         `json:"project"`
-		Principal string         `json:"principal"`
-		Worker    string         `json:"worker"`
-		Document  ImportDocument `json:"document"`
-	}{"firecontroller.map-import.preview/v1", instance, scope.ProjectID, scope.PrincipalID, scope.WorkerID, doc})
-	if err != nil {
-		return "", invalid()
-	}
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-// Normalize only for a receipt lookup. New applies still require exact input.
-func normalizeLegacyImportLookup(doc ImportDocument) (ImportDocument, error) {
-	at, err := time.Parse(time.RFC3339Nano, doc.Source.CollectedAt)
-	if err != nil || len(doc.Source.CollectedAt) > 64 || at.IsZero() || at.UTC().Year() < 1 || at.UTC().Year() > 9999 {
-		return ImportDocument{}, invalid()
-	}
-	doc.Source.CollectedAt = at.UTC().Format(time.RFC3339Nano)
-	return NormalizeImportDocument(doc)
 }

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestOffsiteHealthRunningUsesConfiguredTimeoutAndIndependentReporterAge(t *testing.T) {
+func TestOffsiteHealthRunningUsesConfiguredTimeoutWhateverTheReportAge(t *testing.T) {
 	base, now := healthFixture()
 	base.ObservedAt = now.Format(time.RFC3339Nano)
 	base.AttemptState = "running"
@@ -23,7 +23,7 @@ func TestOffsiteHealthRunningUsesConfiguredTimeoutAndIndependentReporterAge(t *t
 		{"ten-minute-push", 10 * time.Minute, 0, "running", ""},
 		{"timeout-plus-grace-boundary", 20 * time.Minute, 0, "running", ""},
 		{"fresh-publisher-expired-attempt", 20*time.Minute + time.Nanosecond, 0, "unknown", "attempt_stale"},
-		{"stale-publisher-live-deadline", 10 * time.Minute, ReporterMaxAge + time.Nanosecond, "unknown", "report_stale"},
+		{"old-report-live-deadline", 10 * time.Minute, 10 * time.Minute, "running", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := base
@@ -35,7 +35,7 @@ func TestOffsiteHealthRunningUsesConfiguredTimeoutAndIndependentReporterAge(t *t
 			}
 		})
 	}
-	for _, state := range []string{"complete", "unchanged", "failed", "interrupted"} {
+	for _, state := range []string{"complete", "unchanged", WaitingForBackup, "failed", "interrupted"} {
 		m := base
 		m.AttemptState = state
 		before := Offsite(m, m.InstanceID, now)
@@ -84,7 +84,7 @@ func healthFixture() (Mirror, time.Time) {
 	return Mirror{Version: 1, InstanceID: "instance_" + strings.Repeat("a", 32), Label: "Cloud backup", ObservedAt: now.Add(-time.Minute).Format(time.RFC3339Nano), MaxAgeSeconds: 10800, LastSnapshotAt: now.Add(-time.Hour).Format(time.RFC3339Nano), AttemptState: "unchanged", LastAttemptAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano)}, now
 }
 
-func TestOffsiteHealthSeparatesReporterSnapshotAndAttemptFreshness(t *testing.T) {
+func TestOffsiteHealthSeparatesSnapshotAndAttemptFreshness(t *testing.T) {
 	base, now := healthFixture()
 	for _, tc := range []struct {
 		name, state, reason string
@@ -92,9 +92,13 @@ func TestOffsiteHealthSeparatesReporterSnapshotAndAttemptFreshness(t *testing.T)
 	}{
 		{"recent-snapshot", "healthy", "", func(*Mirror) {}},
 		{"late-snapshot", "overdue", "", func(m *Mirror) { m.LastSnapshotAt = now.Add(-4 * time.Hour).Format(time.RFC3339Nano) }},
-		{"stale-reporter", "unknown", "report_stale", func(m *Mirror) {
-			m.ObservedAt = now.Add(-6 * time.Minute).Format(time.RFC3339Nano)
-			m.LastAttemptAt = now.Add(-7 * time.Minute).Format(time.RFC3339Nano)
+		{"report-from-the-last-hourly-run", "healthy", "", func(m *Mirror) {
+			m.ObservedAt = now.Add(-59 * time.Minute).Format(time.RFC3339Nano)
+			m.LastAttemptAt = m.ObservedAt
+		}},
+		{"reports-stopped", "overdue", "", func(m *Mirror) {
+			m.ObservedAt = now.Add(-4 * time.Hour).Format(time.RFC3339Nano)
+			m.LastAttemptAt, m.LastSnapshotAt = m.ObservedAt, m.ObservedAt
 		}},
 		{"future-reporter", "unknown", "report_unavailable", func(m *Mirror) { m.ObservedAt = now.Add(time.Second).Format(time.RFC3339Nano) }},
 		{"future-snapshot", "unknown", "report_unavailable", func(m *Mirror) { m.LastSnapshotAt = now.Add(time.Second).Format(time.RFC3339Nano) }},
@@ -116,7 +120,7 @@ func TestOffsiteHealthSeparatesReporterSnapshotAndAttemptFreshness(t *testing.T)
 			if r.State != tc.state || r.Reason != tc.reason {
 				t.Fatal(r)
 			}
-			if (tc.state == "failed" || tc.reason == "report_stale") && r.LastSuccessAt != m.LastSnapshotAt {
+			if (tc.state == "failed" || tc.state == "overdue") && r.LastSuccessAt != m.LastSnapshotAt {
 				t.Fatal("prior completed snapshot lost", r)
 			}
 		})
@@ -137,7 +141,6 @@ func TestManagedHealthUsesOnlyCurrentInstanceAndConfiguredSchedule(t *testing.T)
 		{"restored-history", "unknown", "no_completed_backup", func(r *LocalRecord) { r.SuccessInstance = "instance_" + strings.Repeat("b", 32) }},
 		{"latest-failure", "failed", "last_attempt_failed", func(r *LocalRecord) { r.AttemptState = "failed" }},
 		{"retention-failure", "failed", "retention_failed", func(r *LocalRecord) { r.RetentionWarning = true }},
-		{"publication-held", "failed", "backup_held", func(r *LocalRecord) { r.State = "held" }},
 		{"running", "running", "", func(r *LocalRecord) { r.State = "running" }},
 		{"stuck-running", "unknown", "attempt_stale", func(r *LocalRecord) {
 			r.State = "running"

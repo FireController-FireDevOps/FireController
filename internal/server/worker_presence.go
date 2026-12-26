@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -24,7 +25,7 @@ func (a *api) workerPresence(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	scope, err := a.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(a.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return

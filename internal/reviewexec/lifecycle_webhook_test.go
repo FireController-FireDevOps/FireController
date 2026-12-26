@@ -66,13 +66,13 @@ func TestLifecycleWebhookCoalescesScopedHintsAndForcesFreshCI(t *testing.T) {
 	} {
 		hintLifecycle(t, f, hint)
 	}
-	if s.due[key] != initial || r.calls.Load() != 4 || r.ciCalls.Load() != 1 || !reflect.DeepEqual(before, lifecycleHintCounts(t, f)) {
+	if s.due[key] != initial || r.calls.Load() != 5 || r.ciCalls.Load() != 1 || !reflect.DeepEqual(before, lifecycleHintCounts(t, f)) {
 		t.Fatal("irrelevant hints changed scheduling, database or provider reads")
 	}
 	for range 20 {
 		hintLifecycle(t, f, githubhook.Hint{RepositoryID: 801, PullNumbers: []int64{2}, Metadata: true, HeadSHA: strings.Repeat("d", 40)})
 	}
-	if !reflect.DeepEqual(before, lifecycleHintCounts(t, f)) || r.calls.Load() != 4 {
+	if !reflect.DeepEqual(before, lifecycleHintCounts(t, f)) || r.calls.Load() != 5 {
 		t.Fatal("delivery itself wrote state or fetched provider facts")
 	}
 	target, err := f.e.claimLifecycle(t.Context(), readers, s)
@@ -190,7 +190,7 @@ func TestLifecycleWebhookKeepsCooldownAndRejectsUnavailableOrStaleCI(t *testing.
 	if err != nil || target == nil {
 		t.Fatal(target, err)
 	}
-	s.finish(*target, "open", "", false, false, &reviewprovider.Error{Code: "provider_rate_limited", RetryAfterSeconds: 120})
+	s.finish(*target, "open", "", false, false, &reviewprovider.Error{Code: "provider_rate_limited", Status: 429, RetryAfterSeconds: 120})
 	hintLifecycle(t, f, hint)
 	clock.Add(5 * time.Second)
 	for _, lane := range []lifecycleLane{lifecycleMetadata, lifecycleEnrichment} {
@@ -230,12 +230,12 @@ func TestLifecycleWebhookKeepsCooldownAndRejectsUnavailableOrStaleCI(t *testing.
 	f.e.lifecycleRunning.Store(true)
 	delete(s.due, key)
 	for n := range maxPendingWebhookTargets {
-		due := lifecycleDue{}
-		due.hints[lifecycleMetadata].wanted = 1
-		s.due[lifecycleKey{"bounded-other-project", int64(n + 1)}] = due
+		d := lifecycleDue{}
+		d.hints[lifecycleMetadata].wanted = 1
+		s.due[lifecycleKey{"bounded-other-project", int64(n + 1)}] = d
 	}
 	if err = f.e.HintGitHub(t.Context(), hint); !lifecycleHintOverloaded(err) {
-		t.Fatal("unbounded pending webhook demand accepted", err)
+		t.Fatal("unbounded outstanding webhook hints accepted", err)
 	}
 	if got := fmt.Sprint(err); strings.Contains(got, "PRIVATE") {
 		t.Fatal("scheduler error leaked private state")
@@ -280,15 +280,78 @@ func TestLifecycleWebhookFindsEnrolledPRAfterRetainedHistoryAndIgnoresRetirement
 	if len(s.due) != 1 || s.due[key].hints[lifecycleMetadata].wanted != 1 {
 		t.Fatal("history prefix hid enrolled PR or fanned out to history", len(s.due))
 	}
-	// Visibility retirement is independent from the still-enrolled config.
-	revision := int64(2)
-	w := f.request("POST", base+"/queue/edits", f.admin, "webhook-retire", encoded(reviews.QueueEditRequest{ExpectedRevision: &revision, RepositoryID: 801, Source: "synthetic-retirement", Queue: []reviews.QueuePullInput{}, Retired: []reviews.RetiredPull{{Number: 2, Reason: "defunct"}}}))
-	if w.Code != 201 {
-		t.Fatal("canonical retirement failed", w.Code, w.Body.String())
+	// A full periodic observation cache must still accept new pending hints.
+	for n := range maxPendingWebhookTargets {
+		s.due[lifecycleKey{attemptProject, int64(2000 + n)}] = lifecycleDue{}
 	}
+	due := s.due[key]
+	due.hints[lifecycleMetadata].done = 1
+	s.due[key] = due
 	hintLifecycle(t, f, hint)
-	if s.due[key].hints[lifecycleMetadata].wanted != 1 {
+	if s.due[key].hints[lifecycleMetadata].wanted != 2 {
+		t.Fatal("periodic queue size blocked an unrelated webhook hint")
+	}
+	// Outstanding webhook work still has its own independent budget.
+	for n := range maxPendingWebhookTargets {
+		pending := lifecycleDue{}
+		pending.hints[lifecycleMetadata].wanted = 1
+		s.due[lifecycleKey{attemptProject, int64(2000 + n)}] = pending
+	}
+	due = s.due[key]
+	due.hints[lifecycleMetadata].done = 2
+	s.due[key] = due
+	if err := f.e.HintGitHub(t.Context(), hint); !lifecycleHintOverloaded(err) {
+		t.Fatal("outstanding hints exceeded their own work budget", err)
+	}
+	removeFromQueue(t, f, attemptProject, 2, "defunct")
+	hintLifecycle(t, f, hint)
+	if s.due[key].hints[lifecycleMetadata].wanted != 2 {
 		t.Fatal("retired PR accepted another hint")
+	}
+}
+
+func TestLifecycleEnrollmentOverflowKeepsExistingCIWatchDemand(t *testing.T) {
+	const repo = 801
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name       string
+		configured bool
+		ci         bool
+		want       uint64
+	}{
+		{name: "configured CI with metadata", configured: true, ci: true, want: 1},
+		{name: "metadata only", configured: true},
+		{name: "no established repository configuration", ci: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options, _ := lifecycleOptions(nil)
+			s := newLifecycleSchedule(options)
+			// Fill enrollment demand, not the separate watch budget.
+			for n := range maxPendingWebhookTargets {
+				d := lifecycleDue{}
+				d.hints[lifecycleMetadata].wanted = 1
+				s.due[lifecycleKey{attemptProject, int64(n + 100)}] = d
+			}
+			watch := func(repository, number int64, branch string) *ciWatchEntry {
+				key := ciWatchKey{ciWatchBinding{project: attemptProject, capability: "test-capability", repository: repository}, number}
+				entry := &ciWatchEntry{key: key, result: CIWatchItem{State: "pending", BaseRef: branch}}
+				if s.watches == nil {
+					s.watches = map[ciWatchKey]*ciWatchEntry{}
+				}
+				s.watches[key] = entry
+				return entry
+			}
+			exact := watch(repo, 9, "main") // Not enrolled.
+			otherBranch := watch(repo, 10, "release")
+			otherRepo := watch(repo+1, 9, "main")
+			hint := githubhook.Hint{RepositoryID: repo, PullNumbers: []int64{9}, Metadata: true, CI: tc.ci, BranchRef: "main", HeadSHA: head}
+			if s.admitLifecycleWebhookDemandLocked(1, tc.configured, hint) {
+				t.Fatal("enrollment exceeded the existing outstanding hint bound")
+			}
+			if len(s.due) != maxPendingWebhookTargets || exact.wanted != tc.want || exact.metadataWanted != 0 || otherBranch.wanted != 0 || otherRepo.wanted != 0 {
+				t.Fatalf("unexpected demand: enrolled=%d existing watch=%d metadata=%d other branch=%d other repo=%d", len(s.due), exact.wanted, exact.metadataWanted, otherBranch.wanted, otherRepo.wanted)
+			}
+		})
 	}
 }
 

@@ -46,8 +46,10 @@ func coverageFixture(t *testing.T, count int, partial bool) (*attemptFixture, At
 func coverageFinalize(t *testing.T, f *attemptFixture, a Attempt, id string, revision int64) {
 	t.Helper()
 	adjudicationComplete(t, f, a)
-	body, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "coverage-finalize", id, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(revision)})
-	adjudicationReceipt(t, body, err, id, "finalized", revision+1)
+	state := adjudicationRead(t, f, id)
+	if state.Revision != revision+1 || !state.Finalized || state.FrozenCounts == nil {
+		t.Fatal("settling fully decided source did not finalize it", state)
+	}
 }
 
 func coverageFix(t *testing.T, f *attemptFixture, id, key string, revision, finding int64, previous string) {
@@ -114,8 +116,8 @@ func TestCLICoverageZeroAndIncompleteEvidence(t *testing.T) {
 		f, a, id, current := coverageFixture(t, 1, false)
 		adjudicationComplete(t, f, a)
 		coverageRead(t, f, a, current, false)
-		adjudicationDecide(t, f, id, "still-unfinalized", 0, 0, "rejected")
-		coverageRead(t, f, a, current, false)
+		adjudicationDecide(t, f, id, "last-decision", 0, 0, "rejected")
+		coverageRead(t, f, a, current, true)
 	})
 }
 
@@ -222,9 +224,8 @@ func TestCLICoverageCorruptHistoryAndCancellation(t *testing.T) {
 	admissionSQL(t, f, `UPDATE review_execution_evidence SET body_json='{}' WHERE id=?`, id)
 	before := adjudicationState(t, f, a)
 	got, err := f.e.Coverage(t.Context(), attemptProject, current, "cli")
-	attemptCode(t, err, "storage_unavailable")
-	if got || adjudicationState(t, f, a) != before {
-		t.Fatal("corrupt history changed state or yielded coverage")
+	if err != nil || got || adjudicationState(t, f, a) != before {
+		t.Fatal("corrupt history changed state, yielded coverage or refused the next review", got, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -278,8 +279,7 @@ func TestCLICoverageCompletedOperationAttemptMismatch(t *testing.T) {
 	admissionSQL(t, f, `UPDATE review_operations SET attempt_id='different-attempt' WHERE id=?`, a.OperationID)
 	before := adjudicationState(t, f, a)
 	got, err := f.e.Coverage(t.Context(), attemptProject, current, "cli")
-	attemptCode(t, err, "storage_unavailable")
-	if got || adjudicationState(t, f, a) != before {
+	if err != nil || got || adjudicationState(t, f, a) != before {
 		t.Fatal("mismatched retained attempt gave credit or changed state", got, err)
 	}
 }
@@ -331,9 +331,9 @@ func TestCLIComparisonOlderHeadPendingUntilClosed(t *testing.T) {
 	adjudicationDecide(t, f, id, "accept-old", 0, 0, "accepted")
 	coverageComparison(t, f, a, current, ComparisonState{Pending: true})
 	body, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "finalize-old", id, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(1)})
-	adjudicationReceipt(t, body, err, id, "finalized", 2)
+	adjudicationReceipt(t, body, err, id, "finalized", 1)
 	coverageComparison(t, f, a, current, ComparisonState{Pending: true})
-	coverageFix(t, f, id, "fix-old", 2, 0, "")
+	coverageFix(t, f, id, "fix-old", 1, 0, "")
 	// Closing old obligations preserves earned PR/channel completion after movement.
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true})
 }
@@ -348,18 +348,20 @@ func TestCLIComparisonReadyRunCannotMaskPendingRun(t *testing.T) {
 	next := coverageNextAttempt(t, f, "another-explicit-intent", "cli", current.Pull.HeadSHA)
 	capture := source.Capture
 	capture.ExpectedAnchor = *next.Anchor
+	capture.Review.Findings = []reviewprovider.ParsedFinding{{
+		Title: "A distinct finding", Detail: "Another attempt still needs a decision", Severity: "medium", Path: "changed.go",
+	}}
+	capture.Review.ReportedFindings = 1
 	receipt, err := f.e.RecordReviewEvidence(t.Context(), attemptProject, next.ID, capture)
 	if err != nil {
 		t.Fatal(err)
 	}
 	adjudicationComplete(t, f, next)
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true, Pending: true})
-	body, err := f.e.FinalizeReviewEvidence(t.Context(), f.scope(t, attemptProject, f.writer, false), "close-second", receipt.ID, FinalizeReviewRequest{ExpectedRevision: adjudicationRevision(0)})
-	adjudicationReceipt(t, body, err, receipt.ID, "finalized", 1)
+	adjudicationDecide(t, f, receipt.ID, "close-second", 0, 0, "rejected")
 	coverageComparison(t, f, a, current, ComparisonState{Covered: true})
-	// A completed intent with no retained capture also dominates ready credit.
 	comparisonCompleteMissingCapture(t, f, "missing-after-ready", "cli", current.Pull.HeadSHA)
-	coverageComparison(t, f, a, current, ComparisonState{Covered: true, Pending: true})
+	missingResultHoldsOnlyTheMerge(t, f, "cli")
 }
 
 func TestComparisonGrowthUsesStateAndAnchorIndexes(t *testing.T) {
@@ -368,7 +370,8 @@ func TestComparisonGrowthUsesStateAndAnchorIndexes(t *testing.T) {
 	coverageSeedOperations(t, f, a, 1536, "failed")
 	comparisonCompleteMissingCapture(t, f, "indexed-hosted-missing", "hosted", current.Pull.HeadSHA)
 	coverageRead(t, f, a, current, true)
-	hostedComparisonRead(t, f, a, current, ComparisonState{Pending: true})
+	hostedComparisonRead(t, f, a, current, ComparisonState{})
+	missingResultHoldsOnlyTheMerge(t, f, "hosted")
 	assertComparisonGrowthQueryPlans(t, f, current)
 	var obsolete int
 	if err := f.store.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name='review_operations_cli_admission'`).Scan(&obsolete); err != nil || obsolete != 0 {

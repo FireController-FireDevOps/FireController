@@ -13,8 +13,9 @@ import (
 // rolesInvocation is the project roles surface:
 //
 //	roles list
-//	roles set NAME (WORKER_ID | --holder WORKER_ID) --expect-revision N --key KEY
-//	roles set NAME --vacate --expect-revision N --key KEY
+//	roles people
+//	roles set NAME WORKER_ID --expect-revision N [--key KEY]
+//	roles set NAME --vacate --expect-revision N [--key KEY]
 //	roles history NAME [--limit N] [--cursor CURSOR]
 type rolesInvocation struct {
 	operation, role, worker, key string
@@ -26,9 +27,9 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 	in := &rolesInvocation{operation: operation, expected: -1}
 	allowed := map[string]bool{}
 	switch operation {
-	case "list":
+	case "list", "people":
 	case "set":
-		allowed["--expect-revision"], allowed["--key"], allowed["--vacate"], allowed["--holder"] = true, true, true, true
+		allowed["--expect-revision"], allowed["--key"], allowed["--vacate"] = true, true, true
 	case "history":
 		allowed["--limit"], allowed["--cursor"] = true, true
 	default:
@@ -65,7 +66,7 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 		values[flag] = value
 	}
 	_, vacate := values["--vacate"]
-	if operation == "list" {
+	if operation == "list" || operation == "people" {
 		return in, len(positional) == 0
 	}
 	if operation == "history" {
@@ -84,29 +85,15 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 		in.page.Cursor = values["--cursor"]
 		return in, true
 	}
-	holder, explicitHolder := values["--holder"]
-	if len(positional) == 0 || !client.ValidRoleName(positional[0]) {
+	if vacate && len(positional) != 1 || !vacate && len(positional) != 2 || !client.ValidRoleName(positional[0]) {
 		return nil, false
 	}
 	in.role = positional[0]
-	switch {
-	case vacate:
-		if explicitHolder || len(positional) != 1 {
-			return nil, false
-		}
-	case explicitHolder:
-		if len(positional) != 1 {
-			return nil, false
-		}
-		in.worker = holder
-	default:
-		if len(positional) != 2 {
-			return nil, false
-		}
+	if !vacate {
 		in.worker = positional[1]
-	}
-	if !vacate && !client.ValidRoleWorkerID(in.worker) {
-		return nil, false
+		if !client.ValidID(in.worker) {
+			return nil, false
+		}
 	}
 	v, ok := values["--expect-revision"]
 	n, err := strconv.ParseInt(v, 10, 64)
@@ -114,10 +101,12 @@ func parseRoles(operation string, args []string) (*rolesInvocation, bool) {
 		return nil, false
 	}
 	in.expected = n
-	if !validMutationKey(values["--key"]) {
-		return nil, false
+	if v, ok := values["--key"]; ok {
+		if !validMutationKey(v) {
+			return nil, false
+		}
+		in.key = v
 	}
-	in.key = values["--key"]
 	return in, true
 }
 
@@ -127,17 +116,21 @@ func executeRoles(ctx, parent context.Context, c *client.Client, in *rolesInvoca
 	switch in.operation {
 	case "list":
 		value, err = c.ProjectRoles(ctx)
+	case "people":
+		value, err = c.People(ctx)
 	case "history":
 		value, err = c.ProjectRoleHistory(ctx, in.role, in.page)
 	case "set":
-		value, err = c.SetProjectRole(ctx, in.key, in.role, client.SetProjectRoleRequest{ExpectedRevision: in.expected, WorkerID: in.worker})
-
+		key := in.key
+		if key == "" {
+			if key, err = client.NewWriteKey(); err != nil {
+				return report(stderr, ExitConfig, "key_unavailable", "A fresh idempotency key could not be generated.", "Retry, or pass --key KEY.")
+			}
+		}
+		value, err = c.SetProjectRole(ctx, key, in.role, client.SetProjectRoleRequest{ExpectedRevision: in.expected, WorkerID: in.worker})
 	}
 	if err != nil {
 		return reportClientError(stderr, err, parent)
-	}
-	if in.operation == "set" {
-		return emitMutationReceipt(stdout, stderr, value, mutationOutputRecovery)
 	}
 	return emit(stdout, stderr, value)
 }

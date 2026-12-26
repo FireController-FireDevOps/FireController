@@ -1,6 +1,5 @@
-// Package opvarsmodel owns the shared operator-variable bounds used by the
-// service, typed client, CLI and MCP adapter. Values are opaque strings; no
-// component interprets them.
+// Package opvarsmodel owns the bounds of stored setting keys, values and scopes
+// used by the service, typed client, CLI and MCP adapter.
 package opvarsmodel
 
 import (
@@ -10,13 +9,10 @@ import (
 )
 
 const (
-	// MaxKeyBytes bounds a variable name.
+	// MaxKeyBytes bounds a stored key.
 	MaxKeyBytes = 64
-	// MaxValueBytes bounds a variable value.
+	// MaxValueBytes bounds a value.
 	MaxValueBytes = 240
-	// MaxKeys bounds the variables set in one scope (the instance, or one project's overrides).
-	MaxKeys = 32
-
 	ScopeInstance = "instance"
 	ScopeProject  = "project"
 )

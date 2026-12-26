@@ -1,10 +1,13 @@
+import { DetailGap } from './detail-separator';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from './api';
 import { terminalBrowserSession } from './browser-session';
 import { EditorialMarkdown } from './editorial-markdown';
+import { PageSkeleton } from './loading';
 import { reviewMarkdownNeedsLiteral } from './review-provider-text';
 import { errorText, Pager, signalFor, usePaging, useWorkspace } from './workspace';
+import { retryOverloaded } from './read-retry';
 
 export type AdoptionObligationKind = 'finding' | 'route' | 'result';
 export type AdoptionObligationItem = {
@@ -70,15 +73,19 @@ function Evidence({ items, emptyMessage }: { items: string[]; emptyMessage: stri
       ))}
     </ul>
   ) : (
-    <p className="muted">{emptyMessage}</p>
+    <p className="empty-line">{emptyMessage}</p>
   );
 }
 
-function CarriedObligationMarkdown({ value }: { value: string }) {
+function CarriedObligationMarkdown({ value, passiveLinks }: { value: string; passiveLinks: boolean }) {
   return reviewMarkdownNeedsLiteral(value) ? (
-    <pre className="full-text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{value}</pre>
+    <pre className="full-text" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+      {value}
+    </pre>
   ) : (
-    <EditorialMarkdown passiveLinks className="full-text">{value}</EditorialMarkdown>
+    <EditorialMarkdown passiveLinks={passiveLinks} className="full-text">
+      {value}
+    </EditorialMarkdown>
   );
 }
 
@@ -92,15 +99,16 @@ export function CarriedObligationContent({
   return (
     <div className="review-history-findings">
       <p className="item-meta">
-        {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'} · originally{' '}
-        {value.original.original_status}
+        {value.status === 'resolved' ? 'Resolved after cutover' : 'Open carried work'}
+        <DetailGap />
+        originally {value.original.original_status}
       </p>
-      <CarriedObligationMarkdown value={value.original.summary} />
+      <CarriedObligationMarkdown value={value.original.summary} passiveLinks={receiverSnapshot} />
       {value.retarget && (
         <section aria-label="Routed work reassignment">
           <h4>{receiverSnapshot ? 'Receiver in this snapshot' : 'Current receiver'}</h4>
           <p>{value.retarget.target_pull_number ? `PR #${value.retarget.target_pull_number}` : 'Unassigned'}</p>
-          <CarriedObligationMarkdown value={value.retarget.reason} />
+          <CarriedObligationMarkdown value={value.retarget.reason} passiveLinks={receiverSnapshot} />
         </section>
       )}
       <p className="item-meta">
@@ -114,8 +122,11 @@ export function CarriedObligationContent({
       {value.resolution && (
         <section aria-label="Carried work resolution">
           <h4>Resolution</h4>
-          <CarriedObligationMarkdown value={value.resolution.reason} />
-          <Evidence items={value.resolution.evidence} emptyMessage="No evidence pointers were recorded for this resolution." />
+          <CarriedObligationMarkdown value={value.resolution.reason} passiveLinks={receiverSnapshot} />
+          <Evidence
+            items={value.resolution.evidence}
+            emptyMessage="No evidence pointers were recorded for this resolution."
+          />
         </section>
       )}
       <details>
@@ -147,8 +158,14 @@ export function CarriedObligationContent({
   );
 }
 
-export function CarriedObligationDetail({ item, receiver, onRetireFocus }: {
-  item: AdoptionObligationItem; receiver?: number; onRetireFocus?: () => void;
+export function CarriedObligationDetail({
+  item,
+  receiver,
+  onRetireFocus,
+}: {
+  item: AdoptionObligationItem;
+  receiver?: number;
+  onRetireFocus?: () => void;
 }) {
   const { session, key, fail } = useWorkspace();
   const client = useQueryClient();
@@ -158,7 +175,9 @@ export function CarriedObligationDetail({ item, receiver, onRetireFocus }: {
       const readSignal = signalFor(session, signal);
       const detail = await session.api.reviewObligation(item.id, readSignal);
       const resolved = detail.status === 'resolved';
-      const retargeted = detail.status === 'open' && detail.revision > item.revision &&
+      const retargeted =
+        detail.status === 'open' &&
+        detail.revision > item.revision &&
         (item.affected_pull_numbers.some((number) => !detail.affected_pull_numbers.includes(number)) ||
           detail.affected_pull_numbers.some((number) => !item.affected_pull_numbers.includes(number)));
       if (!readSignal.aborted && detail.id === item.id && (resolved || retargeted)) {
@@ -167,16 +186,23 @@ export function CarriedObligationDetail({ item, receiver, onRetireFocus }: {
           queryKey: prefix,
           predicate: ({ queryKey }) => queryKey.length === prefix.length + 2,
         });
-        if ((resolved && item.revision <= detail.revision) ||
-          (retargeted && receiver !== undefined && !detail.affected_pull_numbers.includes(receiver))) {
+        if (
+          (resolved && item.revision <= detail.revision) ||
+          (retargeted && receiver !== undefined && !detail.affected_pull_numbers.includes(receiver))
+        ) {
           onRetireFocus?.();
         }
         for (const [pageKey, page] of pages) {
           if (retargeted) {
             const pull = pageKey[prefix.length];
-            const staleRow = page?.items.some((current) => current.id === detail.id && current.revision < detail.revision);
-            if (staleRow || (typeof pull === 'number' &&
-              (item.affected_pull_numbers.includes(pull) || detail.affected_pull_numbers.includes(pull)))) {
+            const staleRow = page?.items.some(
+              (current) => current.id === detail.id && current.revision < detail.revision,
+            );
+            if (
+              staleRow ||
+              (typeof pull === 'number' &&
+                (item.affected_pull_numbers.includes(pull) || detail.affected_pull_numbers.includes(pull)))
+            ) {
               // Refetch both receivers' cached pages; only the server can place a row in a cursor page.
               void client.invalidateQueries({ queryKey: pageKey, exact: true });
             }
@@ -195,7 +221,7 @@ export function CarriedObligationDetail({ item, receiver, onRetireFocus }: {
     },
     staleTime: Infinity,
     gcTime: 0,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);
@@ -215,7 +241,7 @@ export function CarriedObligationDetail({ item, receiver, onRetireFocus }: {
         </button>
       </div>
     );
-  if (!query.data) return <p role="status">Loading carried review work…</p>;
+  if (!query.data) return <PageSkeleton rows={2} label="Loading carried review work" />;
   if (query.data.status !== item.status) return <p role="status">Checking the current carried work list…</p>;
   return <CarriedObligationContent value={query.data} />;
 }
@@ -224,8 +250,14 @@ export function handOffCarriedRowFocus(row: HTMLLIElement | null, focusRetiremen
   if (row?.contains(row.ownerDocument.activeElement)) focusRetirement();
 }
 
-function CarriedObligationRow({ item, receiver, focusRetirement }: {
-  item: AdoptionObligationItem; receiver: number; focusRetirement: () => void;
+function CarriedObligationRow({
+  item,
+  receiver,
+  focusRetirement,
+}: {
+  item: AdoptionObligationItem;
+  receiver: number;
+  focusRetirement: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLLIElement>(null);
@@ -234,7 +266,9 @@ function CarriedObligationRow({ item, receiver, focusRetirement }: {
     <li className="review-history-row" ref={row}>
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary aria-label={`Read carried ${kindLabel[item.kind].toLowerCase()} ${item.source_key}`}>
-          <strong>{kindLabel[item.kind]}</strong> · <code>{item.source_key}</code>
+          <strong>{kindLabel[item.kind]}</strong>
+          <DetailGap />
+          <code>{item.source_key}</code>
         </summary>
         {open && <CarriedObligationDetail item={item} receiver={receiver} onRetireFocus={onRetireFocus} />}
       </details>
@@ -270,7 +304,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
         signalFor(session, signal),
       ),
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
   });
   useEffect(() => {
     if (query.error) fail(query.error);
@@ -279,11 +313,25 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
     query.data &&
     (excludeRoutes ? { ...query.data, items: query.data.items.filter((item) => item.kind !== 'route') } : query.data);
   const terminal = query.error instanceof ApiError && terminalBrowserSession(query.error);
-  if (page && !page.items.length && paging.number === 1 && !page.next_cursor && !query.error && !hasNavigated && !keepVisible) return null;
+  if (
+    page &&
+    !page.items.length &&
+    paging.number === 1 &&
+    !page.next_cursor &&
+    !query.error &&
+    !hasNavigated &&
+    !keepVisible
+  )
+    return null;
   return (
-    <section className="panel review-history" aria-label={`PR #${number} carried review work`}
-      data-browser-window-unsafe={paging.number > 1}>
-      <h3 ref={heading} tabIndex={-1}>Carried review work</h3>
+    <section
+      className="panel review-history"
+      aria-label={`PR #${number} carried review work`}
+      data-browser-window-unsafe={paging.number > 1 && !paging.reloadRetained}
+    >
+      <h3 ref={heading} tabIndex={-1}>
+        Carried review work
+      </h3>
       {query.error ? (
         <>
           <div role="alert" className="notice">
@@ -301,11 +349,15 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             )}
           </div>
           {paging.number > 1 && !terminal && (
-            <Pager paging={{ ...paging, previous: () => movePage(paging.previous) }} label="carried obligations" busy={query.isFetching} />
+            <Pager
+              paging={{ ...paging, previous: () => movePage(paging.previous) }}
+              label="carried obligations"
+              busy={query.isFetching}
+            />
           )}
         </>
       ) : !page ? (
-        <p role="status">Loading carried review work…</p>
+        <PageSkeleton rows={2} label="Loading carried review work" />
       ) : (
         <>
           {page.items.length ? (
@@ -325,7 +377,7 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
               </ul>
             </>
           ) : (
-            <p className="review-empty">
+            <p className="empty-line">
               {page.next_cursor
                 ? 'No open carried items on this page. Use Next to continue.'
                 : paging.number === 1
@@ -334,30 +386,16 @@ function ReviewObligationList({ number, excludeRoutes }: { number: number; exclu
             </p>
           )}
           {(paging.number > 1 || page.next_cursor) && (
-            <div className="pager">
-              <span>Page {paging.number}</span>
-              <div>
-                <button
-                  type="button"
-                  aria-label="Previous carried obligations"
-                  disabled={paging.number === 1 || query.isFetching}
-                  onClick={() => movePage(paging.previous)}
-                >
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  aria-label="Next carried obligations"
-                  disabled={!page.next_cursor || query.isFetching}
-                  onClick={() => {
-                    const cursor = page.next_cursor;
-                    if (cursor) movePage(() => paging.next(cursor));
-                  }}
-                >
-                  Next
-                </button>
-              </div>
-            </div>
+            <Pager
+              paging={{
+                ...paging,
+                previous: () => movePage(paging.previous),
+                next: (cursor) => movePage(() => paging.next(cursor)),
+              }}
+              page={{ items: page.items, has_more: !!page.next_cursor, cursor: page.next_cursor ?? '' }}
+              label="carried obligations"
+              busy={query.isFetching}
+            />
           )}
         </>
       )}

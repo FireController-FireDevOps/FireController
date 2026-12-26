@@ -15,8 +15,7 @@ const PictureSessionLifetime = 2 * time.Minute
 
 // PictureSession is the cookie the picture browser presents.
 type PictureSession struct {
-	CookieName, CookieValue                               string
-	ProjectID, InstanceID, SessionID, ExpiresAt, WorkerID string
+	CookieName, CookieValue string
 }
 
 // CreatePictureSession mints a picture session from an already authorized
@@ -27,7 +26,7 @@ func (s *Store) CreatePictureSession(ctx context.Context, scope Scope, id string
 	if !browserSessionID.MatchString(id) {
 		return PictureSession{}, Fail("validation_failed", "Provide a 32-character lowercase hexadecimal session identity.", 400)
 	}
-	if scope.BrowserSession() || !ValidRetainedProjectID(scope.ProjectID) {
+	if scope.sessionProject != "" || scope.ProjectID == "" {
 		return PictureSession{}, Fail("forbidden", "A page picture needs the caller's own project credential.", 403)
 	}
 	if err := s.authorize(ctx, s.db, scope, "read"); err != nil {
@@ -43,7 +42,7 @@ func (s *Store) CreatePictureSession(ctx context.Context, scope Scope, id string
 	if err != nil {
 		return PictureSession{}, Fail("internal_error", "The page picture session could not be created.", 500)
 	}
-	return PictureSession{CookieName: name, CookieValue: value, ProjectID: claims.ProjectID, InstanceID: claims.InstanceID, SessionID: claims.SessionID, ExpiresAt: time.Unix(claims.ExpiresAt, 0).UTC().Format(time.RFC3339), WorkerID: claims.WorkerID}, nil
+	return PictureSession{name, value}, nil
 }
 
 // browserClaimsShape checks the fields that depend on the kind of session.
@@ -51,7 +50,7 @@ func browserClaimsShape(claims browserSessionClaims, now time.Time) bool {
 	if !claims.Picture {
 		return claims.WorkerID == "" && browserCredentialHash.MatchString(claims.CredentialHash) && browserSessionExpiryValid(claims.ExpiresAt, now)
 	}
-	return claims.SignInSubsecond == 0 && !claims.AllowWrites && !claims.CanEditPresentation && claims.ProjectGrants == "" && len(claims.WorkerID) <= 128 &&
+	return !claims.AllowWrites && !claims.CanEditPresentation && claims.ProjectGrants == "" && len(claims.WorkerID) <= 128 &&
 		browserCredentialHash.MatchString(strings.TrimPrefix(claims.CredentialHash, oauthHashMarker)) &&
 		claims.ExpiresAt > now.Unix() && claims.ExpiresAt <= now.Add(PictureSessionLifetime+5*time.Second).Unix()
 }

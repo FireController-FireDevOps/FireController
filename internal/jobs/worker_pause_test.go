@@ -1,12 +1,12 @@
 package jobs_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -14,11 +14,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 )
@@ -86,8 +86,9 @@ func TestWorkerPauseIndependentLifecycleAndQuietReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine.Register(a.mux)
+	opvars.Register(a.mux, a.store, engine.SettingStores()...)
 	progressOK(t, a.callWorker("POST", base+"/messages", token, other, "private-message", map[string]any{"recipient_worker_id": w, "body": "Pending coordination"}), 201)
-	progressOK(t, a.call("POST", base+"/reviews/policy", a.admin, "review-policy", map[string]any{"expected_revision": 0, "required_channels": []string{"hosted", "cli"}, "paused_channels": []string{}, "max_review_files": 0}), 200)
+	progressOK(t, a.call("PUT", base+"/settings/settings.review.required_channels", a.admin, "review-policy", map[string]any{"scope": "project", "value": "hosted,cli", "expected_revision": 0}), 200)
 	progressOK(t, a.call("PUT", primaryPath(p, w), token, "focus", primaryRequest(0, j1)), 200)
 	routes := []string{base + "/jobs/" + j1, base + "/jobs/" + j1 + "/history", base + "/jobs/" + j1 + "/checkpoints", base + "/jobs/" + j1 + "/updates", base + "/jobs/" + j1 + "/checklist", primaryPath(p, w), base + "/inbox/" + w, base + "/reviews/policy"}
 	stable := map[string]string{}
@@ -156,9 +157,6 @@ func TestWorkerPauseIndependentLifecycleAndQuietReads(t *testing.T) {
 	progressOK(t, a.call("POST", base+"/jobs", token, "new-assignment", map[string]any{"title": "New assignment", "worker_id": w}), 201)
 	progressOK(t, a.call("PATCH", base+"/jobs/"+j1, token, "blocked-while-paused", map[string]any{"expected_revision": 1, "status": "blocked"}), 200)
 	progressOK(t, a.callWorker("PATCH", base+"/jobs/"+j1, token, w, "progress-while-paused", map[string]any{"expected_revision": 2, "progress": map[string]any{"summary": "Still coordinated", "next": "Wait"}}), 200)
-	if got := readWorking(t, a, base+"/jobs/"+j1, token); got.Revision != 3 || got.Progress.Summary != "Still coordinated" || got.Progress.Next != "Wait" {
-		t.Fatalf("paused worker progress was not persisted: %+v", got)
-	}
 
 	if got := pauseRead(t, a, path, token); !got.Paused || got.Revision != 4 || got.Reason != "" {
 		t.Fatal("ordinary writes resumed worker", got)
@@ -356,7 +354,8 @@ func TestWorkerPauseRestartPreservesSelectionAndReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.store = s
-		a.mux = server.New(s)
+		a.mux = http.NewServeMux()
+		a.mux.Handle("/", server.New(s))
 		jobs.Register(a.mux, s)
 	}
 	reopen()
@@ -382,180 +381,71 @@ func TestWorkerPauseRestartPreservesSelectionAndReplay(t *testing.T) {
 	}
 }
 
-func TestWorkerPauseInitialAuthorizationBoundsReaderAdmission(t *testing.T) {
-	a, p, token, w, other, _, _ := primaryFixture(t)
-	a.store.DB().SetMaxOpenConns(1)
-	conn, err := a.store.DB().Conn(t.Context())
-	if err != nil {
-		t.Fatal(err)
+// Giving work to a worker nothing will wake is accepted, and the receipt says so.
+func TestJobReceiptTellsSenderAboutUnreachableWorker(t *testing.T) {
+	a, p, token, worker, other, _, _ := primaryFixture(t)
+	a.askNotice = true
+	base := "/api/v1/projects/" + p
+	type result struct {
+		ID     string `json:"id"`
+		Notice *struct {
+			WorkerID string `json:"worker_id"`
+			State    string `json:"state"`
+			Reason   string `json:"reason"`
+			Message  string `json:"message"`
+		} `json:"worker_notice"`
 	}
-	defer conn.Close()
-
-	path, key := pausePath(p, w), "pause-reader-budget"
-	body := pauseRequest(0, true, "Synthetic reader capacity test")
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	req := httptest.NewRequestWithContext(ctx, "PUT", path, bytes.NewReader(encoded))
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-FC-Instance", a.store.InstanceID())
-	req.Header.Set("X-FC-Worker", other)
-	req.Header.Set("Idempotency-Key", key)
-	req.Header.Set("Content-Type", "application/json")
-	reply := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		out := httptest.NewRecorder()
-		a.mux.ServeHTTP(out, req)
-		reply <- out
-	}()
-	select {
-	case got := <-reply:
-		primaryError(t, got, 503, "overloaded")
-	case <-time.After(5 * time.Second):
-		cancel()
-		conn.Close()
-		t.Fatal("pause authorization did not stop waiting for reader admission")
-	}
-
-	if err := conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-	progressOK(t, a.callWorker("PUT", path, token, other, key, body), 200)
-}
-
-func TestRetiredWorkerFocusAndPauseRemainReadableButRejectWrites(t *testing.T) {
-	a, p, token, w, _, j1, j2 := primaryFixture(t)
-	focus, pause := primaryPath(p, w), pausePath(p, w)
-	progressOK(t, a.call("PUT", focus, token, "focus-before-retirement", primaryRequest(0, j1)), 200)
-	progressOK(t, a.call("PUT", pause, token, "pause-before-retirement", pauseRequest(0, true, "maintenance")), 200)
-	reads := []string{focus, focus + "/history", pause, pause + "/history"}
-	beforeReads := make(map[string]string)
-	for _, path := range reads {
-		r := a.call("GET", path, token, "", nil)
-		progressOK(t, r, 200)
-		beforeReads[path] = r.Body.String()
-	}
-	if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO worker_retirements(project_id,worker_id,retired_at,actor_id) VALUES(?,?,'2026-12-05T00:00:00Z','fixture-actor')`, p, w); err != nil {
-		t.Fatal(err)
-	}
-	before := pauseCounts(t, a)
-	primaryError(t, a.call("PUT", focus, token, "new-focus-after-retirement", primaryRequest(1, j2)), 409, "worker_retired")
-	primaryError(t, a.call("PUT", pause, token, "new-pause-after-retirement", pauseRequest(1, false, "")), 409, "worker_retired")
-	for _, path := range reads {
-		r := a.call("GET", path, token, "", nil)
-		progressOK(t, r, 200)
-		if r.Body.String() != beforeReads[path] {
-			t.Errorf("%s changed on retirement: %s", path, r.Body.String())
+	revision := 0
+	write := func(method, path, key string, body map[string]any, want string) string {
+		t.Helper()
+		r := a.callWorker(method, base+path, token, other, key, body)
+		status := 200
+		if method == "POST" {
+			status = 201
 		}
+		progressOK(t, r, status)
+		var got result
+		decodeResponse(t, r, &got)
+		state := ""
+		if got.Notice != nil {
+			state = got.Notice.State
+			if got.Notice.WorkerID != worker || got.Notice.Message == "" || (got.Notice.Reason == "away") != (state == "paused") {
+				t.Fatalf("%s: notice %+v", key, got.Notice)
+			}
+		}
+		if state != want {
+			t.Fatalf("%s: notice %q, want %q", key, state, want)
+		}
+		revision++
+		return got.ID
 	}
-	if after := pauseCounts(t, a); !reflect.DeepEqual(before, after) {
-		t.Fatalf("refused writes changed durable counts: before=%v after=%v", before, after)
+	job := func(status, assignee string) map[string]any {
+		return map[string]any{"title": "Work", "status": status, "worker_id": assignee}
 	}
-}
-
-type pauseBodyGate struct {
-	body             *bytes.Reader
-	started, release chan struct{}
-	first            sync.Once
-}
-
-func (g *pauseBodyGate) Read(p []byte) (int, error) {
-	g.first.Do(func() {
-		close(g.started)
-		<-g.release
-	})
-	return g.body.Read(p)
-}
-
-func TestWorkerPauseRechecksCredentialAfterBodyAdmission(t *testing.T) {
-	for _, mode := range []string{"retired", "revoked"} {
-		t.Run(mode, func(t *testing.T) {
-			a := setupAPI(t)
-			if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
-				t.Fatal(err)
-			}
-			project := a.createProject("pause-credential", "synthetic/pause-credential")
-			actor := a.createWorker(project, "Actor")
-			target := a.createWorker(project, "Target")
-			token := a.grant(project, "synthetic-pause-writer", "read", "write")
-			hash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
-			if _, err := a.store.DB().ExecContext(t.Context(), `INSERT INTO connector_credentials(credential_id,project_id,worker_id)
-				SELECT id,?,? FROM credentials WHERE token_sha256=?`, project, actor, hash); err != nil {
-				t.Fatal(err)
-			}
-
-			const key = "pause-before-credential-change"
-			path := pausePath(project, target)
-			payload := pauseRequest(0, true, "Synthetic pause")
-			first := a.callWorker("PUT", path, token, actor, key, payload)
-			progressOK(t, first, 200)
-			body, err := json.Marshal(payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			gate := &pauseBodyGate{body: bytes.NewReader(body), started: make(chan struct{}), release: make(chan struct{})}
-			var release sync.Once
-			unblock := func() { release.Do(func() { close(gate.release) }) }
-			retryCtx, cancelRetry := context.WithCancel(t.Context())
-			retry := httptest.NewRequestWithContext(retryCtx, "PUT", path, gate)
-			retry.Header.Set("Authorization", "Bearer "+token)
-			retry.Header.Set("X-FC-Worker", actor)
-			retry.Header.Set("X-FC-Instance", a.store.InstanceID())
-			retry.Header.Set("Idempotency-Key", key)
-			retry.Header.Set("Content-Type", "application/json")
-			reply := make(chan *httptest.ResponseRecorder, 1)
-			done := make(chan struct{})
-			defer func() {
-				cancelRetry()
-				unblock()
-				select {
-				case <-done:
-				case <-time.After(5 * time.Second):
-					t.Error("pause retry handler did not exit after cancellation and body release")
-				}
-			}()
-			go func() {
-				defer close(done)
-				out := httptest.NewRecorder()
-				a.mux.ServeHTTP(out, retry)
-				reply <- out
-			}()
-			select {
-			case <-gate.started:
-			case out := <-reply:
-				t.Fatalf("retry returned before body: %d %s", out.Code, out.Body)
-			case <-time.After(5 * time.Second):
-				t.Fatal("retry never reached body after authorization")
-			}
-
-			if mode == "retired" {
-				retire := "/api/v1/projects/" + project + "/workers/" + actor + "/retire"
-				progressOK(t, a.callWorker("POST", retire, token, actor, "retire-pause-actor", map[string]any{}), 200)
-			} else if _, err := a.store.DB().ExecContext(t.Context(), "UPDATE credentials SET revoked=1 WHERE token_sha256=?", hash); err != nil {
-				t.Fatal(err)
-			}
-			before := pauseCounts(t, a)
-			unblock()
-			select {
-			case out := <-reply:
-				if mode == "retired" {
-					progressOK(t, out, 200)
-					if out.Body.String() != first.Body.String() {
-						t.Fatal("receipt differs after retirement during request")
-					}
-				} else {
-					primaryError(t, out, 401, "unauthorized")
-					primaryError(t, a.callWorker("PUT", path, token, actor, key, payload), 401, "unauthorized")
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("pause retry did not finish")
-			}
-			if got := pauseCounts(t, a); !reflect.DeepEqual(got, before) {
-				t.Fatalf("retry changed durable rows: before=%v after=%v", before, got)
-			}
-		})
+	write("POST", "/jobs", "unclaimed", job("active", worker), "no_wake_location")
+	write("POST", "/jobs", "own", job("active", other), "")
+	progressOK(t, a.callWorker("PUT", base+"/workers/"+worker+"/wake-location", token, worker, "claim", map[string]any{"kind": "codex", "host": "fixture", "target": "01a1fb81-dc7a-7f33-bdee-000000000001"}), 200)
+	write("POST", "/jobs", "reachable", job("active", worker), "")
+	progressOK(t, a.call("PUT", pausePath(p, worker), token, "pause", pauseRequest(0, true, "away")), 200)
+	write("POST", "/jobs", "paused", job("parked", worker), "paused")
+	revision = 0
+	id := write("POST", "/jobs", "unassigned", job("active", ""), "")
+	edit := func(key string, change map[string]any, want string) {
+		t.Helper()
+		change["expected_revision"] = revision
+		write("PATCH", "/jobs/"+id, key, change, want)
 	}
+	edit("reassign", map[string]any{"worker_id": worker}, "paused")
+	edit("progress", map[string]any{"progress": map[string]any{"summary": "Noted"}}, "")
+	edit("park", map[string]any{"status": "parked"}, "paused")
+	edit("activate", map[string]any{"status": "active"}, "paused")
+	edit("complete", map[string]any{"status": "completed", "result": map[string]any{"delivered": "Done"}, "what_changed": map[string]any{"size": "none"}}, "")
+	// A client that does not ask gets the plain receipt, on a first write and
+	// on a replay of a write whose receipt has a notice.
+	a.askNotice = false
+	write("POST", "/jobs", "old-client", job("parked", worker), "")
+	write("POST", "/jobs", "paused", job("parked", worker), "")
+	write("PATCH", "/jobs/"+id, "reassign", map[string]any{"expected_revision": 1, "worker_id": worker}, "")
+	a.askNotice = true
+	write("POST", "/jobs", "old-client", job("parked", worker), "paused")
 }

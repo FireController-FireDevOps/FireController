@@ -14,8 +14,8 @@ type ReviewDeferredOptions struct {
 	Cursor     string `json:"cursor,omitempty"`
 }
 
-// ReviewDeferredFinding is one current finding decided as valid but not worth
-// fixing now. RouteID is set when the receiving PR deferred a routed finding.
+// ReviewDeferredFinding is one current finding that is real but left for
+// later. RouteID is set when the receiving PR deferred a routed finding.
 type ReviewDeferredFinding struct {
 	PullNumber       int64  `json:"pull_number"`
 	RunID            string `json:"run_id"`
@@ -77,7 +77,7 @@ func (c *Client) ReviewDeferred(ctx context.Context, options ReviewDeferredOptio
 		return ReviewDeferredFindings{}, invalidResponse()
 	}
 	for _, row := range result.Items {
-		if !validPullNumber(row.PullNumber) || !validReviewRunID(row.RunID) ||
+		if !validPullNumber(row.PullNumber) || !(validReviewRunID(row.RunID) || row.Source == "route_entry" && ValidateReviewRouteID(row.RunID) == nil) ||
 			options.PullNumber != 0 && row.PullNumber != options.PullNumber && row.TargetPullNumber != options.PullNumber {
 			return ReviewDeferredFindings{}, invalidResponse()
 		}

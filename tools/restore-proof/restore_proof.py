@@ -8,6 +8,7 @@ The mirror holds attempt identity, times, state, a short reason code and
 bundle size. It never holds paths, provider names or credentials.
 """
 import argparse
+import ctypes
 import datetime
 import json
 import os
@@ -23,10 +24,16 @@ import tempfile
 import time
 
 INSTANCE = re.compile(r"^instance_[0-9a-f]{32}$")
+RELEASE_MISMATCH = "backup_release_mismatch"
 INVOCATION = re.compile(r"[0-9a-f]{32}")
 MIRROR_TIMESTAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z")
 MAX_MIRROR_BUNDLE_BYTES = (1 << 63) - 1  # daemon mirror schema uses int64
 MIN_FREE_FACTOR = 3  # fetched archive + bundle + restored copy, with margin
+STOP_MARGIN_SECONDS = 120  # to clean up and record the reason before the launcher stops the run
+HELPER_STOP_SECONDS = 30  # for a helper asked to stop to cancel its own provider
+REAP_SECONDS = 10  # for killed processes to be gone
+PR_SET_CHILD_SUBREAPER = 36
+RETRY_NEEDS_SECONDS = 1800  # a fetch started later could not be inspected and restored in time
 
 
 def now():
@@ -57,14 +64,24 @@ class Failure(Exception):
         self.reason = reason
 
 
+class HelperStillRunning(Failure):
+    """Something the helper started may still write, so its scratch must stay."""
+
+    def __init__(self):
+        super().__init__("helper_still_running")
+
+
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
 class ProofInterrupted(Exception):
     pass
 
 
 def interrupted(signum, frame):
-    # Ignore the triggering signal first, then protect cleanup from either signal.
-    signal.signal(signum, signal.SIG_IGN)
-    signal.signal(signal.SIGINT if signum == signal.SIGTERM else signal.SIGTERM, signal.SIG_IGN)
+    # Do not let a repeated stop interrupt exception unwinding or final cleanup.
+    for stop in STOP_SIGNALS:
+        signal.signal(stop, signal.SIG_IGN)
     raise ProofInterrupted
 
 
@@ -143,18 +160,78 @@ def write_mirror(path, uid, value):
             os.unlink(temp)
 
 
+def children():
+    found = set()
+    for listing in Path("/proc/self/task").glob("*/children"):
+        found.update(int(pid) for pid in listing.read_text().split())
+    return found
+
+
+def end_children(before):
+    """Kill and reap everything started since `before`, or say that it could not.
+
+    This process adopts orphans, so what a helper left behind is a child here,
+    whatever process group it runs in."""
+    give_up = time.monotonic() + REAP_SECONDS
+    while left := children() - before:
+        if time.monotonic() > give_up:
+            raise HelperStillRunning
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, os.WNOHANG)
+            except (ProcessLookupError, ChildProcessError):
+                pass
+        time.sleep(0.02)
+
+
+# False from just before a helper starts until everything it started is known to
+# be gone. A stop request can replace any exception, so main asks this instead.
+helpers_ended = True
+
+
 def fcd(fds, *args, timeout):
+    """Run one helper command. Nothing it started outlives this call, unless helpers_ended is False."""
+    global helpers_ended
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "cannot adopt the helper's processes")
+    before = children()
     # Custody follows an active child if the proof process is terminated.
-    result = subprocess.run([f"/proc/self/fd/{fds[0]}", *args], capture_output=True,
-                            text=True, timeout=timeout, pass_fds=fds)
-    if result.returncode != 0:
+    helpers_ended = False
+    try:
+        process = subprocess.Popen([f"/proc/self/fd/{fds[0]}", *args], stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, pass_fds=fds)
+    except OSError:
+        helpers_ended = True  # it never started
+        raise
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:
+        process.terminate()
         try:
-            code = json.loads(result.stderr.strip().splitlines()[-1])["error"]["code"]
+            process.wait(HELPER_STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        # A stop request that arrives now waits until the processes are gone.
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+        try:
+            end_children(before)
+            process.wait()
+            helpers_ended = True
+        finally:
+            process.stdout.close()
+            process.stderr.close()
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+    if process.returncode != 0:
+        try:
+            code = json.loads(stderr.strip().splitlines()[-1])["error"]["code"]
         except (ValueError, KeyError, IndexError, TypeError):
             code = "command_failed"
         raise Failure(re.sub(r"[^a-z0-9_]", "_", str(code).lower())[:60] or "command_failed")
     try:
-        value = json.loads(result.stdout)
+        value = json.loads(stdout)
     except (ValueError, RecursionError):
         raise Failure("invalid_helper_output") from None
     if not isinstance(value, dict):
@@ -241,7 +318,7 @@ def managed_scratch_custody(work, work_fd, lease_fd):
         # Match the installer-rendered command and its actual configured data root.
         expected = (f"ExecStart=/usr/bin/python3 -I {offsite}/helper_generation.py restore-proof "
                     f"--selector {offsite}/helper-generation.json --releases {offsite}/releases {script} "
-                    f"--config {offsite}/s3/offsite.json --work {work} "
+                    f"--config {offsite}/google/offsite.json --work {work} "
                     f"--mirror {base}/operator-health/restore-proof.json --mirror-uid 65532")
         if [line for line in lines if line.startswith("ExecStart=")] != [expected]:
             return False
@@ -327,10 +404,12 @@ def check_database(path):
         raise Failure("restored_database_unreadable") from None
     try:
         try:
-            integrity = db.execute("PRAGMA integrity_check").fetchone()
+            # The scratch copy is deleted, so the host journal keeps what SQLite found.
+            found = [row[0] for row in db.execute("PRAGMA integrity_check(5)")]
         except sqlite3.Error:
             raise Failure("integrity_check_failed") from None
-        if integrity != ("ok",):
+        if found != ["ok"]:
+            print("integrity_check with SQLite", sqlite3.sqlite_version + ":", *found, sep="\n", file=sys.stderr)
             raise Failure("integrity_check_failed")
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise Failure("foreign_key_check_failed")
@@ -349,6 +428,7 @@ def check_database(path):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--fcd-fd", required=True, type=int, help="open helper from the generation launcher")
+    p.add_argument("--previous-fcd-fd", type=int, help="open helper of the release before it, for a copy made before the upgrade")
     p.add_argument("--lease-fd", required=True, type=int, help="open backup exclusion lease from the launcher")
     p.add_argument("--custody-acquired-at", required=True, type=utc_argument)
     p.add_argument("--attempt-deadline-at", required=True, type=utc_argument)
@@ -364,6 +444,11 @@ def main(argv=None):
         p.error("expected a systemd invocation ID")
     if a.attempt_deadline_at <= a.custody_acquired_at:
         p.error("attempt deadline must follow storage custody acquisition")
+    stop_at = time.monotonic() + (a.attempt_deadline_at - a.custody_acquired_at).total_seconds() - STOP_MARGIN_SECONDS
+
+    def within(limit):
+        return max(10, min(limit, stop_at - time.monotonic()))
+
     fds = (a.fcd_fd, a.lease_fd)
     previous = read_mirror(a.mirror)
     with open(a.config, encoding="utf-8") as f:
@@ -380,8 +465,8 @@ def main(argv=None):
     report = {"state": "failed"}
     scratch = None
     try:
-        signal.signal(signal.SIGINT, interrupted)
-        signal.signal(signal.SIGTERM, interrupted)
+        for stop in STOP_SIGNALS:
+            signal.signal(stop, interrupted)
         write_mirror(a.mirror, a.mirror_uid, mirror)
         os.makedirs(a.work, mode=0o700, exist_ok=True)
         sweep_abandoned_scratch(a.work, a.lease_fd)
@@ -393,35 +478,49 @@ def main(argv=None):
         if expected and free < expected * MIN_FREE_FACTOR:
             raise Failure("insufficient_disk")
         fetched = os.path.join(scratch, "fetched")
-        for attempt in range(1, a.fetch_attempts + 1):
+        attempt = 0
+        while True:
+            attempt += 1
             try:
-                summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=3600)
+                summary = fcd(fds, "backup-fetch", "--config", a.config, "--destination", fetched, timeout=within(3600))
                 break
+            except HelperStillRunning:
+                raise
             except (Failure, subprocess.TimeoutExpired) as failure:
                 clear_scratch(fetched)
-                if attempt == a.fetch_attempts:
+                if isinstance(failure, Failure) and failure.reason == RELEASE_MISMATCH:
+                    # Another attempt with the same helper cannot succeed.
+                    if a.previous_fcd_fd is None or fds[0] == a.previous_fcd_fd:
+                        raise
+                    fds, attempt = (a.previous_fcd_fd, a.lease_fd), 0
+                    report["used_previous_release"] = True
+                    continue
+                if attempt >= a.fetch_attempts or stop_at - time.monotonic() < a.retry_seconds + RETRY_NEEDS_SECONDS:
                     if isinstance(failure, Failure) and failure.reason == "invalid_helper_output":
                         raise
                     raise Failure("fetch_failed") from None
                 time.sleep(a.retry_seconds)
         bundle = summary["path"]
+        report.update(bundle_id=summary.get("id"), snapshot_finished_at=summary.get("snapshot_finished_at"))
         if summary.get("source_instance_id") != instance:
             raise Failure("bundle_instance_mismatch")
-        inspected = fcd(fds, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=3000)
+        inspected = fcd(fds, "backup-inspect", "--bundle", bundle, "--timeout", "45m", timeout=within(3000))
         if inspected.get("id") != summary.get("id") or inspected.get("state") != "verified":
             raise Failure("inspect_mismatch")
         restored = os.path.join(scratch, "restored")
-        result = fcd(fds, "restore", "--bundle", bundle, "--data-dir", restored, "--timeout", "45m", timeout=3000)
+        result = fcd(fds, "restore", "--bundle", bundle, "--data-dir", restored, "--timeout", "45m", timeout=within(3000))
         if result.get("source_instance_id") != instance or result.get("bundle_id") != summary.get("id"):
             raise Failure("restore_mismatch")
         check_database(os.path.join(restored, "firecontroller.sqlite"))
-        report.update(state="succeeded", bundle_id=summary.get("id"), snapshot_finished_at=summary.get("snapshot_finished_at"),
-                      bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
+        report.update(state="succeeded", bundle_bytes=tree_bytes(bundle), restored_bytes=tree_bytes(restored), scratch_peak_bytes=tree_bytes(scratch))
         mirror["state"] = "succeeded"
     except Failure as failure:
         mirror["state"], mirror["reason"] = "failed", failure.reason
         report["reason"] = failure.reason
-    except (ProofInterrupted, KeyboardInterrupt):
+    except subprocess.TimeoutExpired:
+        mirror["state"], mirror["reason"] = "failed", "timed_out"
+        report["reason"] = "timed_out"
+    except ProofInterrupted:
         mirror["state"], mirror["reason"] = "failed", "proof_interrupted"
         report.update(state="failed", reason="proof_interrupted")
     except Exception:  # noqa: BLE001 - every unexpected failure must still publish a failed state
@@ -429,9 +528,13 @@ def main(argv=None):
         report["reason"] = "unexpected_error"
     finally:
         # Custody is released only after synchronous cleanup and final publication.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        if scratch is not None:
+        for stop in STOP_SIGNALS:
+            signal.signal(stop, signal.SIG_IGN)
+        if not helpers_ended:
+            # The next run removes scratch that had to stay.
+            mirror["state"], mirror["reason"] = "failed", HelperStillRunning().reason
+            report = {"state": "failed", "reason": mirror["reason"]}
+        elif scratch is not None:
             try:
                 clear_scratch(scratch)
             except Failure as failure:

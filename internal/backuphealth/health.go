@@ -12,7 +12,9 @@ import (
 
 const MaxFiles = 8
 const MaxMirrorBytes = 8 << 10
-const ReporterMaxAge = 5 * time.Minute
+
+// AttemptGrace lets an attempt's own result arrive after its timeout.
+const AttemptGrace = 5 * time.Minute
 
 // PhaseWaitAllowance covers a due local backup waiting on the shared backup
 // phase lease: the hourly offsite batch (usually 15-25 min) and a deploy's
@@ -24,11 +26,12 @@ var instancePattern = regexp.MustCompile(`^instance_[0-9a-f]{32}$`)
 var reasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,79}$`)
 
 type Row struct {
-	Label         string `json:"label,omitempty"`
-	State         string `json:"state"`
-	LastSuccessAt string `json:"last_success_at,omitempty"`
-	LastAttemptAt string `json:"last_attempt_at,omitempty"`
-	Reason        string `json:"reason,omitempty"`
+	Label          string `json:"label,omitempty"`
+	State          string `json:"state"`
+	LastSuccessAt  string `json:"last_success_at,omitempty"`
+	LastAttemptAt  string `json:"last_attempt_at,omitempty"`
+	LastTransferAt string `json:"last_transfer_at,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 type Snapshot struct {
@@ -36,10 +39,13 @@ type Snapshot struct {
 	CheckedAt string `json:"checked_at"`
 	Local     Row    `json:"local"`
 	Offsite   []Row  `json:"offsite"`
+	Restore   *Row   `json:"restore,omitempty"`
 }
 
 // Mirror is an operator-authored projection of retained transfer facts. ObservedAt
 // means the local ledger was read; it never means remote bytes were reverified.
+// A report is written when an attempt starts and ends, so its own age says
+// nothing: when reports stop, the newest copy's age does.
 type Mirror struct {
 	Version               int    `json:"version"`
 	InstanceID            string `json:"instance_id"`
@@ -53,6 +59,10 @@ type Mirror struct {
 	AttemptTimeoutSeconds int64  `json:"attempt_timeout_seconds,omitempty"`
 	RetentionWarning      bool   `json:"retention_warning,omitempty"`
 }
+
+// WaitingForBackup is an offsite attempt that copied nothing, because the newest
+// local backup is from before a database upgrade. The next one can be copied.
+const WaitingForBackup = "waiting_for_backup"
 
 func ValidLabel(label string) bool {
 	return label != "" && strings.TrimSpace(label) == label && utf8.ValidString(label) && len(label) <= 80 && strings.IndexFunc(label, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
@@ -82,7 +92,7 @@ func (m Mirror) Valid() bool {
 		if m.LastAttemptAt != "" || m.AttemptReason != "" {
 			return false
 		}
-	case "running", "complete", "unchanged", "failed", "interrupted":
+	case "running", "complete", "unchanged", "failed", "interrupted", "cancelled_by_deploy", WaitingForBackup:
 		if m.LastAttemptAt == "" {
 			return false
 		}
@@ -108,10 +118,6 @@ func Offsite(m Mirror, instance string, now time.Time) Row {
 		return Unknown()
 	}
 	r := Row{Label: m.Label, State: "unknown", LastSuccessAt: m.LastSnapshotAt, LastAttemptAt: m.LastAttemptAt}
-	if now.Sub(observed) > ReporterMaxAge {
-		r.Reason = "report_stale"
-		return r
-	}
 	if m.AttemptState == "failed" || m.AttemptState == "interrupted" {
 		r.State, r.Reason = "failed", "last_attempt_failed"
 		return r
@@ -122,7 +128,7 @@ func Offsite(m Mirror, instance string, now time.Time) Row {
 	}
 	if m.AttemptState == "running" {
 		attempt, _ := timestamp(m.LastAttemptAt)
-		if now.Sub(attempt) <= time.Duration(m.AttemptTimeoutSeconds)*time.Second+ReporterMaxAge {
+		if now.Sub(attempt) <= time.Duration(m.AttemptTimeoutSeconds)*time.Second+AttemptGrace {
 			r.State = "running"
 		} else {
 			r.Reason = "attempt_stale"
@@ -179,10 +185,6 @@ func Local(record LocalRecord, instance string, now time.Time) Row {
 		}
 		r.LastAttemptAt = record.LastAttemptAt
 	}
-	if record.State == "held" {
-		r.State, r.Reason = "failed", "backup_held"
-		return r
-	}
 	if record.AttemptInstance == instance && (record.AttemptState == "failed" || record.AttemptState == "interrupted") {
 		r.State, r.Reason = "failed", "last_attempt_failed"
 		return r
@@ -193,7 +195,7 @@ func Local(record LocalRecord, instance string, now time.Time) Row {
 	}
 	if record.State == "running" {
 		attempt, valid := timestamp(r.LastAttemptAt)
-		if valid && record.Timeout > 0 && now.Sub(attempt) <= record.Timeout+ReporterMaxAge {
+		if valid && record.Timeout > 0 && now.Sub(attempt) <= record.Timeout+AttemptGrace {
 			r.State = "running"
 		} else {
 			r.Reason = "attempt_stale"
@@ -209,7 +211,7 @@ func Local(record LocalRecord, instance string, now time.Time) Row {
 		return r
 	}
 	snapshot, _ := timestamp(r.LastSuccessAt)
-	if now.Sub(snapshot) > record.Interval+record.Timeout+PhaseWaitAllowance+ReporterMaxAge {
+	if now.Sub(snapshot) > record.Interval+record.Timeout+PhaseWaitAllowance+AttemptGrace {
 		r.State = "overdue"
 	} else {
 		r.State = "healthy"

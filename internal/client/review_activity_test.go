@@ -98,6 +98,14 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 		}},
 		{"bucket-gap", func(v *client.ReviewActivity) { v.Buckets[1].Since = "2025-10-26T01:01:00Z" }},
 		{"wrong-dst-offset", func(v *client.ReviewActivity) { v.Buckets[1].Label = v.Buckets[0].Label }},
+		{"clock-and-dst-offset", func(v *client.ReviewActivity) {
+			v.AsOf = time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339Nano)
+			v.Buckets[1].Label = v.Buckets[0].Label
+		}},
+		{"wrong-offset-and-count", func(v *client.ReviewActivity) {
+			v.Buckets[1].Label = v.Buckets[0].Label
+			v.Totals.CLI++
+		}},
 		{"wrong-partial", func(v *client.ReviewActivity) { v.Buckets[0].Partial = false }},
 		{"negative", func(v *client.ReviewActivity) { v.Buckets[0].Hosted = -1 }},
 		{"totals", func(v *client.ReviewActivity) { v.Totals.CLI++ }},
@@ -122,8 +130,22 @@ func TestReviewActivityClientOneReadStrictWindowAndProjection(t *testing.T) {
 			}
 			mutation.change(&fresh)
 			response.Store(&fresh)
-			_, err = c.ReviewActivity(t.Context(), options)
+			before := reads.Load()
+			got, err := c.ReviewActivity(t.Context(), options)
 			checkError(t, err, "invalid_response")
+			if !reflect.DeepEqual(got, client.ReviewActivity{}) || reads.Load() != before+1 {
+				t.Fatal("activity refusal returned data or did more than one read", got, reads.Load())
+			}
+			var failure *client.Error
+			if !errors.As(err, &failure) {
+				t.Fatal("activity refusal lost typed diagnostic", err)
+			}
+			wantClock := mutation.name == "future-clock" || mutation.name == "clock-and-dst-offset"
+			wantZone := mutation.name == "wrong-dst-offset" || mutation.name == "clock-and-dst-offset"
+			if strings.Contains(failure.Action, "client clocks") != wantClock ||
+				strings.Contains(failure.Action, "--timezone UTC") != wantZone {
+				t.Fatalf("misleading report diagnosis: %s", failure.Action)
+			}
 		})
 	}
 	before := reads.Load()
@@ -182,69 +204,5 @@ func TestReviewActivityAcceptsNearServerClockAndRefusesFarFutureSelector(t *test
 		Since: far.Add(-time.Hour).Format(time.RFC3339Nano), Until: far.Format(time.RFC3339Nano),
 	}); err == nil || reads.Load() != 2 {
 		t.Fatal("far-future selector reached the service", err, reads.Load())
-	}
-}
-
-func TestReviewActivityClientAcceptsHistoricalOffsetSeconds(t *testing.T) {
-	for _, tc := range []struct {
-		zone  string
-		label string
-	}{
-		{"Europe/Paris", "1900-01-01T00:09:21+00:09:21"},
-		// St. John's historical offset is in the standard tzdata, not backzone.
-		{"America/St_Johns", "1899-12-31T20:29:08-03:30:52"},
-	} {
-		t.Run(tc.zone, func(t *testing.T) {
-			o := client.ReviewActivityOptions{
-				Since: "1900-01-01T00:00:00Z", Until: "1900-01-01T01:00:00Z", Timezone: tc.zone,
-			}
-			v := client.ReviewActivity{
-				ProjectID: "project-one", AsOf: "1900-01-01T01:00:00Z", Since: o.Since, Until: o.Until, Timezone: o.Timezone,
-				Coverage: client.ReviewActivityCoverage{Basis: "current_retained_results", Limits: []string{"Retained source only."}},
-				Buckets: []client.ReviewActivityBucket{
-					{Since: o.Since, Until: o.Until, Label: tc.label},
-				},
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/instance" {
-					handshake(w)
-					return
-				}
-				write(w, http.StatusOK, v)
-			}))
-			defer server.Close()
-			got, err := newClient(t, server).ReviewActivity(t.Context(), o)
-			if err != nil || !reflect.DeepEqual(got, v) {
-				t.Fatal(got, err)
-			}
-		})
-	}
-}
-
-func TestReviewActivityClientAcceptsZeroInstant(t *testing.T) {
-	const zero = "0001-01-01T00:00:00Z"
-	options := client.ReviewActivityOptions{Since: zero, Until: "0001-01-01T01:00:00Z"}
-	if err := client.ValidateReviewActivityOptions(options); err != nil {
-		t.Fatalf("valid explicit zero instant refused: %v", err)
-	}
-	if client.ValidateReviewActivityOptions(client.ReviewActivityOptions{Until: zero}) == nil {
-		t.Fatal("missing since accepted")
-	}
-	options = client.ReviewActivityOptions{Since: "0000-12-31T23:30:00Z", Until: "0001-01-01T00:30:00Z"}
-	v := client.ReviewActivity{ProjectID: "project-one", AsOf: "2026-01-01T00:00:00Z", Since: options.Since, Until: options.Until, Timezone: "UTC", Buckets: []client.ReviewActivityBucket{
-		{Since: options.Since, Until: zero, Label: "0000-12-31T23:00:00Z", Partial: true},
-		{Since: zero, Until: options.Until, Label: zero, Partial: true},
-	}, Coverage: client.ReviewActivityCoverage{Basis: "current_retained_results", Limits: []string{"Retained source only."}}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/instance" {
-			handshake(w)
-			return
-		}
-		write(w, 200, v)
-	}))
-	defer server.Close()
-	got, err := newClient(t, server).ReviewActivity(t.Context(), options)
-	if err != nil || !reflect.DeepEqual(got, v) {
-		t.Fatalf("valid zero bucket boundary not retained: %#v, %v", got, err)
 	}
 }

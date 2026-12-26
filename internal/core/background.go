@@ -8,19 +8,15 @@ import (
 	"time"
 )
 
-type backgroundWriteDiagnostic struct {
-	logger     *slog.Logger
-	attributes []slog.Attr
-}
-
-var backgroundWriteDiagnostics = make(chan backgroundWriteDiagnostic, 64)
-
-func init() {
-	go func() {
-		for diagnostic := range backgroundWriteDiagnostics {
-			diagnostic.logger.LogAttrs(context.Background(), slog.LevelWarn, "background_write_failed", diagnostic.attributes...)
+// WriteAfterRead settles an implicit receipt using the request's current
+// write authority. The operation is naturally idempotent and has no replay key.
+func (s *Store) WriteAfterRead(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {
+	return s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.authorize(ctx, tx, scope, "write"); err != nil {
+			return err
 		}
-	}()
+		return fn(ctx, tx)
+	})
 }
 
 // BackgroundWrite is the bounded transaction boundary for trusted in-process
@@ -31,7 +27,15 @@ func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *s
 	return s.backgroundWrite(ctx, fn, nil)
 }
 
-func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error, admissionFailure func(error) error) (resultErr error) {
+// BackgroundWriteCommitStarted performs the same bounded write as BackgroundWrite.
+// A false result means this call never invoked Commit. A true result with an
+// error is not evidence of rollback: callers must reconcile the exact write.
+func (s *Store) BackgroundWriteCommitStarted(ctx context.Context, fn func(context.Context, *sql.Tx) error) (commitStarted bool, err error) {
+	err = s.backgroundWrite(ctx, fn, &commitStarted)
+	return commitStarted, err
+}
+
+func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error, commitStarted *bool) (resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	started := time.Now()
@@ -58,12 +62,7 @@ func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *s
 		default:
 			attributes = append(attributes, slog.String("cause", "unknown"))
 		}
-		// The sink is best effort: a blocked or full logger cannot hold up
-		// the caller after the write already rolled back or failed.
-		select {
-		case backgroundWriteDiagnostics <- backgroundWriteDiagnostic{slog.Default(), attributes}:
-		default:
-		}
+		slog.LogAttrs(ctx, slog.LevelWarn, "background_write_failed", attributes...)
 	}()
 	changes := &eventChanges{topics: make(map[messageTopic]struct{})}
 	ctx = context.WithValue(ctx, eventChangesKey{}, changes)
@@ -71,26 +70,24 @@ func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *s
 	case s.admission <- struct{}{}:
 		defer func() { <-s.admission }()
 	case <-ctx.Done():
-		failure := storageError(ctx.Err())
-		if admissionFailure != nil {
-			return admissionFailure(failure)
-		}
-		return failure
+		return storageError(ctx.Err())
 	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return mutationError(ctx, err)
 	}
 	defer tx.Rollback()
-	changes.tx = tx
 	stage = "apply"
-	if err = fn(s.callbackContext(ctx), tx); err != nil {
+	if err = fn(ctx, tx); err != nil {
 		return mutationError(ctx, err)
 	}
 	if ctx.Err() != nil {
 		return storageError(ctx.Err())
 	}
 	stage = "commit"
+	if commitStarted != nil {
+		*commitStarted = true
+	}
 	if err = tx.Commit(); err != nil {
 		return mutationError(ctx, err)
 	}
@@ -117,7 +114,7 @@ func (s *Store) BackgroundRead(ctx context.Context, fn func(context.Context, *sq
 	defer cancel()
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
-		s.readerPool.observe(s.db, time.Now)
+		s.readerPool.observe(s.db, time.Now())
 		return storageError(err)
 	}
 	defer conn.Close()
@@ -128,12 +125,12 @@ func (s *Store) BackgroundRead(ctx context.Context, fn func(context.Context, *sq
 		return storageError(err)
 	}
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	s.readerPool.observe(s.db, time.Now)
+	s.readerPool.observe(s.db, time.Now())
 	if err != nil {
 		return storageError(err)
 	}
 	defer tx.Rollback()
-	err = fn(s.callbackContext(ctx), tx)
+	err = fn(ctx, tx)
 	if ctx.Err() != nil {
 		return storageError(ctx.Err())
 	}

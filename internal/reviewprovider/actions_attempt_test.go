@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -601,5 +603,152 @@ func TestCurrentActionsAttemptRetainsActualEventAndRunNumberWithoutApplicability
 				t.Fatal("public JSON lost exact event/run number", string(raw))
 			}
 		})
+	}
+}
+
+func TestCurrentActionsAttemptGivesOnlyJobPagesTheLongerRequestBudget(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(actionsDefaultResponse(r))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "")
+	underlying := g.httpClient.Transport
+	var jobsRead bool
+	g.httpClient.Transport = actionsRoundTrip(func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		budget := time.Until(deadline)
+		if r.URL.Path == actionsJobsPath {
+			jobsRead = true
+			if !ok || budget <= githubRequestLimit || budget > actionsJobsRequestLimit {
+				t.Error("job page did not get the bounded longer deadline", budget)
+			}
+		} else if !ok || budget > githubRequestLimit {
+			t.Error("ordinary read got the longer job deadline", budget)
+		}
+		return underlying.RoundTrip(r)
+	})
+	got, err := g.CurrentActionsAttempt(t.Context(), "owner/repo", actionsHead, 40)
+	if err != nil || got.State != "complete" || !jobsRead || g.httpClient.Timeout != githubRequestLimit {
+		t.Fatal("attempt collection or shared client changed", got, err)
+	}
+}
+
+// A completed attempt's jobs are reused without a request only once a response
+// (fresh or revalidated) was served after the settle margin; the final run
+// witness is always read.
+func TestCurrentActionsAttemptReusesSettledCompletedJobs(t *testing.T) {
+	updated := time.Date(2026, 1, 1, 0, 1, 0, 0, time.UTC)
+	var mu sync.Mutex
+	served := updated.Add(30 * time.Second)
+	jobs, runs := 0, 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Date", served.Format(http.TimeFormat))
+		switch r.URL.Path {
+		case actionsRunsPath:
+			_ = json.NewEncoder(w).Encode(actionsEnvelope("workflow_runs", []map[string]any{actionsRunFixture()}, 1))
+		case actionsCurrentPath:
+			runs++
+			_ = json.NewEncoder(w).Encode(actionsRunFixture())
+		case actionsJobsPath:
+			jobs++
+			w.Header().Set("ETag", `"jobs"`)
+			if r.Header.Get("If-None-Match") == `"jobs"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(actionsEnvelope("jobs", []map[string]any{actionsJobFixture(70)}, 1))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic-secret")
+	observe := func(wantJobs, wantRuns int) {
+		t.Helper()
+		got, err := g.CurrentActionsAttempt(t.Context(), "owner/repo", actionsHead, 40)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil || got.State != "complete" || len(got.Jobs) != 1 || got.Jobs[0].CheckRunID != 1070 || jobs != wantJobs || runs != wantRuns {
+			t.Fatal("settled jobs reuse", got, err, jobs, runs)
+		}
+	}
+	observe(1, 2) // fresh 200 inside the settle margin
+	mu.Lock()
+	served = updated.Add(2 * time.Minute)
+	mu.Unlock()
+	observe(2, 4) // revalidated by 304, which refreshes the retained Date
+	observe(2, 6) // reused without a jobs request; current-run reads remain
+}
+
+// Only a job GitHub canceled before any machine took it counts as never run.
+func TestActionsRunAttemptMarksJobsWithoutAMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change map[string]any
+		want   bool
+	}{
+		{"never got a machine", map[string]any{"conclusion": "cancelled", "runner_id": 0, "steps": []any{}}, true},
+		{"timed out on a machine", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{map[string]any{"name": "Build"}}}, false},
+		{"stopped between machine and first step", map[string]any{"conclusion": "cancelled", "runner_id": 9, "steps": []any{}}, false},
+		{"steps not given", map[string]any{"conclusion": "cancelled"}, false},
+		{"failed", map[string]any{"conclusion": "failure", "runner_id": 0, "steps": []any{}}, false},
+		{"skipped with its long name expression", map[string]any{"conclusion": "skipped", "name": strings.Repeat("needs.x && ", 40)}, false},
+		// GitHub's reply for a job no machine took has null runner fields (23 Dec 2026).
+		{"never got a machine, runner null", map[string]any{"conclusion": "cancelled", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}}, true},
+		{"skipped, runner null", map[string]any{"conclusion": "skipped", "runner_id": nil, "runner_name": nil, "runner_group_id": nil, "runner_group_name": nil, "labels": []any{"ubuntu-latest"}, "steps": []any{}, "started_at": "2026-12-23T09:26:49Z", "completed_at": "2026-12-23T09:26:49Z"}, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body := actionsDefaultResponse(r)
+			if r.URL.Path == actionsJobsPath {
+				job := actionsJobFixture(70)
+				maps.Copy(job, tc.change)
+				body = actionsEnvelope("jobs", []map[string]any{job}, 1)
+			}
+			_ = json.NewEncoder(w).Encode(body)
+		}))
+		run := ActionsHeadRun{ID: 50, CheckSuiteID: 40, WorkflowID: 30, RunNumber: 7, RunAttempt: 2, RepositoryID: 20, Repository: "owner/repo", HeadSHA: actionsHead}
+		got, err := testGitHub(server, "synthetic-secret").ActionsRunAttempt(t.Context(), run)
+		server.Close()
+		if err != nil || got.State != "complete" || len(got.Jobs) != 1 || got.Jobs[0].NoRunner != tc.want {
+			t.Errorf("%s: %+v, %v", tc.name, got, err)
+		}
+	}
+}
+
+// GitHub's own replies for FireMUD jobs on 23 Dec 2026: success, failure,
+// cancelled on a machine, cancelled before any machine and skipped. The last
+// two carry null runner fields, which once made every run with such a job
+// unreadable.
+func TestActionsJobsReadGitHubRealReplies(t *testing.T) {
+	data, err := os.ReadFile("testdata/github-actions-jobs-2026-12-23.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		TotalCount int64              `json:"total_count,required"`
+		Jobs       []githubActionsJob `json:"jobs,required"`
+	}
+	if err := decodeProviderJSON(data, &envelope); err != nil || len(envelope.Jobs) != 5 {
+		t.Fatalf("decode: %v, %d jobs", err, len(envelope.Jobs))
+	}
+	noRunner := map[string]int{}
+	for _, raw := range envelope.Jobs {
+		var run githubActionsRun
+		run.ID, run.HeadSHA = raw.RunID, raw.HeadSHA
+		if raw.RunAttempt != nil {
+			run.RunAttempt = *raw.RunAttempt
+		}
+		job, ok := normalizeActionsJob(raw, "benhook1013/FireMUD", run, false)
+		if !ok {
+			t.Fatalf("job %d (%s) refused", raw.ID, *raw.Conclusion)
+		}
+		if job.NoRunner {
+			noRunner[job.Conclusion]++
+		}
+	}
+	if len(noRunner) != 1 || noRunner["cancelled"] != 1 {
+		t.Fatalf("jobs without a machine: %v", noRunner)
 	}
 }

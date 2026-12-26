@@ -13,20 +13,19 @@ import (
 
 // healthInvocation is the instance health surface:
 //
-//	health list [--all] [--limit N]
+//	health list [--all] [--limit N] [--page | --cursor TOKEN]
 //	health read ISSUE_ID
-//	health resolve ISSUE_ID --note TEXT --key KEY
+//	health resolve ISSUE_ID --note TEXT [--key KEY]
 //	health settings
-//	health settings-set --home PROJECT_ID [--operator WORKER_ID]... --key KEY
-//	health test-push --key KEY
-//	health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] --key KEY
+//	health phone-alerts [--limit N]
+//	health test-push [--key KEY]
+//	health report KIND --state open|resolved [--detail TEXT] [--reference ID] [--worker WORKER_ID] [--key KEY]
 type healthInvocation struct {
 	operation, id, note, key string
 	state, detail, worker    string
-	reference                string
-	all                      bool
+	reference, cursor        string
+	all, paged               bool
 	limit                    int
-	settings                 client.ReplaceHealthSettingsRequest
 }
 
 func parseHealth(operation string, args []string) (*healthInvocation, bool) {
@@ -35,15 +34,15 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 	allowed := map[string]bool{}
 	switch operation {
 	case "list":
-		allowed["--all"], allowed["--limit"] = true, true
+		allowed["--all"], allowed["--limit"], allowed["--page"], allowed["--cursor"] = true, true, true, true
 	case "read":
 		positions = 1
 	case "resolve":
 		positions = 1
 		allowed["--note"], allowed["--key"] = true, true
 	case "settings":
-	case "settings-set":
-		allowed["--home"], allowed["--operator"], allowed["--key"] = true, true, true
+	case "phone-alerts":
+		allowed["--limit"] = true
 	case "test-push":
 		allowed["--key"] = true
 	case "report":
@@ -67,6 +66,13 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 			in.all = true
 			continue
 		}
+		if flag == "--page" {
+			if assigned || in.paged {
+				return nil, false
+			}
+			in.paged = true
+			continue
+		}
 		if !assigned {
 			i++
 			if i >= len(args) {
@@ -74,15 +80,12 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 			}
 			value = args[i]
 		}
-		allowsNewline := operation == "report" && flag == "--detail"
-		if value == "" || !utf8.ValidString(value) || strings.IndexFunc(value, func(r rune) bool {
-			return unicode.IsControl(r) && !(allowsNewline && r == '\n')
-		}) >= 0 {
-			return nil, false
+		plain := value
+		if flag == "--detail" {
+			plain = strings.NewReplacer("\n", "", "\t", "").Replace(value)
 		}
-		if flag == "--operator" {
-			in.settings.Operators = append(in.settings.Operators, value)
-			continue
+		if value == "" || !utf8.ValidString(value) || strings.IndexFunc(plain, unicode.IsControl) >= 0 {
+			return nil, false
 		}
 		if _, exists := values[flag]; exists {
 			return nil, false
@@ -95,71 +98,69 @@ func parseHealth(operation string, args []string) (*healthInvocation, bool) {
 	if positions == 1 {
 		in.id = positional[0]
 	}
-	in.note, in.key, in.settings.OperationsHomeProjectID = values["--note"], values["--key"], values["--home"]
+	in.note, in.key = values["--note"], values["--key"]
 	in.state, in.detail, in.worker, in.reference = values["--state"], values["--detail"], values["--worker"], values["--reference"]
-	if healthMutation(operation) && !validMutationKey(in.key) {
+	if operation == "report" && in.state != "open" && in.state != "resolved" {
 		return nil, false
 	}
-	switch operation {
-	case "read":
-		if !client.ValidHealthIssueID(in.id) {
-			return nil, false
-		}
-	case "resolve":
-		if !client.ValidHealthResolution(in.id, in.note) {
-			return nil, false
-		}
-	case "settings-set":
-		if !in.settings.Valid() {
-			return nil, false
-		}
-	case "report":
-		if !client.ValidHealthReport(in.id, in.state, in.detail, in.reference) || in.worker != "" && !client.ValidHealthReportWorkerID(in.worker) {
-			return nil, false
-		}
+	if in.key != "" && !validMutationKey(in.key) || operation == "resolve" && in.note == "" {
+		return nil, false
 	}
 	if v, ok := values["--limit"]; ok {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > 100 {
+		if err != nil || n < 1 || n > 200 || n > 100 && operation != "phone-alerts" {
 			return nil, false
 		}
 		in.limit = n
 	}
+	in.cursor = values["--cursor"]
+	if in.paged && in.cursor != "" {
+		return nil, false
+	}
+	in.paged = in.paged || in.cursor != ""
 	return in, true
 }
 
+type healthIssueListReader interface {
+	HealthIssues(context.Context, bool, int) (client.HealthIssueList, error)
+	HealthIssuesPage(context.Context, bool, int, string) (client.HealthIssueList, error)
+}
+
+func readHealthIssueList(ctx context.Context, c healthIssueListReader, in *healthInvocation) (client.HealthIssueList, error) {
+	if in.paged {
+		return c.HealthIssuesPage(ctx, in.all, in.limit, in.cursor)
+	}
+	return c.HealthIssues(ctx, in.all, in.limit)
+}
+
 func executeHealth(ctx, parent context.Context, c *client.Client, in *healthInvocation, stdout, stderr io.Writer) int {
+	key := in.key
+	if key == "" && (in.operation == "resolve" || in.operation == "test-push" || in.operation == "report") {
+		var err error
+		if key, err = client.NewWriteKey(); err != nil {
+			return report(stderr, ExitConfig, "key_unavailable", "A fresh idempotency key could not be generated.", "Retry, or pass --key KEY.")
+		}
+	}
 	var value any
 	var err error
 	switch in.operation {
 	case "list":
-		value, err = c.HealthIssues(ctx, in.all, in.limit)
+		value, err = readHealthIssueList(ctx, c, in)
 	case "read":
 		value, err = c.HealthIssue(ctx, in.id)
 	case "resolve":
-		value, err = c.ResolveHealthIssue(ctx, in.key, in.id, in.note)
+		value, err = c.ResolveHealthIssue(ctx, key, in.id, in.note)
 	case "settings":
 		value, err = c.HealthSettings(ctx)
-	case "settings-set":
-		value, err = c.ReplaceHealthSettings(ctx, in.key, in.settings)
+	case "phone-alerts":
+		value, err = c.HealthPhoneAlerts(ctx, in.limit)
 	case "test-push":
-		value, err = c.HealthTestPush(ctx, in.key)
+		value, err = c.HealthTestPush(ctx, key)
 	case "report":
-		value, err = c.ReportHealthIssue(ctx, in.key, in.worker, in.id, in.state, in.detail, in.reference)
+		value, err = c.ReportHealthIssue(ctx, key, in.worker, in.id, in.state, in.detail, in.reference)
 	}
 	if err != nil {
 		return reportClientError(stderr, err, parent)
 	}
-	if healthMutation(in.operation) {
-		recovery := mutationOutputRecovery
-		if in.operation == "test-push" {
-			recovery = client.HealthTestPushRecovery
-		}
-		return emitMutationReceipt(stdout, stderr, value, recovery)
-	}
 	return emit(stdout, stderr, value)
-}
-
-func healthMutation(operation string) bool {
-	return operation == "resolve" || operation == "settings-set" || operation == "test-push" || operation == "report"
 }

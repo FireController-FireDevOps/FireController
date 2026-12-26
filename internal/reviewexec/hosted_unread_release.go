@@ -4,25 +4,30 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // HostedUnreadReleaseDomain records an agent's decision to release the lane
-// hold of a finished Hosted review that could not be imported. The review is
-// not recovered; its findings stay unread and the reason is kept.
+// hold of a finished Hosted review that could not be imported, or the merge
+// hold of one that was only partly read. The review is not recovered; its findings stay unread and the reason is kept.
 const HostedUnreadReleaseDomain = "review_hosted_unread_releases"
 
 // HostedUnreadReleaseValidSQL is true for a release row r whose operation o is
 // the same project's Hosted operation of attempt r.attempt_id that ended
-// failed / hosted_finished_incomplete, or was recovered after the release.
+// failed / hosted_finished_incomplete, was recovered after the release, or
+// completed with findings possibly missing.
 const HostedUnreadReleaseValidSQL = `(o.id=r.operation_id AND o.project_id=r.project_id AND o.attempt_id=r.attempt_id AND o.channel='hosted'
-AND (o.state='failed' AND o.reason='` + HostedFinishedIncompleteReason + `' OR o.state='completed' AND o.reason='hosted_retained_evidence_recovered')
+AND (o.state='failed' AND o.reason='` + HostedFinishedIncompleteReason + `' OR o.state='completed' AND (o.reason='hosted_retained_evidence_recovered' OR ` + hostedMissingEvidence + `))
 AND julianday(r.released_at) IS NOT NULL)`
 
 // hostedUnreadUndecidedFor is true for review_operations row o (named by
@@ -47,6 +52,39 @@ func hostedPullClosedFor(o string) string {
 }
 
 var hostedUnreadUndecided = hostedUnreadUndecidedFor("o")
+
+// hostedMissingEvidence is true when the result of review_operations row o was
+// imported with a warning that CodeRabbit findings may be missing from it.
+const hostedMissingEvidence = `EXISTS(SELECT 1 FROM review_execution_evidence e WHERE e.attempt_id=o.attempt_id AND e.operation_id=o.id
+ AND instr(json_extract(e.body_json,'$.capture.review.coverage_limits'),'` + reviewprovider.HostedFindingsMissing + `')>0)`
+
+// HostedPartlyReadSQL is true for review_operations row o when it is a
+// completed Hosted review imported with findings possibly missing, which no
+// agent has settled with the release above. It holds the PR's merge, not its
+// lane: the findings that were read are adjudicated as usual.
+const HostedPartlyReadSQL = `(o.channel='hosted' AND o.state='completed'
+ AND NOT EXISTS(SELECT 1 FROM review_hosted_unread_releases rel WHERE rel.attempt_id=o.attempt_id)
+ AND ` + hostedMissingEvidence + `)`
+
+func hostedPartlyReadExists(ctx context.Context, q EvidenceQuery, project string, number int64) (bool, error) {
+	var exists bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.project_id=? AND o.pull_number=? AND `+HostedPartlyReadSQL+`)`, project, number).Scan(&exists)
+	return exists, err
+}
+
+// hostedSettleable reports whether operation o is a Hosted review whose unread
+// findings an agent can read by hand and settle.
+func hostedSettleable(ctx context.Context, q EvidenceQuery, o Operation) (bool, error) {
+	if o.Channel != "hosted" {
+		return false, nil
+	}
+	if o.State == "failed" && o.Reason == HostedFinishedIncompleteReason {
+		return true, nil
+	}
+	var partly bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND o.state='completed' AND `+hostedMissingEvidence+`)`, o.ID).Scan(&partly)
+	return partly, err
+}
 
 // HostedUnreadUndecidedSQL and HostedPullClosedSQL let instance health report
 // the same unread Hosted reviews that hold a lane.
@@ -73,7 +111,7 @@ func validUnreadReleaseReason(reason string) bool {
 }
 
 func (e *Engine) releaseUnreadHostedHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -109,15 +147,19 @@ func (e *Engine) releaseUnreadHostedHTTP(w http.ResponseWriter, r *http.Request)
 }
 
 func unreadReleaseUnavailable() error {
-	return core.Fail("hosted_unread_release_unavailable", "Only an unrecovered failed / hosted_finished_incomplete Hosted review that is not already released can be released.", 409)
+	return core.Fail("hosted_unread_release_unavailable", "Only a Hosted review that is failed / hosted_finished_incomplete, or completed with a warning that findings may be missing, and that is not already released can be released.", 409)
 }
 
 func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id string, request hostedUnreadReleaseRequest, now time.Time) (hostedUnreadReleaseReceipt, error) {
-	a, o, err := readHostedAdmittedAttempt(ctx, tx, scope.ProjectID, id, HostedFinishedIncompleteReason)
+	a, o, err := readHostedPostingAttempt(ctx, tx, scope.ProjectID, id)
 	if err != nil {
 		return hostedUnreadReleaseReceipt{}, err
 	}
-	if a.State != "failed" || o.State != "failed" || o.Reason != HostedFinishedIncompleteReason || o.ID != request.OperationID || o.AttemptID != a.ID || a.Revision != request.ExpectedRevision {
+	settleable, err := hostedSettleable(ctx, tx, o)
+	if err != nil {
+		return hostedUnreadReleaseReceipt{}, err
+	}
+	if !settleable || a.State != o.State || o.ID != request.OperationID || o.AttemptID != a.ID || a.Revision != request.ExpectedRevision {
 		return hostedUnreadReleaseReceipt{}, unreadReleaseUnavailable()
 	}
 	var exists bool
@@ -136,8 +178,113 @@ func releaseUnreadHostedTx(ctx context.Context, tx *sql.Tx, scope core.Scope, id
 	}{o.ID}); err != nil {
 		return hostedUnreadReleaseReceipt{}, err
 	}
-	if err = inbox.ResolveOperationAttention(ctx, tx, scope.ProjectID, o.ID); err != nil {
-		return hostedUnreadReleaseReceipt{}, err
-	}
 	return hostedUnreadReleaseReceipt{AttemptID: a.ID, OperationID: o.ID, Revision: a.Revision, State: "released", Reason: request.Reason, ReleasedAt: at}, nil
+}
+
+// RecoverUnreadHosted retries recovery of every undecided unread Hosted review
+// on an open PR from its retained capture, without provider work. A daemon
+// start (every deploy) runs it once, so a decoder repair reads results that an
+// older decoder could not. A review the decoder still cannot read keeps its
+// hold and waits for an agent decision. It returns the number recovered.
+func (e *Engine) RecoverUnreadHosted(ctx context.Context, diagnostics io.Writer) int {
+	if e == nil || e.hostedRetainedDecoder == nil {
+		return 0
+	}
+	type candidate struct {
+		operation Operation
+		target    hostedRetainedRequest
+	}
+	var candidates []candidate
+	listCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	err := readOnly(listCtx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT o.project_id,o.id FROM review_operations o INDEXED BY review_operations_pending
+ WHERE o.state='failed' AND `+hostedUnreadUndecided+` AND NOT `+hostedPullClosedFor("o")+` ORDER BY o.created_at,o.id LIMIT 100`)
+		if err != nil {
+			return err
+		}
+		var ids [][2]string
+		for rows.Next() {
+			var project, id string
+			if err := rows.Scan(&project, &id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, [2]string{project, id})
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, pair := range ids {
+			o, err := readOperation(ctx, tx, pair[0], pair[1])
+			if err != nil {
+				return err
+			}
+			a, err := readAttempt(ctx, tx, o.ProjectID, o.AttemptID)
+			if err != nil || a.Anchor == nil {
+				continue
+			}
+			target, err := hostedRecoveryTarget(ctx, tx, o, SettlementTarget{AttemptRevision: a.Revision, RepositoryID: a.Anchor.RepositoryID, HeadSHA: a.Anchor.CandidateSHA, ExternalID: a.ExternalID})
+			if err != nil {
+				return err
+			}
+			if target != nil {
+				candidates = append(candidates, candidate{o, *target})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		unreadDiagnostic(diagnostics, "Unread Hosted review recovery could not list candidates: %v", err)
+		return 0
+	}
+	recovered := 0
+	for _, c := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		o := c.operation
+		input, err := e.hostedRetainedDecoder(ctx, e, o.ProjectID, o.AttemptID, c.target.CapabilityID, c.target.CaptureSHA256)
+		if err != nil {
+			unreadDiagnostic(diagnostics, "Unread Hosted review %s for PR #%d still cannot be read: %v", o.ID, o.PullNumber, err)
+			continue
+		}
+		scope := core.Scope{ProjectID: o.ProjectID, PrincipalID: o.ActorID, WorkerID: o.WorkerID}
+		var receipt hostedRetainedReceipt
+		err = e.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var err error
+			receipt, err = e.recoverHostedRetainedTx(ctx, tx, scope, o.AttemptID, c.target, input)
+			return err
+		})
+		if err != nil {
+			unreadDiagnostic(diagnostics, "Unread Hosted review %s for PR #%d was not recovered: %v", o.ID, o.PullNumber, err)
+			continue
+		}
+		recovered++
+		e.notifyOperation(receipt.OperationID)
+		e.wakeCheckpoints()
+		if _, err = e.PublishEvidence(ctx, o.ProjectID, receipt.EvidenceID, nil); err != nil {
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "review_projection_missing" {
+				unreadDiagnostic(diagnostics, "Recovered Hosted review %s for PR #%d is not yet published: %v", o.ID, o.PullNumber, err)
+			}
+		}
+		unreadDiagnostic(diagnostics, "Recovered unread Hosted review %s for PR #%d (evidence %s).", o.ID, o.PullNumber, receipt.EvidenceID)
+	}
+	return recovered
+}
+
+func readOnly(ctx context.Context, db *sql.DB, read func(context.Context, *sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return read(ctx, tx)
+}
+
+func unreadDiagnostic(w io.Writer, format string, args ...any) {
+	if w != nil {
+		_, _ = fmt.Fprintf(w, format+"\n", args...)
+	}
 }

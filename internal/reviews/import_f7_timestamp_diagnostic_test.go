@@ -20,7 +20,7 @@ func TestFreshObservationSingleDigitHourDiagnostic(t *testing.T) {
 		{"future limit unchanged", "2999-01-02T9:15:00Z", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, normalize := range []func(*ObservationRequest) ([]byte, error){normalizeFullImport, normalizeFullObservation} {
+			for _, normalize := range []func(*ObservationRequest) ([]byte, error){normalizeObservation} {
 				req := fullImportRequest()
 				req.ObservedAt = tc.stamp
 				body, err := normalize(&req)

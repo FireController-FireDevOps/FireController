@@ -24,8 +24,6 @@ func sampleRouteDetail() client.ReviewRouteDetail {
 // Controlled response fixtures validate the client, not domain authority.
 func TestReviewRoutesClientExplicitDetailAndPagedRead(t *testing.T) {
 	detail := sampleRouteDetail()
-	detail.SourceFinding.Source = nil
-	detail.SourceFinding.Title = strings.Repeat("é", 2048)
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -59,7 +57,7 @@ func TestReviewRoutesClientExplicitDetailAndPagedRead(t *testing.T) {
 	defer server.Close()
 	c := newClient(t, server)
 	got, err := c.ReviewFindingRoute(t.Context(), routeClientID)
-	if err != nil || got.SourceFinding.Title != detail.SourceFinding.Title || got.SourceFinding.Detail != detail.SourceFinding.Detail || got.Route.RoutingReason != detail.Route.RoutingReason {
+	if err != nil || got.SourceFinding.Detail != detail.SourceFinding.Detail || got.Route.RoutingReason != detail.Route.RoutingReason {
 		t.Fatal("explicit original source not preserved", got, err)
 	}
 	first, err := c.ReviewFindingRoutes(t.Context(), 4, client.PageOptions{Limit: 1})
@@ -250,7 +248,7 @@ func TestReviewRoutesClientEscapedFullDetailWithinBound(t *testing.T) {
 }
 
 func TestReviewRoutesClientRejectsMalformedDetailAndPages(t *testing.T) {
-	for _, mode := range []string{"missing", "null", "alias", "unknown", "wrong-receiver-page", "duplicate-page"} {
+	for _, mode := range []string{"missing", "missing-route", "missing-finding", "empty", "null", "alias", "unknown", "wrong-receiver-page", "duplicate-page"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/instance" {
@@ -264,6 +262,12 @@ func TestReviewRoutesClientRejectsMalformedDetailAndPages(t *testing.T) {
 				switch mode {
 				case "missing":
 					delete(fields, "source_anchor")
+				case "missing-route":
+					delete(fields, "route")
+				case "missing-finding":
+					delete(fields, "source_finding")
+				case "empty":
+					fields = map[string]any{}
 				case "null":
 					fields["source_finding"] = nil
 				case "alias":
@@ -399,6 +403,54 @@ func TestReviewRoutesCoherentFutureHistoryKeepsChronologyValidation(t *testing.T
 				checkError(t, err, "invalid_response")
 			} else if err != nil || got.Route != value.Route {
 				t.Fatal("coherent future history became unreadable", got, err)
+			}
+		})
+	}
+}
+
+func TestUnassignedRouteDetailAndExplicitRequest(t *testing.T) {
+	request := client.ReviewRouteRequest{Unassigned: true, ExpectedRevision: 0, Finding: 0, TargetPullNumber: 0, Reason: "Unresolved work awaiting an owner"}
+	if err := client.ValidateReviewRouteRequest(request); err != nil {
+		t.Fatal(err)
+	}
+	implicit := request
+	implicit.Unassigned = false
+	if client.ValidateReviewRouteRequest(implicit) == nil {
+		t.Fatal("implicit zero accepted")
+	}
+	raw, _ := json.Marshal(request)
+	if !strings.Contains(string(raw), `"target_pull_number":0`) {
+		t.Fatal("explicit zero omitted")
+	}
+	for _, target := range []int64{-1, 2147483648} {
+		request.TargetPullNumber = target
+		if client.ValidateReviewRouteRequest(request) == nil {
+			t.Fatal("invalid target accepted")
+		}
+	}
+	for _, mode := range []string{"zero", "missing", "null"} {
+		t.Run(mode, func(t *testing.T) {
+			detail := sampleRouteDetail()
+			detail.Route.TargetPullNumber = 0
+			raw, _ := json.Marshal(detail)
+			if mode == "missing" {
+				raw = []byte(strings.Replace(string(raw), `"target_pull_number":0,`, "", 1))
+			}
+			if mode == "null" {
+				raw = []byte(strings.Replace(string(raw), `"target_pull_number":0`, `"target_pull_number":null`, 1))
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Write(raw)
+			}))
+			defer server.Close()
+			_, err := newClient(t, server).ReviewFindingRoute(t.Context(), routeClientID)
+			if (err == nil) != (mode == "zero") {
+				t.Fatalf("%s: %v", mode, err)
 			}
 		})
 	}

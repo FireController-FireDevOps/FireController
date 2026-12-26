@@ -54,6 +54,139 @@ def github_reader():
     return read
 
 
+CANONICAL_REPOSITORY = "FireController-FireDevOps/FireController"
+CANONICAL_REPOSITORY_ID = 1418705294
+CANONICAL_CI_WORKFLOW_ID = 384212344
+
+
+def same_push_run(selected, current):
+    """Whether two reads show one run, at one attempt, in one state."""
+    return (
+        all(identifier(current[key]) for key in ("id", "run_number", "run_attempt"))
+        and all(current[key] == selected[key] for key in (
+            "id", "run_number", "run_attempt", "event", "head_branch",
+            "head_sha", "workflow_id", "status", "conclusion",
+        ))
+        and current["path"].partition("@")[0] == WORKFLOW
+        and all(
+            current[key]["id"] == CANONICAL_REPOSITORY_ID
+            and current[key]["full_name"].lower() == CANONICAL_REPOSITORY.lower()
+            for key in ("repository", "head_repository")
+        )
+    )
+
+
+def exact_develop_push_green(source, read):
+    """Require a stable newest run and attempt across an exact validate job read."""
+    if not sha(source):
+        return False
+    repo = f"repos/{CANONICAL_REPOSITORY}"
+    endpoint = (
+        f"{repo}/actions/workflows/{CANONICAL_CI_WORKFLOW_ID}/runs"
+        f"?event=push&branch=develop&head_sha={source}&per_page=100"
+    )
+
+    def exact(run):
+        return (
+            run["event"] == "push" and run["head_branch"] == "develop"
+            and run["head_sha"] == source and run["workflow_id"] == CANONICAL_CI_WORKFLOW_ID
+            and run["path"].partition("@")[0] == WORKFLOW
+            and all(
+                run[key]["id"] == CANONICAL_REPOSITORY_ID
+                and run[key]["full_name"].lower() == CANONICAL_REPOSITORY.lower()
+                for key in ("repository", "head_repository")
+            )
+            and identifier(run["run_number"]) and identifier(run["run_attempt"])
+        )
+
+    def newest_completed():
+        runs = complete_items(read(endpoint), "workflow_runs")
+        if not runs or not all(map(exact, runs)):
+            return None
+        if len({run["run_number"] for run in runs}) != len(runs):
+            return None
+        run = max(runs, key=lambda item: item["run_number"])
+        if run["status"] != "completed" or run["conclusion"] != "success":
+            return None
+        return run
+
+    run = newest_completed()
+    if run is None:
+        return False
+    run_id, attempt = run["id"], run["run_attempt"]
+    jobs = complete_items(
+        read(f"{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"), "jobs",
+    )
+    verdicts = [job for job in jobs if job["name"] == "validate"]
+    if len(verdicts) != 1 or not all(
+        verdicts[0][key] == expected for key, expected in (
+            ("run_id", run_id), ("run_attempt", attempt), ("head_sha", source),
+            ("status", "completed"), ("conclusion", "success"),
+        )
+    ):
+        return False
+    confirmed = newest_completed()
+    # GitHub's list of runs can lag behind a rerun, so read the run itself too.
+    return (confirmed is not None and same_push_run(run, confirmed)
+            and same_push_run(run, read(f"{repo}/actions/runs/{run_id}")))
+
+
+BATCH_BRANCH = re.compile(r"claude/batch-test-[A-Za-z0-9._-]+")
+# A push run's jobs that need no hosted Mac; validate and publication only follow from the others.
+BATCH_JOBS = frozenset((
+    "Select development checks", "Source and browser checks", "Packaged qualification", "Container runtime",
+    "Native smoke (windows-latest)", *(f"Go race ({shard})" for shard in range(12)),
+))
+
+
+def exact_batch_push(source, read):
+    """Judge a release candidate by its newest claude/batch-test-* push run: (passed, what to tell the deployer).
+
+    Every job must have passed, except that hosted Macs are scarce: a Mac job no
+    machine has taken doesn't hold the release up. One that ran must have passed."""
+    if not sha(source):
+        return False, "not a full commit SHA"
+    repo = f"repos/{CANONICAL_REPOSITORY}/actions"
+
+    def newest():
+        runs = [run for run in complete_items(read(
+            f"{repo}/workflows/{CANONICAL_CI_WORKFLOW_ID}/runs?event=push&head_sha={source}&per_page=100"
+        ), "workflow_runs") if BATCH_BRANCH.fullmatch(run["head_branch"] or "")]
+        if not runs:
+            return None
+        run = max(runs, key=lambda item: item["run_number"])
+        if (run["event"] != "push" or run["head_sha"] != source or run["workflow_id"] != CANONICAL_CI_WORKFLOW_ID
+                or run["path"].partition("@")[0] != WORKFLOW
+                or any(run[key]["id"] != CANONICAL_REPOSITORY_ID for key in ("repository", "head_repository"))):
+            raise ValueError("unexpected GitHub run")
+        return run
+
+    run = newest()
+    if run is None:
+        return False, "no claude/batch-test-* push run for this commit; push exactly this commit to one"
+    jobs = complete_items(
+        read(f"{repo}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"), "jobs")
+    by_name = {job["name"]: job for job in jobs}
+    if len(by_name) != len(jobs) or any(job["run_id"] != run["id"] or job["head_sha"] != source for job in jobs):
+        raise ValueError("ambiguous GitHub jobs")
+    mac, verdict = by_name.pop(MACOS, None), by_name.pop("validate", None)
+    by_name.pop("Publish tested container", None)
+    red = sorted({name for name, job in by_name.items() if job["conclusion"] != "success"} | (BATCH_JOBS - set(by_name)))
+    if red:
+        return False, "not green in run %s: %s" % (run["id"], ", ".join(red))
+    if mac is None:
+        return False, "run %s has no job %s" % (run["id"], MACOS)
+    unclaimed = not mac["runner_id"] and not mac["steps"] and (
+        mac["status"] in ("queued", "waiting", "pending") or mac["conclusion"] == "cancelled")
+    if not unclaimed and (mac["conclusion"] != "success" or verdict is None or verdict["conclusion"] != "success"):
+        return False, "not green in run %s: %s" % (run["id"], MACOS if mac["conclusion"] != "success" else "validate")
+    confirmed = newest()
+    if (confirmed is None or not same_push_run(run, confirmed)
+            or not same_push_run(run, read(f"{repo}/runs/{run['id']}"))):
+        return False, "the run changed or a newer one started; try again"
+    return True, "run %s passed%s" % (run["id"], "; let through without %s: no Mac was free" % MACOS if unclaimed else "")
+
+
 def matches_comparison(run, repository, repository_id, number, base, head, merge):
     if (run["event"] != "pull_request" or run["path"].partition("@")[0] != WORKFLOW
             or run["head_sha"] not in (head["sha"], merge)
@@ -114,8 +247,6 @@ def predecessor_proof(read, endpoint, run, repository_id, merge, development):
         return NO_PROOF
     jobs = complete_items(read(f"{endpoint}/attempts/1/jobs?per_page=100"), "jobs")
     run_id = run["id"]
-    if development is None:
-        development = any(job["name"] == "Select development checks" for job in jobs)
     full_jobs = [
         "Select development checks" if development else "Select checks",
         "Source and browser checks", "Packaged qualification", "Native smoke (windows-latest)",
@@ -130,33 +261,6 @@ def predecessor_proof(read, endpoint, run, repository_id, merge, development):
         and all(successful_job(jobs, name, run_id) for name in full_jobs)
     )
     return full, macos
-
-
-def has_exact_full_tip_ci(repository, pull, merge, read):
-    """Prove full CI on the latest ordinary run for this immutable tip."""
-    base, head = pull["base"], pull["head"]
-    repository_id = base["repo"]["id"]
-    number = pull["number"]
-    actions = f"repos/{repository}/actions"
-    runs = complete_items(read(
-        f"{actions}/workflows/ci.yml/runs?event=pull_request&head_sha={head['sha']}&per_page=100",
-    ), "workflow_runs")
-
-    def matches(run):
-        return matches_comparison(run, repository, repository_id, number, base, head, merge)
-
-    run = max((run for run in runs if matches(run)), key=lambda run: run["id"], default=None)
-    if (run is None or run["status"] != "completed" or run["conclusion"] != "success"
-            or type(run["run_attempt"]) is not int or run["run_attempt"] != 1):
-        return False
-    endpoint = f"{actions}/runs/{run['id']}"
-    full, _ = predecessor_proof(read, endpoint, run, repository_id, merge, development=None)
-    if not full:
-        return False
-    current = read(endpoint)
-    return matches(current) and all(
-        current[key] == run[key] for key in ("id", "workflow_id", "head_sha", "run_attempt", "status", "conclusion")
-    )
 
 
 def find_proof(env, read):

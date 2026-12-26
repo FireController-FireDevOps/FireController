@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCIPreparedAccountFailureStopsPhysicalReads(t *testing.T) {
@@ -153,14 +154,27 @@ func TestCIPreparedInvalidInventoryKeepsPartner(t *testing.T) {
 func TestCISingletonHeadFallbackStopsOnlyOnAccountFailure(t *testing.T) {
 	const repo = "fixture/project"
 	head, merge := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
+	for _, tc := range []struct {
+		name     string
+		status   int
+		deadline bool
+	}{
+		{"provider unavailable", http.StatusServiceUnavailable, false},
+		{"member not found", http.StatusNotFound, false},
+		{"member request deadline", http.StatusRequestTimeout, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			stop := &ciBatchStop{cancel: cancel}
 			ctx = context.WithValue(ctx, ciBatchStopKey{}, stop)
 			var fallbackRead bool
+			var timeout time.Duration
+			if tc.deadline {
+				timeout = 20 * time.Millisecond
+			}
 			g := &GitHub{baseURL: "http://127.0.0.1:1", httpClient: &http.Client{
+				Timeout: timeout,
 				Transport: actionsRoundTrip(func(req *http.Request) (*http.Response, error) {
 					path := req.URL.Path
 					result, body := http.StatusOK, ""
@@ -173,7 +187,11 @@ func TestCISingletonHeadFallbackStopsOnlyOnAccountFailure(t *testing.T) {
 						body = `[]`
 					case "/repos/" + repo + "/commits/" + head + "/check-suites":
 						fallbackRead = true
-						result, body = status, `{}`
+						if tc.deadline {
+							<-req.Context().Done()
+							return nil, req.Context().Err()
+						}
+						result, body = tc.status, `{}`
 					default:
 						t.Fatalf("unexpected fixture read: %s", path)
 					}
@@ -189,10 +207,13 @@ func TestCISingletonHeadFallbackStopsOnlyOnAccountFailure(t *testing.T) {
 			readers := g.prepareCIBodyInventories(ctx, rows, []bool{true})
 			_, err := readers[0](ctx, repo, head)
 			var failure *Error
-			if !fallbackRead || !errors.As(err, &failure) || failure.Status != status {
+			if !fallbackRead || !errors.As(err, &failure) || failure.Status != tc.status {
 				t.Fatalf("missing retained fallback failure: read=%v error=%v", fallbackRead, err)
 			}
-			if status == http.StatusServiceUnavailable {
+			if IsGitHubRequestDeadline(err) != tc.deadline {
+				t.Fatalf("unexpected request deadline classification: %v", err)
+			}
+			if tc.status == http.StatusServiceUnavailable {
 				if !errors.Is(ctx.Err(), context.Canceled) || stop.failure() != err {
 					t.Fatal("singleton fallback did not stop batch with original account error", stop.failure())
 				}

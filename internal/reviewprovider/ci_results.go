@@ -2,12 +2,15 @@ package reviewprovider
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // CIResultInventory retains all selected check runs and commit statuses. It
@@ -23,12 +26,16 @@ type CIResultInventory struct {
 type CICheckRun struct {
 	ID, SuiteID, AppID                int64
 	Name, HeadSHA, Status, Conclusion string
-	IdentityName                      string `json:"-"`
 	StartedAt, CompletedAt            time.Time
 }
 
 type CICommitStatus struct {
-	ID                   int64
+	ID int64
+	// AppID is the GitHub App whose bot posted the status, proven from the
+	// creator login and the App's public slug; 0 when unproven. Zero is left
+	// out of stored records: those saved before this field existed must still
+	// encode to the exact bytes their readers check.
+	AppID                int64 `json:",omitempty"`
 	Context, State       string
 	CreatedAt, UpdatedAt time.Time
 }
@@ -50,11 +57,17 @@ type githubCICheck struct {
 }
 
 type githubCIStatus struct {
-	ID        int64  `json:"id,required"`
-	Context   string `json:"context,required"`
-	State     string `json:"state,required"`
-	CreatedAt string `json:"created_at,required"`
-	UpdatedAt string `json:"updated_at,required"`
+	ID        int64             `json:"id,required"`
+	Context   string            `json:"context,required"`
+	State     string            `json:"state,required"`
+	CreatedAt string            `json:"created_at,required"`
+	UpdatedAt string            `json:"updated_at,required"`
+	Creator   *githubCIStatusBy `json:"creator"`
+}
+
+type githubCIStatusBy struct {
+	Login string `json:"login"`
+	Type  string `json:"type"`
 }
 
 // CIResults reads only the exact immutable commit selectors. The check filter
@@ -86,27 +99,6 @@ func (g *GitHub) CIResults(ctx context.Context, repository, head string) (CIResu
 		// Discard the entire partial collection and try the same immutable
 		// selector once, sharing the original time/page/item/byte budgets.
 	}
-}
-
-// CIStatuses reads the bounded exact-head status inventory without supplying
-// any check-run or workflow evidence.
-func (g *GitHub) CIStatuses(ctx context.Context, repository, head string) (CIResultInventory, error) {
-	if ctx == nil || !validRepositorySelector(repository) || !validSHA(head) || strings.ToLower(head) != head {
-		return CIResultInventory{}, invalidSelector()
-	}
-	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
-		return CIResultInventory{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	statuses, err := g.ciStatuses(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{})
-	if err != nil {
-		return CIResultInventory{}, err
-	}
-	if ctx.Err() != nil {
-		return CIResultInventory{}, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
-	}
-	return CIResultInventory{Repository: repository, HeadSHA: head, ObservedAt: time.Now().UTC(), Statuses: statuses}, nil
 }
 
 var errCIInventoryChanged = errors.New("CI result inventory changed")
@@ -149,13 +141,7 @@ func ciInventoryIncomplete() error {
 	return providerError("provider_inventory_incomplete", "The complete CI result inventory could not be established.", http.StatusOK, 0, false)
 }
 
-type ciCohortSingletonReadKey struct{}
-
 func (g *GitHub) ciSuiteCount(ctx context.Context, path, head string, budget *actionsBudget) (int64, error) {
-	// Only the cohort's single-member REST witness uses the isolated deadline.
-	if stop, _ := ctx.Value(ciBatchStopKey{}).(*ciBatchStop); stop != nil {
-		ctx = context.WithValue(ctx, ciCohortSingletonReadKey{}, true)
-	}
 	budget.pages++
 	if budget.pages > githubMaxPages {
 		return 0, invalidResponse(false, http.StatusOK)
@@ -287,6 +273,7 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 
 func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
 	rows := make([]CICommitStatus, 0)
+	slugs := make([]string, 0)
 	seen := map[int64]bool{}
 	for page := int64(1); ; page++ {
 		budget.pages++
@@ -310,15 +297,86 @@ func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBud
 			}
 			seen[row.ID] = true
 			rows = append(rows, row)
+			slugs = append(slugs, statusAppSlug(value.Creator))
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, nil)
 		if err != nil || more && (next != page+1 || len(raw) == 0) {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {
+			for i, slug := range slugs {
+				if slug == "" {
+					continue
+				}
+				id, err := g.statusAppID(ctx, slug, budget)
+				if err != nil {
+					return nil, err
+				}
+				rows[i].AppID = id
+			}
 			return rows, nil
 		}
 	}
+}
+
+// statusAppSlug returns the App slug of a status posted by an App's bot
+// account, or "" for any other creator.
+func statusAppSlug(creator *githubCIStatusBy) string {
+	if creator == nil || creator.Type != "Bot" {
+		return ""
+	}
+	slug, found := strings.CutSuffix(creator.Login, "[bot]")
+	if !found || !validAppSlug(slug) {
+		return ""
+	}
+	return slug
+}
+
+func validAppSlug(slug string) bool {
+	if len(slug) == 0 || len(slug) > 100 || slug[0] == '-' || slug[len(slug)-1] == '-' {
+		return false
+	}
+	for _, r := range slug {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// statusAppID resolves an App slug to its ID. Slugs and IDs are stable, so
+// answers (including "not visible", cached as 0) live for the process.
+func (g *GitHub) statusAppID(ctx context.Context, slug string, budget *actionsBudget) (int64, error) {
+	g.cacheMu.Lock()
+	id, known := g.statusApps[slug]
+	g.cacheMu.Unlock()
+	if known {
+		return id, nil
+	}
+	budget.pages++
+	if budget.pages > githubMaxPages {
+		return 0, invalidResponse(false, http.StatusOK)
+	}
+	var app struct {
+		ID   int64  `json:"id,required"`
+		Slug string `json:"slug,required"`
+	}
+	if _, err := g.actionsRead(ctx, "/apps/"+slug, nil, budget, &app); err != nil {
+		var pe *Error
+		if !errors.As(err, &pe) || pe.Status != http.StatusNotFound {
+			return 0, err
+		}
+		app.ID = 0
+	} else if app.ID <= 0 || app.Slug != slug {
+		return 0, invalidResponse(false, http.StatusOK)
+	}
+	g.cacheMu.Lock()
+	if g.statusApps == nil {
+		g.statusApps = map[string]int64{}
+	}
+	g.statusApps[slug] = app.ID
+	g.cacheMu.Unlock()
+	return app.ID, nil
 }
 
 func normalizeCICheck(raw githubCICheck, head string) (CICheckRun, bool) {
@@ -326,7 +384,26 @@ func normalizeCICheck(raw githubCICheck, head string) (CICheckRun, bool) {
 	return row, ok
 }
 
+// boundedCheckName shortens a job or check name over 255 bytes. GitHub shows a
+// skipped job's unevaluated name expression, which can be longer: one such name
+// made every check on FireMUD's develop unreadable, so the branch could not
+// alert (12 to 23 Dec 2026). A required check name cannot be this long. The hash keeps
+// two long names that start alike apart.
+func boundedCheckName(name string) string {
+	const limit = 255
+	if len(name) <= limit || !utf8.ValidString(name) {
+		return name
+	}
+	suffix := fmt.Sprintf("… %x", sha256.Sum256([]byte(name)))[:len("… ")+8]
+	cut := limit - len(suffix)
+	for !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut] + suffix
+}
+
 func normalizeCICheckWithIssue(raw githubCICheck, head string) (CICheckRun, bool, string) {
+	raw.Name = boundedCheckName(raw.Name)
 	conclusion, ok := actionsState(raw.Status, raw.Conclusion)
 	if !ok || raw.ID <= 0 || raw.Suite.ID <= 0 || raw.App.ID <= 0 || raw.HeadSHA != head || !validRequiredContext(raw.Name) {
 		return CICheckRun{}, false, ""

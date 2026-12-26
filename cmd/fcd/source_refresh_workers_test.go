@@ -109,7 +109,7 @@ func TestSourceReaderCompositionModesAndNilSafety(t *testing.T) {
 				}
 				_, catalog = privateTestCatalog(t, channels)
 			}
-			_, drivers, err := buildReviewExecution(store, dir, catalog)
+			_, drivers, _, err := buildReviewExecution(store, dir, catalog)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,6 +235,8 @@ func TestSourceRefreshStartupFailureCancelsAndAwaitsObserver(t *testing.T) {
 }
 
 func TestSourceRefreshRuntimeFailureCancelsAndAwaitsAllWorkers(t *testing.T) {
+	// A persistent failure exhausts the restart budget and stays fatal.
+	shortWorkerRestarts(t, 1)
 	store, engine := sourceWorkersFixture(t)
 	reader := &sourceWorkerReader{}
 	driver := &sourceStartupObserver{sourceBoundDriver: sourceBoundDriver{reader: reader}, canceled: make(chan struct{}), release: make(chan struct{})}
@@ -270,8 +272,8 @@ func TestSourceRefreshRuntimeFailureCancelsAndAwaitsAllWorkers(t *testing.T) {
 	close(driver.release)
 	select {
 	case err := <-done:
-		var failure *core.Error
-		if !errors.As(err, &failure) || failure.Code != "source_refresh_persistence_failed" {
+		// The restarted worker's startup recovery reads the same missing table.
+		if err == nil {
 			t.Fatal("source failure was lost by lifecycle aggregate", err)
 		}
 	case <-time.After(3 * time.Second):

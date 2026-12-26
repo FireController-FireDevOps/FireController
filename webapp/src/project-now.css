@@ -1,0 +1,78 @@
+.project-now {
+  display: grid;
+  gap: 18px;
+  margin-top: 18px;
+}
+.project-card > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.project-card h3,
+.project-card h4 {
+  margin: 0;
+}
+.project-card h4 {
+  padding: 14px 18px 2px;
+  font-size: var(--text-xs);
+  color: var(--fc-surface_muted, #666874);
+}
+.project-card ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.project-card li {
+  padding: 11px 18px;
+}
+.project-card li + li {
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+}
+.project-card li > :is(a, .job-name) {
+  display: block;
+  color: inherit;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.project-card li > p {
+  margin: 2px 0 0;
+  font-size: var(--text-s);
+  color: var(--fc-surface_muted, #666874);
+}
+/* A PR's merge state reads as text here; the queue has the pills. */
+.project-card li .badge {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: none;
+}
+.project-card header a,
+.project-card li > a.project-card-more {
+  font-size: var(--text-s);
+  text-decoration: underline;
+}
+.project-card-empty {
+  margin: 0;
+  padding: 11px 18px 16px;
+  color: var(--fc-surface_muted, #666874);
+}
+/* On a computer the two sit side by side, with the work first. */
+@media (min-width: 900px) {
+  .project-now {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+  .project-now > .project-card:first-child:not(:last-child) {
+    grid-area: 1 / 2;
+  }
+  .project-now:has(> :only-child) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

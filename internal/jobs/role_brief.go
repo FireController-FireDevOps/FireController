@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -45,49 +46,14 @@ func readRoleBrief(ctx context.Context, tx *sql.Tx, project, worker string) (rol
 	return result, nil
 }
 
-func getRoleBrief(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		worker, ok := wakeLocationWorker(w, r)
-		if !ok {
-			return
-		}
-		var result roleBrief
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if err := primaryWorker(ctx, tx, scope.ProjectID, worker); err != nil {
-				return err
-			}
-			result, err = readRoleBrief(ctx, tx, scope.ProjectID, worker)
-			return err
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		core.WriteJSON(w, 200, result)
-	}
-}
-
 func replaceRoleBrief(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		if _, err := core.QueryKeys(r, "validation_failed"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		worker, ok := wakeLocationWorker(w, r)
+		worker, ok := workerTarget(w, r)
 		if !ok {
 			return
 		}
@@ -134,10 +100,6 @@ func replaceRoleBrief(store *core.Store) http.HandlerFunc {
 			value.Revision = current.Revision + 1
 			value.Outcome = "updated"
 			err = storeRoleBrief(ctx, tx, scope, worker, value.Revision, req.Body)
-			if err != nil {
-				return nil, err
-			}
-			err = core.AppendEvent(ctx, tx, scope, "worker.role_brief_changed", worker, value.Revision, map[string]string{"worker_id": worker})
 			return value, err
 		})
 		if err != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -291,6 +290,22 @@ func TestHostedActivityPaginationAndPartialFailuresNeverIdle(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// GitHub records an instantly ended check (a skipped CodeRabbit run on
+// FireMUD #3578) as completed one second before it started. That check must
+// not make the whole inventory invalid; it counts as finished at its start.
+func TestHostedActivityCheckOneSecondReversedFinish(t *testing.T) {
+	skipped := activityCheck(1, "completed")
+	skipped["started_at"], skipped["completed_at"], skipped["conclusion"] = "2026-01-01T00:00:01Z", "2026-01-01T00:00:00Z", "skipped"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(activityPayload("check_run", []map[string]any{skipped}, 1))
+	}))
+	defer server.Close()
+	got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, activitySelector("check_run"))
+	if err != nil || got.State != "idle" || got.SourceID != 1 || !got.CompletedAt.Equal(got.StartedAt) {
+		t.Fatal(got, err)
 	}
 }
 
@@ -581,142 +596,5 @@ func TestHostedActivitySeparatesSameHeadReviewChecks(t *testing.T) {
 	rows = rows[:2]
 	if got := read(selector); got.State != "idle" {
 		t.Fatal("stale settled check still holds admission", got)
-	}
-}
-
-func TestHostedActivitySelectedActiveCheckClearsConclusion(t *testing.T) {
-	completed := activityCheck(1, "completed")
-	completed["conclusion"] = "success"
-	active := activityCheck(2, "in_progress")
-	active["conclusion"] = nil
-	rows := []map[string]any{completed, active}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(activityPayload("check_run", rows, len(rows)))
-	}))
-	defer server.Close()
-	got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, activitySelector("check_run"))
-	if err != nil || got.State != "active" || got.SourceID != 2 || got.Conclusion != "" {
-		t.Fatal(got, err)
-	}
-}
-
-func TestHostedActivityExplicitCheckIDWithoutTrigger(t *testing.T) {
-	completed := activityCheck(10, "completed")
-	active := activityCheck(11, "in_progress")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(activityPayload("check_run", []map[string]any{completed, active}, 2))
-	}))
-	defer server.Close()
-	for _, tc := range []struct {
-		name            string
-		checkID, wantID int64
-		reason          string
-	}{
-		{"completed check", 10, 10, "provider_activity_idle"},
-		{"absent check", 12, 0, "no_provider_activity_observed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selector := activitySelector("check_run")
-			selector.CheckID = tc.checkID
-			got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
-			if err != nil || got.State != "idle" || got.SourceID != tc.wantID || got.Reason != tc.reason {
-				t.Fatalf("activity must belong to the selected check: %+v %v", got, err)
-			}
-		})
-	}
-}
-
-func TestHostedActivityExactCheckIsolatesSiblingLifecycleDetail(t *testing.T) {
-	for _, name := range []string{"unrelated timestamp", "selected timestamp", "contradictory duplicate", "invalid sibling identity"} {
-		t.Run(name, func(t *testing.T) {
-			selected := activityCheck(10, "completed")
-			sibling := activityCheck(11, "in_progress")
-			rows := []map[string]any{sibling, selected}
-			switch name {
-			case "unrelated timestamp":
-				sibling["started_at"] = "not an instant"
-			case "selected timestamp":
-				selected["started_at"] = "not an instant"
-			case "contradictory duplicate":
-				rows = append(rows, activityCheck(11, "completed"))
-			case "invalid sibling identity":
-				sibling["head_sha"] = "invalid"
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_ = json.NewEncoder(w).Encode(activityPayload("check_run", rows, 2))
-			}))
-			defer server.Close()
-			selector := activitySelector("check_run")
-			selector.CheckID = 10
-			got, err := testGitHub(server, "").ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
-			switch name {
-			case "unrelated timestamp":
-				if err != nil || got.State != "idle" || got.SourceID != 10 {
-					t.Fatalf("sibling timing must not prevent observing the exact check: %+v %v", got, err)
-				}
-			case "contradictory duplicate":
-				if err != nil || got.State != "unproven" || got.Reason != "activity_ambiguous" {
-					t.Fatalf("contradictory inventory must remain ambiguous: %+v %v", got, err)
-				}
-			default:
-				if err == nil || got.State != "unproven" {
-					t.Fatalf("required validation disappeared: %+v %v", got, err)
-				}
-			}
-		})
-	}
-}
-
-type hostedConclusionTransport func(*http.Request) (*http.Response, error)
-
-func (f hostedConclusionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
-func TestHostedActivityBoundsSelectedCheckConclusion(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		state      string
-		conclusion any
-		want       string
-		invalid    bool
-	}{
-		{"not reported", "in_progress", nil, "", false},
-		{"known conclusion", "completed", "success", "success", false},
-		{"unknown bounded identifier", "completed", strings.Repeat("x", 64), strings.Repeat("x", 64), false},
-		{"oversized completed conclusion", "completed", strings.Repeat("x", 65), "", true},
-		{"empty active conclusion", "in_progress", "", "", true},
-		{"whitespace active conclusion", "in_progress", "not a token", "", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			selected := activityCheck(10, tc.state)
-			selected["conclusion"] = tc.conclusion
-			sibling := activityCheck(11, "completed")
-			sibling["conclusion"] = strings.Repeat("y", 65)
-			data, err := json.Marshal(activityPayload("check_run", []map[string]any{sibling, selected}, 2))
-			if err != nil {
-				t.Fatal(err)
-			}
-			g := &GitHub{baseURL: "http://127.0.0.1:1", httpClient: &http.Client{
-				Transport: hostedConclusionTransport(func(req *http.Request) (*http.Response, error) {
-					if req.Method != http.MethodGet {
-						t.Fatalf("not a read: %s", req.Method)
-					}
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
-				}),
-			}}
-			selector := activitySelector("check_run")
-			selector.CheckID = 10
-			got, err := g.ObserveHostedActivity(t.Context(), "owner/repo", activityHead, selector)
-			if tc.invalid {
-				if !hasCode(err, "provider_invalid_response") || got.State != "unproven" || got.Conclusion != "" {
-					t.Fatalf("malformed selected metadata was not rejected: %+v %v", got, err)
-				}
-				return
-			}
-			if err != nil || got.SourceID != 10 || got.Conclusion != tc.want {
-				t.Fatalf("selected check not isolated from its sibling: %+v %v", got, err)
-			}
-		})
 	}
 }

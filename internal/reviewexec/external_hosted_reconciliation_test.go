@@ -60,12 +60,12 @@ func reconciliationObserve(t *testing.T, f *attemptFixture, target lifecycleTarg
 	t.Helper()
 	count, held := 0, false
 	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		inputs, h, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{run}, limit)
+		inputs, late, h, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{run}, limit)
 		if err != nil {
 			return err
 		}
 		count, held = len(inputs), h
-		other, err := publishExternalHostedInputs(ctx, tx, target, inputs)
+		other, err := publishExternalHostedInputsBounded(ctx, tx, target, inputs, late, 100)
 		held = held || other
 		return err
 	})
@@ -242,7 +242,7 @@ func TestHostedKnownNativeAliasesDoNotSpendAppendBudget(t *testing.T) {
 	next.Inventory.Publication.PublicationID = "99999999-9999-4999-8999-999999999999"
 	next.ReviewIDs = []int64{999}
 	if err = f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		inputs, held, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{external, external, external, next}, 1)
+		inputs, _, held, err := f.e.externalHostedInputs(ctx, tx, target, []reviewprovider.ExternalHostedRun{external, external, external, next}, 1)
 		if err != nil {
 			return err
 		}

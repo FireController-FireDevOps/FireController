@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Api } from './api';
-import { ReviewHistoryGroups, readCompletedRunPreview } from './review-workspace';
+import { ReviewHistoryGroups, ReviewRunsView, readCompletedRunPreview } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewRunSummary } from './types';
 
@@ -68,8 +68,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   archive.items = [];
 });
-function render(compact: boolean, history = false, limited = false) {
-  archive.items = limited ? [] : mixed;
+function render(compact: boolean, history = false, limited = false, items = mixed) {
+  archive.items = limited ? [] : items;
   const client = new QueryClient();
   if (limited)
     client.setQueryData(['fixture', 'reviews', snapshot, 'pull', 3038, 'runs', 'cli', 'timeline', 'archive-first', 6], {
@@ -89,9 +89,7 @@ function render(compact: boolean, history = false, limited = false) {
               session,
               key: ['fixture'],
               home: '/projects/project_one',
-              ready: true,
               fail: () => {},
-              selectWorker: () => {},
             }}
           >
             {history ? (
@@ -105,7 +103,17 @@ function render(compact: boolean, history = false, limited = false) {
                 failed={false}
                 channelTotals={totals}
               />
-            ) : null}
+            ) : (
+              <ReviewRunsView
+                number={3038}
+                snapshot={snapshot}
+                head={head}
+                attempts={[]}
+                expected={8}
+                channelTotals={totals}
+                compact={compact}
+              />
+            )}
           </WorkspaceContext.Provider>
         </QueryClientProvider>
       </MemoryRouter>,
@@ -119,11 +127,56 @@ function pills(html: string) {
 }
 
 describe('completed round previews retain failed-start history separately', () => {
+  it('shows six actual runs from eight raw records and caps after filtering failures', () => {
+    const compact = render(true),
+      queue = render(false);
+    expect(compact).toContain('6 runs');
+    expect(compact).not.toContain('8 runs');
+    expect(pills(compact)).toEqual([
+      'completed_1',
+      'completed_2',
+      'completed_3',
+      'completed_4',
+      'completed_5',
+      'completed_6',
+    ]);
+    expect(pills(queue)).toEqual([
+      'completed_1',
+      'completed_2',
+      'completed_3',
+      'completed_4',
+      'completed_5',
+      'completed_6',
+    ]);
+    expect(queue).toContain('review-pill-zero');
+    expect(queue).not.toContain('Counts not finalized');
+    expect(queue).toContain('<strong>0/?/?</strong>');
+    for (const html of [compact, queue]) {
+      expect(html).not.toMatch(/failed_7|failed_8|review-pill-failed/u);
+    }
+  });
+  it.each([
+    [0, 0, '0 currently accepted; 0 fixes pending.'],
+    [3, 2, '3 currently accepted; 2 fixes pending.'],
+    [undefined, 2, 'Current fix inventory unavailable.'],
+    [3, undefined, 'Current fix inventory unavailable.'],
+    [undefined, undefined, 'Current fix inventory unavailable.'],
+  ] as const)('describes compact inventory only when both counts are present (%s, %s)', (accepted, pending, title) => {
+    const items = mixed.map((value) =>
+      value.source_run_id === 'completed_6'
+        ? { ...value, current_accepted: accepted, current_pending_fixes: pending }
+        : value,
+    );
+    const html = render(true, false, false, items);
+    const label = html.match(/aria-label="Open cli run completed_6: ([^"]+)"/u)?.[1];
+    expect(label).toContain(title);
+    expect(label).not.toContain('undefined currently accepted');
+  });
   it('retains failed capture diagnostics in full history without consuming completed-round ordinals', () => {
     const html = render(false, true);
     const failedRow = html.split(`data-run-id="${failed(8).id}"`)[1].split('</li>')[0];
     const completedRow = html.split(`data-run-id="${run(5).id}"`)[1].split('</li>')[0];
-    expect(failedRow).toContain('failed');
+    expect(failedRow).toContain('Failed');
     expect(failedRow).not.toContain('CLI #');
     expect(completedRow).toContain('CLI #5');
     expect(html.match(/class="review-history-row /gu)).toHaveLength(8);
@@ -171,10 +224,25 @@ describe('completed round previews retain failed-start history separately', () =
     expect(reads).toBe(2);
     expect(page.items).toHaveLength(8);
     expect(page.items.every((item) => item.outcome === 'completed')).toBe(true);
-    expect(page.previewLimited).toBe(true);
+    expect(page.previewLimited).toBeUndefined();
     expect(page.cursor).toBeUndefined();
   });
-  it('marks dropped completed runs as limited without returning a cursor that skips them', async () => {
+  it('shows no limited notice when failed rounds sit between completed ones and every slot is full', async () => {
+    // PR #230, 24 Dec 2026: three completed, three failed, then five completed.
+    const rounds = [...[11, 10, 9].map((n) => run(n)), ...[8, 7, 6].map(failed), ...[5, 4, 3, 2, 1].map((n) => run(n))];
+    const page = await readCompletedRunPreview(
+      async (cursor) => ({
+        ...metadata,
+        items: cursor ? rounds.slice(6) : rounds.slice(0, 6),
+        has_more: !cursor,
+        ...(cursor ? {} : { cursor: 'next_six' }),
+      }),
+      new AbortController().signal,
+    );
+    expect(page.items.map((item) => item.id)).toEqual([11, 10, 9, 5, 4, 3].map((n) => run(n).id));
+    expect(page.previewLimited).toBeUndefined();
+  });
+  it('keeps dropped completed runs reachable without returning a cursor that skips them', async () => {
     for (const hasMore of [true, false]) {
       const page = await readCompletedRunPreview(
         async () => ({
@@ -187,7 +255,7 @@ describe('completed round previews retain failed-start history separately', () =
         2,
       );
       expect(page.items.map((item) => item.id)).toEqual([run(3).id, run(2).id]);
-      expect(page.previewLimited).toBe(true);
+      expect(page.previewLimited).toBeUndefined();
       expect(page.has_more).toBe(true);
       expect(page.cursor).toBeUndefined();
     }
@@ -207,6 +275,90 @@ describe('completed round previews retain failed-start history separately', () =
     expect(page.items).toEqual([]);
     expect(page.previewLimited).toBe(true);
     expect(page.has_more).toBe(true);
+  });
+  it('links to retained history when the bounded preview cannot fill its completed slots', () => {
+    const html = render(false, false, true);
+    expect(html).toContain('Recent-round preview is limited.');
+    expect(html).not.toContain('Round history could not be loaded.');
+    expect(html).toContain(`/reviews/pulls/3038?snapshot=${snapshot}`);
+  });
+  it('uses the actual channel API with six-item requests and one snapshot-bound refill', async () => {
+    vi.stubGlobal('location', { origin: 'https://service.example' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : json(project),
+      ),
+    );
+    const api = new Api('private-token', project.id);
+    clients.push(api);
+    await api.connect();
+    const urls: URL[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        urls.push(url);
+        return json({
+          ...metadata,
+          items: url.searchParams.has('cursor') ? mixed.slice(6) : mixed.slice(0, 6),
+          has_more: !url.searchParams.has('cursor'),
+          ...(!url.searchParams.has('cursor') ? { cursor: 'next_six' } : {}),
+        });
+      }),
+    );
+    const client = new QueryClient(),
+      session = { api, controller: new AbortController() } as Session;
+    try {
+      renderToStaticMarkup(
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <WorkspaceContext.Provider
+              value={{
+                session,
+                key: ['transport'],
+                home: '/projects/project_one',
+                fail: () => {},
+              }}
+            >
+              <ReviewRunsView
+                number={3038}
+                snapshot={snapshot}
+                head={head}
+                attempts={[]}
+                expected={8}
+                channelTotals={totals}
+              />
+            </WorkspaceContext.Provider>
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+      const query = client
+        .getQueryCache()
+        .getAll()
+        .find((query) => query.queryKey.includes('cli'))!;
+      const page = (await client.fetchQuery({ ...query.options, queryKey: query.queryKey })) as {
+        items: ReviewRunSummary[];
+      };
+      expect(page.items.map((item) => item.source_run_id)).toEqual([
+        'completed_6',
+        'completed_5',
+        'completed_4',
+        'completed_3',
+        'completed_2',
+        'completed_1',
+      ]);
+      expect(urls).toHaveLength(2);
+      for (const url of urls) {
+        expect(url.pathname).toBe(`/api/v1/projects/${project.id}/reviews/pulls/3038/runs`);
+        expect(url.searchParams.get('channel')).toBe('cli');
+        expect(url.searchParams.get('limit')).toBe('6');
+        expect(url.searchParams.get('snapshot')).toBe(snapshot);
+      }
+      expect(urls.map((url) => url.searchParams.get('cursor'))).toEqual([null, 'next_six']);
+    } finally {
+      client.clear();
+    }
   });
   it('does not refill a complete first preview or true history end, and rejects inconsistent continuations', async () => {
     for (const items of [Array.from({ length: 6 }, (_, index) => run(6 - index)), [failed(7), run(1)]]) {
@@ -246,5 +398,49 @@ describe('completed round previews retain failed-start history separately', () =
     await expect(readCompletedRunPreview(read, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     expect(read).toHaveBeenCalledTimes(1);
   });
-
+  it('accepts raw history totals and rejects mistyped channel counts', async () => {
+    vi.stubGlobal('location', { origin: 'https://service.example' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : json(project),
+      ),
+    );
+    const api = new Api('private-token', project.id);
+    clients.push(api);
+    await api.connect();
+    const pull = {
+      number: 3038,
+      title: 'Retained PR',
+      state: 'open',
+      head_sha: head,
+      base_ref: 'main',
+      base_sha: 'c'.repeat(40),
+      ci_state: 'unknown',
+      mergeability: 'unknown',
+      complete: false,
+      run_count: 8,
+      run_counts: totals,
+      attempt_count: 0,
+      recent_runs: mixed.slice(0, 3),
+      latest_attempts: [],
+    };
+    for (const value of [
+      pull,
+      { ...pull, run_count: 2, run_counts: { ...totals, cli: 0 }, recent_runs: [failed(8), failed(7)] },
+    ]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ ...metadata, pull: value })),
+      );
+      expect((await api.reviewPull(3038, snapshot)).pull).toEqual(value);
+    }
+    for (const cli of [1.5, null, '6', Number.MAX_SAFE_INTEGER + 1]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ ...metadata, pull: { ...pull, run_counts: { ...totals, cli } } })),
+      );
+      await expect(api.reviewPull(3038, snapshot)).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+  });
 });

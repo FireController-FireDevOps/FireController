@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/FireController-FireDevOps/FireController/internal/adoptionholds"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -44,9 +45,26 @@ type LaneCandidateDiagnostic struct {
 	LocalReason        string `json:"local_reason"`
 	BlockingPullNumber int64  `json:"blocking_pull_number"`
 	BlockingReason     string `json:"blocking_reason"`
+	// Selection is present only when the caller opted in with
+	// include_selection=true, so clients that decode strictly keep the
+	// original shape. It mirrors the browser read: automatic, retained or
+	// manual for a locally ready candidate, omitted otherwise or when a pending
+	// operation already explains the lane.
+	Selection string `json:"selection,omitempty"`
 }
 
 func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, channel string) (LaneDiagnostic, error) {
+	return e.readLaneDiagnostic(ctx, scope, channel, false)
+}
+
+// ReadLaneDiagnosticSelection adds each locally ready candidate's automatic
+// selection state to the diagnostic, read in the same transaction.
+func (e *Engine) ReadLaneDiagnosticSelection(ctx context.Context, scope core.Scope, channel string) (LaneDiagnostic, error) {
+	return e.readLaneDiagnostic(ctx, scope, channel, true)
+}
+
+func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, channel string, includeSelection bool) (LaneDiagnostic, error) {
+	ctx = e.withSchedulingNow(ctx)
 	if !validChannel(channel) {
 		return LaneDiagnostic{}, invalid()
 	}
@@ -76,15 +94,13 @@ func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 		} else if !slices.Contains(c.Channels, channel) {
 			out.LaneReason = "review_not_configured"
 		}
+		// Integrated policy has no per-channel pause field; execution and PR
+		// scheduling own those controls. Preserve the configured-policy read.
 		policy, err := readPolicy(ctx, tx, scope.ProjectID)
 		if err != nil {
 			return err
 		}
-		channelPaused := slices.Contains(policy.Policy.PausedChannels, channel)
-		if channelPaused && out.LaneReason == "" {
-			out.LaneReason = "reviews_paused"
-		}
-		frame, found, err := readFrontFrame(ctx, tx, scope.ProjectID, channel)
+		frame, found, err := readSourceFrame(ctx, tx, scope.ProjectID, channel)
 		if err != nil {
 			return err
 		}
@@ -118,83 +134,50 @@ func (e *Engine) ReadLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 		// An empty selection identity deliberately does not impersonate an automatic
 		// intent. This diagnostic describes local evidence/dependency facts only.
 		r := Run{ProjectID: scope.ProjectID, Channel: channel}
-		blockIncoming := policy.Policy.BlockReviewsOnIncomingFindings != nil && *policy.Policy.BlockReviewsOnIncomingFindings
-		evaluated := make(map[int64]evaluatedFront, len(byNumber))
-		evaluate := func(plan *SourcePlan) (evaluatedFront, error) {
-			number := plan.Pull.Number
-			if result, ok := evaluated[number]; ok {
-				return result, nil
-			}
-			result, err := e.evaluateFrontPlan(ctx, tx, r, repository, plan, blockIncoming)
-			if err == nil {
-				evaluated[number] = result
-			}
-			return result, err
+		// Check the optional carried-obligation schema once in this snapshot.
+		// Candidate evaluation retains the same hold order and input validation.
+		openObligations := adoptionholds.OpenInSnapshot(tx, scope.ProjectID)
+		requireClear := func(ctx context.Context, number int64) error {
+			return requireNoSourceObligations(openObligations(ctx, number))
+		}
+		evaluate := func(plan *SourcePlan) (evaluatedReview, error) {
+			return e.evaluatePlanWithObligations(ctx, tx, r, repository, plan, policy.Policy, requireClear)
 		}
 		for _, number := range c.Queue {
 			item := LaneCandidateDiagnostic{PullNumber: number, LocalState: "unknown", LocalReason: "source_not_observed"}
 			if plan := byNumber[number]; plan != nil {
 				item.HeadSHA, item.SourceObservedAt, item.ParentPullNumber = plan.Pull.HeadSHA, plan.ObservedAt, plan.ParentPullNumber
-				state, err := evaluate(plan)
+				state, err := evaluateCandidateLocalState(plan, byNumber, evaluate)
 				if err != nil {
 					return err
 				}
 				item.LocalState, item.LocalReason = state.state, state.reason
-				if globalFrontHold(state.reason) && out.LaneReason == "" {
+				if globalSourceHold(state.reason) && out.LaneReason == "" {
 					out.LaneReason = state.reason
 				}
 				if item.LocalState == "ready" {
 					item.LocalState = "locally_ready"
 				}
-				if state.state == "ready" {
-					seen := map[int64]bool{number: true}
-					for parentNumber, parentSHA := plan.ParentPullNumber, plan.ParentSHA; parentNumber != 0; {
-						parent := byNumber[parentNumber]
-						blocked := ""
-						switch {
-						case seen[parentNumber]:
-							blocked = "parent_cycle"
-						case parent == nil:
-							blocked = "parent_unavailable"
-						case parent.Pull.HeadSHA != parentSHA:
-							blocked = "parent_moved"
-						}
-						if blocked == "" {
-							prior, err := evaluate(parent)
-							if err != nil {
-								return err
-							}
-							if prior.state != "complete" {
-								blocked = predecessorHoldReason(prior.reason)
-							}
-						}
-						if blocked != "" {
-							item.LocalState, item.LocalReason = "held", "predecessor_unfinished"
-							item.BlockingPullNumber, item.BlockingReason = parentNumber, blocked
-							break
-						}
-						seen[parentNumber] = true
-						parentNumber, parentSHA = parent.ParentPullNumber, parent.ParentSHA
-					}
-				}
-			}
-			if channelPaused && item.LocalState == "locally_ready" {
-				item.LocalState, item.LocalReason = "held", "reviews_paused"
+				item.BlockingPullNumber, item.BlockingReason = state.blockingPull, state.blockingReason
 			}
 			out.Candidates = append(out.Candidates, item)
 		}
-
+		// A lane-wide hold, however late in the queue it surfaced, means no
+		// candidate will be picked; leave selection absent rather than guess.
+		if includeSelection && out.LaneReason == "" {
+			for i := range out.Candidates {
+				if out.Candidates[i].LocalState != "locally_ready" {
+					continue
+				}
+				if out.Candidates[i].Selection, err = nextReviewSelection(ctx, tx, scope.ProjectID, channel, out.Candidates[i].PullNumber); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return LaneDiagnostic{}, err
 	}
 	return out, nil
-}
-
-func predecessorHoldReason(reason string) string {
-	if reason != "" {
-		return reason
-	}
-	return "parent_not_complete"
 }

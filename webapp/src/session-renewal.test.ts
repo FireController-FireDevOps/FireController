@@ -54,6 +54,26 @@ describe('activity-driven browser renewal', () => {
     owner.stop();
   });
 
+  it('does not dispatch after the tab becomes hidden before the activity microtask', async () => {
+    let visible = true;
+    const renew = vi.fn(async () => 'valid');
+    const owner = new BrowserSessionRenewal({
+      renew,
+      current: () => true,
+      visible: () => visible,
+      success: vi.fn(),
+      failure: vi.fn(),
+    });
+    const activity = owner.activity();
+    visible = false;
+    await activity;
+    expect(renew).not.toHaveBeenCalled();
+    visible = true;
+    await owner.activity();
+    expect(renew).toHaveBeenCalledTimes(1);
+    owner.stop();
+  });
+
   it('counts fresh login as recent renewal and retries transient failures only on later eligible activity', async () => {
     let now = 100;
     const failure = vi.fn(),
@@ -179,15 +199,4 @@ describe('activity-driven browser renewal', () => {
     expect(activity).toHaveBeenCalledTimes(calls);
     expect(renew).toHaveBeenCalledTimes(4);
   });
-});
-
-it('does not dispatch an activity that becomes hidden before the request starts', async () => {
-  let visible = true;
-  const renew = vi.fn(async () => 'valid');
-  const owner = new BrowserSessionRenewal({renew,current:()=>true,visible:()=>visible,success:vi.fn(),failure:vi.fn()});
-  const pending = owner.activity();
-  visible = false;
-  await pending;
-  expect(renew).not.toHaveBeenCalled();
-  owner.stop();
 });

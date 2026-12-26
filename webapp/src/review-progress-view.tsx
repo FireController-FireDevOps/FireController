@@ -13,6 +13,7 @@ import {
 import { ReviewLaneDetailsBadge } from './review-attempt-badge';
 import { DetailParts } from './detail-separator';
 import type { ReviewPullSummary } from './types';
+import { recoverOverloaded } from './read-retry';
 
 type ReviewProgressPull = Pick<ReviewPullSummary, 'number' | 'head_sha' | 'base_sha' | 'base_ref'>;
 
@@ -28,6 +29,10 @@ export function reviewProgressQuery(session: Session, key: readonly string[], pu
     queryFn: ({ signal }: { signal: AbortSignal }) => session.api.reviewProgress(selected, signalFor(session, signal)),
     enabled: selected.length > 0,
     staleTime: Infinity,
+    // Live events refresh this read. After a failed one nothing else may, so
+    // keep trying; the last known status stays on screen meanwhile.
+    refetchInterval: (query: { state: { status: string; error?: unknown } }) =>
+      recoverOverloaded(query) || (query.state.status === 'error' ? 30_000 : false),
   };
 }
 
@@ -72,8 +77,16 @@ export function retainedReviewProgress(
   previous: RetainedProgress | undefined,
 ): ReviewProgress | undefined {
   const hold = (value: ReviewProgress) =>
-    value.hosted_lane_hold
-      ? { ...value, items: value.items.map((item) => ({ ...item, hostedLaneHold: value.hosted_lane_hold })) }
+    value.hosted_lane_hold || value.hosted_cooldown_until
+      ? {
+          ...value,
+          items: value.items.map((item) => ({
+            ...item,
+            ...(value.hosted_lane_hold ? { hostedLaneHold: value.hosted_lane_hold } : {}),
+            ...(value.hosted_cooldown_until ? { hostedCooldownUntil: value.hosted_cooldown_until } : {}),
+            ...(value.hosted_cooldown_chat_limit ? { hostedCooldownChatLimit: true } : {}),
+          })),
+        }
       : value;
   if (current) return hold(current);
   if (previous?.scope !== scope) return undefined;
@@ -107,11 +120,17 @@ export function useReviewProgress(pulls: readonly ReviewProgressPull[]) {
     if (!query.data || !data) return;
     retained.current = rememberReviewProgress(scope, pulls, data, retained.current);
   }, [scope, query.data, data]);
-  return { ...query, data, currentEvaluatedAt: options.enabled ? query.data?.evaluated_at : undefined };
+  return { ...query, data };
 }
 export type ReviewLaneTone = 'ok' | 'working' | 'waiting' | 'blocked' | 'muted';
 
-function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: boolean, showingAdjudication: boolean) {
+function laneSummary(
+  value: ReviewRoundProgress,
+  queued: boolean,
+  started: boolean,
+  showingFixes: boolean,
+  showingAdjudication: boolean,
+) {
   const stopReason = roundProgressStopReason(value);
   const allowance = roundProgressAllowance(value);
   // With fixes due on line 1, a stopped lane leads line 2 with its count
@@ -139,12 +158,15 @@ function laneSummary(value: ReviewRoundProgress, queued: boolean, showingFixes: 
   if (!stopReason && streakReachable)
     rest.push({
       text: value.dry >= value.taper ? 'Clean streak target met' : `Clean streak ${value.dry}/${value.taper}`,
-      detail: `${value.dry} reviews in a row with no accepted findings. This can end reviews once the minimum is met.`,
+      detail: `${value.dry} ${value.dry === 1 ? 'review' : 'reviews'} in a row with no accepted findings. This can end reviews once the minimum is met.`,
     });
   let awaitingResult: { text: string } | undefined;
   if (value.pending_execution !== undefined && value.pending_adjudication !== undefined) {
-    if (!queued && !value.wait && value.pending_execution > 0) {
-      awaitingResult = { text: `${value.pending_execution} awaiting review result` };
+    // A wait is named beside the lane's status, except on a closed lane.
+    if (!queued && (!value.wait || value.closed) && value.pending_execution > 0) {
+      // queued_since names a request that no attempt has taken yet.
+      const unstarted = (!!value.queued_since || !!value.wait) && !started;
+      awaitingResult = { text: `${value.pending_execution} ${unstarted ? 'queued' : 'awaiting review result'}` };
       rest.push(awaitingResult);
     }
     if (!showingAdjudication && value.pending_adjudication > 0)
@@ -159,10 +181,14 @@ export type ReviewProgressViewProps = {
   stale?: boolean;
   value?: ReviewRoundProgress;
   queued?: boolean;
+  /** A review has started, so pending ones are not all still queued. */
+  started?: boolean;
   status?: ReactNode;
   tone?: ReviewLaneTone;
   history?: string;
   fixesDue?: number;
+  /** The status names fixes from an earlier commit's review, without a count. */
+  earlierFixes?: boolean;
   adjudication?: string;
   /** Queue and wait details that follow the round allowance on line 2. */
   after?: { text: string; detail: string }[];
@@ -175,10 +201,12 @@ export type ReviewProgressViewProps = {
 export function ReviewProgressView({
   value,
   queued = false,
+  started = false,
   status,
   tone,
   history,
   fixesDue,
+  earlierFixes = false,
   adjudication,
   after = [],
   stale = false,
@@ -193,7 +221,9 @@ export function ReviewProgressView({
   ) : (
     status
   );
-  const summary = value?.configured ? laneSummary(value, queued, showingFixes, !!adjudication) : undefined;
+  const summary = value?.configured
+    ? laneSummary(value, queued, started, showingFixes || earlierFixes, !!adjudication)
+    : undefined;
   const promoted = !explicitStatus ? summary?.awaitingResult : undefined;
   const currentStatus = explicitStatus || (promoted && <span>{promoted.text}</span>);
   if (!summary && !currentStatus) return null;

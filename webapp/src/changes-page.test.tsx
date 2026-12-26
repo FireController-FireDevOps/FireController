@@ -22,7 +22,9 @@ const page = (items: JobChange[]) => {
   fixture.query.data = { project_id: 'project_one', days: 14, items } satisfies JobChanges;
   return renderToStaticMarkup(
     <MemoryRouter>
-      <WorkspaceContext.Provider value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/one', fail: vi.fn() } as never}>
+      <WorkspaceContext.Provider
+        value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/one', fail: vi.fn() } as never}
+      >
         <ChangesPage />
       </WorkspaceContext.Provider>
     </MemoryRouter>,
@@ -51,38 +53,75 @@ it('shows each change with its job', () => {
   const html = page([change('job_one', new Date())]);
   expect(html).toContain('Title &lt;job_one&gt;');
   expect(html).toContain('href="/projects/one/jobs/job_one"');
-  expect(page([{...change('uncertain', new Date()), at_is_latest_possible_start: true}])).toContain('by ');
   expect(page([])).toContain('Nothing in the last 14 days.');
+  expect(page([{ ...change('job_one', new Date()), at_is_latest_possible_start: true }])).toContain('by ');
 });
 
-it.each(['legacy.job', '工作', 'retained:job'])('links the retained job identity to the single Job detail route: %s', jobId => {
-  const html = page([change(jobId, new Date())]);
-  const href = '/projects/one/jobs/' + encodeURIComponent(jobId);
-  expect(html).toContain('href="' + href + '"');
-  function Detail() { return <div>{useParams().jobId}</div>; }
-  expect(renderToStaticMarkup(<MemoryRouter initialEntries={[href]}>
-    <Routes><Route path="/projects/:projectId/jobs/:jobId" element={<Detail />} /></Routes>
-  </MemoryRouter>)).toContain('<div>' + jobId + '</div>');
+it('folds the small changes of a day away', () => {
+  const small = { ...change('job_two', new Date()), size: 'small' as const };
+  const html = page([change('job_one', new Date()), small]);
+  expect(html).toMatch(/<h4>Title &lt;job_one&gt;<\/h4>.*<details.*Smaller changes \(1\).*Title &lt;job_two&gt;/su);
+  expect(html.match(/<h4>/gu)).toHaveLength(1);
+  // A day with only small ones says so without an empty list.
+  expect(page([small])).not.toContain('class="job-list"');
+  expect(page([change('job_one', new Date())])).not.toContain('Smaller changes');
 });
 
-afterEach(()=>vi.unstubAllGlobals());
-it('rejects changes with inconsistent truncation, content or newest-first ordering', async()=>{
-  vi.stubGlobal('location',{origin:'https://service.example'});
-  const json=(v:unknown)=>new Response(JSON.stringify(v),{headers:{'content-type':'application/json'}});
-  const api=new Api('synthetic-private-token','project_one');
-  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(json({instance_id:'instance_one'})).mockResolvedValueOnce(json({id:'project_one',name:'One',github_repository_id:1,repository:'owner/repo'})));
+afterEach(() => vi.unstubAllGlobals());
+
+async function readChanges(value: unknown) {
+  vi.stubGlobal('location', { origin: 'https://service.example' });
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(json({ instance_id: 'instance_one' }))
+    .mockResolvedValueOnce(
+      json({ id: 'project_one', name: 'One', github_repository_id: 1, repository: 'owner/repository' }),
+    )
+    .mockResolvedValueOnce(json(value));
+  vi.stubGlobal('fetch', fetch);
+  const api = new Api('synthetic-private-token', 'project_one');
   await api.connect();
-  const newer=change('new',new Date('2026-12-21T00:00:00Z')),older=change('old',new Date('2026-12-20T00:00:00Z'));
-  const value={project_id:'project_one',days:14,items:[{...newer,at_is_latest_possible_start:true},older]};
-  for(const invalid of [{...value,truncated:true},{...value,items:[older,newer]},{...value,items:[{...newer,title:' '}]},{...value,items:[{...newer,title:'\u0085'}]}]){
-    vi.stubGlobal('fetch',vi.fn(async()=>json(invalid)));
-    await expect(api.changes()).rejects.toMatchObject({code:'invalid_response'});
-  }
-  vi.stubGlobal('fetch',vi.fn(async()=>json(value)));
-  await expect(api.changes()).resolves.toEqual(value);
-  const retained = {...value,items:[{...newer,title:'\uFEFF'}]};
-  vi.stubGlobal('fetch',vi.fn(async()=>json(retained)));
-  await expect(api.changes()).resolves.toEqual(retained);
-
-  api.close();
+  return api.changes();
+}
+it('accepts exact newest-first changes but refuses invalid dates, order, scope or truncation', async () => {
+  const newest = change('job_one', new Date('2026-12-22T00:00:00Z'));
+  const older = change('job_two', new Date('2026-12-21T00:00:00Z'));
+  const response = { project_id: 'project_one', days: 14, items: [newest, older] };
+  await expect(readChanges(response)).resolves.toEqual(response);
+  const uncertain = { ...response, items: [{ ...newest, at_is_latest_possible_start: true }, older] };
+  await expect(readChanges(uncertain)).resolves.toEqual(uncertain);
+  const unusualTitle = { ...response, items: [{ ...newest, title: '\uFEFF' }] };
+  await expect(readChanges(unusualTitle)).resolves.toEqual(unusualTitle);
+  for (const invalid of [
+    { ...response, items: [{ ...newest, title: ' ' }] },
+    { ...response, items: [{ ...newest, title: '\u0085' }] },
+    { ...response, project_id: 'other' },
+    { ...response, days: 30 },
+    { ...response, items: [older, newest] },
+    { ...response, items: [{ ...newest, at: 'unknown' }] },
+  ])
+    await expect(readChanges(invalid)).rejects.toMatchObject({ code: 'invalid_response' });
 });
+
+it.each(['legacy.job', '工作', 'retained:job'])(
+  'links the retained job identity to the single Job detail route: %s',
+  (jobId) => {
+    const html = page([change(jobId, new Date())]);
+    const href = '/projects/one/jobs/' + encodeURIComponent(jobId);
+    expect(html).toContain('href="' + href + '"');
+    function Detail() {
+      return <div>{useParams().jobId}</div>;
+    }
+    expect(
+      renderToStaticMarkup(
+        <MemoryRouter initialEntries={[href]}>
+          <Routes>
+            <Route path="/projects/:projectId/jobs/:jobId" element={<Detail />} />
+          </Routes>
+        </MemoryRouter>,
+      ),
+    ).toContain('<div>' + jobId + '</div>');
+  },
+);

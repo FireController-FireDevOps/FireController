@@ -80,25 +80,8 @@ func TestNotesCommandsDefaultsPartialStateAndExplicitArchives(t *testing.T) {
 	if json.Unmarshal([]byte(invoke("notes", "list", "--worker", other, "--direct-only")), &page) != nil || len(page.Items) != 1 || page.Items[0].WorkerID != other {
 		t.Fatal("explicit worker", page)
 	}
-	code, out, err = mutationInvoke(t, path, "builder", "notes", "add", "--clear-worker", "--phase", "Later", "--kind", "source", "--body", "Unbound phase", "--key", "phase-only-note")
-	if code != cli.ExitUsage || out != "" || !strings.Contains(err, "validation_failed") {
-		t.Fatal("new phase-only scope not rejected", code, out, err)
-	}
-	var phaseNote client.NoteReceipt
-	if json.Unmarshal([]byte(invoke("notes", "add", "--clear-worker", "--job", job.ID, "--phase", "Later", "--kind", "source", "--body", "Job phase", "--key", "phase-note")), &phaseNote) != nil ||
-		json.Unmarshal([]byte(invoke("notes", "read", phaseNote.ID)), &current) != nil ||
-		current.WorkerID != "" || current.JobID != job.ID || current.Phase != "Later" {
-		t.Fatal("explicit worker clear did not retain job scope and phase", current)
-	}
-	var jobOnlyReceipt client.NoteReceipt
-	if json.Unmarshal([]byte(invoke("notes", "add", "--clear-worker", "--job", job.ID, "--kind", "source", "--body", "Exact job", "--key", "exact-job-note")), &jobOnlyReceipt) != nil || jobOnlyReceipt.ID == "" {
-		t.Fatal("job-only creation did not return a note identity")
-	}
-	var jobOnly client.Note
-	if json.Unmarshal([]byte(invoke("notes", "read", jobOnlyReceipt.ID)), &jobOnly) != nil || jobOnly.WorkerID != "" || jobOnly.JobID != job.ID {
-		t.Fatal("job-only creation retained the profile worker or lost the explicit job", jobOnly)
-	}
-	if json.Unmarshal([]byte(invoke("notes", "list", "--all-workers", "--status", "all")), &page) != nil || len(page.Items) != 4 {
+	invoke("notes", "add", "--clear-worker", "--job", job.ID, "--phase", "Later", "--kind", "source", "--body", "Job-targeted", "--key", "job-note")
+	if json.Unmarshal([]byte(invoke("notes", "list", "--all-workers", "--status", "all")), &page) != nil || len(page.Items) != 3 {
 		t.Fatal("project list", page)
 	}
 	// Full escaped body file is local/private, with no extra profile identity.
@@ -170,3 +153,17 @@ func TestNotesCommandsPrecancelAndOutputFailureHonest(t *testing.T) {
 type noteFailWriter struct{}
 
 func (noteFailWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestNotesInvalidPatchPrecedesPrivateFile(t *testing.T) {
+	for _, args := range [][]string{
+		{"add", "--worker", "x", "--clear-worker"},
+		{"update", "n", "--expect-revision=1", "--status", "dismissed"},
+		{"update", "n", "--expect-revision=0"},
+	} {
+		command := append([]string{"--profiles-file", "/unavailable/profiles", "--profile", "chosen", "notes"}, args...)
+		code, out, err := run(append(command, "--key", "k", "--body-file", "/unavailable/body"), nil)
+		if code != cli.ExitUsage || out != "" || !strings.Contains(err, "invalid_arguments") {
+			t.Fatalf("%v: %d %s %s", args, code, out, err)
+		}
+	}
+}

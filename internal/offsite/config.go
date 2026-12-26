@@ -27,6 +27,14 @@ var remoteName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*:[A-Za-z0-9][A-Za
 
 const maxStateBytes = 1 << 20
 const maxOwned = 128
+
+// verifyChecksum compares a new upload with the checksum the provider computed
+// for it, for storage that charges for downloads. The default downloads it.
+const verifyChecksum = "checksum"
+
+// S3 computes a plain checksum only for an object sent in one part, which it
+// limits to 5 GiB. Larger archives are always downloaded again.
+const maxChecksumBytes int64 = 4 << 30
 const maxBundleBytes int64 = 1 << 40
 
 type Config struct {
@@ -38,6 +46,9 @@ type Config struct {
 	RcloneConfig   string `json:"rclone_config"`
 	Remote         string `json:"remote"`
 	Keep           int    `json:"keep"`
+	KeepDaily      int    `json:"keep_daily,omitempty"`
+	KeepWeekly     int    `json:"keep_weekly,omitempty"`
+	Verify         string `json:"verify,omitempty"`
 	Timeout        string `json:"timeout"`
 	MaxBundleBytes int64  `json:"max_bundle_bytes"`
 }
@@ -111,7 +122,7 @@ func loadConfig(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	if strictjson.Decode(b, &c) != nil || c.Version != 1 || !instanceID.MatchString(c.InstanceID) || !absolute(c.SourceRoot) || !absolute(c.StateDir) || !absolute(c.RcloneBinary) || !absolute(c.RcloneConfig) || !remoteName.MatchString(c.Remote) || strings.Contains(c.Remote, "//") || strings.HasSuffix(c.Remote, "/") || c.Keep < 1 || c.Keep > 100 || c.MaxBundleBytes < 1024 || c.MaxBundleBytes > maxBundleBytes {
+	if strictjson.Decode(b, &c) != nil || c.Version != 1 || !instanceID.MatchString(c.InstanceID) || !absolute(c.SourceRoot) || !absolute(c.StateDir) || !absolute(c.RcloneBinary) || !absolute(c.RcloneConfig) || !remoteName.MatchString(c.Remote) || strings.Contains(c.Remote, "//") || strings.HasSuffix(c.Remote, "/") || c.Keep < 1 || c.Keep > 100 || c.KeepDaily < 0 || c.KeepDaily > 100 || c.KeepWeekly < 0 || c.KeepWeekly > 100 || c.Keep+c.KeepDaily+c.KeepWeekly > 100 || c.Verify != "" && c.Verify != verifyChecksum || c.MaxBundleBytes < 1024 || c.MaxBundleBytes > maxBundleBytes {
 		return c, failure("offsite_configuration_invalid")
 	}
 	d, err := time.ParseDuration(c.Timeout)
@@ -271,14 +282,13 @@ type Attempt struct {
 	Reason     string `json:"reason"`
 }
 type Status struct {
-	Version           int       `json:"version"`
-	Binding           string    `json:"binding"`
-	LastAttempt       *Attempt  `json:"last_attempt,omitempty"`
-	LastSuccess       *Receipt  `json:"last_success,omitempty"`
-	Pending           *Receipt  `json:"pending,omitempty"`
-	Owned             []Receipt `json:"owned"`
-	RetentionReason   string    `json:"retention_reason"`
-	ReceiptRetirement *Receipt  `json:"receipt_retirement,omitempty"`
+	Version         int       `json:"version"`
+	Binding         string    `json:"binding"`
+	LastAttempt     *Attempt  `json:"last_attempt,omitempty"`
+	LastSuccess     *Receipt  `json:"last_success,omitempty"`
+	Pending         *Receipt  `json:"pending,omitempty"`
+	Owned           []Receipt `json:"owned"`
+	RetentionReason string    `json:"retention_reason"`
 }
 
 func readState(c Config) (Status, error) {
@@ -313,15 +323,6 @@ func readState(c Config) (Status, error) {
 			found = found || r == *s.LastSuccess
 		}
 		if !found {
-			return s, failure("offsite_state_invalid")
-		}
-	}
-	if s.ReceiptRetirement != nil {
-		found := false
-		for _, r := range s.Owned {
-			found = found || r == *s.ReceiptRetirement
-		}
-		if !found || s.LastSuccess == nil || *s.LastSuccess == *s.ReceiptRetirement {
 			return s, failure("offsite_state_invalid")
 		}
 	}

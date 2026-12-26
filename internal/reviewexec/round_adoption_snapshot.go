@@ -2,9 +2,7 @@ package reviewexec
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/adoptionholds"
 	"github.com/FireController-FireDevOps/FireController/internal/adoptionholdsmodel"
@@ -18,46 +16,15 @@ func ValidateRoundAdoptionSnapshot(ctx context.Context, q EvidenceQuery) error {
 	return validateRoundAdoptions(ctx, q)
 }
 func validateRoundAdoptions(ctx context.Context, q EvidenceQuery) error {
-	var version int
-	err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:review_round_adoption'`).Scan(&version)
-	if errors.Is(err, sql.ErrNoRows) {
-		var carried bool
-		if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_changes WHERE json_extract(body_json,'$.origin_source') IS NOT NULL)`).Scan(&carried); err != nil {
-			return err
-		}
-		if carried {
-			return roundUnavailable()
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if version != 1 {
-		return roundUnavailable()
-	}
-	var definition string
-	if err = q.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(sql AS BLOB))<=16384 THEN sql END FROM sqlite_schema WHERE type='table' AND name='review_round_adoptions'`).Scan(&definition); err != nil {
-		return err
-	}
-	if strings.TrimSuffix(strings.TrimSpace(definition), ";") != strings.TrimSuffix(strings.TrimSpace(RoundAdoptionSchemaSQL()[0]), ";") {
-		return roundUnavailable()
-	}
-	var objects int
-	if err = q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE tbl_name='review_round_adoptions' AND sql IS NOT NULL`).Scan(&objects); err != nil {
-		return err
-	}
-	if objects != 1 {
-		return roundUnavailable()
-	}
 	var bad bool
+	var err error
 	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_adoptions WHERE typeof(project_id)!='text' OR project_id='' OR length(CAST(project_id AS BLOB))>128 OR typeof(pull_number)!='integer' OR typeof(channel)!='text' OR length(CAST(channel AS BLOB))>128 OR typeof(grant_revision)!='integer' OR typeof(epoch)!='integer' OR typeof(source)!='text' OR length(CAST(source AS BLOB))>200 OR typeof(source_key)!='text' OR length(CAST(source_key AS BLOB))>200 OR typeof(source_sha256)!='text' OR length(CAST(source_sha256 AS BLOB))!=64 OR typeof(prepared_json)!='text' OR length(CAST(prepared_json AS BLOB))>16384)`).Scan(&bad); err != nil {
 		return err
 	}
 	if bad {
 		return roundUnavailable()
 	}
-	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_changes h LEFT JOIN review_round_adoptions a ON a.project_id=h.project_id AND a.pull_number=h.pull_number AND a.channel=h.channel WHERE json_extract(h.body_json,'$.origin_source') IS NOT NULL AND (a.project_id IS NULL OR h.epoch!=1))`).Scan(&bad); err != nil {
+	if err = q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_changes h LEFT JOIN review_round_adoptions a ON a.project_id=h.project_id AND a.pull_number=h.pull_number AND a.channel=h.channel WHERE CASE WHEN json_valid(h.body_json) THEN json_extract(h.body_json,'$.origin_source') END IS NOT NULL AND (a.project_id IS NULL OR h.epoch!=1))`).Scan(&bad); err != nil {
 		return err
 	}
 	if bad {
@@ -117,6 +84,12 @@ func validateRoundAdoptions(ctx context.Context, q EvidenceQuery) error {
 					}
 					return err
 				}
+			}
+			if fixed, err := fixedRoundRevision(ctx, q, r.project, r.pull, r.channel); err != nil {
+				return err
+			} else if fixed > 0 {
+				project, pull, channel = r.project, r.pull, r.channel
+				continue // Its first grant is no longer the lane's rule.
 			}
 			var action, baseline string
 			if err = q.QueryRowContext(ctx, `SELECT action,body_json FROM review_round_changes WHERE project_id=? AND pull_number=? AND channel=? AND revision=1 AND epoch=1`, r.project, r.pull, r.channel).Scan(&action, &baseline); err != nil {

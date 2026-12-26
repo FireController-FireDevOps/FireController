@@ -13,7 +13,9 @@ import subprocess
 # change to these runs the full suite. test_development_checks.py scans the
 # repository for relative Markdown reads and fails when one is missing here.
 CODE_READ_DOCS = frozenset({
+    "docs/alerts.md",
     "docs/mcp.md",
+    "docs/permissions.md",
 })
 DOCS_PATH = re.compile(
     r"[^/]+\.md"
@@ -41,7 +43,7 @@ def docs_only(changes):
     return bool(changes) and all(status in ("A", "M") and docs_eligible(path) for status, path in changes)
 
 
-def diff(base, head, cwd=None):
+def diff(base, head, *, cwd=None):
     """(status, path) pairs between two exact commits, renames split."""
     result = subprocess.run(
         ["git", "diff", "--name-status", "--no-renames", "-z", base, head, "--"],

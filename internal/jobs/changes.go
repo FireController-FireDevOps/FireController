@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -25,6 +26,8 @@ type Change struct {
 	Body                    string `json:"body"`
 	At                      string `json:"at"`
 	AtIsLatestPossibleStart bool   `json:"at_is_latest_possible_start,omitempty"`
+	// Size is small for a one-liner under Smaller changes. Sent only on request.
+	Size string `json:"size,omitempty"`
 }
 
 // Changes lists the newest first. Truncated is set when older ones were left out.
@@ -36,7 +39,7 @@ type Changes struct {
 }
 
 // Store the active projection in the same transaction as the authored summary.
-func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision int64, title, body, at string) error {
+func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision int64, title, body, size, at string) error {
 	if title == "" {
 		_, err := tx.ExecContext(ctx, `DELETE FROM job_change_entries WHERE project_id=? AND job_id=?`, project, job)
 		return err
@@ -48,15 +51,19 @@ func storeChange(ctx context.Context, tx *sql.Tx, project, job string, revision 
 	// backup validation), so read one PK-prefix row instead of scanning every
 	// known-date entry to prove absence of an uncertain date.
 	_, err := tx.ExecContext(ctx, `INSERT INTO job_change_entries
-(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start)
-VALUES(?1,?2,?3,?4,?5,?5,?6,COALESCE((SELECT at_is_latest_possible_start FROM job_change_entries WHERE project_id=?1 AND job_id=?2 LIMIT 1),0))
-ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revision=excluded.last_revision`,
-		project, job, title, body, revision, at)
+(project_id,job_id,title,body,first_revision,last_revision,original_at,at_is_latest_possible_start,size)
+VALUES(?1,?2,?3,?4,?5,?5,?6,COALESCE((SELECT at_is_latest_possible_start FROM job_change_entries WHERE project_id=?1 AND job_id=?2 LIMIT 1),0),coalesce(nullif(?7,''),'big'))
+ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revision=excluded.last_revision,size=coalesce(nullif(?7,''),size)`,
+		project, job, title, body, revision, at, size)
 	return err
 }
 
-const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start FROM job_change_entries
-WHERE project_id=?1 AND (unixepoch(original_at) IS NULL OR unixepoch(original_at)>=unixepoch(?2)-1)
+// The two parts let SQLite seek job_change_entries_recent for each. Unreadable
+// dates come too, so that the reader refuses them.
+const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start,size FROM (
+SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at) IS NULL
+UNION ALL
+SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at)>=unixepoch(?2)-1)
 ORDER BY job_id,first_revision`
 
 // datedChange retains the original row order to break exact-time ties the
@@ -134,12 +141,12 @@ func readChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 		ordinal++
 		item := datedChange{ordinal: ordinal}
 		var uncertain int
-		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain); err != nil {
+		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain, &item.Size); err != nil {
 			return nil, err
 		}
 		if item.at, err = time.Parse(time.RFC3339Nano, item.At); err != nil || item.at.IsZero() ||
 			!validPrimaryID(item.JobID) || item.Title == "" || !validSummary(item.Title, item.Body) ||
-			(uncertain != 0 && uncertain != 1) {
+			(uncertain != 0 && uncertain != 1) || item.Size != changeBig && item.Size != changeSmall {
 			return nil, summaryUnavailable()
 		}
 		item.AtIsLatestPossibleStart = uncertain == 1
@@ -160,7 +167,7 @@ func readChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 
 func listChanges(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -188,6 +195,11 @@ func listChanges(store *core.Store) http.HandlerFunc {
 		}
 		if len(out.Items) > maxChanges {
 			out.Items, out.Truncated = out.Items[:maxChanges], true
+		}
+		if !wantsJobClosing(r) {
+			for i := range out.Items {
+				out.Items[i].Size = ""
+			}
 		}
 		core.WriteJSON(w, http.StatusOK, out)
 	}

@@ -31,3 +31,21 @@ func TestReviewDecisionCompareParserBindsExactPair(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewDecisionCompareAndAuditAliasesAreDiscoveredReadCommands(t *testing.T) {
+	for _, name := range []string{"decision-compare", "decision-history", "lane-diagnostic"} {
+		if call, ok := parseInvocation([]string{"reviews", name, "--help"}); !ok || call.command != "help" {
+			t.Fatal(name, call, ok)
+		}
+	}
+	for name, action := range map[string]string{"decision-history": "history", "lane-diagnostic": "diagnostics"} {
+		call, ok := parseInvocation([]string{"reviews", name, "--channel", "cli"})
+		if !ok || call.subcommand != "scheduling" || call.reviewScheduling == nil || call.reviewScheduling.action != action || call.reviewScheduling.channel != "cli" || call.mutation != nil {
+			t.Fatal(name, call, ok)
+		}
+	}
+	call, ok := parseInvocation([]string{"reviews", "decision-compare", "--channel", "cli", "--pr", "17", "--older-sequence", "21", "--newer-sequence", "47"})
+	if !ok || call.reviewDecisionCompare.Pull != 17 || call.reviewDecisionCompare.Older != 21 || call.reviewDecisionCompare.Newer != 47 || call.mutation != nil {
+		t.Fatal(call, ok)
+	}
+}

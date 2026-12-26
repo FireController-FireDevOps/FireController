@@ -1,8 +1,11 @@
 // The page picture browser service. FireController asks it for one picture at a
 // time; it holds no credential, keeps nothing and opens one configured site.
 // The browser starts for the first request and closes once the line is empty.
+import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { capture, launch, SIZES } from './capture.mjs';
+import { connect, createServer as createTunnel } from 'node:net';
+import { join } from 'node:path';
+import { capture, launch, NoPage, SIZES } from './capture.mjs';
 
 const number = (name, fallback) => {
   const value = Number(process.env[name] ?? fallback);
@@ -12,36 +15,49 @@ const number = (name, fallback) => {
 const site = new URL(process.env.FC_PAGE_PICTURE_ORIGIN ?? '');
 const port = number('FC_PAGE_PICTURE_PORT', 8090);
 const host = process.env.FC_PAGE_PICTURE_HOST || '127.0.0.1';
+// The folder FireController shares with a service on its own machine. With it,
+// both directions use Unix sockets and this service needs no network.
+const sockets = process.env.FC_PAGE_PICTURE_SOCKETS || '';
 // Optional address that serves the site inside a private network.
-const connectTo = process.env.FC_PAGE_PICTURE_CONNECT_TO || '';
+let connectTo = process.env.FC_PAGE_PICTURE_CONNECT_TO || '';
 const idle = number('FC_PAGE_PICTURE_IDLE_MS', 15000);
 const limit = number('FC_PAGE_PICTURE_LIMIT_MS', 30000);
-const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(site.hostname);
-if (process.env.FC_PAGE_PICTURE_ORIGIN !== site.origin || !(site.protocol === 'https:' || (site.protocol === 'http:' && loopback)))
+const local = (name) => ['127.0.0.1', 'localhost', '[::1]'].includes(name);
+const loopback = local(site.hostname);
+if (process.env.FC_PAGE_PICTURE_ORIGIN !== site.origin || !(site.protocol === 'https:' || loopback))
   throw new Error('FC_PAGE_PICTURE_ORIGIN must be the FireController https origin without a path.');
 if (connectTo && !/^[A-Za-z0-9.-]+:\d{1,5}$/u.test(connectTo))
   throw new Error('FC_PAGE_PICTURE_CONNECT_TO must be HOST:PORT.');
+// The browser sends the sign-in there. Over https the certificate proves where
+// it went; plain HTTP may not leave this machine.
+if (connectTo && site.protocol !== 'https:' && !local(connectTo.split(':')[0]))
+  throw new Error('FC_PAGE_PICTURE_CONNECT_TO may only lead to another address when FC_PAGE_PICTURE_ORIGIN is https.');
+if (sockets && connectTo) throw new Error('FC_PAGE_PICTURE_SOCKETS replaces FC_PAGE_PICTURE_CONNECT_TO. Set only one.');
 
-// Mirror the browser/core retained project identity and Go url.PathEscape's
-// segment encoding. The caller's exact raw ID remains in the session binding;
-// only its one URL segment is escaped. Item paths keep their old ASCII grammar.
-function projectPathMatches(path, project) {
-  if (typeof path !== 'string' || typeof project !== 'string' || !project ||
-      project === '.' || project === '..' || /[\/\\%?#\p{White_Space}\p{Control}\p{Surrogate}]/u.test(project)) return false;
-  const bytes = Buffer.from(project, 'utf8');
-  if (bytes.length > 128) return false;
-  const escaped = Array.from(bytes, byte => {
-    const char = String.fromCharCode(byte);
-    return /[A-Za-z0-9._~$&+:=@-]/u.test(char)
-      ? char : '%' + byte.toString(16).toUpperCase().padStart(2, '0');
-  }).join('');
-  const root = '/projects/' + escaped;
-  return path === root || (path.startsWith(root + '/') &&
-    path.slice(root.length + 1).split('/').every(segment => segment.length > 0 && !/[^A-Za-z0-9_-]/u.test(segment)));
-}
+// Any page of one project; FireController puts the caller's own project in front.
+const PATH =
+  /^\/projects\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_-]+)*(?:\?[A-Za-z0-9_.~%&=+-]+)?(?:#[A-Za-z0-9_-]+)?$/u;
 const COOKIE = /^(?:__Host-fc-browser|fc-local-browser)-[0-9a-f]{32}$/u;
 const MAX_IMAGE = 2 << 20;
 const MAX_TEXT = 64 << 10;
+
+// The browser can't open a Unix socket, so a loopback port leads it to the
+// site's socket.
+if (sockets && site.protocol === 'http:') {
+  const tunnel = createTunnel((browserSide) => {
+    const siteSide = connect(join(sockets, 'site.sock'));
+    for (const [from, to] of [
+      [browserSide, siteSide],
+      [siteSide, browserSide],
+    ]) {
+      from.on('error', () => to.destroy());
+      from.on('close', () => to.destroy());
+      from.pipe(to);
+    }
+  });
+  await new Promise((resolve, reject) => tunnel.once('error', reject).listen(0, '127.0.0.1', resolve));
+  connectTo = `127.0.0.1:${tunnel.address().port}`;
+}
 
 // Nothing but the site resolves, so the browser cannot look up another host.
 const sitePort = site.port || (site.protocol === 'https:' ? '443' : '80');
@@ -142,11 +158,10 @@ async function take(request, response) {
     return capture(browser, {
       origin: site.origin,
       target: request.path,
-      requireRequestedRoute: true,
       size: request.size,
+      scrollTo: request.scroll_to,
       scale: request.size === 'phone' ? 2 : 1,
       cookie: { name: request.cookie_name, value: request.cookie_value },
-      binding: {version:1, projectID:request.project_id, instanceID:request.instance_id, sessionID:request.session_id, expiresAt:request.expires_at, selectedworkerID:request.worker_id},
       settleBudget: Math.max(1000, limit - 8000),
       captureDeadline,
     });
@@ -154,19 +169,24 @@ async function take(request, response) {
   const running = work();
   running.catch(() => undefined);
   try {
-    const { image, text, state, page_height, cut_off, failed_requests } = await Promise.race([running, abandoned]);
+    const { image, text, state, address, page_height, scrolled_to, section_found, cut_off, failed_requests } =
+      await Promise.race([running, abandoned]);
     if (image.length > MAX_IMAGE) throw new Error('size');
     let words = Buffer.from(text).subarray(0, MAX_TEXT).toString('utf8');
     while (Buffer.byteLength(words) > MAX_TEXT) words = words.slice(0, -1);
     answer(response, 200, {
       state: state === 'ready' ? 'ready' : 'still_loading',
+      address,
       page_height,
+      scrolled_to,
+      section_found,
       cut_off,
       failed_requests,
       text: words,
       image: image.toString('base64'),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof NoPage) return answer(response, 404, { error: 'no_page' });
     over = true;
     if (starting) {
       const lease = starting;
@@ -213,13 +233,12 @@ async function read(request, response) {
     const valid =
       body !== null && typeof body === 'object' && !Array.isArray(body) &&
       body.origin === site.origin &&
-      projectPathMatches(body.path, body.project_id) &&
+      typeof body.path === 'string' && PATH.test(body.path) &&
       typeof body.size === 'string' && Object.hasOwn(SIZES, body.size) &&
+      // The container goes live just before the FireController that sends scroll_to.
+      (body.scroll_to === undefined ||
+        (typeof body.scroll_to === 'string' && Buffer.byteLength(body.scroll_to) <= 200)) &&
       typeof body.cookie_name === 'string' && COOKIE.test(body.cookie_name) &&
-      typeof body.session_id === 'string' && /^[a-f0-9]{32}$/u.test(body.session_id) && body.cookie_name.endsWith("-"+body.session_id) &&
-      typeof body.instance_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(body.instance_id) &&
-      typeof body.expires_at === "string" && Number.isFinite(Date.parse(body.expires_at)) && Date.parse(body.expires_at) > Date.now() && Date.parse(body.expires_at) <= Date.now()+125000 &&
-      typeof body.worker_id === "string" && /^[A-Za-z0-9_-]{0,128}$/u.test(body.worker_id) &&
       typeof body.cookie_value === 'string' && /^[A-Za-z0-9_=-]{1,4096}$/u.test(body.cookie_value);
     return valid ? body : null;
   } catch {
@@ -250,7 +269,11 @@ const server = createServer(async (request, response) => {
   }
 });
 server.requestTimeout = 10000;
-server.listen(port, host, () => console.log(`Page picture service ready on ${host}:${port}`));
+if (sockets) {
+  const path = join(sockets, 'service.sock');
+  rmSync(path, { force: true }); // left by the container before this one
+  server.listen(path, () => console.log('Page picture service ready on its socket'));
+} else server.listen(port, host, () => console.log(`Page picture service ready on ${host}:${port}`));
 for (const signal of ['SIGTERM', 'SIGINT'])
   process.once(signal, async () => {
     server.close();

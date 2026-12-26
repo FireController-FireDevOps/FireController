@@ -1,46 +1,25 @@
 package backup
 
-import (
-	"net/http"
-	"testing"
+import "testing"
 
-	"github.com/FireController-FireDevOps/FireController/internal/tracking"
-)
-
-func trackingRestoreFixture(t *testing.T) *restoreFixture {
-	t.Helper()
-	f := newRestoreFixture(t)
-	seedTrackingRestore(t, f)
-	return f
-}
-
+// seedTrackingRestore stores the rows the removed milestones and tracked items
+// wrote. Their tables are kept, so a backup must still carry them unchanged.
 func seedTrackingRestore(t *testing.T, f *restoreFixture) {
 	t.Helper()
-	if err := tracking.EnsureSchema(t.Context(), f.store); err != nil {
-		t.Fatal(err)
-	}
-	tracking.Register(f.handler.(*http.ServeMux), f.store)
-	path := "/api/v1/projects/" + f.project + "/tracking"
-	f.request(t, "PUT", path+"/milestones/v1", map[string]any{"milestone": map[string]any{"title": "First release"}})
-	f.request(t, "PUT", path+"/items/P", map[string]any{"item": map[string]any{"title": "Parent", "milestone": "v1"}})
-	f.request(t, "PUT", path+"/items/P.1", map[string]any{"item": map[string]any{"title": "Child", "parent": "P", "milestone": "v1"}})
-	f.request(t, "POST", path+"/items/P.1/links", map[string]any{"add": []map[string]string{{"type": "pr", "ref": "12", "role": "delivers"}, {"type": "item", "ref": "P", "role": "related"}}})
-	f.request(t, "PATCH", path+"/items/P.1", map[string]any{"changes": map[string]any{"status": "done"}})
-}
-
-func TestTrackingBundleRejectsInconsistentRetainedState(t *testing.T) {
-	f := trackingRestoreFixture(t)
-	copyBundle := historyInventoryBundleCopies(restoreBundle(t, f))
-	for _, change := range []string{
-		`DELETE FROM tracking_item_history WHERE revision=1`,
-		`DELETE FROM tracking_item_links WHERE target_type='pr'`,
-		`DROP INDEX tracking_items_parent`,
+	const at = "2026-10-20T01:02:03Z"
+	for _, insert := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO tracking_milestones(project_id,key,state,revision,record_json) VALUES(?,'v1','open',1,'{"title":"First release"}')`, []any{f.project}},
+		{`INSERT INTO tracking_milestone_history(project_id,milestone_key,revision,actor_id,record_json,created_at) VALUES(?,'v1',1,?,'{"title":"First release"}',?)`, []any{f.project, f.principal, at}},
+		{`INSERT INTO tracking_items(project_id,key,status,milestone_key,parent_key,position,revision,record_json) VALUES(?,'P','planned','v1',NULL,0,1,'{"title":"Parent"}')`, []any{f.project}},
+		{`INSERT INTO tracking_items(project_id,key,status,milestone_key,parent_key,position,revision,record_json) VALUES(?,'P.1','done','v1','P',0,2,'{"title":"Child"}')`, []any{f.project}},
+		{`INSERT INTO tracking_item_history(project_id,item_key,revision,actor_id,record_json,created_at) VALUES(?1,'P',1,?2,'{"title":"Parent"}',?3),(?1,'P.1',1,?2,'{"title":"Child"}',?3),(?1,'P.1',2,?2,'{"title":"Child"}',?3)`, []any{f.project, f.principal, at}},
+		{`INSERT INTO tracking_item_links(project_id,item_key,target_type,target_ref,role) VALUES(?1,'P.1','pr','example/project#12','delivers'),(?1,'P.1','item','P','related')`, []any{f.project}},
 	} {
-		t.Run(change, func(t *testing.T) {
-			bundle := copyBundle(t)
-			mutateBundleSQL(t, bundle.Path, change)
-			_, err := Inspect(t.Context(), bundle.Path)
-			backupCode(t, err, "backup_invalid")
-		})
+		if _, err := f.store.DB().ExecContext(t.Context(), insert.query, insert.args...); err != nil {
+			t.Fatal(insert.query, err)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -20,7 +21,7 @@ func (e *Engine) recoverCheckpointPublicationHTTP(w http.ResponseWriter, r *http
 
 func (e *Engine) mutateCheckpointHTTP(w http.ResponseWriter, r *http.Request, recovery bool) {
 	w.Header().Add("Vary", "Prefer")
-	scope, err := e.store.Scope(r, "write")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -106,24 +107,6 @@ func (e *Engine) mutateCheckpointHTTP(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 	core.WriteJSON(w, http.StatusAccepted, receipt)
-}
-
-func (e *Engine) readCheckpointPublicationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, err := e.store.Scope(r, "read")
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	if _, err = core.QueryKeys(r, "validation_failed"); err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	current, err := e.ReadCheckpointPublication(r.Context(), scope, r.PathValue("publication_id"))
-	if err != nil {
-		core.WriteError(w, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, current)
 }
 
 func writeCheckpointWaitError(w http.ResponseWriter, err error) {

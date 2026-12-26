@@ -9,11 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 // A narrow transport makes failure/uncertain-result behavior independently
@@ -23,18 +22,10 @@ type transport interface {
 	put(context.Context, string, string) error
 	get(context.Context, string, string, ...int64) error
 	remove(context.Context, string) error
-}
-
-// archiveAbsenceProbe is stronger than a missing transport response. Only a
-// successful exact-key metadata read with no match can prove this absence.
-type archiveAbsenceProbe interface {
-	archiveAbsent(context.Context, string) (bool, error)
-}
-
-// receiptAbsenceProbe proves the exact receipt is absent, not a directory
-// or a missing/failed listing.
-type receiptAbsenceProbe interface {
-	receiptAbsent(context.Context, string) (bool, error)
+	// size reads the object's size; check compares it with a local file through
+	// the provider's own checksum. Neither downloads the object.
+	size(context.Context, string) (int64, error)
+	check(context.Context, string, string) error
 }
 
 var notFound = errors.New("offsite object absent")
@@ -42,6 +33,10 @@ var notFound = errors.New("offsite object absent")
 type rclone struct {
 	c    Config
 	work string
+	// custody is the destination's locked lease file. Each rclone inherits it, so
+	// the destination stays busy until rclone has exited even when a hard kill
+	// takes this process first.
+	custody *os.File
 }
 type boundedOutput struct {
 	buffer   bytes.Buffer
@@ -72,9 +67,12 @@ func newTransport(c Config, work string) (transport, error) {
 	return &rclone{c: c, work: work}, nil
 }
 
+// rcloneTransferMode selects rclone's own transfer cap for one command.
 type rcloneTransferMode int
 
 const (
+	// rcloneReceiptStream is a receipt download: the local writer below owns
+	// its exact byte bound, so rclone gets no cap of its own.
 	rcloneReceiptStream rcloneTransferMode = iota
 	rcloneOtherCommand
 	rcloneDownload
@@ -89,17 +87,20 @@ func (r *rclone) command(ctx context.Context, mode rcloneTransferMode, args ...s
 	base := []string{"--config", r.c.RcloneConfig, "--ask-password=false", "--retries", "1", "--low-level-retries", "2", "--contimeout", "10s", "--timeout", "30s", "--stats", "0", "--log-level", "ERROR"}
 	switch mode {
 	case rcloneOtherCommand, rcloneDownload:
-		// rclone SizeSuffix interprets a bare number as KiB.
+		// rclone SizeSuffix reads a bare number as KiB; the cap is in bytes.
 		base = append(base, "--max-transfer", strconv.FormatInt(r.c.MaxBundleBytes, 10)+"B", "--cutoff-mode", "HARD")
 	case rcloneUpload:
-		// CAUTIOUS checks the known source size against an exclusive threshold.
-		// put bounds MaxBundleBytes before adding one so admitted files may equal it.
+		// CAUTIOUS checks the known source size against an exclusive
+		// threshold, so one more byte lets an archive equal to the cap pass.
 		base = append(base, "--max-transfer", strconv.FormatInt(r.c.MaxBundleBytes+1, 10)+"B", "--cutoff-mode", "CAUTIOUS")
 	}
 	cmd := exec.CommandContext(ctx, r.c.RcloneBinary, append(base, args...)...)
 	cmd.Dir = r.work
 	cmd.WaitDelay = 2 * time.Second
 	processGroup(cmd)
+	if r.custody != nil {
+		inheritCustody(cmd, r.custody)
+	}
 	// Provider options, alternate remotes and interactive password commands are
 	// not inherited from unrelated agent/session environment variables.
 	for _, key := range []string{"PATH", "SystemRoot", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
@@ -118,6 +119,9 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 	cmd := r.command(child, mode, args...)
 	out := &boundedOutput{limit: 32 << 10, stop: cancel}
 	cmd.Stdout = out
+	// The kernel ties the parent-death signal to the thread that started rclone.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	err := cmd.Run()
 	if out.exceeded {
 		return nil, failure("offsite_output_limit")
@@ -130,8 +134,8 @@ func (r *rclone) runCommand(ctx context.Context, mode rcloneTransferMode, args .
 		if ctx.Err() != nil {
 			return nil, failure("offsite_cancelled")
 		}
-		// Only downloads translate rclone's hard transfer-limit exit into
-		// a size error. Uploads keep their existing transport failure contract.
+		// Only downloads read rclone's hard transfer-limit exit as a size
+		// error; uploads keep their transport failure.
 		if mode == rcloneDownload && errors.As(err, &e) && e.ExitCode() == 8 {
 			return nil, failure("offsite_size_limit")
 		}
@@ -167,82 +171,6 @@ func (r *rclone) exactFileSize(ctx context.Context, name string) (int64, error) 
 	}
 	return matches[0].Size, nil
 }
-func (r *rclone) archiveAbsent(ctx context.Context, name string) (bool, error) {
-	return r.retainedObjectAbsent(ctx, name, "archive.tar.gz")
-}
-
-func (r *rclone) receiptAbsent(ctx context.Context, name string) (bool, error) {
-	return r.retainedObjectAbsent(ctx, name, "receipt.json")
-}
-
-func (r *rclone) retainedObjectAbsent(ctx context.Context, name, leaf string) (bool, error) {
-	i := strings.LastIndexByte(name, '/')
-	if i <= 0 || name[i+1:] != leaf {
-		return false, failure("offsite_configuration_invalid")
-	}
-	// Include case aliases in the scoped listing so a backend's case
-	// semantics cannot turn an existing entry into false absence. Do not discard
-	// directory-shaped responses: a matching directory is a conflict, not
-	// affirmative evidence that no archive exists.
-	directory := name[:i]
-	body, err := r.run(ctx, "lsjson", directory, "--max-depth", "1", "--ignore-case", "--include", "/"+leaf, "--include", "/"+leaf+"/")
-	if errors.Is(err, notFound) {
-		// A missing directory cannot tell us whether the command read
-		// the right scope. Establish its absence by a successful list
-		// of the enclosing, instance-owned directory instead.
-		return r.retainedDirectoryAbsent(ctx, directory)
-	}
-	if err != nil {
-		return false, err
-	}
-	var entries []struct {
-		Name  string
-		Size  *int64
-		IsDir *bool
-	}
-	// rclone emits additional metadata fields that are not identity. Enforce
-	// well-formed unambiguous JSON without requiring a provider-specific set.
-	if strictjson.Validate(body) != nil || json.Unmarshal(body, &entries) != nil || entries == nil {
-		return false, failure("offsite_remote_conflict")
-	}
-	if len(entries) == 0 {
-		return true, nil
-	}
-	if len(entries) != 1 || entries[0].Name != leaf || entries[0].IsDir == nil ||
-		*entries[0].IsDir || entries[0].Size == nil || *entries[0].Size < 0 {
-		return false, failure("offsite_remote_conflict")
-	}
-	return false, nil
-}
-
-func (r *rclone) retainedDirectoryAbsent(ctx context.Context, directory string) (bool, error) {
-	i := strings.LastIndexByte(directory, '/')
-	if i <= 0 || !bundleID.MatchString(directory[i+1:]) ||
-		directory[:i] != r.c.Remote+"/"+r.c.InstanceID || !instanceID.MatchString(r.c.InstanceID) {
-		return false, notFound
-	}
-	leaf := "/" + directory[i+1:]
-	body, err := r.run(ctx, "lsjson", directory[:i], "--max-depth", "1", "--ignore-case", "--include", leaf, "--include", leaf+"/")
-	if err != nil {
-		return false, err
-	}
-	var entries []struct {
-		Name  string
-		IsDir *bool
-	}
-	if strictjson.Validate(body) != nil || json.Unmarshal(body, &entries) != nil || entries == nil {
-		return false, failure("offsite_remote_conflict")
-	}
-	if len(entries) == 0 {
-		return true, nil
-	}
-	if len(entries) != 1 || entries[0].Name != directory[i+1:] ||
-		entries[0].IsDir == nil || !*entries[0].IsDir {
-		return false, failure("offsite_remote_conflict")
-	}
-	return false, nil
-}
-
 func (r *rclone) read(ctx context.Context, name string) ([]byte, error) {
 	size, err := r.exactFileSize(ctx, name)
 	if err != nil {
@@ -261,10 +189,18 @@ func (r *rclone) read(ctx context.Context, name string) ([]byte, error) {
 	return b, nil
 }
 func (r *rclone) put(ctx context.Context, source, name string) error {
+	args := []string{"copyto", source, name, "--ignore-times"}
+	if r.c.Verify == verifyChecksum {
+		if info, err := os.Stat(source); err == nil && info.Size() <= maxChecksumBytes {
+			// For a multipart upload rclone reports the checksum it sent along,
+			// not one the provider computed from the bytes it received.
+			args = append(args, "--s3-upload-cutoff", "5G")
+		}
+	}
 	if r.c.MaxBundleBytes <= 0 || r.c.MaxBundleBytes > maxBundleBytes {
 		return failure("offsite_configuration_invalid")
 	}
-	_, err := r.runCommand(ctx, rcloneUpload, "copyto", source, name, "--ignore-times")
+	_, err := r.runCommand(ctx, rcloneUpload, args...)
 	if errors.Is(err, notFound) {
 		return failure("offsite_transport_failed")
 	}
@@ -302,36 +238,10 @@ func (r *rclone) get(ctx context.Context, name, destination string, limits ...in
 	return err
 }
 
-// archiveStreamCommand uses rclone's literal NewObject path, not a recursive cat of
-// a path that may resolve to a directory between metadata and data operations.
-func (r *rclone) archiveStreamCommand(ctx context.Context, name string) (*exec.Cmd, error) {
-	directory, ok := strings.CutSuffix(name, "/archive.tar.gz")
-	if !ok || directory == "" {
-		return nil, failure("offsite_configuration_invalid")
-	}
-	cmd := r.command(ctx, rcloneReceiptStream, "cat", directory, "--no-traverse", "--files-from-raw", "-")
-	cmd.Stdin = strings.NewReader("archive.tar.gz\n")
-	return cmd, nil
-}
-
-// Receipt downloads own their local file and enforce the admission limit
-// before a write, independently of rclone's transfer accounting. Its HARD
-// cutoff can reject an exact-size valid stream at the buffer boundary.
+// getReceiptBounded owns the local file and enforces the receipt's exact
+// size before each write, independently of rclone's transfer accounting: its
+// HARD cutoff can refuse a valid stream of exactly the cap at a buffer edge.
 func (r *rclone) getReceiptBounded(ctx context.Context, name, destination string, limit int64) error {
-	child, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd, err := r.archiveStreamCommand(child, name)
-	if err != nil {
-		return err
-	}
-	absent, err := r.archiveAbsent(ctx, name)
-	if err != nil {
-		return err
-	}
-	if absent {
-		return notFound
-	}
-
 	file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return failure("offsite_storage_unavailable")
@@ -343,9 +253,14 @@ func (r *rclone) getReceiptBounded(ctx context.Context, name, destination string
 			_ = os.Remove(destination)
 		}
 	}()
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := r.command(child, rcloneReceiptStream, "cat", name)
 	out := &receiptDownloadWriter{file: file, remaining: limit, cancel: cancel}
 	cmd.Stdout = out
+	runtime.LockOSThread()
 	err = cmd.Run()
+	runtime.UnlockOSThread()
 	if out.exceeded {
 		return failure("offsite_size_limit")
 	}
@@ -358,26 +273,14 @@ func (r *rclone) getReceiptBounded(ctx context.Context, name, destination string
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && (exit.ExitCode() == 3 || exit.ExitCode() == 4) {
-			absent, probeErr := r.archiveAbsent(ctx, name)
-			if probeErr != nil {
-				return probeErr
-			}
-			if absent {
-				return notFound
-			}
-			return failure("offsite_remote_conflict")
+			return notFound
 		}
 		return failure("offsite_transport_failed")
 	}
 	if out.remaining == limit {
-		// A literal selection with no matching object can succeed without bytes.
-		// Only another exact observation can distinguish absence from conflict.
-		absent, err := r.archiveAbsent(ctx, name)
-		if err != nil {
+		// cat can succeed with no files for an absent S3 key.
+		if _, err := r.exactFileSize(ctx, name); err != nil {
 			return err
-		}
-		if absent {
-			return notFound
 		}
 	}
 	if out.remaining != 0 {
@@ -416,26 +319,49 @@ func (w *receiptDownloadWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func (r *rclone) remove(ctx context.Context, name string) error {
-	_, err := r.run(ctx, "deletefile", name)
-	if !errors.Is(err, notFound) {
-		return err
+func (r *rclone) size(ctx context.Context, name string) (int64, error) {
+	return r.exactFileSize(ctx, name)
+}
+
+// check encrypts the local file again with the key material in the remote
+// object's header and compares the result with the provider's checksum.
+func (r *rclone) check(ctx context.Context, source, name string) error {
+	i := strings.LastIndexByte(name, '/')
+	if i < 0 {
+		return failure("offsite_configuration_invalid")
 	}
-	// A provider's missing-file status alone cannot clear archive or receipt custody.
-	var absent bool
-	switch {
-	case strings.HasSuffix(name, "/archive.tar.gz"):
-		absent, err = r.archiveAbsent(ctx, name)
-	case strings.HasSuffix(name, "/receipt.json"):
-		absent, err = r.receiptAbsent(ctx, name)
-	default:
-		return nil
+	dir, err := os.MkdirTemp(r.work, "check-")
+	if err != nil {
+		return failure("offsite_storage_unavailable")
+	}
+	defer os.RemoveAll(dir)
+	local, log, file := filepath.Join(dir, "local"), filepath.Join(dir, "log"), name[i+1:]
+	// rclone compares directories, so give the archive its remote name.
+	if os.Mkdir(local, 0700) != nil || os.Link(source, filepath.Join(local, file)) != nil {
+		return failure("offsite_storage_unavailable")
+	}
+	out, err := r.run(ctx, "cryptcheck", local, name[:i], "--one-way", "--combined", "-", "--log-level", "NOTICE", "--log-file", log)
+	if errors.Is(err, notFound) {
+		return failure("offsite_transport_failed")
 	}
 	if err != nil {
 		return err
 	}
-	if !absent {
-		return failure("offsite_remote_conflict")
+	// Without a provider checksum rclone still reports a match and exits zero.
+	// Only its log then says that nothing was compared.
+	notes, err := os.ReadFile(log)
+	if err != nil {
+		return failure("offsite_storage_unavailable")
+	}
+	if string(out) != "= "+file+"\n" || !bytes.Contains(notes, []byte(": 1 matching files")) || bytes.Contains(notes, []byte("could not be checked")) {
+		return failure("offsite_checksum_unavailable")
 	}
 	return nil
+}
+func (r *rclone) remove(ctx context.Context, name string) error {
+	_, err := r.run(ctx, "deletefile", name)
+	if errors.Is(err, notFound) {
+		return nil
+	}
+	return err
 }

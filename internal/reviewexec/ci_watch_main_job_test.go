@@ -57,24 +57,3 @@ func TestCIWatchMainJobStartsThroughHTTPWithoutPassingRequiredGate(t *testing.T)
 	}
 	ciWatchRegistered(t, s, 0)
 }
-
-func TestCIWatchMainJobTransportRejectsUnnegotiatedOrUnknownFields(t *testing.T) {
-	f, _, _, _, _ := ciWatchFixture(t)
-	for _, test := range []struct{ version, field string }{
-		{"3", `{"workflow_id":100,"name":"Smoke","return_on_start":true}`},
-		{"4", `{"workflow_id":100,"name":"Smoke","dispatch":true}`},
-		{"4", `{"workflow_id":100,"name":"Smoke","return_on_start":null}`},
-	} {
-		req := httptest.NewRequest("POST", "/api/v1/projects/"+attemptProject+"/reviews/ci/watch", strings.NewReader(
-			`{"targets":[{"pull_number":42,"head_sha":"`+strings.Repeat("a", 40)+`","main_job":`+test.field+`}]}`))
-		req.Header.Set("Authorization", "Bearer "+f.reader)
-		req.Header.Set("Prefer", "wait=0")
-		req.Header.Set("X-FC-CI-Watch", "change-v3")
-		req.Header.Set("X-FC-CI-Workflow-Details", test.version)
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, req)
-		if w.Code != 400 {
-			t.Fatalf("unexpected acceptance: %d %s", w.Code, w.Body.String())
-		}
-	}
-}

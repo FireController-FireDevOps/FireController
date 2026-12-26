@@ -1,23 +1,11 @@
 #!/usr/bin/env python3
-"""Deploy a qualified develop release to the FireController host.
+"""Deploy the pushed develop commit to the FireController host. One command, same steps every time.
 
-    python3 tools/deploy/deploy.py            # deploy the newest eligible release
+    python3 tools/deploy/deploy.py            # deploy origin/develop
     python3 tools/deploy/deploy.py --dry-run  # build and check only
 
-After acquiring the deploy queue, a normal rollout selects the newest exact
-CI-green first-parent develop release within the supported lookback. The host
-verifies that release's package before starting the guarded rollout.
-
-A pending helper rollout is not a normal retry. The host may require the exact
-recorded source, helper hash and image; normal selection does not recover the
-original staging or browser-asset binding. Preserve the retained release and
-its evidence and have the deployment owner reconcile the exact retained outcome
-before selecting a different release. Do not infer the outcome from the
-visible image or choose another stage as the original.
-
---confirm-prior-outcome is an operator confirmation that the earlier replacement
-cannot still arrive, not a release selector or a substitute for the original
-asset or catalog evidence.
+Build and verify the exact image and installation payload from origin/develop.
+The host verifies the package before starting the guarded rollout.
 """
 import argparse
 import contextlib
@@ -35,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 
 import helper_generation
@@ -48,7 +37,7 @@ DATA_ROOT = "/var/lib/firecontroller"
 # required; other missing keys keep the defaults above. Host keys go to
 # deploy_host.py --settings.
 SETTINGS_FILE = Path(os.environ.get("FIRECONTROLLER_DEPLOY_SETTINGS", str(Path.home() / ".config/firecontroller/deploy.json")))
-LOCAL_SETTINGS = ("host", "go", "wake_unit", "clients", "plugin", "managed_coderabbit_cli")
+LOCAL_SETTINGS = ("host", "go", "clients", "plugin", "managed_coderabbit_cli")
 REQUIRED_HOST_SETTINGS = ("url", "instance_file")
 HOST_ONLY_SETTINGS = ("data_root", "deploy_root", "instance_file", "url", "kubectl", "namespace", "deployment",
                       "keep_snapshots", "cancel_running_backups")
@@ -81,7 +70,8 @@ RECEIVER = (
     "platform_prerequisites.py",
     "lifecycle_package.py",
 )
-BOOTSTRAP = ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py")
+BOOTSTRAP = ("deploy_host.py", "helper_generation.py", "browser_asset_binding.py", "trial_start.py")
+TRIAL_PAGES = ("walk.mjs",)
 
 
 def run(args, **kw):
@@ -109,21 +99,26 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="build and verify the image and package locally")
     p.add_argument("--drain-seconds", type=int, default=600)
     p.add_argument("--recover-crashloop", action="store_true", help="replace a verified offline, crash-looping Controller")
-    p.add_argument("--confirm-prior-outcome", action="store_true", help="an interrupted earlier rollout will not arrive; clear its pending helper hold while the prior image is live")
+    p.add_argument("--urgent", metavar="REASON", help="for an urgent live fix: deploy pushed develop now, without waiting for its CI or batch gate; the reason is recorded")
     p.add_argument("--memory-limit", default="1536Mi", help="controller container memory limit, applied with every rollout")
     p.add_argument("--detach-coderabbit-mount", help="remove the named legacy executable-only /coderabbit bind with the managed image")
     p.add_argument("--tmp-size-limit", help="size of the existing disk-backed Controller /tmp emptyDir; omit to preserve")
     p.add_argument("--managed-coderabbit-cli", action="store_true", help="build the private image with managed CodeRabbit CLI")
     p.add_argument("--require-idle", action="store_true", help="avoid backup cancellation and refuse forced replacement")
+    p.add_argument("--redeploy", action="store_true", help="roll out again although the selected commit is already live")
     p.add_argument("--accept-migration-pause", action="store_true", help="roll out a schema change whose rehearsed handover pause exceeds the budget (planned maintenance)")
+    p.add_argument("--accept-review-replay", action="store_true", help="roll out although the new build reads retained review captures differently or could not replay them")
+    p.add_argument("--accept-trial-start", metavar="REASON", default="", help="roll out even if the new build fails its trial start on a copy of the database; the reason is logged")
     p.add_argument("--backup-max-bytes", type=int, help="set the managed local backup byte budget on the live Controller; omit to preserve current value")
+    p.add_argument("--backup-keep", type=int, help="set how many managed local backups the live Controller keeps; omit to preserve current value")
     p.add_argument("--retention-mode", choices=["dry-run", "enabled"], help="explicitly set database retention mode on the live Controller; omit to preserve current mode")
-    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="enable or disable page pictures at startup; provision the private service first")
     p.add_argument("--remote-mcp-mode", choices=["enable", "disable"], help="explicit MCP opt-in; enable only after staging the exact proxy location; omit to preserve current args")
-    p.add_argument("--instance-health-mode", choices=["enable", "disable"],
-                   help="set or remove the instance health file flags; omission enables when both staged host files exist or health push is already configured; enable requires both files; to keep disabled, unstage health-push.url and deploy with --instance-health-mode disable")
+    p.add_argument("--instance-health-mode", choices=["enable", "disable"], help="set or remove the instance health file flags; stage the host files first; omit to preserve current args")
     p.add_argument("--merge-gate-mode", choices=["enable", "disable"], help="set or remove the GitHub merge gate config flag; stage merge-gate.json and merge-gate.pem first; omit to preserve current args")
+    p.add_argument("--page-picture-mode", choices=["enable", "disable"], help="connect or disconnect the page picture service; apply its manifest first (docs/page-pictures.md); omit to preserve current args")
     a = p.parse_args(argv)
+    if a.urgent is not None and not a.urgent.strip():
+        p.error("--urgent needs a reason")
     # Match the rollout driver's pure argument checks before doing any work.
     if a.memory_limit is not None and not re.fullmatch(r"[1-9][0-9]{0,5}(Mi|Gi)", a.memory_limit):
         p.error("memory limit must look like 512Mi or 1Gi")
@@ -146,6 +141,9 @@ def main(argv=None):
     missing = [k for k in ("host",) + REQUIRED_HOST_SETTINGS if not (a.host if k == "host" else settings.get(k))]
     if missing and not a.dry_run:
         raise SystemExit("deploy settings %s must set: %s (see docs/hosting.md)" % (a.settings, ", ".join(missing)))
+    # Asking for the managed image on the command line may change a live image
+    # that lacks it. The saved setting only repeats what is already live.
+    a.redeploy = a.redeploy or a.managed_coderabbit_cli
     a.managed_coderabbit_cli = a.managed_coderabbit_cli or settings.get("managed_coderabbit_cli", False)
     if a.detach_coderabbit_mount and not (a.managed_coderabbit_cli and a.require_idle):
         p.error("detaching CodeRabbit requires the private managed image and an idle rollout")
@@ -165,33 +163,36 @@ def main(argv=None):
     phase = os.environ[PHASE_ENV]
     if phase == "build":
         build(a, pinned, tmp)
-        if not a.dry_run:
-            prepare_local_clients(pinned, tmp, a.settings_values)
-            prepare_wake_helper(tmp, a.settings_values)
         return 0
     if phase == "host":
         return deploy(a, pinned, tmp)
     if phase == "postflight":
         # The release is already live; finish only its unrecorded follow-ups.
         prepare_local_clients(pinned, tmp, a.settings_values)
-        prepare_wake_helper(tmp, a.settings_values)
-        return postflight(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)],
-                          machine_lock_held=True)
+        return finish_release(a, pinned, tmp, ["git", "--no-replace-objects", "-C", str(REPO)],
+                              machine_lock_held=True)
     raise SystemExit("invalid pinned deploy phase")
 
 
 PINNED_ENV = "FIRECONTROLLER_DEPLOY_PINNED"
 WORK_ENV = "FIRECONTROLLER_DEPLOY_WORK"
 PHASE_ENV = "FIRECONTROLLER_DEPLOY_PHASE"
+ROLLOUT_RECORD_ENV = "FIRECONTROLLER_DEPLOY_ROLLOUT_RECORD"
 
 
 @contextlib.contextmanager
 def deploy_queue(a):
-    """Queue on the target host without holding the workstation lock."""
+    """Queue on the target host without holding the workstation lock.
+
+    The queue also reports the host's rollout record as it stands under the
+    lock. The host compares it again under its own locks: if this session drops
+    and another deploy finishes first, this one no longer replaces it."""
     remote_lock = a.remote_root + "/deploy-queue.lock"
     command = shlex.join(["install", "-d", "-m", "0700", a.remote_root])
     # The remote lock is held while this SSH session has open stdin.
-    command += " && " + shlex.join(["flock", remote_lock, "sh", "-c", "echo queued; cat >/dev/null"])
+    command += " && " + shlex.join(["flock", remote_lock, "sh", "-c",
+                                     'echo "queued $(cat -- "$1" 2>/dev/null | sha256sum | cut -c 1-64)"; cat >/dev/null',
+                                     "sh", a.data_root + "/operator-offsite-v1/helper-generation.json"])
     started = time.monotonic()
     keepalive = ["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]
     with subprocess.Popen(a.ssh[:-1] + keepalive + [a.host, command],
@@ -199,8 +200,10 @@ def deploy_queue(a):
         try:
             while not select.select([queue.stdout], [], [], 60)[0]:
                 print("still waiting for the host deploy queue", flush=True)
-            if queue.stdout.readline() != b"queued\n":
+            queued = re.fullmatch(rb"queued ([0-9a-f]{64})\n", queue.stdout.readline())
+            if queued is None:
                 raise SystemExit("could not acquire the host deploy queue")
+            a.rollout_record = queued[1].decode()
             log_phase("deploy_queue", started)
 
             def ensure_queued():
@@ -213,11 +216,11 @@ def deploy_queue(a):
 
 
 def may_skip_rollout(a):
-    return not (a.dry_run or a.recover_crashloop or a.confirm_prior_outcome
-                or a.managed_coderabbit_cli
-                or a.retention_mode is not None or a.backup_max_bytes is not None
-                or a.remote_mcp_mode is not None or a.instance_health_mode is not None or a.page_picture_mode is not None
-                or a.merge_gate_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
+    return not (a.dry_run or a.recover_crashloop
+                or a.redeploy
+                or a.retention_mode is not None or a.backup_max_bytes is not None or a.backup_keep is not None
+                or a.remote_mcp_mode is not None or a.instance_health_mode is not None
+                or a.merge_gate_mode is not None or a.page_picture_mode is not None or a.tmp_size_limit is not None or a.detach_coderabbit_mount is not None)
 
 
 def read_live_source(a, *, require_requested_memory=True):
@@ -245,6 +248,32 @@ def read_live_source(a, *, require_requested_memory=True):
                 and record["current"]["source"] == source):
             return source
     except (KeyError, StopIteration, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def read_interrupted_sources(a):
+    """Name every release an unfinished deploy may have left serving, or None."""
+    settings = a.host_settings
+    try:
+        deployment = json.loads(out(a.ssh + [shlex.join([
+            *settings.get("kubectl", ["k3s", "kubectl"]), "-n", settings.get("namespace", "firecontroller"),
+            "get", "deployment", settings.get("deployment", "firecontroller"), "-o", "json",
+        ])], timeout=10))
+        record = json.loads(out(a.ssh + [shlex.join(
+            ["cat", "--", a.data_root + "/operator-offsite-v1/helper-generation.json"])], timeout=10))
+        pending = record["pending"]
+        if record["version"] != 1 or pending is None:
+            return None
+        sources = {
+            deployment["spec"]["template"]["metadata"]["annotations"]["firecontroller.dev/source-commit"],
+            record["current"]["source"], pending["candidate"]["source"],
+        }
+        if "prior_controller" in pending:
+            sources.add(pending["prior_controller"]["source"])
+        if all(re.fullmatch(r"[0-9a-f]{40}", source) for source in sources):
+            return sorted(sources)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
         pass
     return None
 
@@ -284,21 +313,71 @@ GREEN_LOOKBACK = 40
 
 
 def newest_green(candidates, passed, exact):
-    """First candidate (newest first) listed as passed whose exact proof holds."""
+    """First candidate (newest first) listed as finished whose exact proof holds."""
     return next((c for c in candidates if c in passed and exact(c)), None)
 
 
-def require_develop_ci(source):
-    """Return the newest first-parent develop commit up to source with passing CI.
+def gated_commits():
+    """Commits that passed `make batch-gate` on this machine."""
+    spec = importlib.util.spec_from_file_location("fc_batch_gate", REPO / "tools" / "ci" / "batch_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.passed()
+
+
+def gate_hint(source):
+    """What to do about a commit without a gate record; the record never leaves its machine."""
+    if not gated_commits():
+        return ("; no batch gate is recorded on this machine (%s), and a gate run elsewhere doesn't count here: "
+                "run `make batch-gate` on %s here, or deploy from the machine that ran it" % (platform.node(), source))
+    return "; run `make batch-gate` on " + source + " on this machine"
+
+
+URGENT_LOG = Path.home() / ".local/state/firecontroller/urgent-deploys.jsonl"
+URGENT_KEEP = 200
+
+
+def admit_urgent(source, reason, green):
+    """Let an urgent live fix through, naming and recording every check it skipped."""
+    skipped = ([] if green else ["develop push CI"]) + ([] if source in gated_commits() else ["batch gate"])
+    print("URGENT deploy of", source + ":", reason, flush=True)
+    print("deployed without a pass from:", ", ".join(skipped) or "nothing, every check has passed", flush=True)
+    entry = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": source, "reason": reason, "skipped": skipped}
+    URGENT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    kept = URGENT_LOG.read_text().splitlines()[1 - URGENT_KEEP:] if URGENT_LOG.is_file() else []
+    temporary = URGENT_LOG.with_name(URGENT_LOG.name + ".tmp")
+    temporary.write_text("\n".join([*kept, json.dumps(entry)]) + "\n")
+    os.replace(temporary, URGENT_LOG)
+    return source
+
+
+def require_gate_for_noop(requested):
+    """A missing gate must not look like a finished deploy of the newest work."""
+    if requested not in gated_commits():
+        raise SystemExit("refusing: the newest commit that can be deployed is already live, and the batch gate "
+                         "has not passed for " + requested + gate_hint(requested))
+
+
+def require_develop_ci(source, a):
+    """Return the newest first-parent develop commit up to source with passing CI and batch gate.
 
     Develop pushes arrive faster than CI finishes, so the tip is often still
     running. Deploying the newest green commit keeps deploys moving; the tip
-    follows in a later deploy once its own run passes.
+    follows in a later deploy once its own run passes. Crash-loop recovery
+    needs no gate, and --urgent takes source itself and records what it skipped.
     """
     spec = importlib.util.spec_from_file_location(
         "fc_exact_ci_proof", REPO / "tools" / "ci" / "exact-ci-proof.py",
     )
     proof = importlib.util.module_from_spec(spec)
+    if a.urgent:
+        try:
+            spec.loader.exec_module(proof)
+            green = proof.exact_develop_push_green(source, proof.github_reader())
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+            green = False
+        return admit_urgent(source, a.urgent, green)
+    gated = set(gated_commits())
     chosen = None
     try:
         spec.loader.exec_module(proof)
@@ -306,31 +385,40 @@ def require_develop_ci(source):
                           "--max-count=" + str(GREEN_LOOKBACK), source]).split()
         passed = {run.get("head_sha") for run in proof.github_reader()(
             f"repos/{proof.CANONICAL_REPOSITORY}/actions/workflows/{proof.CANONICAL_CI_WORKFLOW_ID}/runs"
-            "?event=push&branch=develop&status=success&per_page=100")["workflow_runs"]}
-        chosen = newest_green(candidates, passed, lambda c: proof.exact_develop_push_green(c, proof.github_reader()))
+            "?event=push&branch=develop&status=completed&per_page=100")["workflow_runs"]
+            if run.get("conclusion") == "success"}
+        chosen = newest_green([c for c in candidates if a.recover_crashloop or c in gated], passed, lambda c: proof.exact_develop_push_green(c, proof.github_reader()))
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         chosen = None
+    if a.recover_crashloop:
+        if chosen is None:
+            raise SystemExit("refusing: exact canonical develop CI has not passed for " + source
+                             + " or its last " + str(GREEN_LOOKBACK - 1) + " first-parent ancestors; "
+                             "for an urgent fix, --urgent REASON deploys it anyway")
+        if chosen not in gated:
+            print("crash-loop recovery: the batch gate has not passed for", chosen, "and is skipped", flush=True)
     if chosen is None:
-        raise SystemExit("refusing: exact canonical develop CI has not passed for " + source
-                         + " or its last " + str(GREEN_LOOKBACK - 1) + " first-parent ancestors")
+        raise SystemExit("refusing: neither " + source + " nor its last " + str(GREEN_LOOKBACK - 1)
+                         + " first-parent ancestors passed both exact canonical develop CI and the batch gate"
+                         + ("" if source in gated else gate_hint(source)))
     if chosen != source:
-        print("develop CI has not passed yet for", source, "; deploying", chosen,
-              "the newest develop commit whose CI passed", flush=True)
+        print("develop CI" if a.recover_crashloop or source in gated else "the batch gate", "has not passed yet for", source, "; selecting",
+              chosen, "the newest develop commit that passed", flush=True)
     return chosen
 
 
 def require_forward_ci_fallback(a, source):
-    """Never roll out an older green fallback without an exact live baseline."""
+    """Never roll out an older green fallback without an exact live baseline.
+
+    After an interrupted deploy any release it involved may be live, so the
+    fallback must contain them all."""
     live = read_live_source(a, require_requested_memory=False)
-    if not isinstance(live, str) or not re.fullmatch(r"[0-9a-f]{40}", live):
+    releases = [live] if re.fullmatch(r"[0-9a-f]{40}", live or "") else read_interrupted_sources(a)
+    if not releases:
         raise SystemExit("refusing CI fallback: the exact live release could not be verified")
-    if source == live:
-        return
-    result = subprocess.run(["git", "--no-replace-objects", "-C", str(REPO),
-                             "merge-base", "--is-ancestor", live, source],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if result.returncode != 0:
-        raise SystemExit("refusing CI fallback: the selected source is not proven to contain the live release")
+    for release in releases:
+        if not already_live(release, source):
+            raise SystemExit("refusing CI fallback: the selected source is not proven to contain the live release")
 
 
 def run_pinned(a, head, args, ensure_queued):
@@ -338,7 +426,7 @@ def run_pinned(a, head, args, ensure_queued):
 
     A live release counts as deployed only with its host and machine postflight
     receipts; without them the live source's postflight runs on its own,
-    without a rollout or plugin publication."""
+    without a rollout."""
     live = None
     if may_skip_rollout(a):
         source = develop_after_wait(head)
@@ -363,8 +451,10 @@ def run_pinned(a, head, args, ensure_queued):
                 live_selected = already_live(source, live)
                 if not live_selected and not a.dry_run:
                     requested = source
-                    source = require_develop_ci(source)
+                    source = require_develop_ci(source, a)
                     live_selected = already_live(source, live)
+                    if source != requested and live_selected:
+                        require_gate_for_noop(requested)
                     if source != requested and not live_selected:
                         require_forward_ci_fallback(a, source)
                 if live_selected:
@@ -387,7 +477,7 @@ def run_pinned(a, head, args, ensure_queued):
             if code or a.dry_run:
                 return code
             ensure_queued()
-            return run_phase(command, pinned_env, "host")
+            return run_phase(command, {**pinned_env, ROLLOUT_RECORD_ENV: a.rollout_record}, "host")
         finally:
             if added:
                 subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(tree)], stdout=subprocess.DEVNULL)
@@ -425,15 +515,19 @@ def build(a, source, tmp):
     tag = "localhost/firecontroller:" + source
     print("building", tag, flush=True)
     sys.path.insert(0, str(HERE))
+    from browser_asset_binding import source_binding
     metadata = tmp / "image.json"
     context = tmp / "context.tar"
     config = tmp / "docker-config"
     config.mkdir()
     git = ["git", "--no-replace-objects", "-C", str(REPO)]
     run(git + ["archive", "--output", str(context), source, *CONTEXT])
+    client_bundles = tmp / CLIENT_BUNDLES
+    prepare_client_bundles(source, client_bundles, a.settings_values, offered_platforms(a.settings_values))
     managed_target = ["--target", "runtime-managed-cli"] if a.managed_coderabbit_cli else []
     with context.open("rb") as stream:
         run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--load", "--provenance=false", *managed_target,
+             "--build-context", "clients=" + str(client_bundles),
              "--metadata-file", str(metadata), "-t", tag, "--label", "org.opencontainers.image.revision=" + source,
              "--label", "org.opencontainers.image.source=https://github.com/FireController-FireDevOps/FireController", "-"],
             stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
@@ -455,7 +549,12 @@ def build(a, source, tmp):
     fcd_sha = hashlib.sha256((tmp / "fcd").read_bytes()).hexdigest()
     # The browser is built inside the image build, not committed. Export the
     # same (cached) web-assets stage to bind the hashes the host will serve.
-    export_browser_assets(source, tmp, context, config)
+    web_assets = tmp / "web-assets"
+    with context.open("rb") as stream:
+        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--target", "web-assets",
+             "--output", "type=local,dest=" + str(web_assets), "-"],
+            stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
+    (tmp / "assets.json").write_text(json.dumps(source_binding(web_assets, source)))
     rclone_sha = out([sys.executable, "-I", str(INSTALL / "qualified_rclone.py"), str(tmp / "rclone")])
     package = tmp / "generation.tar"
     package_args = ["--source", source, "--image", image]
@@ -491,18 +590,20 @@ def deploy(a, source, tmp):
     remote = out(ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
     if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
         raise SystemExit("host did not return the expected release staging directory")
-    for directory, names in (("tools/install/", RECEIVER), ("tools/deploy/", BOOTSTRAP)):
+    for directory, names in (("tools/install/", RECEIVER), ("tools/deploy/", BOOTSTRAP), ("tools/pageshot/", TRIAL_PAGES)):
         for filename in names:
             with (tmp / filename).open("wb") as stream:
                 run(git + ["show", source + ":" + directory + filename], stdout=stream)
     (tmp / "settings.json").write_text(json.dumps(a.host_settings))
-    run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in (*RECEIVER, *BOOTSTRAP, "settings.json")]
+    run(["scp", "-q", "-o", "BatchMode=yes"] + [str(tmp / f) for f in (*RECEIVER, *BOOTSTRAP, *TRIAL_PAGES, "settings.json")]
         + [a.host + ":" + remote + "/"])
     host_cmd = ["python3", "-I", remote + "/deploy_host.py", "--source", source, "--image", image,
                 "--fcd-sha256", fcd_sha, "--package-sha256", package_sha,
                 "--package-bytes", str(files[0].stat().st_size), "--assets-bytes", str(files[1].stat().st_size),
                 "--image-bytes", str(files[2].stat().st_size),
                 "--drain-seconds", str(a.drain_seconds), "--memory-limit", a.memory_limit]
+    if ROLLOUT_RECORD_ENV in os.environ:
+        host_cmd.extend(["--expect-rollout-record", os.environ[ROLLOUT_RECORD_ENV]])
     if a.host_settings:
         host_cmd.extend(["--settings", remote + "/settings.json"])
     if a.retention_mode is not None:
@@ -515,49 +616,100 @@ def deploy(a, source, tmp):
         host_cmd.append("--require-idle")
     if a.accept_migration_pause:
         host_cmd.append("--accept-migration-pause")
+    if a.accept_review_replay:
+        host_cmd.append("--accept-review-replay")
+    if a.accept_trial_start:
+        host_cmd.extend(["--accept-trial-start", a.accept_trial_start])
     if a.backup_max_bytes is not None:
         host_cmd.extend(["--backup-max-bytes", str(a.backup_max_bytes)])
-    if a.page_picture_mode is not None:
-        host_cmd.extend(["--page-picture-mode",a.page_picture_mode])
+    if a.backup_keep is not None:
+        host_cmd.extend(["--backup-keep", str(a.backup_keep)])
     if a.remote_mcp_mode is not None:
         host_cmd.extend(["--remote-mcp-mode", a.remote_mcp_mode])
     if a.instance_health_mode is not None:
         host_cmd.extend(["--instance-health-mode", a.instance_health_mode])
     if a.merge_gate_mode is not None:
         host_cmd.extend(["--merge-gate-mode", a.merge_gate_mode])
+    if a.page_picture_mode is not None:
+        host_cmd.extend(["--page-picture-mode", a.page_picture_mode])
     if a.recover_crashloop:
         host_cmd.append("--recover-crashloop")
-    if a.confirm_prior_outcome:
-        host_cmd.append("--confirm-prior-outcome")
     transport = [*ssh[:-1], "-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", ssh[-1]]
     code = send_release(transport + [shlex.join(host_cmd)], files)
     log_phase("host_deploy", started)
     if code == 0:
-        code = postflight(a, source, tmp, git, remote)
-        publish_plugin(source, a.settings_values)
+        code = finish_release(a, source, tmp, git, remote)
     return code
 
 
 HOST_POSTFLIGHT = "operator-health-tools/postflight-source"
 
 
-def machine_postflight_receipt(a):
-    """This machine's record of the last source whose local follow-ups finished for this host."""
-    name = re.sub(r"[^A-Za-z0-9._-]", "_", a.host)
+def machine_postflight_receipt(a, step=""):
+    """This machine's record of the last source for which one follow-up step finished for this host."""
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", a.host) + step
     return Path.home() / ".local/state/firecontroller" / "deploy-postflight" / (name + ".json")
 
 
-def postflight_complete(a, source):
-    """Whether this host and this machine both recorded a finished postflight for source.
+PLUGIN_STEP = ".plugin"
 
-    A ready image proves the rollout only; host unit installation and this
-    machine's client and wake-helper refresh each keep their own receipt."""
+
+def machine_step(a, source, step=""):
+    """What a finished step records; the client step also names the root it updated."""
+    clients = {} if step else {"client_root": str(client_root(a.settings_values))}
+    return {"host": a.host, "source": source, **clients}
+
+
+def local_clients_selected(source, settings):
+    """Whether this machine's clients still are the ones the live release installed.
+
+    Deploys to several hosts can share one client root, so a later one may have
+    selected another release since this host's receipt was written."""
+    current = client_root(settings) / "current"
+    if not current.is_symlink() or local_platform() not in offered_platforms(settings):
+        return True  # nothing here for a deploy to update
+    return Path(os.readlink(current)).name == source
+
+
+def record_machine_step(a, source, step=""):
+    receipt = machine_postflight_receipt(a, step)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    temporary = receipt.with_name(receipt.name + ".tmp")
+    temporary.write_text(json.dumps(machine_step(a, source, step)))
+    os.replace(temporary, receipt)
+
+
+def finish_release(a, source, tmp, git, remote=None, *, machine_lock_held=False):
+    """Run every follow-up of a live release; one failing never skips another."""
+    code, failure = 1, None
+    try:
+        code = postflight(a, source, tmp, git, remote, machine_lock_held=machine_lock_held)
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - raised again below
+        failure = error
+    if publish_plugin(source, a.settings_values):
+        record_machine_step(a, source, PLUGIN_STEP)
+    if failure is not None:
+        raise failure
+    return code
+
+
+def postflight_complete(a, source):
+    """Whether this host and this machine both recorded every finished follow-up for source.
+
+    A ready image proves the rollout only; host unit installation, this
+    machine's client refresh, and the plugin publication each
+    keep their own receipt. The client receipt counts only while the root it
+    names still selects source."""
     try:
         host = out(a.ssh + [shlex.join(["cat", "--", a.data_root + "/" + HOST_POSTFLIGHT])], timeout=10).strip()
-        machine = json.loads(machine_postflight_receipt(a).read_text())
+        steps = ["", PLUGIN_STEP] if a.settings_values.get("plugin") else [""]
+        # Another deploy changes the receipts and the selection under this lock.
+        with local_machine_lock().held("deploy.py postflight check " + source, turn=False):
+            return (host == source and local_clients_selected(source, a.settings_values)
+                    and all(json.loads(machine_postflight_receipt(a, step).read_text()) == machine_step(a, source, step)
+                            for step in steps))
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    return host == source and machine == {"host": a.host, "source": source}
 
 
 def run_postflight(a, live, args, ensure_queued):
@@ -585,29 +737,57 @@ def postflight(a, source, tmp, git, remote=None, *, machine_lock_held=False):
     """Install the host units and refresh this machine for the live source.
 
     Each part records its own receipt only once it finished, so a retry of the
-    same source repeats whatever is missing. Plugin publication is separate."""
+    same source repeats whatever is missing."""
     if remote is None:
         remote_prefix = a.remote_root + "/" + source + ".postflight."
         remote = out(a.ssh + ["mktemp -d " + shlex.quote(remote_prefix + "XXXXXXXX")])
         if not re.fullmatch(re.escape(remote_prefix) + r"[A-Za-z0-9]{8}", remote):
             raise SystemExit("host did not return the expected postflight staging directory")
-    install_restore_proof(git, source, tmp, a.ssh, a.host, remote, a.data_root, settings_url(a))
+    install_restore_proof(git, source, tmp, a.ssh, a.host, remote, a.data_root)
     # Recovery's pinned parent already holds the workstation lock. Normal
     # host postflight acquires it only for local activation and settlement.
     machine = (contextlib.nullcontext() if machine_lock_held else
                local_machine_lock().held("deploy.py local postflight " + source))
     with machine:
-        clients = refresh_local_clients(source, tmp, a.settings_values)
-        wake = refresh_wake_helper(source, tmp, a.settings_values)
-        if not (clients and wake):
+        if not refresh_local_clients(source, tmp, a.settings_values):
             print("this machine's postflight is incomplete; rerun deploy.py to retry it", flush=True)
             return 1
-        receipt = machine_postflight_receipt(a)
-        receipt.parent.mkdir(parents=True, exist_ok=True)
-        temporary = receipt.with_name(receipt.name + ".tmp")
-        temporary.write_text(json.dumps({"host": a.host, "source": source}))
-        os.replace(temporary, receipt)
+        record_machine_step(a, source)
         return 0
+
+
+UPLOAD_STALL_SECONDS = 600  # longer than the host may go without reading, so its own limits act first
+
+
+@contextlib.contextmanager
+def ends_stalled_upload(session):
+    """End the connection if the upload stops moving: a blocked write can't end itself.
+
+    Yields a function to call after each write. Once the block exits, nothing
+    here can end the session, so an accepted rollout is never cut off."""
+    lock, done, moved = threading.Lock(), threading.Event(), time.monotonic()
+
+    def progressed():
+        nonlocal moved
+        moved = time.monotonic()
+
+    def watch():
+        while not done.wait(max(0, moved + UPLOAD_STALL_SECONDS - time.monotonic())):
+            with lock:
+                if not done.is_set() and time.monotonic() >= moved + UPLOAD_STALL_SECONDS:
+                    print("deploy upload stalled for %g s; ended the connection. The live service is unchanged"
+                          % UPLOAD_STALL_SECONDS, flush=True)
+                    session.kill()
+                    return
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield progressed
+    finally:
+        with lock:
+            done.set()
+        watcher.join()
 
 
 def send_release(command, files):
@@ -623,10 +803,12 @@ def send_release(command, files):
             if sent or not isinstance(message, dict) or message.get("event") != "deploy_upload_ready":
                 continue
             try:
-                with session.stdin:
+                with ends_stalled_upload(session) as progressed, session.stdin:
                     for path in files:
                         with path.open("rb") as stream:
-                            shutil.copyfileobj(stream, session.stdin, 1 << 20)
+                            while block := stream.read(1 << 20):
+                                session.stdin.write(block)
+                                progressed()
                     session.stdin.write(b"\n")
                 sent = True
             except BrokenPipeError:
@@ -665,93 +847,59 @@ def find_go(settings=None):
     return None
 
 
-def prepare_wake_helper(tmp, settings):
-    """Build alongside the server so activation needs no workstation lock."""
-    unit = Path(settings.get("wake_unit", str(Path.home() / ".config/systemd/user/fc-wake.service")))
-    if not unit.is_file():
-        return
-    go = find_go(settings)
-    if go is None:
-        print("fc-wake NOT refreshed: no Go toolchain found; run tools/wake/install.sh", flush=True)
-        return
-    try:
-        run([go, "build", "-trimpath", "-o", str(tmp / "fc-wake"), "./tools/wake"],
-            cwd=REPO, env={**os.environ, "CGO_ENABLED": "0"})
-    except (OSError, subprocess.CalledProcessError) as error:
-        (tmp / "fc-wake").unlink(missing_ok=True)
-        print("fc-wake NOT refreshed: %s" % error, flush=True)
-
-
-def refresh_wake_helper(source, tmp, settings=None):
-    """True when fc-wake is at source, or this machine runs no fc-wake."""
-    unit = Path((settings or {}).get("wake_unit", str(Path.home() / ".config/systemd/user/fc-wake.service")))
-    binary = tmp / "fc-wake"
-    if not binary.is_file():
-        return not unit.is_file()
-    result = subprocess.run(["sh", str(REPO / "tools/wake/install.sh"), str(binary)], cwd=REPO,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if result.returncode != 0:
-        print("fc-wake NOT refreshed (install.sh exit %d): %s" % (result.returncode, result.stderr.strip()[-500:]), flush=True)
-        return False
-    for line in (result.stdout + result.stderr).splitlines():
-        if line.startswith("fc-wake:"):
-            print(line, flush=True)
-    print("fc-wake refreshed at", source, flush=True)
-    return True
-
-
 RESTORE_PROOF = ("restore_proof.py", "firecontroller-restore-proof.service", "firecontroller-restore-proof.timer")
 BATCH_QUEUE = "90-restore-proof-queue.conf"
+# The copy of the backup key, note and set-up files, as the batch's last step.
+BACKUP_KEY = ("backup_key.py", "95-backup-key.conf")
 RESTORE_PROOF_TIMEOUT = "90-restore-proof-timeout.conf"
 NEEDRESTART = "firecontroller-needrestart.conf"
-HEARTBEAT = ("heartbeat.py", "firecontroller-heartbeat.service", "firecontroller-heartbeat.timer")
+DATABASE_COPIES = "firecontroller-database-copies.conf"
+def database_copies_policy(data_root):
+    """systemd's daily clean-up removes what nobody has read or changed for two days."""
+    return ("# Installed by tools/deploy/deploy.py into /etc/tmpfiles.d/. Copies of the live\n"
+            "# database made by hand go here; see docs/hosting.md#working-on-the-live-host.\n"
+            "e " + data_root + "/database-copies - - - 2d\n")
 
 
-HEARTBEAT_URL = "https://controller.example.net"  # placeholder in the heartbeat unit
-
-
-def settings_url(a):
-    return a.settings_values.get("url", HEARTBEAT_URL)
-
-
-def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_ROOT, url=HEARTBEAT_URL):
-    """Install the weekly restore-proof and the heartbeat host units from the deployed source.
-
-    The heartbeat timer runs every five minutes but its service is skipped
-    until the owner-private ping URL file exists on the host.
-    """
-    data_root = data_root.rstrip("/") or data_root
+def install_restore_proof(git, source, tmp, ssh, host, remote, data_root=DATA_ROOT):
+    """Install the weekly restore-proof and the batch's host units from the deployed source."""
     local = tmp / "restore-proof"
     local.mkdir()
-    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] + [("tools/heartbeat/", f) for f in HEARTBEAT]
+    sources = [("tools/restore-proof/", f) for f in (*RESTORE_PROOF, BATCH_QUEUE, NEEDRESTART)] \
+        + [("tools/recovery/", f) for f in BACKUP_KEY]
     for directory, filename in sources:
         with (local / filename).open("wb") as stream:
             run(git + ["show", source + ":" + directory + filename], stdout=stream)
-        if filename.endswith(".service"):
-            # The unit names its paths and public origin literally; point them at this host.
+        if filename.endswith(".service") or filename == BACKUP_KEY[1]:
+            # The unit names its paths literally; point them at this host.
             unit = local / filename
-            unit.write_text(unit.read_text().replace(DATA_ROOT, data_root).replace(HEARTBEAT_URL, url))
+            unit.write_text(unit.read_text().replace(DATA_ROOT, data_root))
     (local / RESTORE_PROOF_TIMEOUT).write_text(helper_generation.restore_proof_timeout_dropin(), encoding="utf-8")
-    names = [f for _, f in sources] + [RESTORE_PROOF_TIMEOUT]
+    (local / DATABASE_COPIES).write_text(database_copies_policy(data_root), encoding="utf-8")
+    names = [f for _, f in sources] + [RESTORE_PROOF_TIMEOUT, DATABASE_COPIES]
     run(["scp", "-q", "-o", "BatchMode=yes"] + [str(local / f) for f in names] + [host + ":" + remote + "/"])
     staged = {f: shlex.quote(remote + "/" + f) for f in names}
     tools = shlex.quote(data_root + "/operator-health-tools")
     run(ssh + [" && ".join([
-        "install -d -m 0700 " + shlex.quote(data_root + "/restore-proof-work") + " " + tools + " " + shlex.quote(data_root + "/operator-heartbeat"),
+        "install -d -m 0700 " + shlex.quote(data_root + "/restore-proof-work") + " " + tools
+        + " " + shlex.quote(data_root + "/database-copies"),
         "install -m 0700 " + staged[RESTORE_PROOF[0]] + " " + shlex.quote(data_root + "/operator-health-tools/restore_proof.py"),
-        "install -m 0700 " + staged[HEARTBEAT[0]] + " " + shlex.quote(data_root + "/operator-health-tools/heartbeat.py"),
-        "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:] + HEARTBEAT[1:]) + " /etc/systemd/system/",
+        "install -m 0644 " + " ".join(staged[f] for f in RESTORE_PROOF[1:]) + " /etc/systemd/system/",
         "install -D -m 0644 " + staged[BATCH_QUEUE] + " /etc/systemd/system/firecontroller-offsite-batch.service.d/" + BATCH_QUEUE,
+        # The script first: the drop-in names it.
+        "install -m 0500 " + staged[BACKUP_KEY[0]] + " " + shlex.quote(data_root + "/operator-offsite-v1/" + BACKUP_KEY[0]),
+        "install -D -m 0644 " + staged[BACKUP_KEY[1]] + " /etc/systemd/system/firecontroller-offsite-batch.service.d/" + BACKUP_KEY[1],
         "install -D -m 0644 " + staged[RESTORE_PROOF_TIMEOUT] + " /etc/systemd/system/firecontroller-restore-proof.service.d/" + RESTORE_PROOF_TIMEOUT,
         # Library upgrades must not restart a running offsite batch or proof.
         "install -D -m 0644 " + staged[NEEDRESTART] + " /etc/needrestart/conf.d/" + NEEDRESTART,
+        "install -D -m 0644 " + staged[DATABASE_COPIES] + " /etc/tmpfiles.d/" + DATABASE_COPIES,
         "systemctl daemon-reload",
-        "systemctl enable --now firecontroller-restore-proof.timer firecontroller-heartbeat.timer",
+        "systemctl enable --now firecontroller-restore-proof.timer",
         # Written last: the postflight completion receipt for this source.
         "printf %s " + shlex.quote(source) + " > " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT + ".tmp")
         + " && mv " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT + ".tmp") + " " + shlex.quote(data_root + "/" + HOST_POSTFLIGHT),
     ])])
-    print("restore-proof and heartbeat units installed", flush=True)
+    print("restore-proof units installed", flush=True)
 
 
 
@@ -759,174 +907,105 @@ RELEASE_DIR = re.compile(r"[0-9a-f]{40}")
 PINNED_LAUNCHER = r"/[0-9a-f]{40}/bin/"
 
 
-LOCAL_CLIENT_PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-arm64")
+CLIENT_BUNDLES = "client-bundles"
+CLIENT_PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-arm64")
 
 
-def local_client_platform():
+def offered_platforms(settings):
+    """Which machines the service can update; an empty list offers none."""
+    return list((settings.get("clients") or {}).get("platforms", CLIENT_PLATFORMS))
+
+
+def local_platform():
     machine = platform.machine().lower()
-    target = platform.system().lower() + "-" + {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
-    if target not in LOCAL_CLIENT_PLATFORMS:
-        raise ValueError("unsupported local client platform: " + target)
-    return target
+    return platform.system().lower() + "-" + {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
 
 
-def local_client_archive():
-    return "firecontroller-" + local_client_platform() + ".tar.gz"
+def client_root(settings):
+    return Path((settings.get("clients") or {}).get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
+
+
+def prepare_client_bundles(source, output, settings, platforms):
+    """Build the client bundles the image carries, all from source."""
+    if not platforms:
+        output.mkdir()
+        return
+    go = find_go(settings)
+    if go is None:
+        raise SystemExit('no Go toolchain found to build the client bundles; install Go, set "go" in the deploy '
+                         'settings, or set "clients": {"platforms": []} to offer none')
+    env = {**os.environ, "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
+    run([sys.executable, str(REPO / "tools/release/package-clients.py"), "build-server-bundles",
+         "--source", source, "--output", str(output), "--platforms", *platforms], cwd=REPO, env=env, stdout=subprocess.DEVNULL)
 
 
 def prepare_local_clients(source, tmp, settings):
-    """Stage the client bundle under the same machine lock as the server build."""
-    clients = settings.get("clients") or {}
-    root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
-    if not (root / "current").is_symlink():
-        return
-    try:
-        go = find_go(settings)
-        if go is None:
-            raise ValueError("no Go toolchain found")
-        target = local_client_platform()
-        goos, goarch = target.split("-")
-        install_local_browser_assets(source, tmp)
-        env = {**os.environ, "CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch,
-               "PATH": str(Path(go).parent) + os.pathsep + os.environ.get("PATH", "")}
-        with tempfile.TemporaryDirectory(dir=tmp, prefix="fc-clients-") as work:
-            bins, out = Path(work) / "bin", Path(work) / "out"
-            for name in ("fc", "fcd", "fcmcp"):
-                run([go, "build", "-trimpath", "-o", str(bins / name), "./cmd/" + name], cwd=REPO, env=env)
-            run([sys.executable, str(REPO / "tools/release/package-clients.py"), str(bins), target, str(out), source],
-                cwd=REPO, env=env, stdout=subprocess.DEVNULL)
-            out.rename(tmp / "local-clients")
-    except (OSError, subprocess.CalledProcessError, ValueError) as error:
-        print("local clients NOT refreshed: %s" % error, flush=True)
-
-
-def export_browser_assets(source, tmp, context, config):
-    from browser_asset_binding import source_binding
-
-    assets = tmp / "web-assets"
-    with context.open("rb") as stream:
-        run(["docker", "buildx", "build", "-q", "--platform", "linux/amd64", "--target", "web-assets",
-             "--output", "type=local,dest=" + str(assets), "-"],
-            stdin=stream, stdout=subprocess.DEVNULL, env={**os.environ, "DOCKER_CONFIG": str(config)})
-    (tmp / "assets.json").write_text(json.dumps(source_binding(assets, source)))
-
-
-def install_local_browser_assets(source, tmp):
-    from browser_asset_binding import source_binding
-
-    receipt = tmp / "assets.json"
-    if not receipt.is_file():
-        # A postflight-only retry starts with a fresh workspace. Build the
-        # same browser target from the exact live source, without a rollout.
-        context = tmp / "context.tar"
-        config = tmp / "docker-config"
-        config.mkdir()
-        run(["git", "--no-replace-objects", "-C", str(REPO), "archive", "--output", str(context), source, *CONTEXT])
-        export_browser_assets(source, tmp, context, config)
-
-    assets = tmp / "web-assets"
-    if json.loads(receipt.read_text()) != source_binding(assets, source):
-        raise ValueError("browser assets do not match the pinned source binding")
-    shutil.copytree(assets, REPO / "internal/webui/assets", dirs_exist_ok=True)
-
-
-class LocalClientRefreshIncomplete(Exception):
-    """The new local release is selected, but a follow-up did not finish."""
+    """Rebuild this machine's bundle when only the postflight of a live release runs."""
+    if (client_root(settings) / "current").is_symlink() and local_platform() in offered_platforms(settings):
+        try:
+            prepare_client_bundles(source, tmp / CLIENT_BUNDLES, settings, [local_platform()])
+        except (OSError, subprocess.CalledProcessError, SystemExit) as error:
+            print("local clients NOT refreshed: %s" % error, flush=True)
 
 
 def refresh_local_clients(source, tmp, settings):
-    """Bring this machine's fc, fcd, fcmcp, launchers and skills to the deployed source.
+    """Bring this machine's clients, launchers and skills to the deployed source.
 
     Runs only where the clients are installed (<root>/current exists). The new
-    release goes to <root>/<source> and `current` moves to it atomically;
-    launchers that pinned an older release are moved to `current`; skills are
-    installed for the configured scopes; old releases are pruned to `keep`.
-    Open chats keep their running fcmcp and loaded skills until restarted.
-    A failure before the switch leaves `current` where it was. A later
-    failure reports the active source and the incomplete follow-up.
-    Returns True when this machine is done, including when it has no clients.
+    release's own `fc clients update` checks, tries and selects it, exactly as
+    on every other machine (docs/client-updates.md); launchers that pinned an
+    older release are then moved to `current`, and skills are installed for the
+    configured scopes. Returns True when this machine is done, including when it
+    has no clients.
     """
     clients = settings.get("clients") or {}
-    root = Path(clients.get("root", str(Path.home() / ".local/lib/firecontroller"))).expanduser()
+    root = client_root(settings)
     current = root / "current"
     if not current.is_symlink():
         return True
-    try:
-        archive = tmp / "local-clients" / local_client_archive()
-        if not archive.is_file():
-            return False
-        _refresh_local_clients(source, clients, root, current, archive)
+    if local_platform() not in offered_platforms(settings):
+        print("local clients left alone: this release has none for", local_platform(), flush=True)
         return True
-    except LocalClientRefreshIncomplete as error:
-        print("local clients at %s; refresh incomplete: %s" % (source, error), flush=True)
-    except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
-        print("local clients NOT refreshed: %s" % error, flush=True)
-    return False
-
-
-def _refresh_local_clients(source, clients, root, current, archive):
-    release = root / source
-    checksum = archive.with_name(archive.name + ".sha256").read_text().split()[0]
-    if not release.exists():
-        with tempfile.TemporaryDirectory(prefix="." + source + ".", dir=root) as work:
-            staging = Path(work)
+    archive = tmp / CLIENT_BUNDLES / ("firecontroller-" + local_platform() + ".tar.gz")
+    step = "update"
+    try:
+        manifest = json.loads((archive.parent / "manifest.json").read_text())
+        checksum = next(b["sha256"] for b in manifest["bundles"] if b["platform"] == local_platform())
+        with tempfile.TemporaryDirectory(dir=tmp, prefix="fc-client-") as work:
             with tarfile.open(archive) as bundle:
-                bundle.extractall(staging, filter="data")
-            staging.chmod(0o700)
-            os.replace(staging, release)
-    link = root / (".current." + source)
-    if link.is_symlink():
-        link.unlink()
-    link.symlink_to(release.name)
-    os.replace(link, current)
-    print("local clients at", source, flush=True)
-    step = "install fctl"
-    try:
-        install_fctl(current, Path.home() / ".local/bin")
-        step = "repin launchers"
-        launcher_dirs = [Path(d).expanduser() for d in clients.get(
-            "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])]
-        repinned = repin_launchers(root, launcher_dirs)
-        if repinned:
-            print("launchers moved to current:", ", ".join(repinned), flush=True)
-        step = "install skills"
-        skipped = []
-        for scope in skill_scopes(clients, current):
-            command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
-                       "--sha256", checksum, "--source", source, "--client", scope["client"],
-                       "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
-            if scope.get("managed"):
-                command.extend(["--managed-current", str(current)])
-            result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
-            if result.returncode != 0:
-                print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
-                skipped.append(scope["client"])
-            else:
-                print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
-        if skipped:
-            raise ValueError("skills not installed for " + ", ".join(skipped))
-        step = "prune old releases"
-        removed = prune_releases(root, current, int(clients.get("keep", 3)), launcher_dirs)
-        if removed:
-            print("pruned %d old client releases" % removed, flush=True)
-        step = "report local restart guidance"
-        print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
-              "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
-
-    except (OSError, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
-        raise LocalClientRefreshIncomplete("%s: %s" % (step, error)) from error
-
-
-def install_fctl(current, bin_dir):
-    """Expose the installed CLI under a name that works in shells with an fc builtin."""
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    launcher = bin_dir / "fctl"
-    target = current.absolute() / "bin/fc"
-    try:
-        launcher.symlink_to(target)
-    except FileExistsError:
-        if not launcher.is_symlink() or launcher.readlink() != target:
-            print("fctl NOT installed: existing path belongs to another installation:", launcher, flush=True)
+                bundle.extract("bin/fc", work, filter="data")
+            run([str(Path(work) / "bin/fc"), "clients", "update", "--root", str(root), "--bundle", str(archive),
+                 "--sha256", checksum, "--source", source, "--defer-prune"])
+            # Keep predecessor releases until launcher and skill follow-up succeeds.
+            step = "repin launchers"
+            repinned = repin_launchers(root, [Path(d).expanduser() for d in clients.get(
+                "launcher_dirs", [str(Path.home() / ".local/bin"), str(Path.home() / ".config/firecontroller")])])
+            if repinned:
+                print("launchers moved to current:", ", ".join(repinned), flush=True)
+            step = "install skills"
+            skipped = []
+            for scope in skill_scopes(clients, current):
+                command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "install-skills", "--archive", str(archive),
+                           "--sha256", checksum, "--source", source, "--client", scope["client"],
+                           "--scope-root", str(Path(scope["scope_root"]).expanduser()), "--apply"]
+                if scope.get("managed"):
+                    command.extend(["--managed-current", str(current)])
+                result = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+                if result.returncode != 0:
+                    print("skills NOT installed for %s at %s: %s" % (scope["client"], scope["scope_root"], result.stderr.strip()[-300:]), flush=True)
+                    skipped.append(scope["client"])
+                else:
+                    print("skills installed for %s at %s" % (scope["client"], scope["scope_root"]), flush=True)
+            print("open chats keep their running fcmcp and loaded skills: restart the Codex app-server "
+                  "(codex app-server daemon restart) and start new Claude Code sessions to use", source[:8], flush=True)
+            if skipped:
+                raise ValueError("skills not installed for " + ", ".join(skipped))
+            step = "prune old releases"
+            run([str(Path(work) / "bin/fc"), "clients", "prune", "--root", str(root), "--source", source])
+            return True
+    except (OSError, KeyError, StopIteration, subprocess.CalledProcessError, ValueError, tarfile.TarError) as error:
+        print("local client refresh incomplete (%s): %s" % (step, error), flush=True)
+        return False
 
 
 def publish_plugin(source, settings=None):
@@ -937,31 +1016,89 @@ def publish_plugin(source, settings=None):
     Claude Code and Codex installs of that marketplace on this machine are
     updated straight away; other machines pick it up through their own
     marketplace updates. A failure is reported and does not undo the deploy.
+    Returns whether the branch now holds this source's plugin, so that a failed
+    or interrupted publication is retried.
     """
     plugin = (settings or {}).get("plugin")
     if not plugin:
-        return
+        return True
     branch, remote = plugin.get("branch", "plugin"), plugin.get("remote", "origin")
     try:
         commit = _publish_plugin(source, branch, remote)
         print("plugin published: %s %s" % (branch, commit[:12]) if commit else "plugin unchanged on " + branch, flush=True)
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
         print("plugin NOT published: %s" % error, flush=True)
-        return
+        return False
     refresh_local_plugins()
     if plugin.get("codex_account_plugin"):
         try:
             publish_account_plugin(source, plugin["codex_account_plugin"])
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             print("account plugin publication: %s" % error, flush=True)
+    return True
 
 
 ACCOUNT_PLUGIN_STATE = Path.home() / ".local/state/firecontroller/account-plugin.json"
+ACCOUNT_PLUGIN_READ_PROMPT = """Use only the Plugin Creator tool get_plugin_files, no shell. This only reads; change nothing.
+Call it exactly once, for plugin_id {plugin_id} with read_paths [".codex-plugin/plugin.json", "plugin.json"]. Then reply with the word done."""
 ACCOUNT_PLUGIN_PROMPT = """Use only the Plugin Creator tools, no shell. This updates the operator's own private plugin with the skills archive a FireController deploy built.
-1) get_plugin_metadata for plugin_id {plugin_id}; note current_release_id.
-2) update_plugin with plugin_id {plugin_id}, archive={archive}, expected_release_id=<that id>. Delete no paths.
-3) get_plugin_files and check that skills/firecontroller-use/SKILL.md, skills/firecontroller-reviews/SKILL.md, skills/firecontroller-onboard/SKILL.md, skills/firecontroller-review-health-check/SKILL.md and .app.json are present.
-End with one line of JSON: {{"ok": true|false, "release_id": "...", "version": "...", "diagnostics": "..."}}"""
+1) update_plugin with plugin_id {plugin_id}, archive={archive}, expected_release_id={release_id}. Delete no paths. If it is refused, stop: never look up or try another release id.
+2) get_plugin_files and check that skills/firecontroller-use/SKILL.md, skills/firecontroller-reviews/SKILL.md, skills/firecontroller-onboard/SKILL.md, skills/firecontroller-review-health-check/SKILL.md and .app.json are present.
+End with one line of JSON: {{"ok": true|false, "diagnostics": "..."}}"""
+
+
+def run_plugin_creator(codex, work, prompt):
+    """Run one prompt; return the finished Plugin Creator calls as Codex reported them, and its last message.
+
+    The calls come from Codex's event stream, not from what the model wrote,
+    so an ID or a file read from them is the service's own answer."""
+    result = subprocess.run([codex, "exec", "--json", "--skip-git-repo-check", "-s", "read-only", "-C", str(work), prompt],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900)
+    calls, message = [], ""
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        item = event.get("item") if isinstance(event, dict) and event.get("type") == "item.completed" else None
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "agent_message":
+            message = str(item.get("text"))
+        elif item.get("type") == "mcp_tool_call" and str(item.get("tool")).startswith("plugin_creator."):
+            outer = (item.get("result") or {}).get("structured_content") or {}
+            answer = outer.get("structuredContent")
+            good = item.get("status") == "completed" and not item.get("error") and not outer.get("isError")
+            calls.append((item["tool"].partition(".")[2], item.get("arguments") or {}, answer if good and isinstance(answer, dict) else {}))
+    if result.returncode != 0:
+        raise ValueError("codex failed: " + (result.stderr or message or result.stdout).strip()[-300:])
+    return calls, message
+
+
+def read_account_plugin(codex, work, plugin_id):
+    """Return the live plugin's release ID with the manifests of that same release.
+
+    One get_plugin_files answer carries both, so the manifests are tied to the
+    release that the update then names. Codex's local cache can be older."""
+    calls, _ = run_plugin_creator(codex, work, ACCOUNT_PLUGIN_READ_PROMPT.format(plugin_id=plugin_id))
+    for tool, arguments, answer in calls:
+        about, contents = answer.get("plugin") or {}, answer.get("contents")
+        release_id = about.get("current_release_id")
+        if (tool == "get_plugin_files" and arguments.get("plugin_id") == plugin_id and about.get("plugin_id") == plugin_id
+                and isinstance(release_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", release_id)
+                and isinstance(contents, dict) and isinstance(contents.get(".codex-plugin/plugin.json"), str)):
+            return release_id, contents[".codex-plugin/plugin.json"], contents.get("plugin.json")
+    raise ValueError("NOT updated: the live plugin's release and settings could not be read together")
+
+
+def require_same_extensions(archive, root_manifest):
+    """The archive replaces the root manifest; refuse if that would change its app or policy settings."""
+    if root_manifest is None:
+        return
+    with tarfile.open(archive) as members:
+        built = json.load(members.extractfile("plugin.json"))
+    if json.loads(root_manifest).get("extensions", {}) != built.get("extensions", {}):
+        raise ValueError("NOT updated: the live plugin.json has app or policy settings this update would change")
 
 
 def publish_account_plugin(source, plugin_id):
@@ -969,38 +1106,33 @@ def publish_account_plugin(source, plugin_id):
 
     The account plugin already carries the MCP connector app; this overlays the
     release-matched skills so every Codex install signed in to the account gets
-    them (docs/plugin.md). Plugin Creator has no direct API here, so one
-    `codex exec` run makes the update; its update_plugin tool must be allowed
-    without a prompt in the operator's Codex config. Skipped when the skills
-    are unchanged since the last publish. A failure is reported only.
+    them (docs/plugin.md). Plugin Creator has no direct API here, so `codex exec`
+    runs read the live plugin and make the update; its update_plugin tool must
+    be allowed without a prompt in the operator's Codex config. The archive is
+    built on the settings of one live release and replaces only that release.
+    Skipped when the skills are unchanged since the last publish. A failure is
+    reported only.
     """
     codex = shutil.which("codex")
     if not codex:
         print("account plugin NOT updated: codex not found", flush=True)
         return
     state = read_account_plugin_state()
-    manifests = []
-    for marker in Path.home().glob(".codex/plugins/cache/*/*/.codex-remote-plugin-install.json"):
-        try:
-            if json.loads(marker.read_text()).get("remote_plugin_id") == plugin_id:
-                manifests = sorted(marker.parent.glob("*/.codex-plugin/plugin.json"), key=lambda path: path.stat().st_mtime)
-        except (OSError, ValueError):
-            continue
-    if not manifests:
-        print("account plugin NOT updated: install it in Codex first (no cached manifest for %s)" % plugin_id, flush=True)
-        return
     with tempfile.TemporaryDirectory(prefix="fc-account-plugin-") as work:
         archive = Path(work) / "skills-update.tar.gz"
+        base = Path(work) / "base-manifest.json"
         command = [sys.executable, str(REPO / "tools/release/package-clients.py"), "account-plugin-archive",
-                   "--source", source, "--base-manifest", str(manifests[-1])]
+                   "--source", source, "--base-manifest", str(base)]
         previous = state.get(plugin_id)
         if isinstance(previous, dict):
             published_source = previous.get("source")
-            release_id = previous.get("release_id")
+            manifest = previous.get("manifest")
             expected_digest = previous.get("sha256")
             if (isinstance(published_source, str) and RELEASE_DIR.fullmatch(published_source)
-                    and isinstance(release_id, str) and release_id
+                    and isinstance(manifest, str)
                     and isinstance(expected_digest, str) and re.fullmatch(r"[0-9a-f]{64}", expected_digest)):
+                # Only asks whether the skills changed; nothing is uploaded from this older manifest.
+                base.write_text(manifest)
                 comparison = subprocess.run(
                     command + ["--compare-sha256", expected_digest, "--published-source", published_source],
                     cwd=REPO, capture_output=True,
@@ -1008,29 +1140,31 @@ def publish_account_plugin(source, plugin_id):
                 if comparison.returncode == 0:
                     print("account plugin unchanged", flush=True)
                     return
+        live_release, manifest, root_manifest = read_account_plugin(codex, work, plugin_id)
+        base.write_text(manifest)
         subprocess.run(command + ["--output", str(archive)], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
+        require_same_extensions(archive, root_manifest)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         if plugin_id in state:
             # An interrupted upload may already have replaced the previous release.
             del state[plugin_id]
             write_account_plugin_state(state)
-        result = subprocess.run([codex, "exec", "--skip-git-repo-check", "-s", "read-only", "-C", work,
-                                 ACCOUNT_PLUGIN_PROMPT.format(plugin_id=plugin_id, archive=archive)],
-                                capture_output=True, text=True, timeout=900)
-    lines = [line for line in result.stdout.splitlines() if line.startswith("{") and '"ok"' in line]
-    outcome = {}
+        calls, message = run_plugin_creator(codex, work, ACCOUNT_PLUGIN_PROMPT.format(
+            plugin_id=plugin_id, archive=archive, release_id=live_release))
+    updates = [(arguments, answer) for tool, arguments, answer in calls if tool == "update_plugin"]
+    lines = [line for line in message.splitlines() if line.startswith("{") and '"ok"' in line]
     try:
         outcome = json.loads(lines[-1]) if lines else {}
     except ValueError:
-        pass
-    if not isinstance(outcome, dict):
         outcome = {}
-    release_id = outcome.get("release_id")
-    if result.returncode != 0 or outcome.get("ok") is not True or not isinstance(release_id, str) or not release_id:
-        print("account plugin NOT updated: %s" % (outcome.get("diagnostics") or (result.stderr or result.stdout).strip()[-300:]), flush=True)
+    arguments, answer = updates[0] if len(updates) == 1 else ({}, {})
+    release_id = answer.get("release_id")
+    if (not isinstance(outcome, dict) or outcome.get("ok") is not True or not isinstance(release_id, str) or not release_id
+            or arguments.get("plugin_id") != plugin_id or arguments.get("expected_release_id") != live_release):
+        print("account plugin update NOT confirmed: %s" % message.strip()[-300:], flush=True)
         return
-    print("account plugin updated: %s %s" % (outcome.get("version"), outcome.get("release_id")), flush=True)
-    state[plugin_id] = {"source": source, "sha256": digest, "release_id": release_id}
+    print("account plugin updated: %s %s" % (answer.get("version"), release_id), flush=True)
+    state[plugin_id] = {"source": source, "sha256": digest, "release_id": release_id, "manifest": manifest}
     write_account_plugin_state(state)
 
 
@@ -1169,35 +1303,6 @@ def repin_launchers(root, directories):
                 os.replace(temporary, path)
                 changed.append(str(path))
     return changed
-
-
-def prune_releases(root, current, keep, launcher_dirs=()):
-    """Keep `current`, recent releases, and references in default or configured launcher directories."""
-    active = current.resolve().name
-    referenced = set()
-    defaults = (Path.home() / ".local/bin", Path.home() / ".config/firecontroller")
-    for directory in dict.fromkeys((*defaults, *launcher_dirs)):
-        if directory.is_dir():
-            for path in directory.rglob("*"):
-                if path.is_file() and not path.is_symlink() and path.stat().st_size <= 16384:
-                    try:
-                        referenced.update(re.findall(re.escape(str(root)) + r"/([0-9a-f]{40})/", path.read_text()))
-                    except (OSError, UnicodeDecodeError):
-                        pass
-    releases = sorted((p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and RELEASE_DIR.fullmatch(p.name)),
-                      key=lambda p: p.stat().st_mtime, reverse=True)
-    kept = {active}
-    pinned = referenced - kept  # still named by a launcher outside the repinned folders
-    for release in releases:
-        if len(kept) >= max(keep, 1):
-            break
-        kept.add(release.name)
-    removed = 0
-    for release in releases:
-        if release.name not in kept and release.name not in pinned:
-            shutil.rmtree(release)
-            removed += 1
-    return removed
 
 
 if __name__ == "__main__":

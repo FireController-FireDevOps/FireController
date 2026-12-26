@@ -7,16 +7,35 @@ import (
 	"time"
 )
 
-var currentSubmittedPrompt = regexp.MustCompile(`^<summary>` + standingPicture + ` Prompt to fix all issues</summary>$`)
+var hostedPromptSummary = regexp.MustCompile(`^<summary>` + standingPicture + ` ([^<>]+)</summary>$`)
+
+func hostedPresentationCaption(caption string) bool {
+	return strings.TrimSpace(caption) != "" && !strings.ContainsAny(caption, "<>\r\n") && validPlainText(caption, 512)
+}
+
+// A scope note is part of the already located finding's original detail.
+// Only one plain paragraph inside its balanced presentation wrapper is opaque.
+func (p *submittedReviewParser) minorScopeNote() bool {
+	if !p.take("<details>", false) || !p.take("<summary>Scope note</summary>", false) || !p.take("<dl>", true) || !p.take("<dd>", true) || !p.take("<br>", true) {
+		return false
+	}
+	prose, ok := p.text()
+	return ok && hostedPresentationCaption(prose) && !strings.HasPrefix(prose, "#") && !findingRange.MatchString(prose) && p.take("</dd>", true) && p.take("</dl>", true) && p.take("</details>", false)
+}
 
 // The current provider presentation contains one opaque fenced prompt. It
 // cannot supply inventory, status, or run identity.
-func (p *submittedReviewParser) currentPrompt(body string) bool {
+func (p *submittedReviewParser) fencedPrompt(body string, projected bool) bool {
 	if !p.take("<details>", false) {
 		return false
 	}
 	header, ok := p.text()
-	if !ok || !currentSubmittedPrompt.MatchString(header) || !p.take("<dl>", false) || !p.take("<dd>", false) {
+	match := hostedPromptSummary.FindStringSubmatch(header)
+	if !ok || match == nil || !hostedPresentationCaption(match[1]) {
+		return false
+	}
+	wrapped := p.take("<dl>", projected)
+	if wrapped && !p.take("<dd>", projected) {
 		return false
 	}
 	fence, ok := p.next()
@@ -26,7 +45,7 @@ func (p *submittedReviewParser) currentPrompt(body string) bool {
 	for line, ok := p.next(); ok && line.hidden; line, ok = p.next() {
 		p.at++
 		if line.quote == 0 && strings.TrimSuffix(body[line.start:line.end], "\r") == "```" {
-			return p.close(true)
+			return (!wrapped || p.take("</dd>", projected) && p.take("</dl>", projected)) && p.take("</details>", false)
 		}
 	}
 	return false
@@ -77,17 +96,11 @@ func currentReviewHeadingOffsets(body string) (int, int) {
 			open, close = line.start, lines[end].start
 		}
 	}
-	if open >= 0 {
-		// Heading transparency must not make an unknown surrounding prompt or
-		// finding section authoritative. This scratch inventory validates only
-		// grammar; its local identity is never returned, retained or credited.
-		inventory := HostedFindingInventory{Complete: true, Findings: []HostedFinding{}}
-		decoder := findingDecoder{inventory: &inventory, seen: map[string]bool{}}
-		decoder.summary(HostedReview{ID: 1, Body: body}, true)
-		if !inventory.Complete {
-			return -1, -1
-		}
-	}
+	// The heading needs no finding decode: the comparison scanner still blocks
+	// a declaration inside any surrounding finding or prompt scope, so a
+	// transparent heading nested there stays non-authoritative. Requiring the
+	// strict summary decoder here made every review FireController imports
+	// only leniently fail comparison_unproven (FireController #135).
 	return open, close
 }
 
@@ -115,7 +128,7 @@ func omittedHostedCountCompletions(s HostedPublicationSnapshot, provider Author,
 					}
 				}
 			}
-		} else if HasVisibleHostedReviewCommand(c.Body) {
+		} else if publicationHasReviewCommand(c.Body) {
 			commands = append(commands, c)
 		}
 	}

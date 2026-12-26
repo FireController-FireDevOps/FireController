@@ -2,10 +2,10 @@ package client
 
 import (
 	"context"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 )
 
 // ProjectRole is one named responsibility pointing at one worker. State is
@@ -48,22 +48,12 @@ var roleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 // ValidRoleName is the local role-name check.
 func ValidRoleName(name string) bool { return roleNamePattern.MatchString(name) }
 
-// A role holder is retained identity data or a JSON field, not a route selector.
-// Match Inbox's exact bounded worker ID contract for role assignments.
-func validRoleWorkerID(value string) bool { return cleanText(value, 256) }
-
-// ValidRoleWorkerID admits a nonempty role-assignment holder field, not a route selector.
-func ValidRoleWorkerID(value string) bool { return validRoleWorkerID(value) }
-
 func validRole(r ProjectRole) bool {
-	if r.Revision == 0 && r.UpdatedAt != "" || r.Revision > 0 && !validJobProgressTime(r.UpdatedAt) {
-		return false
-	}
 	switch r.State {
 	case "vacant":
 		return r.WorkerID == "" && r.Revision >= 0
 	case "held", "vacant_holder_retired":
-		return validRoleWorkerID(r.WorkerID) && r.Revision > 0
+		return validID(r.WorkerID) && r.Revision > 0
 	}
 	return false
 }
@@ -73,21 +63,19 @@ func (c *Client) ProjectRoles(ctx context.Context) (ProjectRoles, error) {
 	if err := c.request(ctx, http.MethodGet, c.projectPath("roles"), nil, true, "", nil, http.StatusOK, false, &value); err != nil {
 		return ProjectRoles{}, err
 	}
-	if value.ProjectID != c.identity.ProjectID || value.Items == nil || len(value.Items) > 64 {
+	if value.ProjectID != c.identity.ProjectID || len(value.Items) > 64 {
 		return ProjectRoles{}, invalidResponse()
 	}
-	seen := map[string]bool{}
 	for _, role := range value.Items {
-		if seen[role.Role] || !ValidRoleName(role.Role) || !validRole(role) {
+		if !ValidRoleName(role.Role) || !validRole(role) {
 			return ProjectRoles{}, invalidResponse()
 		}
-		seen[role.Role] = true
 	}
 	return value, nil
 }
 
 func (c *Client) SetProjectRole(ctx context.Context, key, role string, request SetProjectRoleRequest) (ProjectRole, error) {
-	if !validMutationKey(key) || !ValidRoleName(role) || request.ExpectedRevision < 0 || request.ExpectedRevision == math.MaxInt64 || request.WorkerID != "" && !validRoleWorkerID(request.WorkerID) {
+	if !validMutationKey(key) || !ValidRoleName(role) || request.ExpectedRevision < 0 || request.WorkerID != "" && !validID(request.WorkerID) {
 		return ProjectRole{}, mutationValidation()
 	}
 	var value ProjectRole
@@ -101,7 +89,7 @@ func (c *Client) SetProjectRole(ctx context.Context, key, role string, request S
 }
 
 func (c *Client) ProjectRoleHistory(ctx context.Context, role string, options PageOptions) (ProjectRoleHistory, error) {
-	if !ValidRoleName(role) || options.Cursor != "" && !validOpaqueCursor(options.Cursor) {
+	if !ValidRoleName(role) {
 		return ProjectRoleHistory{}, mutationValidation()
 	}
 	query, err := pageQuery(options)
@@ -111,23 +99,17 @@ func (c *Client) ProjectRoleHistory(ctx context.Context, role string, options Pa
 	if query == nil {
 		query = url.Values{}
 	}
-	if options.Limit == 0 {
-		options.Limit = 20
-	}
 	var value ProjectRoleHistory
 	if err := c.request(ctx, http.MethodGet, c.projectPath("roles", role, "history"), query, true, "", nil, http.StatusOK, false, &value); err != nil {
 		return ProjectRoleHistory{}, err
 	}
-	page := Page[ProjectRoleChange]{Items: value.Items, Cursor: value.Cursor, HasMore: value.HasMore}
-	if value.Role != role || !validPage(page, options) || value.Cursor != "" && !validOpaqueCursor(value.Cursor) {
+	if value.Role != role {
 		return ProjectRoleHistory{}, invalidResponse()
 	}
-	var previous int64
-	for _, item := range value.Items {
-		if item.Revision < 1 || previous != 0 && item.Revision >= previous || item.WorkerID != "" && !validRoleWorkerID(item.WorkerID) || !validID(item.ActorID) || item.ActorWorker != "" && !validRetainedHealthWorkerID(item.ActorWorker) || !validJobProgressTime(item.CreatedAt) {
+	if value.Cursor != "" {
+		if _, err := strconv.ParseInt(value.Cursor, 10, 64); err != nil {
 			return ProjectRoleHistory{}, invalidResponse()
 		}
-		previous = item.Revision
 	}
 	return value, nil
 }

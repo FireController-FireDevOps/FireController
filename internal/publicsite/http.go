@@ -13,6 +13,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
+func forVisitor(answer http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { answer(core.ForVisitor(w), r) }
+}
+
 func (s *Service) Register(mux apiroutes.Registrar, shutdown context.Context) {
 	if shutdown == nil {
 		shutdown = context.Background()
@@ -23,10 +27,12 @@ func (s *Service) Register(mux apiroutes.Registrar, shutdown context.Context) {
 	apiroutes.Private(mux).HandleFunc("PUT "+base, s.applyHTTP)
 	apiroutes.Private(mux).HandleFunc("POST "+base+"/unpublish", s.unpublishHTTP)
 	public := "/api/v1/public/projects/{slug}"
-	apiroutes.Public(mux).HandleFunc("GET "+public, s.currentHTTP)
-	apiroutes.Public(mux).HandleFunc("GET "+public+"/history", s.historyHTTP)
-	apiroutes.Public(mux).HandleFunc("GET "+public+"/history/{revision}", s.revisionHTTP)
+	apiroutes.Public(mux).HandleFunc("GET /api/v1/public/project-locations/{address}", forVisitor(s.locationHTTP))
+	apiroutes.Public(mux).HandleFunc("GET "+public, forVisitor(s.currentHTTP))
+	apiroutes.Public(mux).HandleFunc("GET "+public+"/history", forVisitor(s.historyHTTP))
+	apiroutes.Public(mux).HandleFunc("GET "+public+"/history/{revision}", forVisitor(s.revisionHTTP))
 	apiroutes.Public(mux).HandleFunc("GET "+public+"/events", func(w http.ResponseWriter, r *http.Request) {
+		w = core.ForVisitor(w)
 		ctx, cancel := context.WithCancel(r.Context())
 		stop := context.AfterFunc(shutdown, cancel)
 		defer func() { stop(); cancel() }()
@@ -38,11 +44,11 @@ func (s *Service) Register(mux apiroutes.Registrar, shutdown context.Context) {
 }
 
 func (s *Service) admin(w http.ResponseWriter, r *http.Request, write bool) (core.Scope, bool) {
-	scope, err := s.store.AdminScope(r)
+	scope, err := apiroutes.Authorize(s.store, r)
 	if err == nil {
 		_, err = core.QueryKeys(r, "validation_failed")
 	}
-	if err == nil && (scope.ProjectID == "" || write && scope.WorkerID == "") {
+	if err == nil && (scope.ProjectID == "" || write && scope.WorkerID == "" && !scope.BrowserSession()) {
 		err = core.Fail("worker_required", "Bind an explicit project and worker before changing publication.", 400)
 	}
 	if err != nil {
@@ -191,6 +197,75 @@ func (s *Service) currentHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.Current(r.Context(), r.PathValue("slug"))
 	respond(w, out, err)
+}
+
+// locationHTTP resolves an explicitly addressed published project without
+// disclosing private project identities or enumerating unpublished projects.
+func (s *Service) locationHTTP(w http.ResponseWriter, r *http.Request) {
+	if !publicQuery(w, r) {
+		return
+	}
+	address := r.PathValue("address")
+	if len(address) == 0 || len(address) > 128 {
+		core.WriteError(w, notFound())
+		return
+	}
+	out := struct {
+		Slug string `json:"slug"`
+	}{}
+	err := publicTx(r.Context(), s.store, func(ctx context.Context, tx *sql.Tx) (err error) {
+		out.Slug, err = locate(ctx, tx, address)
+		return err
+	})
+	respond(w, out, err)
+}
+
+func locate(ctx context.Context, tx *sql.Tx, address string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT p.slug FROM project_publications p LEFT JOIN project_handles h ON h.project_id=p.project_id WHERE p.enabled=1 AND p.public_revision>=1 AND (p.slug=? OR p.project_id=? OR h.handle=?) LIMIT 2`, address, address, address)
+	if err != nil {
+		return "", unavailable()
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if rows.Err() != nil {
+			return "", unavailable()
+		}
+		return "", notFound()
+	}
+	var slug string
+	if rows.Scan(&slug) != nil || !ValidSlug(slug) {
+		return "", unavailable()
+	}
+	if rows.Next() || rows.Err() != nil {
+		return "", unavailable()
+	}
+	return slug, nil
+}
+
+// PageText returns the name and one-line description of the project published
+// at an address, for the preview other apps show when someone shares its link.
+// An unpublished project answers exactly like one that does not exist.
+func (s *Service) PageText(ctx context.Context, address string) (title, description string, ok bool) {
+	if address == "" || len(address) > 128 {
+		return "", "", false
+	}
+	err := publicTx(ctx, s.store, func(ctx context.Context, tx *sql.Tx) error {
+		slug, err := locate(ctx, tx, address)
+		if err != nil {
+			return err
+		}
+		r, err := currentRecord(ctx, tx, slug)
+		if err != nil {
+			return err
+		}
+		page, err := snapshot(ctx, tx, r, r.publicRevision)
+		if err != nil {
+			return err
+		}
+		title, description = page.Content.Presentation.Name, page.Content.Presentation.Tagline
+		return nil
+	})
+	return title, description, err == nil
 }
 func (s *Service) revisionHTTP(w http.ResponseWriter, r *http.Request) {
 	if !publicQuery(w, r, "generation") {

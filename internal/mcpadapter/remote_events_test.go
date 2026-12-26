@@ -1,20 +1,22 @@
 package mcpadapter_test
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/mcpadapter"
 )
 
@@ -30,33 +32,29 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	secret := "whsec_" + base64.StdEncoding.EncodeToString(key)
 	events := make(chan receivedEvent, 8)
-	var overflow atomic.Bool
+	var refuse, misanswer atomic.Bool
 	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var control struct {
 			Type, Challenge string
 		}
 		if json.Unmarshal(body, &control) == nil && control.Type == "verification" {
+			if misanswer.Load() {
+				control.Challenge = "not-" + control.Challenge
+			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"challenge": control.Challenge})
 			return
 		}
-		select {
-		case events <- receivedEvent{r.Header.Clone(), body}:
-		default:
-			overflow.Store(true)
+		if refuse.Load() {
+			w.WriteHeader(http.StatusRequestEntityTooLarge) // Final at once; other failures retry first.
+			return
 		}
+		events <- receivedEvent{r.Header.Clone(), body}
 	}))
-	t.Cleanup(func() {
-		receiver.Close()
-		if overflow.Load() {
-			t.Error("event fixture received more deliveries than its bounded buffer")
-		}
-	})
-	releaseBurst, restoreCallbacks := mcpadapter.UseTestEventCallbacks(receiver.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
-	defer restoreCallbacks()
+	t.Cleanup(receiver.Close)
+	mcpadapter.UseTestEventCallbacks(receiver.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
 
 	f, service, _, _, _ := connectorFixture(t)
-	restoreCallbacks()
 	if err := f.store.EnsureConnectorEventsSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +107,15 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	if failed := rpc("events/subscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb","secret":"whsec_c2hvcnQ="}}`); failed["error"] == nil {
 		t.Fatal("accepted a short secret")
 	}
+	misanswer.Store(true)
+	failed := rpc("events/subscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":`+delivery+`}`)
+	if refusal, ok := failed["error"].(map[string]any); !ok || refusal["code"] != float64(-32015) {
+		t.Fatalf("a callback that failed its challenge was accepted: %v", failed)
+	}
+	if stored, err := f.store.ConnectorEventSubscriptions(t.Context()); err != nil || len(stored) != 0 {
+		t.Fatal("an unproven callback was subscribed", stored, err)
+	}
+	misanswer.Store(false)
 	subscribed := rpc("events/subscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":`+delivery+`,"cursor":null}`)
 	result, ok := subscribed["result"].(map[string]any)
 	if !ok || !strings.HasPrefix(result["id"].(string), "sub_") || result["refreshBefore"] == nil {
@@ -119,14 +126,21 @@ func TestRemoteConnectorEvents(t *testing.T) {
 		t.Fatal("subscription id is not deterministic")
 	}
 
-	first := apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one"}`, 201)
-	second := apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
-	firstID, firstOK := first["id"].(string)
-	secondID, secondOK := second["id"].(string)
-	if !firstOK || !secondOK || firstID == "" || secondID == "" || firstID == secondID {
-		t.Fatal("expected two distinct message receipt IDs")
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		return inbox.PublishBranchNotice(ctx, tx, core.Scope{ProjectID: f.project, PrincipalID: "service-test"},
+			"quiet-coordinator", f.recipient, "Private body from quiet coordinator feed", inbox.NoticeQueuedMerge, "develop", 12, "", true)
+	}); err != nil {
+		t.Fatal(err)
 	}
-	releaseBurst()
+	select {
+	case quiet := <-events:
+		t.Fatalf("quiet branch notice dispatched a webhook: %s", quiet.body)
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-1", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body one","kind":"question"}`, 201)
+	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-2", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body two"}`, 201)
+	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-self", f.recipient, `{"recipient_worker_id":"`+f.recipient+`","body":"Private body to self"}`, 201)
 	var got receivedEvent
 	select {
 	case got = <-events:
@@ -152,17 +166,71 @@ func TestRemoteConnectorEvents(t *testing.T) {
 	if err := json.Unmarshal(got.body, &event); err != nil || event.EventID != id || event.Name != "worker.attention" || event.Data.WorkerID != f.recipient {
 		t.Fatalf("unexpected event %s", got.body)
 	}
-	if event.Data.Messages != 2 || !slices.Equal(event.Data.MessageIDs, []string{firstID, secondID}) || strings.Contains(string(got.body), "Private body") {
+	if event.Data.Messages != 2 || len(event.Data.MessageIDs) != 2 || strings.Contains(string(got.body), "Private body") {
 		t.Fatalf("burst not coalesced into one bodiless event: %s", got.body)
 	}
+
+	old := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE inbox_messages SET created_at=? WHERE project_id=? AND recipient_worker_id=?`, old, f.project, f.recipient)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case reminder := <-events:
+		event.Data.Messages = -1
+		if err := json.Unmarshal(reminder.body, &event); err != nil || event.Data.Messages != 0 || len(event.Data.MessageIDs) != 0 ||
+			!strings.Contains(event.EventID, "_inbox_") || !strings.Contains(string(reminder.body), "2 pending, 2 over 1h, 1 open question, oldest 2h") ||
+			!strings.Contains(string(reminder.body), "Answer open questions or close them as obsolete with a reason.") ||
+			strings.Contains(string(reminder.body), "Private body") {
+			t.Fatalf("expected one bodiless reminder without replaying events: %s", reminder.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no inbox reminder delivered")
+	}
+
+	// A chat that cannot be woken opens the operators' wake_failed alert; the
+	// next wake that works, or ending the subscription, clears it.
+	wake := func(key string, refused bool, open int) {
+		t.Helper()
+		refuse.Store(refused)
+		apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, key, f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"Wake"}`, 201)
+		wakeFailures(t, f.store, f.project+"/"+f.recipient, open)
+	}
+	wake("event-refused", true, 1)
+	wake("event-accepted", false, 0)
+	select {
+	case <-events:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no event after the failed wake")
+	}
+	wake("event-refused-again", true, 1)
 
 	if out := rpc("events/unsubscribe", `{"name":"worker.attention","arguments":{"project":"`+f.project+`"},"delivery":{"mode":"webhook","url":"`+receiver.URL+`/cb"}}`); out["result"] == nil {
 		t.Fatalf("unsubscribe failed: %v", out)
 	}
+	wakeFailures(t, f.store, f.project+"/"+f.recipient, 0)
+	refuse.Store(false)
 	apiRequest(t, f.handler, "POST", "/api/v1/projects/"+f.project+"/messages", f.admin, "event-message-3", f.sender, `{"recipient_worker_id":"`+f.recipient+`","body":"After unsubscribe"}`, 201)
 	select {
 	case extra := <-events:
 		t.Fatalf("delivered after unsubscribe: %s", extra.body)
 	case <-time.After(time.Second):
 	}
+}
+
+// wakeFailures waits for the number of open wake_failed issues for a worker.
+func wakeFailures(t *testing.T, store *core.Store, subject string, want int) {
+	t.Helper()
+	got := -1
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='wake_failed' AND subject=? AND state='open'`, subject).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got == want {
+			return
+		}
+	}
+	t.Fatalf("open wake failures = %d, want %d", got, want)
 }

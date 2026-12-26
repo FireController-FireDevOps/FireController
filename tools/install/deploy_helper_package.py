@@ -14,7 +14,7 @@ import sys
 import tarfile
 
 MODULES = frozenset((
-    'browser_asset_binding', 'deploy', 'deploy_host', 'helper_generation', 'kubernetes',
+    'browser_asset_binding', 'deploy', 'deploy_host', 'helper_generation', 'kubernetes', 'trial_start',
 ))
 LIMIT = 4 << 20
 

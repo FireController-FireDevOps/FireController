@@ -1,0 +1,1101 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FormEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AuthorizingWorker } from './authorizing-worker';
+import { ActionNotice, actionEndsAccess, useBrowserAction } from './browser-actions';
+import { signalFor, useWorkspace } from './workspace';
+import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
+import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
+import type { ReviewPullSummary } from './types';
+import {
+  heldReviews,
+  waitsForCodeRabbit,
+  roundProgressHasMore,
+  roundProgressStop,
+  roundProgressStopReason,
+  type ReviewRoundProgress,
+} from './review-progress';
+import { refreshEvery, retryOverloaded } from './read-retry';
+import { DetailGap } from './detail-separator';
+import { NumberField } from './number-field';
+import { exactTime } from './relative-time';
+import { Popup, type PopupProps } from './popup';
+
+export const reviewSchedulingKey = (key: readonly string[]) => [...key, 'review-scheduling'];
+export const reviewQueuePriorityKey = (key: readonly string[]) => [...key, 'review-queue-priority'];
+
+// Invalidate the existing review family: both queue pages and current next reviews
+// must converge to the server's new order, without sorting rows locally.
+export async function refreshReviewQueuePriority(client: ReturnType<typeof useQueryClient>, key: readonly string[]) {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: reviewQueuePriorityKey(key) }),
+    client.invalidateQueries({ queryKey: [...key, 'reviews'] }),
+  ]);
+}
+
+export function ReviewPullPriorityControl({ number }: { number: number }) {
+  const { session } = useWorkspace();
+  return session.api.browserCapabilities?.allow_writes ? <ReviewPullPriorityEditor number={number} /> : null;
+}
+
+function ReviewPullPriorityEditor({ number }: { number: number }) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  // Only ReviewSchedulingBar fetches this project inventory. Row observers
+  // share its revision and never fetch or poll independently.
+  const project = useQuery<ReviewQueuePrioritySettings>({
+    queryKey: reviewQueuePriorityKey(key),
+    enabled: false,
+    staleTime: Infinity,
+  });
+  const action = useBrowserAction<{ revision: number; priority: boolean }, ReviewQueuePrioritySettings>(
+    `queue-priority-${number}`,
+    (input, actionKey, signal) =>
+      session.api.setReviewQueuePriority(input.revision, [number], input.priority, actionKey, signal),
+    async () => {
+      await refreshReviewQueuePriority(client, key);
+    },
+  );
+  const priority = project.data?.priority_pulls.includes(number) ?? false;
+  const unavailable = !project.data || Boolean(project.error) || project.isFetching;
+  return (
+    <div className="review-pull-priority">
+      <button
+        type="button"
+        className="review-priority-toggle"
+        aria-label={`Priority for PR #${number}`}
+        aria-pressed={priority}
+        disabled={action.busy || (!action.locked && unavailable)}
+        title={
+          priority ? 'Remove priority from this PR’s stack in Auto order.' : 'Promote this PR’s stack in Auto order.'
+        }
+        onClick={() => {
+          if (action.retained) void action.run(action.retained.input);
+          else if (project.data) void action.run({ revision: project.data.revision, priority: !priority });
+        }}
+      >
+        {action.busy ? 'Saving Priority…' : action.locked ? 'Retry Exact Priority Change' : 'Priority'}
+      </button>
+      {(Boolean(project.error) || (Boolean(action.error) && !action.locked)) && (
+        <button
+          type="button"
+          disabled={project.isFetching}
+          onClick={() => {
+            action.clearNotice();
+            void client.invalidateQueries({ queryKey: reviewQueuePriorityKey(key) });
+          }}
+        >
+          Reload Priority Settings
+        </button>
+      )}
+      {/* The card shows lasting state only: the pressed button is the confirmation. */}
+      <ActionNotice error={action.error} />
+    </div>
+  );
+}
+
+// The PR a row's dialogs belong to, named in each dialog's header the way the
+// row heading names it.
+const DialogPull = createContext<string | undefined>(undefined);
+
+/** The usual popup, with the PR it belongs to in its header. */
+function SchedulingDetails(props: Omit<PopupProps, 'heading' | 'className' | 'buttonClassName'>) {
+  return <Popup heading={useContext(DialogPull)} {...props} />;
+}
+
+export function useReviewScheduling(enabled: boolean) {
+  const { session, key } = useWorkspace();
+  // Scheduling is project-scoped. An authenticated reader may have no inbox.
+  return useQuery({
+    queryKey: reviewSchedulingKey(key),
+    queryFn: ({ signal }) => session.api.reviewScheduling(signalFor(session, signal)),
+    enabled,
+    staleTime: 30_000,
+    refetchInterval: refreshEvery(60_000),
+    retry: retryOverloaded,
+  });
+}
+
+export function ReviewSchedulingBar() {
+  const { session, key } = useWorkspace();
+  const query = useReviewScheduling(true);
+  const priority = useQuery({
+    queryKey: reviewQueuePriorityKey(key),
+    queryFn: ({ signal }) => session.api.reviewQueuePriority(signalFor(session, signal)),
+    enabled: session.api.browserCapabilities?.allow_writes === true,
+    staleTime: 30_000,
+    refetchInterval: refreshEvery(60_000),
+    retry: retryOverloaded,
+  });
+  const priorityNotice = priority.error ? (
+    <span className="review-scheduling-status" role="status">
+      Priority unavailable
+    </span>
+  ) : null;
+  const value = query.data;
+  if (!value)
+    return (
+      <>
+        {priorityNotice}
+        {query.error ? (
+          <span className="review-scheduling-status" title="Refresh to retry loading scheduling settings.">
+            Scheduling unavailable
+          </span>
+        ) : null}
+      </>
+    );
+  const blocked =
+    value.reason === 'provider_hold'
+      ? 'Provider hold'
+      : value.reason === 'authorizer_unavailable'
+        ? 'Authorizer unavailable'
+        : undefined;
+  return (
+    <div className="review-scheduling-bar">
+      <span className="review-scheduling-status" title="These settings control new automatic requests.">
+        Automatic Hosted: {value.automatic_hosted ? 'On' : 'Off'}
+        <DetailGap />
+        Automatic CLI: {value.automatic_cli ? 'On' : 'Off'}
+      </span>
+      {!value.automatic_hosted && (
+        <span className="review-scheduling-warning">No automatic Hosted reviews will start</span>
+      )}
+      {blocked && <span className="review-scheduling-warning">{blocked}</span>}
+      {priorityNotice}
+      {session.api.browserCapabilities?.allow_writes && (
+        <ProjectSchedulingEditor
+          value={value}
+          reload={async () => {
+            const result = await query.refetch();
+            return result.data;
+          }}
+        />
+      )}
+    </div>
+  );
+}
+function ProjectSchedulingEditor({
+  value,
+  reload,
+}: {
+  value: ReviewScheduling;
+  reload(): Promise<ReviewScheduling | undefined>;
+}) {
+  const { session, key } = useWorkspace();
+  const queryClient = useQueryClient();
+  const form = useRef<HTMLFormElement>(null);
+  const [choose, setChoose] = useState(false);
+  const [worker, setWorker] = useState('');
+  const [desired, setDesired] = useState(value.automatic_hosted);
+  const [observedRevision, setObservedRevision] = useState(value.revision);
+  const [savedDraft, setSavedDraft] = useState({ automatic: value.automatic_hosted, worker: '' });
+  const selected = session.worker && !session.worker.retired ? session.worker.id : '';
+  const action = useBrowserAction<{ worker: string; automatic: boolean; revision: number }, SchedulingReceipt>(
+    'review-scheduling',
+    (input, actionKey, signal) =>
+      session.api.configureReviewScheduling(input.worker, input.automatic, input.revision, actionKey, signal),
+    async () => {
+      setSavedDraft({ automatic: desired, worker });
+      await queryClient.invalidateQueries({ queryKey: reviewSchedulingKey(key) });
+    },
+  );
+  useCloseOnSuccess(form, action.done);
+  const automatic = action.retained?.input.automatic ?? desired;
+  const needsAuthorizer = automatic || Boolean(value.automatic_cli);
+  const authorizer = action.retained?.input.worker ?? (selected || worker);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    void action.run({ worker: needsAuthorizer ? authorizer : '', automatic, revision: observedRevision });
+  };
+  const current = () => {
+    setDesired(value.automatic_hosted);
+    setObservedRevision(value.revision);
+    setSavedDraft({ automatic: value.automatic_hosted, worker });
+  };
+  return (
+    <SchedulingDetails
+      label="Scheduling"
+      onOpen={() => {
+        setChoose(true);
+        if (!action.locked) {
+          current();
+          action.clearNotice();
+        }
+      }}
+    >
+      <form
+        ref={form}
+        data-browser-draft
+        data-browser-dirty={desired !== savedDraft.automatic || worker !== savedDraft.worker}
+        onSubmit={submit}
+      >
+        <strong>Review scheduling</strong>
+        <label className="review-scheduling-checkbox">
+          <input
+            type="checkbox"
+            checked={automatic}
+            disabled={action.locked}
+            onChange={(event) => setDesired(event.target.checked)}
+          />
+          Automatic Hosted reviews
+        </label>
+        <p>
+          This control changes Hosted scheduling only. CLI scheduling is preserved; use CLI or MCP to change it.
+          Existing grants and review limits still apply.
+        </p>
+        {needsAuthorizer && !selected && (
+          <AuthorizingWorker
+            value={action.retained?.input.worker ?? worker}
+            change={setWorker}
+            disabled={action.locked}
+            load={choose}
+          />
+        )}
+        {needsAuthorizer && selected && <p>Authorizing worker: {session.worker?.name}</p>}
+        <div className="popup-buttons">
+          {Boolean(action.error) && !action.locked && (
+            <button
+              type="button"
+              onClick={() =>
+                void reload().then((updated) => {
+                  if (updated) {
+                    setObservedRevision(updated.revision);
+                    setDesired(updated.automatic_hosted);
+                    setSavedDraft({ automatic: updated.automatic_hosted, worker });
+                  }
+                })
+              }
+            >
+              Reload Current Settings
+            </button>
+          )}
+          <button
+            className="primary"
+            type="submit"
+            disabled={
+              action.busy ||
+              (needsAuthorizer && !authorizer) ||
+              (!action.locked && !automatic && !value.automatic_hosted)
+            }
+          >
+            {action.busy
+              ? 'Saving…'
+              : action.locked
+                ? 'Retry Exact Scheduling Change'
+                : automatic === value.automatic_hosted
+                  ? automatic
+                    ? 'Save Authorization'
+                    : 'Save Scheduling'
+                  : `${automatic ? 'Enable' : 'Disable'} Automatic Hosted`}
+          </button>
+        </div>
+        <ActionNotice error={action.error} done={action.done} />
+      </form>
+    </SchedulingDetails>
+  );
+}
+
+function useReviewPullScheduling(number: number) {
+  const { session, key } = useWorkspace();
+  // Rows share the page's project read. The exact query only runs when a
+  // scheduling editor requests it.
+  const project = useQuery<ReviewScheduling>({
+    queryKey: reviewSchedulingKey(key),
+    enabled: false,
+    staleTime: Infinity,
+  });
+  const exact = useQuery({
+    queryKey: [...key, 'pull-scheduling', number],
+    queryFn: ({ signal }) => session.api.pullScheduling(number, signalFor(session, signal)),
+    enabled: false,
+    staleTime: Infinity,
+  });
+  const paused = project.data?.paused_pulls.find((item) => item.pull_number === number);
+  const freshExact = exact.dataUpdatedAt >= project.dataUpdatedAt ? exact.data : undefined;
+  const value = paused && (!freshExact || paused.revision >= freshExact.revision) ? paused : freshExact;
+  return { value, exact, projectLoaded: Boolean(project.data), hostedOff: project.data?.automatic_hosted === false };
+}
+
+export function useReviewPullPause(number: number) {
+  const { value } = useReviewPullScheduling(number);
+  return value?.paused ? value.reason : undefined;
+}
+
+export function ReviewPullSchedulingControl({ number }: { number: number }) {
+  const { session, key } = useWorkspace();
+  const queryClient = useQueryClient();
+  const { value, exact, projectLoaded, hostedOff } = useReviewPullScheduling(number);
+  const writer = session.api.browserCapabilities?.allow_writes === true;
+  const [editEpoch, setEditEpoch] = useState(0);
+  if (!projectLoaded && !value) return null;
+  return (
+    <div className="review-pull-scheduling">
+      {value?.paused && (
+        <span
+          className="review-scheduling-warning"
+          title={value.reason || 'New Hosted and CLI reviews are paused; issued reviews keep collecting.'}
+        >
+          Reviews paused{value.reason && <span className="review-pause-reason">: {value.reason}</span>}
+        </span>
+      )}
+      {!value?.paused && hostedOff && (
+        <span
+          className="review-scheduling-warning"
+          title="Set for the whole project: new automatic Hosted reviews are paused."
+        >
+          Hosted paused<span className="review-pause-reason">: project setting</span>
+        </span>
+      )}
+      {writer && (
+        <SchedulingDetails
+          label={value?.paused ? 'Resume Reviews' : 'Pause Reviews'}
+          help={
+            value?.paused
+              ? 'Allow new Hosted and CLI reviews to start again.'
+              : 'Pause new Hosted and CLI reviews. Reviews already running can finish.'
+          }
+          onOpen={() => {
+            setEditEpoch((epoch) => epoch + 1);
+            if (!value) void exact.refetch();
+          }}
+        >
+          <PullSchedulingEditor
+            key={editEpoch}
+            number={number}
+            value={value}
+            loading={exact.isFetching}
+            error={exact.error}
+            reload={async () => {
+              const result = await exact.refetch();
+              return result.data;
+            }}
+            changed={async () => {
+              await queryClient.invalidateQueries({ queryKey: reviewSchedulingKey(key) });
+              await exact.refetch();
+            }}
+          />
+        </SchedulingDetails>
+      )}
+    </div>
+  );
+}
+function PullSchedulingEditor({
+  number,
+  value,
+  loading,
+  error,
+  reload,
+  changed,
+}: {
+  number: number;
+  value?: PullScheduling;
+  loading: boolean;
+  error: unknown;
+  reload(): Promise<PullScheduling | undefined>;
+  changed(): Promise<void>;
+}) {
+  const { session } = useWorkspace();
+  const [reason, setReason] = useState('');
+  const form = useRef<HTMLFormElement>(null);
+  const [observed, setObserved] = useState(value);
+  useEffect(() => {
+    if (!observed && value) setObserved(value);
+  }, [observed, value]);
+  const action = useBrowserAction<{ paused: boolean; reason: string; revision: number }, SchedulingReceipt>(
+    `pull-scheduling-${number}`,
+    (input, actionKey, signal) =>
+      session.api.configurePullScheduling(number, input.paused, input.reason, input.revision, actionKey, signal),
+    async () => {
+      setReason('');
+      await changed();
+    },
+  );
+  useCloseOnSuccess(form, action.done);
+  const input = action.retained?.input;
+  const paused = input?.paused ?? !observed?.paused;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (observed) void action.run({ paused, reason: paused ? reason : '', revision: observed.revision });
+  };
+  return (
+    <form ref={form} data-browser-draft data-browser-dirty={Boolean(reason)} onSubmit={submit}>
+      <strong>{paused ? 'Pause New Reviews' : 'Resume Reviews'}</strong>
+      <p>Applies to Hosted and CLI. Issued reviews keep collecting.</p>
+      {loading && !value && <small>Loading current settings…</small>}
+      {Boolean(error) && <p role="alert">PR scheduling could not be loaded.</p>}
+      {paused && (
+        <label>
+          Reason (optional)
+          <input
+            value={input?.reason ?? reason}
+            disabled={action.locked}
+            maxLength={256}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+      )}
+      <div className="popup-buttons">
+        {(Boolean(error) || (Boolean(action.error) && !action.locked)) && (
+          <button
+            type="button"
+            onClick={() =>
+              void reload().then((updated) => {
+                if (updated) setObserved(updated);
+              })
+            }
+          >
+            Reload Current Settings
+          </button>
+        )}
+        <button
+          className="primary"
+          type="submit"
+          disabled={action.busy || !observed || new TextEncoder().encode(input?.reason ?? reason).byteLength > 256}
+        >
+          {action.busy
+            ? 'Saving…'
+            : action.locked
+              ? 'Retry Exact Pause Change'
+              : paused
+                ? 'Pause Reviews'
+                : 'Resume Reviews'}
+        </button>
+      </div>
+      <ActionNotice error={action.error} done={action.done} />
+    </form>
+  );
+}
+
+type RoundChannel = 'hosted' | 'cli';
+/** Everything one Save sends, in order: a limit and an early stop are separate changes to the service. */
+type RoundInput = { revision: number; changes: ReviewRoundChange[] };
+type RoundsSaved = { revision: number; sent: ReviewRoundChange['action'][]; refused?: unknown };
+
+/**
+ * Sends the changes one after the other, each on the revision the last one
+ * made. A retry sends them all again under their own keys, so none counts
+ * twice. A later refusal still reports what was saved before it.
+ */
+export async function sendRoundChanges(
+  { revision, changes }: RoundInput,
+  actionKey: string,
+  send: (revision: number, change: ReviewRoundChange, key: string) => Promise<ReviewRoundReceipt>,
+): Promise<RoundsSaved> {
+  const saved: RoundsSaved = { revision, sent: [] };
+  for (const change of changes) {
+    try {
+      const key = saved.sent.length ? `${actionKey}_${change.action}` : actionKey;
+      saved.revision = (await send(saved.revision, change, key)).revision;
+      saved.sent.push(change.action);
+    } catch (error) {
+      if (!saved.sent.length || !(error instanceof ApiError) || error.outcomeUnknown || actionEndsAccess(error))
+        throw error;
+      return { ...saved, refused: error };
+    }
+  }
+  return saved;
+}
+
+const reviewCount = (count: number) => (count === 1 ? '1 review' : `${count} reviews`);
+
+/** Where the lane stands, without the limit: the boxes below show that. */
+export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
+  const awaiting = progress.pending_adjudication ?? progress.pending - (progress.pending_execution ?? 0);
+  // Runs that hold no round, such as reviews from before the limit was set.
+  const uncounted = runs === undefined ? 0 : runs - progress.used - awaiting;
+  const parts = [`${progress.used} done`, ...heldReviews(progress)];
+  const asking = waitsForCodeRabbit(progress);
+  if (asking) parts.push(asking);
+  if (uncounted > 0) parts.push(`${uncounted} earlier not counted`);
+  if (progress.maximum_unbounded) parts.push('no limit');
+  const stop = progress.configured ? roundProgressStopReason(progress) : 'No limit set yet';
+  return `${stop ? `${stop}. ` : ''}${parts.join(', ')}.`;
+}
+
+/**
+ * What the number counts from: a review that is queued, running or undecided
+ * already has its round, while one still waiting to be allowed is in the number.
+ */
+export function moreReviewsLabel(progress?: ReviewRoundProgress) {
+  if (!progress) return 'More reviews';
+  const held = heldReviews(progress);
+  const after = !held.length ? '' : ` after ${held.length === 1 ? `the ${held[0]}` : `those ${progress.pending}`}`;
+  const asking = roundProgressHasMore(progress) ? waitsForCodeRabbit(progress) : undefined;
+  return `More reviews${after}${asking ? `, including the ${asking}` : ''}`;
+}
+
+/** The early stop in one line, for its closed bar. */
+export function earlyStopText(streak: number, atLeast: number) {
+  const first = atLeast > 0 ? `, but not before ${atLeast} more` : '';
+  return streak === 1
+    ? `Stops early after 1 clean review${first}`
+    : `Stops early after ${streak} clean in a row${first}`;
+}
+
+/** What saving would lead to. Only said when it isn't what already happens. */
+export function roundsOutcomeText(
+  progress: ReviewRoundProgress,
+  change: { maximum?: number; streak?: number },
+): string | undefined {
+  const taken = progress.used + progress.pending;
+  const stop = roundProgressStop(progress);
+  if (change.maximum !== undefined) {
+    const total = reviewCount(taken + change.maximum);
+    return stop ? `Reviews can start again, up to ${total} in total.` : `Up to ${total} in total.`;
+  }
+  // A longer streak lets a lane that stopped early use the rest of its limit.
+  if (stop === 'tapered' && !progress.closed && (change.streak ?? 0) > progress.dry && progress.maximum > taken)
+    return `Reviews can start again, up to ${reviewCount(progress.maximum)} in total.`;
+  // The lane may already have the shorter streak. One that was given more
+  // reviews and hasn't finished any since runs one first. A lane still at its
+  // minimum could be that one, and the progress doesn't say.
+  if (!stop && change.streak !== undefined && progress.dry >= change.streak && progress.used >= progress.minimum)
+    return `Saving ${progress.used > progress.minimum ? 'stops' : 'may stop'} new reviews: already ${progress.dry} clean in a row.`;
+}
+
+/** Double-click selects the whole number, wherever in the box it lands. */
+const selectNumber = (event: MouseEvent<HTMLInputElement>) => event.currentTarget.select();
+
+/** Closes the dialog holding `inside` once its change has succeeded; an error keeps it open. */
+function useCloseOnSuccess(inside: RefObject<HTMLElement | null>, succeeded: boolean) {
+  useEffect(() => {
+    if (!succeeded) return;
+    const details = inside.current?.closest('details');
+    if (details) details.open = false;
+  }, [inside, succeeded]);
+}
+
+type GrantDraft = { maximum: string; minimum: string; edited: 'maximum' | 'minimum' };
+/**
+ * "At least" can't be more than "up to", so the number not being edited follows
+ * the other. The entered number is kept, so passing through 1 on the way to 15
+ * doesn't lose it.
+ */
+export function agreedGrant({ maximum, minimum, edited }: GrantDraft) {
+  if (maximum === '' || minimum === '' || !(Number(minimum) > Number(maximum))) return { maximum, minimum };
+  return edited === 'minimum' ? { maximum: minimum, minimum } : { maximum, minimum: maximum };
+}
+
+/** What the lane still allows beyond the rounds done or pending: the numbers the boxes open with. */
+export function remainingGrant(progress?: ReviewRoundProgress) {
+  if (progress?.configured && progress.maximum_unbounded && !roundProgressStop(progress))
+    return { maximum: '', minimum: '0' };
+  if (!progress?.configured || !roundProgressHasMore(progress)) return { maximum: '0', minimum: '0' };
+  const taken = progress.used + progress.pending;
+  const maximum = Math.min(progress.maximum - taken, 1000);
+  return {
+    maximum: String(maximum),
+    minimum: String(Math.min(Math.max(progress.minimum - taken, 0), maximum)),
+  };
+}
+
+/**
+ * How a round change is going, on the PR's own row: the dialog may be closed,
+ * or gone, before the save ends.
+ */
+export function RoundSaveStatus({
+  name,
+  busy,
+  error,
+  saved,
+  dropped,
+}: {
+  name: string;
+  busy: boolean;
+  error: unknown;
+  saved: boolean;
+  /** Numbers were changed, then the dialog was closed without saving them. */
+  dropped: boolean;
+}) {
+  if (!busy && !error && !saved && !dropped) return null;
+  return (
+    <div className="review-rounds-status">
+      <strong>{name}</strong>
+      {busy ? (
+        <p role="status">Saving…</p>
+      ) : dropped && !error ? (
+        <p role="status">Not saved</p>
+      ) : (
+        <ActionNotice error={error} done={saved}>
+          Round change saved.
+        </ActionNotice>
+      )}
+    </div>
+  );
+}
+
+/** Hosted or CLI review limits for one PR: how many more may run, when to stop early, and closing the lane. */
+export function ReviewRoundsControl({
+  number,
+  channel,
+  progress,
+  runs,
+}: {
+  number: number;
+  channel: RoundChannel;
+  progress?: ReviewRoundProgress;
+  /** Review runs shown as pills for this lane, when known. */
+  runs?: number;
+}) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  const name = channel === 'cli' ? 'CLI' : 'Hosted';
+  const current = remainingGrant(progress);
+  // Until a number is changed, the boxes follow the lane's own limit.
+  const [edit, setEdit] = useState<GrantDraft>();
+  const grant: GrantDraft = edit ?? { ...current, edited: 'maximum' };
+  const { maximum, minimum } = agreedGrant(grant);
+  const [taper, setTaper] = useState<string>();
+  const currentTaper = String(progress?.taper || 2);
+  const streakText = taper ?? currentTaper;
+  const [editEpoch, setEditEpoch] = useState(0);
+  const [savedRevision, setSavedRevision] = useState(0);
+  const [refused, setRefused] = useState<unknown>();
+  const [open, setOpen] = useState(false);
+  const grantChanged = maximum !== current.maximum || minimum !== current.minimum;
+  const taperChanged = streakText !== currentTaper;
+  const action = useBrowserAction<RoundInput, RoundsSaved>(
+    `review-rounds-${number}-${channel}`,
+    (input, actionKey, signal) =>
+      sendRoundChanges(input, actionKey, (revision, change, changeKey) =>
+        session.api.configureReviewRounds(number, channel, revision, change, changeKey, signal),
+      ),
+    async (saved) => {
+      setSavedRevision(saved.revision);
+      setRefused(saved.refused);
+      // What was saved follows the lane again. A number that wasn't sent, or
+      // was changed again while this was saving, stays.
+      if (saved.sent.some((sent) => sent !== 'taper')) setEdit((latest) => (latest === edit ? undefined : latest));
+      if (saved.sent.some((sent) => sent !== 'grant')) setTaper((latest) => (latest === taper ? undefined : latest));
+      await client.invalidateQueries({ queryKey: [...key, 'reviews'] });
+    },
+    // A redrawn queue must not cancel a save that is on its way.
+    { outlivesView: true },
+  );
+  const retained = action.retained?.input;
+  const revision = progress?.revision;
+  const run = (changes: ReviewRoundChange[]) => {
+    setRefused(undefined);
+    if (retained) void action.run(retained);
+    else if (revision !== undefined) void action.run({ revision, changes });
+  };
+  const max = Number(maximum),
+    min = Number(minimum),
+    streak = Number(streakText);
+  const whole = (value: number, from: number, to: number) =>
+    Number.isSafeInteger(value) && value >= from && value <= to;
+  const grantValid = maximum !== '' && minimum !== '' && whole(max, 1, 1000) && whole(min, 0, max);
+  const taperValid = whole(streak, 1, 1000);
+  // Only a changed setting is sent: setting a limit also reopens a stopped lane.
+  const changes: ReviewRoundChange[] = [
+    ...(grantChanged ? [{ action: 'grant', minimum: min, maximum: max } as const] : []),
+    ...(taperChanged ? [{ action: 'taper', taper: streak } as const] : []),
+  ];
+  const valid = (!grantChanged || grantValid) && (!taperChanged || taperValid);
+  const blocked = action.busy || revision === undefined;
+  // The service keeps an early stop only for a lane that has a limit.
+  const savable = !blocked && changes.length > 0 && valid && (progress?.configured || grantChanged);
+  const outcome =
+    progress && valid
+      ? roundsOutcomeText(progress, {
+          maximum: grantChanged ? max : undefined,
+          streak: taperChanged ? streak : undefined,
+        })
+      : undefined;
+  const editor = useRef<HTMLDivElement>(null);
+  useCloseOnSuccess(editor, action.done && !refused);
+  const error = action.error ?? refused;
+  return (
+    <>
+      <SchedulingDetails
+        label={name}
+        accessibleLabel={`${name} rounds`}
+        help={`Set how many more ${name} reviews this PR can get.`}
+        onOpen={() => {
+          setEditEpoch((epoch) => epoch + 1);
+          setOpen(true);
+          setRefused(undefined);
+          action.clearNotice();
+        }}
+        onClose={() => setOpen(false)}
+      >
+        <div className="review-rounds-editor" key={editEpoch} ref={editor}>
+          <div>
+            <strong>{name} reviews</strong>
+            <p>{progress ? roundsStatusText(progress, runs) : 'Loading…'}</p>
+          </div>
+          {retained ? (
+            <div className="popup-buttons">
+              <button
+                className="primary"
+                type="button"
+                disabled={action.busy}
+                onClick={() => void action.run(retained)}
+              >
+                {action.busy ? 'Saving…' : 'Try Again'}
+              </button>
+            </div>
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (savable) run(changes);
+              }}
+            >
+              <NumberField
+                label={moreReviewsLabel(progress)}
+                inputMode="numeric"
+                onDoubleClick={selectNumber}
+                min={current.maximum === '0' ? 0 : 1}
+                max={1000}
+                allowEmpty={current.maximum === ''}
+                value={maximum}
+                onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
+                shown={editEpoch > 0}
+              />
+              <details className="fold">
+                <summary>{taperValid ? earlyStopText(streak, min) : 'Stops early'}</summary>
+                <div>
+                  <NumberField
+                    label="Clean reviews in a row"
+                    inputMode="numeric"
+                    onDoubleClick={selectNumber}
+                    min={1}
+                    max={1000}
+                    value={streakText}
+                    onChange={setTaper}
+                    shown={editEpoch > 0}
+                  />
+                  <NumberField
+                    label="But first, at least this many more"
+                    inputMode="numeric"
+                    onDoubleClick={selectNumber}
+                    min={0}
+                    max={1000}
+                    value={minimum}
+                    onChange={(value) => setEdit({ maximum: grant.maximum, minimum: value, edited: 'minimum' })}
+                    shown={editEpoch > 0}
+                  />
+                </div>
+              </details>
+              {outcome && <p role="status">{outcome}</p>}
+              <div className="popup-buttons">
+                {!progress?.closed && (
+                  <button type="button" disabled={blocked} onClick={() => run([{ action: 'close' }])}>
+                    Close {name} Reviews
+                  </button>
+                )}
+                <button className="primary" type="submit" disabled={!savable}>
+                  Save
+                </button>
+              </div>
+            </form>
+          )}
+          {Boolean(refused) && <p>The number of reviews was saved. The early stop wasn’t.</p>}
+          <ActionNotice error={error} />
+        </div>
+      </SchedulingDetails>
+      <RoundSaveStatus
+        name={name}
+        busy={action.busy}
+        error={error}
+        // The row still shows the old limit until its next read arrives.
+        saved={revision !== undefined && revision < savedRevision}
+        dropped={!open && ((Boolean(edit) && grantChanged) || (taper !== undefined && taperChanged))}
+      />
+    </>
+  );
+}
+
+/** Use the existing revision-checked close path with an independent retry receipt for each lane. */
+function CloseReviewRounds({ number, progress }: { number: number; progress?: ReviewRoundProgress[] }) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  const refresh = () => client.invalidateQueries({ queryKey: [...key, 'reviews'] });
+  const close = (channel: RoundChannel) => (revision: number, actionKey: string, signal: AbortSignal) =>
+    session.api.configureReviewRounds(number, channel, revision, { action: 'close' }, actionKey, signal);
+  const hosted = useBrowserAction<number, ReviewRoundReceipt>(
+    `review-close-both-${number}-hosted`,
+    close('hosted'),
+    refresh,
+  );
+  const cli = useBrowserAction<number, ReviewRoundReceipt>(`review-close-both-${number}-cli`, close('cli'), refresh);
+  const states = [
+    progress?.find((item) => item.channel === 'hosted'),
+    progress?.find((item) => item.channel === 'cli'),
+  ];
+  const actions = [hosted, cli];
+  const retries = actions.some((action) => action.locked);
+  const busy = actions.some((action) => action.busy);
+  const closed = states.every((state, i) => state?.closed || actions[i].done);
+  const unavailable = states.some((state) => state?.revision === undefined);
+  const form = useRef<HTMLFormElement>(null);
+  useCloseOnSuccess(
+    form,
+    closed && !busy && actions.some((action) => action.done) && !actions.some((action) => action.error),
+  );
+  return (
+    <SchedulingDetails
+      label="Close"
+      accessibleLabel="Close reviews"
+      help="Close both review lanes. Reviews already running can finish."
+      onOpen={() => actions.forEach((action) => action.clearNotice())}
+    >
+      <form
+        ref={form}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy || (!retries && (closed || unavailable))) return;
+          actions.forEach((action, i) => {
+            const state = states[i];
+            if (action.retained) void action.run(action.retained.input);
+            else if (!retries && !action.done && !state?.closed && state?.revision !== undefined)
+              void action.run(state.revision);
+          });
+        }}
+      >
+        <strong>Close reviews for PR #{number}?</strong>
+        <p>No new Hosted or CLI reviews will start. Reviews already running can finish.</p>
+        <div className="popup-buttons">
+          <button className="primary" type="submit" disabled={busy || (!retries && (closed || unavailable))}>
+            {busy ? 'Closing…' : retries ? 'Retry Exact Close' : closed ? 'Reviews Closed' : 'Close Both Lanes'}
+          </button>
+        </div>
+      </form>
+      {Boolean(hosted.error) && <strong>Hosted</strong>}
+      <ActionNotice error={hosted.error} />
+      {Boolean(cli.error) && <strong>CLI</strong>}
+      <ActionNotice error={cli.error} />
+    </SchedulingDetails>
+  );
+}
+
+/**
+ * GitHub treats Optional checks (UNSTABLE) and Hooks as mergeable now and
+ * refuses to arm auto-merge there, so those states offer Merge. The merge pill
+ * reads the same test, so it says Ready whenever the control offers Merge.
+ */
+export function githubMergeableNow(status: ReviewPullSummary['merge_status']): boolean {
+  return status?.state === 'ready' || status?.reason === 'github_unstable' || status?.reason === 'github_has_hooks';
+}
+/**
+ * Merging waits until the PR's review closes. Auto-merge can be turned on
+ * earlier where GitHub waits for FireController's review check, and off any time.
+ */
+export const reviewsOpenMergeHold = 'Reviews must be closed before using this control.';
+const reviewsOpenNotRequired =
+  'GitHub isn’t known to require FireController’s review check on this PR’s base branch, so auto-merge could merge it before reviews finish.';
+
+type PullMergeControl = {
+  pull: Pick<
+    ReviewPullSummary,
+    'number' | 'state' | 'is_draft' | 'head_sha' | 'base_ref' | 'merge_status' | 'observation'
+  >;
+  reviewClosed: boolean;
+};
+
+function ReviewPullMergeControl({ pull, reviewClosed }: PullMergeControl) {
+  const { session, key } = useWorkspace();
+  const client = useQueryClient();
+  const refresh = () => client.invalidateQueries({ queryKey: [...key, 'reviews'] });
+  const action = useBrowserAction(
+    `pull-merge-${pull.number}`,
+    async (input: PullMergeInput, actionKey, signal) => {
+      try {
+        return await session.api.changePullMerge(pull.number, input, actionKey, signal);
+      } catch (error) {
+        if (!signal.aborted) void refresh();
+        throw error;
+      }
+    },
+    refresh,
+  );
+  const armed = Boolean(pull.merge_status?.auto_merge);
+  const request = pull.merge_status?.merge_request;
+  const pressed = request && `Merge pressed ${exactTime(Date.parse(request.requested_at)) ?? 'earlier'}.`;
+  const rechecking = pull.merge_status?.reason === 'gate_rechecking';
+  const mergeableNow = githubMergeableNow(pull.merge_status) || rechecking;
+  const intent = request?.state === 'waiting' ? 'cancel' : armed ? 'disable' : mergeableNow ? 'merge' : 'enable';
+  const unavailableReason =
+    !action.retained && intent !== 'cancel' && pull.merge_status?.unavailable_action === intent
+      ? {
+          enable: 'GitHub does not allow the configured credential to turn on auto-merge for this PR.',
+          disable: 'GitHub does not allow the configured credential to turn off auto-merge for this PR.',
+          merge: 'GitHub does not allow the configured credential to merge this PR.',
+        }[intent]
+      : undefined;
+  const reason =
+    pull.is_draft && intent === 'enable'
+      ? 'Draft PRs can’t auto-merge.'
+      : !reviewClosed && intent === 'merge'
+        ? reviewsOpenMergeHold
+        : !reviewClosed && intent === 'enable' && !pull.observation?.ci_review_check
+          ? reviewsOpenNotRequired
+          : !/^[0-9a-f]{40}$/u.test(pull.head_sha) || !pull.base_ref
+            ? 'The current PR head or base is unavailable.'
+            : unavailableReason;
+  const label = { cancel: 'Cancel Merge', disable: 'Auto-Merge On', merge: 'Merge', enable: 'Auto-Merge' }[intent];
+  const helpID = useId();
+  const help = {
+    enable: reviewClosed
+      ? 'Let GitHub merge this PR when its requirements are met.'
+      : 'Let GitHub merge this PR once reviews finish and its other requirements are met.',
+    disable: 'Turn off GitHub auto-merge for this PR.',
+    merge: rechecking ? 'Merge this PR once the recheck passes.' : 'Merge this PR on GitHub now.',
+    cancel: 'Don’t merge this PR when the recheck passes.',
+  }[intent];
+  const button = (
+    <button
+      type="button"
+      className="review-priority-toggle review-merge-toggle"
+      aria-pressed={intent === 'enable' || intent === 'disable' ? armed : undefined}
+      aria-describedby={reason ? helpID : undefined}
+      title={reason ? undefined : help}
+      disabled={Boolean(reason) || action.busy}
+      onClick={() =>
+        void action.run(action.retained?.input ?? { action: intent, head_sha: pull.head_sha, base_ref: pull.base_ref })
+      }
+    >
+      {action.busy ? 'Saving…' : action.locked ? 'Retry Action' : label}
+    </button>
+  );
+  return (
+    <>
+      {reason ? (
+        <span
+          className="review-merge-help-anchor"
+          role="group"
+          tabIndex={0}
+          aria-label={label}
+          aria-describedby={helpID}
+          title={reason}
+        >
+          {button}
+          <span id={helpID} className="review-merge-help" role="tooltip">
+            {reason}
+          </span>
+        </span>
+      ) : (
+        button
+      )}
+      {request?.state === 'waiting' && (
+        <p className="review-merge-note" role="status" title={pressed}>
+          Merge is waiting for the recheck, then happens by itself.
+        </p>
+      )}
+      {request?.state === 'dropped' && !action.error && !action.busy && (
+        <p className="review-merge-note" role="status" title={pressed}>
+          {request.message}
+        </p>
+      )}
+      {action.error instanceof ApiError &&
+      !action.error.outcomeUnknown &&
+      (action.error.status === 403 || action.error.code.startsWith('github_merge_')) ? (
+        <p className="notice" role="alert">
+          {action.error.message}
+        </p>
+      ) : (
+        <ActionNotice error={action.error} />
+      )}
+    </>
+  );
+}
+
+/**
+ * The per-card Scheduling block: Priority, Pause Reviews and merge under "Queue",
+ * Close, Hosted and CLI under "Review rounds". Read-only viewers see the
+ * pause state only.
+ */
+export function ReviewPullScheduleBlock({
+  number,
+  title,
+  channels,
+  progress,
+  runCounts,
+  merge,
+}: {
+  number: number;
+  /** The PR title, named with its number in each dialog's header. */
+  title?: string;
+  merge?: PullMergeControl;
+  channels: RoundChannel[];
+  progress?: ReviewRoundProgress[];
+  /** Completed review runs per lane, as shown in its pills. */
+  runCounts?: Partial<Record<RoundChannel, number>>;
+}) {
+  const { session } = useWorkspace();
+  const writer = session.api.browserCapabilities?.allow_writes === true;
+  if (merge?.pull.state === 'merged') return null;
+  // Read-only viewers have no controls; the pause state still shows.
+  if (!writer)
+    return (
+      <section
+        className="review-pull-schedule review-pull-schedule-readonly"
+        aria-label={`Scheduling for PR #${number}`}
+      >
+        <ReviewPullSchedulingControl number={number} />
+      </section>
+    );
+  return (
+    <DialogPull.Provider value={title ? `#${number} ${title}` : `#${number}`}>
+      <section className="review-pull-schedule" aria-label={`Scheduling for PR #${number}`}>
+        <h4 className="review-pull-schedule-title">Scheduling</h4>
+        <div className="review-pull-schedule-box">
+          {/* Subheadings keep each pair together now that the buttons stand apart; a lone pair needs none. */}
+          {channels.length > 0 && <p className="review-pull-schedule-group">Queue</p>}
+          <div className={merge ? 'review-split review-queue-controls' : 'review-split'}>
+            <ReviewPullPriorityControl number={number} />
+            <ReviewPullSchedulingControl number={number} />
+            {merge && <ReviewPullMergeControl {...merge} />}
+          </div>
+          {channels.length > 0 && <p className="review-pull-schedule-group">Review rounds</p>}
+          {channels.length > 0 && (
+            <div className={channels.length === 2 ? 'review-split review-rounds-split' : 'review-split'}>
+              {channels.length === 2 && <CloseReviewRounds number={number} progress={progress} />}
+              {channels.map((channel) => (
+                <ReviewRoundsControl
+                  key={channel}
+                  number={number}
+                  channel={channel}
+                  progress={progress?.find((item) => item.channel === channel)}
+                  runs={runCounts?.[channel]}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+    </DialogPull.Provider>
+  );
+}
+
+// Same breakpoint as the queue-card CSS that stacks the Scheduling column.
+const inCardScheduleQuery = '(max-width: 900px)';
+function subscribeInCardSchedule(change: () => void) {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {};
+  const media = window.matchMedia(inCardScheduleQuery);
+  media.addEventListener('change', change);
+  return () => media.removeEventListener('change', change);
+}
+/** True at 900px or less, where queue cards hold their own Scheduling controls. */
+export function useInCardSchedule() {
+  return useSyncExternalStore(
+    subscribeInCardSchedule,
+    () =>
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia(inCardScheduleQuery).matches,
+    () => false,
+  );
+}

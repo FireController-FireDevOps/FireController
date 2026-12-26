@@ -11,14 +11,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
-type workersInput struct {
+type pageInput struct {
+	IncludeRetired bool   `json:"include_retired,omitempty"`
 	Limit          *int   `json:"limit,omitempty"`
 	Cursor         string `json:"cursor,omitempty"`
-	IncludeRetired bool   `json:"include_retired,omitempty"`
-}
-type pageInput struct {
-	Limit  *int   `json:"limit,omitempty"`
-	Cursor string `json:"cursor,omitempty"`
 }
 type jobsInput struct {
 	Limit    *int   `json:"limit,omitempty"`
@@ -31,26 +27,20 @@ type assignedInput struct {
 	Cursor string `json:"cursor,omitempty"`
 	Status string `json:"status,omitempty"`
 }
-type jobReadInput struct {
-	JobID           string `json:"job_id"`
-	IncludeBlockers bool   `json:"include_blockers,omitempty"`
-}
 type jobInput struct {
 	JobID string `json:"job_id"`
 }
 type historyInput struct {
-	Revision *int64 `json:"revision,omitempty"`
-	JobID    string `json:"job_id"`
-	Limit    *int   `json:"limit,omitempty"`
-	Cursor   string `json:"cursor,omitempty"`
+	JobID  string `json:"job_id"`
+	Limit  *int   `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
 }
 type inboxInput struct {
-	WorkerID       string `json:"worker_id,omitempty"`
 	Limit          *int   `json:"limit,omitempty"`
 	Cursor         string `json:"cursor,omitempty"`
 	Unread         bool   `json:"unread,omitempty"`
-	Unacknowledged bool   `json:"unacknowledged,omitempty"`
-	Attention      bool   `json:"attention,omitempty"`
+	Newest         bool   `json:"newest,omitempty"`
+	Unacknowledged *bool  `json:"unacknowledged,omitempty"`
 }
 type inboxEventsInput struct {
 	Cursor string `json:"cursor"`
@@ -62,54 +52,102 @@ type threadInput struct {
 	Limit          *int   `json:"limit,omitempty"`
 	Cursor         string `json:"cursor,omitempty"`
 }
-
-func invalidArguments() *Diagnostic {
-	return diagnostic("invalid_arguments", "Use only the declared tool fields with valid bounded values and required keys or revisions.", "Check this tool's input schema; the startup binding cannot be overridden.")
+type messageInput struct {
+	MessageID string `json:"message_id"`
 }
 
-// Admit the same bounded encoded job PATCH as the typed parser, plus its
-// tool selectors and key. The previous field-sum estimate omitted fully
-// escaped typed wait text/reason when combined with a brief, progress,
-// and what_changed. Field and combined PATCH validation remain unchanged.
-const maxJobEditArguments = client.JobPatchMaxEncodedBytes + 1024
+func invalidArguments() *Diagnostic {
+	return diagnostic("invalid_arguments", "Use only the declared tool fields with valid bounded values and required keys or revisions.", "Check this tool's input schema and correct the request. No request was sent.")
+}
 
 func parseArguments(name string, data json.RawMessage) (arguments, error) {
-	switch name {
-	case pagePictureTool:
-		return pagePictureArguments(data)
-	case "actions_liveness_read":
-		return actionsDiagnosticArguments(data)
-	case "actions_run_read":
-		return actionsRunDiagnosticArguments(data)
-	case "review_lane_diagnostic", "review_selection_decision_history":
-		return reviewLaneAuditArguments(name, data)
-	case "review_activity_read":
-		return reviewActivityArguments(data)
-	case "review_deferred_list":
-		return reviewDeferredArguments(data)
-	case "actions_job_log_read":
+	if name == "fleet_wake_report" {
+		return fleetWakeReportArguments(data)
+	}
+	if name == "actions_job_log_read" {
 		return actionsJobLogArguments(data)
+	}
+	if name == "actions_run_read" {
+		return actionsRunDiagnosticArguments(data)
+	}
+	if name == "actions_liveness_read" {
+		return actionsDiagnosticArguments(data)
+	}
+	if name == externalHostedSettlementTool {
+		return externalHostedSettlementArguments(data)
+	}
+	if name == "wait_for_reviews" {
+		return reviewWatchArguments(data)
+	}
+	if name == queuePriorityRead || name == queuePrioritySet {
+		return queuePriorityArguments(name, data)
+	}
+	if reviewSchedulingTool(name) {
+		return reviewSchedulingArguments(name, data)
+	}
+	if name == "project_search" {
+		return searchArguments(data)
+	}
+	if projectStatusTool(name) {
+		return projectStatusArguments(name, data)
+	}
+	if name == "review_deferred_list" {
+		return reviewDeferredArguments(data)
+	}
+	if name == workStyleRead || name == workStyleSet {
+		return parseWorkStyle(name, data)
+	}
+	if name == pagePictureTool {
+		return pagePictureArguments(data)
+	}
+	if name == "review_hosted_unread_read" {
+		return hostedUnreadArguments(data)
+	}
+	if name == "review_activity_read" {
+		return reviewActivityArguments(data)
 	}
 	if name == "wait_for_ci" {
 		return ciWatchArguments(data)
+	}
+	if existingManagementTool(name) {
+		var a arguments
+		var err error
+		a.existingManagement, err = parseExistingManagementArguments(name, data)
+		return a, err
+	}
+	if ownerManagementTool(name) {
+		return ownerManagementArguments(name, data)
 	}
 	var args arguments
 	if len(data) == 0 {
 		data = []byte("{}")
 	}
-	bound := 16 << 10
-	if name == "project_search" {
-		bound = maxSearchArguments
+	if name == "inbox_list" || name == "outbox_list" {
+		cleaned, worker, ok := selectedWorkerArguments(data)
+		if !ok {
+			return args, invalidArguments()
+		}
+		data, args.worker = cleaned, worker
 	}
+	if reviewBatchTool(name) {
+		return reviewBatchArguments(name, data)
+	}
+	if subagentTool(name) {
+		return subagentArguments(name, data)
+	}
+	bound := 16 << 10
 	if mutationTool(name) {
 		bound = 256 << 10
 	}
 	if name == "job_update" {
-		// Tool selectors and key sit outside the public PATCH body.
-		bound = maxJobEditArguments
+		// Tool selectors and the key sit outside the public PATCH body.
+		bound = client.JobPatchMaxEncodedBytes + 1024
 	}
-	if name == "review_queue_edit" {
-		bound = (256 << 10) + 1024
+	if name == "job_update" {
+		if len(data) > bound {
+			return args, jobUpdateDiagnostic("job_update", "The encoded patch exceeds its 384 KiB body allowance plus selectors. Brief and progress limits count UTF-8 bytes.")
+		}
+		return jobProgressArguments(name, data)
 	}
 	if len(data) > bound || strictjson.Validate(data) != nil {
 		return args, invalidArguments()
@@ -123,20 +161,25 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 			return args, invalidArguments()
 		}
 	}
-	if name == "review_queue_edit" {
-		return queueEditArguments(data)
-	}
-	if queueChangeTool(name) {
+	if name == "review_queue_add" || name == "review_queue_move" || name == "review_queue_remove" || name == "review_queue_restore" || name == "review_queue_reorder" {
 		return queueChangeArguments(name, data)
 	}
-	if name == "review_start" || name == "review_selection_read" {
-		return reviewRunArguments(name, data)
+	if name == "review_following_read" || name == "review_following_update" {
+		return followingArguments(name, data)
 	}
-	if name == "review_operations_list" {
-		return operationListArguments(data)
+	if name == "review_queue" {
+		options, active, err := reviewActiveQueueArguments(data)
+		args.limit, args.cursor, args.reviewActiveQueue = options.Limit, options.Cursor, active
+		return args, err
 	}
-	if name == "review_operation_control" {
-		return operationControlArguments(data)
+	if name == "job_revision_read" {
+		return jobRevisionArguments(data)
+	}
+	if name == "job_status_read" {
+		return jobStatusArguments(data)
+	}
+	if settingTool(name) {
+		return settingArguments(name, data)
 	}
 	if name == "review_operation_read" {
 		input, err := operationStatusArguments(data)
@@ -152,14 +195,26 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if primaryJobTool(name) {
 		return primaryJobArguments(name, data)
 	}
-	if name == "project_search" {
-		return searchArguments(data)
+	if name == "job_summary_read" || name == "job_summary_set" {
+		return jobSummaryArguments(name, data)
 	}
-	if name == "job_changes_list" {
-		return jobChangesArguments(data)
+	if jobFileTool(name) {
+		return jobFileArguments(name, data)
+	}
+	if jobQuestionTool(name) {
+		return jobQuestionArguments(name, data)
 	}
 	if jobProgressTool(name) {
 		return jobProgressArguments(name, data)
+	}
+	if name == "review_start" || name == "review_selection_read" {
+		return reviewRunArguments(name, data)
+	}
+	if name == "review_rounds_read" || name == "review_rounds_configure" {
+		return roundControlArguments(name, data)
+	}
+	if name == "review_operations_list" {
+		return operationListArguments(data)
 	}
 	if reviewControlTool(name) {
 		return reviewControlArguments(name, data)
@@ -177,16 +232,16 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	case "context", "doctor", "presentation_read":
 		dst = &struct{}{}
 	case "workers_list":
-		dst = new(workersInput)
+		dst = new(pageInput)
 	case "jobs_list":
 		dst = new(jobsInput)
 	case "jobs_assigned":
 		dst = new(assignedInput)
 	case "job_read":
-		dst = new(jobReadInput)
+		dst = new(jobInput)
 	case "job_history":
 		dst = new(historyInput)
-	case "inbox_list":
+	case "inbox_list", "outbox_list":
 		dst = new(inboxInput)
 	case "inbox_snapshot":
 		dst = new(inboxInput)
@@ -194,6 +249,8 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		dst = new(inboxEventsInput)
 	case "inbox_thread":
 		dst = new(threadInput)
+	case "inbox_message_read", "inbox_delivery_read":
+		dst = new(messageInput)
 	default:
 		return args, invalidArguments()
 	}
@@ -201,36 +258,36 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		return args, invalidArguments()
 	}
 	switch v := dst.(type) {
-	case *workersInput:
-		limit, args.cursor, args.includeRetired = v.Limit, v.Cursor, v.IncludeRetired
 	case *pageInput:
+		args.includeRetired = v.IncludeRetired
 		limit, args.cursor = v.Limit, v.Cursor
 	case *jobsInput:
 		limit, args.cursor, args.worker, args.status = v.Limit, v.Cursor, v.WorkerID, v.Status
 	case *assignedInput:
 		limit, args.cursor, args.status = v.Limit, v.Cursor, v.Status
-	case *jobReadInput:
-		args.id, args.includeBlockers = v.JobID, v.IncludeBlockers
+		if _, supplied := fields["status"]; !supplied {
+			args.status = "open"
+		} else if v.Status == "all" {
+			args.status = ""
+		} else if v.Status == "" {
+			return args, invalidArguments()
+		}
 	case *jobInput:
 		args.id = v.JobID
 	case *historyInput:
 		limit, args.cursor, args.id = v.Limit, v.Cursor, v.JobID
-		if v.Revision != nil {
-			if *v.Revision < 1 || v.Limit != nil || fields["cursor"] != nil {
-				return args, invalidArguments()
-			}
-			args.jobRevision = *v.Revision
-		}
 	case *inboxInput:
-		if name != "inbox_list" && (v.WorkerID != "" || fields["attention"] != nil) {
-			return args, invalidArguments()
+		args.newest = v.Newest
+		limit, args.cursor, args.unread, args.unack = v.Limit, v.Cursor, v.Unread, true
+		if v.Unacknowledged != nil {
+			args.unack = *v.Unacknowledged
 		}
-		args.worker, args.attention = v.WorkerID, v.Attention
-		limit, args.cursor, args.unread, args.unack = v.Limit, v.Cursor, v.Unread, v.Unacknowledged
 	case *inboxEventsInput:
 		limit, args.cursor, waitMS = v.Limit, v.Cursor, v.WaitMS
 	case *threadInput:
 		limit, args.cursor, args.id = v.Limit, v.Cursor, v.ConversationID
+	case *messageInput:
+		args.id = v.MessageID
 	}
 	if limit != nil {
 		if *limit < 1 || *limit > 100 {
@@ -257,10 +314,10 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if _, ok := fields["worker_id"]; ok && !validID(args.worker) {
 		return args, invalidArguments()
 	}
-	if _, ok := fields["status"]; ok && !validStatus(args.status) {
+	if _, ok := fields["status"]; ok && !client.ValidJobStatusFilter(args.status) && !(name == "jobs_assigned" && args.status == "") {
 		return args, invalidArguments()
 	}
-	if name == "job_read" || name == "job_history" || name == "inbox_thread" {
+	if name == "job_read" || name == "job_history" || name == "inbox_thread" || name == "inbox_message_read" || name == "inbox_delivery_read" {
 		if !validID(args.id) {
 			return args, invalidArguments()
 		}
@@ -269,14 +326,32 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 }
 
 func mutationTool(name string) bool {
-	if name == "review_start" {
+	if name == "review_finding_correct_fix" {
 		return true
 	}
-	if name == "job_primary_replace" || name == "job_update" || name == "job_checklist_replace" {
+	if name == "review_following_update" || name == externalHostedSettlementTool {
+		return true
+	}
+	if existingManagementWrite(name) {
+		return true
+	}
+	if ownerManagementWrite(name) {
+		return true
+	}
+	if subagentWrite(name) {
+		return true
+	}
+	if reviewBatchTool(name) {
+		return true
+	}
+	if name == "review_queue_add" || name == "review_queue_move" || name == "review_queue_remove" || name == "review_queue_restore" || name == "review_queue_reorder" || name == queuePrioritySet || name == "review_start" || name == "review_rounds_configure" {
+		return true
+	}
+	if name == "job_summary_set" || name == "job_primary_replace" || name == "job_update" || name == "job_checklist_replace" || name == "job_checklist_item_update" || jobQuestionTool(name) || name == jobFileAddTool || name == jobFileRemoveTool {
 		return true
 	}
 	switch name {
-	case "review_checkpoint_publish", "review_checkpoint_recover", "review_finding_route", "review_route_decide", "review_route_fix", "jobs_create", "inbox_send", "inbox_seen", "inbox_ack", "review_finding_decide", "review_finding_fix", "review_source_finalize":
+	case "review_checkpoint_publish", "review_checkpoint_recover", "review_finding_route", "review_route_create", "review_route_decide", "review_route_fix", "jobs_create", "inbox_send", "inbox_seen", "inbox_ack", "inbox_seen_batch", "inbox_ack_batch", "review_finding_decide", "review_finding_fix", "review_finding_operational_fix", "review_source_finalize":
 		return true
 	}
 	return false
@@ -299,11 +374,16 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 	switch name {
 	case "jobs_create":
 		var input struct {
-			Key    string `json:"idempotency_key"`
-			Title  string `json:"title"`
-			Brief  string `json:"brief,omitempty"`
-			Worker string `json:"worker_id,omitempty"`
-			Status string `json:"status,omitempty"`
+			Key      string `json:"idempotency_key"`
+			Title    string `json:"title"`
+			Brief    string `json:"brief,omitempty"`
+			Worker   string `json:"worker_id,omitempty"`
+			Status   string `json:"status,omitempty"`
+			Done     string `json:"done_when,omitempty"`
+			Check    bool   `json:"needs_check,omitempty"`
+			Approved string `json:"approved_work,omitempty"`
+			AskedBy  string `json:"asked_by,omitempty"`
+			Visitors bool   `json:"show_visitors,omitempty"`
 		}
 		if strictjson.Decode(data, &input) != nil {
 			return args, invalidArguments()
@@ -317,50 +397,55 @@ func mutationArguments(name string, data json.RawMessage) (arguments, error) {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
-		args.create = client.CreateJobRequest{Title: input.Title, Brief: input.Brief, WorkerID: input.Worker, Status: input.Status}
+		args.create = client.CreateJobRequest{Title: input.Title, Brief: input.Brief, WorkerID: input.Worker, Status: input.Status, DoneWhen: input.Done, NeedsCheck: input.Check, ApprovedWork: input.Approved, AskedBy: input.AskedBy, ShowVisitors: input.Visitors}
 	case "inbox_send":
 		var input struct {
-			Key       string `json:"idempotency_key"`
-			Recipient string `json:"recipient_worker_id"`
-			Body      string `json:"body"`
-			Reply     string `json:"reply_to_message_id,omitempty"`
+			Key       string  `json:"idempotency_key"`
+			Recipient string  `json:"recipient_worker_id"`
+			Body      string  `json:"body"`
+			Reply     string  `json:"reply_to_message_id,omitempty"`
+			Kind      *string `json:"kind,omitempty"`
 		}
-		if strictjson.Decode(data, &input) != nil || !client.ValidMessageRecipient(input.Recipient) || input.Reply != "" && !validID(input.Reply) || !utf8.ValidString(input.Body) || strings.TrimSpace(input.Body) == "" || len(input.Body) > 16<<10 {
+		if strictjson.Decode(data, &input) != nil || !validID(input.Recipient) || input.Reply != "" && !validID(input.Reply) || !utf8.ValidString(input.Body) || strings.TrimSpace(input.Body) == "" || len(input.Body) > 16<<10 || input.Kind != nil && !client.ValidMessageKind(*input.Kind) {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
 		args.send = client.SendMessageRequest{RecipientWorkerID: input.Recipient, Body: input.Body, ReplyToMessageID: input.Reply}
-	case "inbox_ack":
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(data, &fields) != nil {
+		if input.Kind != nil {
+			args.send.Kind = *input.Kind
+		}
+	case "inbox_seen_batch", "inbox_ack_batch":
+		var input struct {
+			Key     string   `json:"idempotency_key"`
+			IDs     []string `json:"message_ids,omitempty"`
+			Through string   `json:"through_message_id,omitempty"`
+		}
+		if strictjson.Decode(data, &input) != nil || !validKey(input.Key) || (len(input.IDs) == 0) == (input.Through == "") || len(input.IDs) > client.MaxMessageBatch {
 			return args, invalidArguments()
 		}
-		if v, ok := fields["worker_id"]; ok {
-			var id string
-			if json.Unmarshal(v, &id) != nil || !validID(id) {
+		for _, id := range input.IDs {
+			if !validID(id) {
 				return args, invalidArguments()
 			}
 		}
-		var input struct {
-			Key    string `json:"idempotency_key"`
-			ID     string `json:"message_id"`
-			Worker string `json:"worker_id,omitempty"`
-		}
-		if strictjson.Decode(data, &input) != nil || !validKey(input.Key) || !validID(input.ID) || input.Worker != "" && !validID(input.Worker) {
+		if input.Through != "" && !validID(input.Through) {
 			return args, invalidArguments()
 		}
-		args.key, args.id, args.worker = input.Key, input.ID, input.Worker
-		return args, nil
-	case "inbox_seen":
+		args.key, args.messageIDs, args.id = input.Key, input.IDs, input.Through
+	case "inbox_seen", "inbox_ack":
 		var input struct {
-			Key string `json:"idempotency_key"`
-			ID  string `json:"message_id"`
+			Key         string  `json:"idempotency_key"`
+			ID          string  `json:"message_id"`
+			CloseReason *string `json:"close_reason,omitempty"`
 		}
-		if strictjson.Decode(data, &input) != nil || !validID(input.ID) {
+		if strictjson.Decode(data, &input) != nil || !validID(input.ID) || input.CloseReason != nil && (name != "inbox_ack" || !client.ValidCloseReason(*input.CloseReason)) {
 			return args, invalidArguments()
 		}
 		args.key = input.Key
 		args.id = input.ID
+		if input.CloseReason != nil {
+			args.closeReason = strings.TrimSpace(*input.CloseReason)
+		}
 	}
 	if !validKey(args.key) {
 		return args, invalidArguments()
@@ -387,7 +472,8 @@ func toolDefinitions() []definition {
 	limit := map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "description": "Items in this explicit page; omission uses the service default."}
 	cursor := map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "Continuation cursor from this scoped read."}
 	id := map[string]any{"type": "string", "minLength": 1, "maxLength": 128}
-	status := map[string]any{"type": "string", "enum": []string{"active", "parked", "blocked", "completed"}}
+	openStatus := map[string]any{"type": "string", "enum": []string{"active", "parked", "blocked"}}
+	statusFilter := map[string]any{"type": "string", "enum": []string{"active", "parked", "blocked", "completed", "open"}, "description": "Stored status or the list-only open filter, which selects active, blocked and parked jobs in that priority order."}
 	key := map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Explicit printable ASCII idempotency key; retain the same key and request after an unknown outcome. Never generated or automatically retried."}
 	title := map[string]any{"type": "string", "minLength": 1, "maxLength": 240, "description": "Nonblank UTF-8 title, at most 240 bytes after trimming surrounding whitespace."}
 	brief := map[string]any{"type": "string", "maxLength": 32 << 10, "description": "Explicit UTF-8 brief, at most 32 KiB; empty clears it on edit."}
@@ -401,20 +487,25 @@ func toolDefinitions() []definition {
 	}
 	return append([]definition{
 		{"presentation_read", "Read the bound project appearance and metadata watermark explicitly. No ordinary job or inbox call includes settings; no provider work or mutation.", schema(map[string]any{})},
-		{"context", "Inspect the immutable local profile configuration; no service verification or credential read.", schema(map[string]any{})},
-		{"doctor", "Verify the configured service instance, project and worker without provider work.", schema(map[string]any{})},
-		{"workers_list", "Read one compact active-worker page; include_retired explicitly includes retained historical identities.", schema(map[string]any{"limit": limit, "cursor": cursor, "include_retired": map[string]any{"type": "boolean"}})},
-		{"jobs_list", "Read one compact job page with explicit optional worker/status filters.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": status})},
-		{"jobs_assigned", "Read one compact job page assigned to the bound worker; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": status})},
-		{"job_read", "Read explicit full detail and brief for one job; optionally include typed live waits.", schema(map[string]any{"job_id": id, "include_blockers": map[string]any{"type": "boolean"}}, "job_id")},
-		{"job_history", "Read one bounded history page or select an exact retained revision instead of limit/cursor.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor, "revision": map[string]any{"type": "integer", "minimum": 1, "description": "Exact positive signed 64-bit revision as a plain JSON integer (for example, 7; no decimal point or exponent)."}}, "job_id")},
-		{"inbox_list", "Read one compact preview page for the bound worker, or a recipient selected by worker_id, with project read permission and the acting identity unchanged; never mark seen or acknowledged. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "attention": map[string]any{"type": "boolean", "description": "Include recorded structured Controller attention subjects when available, not full Controller notice bodies."}, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
-		{"inbox_snapshot", "Read one bounded compact inbox page and its explicit scoped event cursor; no cursor is saved, no messages are marked seen or acknowledged, and no provider work occurs. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation.", schema(map[string]any{"limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
+		{"context", "Inspect the fixed local binding and running client source revision/state. No service verification or credential read.", schema(map[string]any{})},
+		{"doctor", "Verify the bound identity and check its pause state. Returns instance/project/worker, worker_pause (revision, paused and private reason), the worker's role_brief (who it is and how it works), and running client source revision/state. No provider work or pause changes.", schema(map[string]any{})},
+		{"workers_list", "Read one compact active-worker page in the bound project. include_retired=true explicitly includes active and retired workers; reuse cursors only within that view.", schema(map[string]any{"limit": limit, "cursor": cursor, "include_retired": map[string]any{"type": "boolean", "default": false}})},
+		{"jobs_list", "Read one compact job page with explicit optional worker/status filters. status:completed lists the latest closed first.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": statusFilter})},
+		{"jobs_assigned", "List jobs assigned to the acting worker. Returns one compact page, defaulting to open (active, blocked, parked). Explicit status:all includes completed history; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": map[string]any{"type": "string", "enum": []string{"open", "active", "blocked", "parked", "completed", "all"}, "default": "open", "description": "Defaults to open; all explicitly includes completed jobs."}})},
+		{"job_read", "Read the working context for one job. Returns the full private brief and progress, remaining checklist, and exact-job pending-note previews. created_by and instructions_by (who last changed the brief) say whether that worker is the project's coordinator, another worker or unknown. finish holds done_when with its earlier versions, the result and any check. work says whether anyone is working on it, from FireController's own records. No worker inbox. Continue pending job notes with note_list(job_id,all_workers:true,cursor); discover worker reminders separately with note_list().", schema(map[string]any{"job_id": id}, "job_id")},
+		{"job_history", "Read one explicit bounded full-state history page for a job.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor}, "job_id")},
+		{"outbox_list", "Read sent handoffs for the bound sender with recipients and current seen/acknowledged state. Defaults to pending; explicit unacknowledged:false includes handled history. Read-only, bounded; no recipient impersonation or receipt writes.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
+		{"inbox_list", "List pending inbox messages for a worker. The acting worker’s list starts with a summary of the whole pending inbox and counts open questions separately. historical_import:true marks a sender an administrator supplied in a coordination import, not a native authenticated send; its absence proves nothing. Worker reports clear on a full read by the recipient with write access. Answer open questions by replying or close them as obsolete with a reason. Controller notices carry attention (kind, pull_number, lane, operation_id, evidence_id): use those IDs, not the preview, which may be cut. Set unacknowledged:false for history. Never marks seen or acknowledged.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
+		{"inbox_snapshot", "Read one bounded pending inbox page (unacknowledged by default; explicit false includes history) and its explicit scoped event cursor; no cursor is saved, no messages are marked seen or acknowledged, and no provider work occurs. historical_import:true marks a sender an administrator supplied in a coordination import, not a native authenticated send; its absence proves nothing.", schema(map[string]any{"limit": limit, "cursor": cursor, "unread": map[string]any{"type": "boolean"}, "newest": map[string]any{"type": "boolean", "description": "Optional newest-first insertion order; retain on continuation. Does not mark older pending messages handled."}, "unacknowledged": map[string]any{"type": "boolean", "default": true, "description": "Defaults to true for pending messages. Explicit false includes handled history."}})},
 		{"inbox_events", "Read one bounded incoming-message event page after an explicit cursor, optionally waiting up to 4000 ms. No cursor is saved, no automatic polling or subscription occurs, messages are never marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "Required explicit cursor from a scoped snapshot or replay page."}, "limit": limit, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 4000, "description": "One bounded wait; omission returns immediately."}}, "cursor")},
-		{"inbox_thread", "Read one explicit conversation page with full immutable bodies; no receipt-state change. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
-		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status}, "idempotency_key", "title")},
-		{"inbox_send", "Send an immutable message as the bound worker with an explicit key. reply_to_message_id retains the parent and conversation, not an implied recipient. A fresh role:NAME or job:JOB_ID address chooses the current holder or assignee at commit, including on replies. Use the exact, unambiguous retained worker ID for the same counterpart. Indirect receipts name the resolved worker; exact-key replay preserves the original delivery.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": map[string]any{"type": "string", "minLength": 1, "maxLength": 132, "description": "Exact worker ID, or current role:NAME / job:JOB_ID holder at commit; job identity is at most 128 UTF-8 bytes. For the same counterpart on a reply, use its exact, unambiguous retained worker ID."}, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id}, "idempotency_key", "recipient_worker_id", "body")},
-		{"inbox_seen", "Explicitly mark a message seen as its bound recipient worker using the supplied key.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
-		{"inbox_ack", "Explicitly acknowledge a message, also establishing seen, using the supplied key. Defaults to the bound recipient; an explicit worker_id for another recipient requires project management and keeps the acting identity unchanged.", schema(map[string]any{"worker_id": id, "idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
+		{"inbox_thread", "Read one explicit conversation page. Worker reports on the page become seen for the acting recipient with write access. Questions stay open until answered or closed. historical_import:true marks a sender an administrator supplied in a coordination import, not a native authenticated send; its absence proves nothing.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
+		{"inbox_delivery_read", "Read current recipient seen/acknowledged state for one selected message in the bound project, without its body or another worker inbox. Never changes receipt state.", schema(map[string]any{"message_id": id}, "message_id")},
+		{"inbox_message_read", "Read one selected full message. Worker reports become seen for the acting recipient with write access. Questions stay open until answered or closed. Expand conversation context explicitly when needed.", schema(map[string]any{"message_id": id}, "message_id")},
+		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history. worker_notice in the receipt means the worker is paused or cannot be woken: consider another worker.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": openStatus, "done_when": doneWhenSchema(), "needs_check": needsCheckSchema(), "approved_work": approvedWorkSchema(), "asked_by": askedBySchema(), "show_visitors": showVisitorsSchema()}, "idempotency_key", "title")},
+		{"inbox_send", "Send a report (default) or a question as the bound worker with an explicit key. Reply to the question or a later message in the conversation to answer it. Returns a compact receipt. recipient_worker_id takes a worker ID, role:NAME (the role's current holder, see project_roles_list), coordinator (the worker running the project, when you do not know who handles something) or job:JOB_ID (the job's current assignee); the receipt names the resolved worker. worker_notice in the receipt means the recipient is paused or cannot be woken.", schema(map[string]any{"idempotency_key": key, "recipient_worker_id": id, "body": map[string]any{"type": "string", "minLength": 1, "maxLength": 16 << 10}, "reply_to_message_id": id, "kind": map[string]any{"type": "string", "enum": []string{"report", "question"}, "default": "report"}}, "idempotency_key", "recipient_worker_id", "body")},
+		{"inbox_seen", "Mark a message seen as its bound recipient using the supplied key. A worker report clears from pending. A question stays open.", schema(map[string]any{"idempotency_key": key, "message_id": id}, "idempotency_key", "message_id")},
+		{"inbox_ack_batch", "Acknowledge your messages by message_ids (1 to 500) or through_message_id in delivery order. Open questions are skipped and listed in the receipt. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
+		{"inbox_seen_batch", "Mark your messages seen by message_ids (1 to 500) or through_message_id in delivery order. Open questions are skipped and listed in the receipt. more=true means repeat with a new key.", schema(map[string]any{"idempotency_key": key, "message_ids": map[string]any{"type": "array", "maxItems": 500, "items": id}, "through_message_id": id}, "idempotency_key")},
+		{"inbox_ack", "Acknowledge a report or close an obsolete question as its bound recipient using the supplied key. A question requires a nonblank close_reason of at most 512 UTF-8 bytes. The sender can read the reason in the thread.", schema(map[string]any{"idempotency_key": key, "message_id": id, "close_reason": map[string]any{"type": "string", "minLength": 1, "maxLength": 512}}, "idempotency_key", "message_id")},
 	}, reviewDefinitions()...)
 }

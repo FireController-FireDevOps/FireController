@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 var evidenceHTTPID = regexp.MustCompile(`^review_evidence_[0-9a-f]{32}$`)
@@ -12,25 +14,26 @@ var evidenceHTTPID = regexp.MustCompile(`^review_evidence_[0-9a-f]{32}$`)
 // The HTTP representation keeps provider parser implementation fields private
 // and exposes each source finding's immutable zero-based index explicitly.
 type evidenceResponse struct {
-	ID                    string          `json:"id"`
-	Channel               string          `json:"channel"`
-	ProjectID             string          `json:"project_id"`
-	AttemptID             string          `json:"attempt_id"`
-	OperationID           string          `json:"operation_id"`
-	CapabilityFingerprint string          `json:"capability_fingerprint"`
-	Anchor                Anchor          `json:"anchor"`
-	Capture               captureResponse `json:"capture"`
-	RecordedAt            string          `json:"recorded_at"`
+	Recovery              *EvidenceRecovery `json:"recovery,omitempty"`
+	ID                    string            `json:"id"`
+	Channel               string            `json:"channel"`
+	ProjectID             string            `json:"project_id"`
+	AttemptID             string            `json:"attempt_id"`
+	OperationID           string            `json:"operation_id"`
+	CapabilityFingerprint string            `json:"capability_fingerprint"`
+	Anchor                Anchor            `json:"anchor"`
+	Capture               captureResponse   `json:"capture"`
+	RecordedAt            string            `json:"recorded_at"`
 }
 
 type hostedPublicationResponse struct {
-	SubmittedReview   *HostedSubmittedReviewMetadata `json:"submitted_review,omitempty"`
 	PublicationID     string                         `json:"publication_id"`
 	ProviderAttemptID string                         `json:"provider_attempt_id"`
 	TriggerCommentID  int64                          `json:"trigger_comment_id"`
 	ReviewIDs         []int64                        `json:"review_ids"`
 	ObservedBaseSHA   string                         `json:"observed_base_sha"`
 	StandingSummary   *HostedStandingSummaryMetadata `json:"standing_summary,omitempty"`
+	SubmittedReview   *HostedSubmittedReviewMetadata `json:"submitted_review,omitempty"`
 }
 
 type captureResponse struct {
@@ -82,19 +85,19 @@ func publicEvidence(value ReviewEvidence) evidenceResponse {
 	var hosted *hostedPublicationResponse
 	if h := capture.Hosted; h != nil {
 		hosted = &hostedPublicationResponse{PublicationID: h.PublicationID, ProviderAttemptID: h.ProviderAttemptID, TriggerCommentID: h.TriggerCommentID, ReviewIDs: append([]int64{}, h.ReviewIDs...), ObservedBaseSHA: h.ObservedBaseSHA}
-		if h.SubmittedReview != nil {
-			submitted := *h.SubmittedReview
-			hosted.SubmittedReview = &submitted
-		}
 		if h.StandingSummary != nil {
 			standing := *h.StandingSummary
 			hosted.StandingSummary = &standing
+		}
+		if h.SubmittedReview != nil {
+			submitted := *h.SubmittedReview
+			hosted.SubmittedReview = &submitted
 		}
 	}
 	files := append([]string{}, capture.Review.ReviewedFiles...)
 	findings := make([]sourceFindingResponse, len(capture.Review.Findings))
 	for i, finding := range capture.Review.Findings {
-		findings[i] = sourceFindingResponse{Finding: int64(i), Title: finding.Title, Detail: finding.Detail, Severity: finding.Severity, Path: finding.Path, StartLine: finding.StartLine, EndLine: finding.EndLine}
+		findings[i] = sourceFindingResponse{Finding: int64(i), Title: finding.Title, Detail: finding.Detail, Severity: reviewprovider.ShownSeverity(finding.Severity), Path: finding.Path, StartLine: finding.StartLine, EndLine: finding.EndLine}
 		if capture.Hosted != nil {
 			source := capture.Hosted.Sources[i]
 			findings[i].Source = &source
@@ -102,15 +105,15 @@ func publicEvidence(value ReviewEvidence) evidenceResponse {
 	}
 	return evidenceResponse{
 		ID: value.ID, Channel: channel, ProjectID: value.ProjectID, AttemptID: value.AttemptID, OperationID: value.OperationID,
-		CapabilityFingerprint: value.CapabilityFingerprint, Anchor: value.Anchor, RecordedAt: value.RecordedAt,
+		CapabilityFingerprint: value.CapabilityFingerprint, Anchor: value.Anchor, RecordedAt: value.RecordedAt, Recovery: value.Recovery,
 		Capture: captureResponse{Hosted: hosted, CaptureID: capture.CaptureID, CaptureSHA256: capture.CaptureSHA256, CaptureBytes: capture.CaptureBytes,
 			StartedAt: capture.StartedAt, FinishedAt: capture.FinishedAt, Outcome: capture.Review.Outcome,
 			Complete: capture.Review.Complete, ReportedFindings: capture.Review.ReportedFindings, ReviewedFiles: files, Findings: findings},
 	}
 }
 
-func (e *Engine) evidenceHTTPScope(w http.ResponseWriter, r *http.Request, permission string) (core.Scope, string, bool) {
-	scope, err := e.store.Scope(r, permission)
+func (e *Engine) evidenceHTTPScope(w http.ResponseWriter, r *http.Request) (core.Scope, string, bool) {
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return core.Scope{}, "", false
@@ -128,7 +131,7 @@ func (e *Engine) evidenceHTTPScope(w http.ResponseWriter, r *http.Request, permi
 }
 
 func (e *Engine) readEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "read")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -141,7 +144,7 @@ func (e *Engine) readEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) readAdjudicationHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "read")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -150,11 +153,13 @@ func (e *Engine) readAdjudicationHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	// Frozen severity is private publication metadata, not another agent text field.
+	value.FrozenAcceptedSeverity = nil
 	core.WriteJSON(w, http.StatusOK, value)
 }
 
 func (e *Engine) decideEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -183,7 +188,7 @@ func (e *Engine) decideEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (e *Engine) fixEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}
@@ -210,8 +215,31 @@ func (e *Engine) fixEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, receipt)
 }
 
+func (e *Engine) correctEvidenceFixHTTP(w http.ResponseWriter, r *http.Request) {
+	scope, id, ok := e.evidenceHTTPScope(w, r)
+	if !ok {
+		return
+	}
+	var request FindingFixCorrectionRequest
+	if err := core.ReadJSON(w, r, &request); err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	key, err := core.IdempotencyKey(r, "idempotency_key_required")
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	receipt, err := e.CorrectFinalizedFindingFix(r.Context(), scope, key, id, request)
+	if err != nil {
+		core.WriteError(w, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, receipt)
+}
+
 func (e *Engine) finalizeEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
-	scope, id, ok := e.evidenceHTTPScope(w, r, "write")
+	scope, id, ok := e.evidenceHTTPScope(w, r)
 	if !ok {
 		return
 	}

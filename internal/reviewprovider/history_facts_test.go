@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+const historyReviewRow = `{"id":11,"body":"source\n<script>data</script>","state":"COMMENTED","commit_id":"cccccccccccccccccccccccccccccccccccccccc","user":{"id":7,"login":"reviewer","type":"Bot"},"submitted_at":"2026-10-01T01:02:03.123456789+13:00"}`
+const historyCommentRow = `{"id":12,"pull_request_review_id":11,"in_reply_to_id":10,"body":"reply\nsource","user":{"id":7,"login":"reviewer","type":"Bot"},"path":"internal/a.go","line":5,"start_line":4,"original_line":7,"original_start_line":6,"side":"RIGHT","start_side":"RIGHT","commit_id":"cccccccccccccccccccccccccccccccccccccccc","original_commit_id":"dddddddddddddddddddddddddddddddddddddddd","created_at":"2026-10-01T01:02:03.123456789+13:00","updated_at":"2026-10-02T01:02:03+13:00"}`
+
 type historyFactsCase struct {
 	resource string
 	facts    []byte

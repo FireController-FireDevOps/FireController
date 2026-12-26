@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -17,33 +17,8 @@ import (
 const actionsDiagnosticBytes = 8 << 10
 const actionsDiagnosticBudget = 20 * time.Second
 
-type ActionsDiagnosticRun struct {
-	ID           int64  `json:"id"`
-	CheckSuiteID int64  `json:"check_suite_id"`
-	WorkflowID   int64  `json:"workflow_id"`
-	RunNumber    int64  `json:"run_number"`
-	RunAttempt   int64  `json:"run_attempt"`
-	HeadSHA      string `json:"head_sha"`
-	Event        string `json:"event"`
-	Status       string `json:"status"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-}
-
-type ActionsDiagnostic struct {
-	ProjectID    string                 `json:"project_id"`
-	Repository   string                 `json:"repository"`
-	RepositoryID int64                  `json:"repository_id"`
-	ObservedAt   string                 `json:"observed_at"`
-	AgeHours     int                    `json:"age_hours"`
-	Limit        int                    `json:"limit"`
-	Scanned      int                    `json:"scanned"`
-	Aged         int                    `json:"aged"`
-	Omitted      int                    `json:"omitted"`
-	Capacity     string                 `json:"capacity"`
-	Completeness string                 `json:"completeness"`
-	Runs         []ActionsDiagnosticRun `json:"runs"`
-}
+type ActionsDiagnosticRun = cimodel.ActionsDiagnosticRun
+type ActionsDiagnostic = cimodel.ActionsDiagnostic
 
 type actionsDiagnosticBinding struct {
 	project, repository, capability, fingerprint, account string
@@ -68,49 +43,6 @@ type actionsDiagnosticAnswer struct {
 }
 type actionsDiagnosticReader interface {
 	ObserveActionsLiveness(context.Context, string, int64, time.Duration) (reviewprovider.ActionsLiveness, error)
-}
-
-// BranchCIBinding identifies the selected configuration used by a trusted
-// daemon watched-branch observer. It contains no provider credentials.
-type BranchCIBinding struct {
-	CapabilityID string
-	Revision     int64
-}
-
-func (e *Engine) ReadBranchCIBinding(ctx context.Context, project string) (BranchCIBinding, error) {
-	var binding BranchCIBinding
-	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		binding, err = e.branchCIBinding(ctx, tx, project)
-		return err
-	})
-	return binding, err
-}
-
-// BranchCIBindingCurrent validates the reader's original selector in the same
-// transaction as the branch verdict. A change away and back also invalidates
-// observations made against the earlier configuration revision.
-func (e *Engine) BranchCIBindingCurrent(ctx context.Context, tx *sql.Tx, project string, expected BranchCIBinding) (bool, error) {
-	current, err := e.branchCIBinding(ctx, tx, project)
-	return err == nil && current == expected, err
-}
-
-func (e *Engine) branchCIBinding(ctx context.Context, tx *sql.Tx, project string) (BranchCIBinding, error) {
-	var held bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&held); err != nil {
-		return BranchCIBinding{}, err
-	}
-	if held {
-		return BranchCIBinding{}, actionsDiagnosticUnavailable()
-	}
-	c, revision, err := readConfiguration(ctx, tx, project)
-	if err != nil {
-		return BranchCIBinding{}, err
-	}
-	if e.validateConfiguration(c) != nil {
-		return BranchCIBinding{}, actionsDiagnosticUnavailable()
-	}
-	return BranchCIBinding{CapabilityID: c.CapabilityID, Revision: revision}, nil
 }
 
 func actionsDiagnosticUnavailable() error {
@@ -403,7 +335,7 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 	seen := map[int64]bool{}
 	numbers := map[[2]int64]bool{}
 	for _, run := range facts.Runs {
-		if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID <= 0 || seen[run.ID] || numbers[[2]int64{run.WorkflowID, run.RunNumber}] || !actionsDiagnosticEvent(run.Event) || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || run.RunAttempt <= 0 || !sha.MatchString(run.HeadSHA) || run.Capacity != "unknown" || run.Conclusion != "" || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(facts.ObservedAt) {
+		if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID <= 0 || seen[run.ID] || numbers[[2]int64{run.WorkflowID, run.RunNumber}] || !cimodel.ValidDiagnosticEvent(run.Event) || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || run.RunAttempt <= 0 || !sha.MatchString(run.HeadSHA) || run.Capacity != "unknown" || run.Conclusion != "" || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(facts.ObservedAt) {
 			return ActionsDiagnostic{}, actionsDiagnosticUnavailable()
 		}
 		switch run.Status {
@@ -421,7 +353,12 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 		}
 		if aged {
 			out.Aged++
-			out.Runs = append(out.Runs, ActionsDiagnosticRun{run.ID, run.CheckSuiteID, run.WorkflowID, run.RunNumber, run.RunAttempt, run.HeadSHA, run.Event, run.Status, run.CreatedAt.UTC().Format(time.RFC3339Nano), run.UpdatedAt.UTC().Format(time.RFC3339Nano)})
+			out.Runs = append(out.Runs, ActionsDiagnosticRun{
+				ID: run.ID, CheckSuiteID: run.CheckSuiteID, WorkflowID: run.WorkflowID,
+				RunNumber: run.RunNumber, RunAttempt: run.RunAttempt, HeadSHA: run.HeadSHA,
+				Event: run.Event, Status: run.Status, CreatedAt: run.CreatedAt.UTC().Format(time.RFC3339Nano),
+				UpdatedAt: run.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			})
 		}
 	}
 	sort.Slice(out.Runs, func(i, j int) bool {
@@ -451,19 +388,10 @@ func projectActionsDiagnostic(request *actionsDiagnosticRequest, facts reviewpro
 	}
 }
 
-func actionsDiagnosticEvent(value string) bool {
-	if len(value) == 0 || len(value) > 64 || !utf8.ValidString(value) {
-		return false
-	}
-	for _, r := range value {
-		if r < 0x21 || r == 0x7f {
-			return false
-		}
-	}
-	return true
-}
-
 func actionsDiagnosticProviderFailure(err error) error {
+	if errors.Is(err, reviewprovider.ErrJobLogLineExceedsPageWindow) {
+		return core.Fail("actions_job_log_line_exceeds_page_window", "The log line exceeds the bounded page read. Stop paging: no next offset is available, and this page does not establish what follows.", 422)
+	}
 	reason := "provider_unavailable"
 	var failure *reviewprovider.Error
 	if errors.As(err, &failure) {

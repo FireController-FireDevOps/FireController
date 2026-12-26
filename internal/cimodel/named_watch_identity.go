@@ -1,4 +1,4 @@
-// Package cimodel provides fixed CI identity values without provider, store,
+// Package cimodel provides CI identities and diagnostic replies without provider, store,
 // or transport dependencies.
 package cimodel
 

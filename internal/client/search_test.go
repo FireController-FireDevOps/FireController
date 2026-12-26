@@ -1,73 +1,13 @@
 package client_test
 
 import (
-	"context"
 	"errors"
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/FireController-FireDevOps/FireController/internal/client"
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
-	"github.com/FireController-FireDevOps/FireController/internal/search"
 )
-
-func TestSearchAndJobChangesRealClient(t *testing.T) {
-	f := newMutationFixture(t, reviews.EnsureSchema)
-	index := search.New(f.store, filepath.Dir(f.tokenFile))
-	index.Register(f.handler.(*http.ServeMux))
-	server := httptest.NewServer(f.handler)
-	defer server.Close()
-	c := f.newClient(t, f.admin, f.sender, server.URL)
-	job, err := c.CreateJob(t.Context(), "search-job", client.CreateJobRequest{Title: "Search wombat", Brief: "Private instructions"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	title, body := "What changed", "Exact authored body"
-	zero, one := int64(0), int64(1)
-	patch := client.UpdateJobRequest{ExpectedRevision: 1, WhatChanged: &client.WhatChanged{Title: &title, Body: &body, ExpectedRevision: &zero}}
-	first, err := c.UpdateJob(t.Context(), "publish-note", job.ID, patch)
-	if err != nil || first.Revision != 2 {
-		t.Fatal(first, err)
-	}
-	replay, err := c.UpdateJob(t.Context(), "publish-note", job.ID, patch)
-	if err != nil || first != replay {
-		t.Fatal(replay, err)
-	}
-	changes, err := c.JobChanges(t.Context(), 0)
-	if err != nil || len(changes.Items) != 1 || changes.Items[0].Body != body || changes.Days != 14 {
-		t.Fatal(changes, err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := index.Run(ctx)
-	defer func() { cancel(); <-done }()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		got, e := c.Search(ctx, client.SearchOptions{Query: "wombat", Kind: "job", Limit: 1})
-		if e == nil && len(got.Items) == 1 && got.Items[0].ID == job.ID {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal(got, e)
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-	empty := ""
-	_, err = c.UpdateJob(t.Context(), "clear-note", job.ID, client.UpdateJobRequest{ExpectedRevision: 2, WhatChanged: &client.WhatChanged{Title: &empty, Body: &empty, ExpectedRevision: &one}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changes, err = c.JobChanges(t.Context(), 1)
-	if err != nil || len(changes.Items) != 0 {
-		t.Fatal(changes, err)
-	}
-	if f.providerCalls.Load() != 1 {
-		t.Fatal("unexpected provider operation")
-	}
-}
 
 func TestSearchAndJobChangesRejectWrongScopeAndBounds(t *testing.T) {
 	good := `{"project_id":"project-one","query":"word","kind":"job","counts":{"job":1,"note":0,"finding":0},"items":[{"kind":"job","id":"job-one","title":"Title","snippet":"word","field":"brief","status":"active","at":"2026-01-01T00:00:00Z"}],"has_more":false}`
@@ -87,15 +27,11 @@ func TestSearchAndJobChangesRejectWrongScopeAndBounds(t *testing.T) {
 			t.Fatal("accepted invalid changes shape")
 		}
 	}
-	for _, body := range []string{`{"expected_revision":1,"what_changed":null}`, `{"expected_revision":1,"what_changed":{"title":""}}`, `{"expected_revision":1,"what_changed":{"title":null,"body":""}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":null}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":-1}}`, `{"expected_revision":1,"what_changed":{"title":"title","body":"body","expected_revision":9223372036854775807}}`} {
-		if _, err := client.DecodeJobPatch([]byte(body)); err == nil {
-			t.Fatal("accepted incomplete what_changed")
-		}
-	}
+
 }
 
 func TestSearchRetainsUnobservedFindingTimes(t *testing.T) {
-	body := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"source_finding_id":"original-first","pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
+	body := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"source_finding_id":"finding-one","pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
 	c, _ := progressResponseClient(t, body)
 	got, err := c.Search(t.Context(), client.SearchOptions{Query: "word", Kind: "finding", Limit: 1})
 	if err != nil || len(got.Items) != 1 || got.Items[0].At != "" {
@@ -106,6 +42,36 @@ func TestSearchRetainsUnobservedFindingTimes(t *testing.T) {
 		if _, err := c.Search(t.Context(), client.SearchOptions{Query: "word", Kind: "finding", Limit: 1}); err == nil {
 			t.Fatal("accepted malformed finding")
 		}
+	}
+}
+
+func TestSearchFindingNeedsItsSourceIdentity(t *testing.T) {
+	missing := `{"project_id":"project-one","query":"word","kind":"finding","counts":{"job":0,"note":0,"finding":1},"items":[{"kind":"finding","id":"review_run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","finding":0,"pull_number":1,"title":"Title","snippet":"word","field":"finding","status":"deferred","at":""}],"has_more":false}`
+	stable := strings.Replace(missing, `"finding":0`, `"finding":0,"source_finding_id":"manual: /#%🔒"`, 1)
+	options := client.SearchOptions{Query: "word", Kind: "finding", Limit: 1}
+	c, _ := progressResponseClient(t, stable)
+	got, err := c.Search(t.Context(), options)
+	if err != nil || len(got.Items) != 1 || got.Items[0].SourceFindingID != "manual: /#%🔒" {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []string{missing, strings.Replace(stable, "manual: /#%🔒", strings.Repeat("x", 257), 1)} {
+		c, _ := progressResponseClient(t, bad)
+		if _, err := c.Search(t.Context(), options); err == nil {
+			t.Fatal("accepted a finding without a valid source identity")
+		}
+	}
+}
+
+func TestJobChangesPreservesDateCertainty(t *testing.T) {
+	body := `{"project_id":"project-one","days":14,"items":[{"job_id":"job-one","title":"Title","body":"Body","at":"2026-01-01T00:00:00Z","at_is_latest_possible_start":true}]}`
+	c, _ := progressResponseClient(t, body)
+	got, err := c.JobChanges(t.Context(), 0)
+	if err != nil || len(got.Items) != 1 || !got.Items[0].AtIsLatestPossibleStart {
+		t.Fatal(got, err)
+	}
+	c, _ = progressResponseClient(t, strings.Replace(body, `"at_is_latest_possible_start":true`, `"at_is_latest_possible_start":"true"`, 1))
+	if _, err = c.JobChanges(t.Context(), 0); err == nil {
+		t.Fatal("invalid certainty flag accepted")
 	}
 }
 

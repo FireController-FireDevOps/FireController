@@ -8,8 +8,8 @@ import (
 	"math"
 	"net/http"
 	"regexp"
-	"strconv"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -56,11 +56,6 @@ type checklistEntry struct {
 	Items       []checklistItem `json:"items"`
 	CreatedAt   string          `json:"created_at"`
 }
-type checklistPage struct {
-	Items   []checklistEntry `json:"items"`
-	Cursor  string           `json:"cursor,omitempty"`
-	HasMore bool             `json:"has_more"`
-}
 
 func validChecklistItems(items []checklistItem) bool {
 	if items == nil || len(items) > 100 {
@@ -106,7 +101,7 @@ func readChecklist(ctx context.Context, tx *sql.Tx, project, job string) (int64,
 }
 func getChecklist(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -134,7 +129,7 @@ func getChecklist(store *core.Store) http.HandlerFunc {
 }
 func replaceChecklist(store *core.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "write")
+		scope, err := apiroutes.Authorize(store, r)
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -226,74 +221,14 @@ func replaceChecklist(store *core.Store) http.HandlerFunc {
 	}
 }
 func checklistHistory(store *core.Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		scope, err := store.Scope(r, "read")
-		if err != nil {
-			core.WriteError(w, err)
-			return
+	const query = `SELECT revision,job_revision,actor_id,worker_id,items_json,created_at FROM job_checklist_history WHERE project_id=? AND job_id=?`
+	return jobRecordHistory(store, "job-checklist", "revision", query, func(rows *sql.Rows, item *checklistEntry, _ int64) (int64, error) {
+		var raw string
+		if err := rows.Scan(&item.Revision, &item.JobRevision, &item.ActorID, &item.WorkerID, &raw, &item.CreatedAt); err != nil {
+			return 0, err
 		}
-		if _, err = core.QueryKeys(r, "invalid_query", "limit", "cursor"); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		limit, err := core.PageLimit(r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		jobID := r.PathValue("job_id")
-		filter := "job-checklist:" + scope.ProjectID + ":" + jobID + ":revision-desc"
-		before, err := progressCursor(store, scope, filter, r)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		result := checklistPage{Items: make([]checklistEntry, 0, limit)}
-		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-			if _, err := readJob(ctx, tx, scope.ProjectID, jobID); err != nil {
-				return err
-			}
-			query := `SELECT revision,job_revision,actor_id,worker_id,items_json,created_at FROM job_checklist_history WHERE project_id=? AND job_id=?`
-			args := []any{scope.ProjectID, jobID}
-			if before > 0 {
-				query += ` AND revision<?`
-				args = append(args, before)
-			}
-			query += ` ORDER BY revision DESC LIMIT ?`
-			args = append(args, limit+1)
-			rows, err := tx.QueryContext(ctx, query, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				if len(result.Items) == limit {
-					result.HasMore = true
-					break
-				}
-				var item checklistEntry
-				var raw string
-				if err = rows.Scan(&item.Revision, &item.JobRevision, &item.ActorID, &item.WorkerID, &raw, &item.CreatedAt); err != nil {
-					return err
-				}
-				item.Items, err = decodeChecklistItems(raw)
-				if err != nil {
-					return err
-				}
-				result.Items = append(result.Items, item)
-			}
-			if err = rows.Err(); err != nil {
-				return err
-			}
-			if result.HasMore {
-				result.Cursor = store.Cursor(scope, filter, strconv.FormatInt(result.Items[len(result.Items)-1].Revision, 10))
-			}
-			return nil
-		})
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		writeProgressJSON(w, result, maxProgressHistory)
-	}
+		var err error
+		item.Items, err = decodeChecklistItems(raw)
+		return item.Revision, err
+	})
 }

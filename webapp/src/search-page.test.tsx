@@ -24,10 +24,14 @@ vi.mock('react', async (load) => {
   const react = await load<typeof import('react')>();
   return {
     ...react,
-    useState: <T,>(initial: T) => react.useState(
-      fixture.draft !== undefined && typeof initial === 'string' ? fixture.draft as T :
-      fixture.paging && typeof initial === 'object' && initial !== null && 'trail' in initial ? fixture.paging as T : initial,
-    ),
+    useState: <T,>(initial: T) =>
+      react.useState(
+        fixture.draft !== undefined && typeof initial === 'string'
+          ? (fixture.draft as T)
+          : fixture.paging && typeof initial === 'object' && initial !== null && 'trail' in initial
+            ? ({ ...initial, ...fixture.paging } as T)
+            : initial,
+      ),
   };
 });
 
@@ -46,7 +50,7 @@ const finding: SearchItem = {
   kind: 'finding',
   id: runID,
   finding: 2,
-  source_finding_id: 'original-first',
+  source_finding_id: 'lock',
   title: 'Backup lock is never released',
   snippet: 'Deferred as unlikely',
   field: 'decision',
@@ -69,7 +73,14 @@ const page = (path: string) =>
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={[path]}>
         <WorkspaceContext.Provider
-          value={{ session: { project: { id: 'project_one' } }, key: [], home: '/projects/project_one', fail: vi.fn() } as never}
+          value={
+            {
+              session: { project: { id: 'project_one' } },
+              key: [],
+              home: '/projects/project_one',
+              fail: vi.fn(),
+            } as never
+          }
         >
           <SearchPage />
         </WorkspaceContext.Provider>
@@ -80,7 +91,7 @@ const page = (path: string) =>
 describe('search page', () => {
   beforeEach(() => Object.assign(fixture.query, { data: results(), error: null, isPending: false, isFetching: false }));
 
-  it('marks only unapplied search text as an unsafe read-only filter draft', () => {
+  it('marks search as a canonical draft editor and guards only unapplied text when blurred', () => {
     const path = '/projects/project_one/search?q=backup';
     const form = (html: string) => /<form[^>]*class="search-form"[^>]*>/.exec(html)?.[0];
     try {
@@ -93,7 +104,7 @@ describe('search page', () => {
       ] as const) {
         fixture.draft = draft;
         const html = page(route);
-        expect(form(html)).toContain('data-browser-readonly-filter');
+        expect(form(html)).toContain('data-browser-draft="true"');
         expect(form(html)).toContain(`data-browser-dirty="${dirty}"`);
         expect(html).toContain(`value="${draft}"`);
       }
@@ -105,7 +116,7 @@ describe('search page', () => {
   it('groups the best matches by kind, links each record and offers the rest', () => {
     const html = page('/projects/project_one/search?q=backup');
     expect(html).toContain('href="/projects/project_one/jobs/job_one"');
-    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-source-6f726967696e616c2d6669727374"`);
+    expect(html).toContain(`href="/projects/project_one/reviews/runs/${runID}#finding-source-6c6f636b"`);
     expect(html).toContain('Show all 31');
     expect(html).toContain('<mark>backups</mark>');
     expect(html).toContain('&lt;');
@@ -113,6 +124,15 @@ describe('search page', () => {
     expect(html).toContain('Earlier progress');
     expect(html).not.toContain('aria-label="Notes"');
     expect(html).not.toContain('class="pager"');
+  });
+
+  it('makes new finding links stable with safe source identity encoding', () => {
+    const source_finding_id = 'manual: /#%🔒';
+    fixture.query.data = results({ items: [job, { ...finding, source_finding_id }] });
+    const html = page('/projects/project_one/search?q=backup');
+    expect(html).toContain(
+      `href="/projects/project_one/reviews/runs/${runID}#finding-source-6d616e75616c3a202f2325f09f9492"`,
+    );
   });
 
   it('pages one kind', () => {
@@ -131,24 +151,30 @@ describe('search page', () => {
     expect(page('/projects/project_one/search')).not.toContain('Nothing matches');
   });
 
+  it('does not render retained data from another query or project', () => {
+    fixture.query.data = results({ project_id: 'project_two' });
+    expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
+    fixture.query.data = results({ query: 'other words' });
+    expect(page('/projects/project_one/search?q=backup')).not.toContain('Backup lock is never released');
+  });
+
   it('explains terminal empty pages with positive indexed counts', () => {
     const message = 'No current matches on this page. The indexed count may include records that have changed.';
     const allPath = '/projects/project_one/search?q=backup';
     const kindPath = allPath + '&kind=job';
-    fixture.query.data = results({items: [], has_more: false});
+    fixture.query.data = results({ items: [], has_more: false });
     expect(page(allPath)).toContain(message);
     expect(page(allPath)).not.toContain('Nothing matches these words.');
-    fixture.query.data = results({kind: 'job', items: [], has_more: false});
+    fixture.query.data = results({ kind: 'job', items: [], has_more: false });
     expect(page(kindPath)).toContain(message);
     expect(page(kindPath)).not.toContain('Nothing matches these words.');
   });
 
   it('keeps advancing empty pages pageable and distinct from terminal empty pages', () => {
-    fixture.query.data = results({kind: 'job', items: [], has_more: true, cursor: 'next'});
+    fixture.query.data = results({ kind: 'job', items: [], has_more: true, cursor: 'next' });
     const html = page('/projects/project_one/search?q=backup&kind=job');
     expect(html).not.toContain('No current matches on this page.');
     expect(html).not.toContain('Nothing matches these words.');
-    expect(html).toContain('More available');
     const next = /<button[^>]*aria-label="Next matches"[^>]*>/.exec(html)?.[0];
     expect(next).toBeDefined();
     expect(next).not.toContain('disabled');
@@ -156,13 +182,13 @@ describe('search page', () => {
 
   it('keeps zero-count and mixed current results distinct from terminal stale pages', () => {
     const allPath = '/projects/project_one/search?q=backup';
-    fixture.query.data = results({counts: {job: 0, note: 0, finding: 0}, items: []});
+    fixture.query.data = results({ counts: { job: 0, note: 0, finding: 0 }, items: [] });
     expect(page(allPath)).toContain('Nothing matches these words.');
     expect(page(allPath)).not.toContain('No current matches on this page.');
-    fixture.query.data = results({kind: 'note', items: []});
+    fixture.query.data = results({ kind: 'note', items: [] });
     expect(page(allPath + '&kind=note')).toContain('Nothing matches these words.');
     expect(page(allPath + '&kind=note')).not.toContain('No current matches on this page.');
-    fixture.query.data = results({items: [finding]});
+    fixture.query.data = results({ items: [finding] });
     const mixed = page(allPath);
     expect(mixed).toContain('<mark>Backup</mark><span> lock is never released</span>');
     expect(mixed).not.toContain('No current matches on this page.');
@@ -268,6 +294,14 @@ describe('search words', () => {
     ]);
   });
 
+  it('splits unquoted NEL and BOM with the same word tokenizer as Go', () => {
+    expect(marked('backup release plan', 'backup\u0085plan')).toEqual(['backup', 'plan']);
+    expect(searchTerms('backup\uFEFFplan')).toEqual([
+      { words: ['backup'], phrase: false },
+      { words: ['plan'], phrase: false },
+    ]);
+  });
+
   it('treats punctuation and Unicode separators as independent unquoted words', () => {
     const expected = [
       { words: ['alpha'], phrase: false },
@@ -302,7 +336,11 @@ describe('search words', () => {
     expect(marked('\u1ed9', 'o')).toEqual([]);
     expect(marked('o\u0323\u0302', 'o')).toEqual(['o\u0323\u0302']);
     const text = 'Start caf\u00e9, \u039f\u03a3\u0391 and e\u0301tude.';
-    expect(highlightParts(text, 'cafe \u039f\u03a3 etude').map(part => part.text).join('')).toBe(text);
+    expect(
+      highlightParts(text, 'cafe \u039f\u03a3 etude')
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
   });
 
   it('uses the unicode61 aliases for Greek letters, micro sign and Angstrom sign', () => {
@@ -369,14 +407,39 @@ describe('search words', () => {
     // Simulate the supported Node 22.22/ICU 77 property table even when CI
     // uses Unicode 17. The fallback must not depend on native \p classes.
     const added = [
-      '\u{088f}', '\u{0c5c}', '\u{0cdc}', '\u{a7ce}', '\u{a7d2}', '\u{a7d4}', '\u{a7f1}',
-      '\u{10940}', '\u{10ec5}', '\u{11db0}', '\u{11de0}', '\u{16ea0}', '\u{16eb8}', '\u{16ebb}', '\u{16ed3}',
-      '\u{16ff2}', '\u{187f8}', '\u{18d09}', '\u{18d80}', '\u{1e6c0}', '\u{1e6e0}',
-      '\u{1e6e4}', '\u{1e6e7}', '\u{1e6f0}', '\u{1e6fe}', '\u{2b73a}', '\u{2cea2}', '\u{323b0}', '\u{33479}',
+      '\u{088f}',
+      '\u{0c5c}',
+      '\u{0cdc}',
+      '\u{a7ce}',
+      '\u{a7d2}',
+      '\u{a7d4}',
+      '\u{a7f1}',
+      '\u{10940}',
+      '\u{10ec5}',
+      '\u{11db0}',
+      '\u{11de0}',
+      '\u{16ea0}',
+      '\u{16eb8}',
+      '\u{16ebb}',
+      '\u{16ed3}',
+      '\u{16ff2}',
+      '\u{187f8}',
+      '\u{18d09}',
+      '\u{18d80}',
+      '\u{1e6c0}',
+      '\u{1e6e0}',
+      '\u{1e6e4}',
+      '\u{1e6e7}',
+      '\u{1e6f0}',
+      '\u{1e6fe}',
+      '\u{2b73a}',
+      '\u{2cea2}',
+      '\u{323b0}',
+      '\u{33479}',
     ];
     const missing = new Set(added);
     const nativeTest = RegExp.prototype.test;
-    const unicode16 = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function(this: RegExp, value: string) {
+    const unicode16 = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, value: string) {
       if (this.source === '[\\p{L}\\p{N}\\p{Co}]' && missing.has(value)) return false;
       return nativeTest.call(this, value);
     });
@@ -410,7 +473,11 @@ describe('search words', () => {
     expect(marked(text, '🤔retry')).toEqual(['retry']);
     expect(marked(text, '"retry deploy"')).toEqual(['retry🚀deploy']);
     expect(marked(text, '"deploy retry"')).toEqual([]);
-    expect(highlightParts(text, 'retry').map(part => part.text).join('')).toBe(text);
+    expect(
+      highlightParts(text, 'retry')
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
   });
 
   it('joins overlapping exact phrases without duplicating or omitting source text', () => {
@@ -423,7 +490,11 @@ describe('search words', () => {
     ]);
     expect(marked('a b a b a', '"a b a"')).toEqual(['a b a b a']);
     expect(marked('backup lock', 'backup lock')).toEqual(['backup', 'lock']);
-    expect(highlightParts(text, query).map(part => part.text).join('')).toBe(text);
+    expect(
+      highlightParts(text, query)
+        .map((part) => part.text)
+        .join(''),
+    ).toBe(text);
   });
 
   it('marks whole words, longer words and exact phrases only', () => {
@@ -456,45 +527,55 @@ describe('search request', () => {
       .mockResolvedValueOnce(json(value, status));
     vi.stubGlobal('fetch', fetch);
     await client.connect();
-    const result = await client.search({ query: 'backup', ...(kind ? { kind } : {}), ...(status === 409 ? {cursor: 'expired_cursor'} : {}) });
+    const result = await client.search({
+      query: 'two words',
+      ...(kind ? { kind } : {}),
+      ...(status === 409 ? { cursor: 'expired_cursor' } : {}),
+    });
     return { result, url: String(fetch.mock.calls[2][0]) };
   }
 
   it('retains the exact stale-rank error from the authenticated search request', async () => {
-    await expect(searched({
-      error: {code: 'search_cursor_changed', message: 'Search results changed. Restart the search from the first page.'},
-      request_id: 'request-search',
-    }, 'job', 409)).rejects.toMatchObject({code: 'search_cursor_changed', status: 409});
+    await expect(
+      searched(
+        {
+          error: {
+            code: 'search_cursor_changed',
+            message: 'Search results changed. Restart the search from the first page.',
+          },
+          request_id: 'request-search',
+        },
+        'job',
+        409,
+      ),
+    ).rejects.toMatchObject({ code: 'search_cursor_changed', status: 409 });
   });
 
   it('sends the words and kind, and accepts matching results', async () => {
     const { result, url } = await searched(
-      results({ kind: 'job', items: [job], has_more: true, cursor: 'next' }),
+      results({ query: 'two words', kind: 'job', items: [job], has_more: true, cursor: 'next' }),
       'job',
     );
-    expect(url).toContain('/projects/project_one/search?q=backup&kind=job');
+    expect(url).toContain('/projects/project_one/search?q=two+words&kind=job');
     expect(result.items).toHaveLength(1);
   });
 
-  it('links finding zero without treating it as absent', async () => {
-    const {result} = await searched(results({items: [{...finding, finding: 0}]}));
-    expect(result.items[0].finding).toBe(0);
-    Object.assign(fixture.query, {data: results({items: [{...finding, finding: 0}]}), error: null});
-    expect(page('/projects/project_one/search?q=backup')).toContain('#finding-source-6f726967696e616c2d6669727374');
+  // From #230: finding zero is a real finding, and a finding whose original
+  // time was never observed keeps an empty time rather than an invented one.
+  it('keeps finding zero and an unknown finding time', async () => {
+    const { result } = await searched(results({ query: 'two words', items: [{ ...finding, finding: 0, at: '' }] }));
+    expect(result.items[0]).toMatchObject({ finding: 0, at: '' });
   });
-  it('retains an unknown original finding time without inventing a timestamp', async () => {
-    expect((await searched(results({items:[{...finding,at:''}]}))).result.items[0].at).toBe('');
-  });
+
   it.each([
-    results({ project_id: 'project_two' }),
-    results({ query: 'different' }),
-    results({ counts: {job: -1, note: 0, finding: 1} }),
-    results({ items: [{ ...finding, finding: undefined }] }),
-    results({ items: [{ ...finding, source_finding_id: undefined }] }),
-    results({ items: [{ ...finding, source_finding_id: '' }] }),
-    results({ items: [{ ...finding, pull_number: undefined }] }),
-    results({ counts: {job: 0, note: 0, finding: 1} }),
-    results({ has_more: true }),
+    results({ query: 'two words', project_id: 'project_two' }),
+    results({ query: 'two words', items: [{ ...finding, finding: undefined }] }),
+    results({ query: 'two words', has_more: true }),
+    results({ query: 'wrong words' }),
+    results({ query: 'two words', counts: { job: 0, note: 0, finding: 1 } }),
+    results({ query: 'two words', items: [{ ...finding, id: 'wrong_run' }] }),
+    results({ query: 'two words', items: [{ ...finding, pull_number: 0 }] }),
+    results({ query: 'two words', items: [{ ...job, at: 'not-a-date' }] }),
   ])('refuses results that do not fit the request', async (value) => {
     await expect(searched(value)).rejects.toMatchObject({ code: 'invalid_response' });
   });

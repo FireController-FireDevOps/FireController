@@ -26,7 +26,7 @@ type SearchCounts struct {
 }
 
 // SearchItem is one matching job, note or finding. A finding is identified by
-// its run ID and stable source finding ID; Finding is its observed position.
+// its run ID and source finding ID; an import can change its position, Finding.
 type SearchItem struct {
 	Kind            string `json:"kind"`
 	ID              string `json:"id"`

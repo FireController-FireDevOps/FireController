@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api';
-import { ReviewPullView } from './App';
+import { ReviewPullView } from './review-workspace';
 
 type CapturedQuery = { queryKey: QueryKey; queryFn: (context: { signal: AbortSignal }) => unknown };
 
@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@tanstack/react-query', async (load) => ({
   ...(await load<object>()),
   useQuery: (query: CapturedQuery) => {
-    // The pull view also reads progress and fronts; capture only the pull read.
+    // The pull view also reads progress and nextReviews; capture only the pull read.
     if (query.queryKey.includes('pull')) state.query = query;
     return { isPending: true };
   },

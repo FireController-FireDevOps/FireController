@@ -4,18 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"strconv"
 )
 
 // ValidateSnapshot checks retained logical bindings during operator backup and
 // inspection. Ordinary map reads never scan archives. The caller owns a single
 // read transaction and schema/foreign-key validation.
-const editorialLegacyIndexDDL = `CREATE INDEX project_map_entries_editorial_order ON project_map_entries(project_id,archived,COALESCE(json_extract(state_json,'$.position'),0),id);`
-
 func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
-	if err := validateSectionSchema(ctx, tx); err != nil {
-		return err
-	}
 	rows, err := tx.QueryContext(ctx, `SELECT project_id,id FROM project_map_entries ORDER BY project_id,id`)
 	if err != nil {
 		return err
@@ -86,7 +80,7 @@ func ValidateSnapshot(ctx context.Context, tx *sql.Tx) error {
 	return validateImportSnapshot(ctx, tx)
 }
 func validateEntryHistory(ctx context.Context, tx *sql.Tx, current Entry) error {
-	rows, err := tx.QueryContext(ctx, `SELECT `+entryRevisionColumns+` FROM project_map_entry_history WHERE project_id=? AND entry_id=? ORDER BY revision`, maxProjectMapIDBytes, maxEntryStampBytes, maxEntryBytes, current.ProjectID, current.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT revision,actor_id,CASE WHEN length(CAST(state_json AS BLOB))<=? THEN state_json ELSE NULL END,created_at FROM project_map_entry_history WHERE project_id=? AND entry_id=? ORDER BY revision`, maxEntryBytes, current.ProjectID, current.ID)
 	if err != nil {
 		return err
 	}
@@ -94,23 +88,23 @@ func validateEntryHistory(ctx context.Context, tx *sql.Tx, current Entry) error 
 	var previous Entry
 	var count int64
 	for rows.Next() {
-		var projectedRevision sql.NullInt64
-		var actor, at, raw sql.NullString
-		if err = rows.Scan(&projectedRevision, &actor, &at, &raw); err != nil {
+		var rev int64
+		var actor, at string
+		var raw sql.NullString
+		if err = rows.Scan(&rev, &actor, &raw, &at); err != nil {
 			return err
 		}
-		if !projectedRevision.Valid || !raw.Valid || !actor.Valid || !at.Valid || !validID(actor.String) || len(at.String) > maxEntryStampBytes {
+		if !raw.Valid {
 			return unavailable()
 		}
-		rev := projectedRevision.Int64
 		value, err := decodeEntry(raw.String)
 		if err != nil {
 			return err
 		}
-		if count == current.Revision || rev != count+1 || value.Revision != rev || value.ProjectID != current.ProjectID || value.ID != current.ID || value.Kind != current.Kind || value.CreatedAt != current.CreatedAt || value.UpdatedAt != at.String {
+		if count == current.Revision || rev != count+1 || value.Revision != rev || value.ProjectID != current.ProjectID || value.ID != current.ID || value.Kind != current.Kind || value.CreatedAt != current.CreatedAt || value.UpdatedAt != at || !validID(actor) {
 			return unavailable()
 		}
-		if rev == 1 && value.CreatedAt != at.String || rev > 1 && (!retainsPhases(editable(previous), editable(value)) || equalEditable(editable(previous), editable(value))) {
+		if rev == 1 && value.CreatedAt != at || rev > 1 && (!retainsPhases(editable(previous), editable(value)) || equalEditable(editable(previous), editable(value))) {
 			return unavailable()
 		}
 		previous = value
@@ -172,97 +166,4 @@ func validateJobHistory(ctx context.Context, tx *sql.Tx, project, job string) er
 		return unavailable()
 	}
 	return nil
-}
-
-// The v3 CHECK and expression index are required for restored section writes
-// and bounded editorial reads. Keep their authority with the migration DDL;
-// the backup inventory independently validates columns, keys and foreign keys.
-func validateSectionSchema(ctx context.Context, tx *sql.Tx) error {
-	version, err := readImportSchemaVersion(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if err := ValidateImportLatestOccurrenceCatalog(ctx, tx, version); err != nil {
-		return err
-	}
-	if err := ValidateSectionCatalog(ctx, tx, version); err != nil {
-		return err
-	}
-	if version >= 9 {
-		ok, err := mapSchemaDefinitionMatches(ctx, tx, "project_map_import_source_proofs", "table", ImportSourceProofSchemaSQL())
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return unavailable()
-		}
-	}
-	if version >= 10 {
-		if err := requireImportFirstCaptureTable(ctx, tx); err != nil {
-			return err
-		}
-	}
-	if version >= 11 {
-		return requireImportInitialCaptureTable(ctx, tx)
-	}
-	return nil
-}
-
-// ValidateSectionCatalog checks the version-selected section table and editorial
-// index without scanning retained rows. Inactive-copy activation uses the same
-// catalog proof as snapshot validation before allowing writes.
-func ValidateSectionCatalog(ctx context.Context, q mapSchemaReader, version int) error {
-	if version < 3 {
-		return nil
-	}
-	index := editorialLegacyIndexDDL
-	if version >= 8 {
-		index = editorialIndexDDL
-	}
-	for _, object := range []struct{ name, kind, sql string }{
-		{"project_map_entries", "table", mapEntriesSectionDDL()},
-		{"project_map_entries_editorial_order", "index", index},
-	} {
-		ok, err := mapSchemaDefinitionMatches(ctx, q, object.name, object.kind, object.sql)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return unavailable()
-		}
-	}
-	// The authenticated table DDL declares only its primary key as unique.
-	// A separate unique constraint can reject future writes even when all
-	// retained entries are consistent. Non-unique lookup indexes are harmless.
-	extraUnique, err := mapExtraUnique(ctx, q, "project_map_entries")
-	if err != nil {
-		return err
-	}
-	if extraUnique {
-		return unavailable()
-	}
-	if version >= 12 {
-		extraUnique, err := mapExtraUnique(ctx, q, "project_map_entry_history")
-		if err != nil {
-			return err
-		}
-		if extraUnique {
-			return unavailable()
-		}
-	}
-	return nil
-}
-
-// Preserve the strict retained marker spelling while sharing the version
-// checks between snapshot sections and import inventory.
-func readImportSchemaVersion(ctx context.Context, q mapSchemaReader) (int, error) {
-	var raw string
-	if err := q.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='schema:project_map'`).Scan(&raw); err != nil {
-		return 0, err
-	}
-	version, err := strconv.Atoi(raw)
-	if err != nil || strconv.Itoa(version) != raw || version < 1 || version > 12 {
-		return 0, unavailable()
-	}
-	return version, nil
 }

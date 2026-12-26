@@ -1,38 +1,17 @@
 # The optional page picture service, for a FireController that runs in the same
-# namespace behind a Service named "firecontroller". See docs/page-pictures.md.
-# Set the image and the controller's fixed node hostname, then: kubectl -n firecontroller apply -f page-pictures.kubernetes.yaml
+# namespace and keeps its data in /var/lib/firecontroller/data on its node. See
+# docs/page-pictures.md. Set the image, then:
+# kubectl -n firecontroller apply -f page-pictures.kubernetes.yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: firecontroller-page-pictures
 spec:
+  # A second lock: nothing in, nothing out. The container's first step switches
+  # its network off by itself, also where rules like this one are not enforced.
   podSelector:
     matchLabels: {app: firecontroller-page-pictures}
   policyTypes: [Ingress, Egress]
-  # The pod policy allows the FireController path between pods. It does not
-  # restrict traffic to or from the pod's own node. Independently establish
-  # host isolation as documented before enabling pictures. The init step
-  # below removes the IPv4 default route and flushes current IPv6 addressing;
-  # the operator must independently establish persistent IPv4-only networking.
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels: {app: firecontroller}
-      ports: [{protocol: TCP, port: 8090}]
-  egress:
-    - to:
-        - podSelector:
-            matchLabels: {app: firecontroller}
-      # The container port behind the firecontroller Service, not its port 80.
-      ports: [{protocol: TCP, port: 8080}]
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: firecontroller-page-pictures
-spec:
-  selector: {app: firecontroller-page-pictures}
-  ports: [{name: http, protocol: TCP, port: 8090, targetPort: 8090}]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,21 +27,15 @@ spec:
       labels: {app: firecontroller-page-pictures}
     spec:
       automountServiceAccountToken: false
-      # The route-removing init container cannot reply to off-node clients.
-      # Pin both this Deployment and the controller Deployment to the same
-      # persistent node. Affinity additionally refuses placement before a
-      # matching controller pod exists there.
-      nodeSelector:
-        kubernetes.io/hostname: REPLACE_CONTROLLER_NODE_HOSTNAME
+      # The sockets work only on the controller's own node. Anywhere else this
+      # pod waits, and FireController refuses pictures.
       affinity:
         podAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             - labelSelector:
                 matchLabels: {app: firecontroller}
               topologyKey: kubernetes.io/hostname
-      # Puts the firecontroller Service's address in the environment, so the
-      # browser needs no DNS.
-      enableServiceLinks: true
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -70,10 +43,10 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       initContainers:
         # Ends before the browser starts; nothing after it can change the network.
-        - name: only-firecontroller
+        - name: no-network
           image: localhost/firecontroller-page-pictures@sha256:REPLACE
           imagePullPolicy: IfNotPresent
-          command: ["sh", "/app/tools/pageshot/only-firecontroller.sh"]
+          command: ["sh", "/app/tools/pageshot/no-network.sh"]
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {memory: 64Mi}
@@ -88,17 +61,20 @@ spec:
           image: localhost/firecontroller-page-pictures@sha256:REPLACE
           imagePullPolicy: IfNotPresent
           env:
-            # Pages open on a loopback name that leads straight to FireController
-            # inside the cluster, so no public address or certificate is involved.
+            # Pages open on a loopback name that leads through FireController's
+            # socket, so no public address or certificate is involved.
             - {name: FC_PAGE_PICTURE_ORIGIN, value: "http://127.0.0.1"}
-            - {name: FC_PAGE_PICTURE_CONNECT_TO, value: "$(FIRECONTROLLER_SERVICE_HOST):$(FIRECONTROLLER_SERVICE_PORT)"}
-          ports: [{name: http, containerPort: 8090, protocol: TCP}]
-          readinessProbe:
-            httpGet: {path: /healthz, port: http}
-          livenessProbe:
-            httpGet: {path: /healthz, port: http}
+            - {name: FC_PAGE_PICTURE_SOCKETS, value: /sockets}
+          readinessProbe: &health
+            exec:
+              command:
+                - node
+                - -e
+                - |
+                  require('node:http').get({ socketPath: '/sockets/service.sock', path: '/healthz' }, (r) => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))
             periodSeconds: 30
             timeoutSeconds: 5
+          livenessProbe: *health
           resources:
             requests: {cpu: 10m, memory: 64Mi}
             limits: {cpu: "2", memory: 1Gi}
@@ -106,7 +82,14 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
-          volumeMounts: [{name: tmp, mountPath: /tmp}]
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: sockets, mountPath: /sockets}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 256Mi}
+        # Only this folder of FireController's data, never the rest. FireController
+        # makes it when it starts with "--page-picture-service socket"; until
+        # then the pod waits. Not DirectoryOrCreate: that makes it root's.
+        - name: sockets
+          hostPath: {path: /var/lib/firecontroller/data/page-pictures, type: Directory}

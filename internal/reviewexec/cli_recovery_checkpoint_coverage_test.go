@@ -69,6 +69,33 @@ func TestRecoverInvalidCLIProjectionUpdatesAlreadyPublishedRun(t *testing.T) {
 	}
 }
 
+func TestRecoverInvalidCLIProjectionRollsBackPublishedRunOnAuditFailure(t *testing.T) {
+	f, a, old, input := invalidProjectionFixture(t)
+	mux := http.NewServeMux()
+	reviews.Register(mux, f.store)
+	f.handler = mux
+	if _, err := f.e.PublishEvidence(t.Context(), a.ProjectID, old.ID, cliPublicationPull(old.Anchor.PullNumber)); err != nil {
+		t.Fatal(err)
+	}
+	before := cliPublicationDetail(t, f, old.Anchor.PullNumber, old.ID)
+	if before.Run.Complete || before.Run.Outcome != "uncertain" || len(before.Findings) != 0 {
+		t.Fatal("fixture did not publish an empty uncertain run", before.Run)
+	}
+	if _, err := f.store.DB().Exec(`CREATE TRIGGER reject_recovery_event BEFORE INSERT ON events WHEN NEW.event_type='review.cli_capture_reparsed' BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	state := evidenceState(t, f, a)
+	if _, err := f.e.RecoverInvalidCLIProjection(t.Context(), a.ProjectID, a.ID, a.Revision, input); err == nil {
+		t.Fatal("recovery did not report the audit failure")
+	}
+	after := cliPublicationDetail(t, f, old.Anchor.PullNumber, old.ID)
+	if after.SnapshotID != before.SnapshotID || after.Revision != before.Revision || after.Run.ID != before.Run.ID ||
+		after.Run.Complete || after.Run.Outcome != "uncertain" || len(after.Findings) != 0 ||
+		state != evidenceState(t, f, a) || attemptCount(t, f.store, `SELECT count(*) FROM review_cli_evidence_recovery`) != 0 {
+		t.Fatal("audit failure left a partial projection update", after.Run)
+	}
+}
+
 func TestRetainedCompleteCLIWaitsForTrustedExit(t *testing.T) {
 	f, a, _ := cliPublicationFixture(t, 0, "completed")
 	_, err := f.e.Advance(t.Context(), a.ProjectID, a.ID, a.Revision, "uncertain", "execution_interrupted", "")

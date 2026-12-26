@@ -130,7 +130,7 @@ func (g *GitHub) namedWaitSnapshot(ctx context.Context, p namedWaitRequest) (CIO
 		}
 		// A named watch can select a job that is not itself a required check.
 		// At most one optional attempt is collected, in the opt-in path only.
-		attempt, err := g.CurrentActionsAttempt(ctx, o.Actions.Repository, o.Actions.HeadSHA, run.CheckSuiteID)
+		attempt, err := g.currentActionsAttempt(ctx, o.Actions.Repository, o.Actions.HeadSHA, run.CheckSuiteID, &run)
 		if err != nil {
 			return CIObservation{}, err
 		}

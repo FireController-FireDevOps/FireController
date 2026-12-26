@@ -12,17 +12,15 @@ func TestHostedObserverReadNegotiationDoesNotChangeJournal(t *testing.T) {
 	before := evidenceState(t, f, a)
 	for _, compact := range []bool{false, true} {
 		for _, header := range []string{"", "1"} {
-			r := httptest.NewRequest("GET", "/api/v1/projects/"+attemptProject+"/reviews/operations/"+a.OperationID, nil)
-			r.SetPathValue("project_id", attemptProject)
-			r.SetPathValue("operation_id", a.OperationID)
+			path := "/api/v1/projects/" + attemptProject + "/reviews/operations/" + a.OperationID
+			if compact {
+				path += "/status"
+			}
+			r := httptest.NewRequest("GET", path, nil)
 			r.Header.Set("Authorization", "Bearer "+f.reader)
 			r.Header.Set("X-FC-Hosted-Observer", header)
 			w := httptest.NewRecorder()
-			if compact {
-				f.e.readOperationStatusHTTP(w, r)
-			} else {
-				f.e.readOperationHTTP(w, r)
-			}
+			f.serveReview(w, r)
 			if w.Code != 200 {
 				t.Fatal(w.Code, w.Body.String())
 			}

@@ -10,16 +10,14 @@ import (
 	"time"
 )
 
-// An already-populated cohort cache cannot change the ordinary single-target
-// collector or any of its requests.
-func TestImmutableCommitCacheDoesNotChangeOrdinaryFullRefreshFacts(t *testing.T) {
+// Clear only the baseline immutable cache between collections to model the prior
+// adapter; every mutable endpoint and full collector remains the actual implementation.
+func TestImmutableCommitCachePreservesFullRefreshFacts(t *testing.T) {
 	for _, mode := range []string{"", "fallback", "wrong_app", "move_authority", "move_candidate", "move_results", "move_actions", "move_status_order", "move_empty_merge"} {
 		t.Run(mode, func(t *testing.T) {
 			baseline, cached := newCIObservationFixture(t, mode), newCIObservationFixture(t, mode)
 			for round := 0; round < 2; round++ {
-				cached.g.mergeObjects.put("owner/repo", githubCIMerge{SHA: candidateMerge, Parents: []struct {
-					SHA string `json:"sha,required"`
-				}{{candidateBase}, {candidateHead}}})
+				baseline.g.mergeObjects = immutableMergeCache{}
 				want, wantErr := baseline.g.ObserveCIGate(t.Context(), ciObservationTarget(), "main")
 				got, gotErr := cached.g.ObserveCIGate(t.Context(), ciObservationTarget(), "main")
 				if (wantErr == nil) != (gotErr == nil) {
@@ -38,7 +36,7 @@ func TestImmutableCommitCacheDoesNotChangeOrdinaryFullRefreshFacts(t *testing.T)
 					t.Fatal("mutable witness count changed", path, count, cc[path])
 				}
 			}
-			if mode == "" && (len(bp) != 56 || len(cp) != 56 || bc[candidateCommitPath] != 4 || cc[candidateCommitPath] != 4) {
+			if mode == "" && (len(bp) != 50 || len(cp) != 49 || bc[candidateCommitPath] != 2 || cc[candidateCommitPath] != 1) {
 				t.Fatal(len(bp), len(cp), bc, cc)
 			}
 			t.Logf("mode=%q two-refresh requests %d -> %d; all non-commit witness counts identical", mode, len(bp), len(cp))

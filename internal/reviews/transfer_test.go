@@ -1,6 +1,7 @@
 package reviews
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -110,6 +111,27 @@ func TestReviewTransferMixedProducersAdditiveGrowthAndReplay(t *testing.T) {
 	apply.PreviewSHA256 = preview.PreviewSHA256
 	changed := importHTTP(f, importBase(f)+"/transfer/apply", f.admin, "", "mixed-first", importJSON(t, apply))
 	requireImportResponse(t, changed, 409, "idempotency_conflict")
+}
+
+func TestReviewTransferExactReplaySkipsFreshTimeChecks(t *testing.T) {
+	f := newAPIFixture(t)
+	pull := fullImportRequest().Queue[0]
+	pull.Complete = false
+	_, apply, receipt := transferApplyFor(t, f, transferRequest(0, TransferGroup{Source: "producer-one", Pulls: []PullInput{pull}}), "time-replay")
+	body, err := normalizeTransfer(&apply.Batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := importDatabaseState(t, f)
+	called := false
+	got, err := recordTransfer(context.Background(), f.store, transferTestScope(t, f), "time-replay", apply.Batch, body, []func() error{func() error {
+		called = true
+		return nil
+	}})
+	if err != nil || called || strings.TrimSpace(string(got)) != strings.TrimSpace(receipt) ||
+		!reflect.DeepEqual(before, importDatabaseState(t, f)) {
+		t.Fatalf("exact receipt replay changed state or entered the fresh write: called=%t err=%v", called, err)
+	}
 }
 
 func transferTestScope(t *testing.T, f *apiFixture) core.Scope {

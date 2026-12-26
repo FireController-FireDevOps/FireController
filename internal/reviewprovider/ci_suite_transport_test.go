@@ -194,7 +194,7 @@ func TestSuiteTransportExternalGateAndPrecancel(t *testing.T) {
 	calls := 0
 	g := &GitHub{baseURL: "https://example.test", quota: NewGitHubQuota(), httpClient: &http.Client{Transport: suiteRoundTripper(func(r *http.Request) (*http.Response, error) { calls++; return nil, io.ErrUnexpectedEOF })}}
 	expected := providerError("provider_rate_limited", "existing gate", 429, 60, false)
-	g.readGate = func(context.Context) error { return expected }
+	g.SetReadGate(func(context.Context) error { return expected })
 	_, _, _, err := g.suiteCountPage(t.Context(), nil)
 	if err != expected {
 		t.Fatal(err)

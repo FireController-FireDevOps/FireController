@@ -39,7 +39,7 @@ func decodeReviewIntegerArguments(raw json.RawMessage, target any, integerKeys .
 		return nil, invalidArguments()
 	}
 	for _, key := range integerKeys {
-		if field, present := fields[key]; present {
+		if field, present := fields[key]; present && !bytes.Equal(bytes.TrimSpace(field), []byte("null")) {
 			normalized, err := normalizeIntegerArgument(field)
 			if err != nil {
 				return nil, err

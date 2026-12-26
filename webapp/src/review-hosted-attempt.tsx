@@ -1,6 +1,8 @@
 import { useEffect, useId, useState } from 'react';
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { signalFor, useWorkspace } from './workspace';
+import { retryOverloaded } from './read-retry';
+import { RelativeTime } from './relative-time';
 
 export type HostedAttemptDiagnostic = {
   attempt_id: string;
@@ -35,8 +37,8 @@ export function HostedAttemptObservation({ value }: { value: HostedAttemptDiagno
       </p>
       {value.state === 'check_observed' ? (
         <p>
-          Provider activity was observed for this attempt at{' '}
-          <time dateTime={value.observed_at}>{value.observed_at}</time>. This does not confirm a review result.
+          Provider activity was observed for this attempt <RelativeTime value={value.observed_at} />. This does not
+          confirm a review result.
         </p>
       ) : (
         <p>{copy[value.state]}</p>
@@ -58,7 +60,7 @@ export function hostedAttemptReadOptions(
     enabled,
     gcTime: 0,
     staleTime: Infinity,
-    retry: false,
+    retry: retryOverloaded,
     retryOnMount: false,
     refetchOnMount: false,
     refetchOnReconnect: false,
@@ -91,18 +93,13 @@ function HostedAttemptDetails({
         attempt.head_sha,
       ],
       opening,
-      async (signal) => {
-        const value = await session.api.hostedAttemptDiagnostic(
+      (signal) =>
+        session.api.hostedAttemptDiagnostic(
           number,
           attempt.source_attempt_id,
           attempt.head_sha,
           AbortSignal.any([signalFor(session, signal), session.projectController.signal]),
-        );
-        if (value.state !== 'check_observed') return { ...value, state: value.state };
-        return value.check_observed_at
-          ? { ...value, state: 'check_observed', observed_at: value.check_observed_at }
-          : { ...value, state: 'check_evidence_unavailable' };
-      },
+        ),
       !session.controller.signal.aborted && !session.projectController.signal.aborted,
     ),
   );

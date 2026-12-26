@@ -34,11 +34,6 @@ type Attention struct {
 	CaptureDuplicate bool
 }
 
-// PendingAttentionVisibilitySQL filters inactive Controller attention on pending
-// message reads. The enclosing query must alias inbox_messages as m.
-const PendingAttentionVisibilitySQL = `(m.origin_kind<>'controller' OR NOT EXISTS(
- SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))`
-
 // AttentionObservationIndexSQL bounds the lookup of a retained native source
 // observation by its snapshot identity, independent of unrelated event history.
 const AttentionObservationIndexSQL = `CREATE INDEX inbox_attention_observed_snapshot ON events(project_id,resource_id,revision) WHERE event_type='review.observed'`
@@ -61,28 +56,26 @@ func PublishControllerAttention(ctx context.Context, tx *sql.Tx, scope core.Scop
 	return id, registerAttention(ctx, tx, scope.ProjectID, id, recipient, a, true)
 }
 
-// RecordControllerAttention adds a subject to a durable notice. It uses the
-// original recipient so replay cannot move the projection to a new owner.
-func RecordControllerAttention(ctx context.Context, tx *sql.Tx, project, id string, a Attention) error {
-	if id == "" {
-		return nil
-	}
-	var recipient string
-	if err := tx.QueryRowContext(ctx, `SELECT recipient_worker_id FROM inbox_messages
-		WHERE project_id=? AND id=? AND origin_kind='controller'`, project, id).Scan(&recipient); err != nil {
-		return err
-	}
-	return registerAttention(ctx, tx, project, id, recipient, a, true)
-}
-
 // PublishHealthNotice publishes an instance health notice to one operator in
 // the producer's transaction. A pending notice supersedes the recipient's
 // earlier notices for the same issue, so only the newest stays pending.
 func PublishHealthNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipient, body, issue string, pending bool) (string, error) {
+	return publishHealthNotice(ctx, tx, scope, key, recipient, body, issue, pending, false)
+}
+
+// PublishHealthNoticeOnce is a pending PublishHealthNotice that every health
+// check may repeat: a message already sent under the key is the delivery, even
+// when the condition's own text has changed since. A conflict here would undo
+// everything that check saves (see PublishControllerMessageOnce).
+func PublishHealthNoticeOnce(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipient, body, issue string) (string, error) {
+	return publishHealthNotice(ctx, tx, scope, key, recipient, body, issue, true, true)
+}
+
+func publishHealthNotice(ctx context.Context, tx *sql.Tx, scope core.Scope, key, recipient, body, issue string, pending, once bool) (string, error) {
 	if !cleanID(issue) {
 		return "", core.Fail("validation_failed", "Controller attention subject is invalid.", 400)
 	}
-	id, err := PublishControllerMessage(ctx, tx, scope, key, recipient, body)
+	id, err := publishControllerMessage(ctx, tx, scope, key, recipient, body, once)
 	if err != nil || id == "" {
 		return id, err
 	}
@@ -154,16 +147,6 @@ func rankAttentionSubject(ctx context.Context, tx *sql.Tx, project, recipient st
 	return err
 }
 
-// SupersedeRoundAttention clears an obsolete pending notice even when a
-// recipient's own round change does not send a replacement. History remains.
-func SupersedeRoundAttention(ctx context.Context, tx *sql.Tx, project, recipient string, pull int64, lane string) error {
-	_, err := tx.ExecContext(ctx, `UPDATE inbox_attention AS a SET inactive=1
- WHERE a.project_id=? AND a.pull_number=? AND a.kind=? AND a.lane=? AND a.inactive=0
- AND EXISTS (SELECT 1 FROM inbox_messages m WHERE m.project_id=a.project_id AND m.id=a.message_id AND m.recipient_worker_id=?)`,
-		project, pull, AttentionRounds, lane, recipient)
-	return err
-}
-
 // ResolveOperationAttention closes only the notices that refer to the exact
 // operation whose recovery or external stop the caller has established.
 func ResolveOperationAttention(ctx context.Context, tx *sql.Tx, project, operation string) error {
@@ -186,6 +169,57 @@ func ClosePullAttention(ctx context.Context, tx *sql.Tx, project string, pull in
 	_, err := tx.ExecContext(ctx, `UPDATE inbox_attention SET inactive=1
  WHERE project_id=? AND pull_number=? AND kind IN `+closedPullKinds+` AND inactive=0`, project, pull)
 	return err
+}
+
+// RetireTerminalPullNotices applies ClosePullAttention and the evidence
+// refresh to every PR already verified merged or closed, so notices from
+// before these rules clear once.
+// It is idempotent and runs with the startup schema steps.
+func RetireTerminalPullNotices(ctx context.Context, store *core.Store) error {
+	return store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var reviews int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('review_current_pulls','inbox_attention')`).Scan(&reviews); err != nil || reviews != 2 {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT project_id,pull_number FROM inbox_attention WHERE (kind IN `+closedPullKinds+` OR kind='evidence') AND inactive=0`)
+		if err != nil {
+			return err
+		}
+		type pull struct {
+			project string
+			number  int64
+		}
+		var pulls []pull
+		for rows.Next() {
+			var p pull
+			if err := rows.Scan(&p.project, &p.number); err != nil {
+				rows.Close()
+				return err
+			}
+			pulls = append(pulls, p)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, p := range pulls {
+			terminal, err := VerifiedPullState(ctx, tx, p.project, p.number, "terminal")
+			if err != nil {
+				return err
+			}
+			if terminal {
+				if err := ClosePullAttention(ctx, tx, p.project, p.number); err != nil {
+					return err
+				}
+				// Findings notices on PRs closed unmerged retire too.
+				if err := RefreshPullEvidenceAttention(ctx, tx, p.project, p.number); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func ReopenPullAttention(ctx context.Context, tx *sql.Tx, project string, pull int64) error {
@@ -221,7 +255,9 @@ type ItemAttention struct {
 }
 
 // attachAttention adds each Controller notice's attention subject to a listed page.
-// Rounds subjects are included when the request selects attention_rounds.
+// Rounds notices carry a newer attention kind; strict older clients reject
+// unknown kinds, so they get those notices as plain Controller messages
+// unless the request opts in.
 func attachAttention(ctx context.Context, db queryer, project string, items []inboxItem, rounds bool) error {
 	ids := make([]any, 0, len(items)+1)
 	ids = append(ids, project)

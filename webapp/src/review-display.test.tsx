@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Link } from 'react-router';
-import { ReviewLaneDisplay, ReviewQueuePosition, ReviewRoundPillDisplay, ReviewRowDisplay, ReviewTopologyHint } from './review-display';
+import { ReviewLaneDisplay, ReviewRoundPillDisplay, ReviewRowDisplay } from './review-display';
 
 describe('shared review presentation shells', () => {
   it('renders the normal queue rail/title and supplied facts without inventing a front or observations', () => {
@@ -31,7 +31,7 @@ describe('shared review presentation shells', () => {
     expect(html).toContain('target="_blank" rel="noopener noreferrer"');
     expect(html.indexOf('Supplied facts')).toBeLessThan(html.indexOf('Supplied lanes'));
     expect(html.indexOf('Supplied lanes')).toBeLessThan(html.indexOf('>History</a>'));
-    expect(html).not.toMatch(/review-row-front|CI:|Mergeability:|snapshot_id/u);
+    expect(html).not.toMatch(/CI:|Mergeability:|snapshot_id/u);
   });
   it('can omit the rail without inventing an order or changing the shared body', () => {
     const html = renderToStaticMarkup(
@@ -94,20 +94,5 @@ describe('shared review presentation shells', () => {
     expect(html).toContain('<strong>1/1/0</strong>');
     expect(html).not.toContain('href=');
     expect(html).not.toContain('review-pill-zero');
-  });
-});
-
-describe('retained queue display', () => {
-  it('uses the server position rather than the page index', () => {
-    expect(renderToStaticMarkup(<ReviewQueuePosition position={20} />)).toContain('Position 21');
-    expect(renderToStaticMarkup(<ReviewQueuePosition />)).toBe('');
-  });
-
-  it('does not invent a parent or imply that a retained observation is current', () => {
-    expect(renderToStaticMarkup(<ReviewTopologyHint />)).toBe('');
-    const moved = renderToStaticMarkup(<ReviewTopologyHint parent={35} moved />);
-    expect(moved).toContain('Observed parent: PR #35');
-    expect(moved).toContain('Observed base differs from parent head');
-    expect(renderToStaticMarkup(<ReviewTopologyHint moved />)).toContain('Parent position unavailable');
   });
 });

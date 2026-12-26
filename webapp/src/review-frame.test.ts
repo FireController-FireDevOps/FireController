@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { reviewQueueFrame } from './review-frame';
-import { reviewQueueBadges, type ReviewFronts } from './review-fronts';
+import { type NextReviews } from './next-reviews';
 import { retainedRead } from './retained-read';
 import type { ReviewQueue } from './types';
 
@@ -32,7 +32,7 @@ function queue(snapshot: string): ReviewQueue {
     })),
   };
 }
-function fronts(snapshot: string, number = 1): ReviewFronts {
+function nextReviews(snapshot: string, number = 1): NextReviews {
   return {
     project_id: 'project_one',
     configured: true,
@@ -53,40 +53,35 @@ function fronts(snapshot: string, number = 1): ReviewFronts {
   };
 }
 describe('coherent review presentation', () => {
-  it.each(['queue first', 'fronts first'])('retains a verified front until both reads arrive: %s', (order) => {
-    const before = reviewQueueFrame(queue('old'), fronts('old'))!;
+  it.each(['queue first', 'next reviews first'])('retains a verified next PR until both reads arrive: %s', (order) => {
+    const before = reviewQueueFrame(queue('old'), nextReviews('old'))!;
     const partial =
       order === 'queue first'
-        ? reviewQueueFrame(queue('new'), fronts('old'))
-        : reviewQueueFrame(queue('old'), fronts('new'));
+        ? reviewQueueFrame(queue('new'), nextReviews('old'))
+        : reviewQueueFrame(queue('old'), nextReviews('new'));
     expect(partial).toBeUndefined();
     const displayed = retainedRead('session/project/recent', partial, {
       scope: 'session/project/recent',
       value: before,
     })!;
     expect(displayed).toBe(before);
-    expect(reviewQueueBadges(displayed.queue.items[0], displayed.queue.snapshot_id, displayed.fronts)[0]?.kind).toBe(
-      'front',
-    );
-    const after = reviewQueueFrame(queue('new'), fronts('new'))!;
+    const after = reviewQueueFrame(queue('new'), nextReviews('new'))!;
     expect(retainedRead('session/project/recent', after, { scope: 'session/project/recent', value: before })).toBe(
       after,
     );
-    expect(reviewQueueBadges(after.queue.items[0], after.queue.snapshot_id, after.fronts)[0]?.kind).toBe('front');
   });
-  it('publishes a genuine front change once its matching queue arrives', () => {
-    const changed = reviewQueueFrame(queue('new'), fronts('new', 2))!;
-    expect(reviewQueueBadges(changed.queue.items[0], changed.queue.snapshot_id, changed.fronts)).toEqual([]);
-    expect(reviewQueueBadges(changed.queue.items[1], changed.queue.snapshot_id, changed.fronts)[0]?.kind).toBe('front');
+  it('publishes a genuine next-PR change once its matching queue arrives', () => {
+    const changed = reviewQueueFrame(queue('new'), nextReviews('new', 2))!;
+    expect(changed.nextReviews?.channels[0].queued_priority?.pull_number).toBe(2);
   });
-  it('does not borrow a frame across projects/pages or require fronts for an unconfigured queue', () => {
-    const before = reviewQueueFrame(queue('old'), fronts('old'))!;
+  it('does not borrow a frame across projects/pages or require nextReviews for an unconfigured queue', () => {
+    const before = reviewQueueFrame(queue('old'), nextReviews('old'))!;
     expect(
       retainedRead('other/project/page', undefined, { scope: 'session/project/recent', value: before }),
     ).toBeUndefined();
-    expect(reviewQueueFrame(undefined, fronts('old'))).toBeUndefined();
+    expect(reviewQueueFrame(undefined, nextReviews('old'))).toBeUndefined();
     expect(reviewQueueFrame(queue('new'), undefined)).toBeUndefined();
     const empty = { ...queue('new'), configured: false };
-    expect(reviewQueueFrame(empty)).toEqual({ queue: empty, fronts: undefined });
+    expect(reviewQueueFrame(empty)).toEqual({ queue: empty, nextReviews: undefined });
   });
 });

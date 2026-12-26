@@ -2,8 +2,9 @@ package search
 
 import (
 	"encoding/json"
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 )
 
 // A saved search link must not silently identify a different retained finding.
@@ -50,7 +51,11 @@ func TestRetainedSearchFindingPositionAfterManualReorder(t *testing.T) {
 	if len(newLink) != 1 || newLink[0].ID != old[0].ID || newLink[0].Finding == nil || *newLink[0].Finding != 1 || newLink[0].SourceFindingID != old[0].SourceFindingID {
 		t.Fatalf("refreshed link: %+v", newLink)
 	}
-	if got := second.Findings[*newLink[0].Finding].SourceFindingID; got != old[0].SourceFindingID {
-		t.Fatalf("retained link %s#finding-%d originally identified %q, now %q (same run, new matching position %d)", old[0].ID, *old[0].Finding, "original-first", got, *newLink[0].Finding)
+	// The position now names another finding; the source identity does not.
+	if got := second.Findings[*old[0].Finding].SourceFindingID; got != "original-second" {
+		t.Fatalf("regression fixture did not change the recorded position: %q", got)
+	}
+	if second.Findings[*newLink[0].Finding].SourceFindingID != old[0].SourceFindingID {
+		t.Fatal("retained stable source identity lost")
 	}
 }

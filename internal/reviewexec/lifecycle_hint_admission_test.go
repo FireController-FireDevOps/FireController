@@ -110,26 +110,30 @@ func TestLifecycleWebhookAdmissionPrecedesWatchDemand(t *testing.T) {
 				cancel()
 			} else {
 				for n := range maxPendingWebhookTargets {
-					due := lifecycleDue{}
-					due.hints[lifecycleMetadata].wanted = 1
-					s.due[lifecycleKey{"other", int64(n + 1)}] = due
+					d := lifecycleDue{}
+					d.hints[lifecycleMetadata].wanted = 1
+					s.due[lifecycleKey{"other", int64(n + 1)}] = d
 				}
 			}
 			if err = f.e.HintGitHub(ctx, hint); !lifecycleHintOverloaded(err) {
 				t.Fatal("failed admission accepted", err)
 			}
-			if sub.entries[0].wanted != 0 || sub.entries[0].metadataWanted != 0 {
-				t.Fatal("rejected delivery created watch demand")
+			var want uint64
+			if failure == "capacity" {
+				// Enrollment remains overloaded, but the existing CI-only
+				// watch has a separate bound and keeps its refresh hint.
+				want = 1
+			}
+			if sub.entries[0].wanted != want || sub.entries[0].metadataWanted != 0 {
+				t.Fatalf("unexpected rejected-delivery watch demand: wanted=%d metadata=%d", sub.entries[0].wanted, sub.entries[0].metadataWanted)
 			}
 			if failure == "capacity" {
-				for key := range s.due {
-					s.due[key] = lifecycleDue{}
-				}
+				clear(s.due)
 			}
 			if err = f.e.HintGitHub(t.Context(), hint); err != nil {
 				t.Fatal(err)
 			}
-			if sub.entries[0].wanted != 1 {
+			if sub.entries[0].wanted != want+1 {
 				t.Fatal("retry did not admit exactly one watch hint", sub.entries[0].wanted)
 			}
 		})

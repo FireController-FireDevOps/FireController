@@ -66,20 +66,7 @@ func exactFields(data []byte, t reflect.Type) bool {
 			return false
 		}
 		declared := make(map[string]reflect.Type)
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if !f.IsExported() {
-				continue
-			}
-			name := strings.Split(f.Tag.Get("json"), ",")[0]
-			if name == "-" {
-				continue
-			}
-			if name == "" {
-				name = f.Name
-			}
-			declared[name] = f.Type
-		}
+		declareFields(t, declared)
 		for name, raw := range fields {
 			field, ok := declared[name]
 			if !ok || !exactFields(raw, field) {
@@ -108,6 +95,34 @@ func exactFields(data []byte, t reflect.Type) bool {
 		}
 	}
 	return true
+}
+
+// declareFields lists the JSON names encoding/json reads into t. An embedded
+// struct without a tag adds its own names, and t's direct fields win over them.
+func declareFields(t reflect.Type, declared map[string]reflect.Type) {
+	for _, embedded := range []bool{true, false} {
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			name := strings.Split(f.Tag.Get("json"), ",")[0]
+			inner := f.Type
+			if inner.Kind() == reflect.Pointer {
+				inner = inner.Elem()
+			}
+			if promoted := f.Anonymous && name == "" && inner.Kind() == reflect.Struct; promoted != embedded {
+				continue
+			} else if promoted {
+				declareFields(inner, declared)
+				continue
+			}
+			if !f.IsExported() || name == "-" {
+				continue
+			}
+			if name == "" {
+				name = f.Name
+			}
+			declared[name] = f.Type
+		}
+	}
 }
 
 // Validate checks JSON syntax before this original-escape scan.

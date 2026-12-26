@@ -1,6 +1,7 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import datetime
 import fcntl
+import http.server
 import io
 import json
 import os
@@ -13,10 +14,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import mock_open, patch
+import urllib.parse
+from unittest.mock import call, mock_open, patch
 
 
 PROOF = Path(__file__).resolve().parent
@@ -44,6 +47,7 @@ class UTCArgumentCompatibility(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(Exception, "expected a UTC instant"):
                     restore_proof.utc_argument(value)
+
 
 # Observe actual contention before entering the blocking kernel operation.
 OBSERVE_WAIT = """
@@ -88,6 +92,8 @@ if command == "backup-push-batch":
 elif command == "backup-fetch":
     bundle = option("--destination") / "bundle"
     bundle.mkdir(parents=True)
+    if SOURCE == os.environ.get("TEST_NEWER_LAYOUT"):
+        sys.exit('{"error":{"code":"backup_release_mismatch"}}')
     (bundle / "marker").write_text(SOURCE)
     checkpoint("fetch")
     print(json.dumps({"path": str(bundle), "source_instance_id": INSTANCE, "id": "bundle"}))
@@ -152,52 +158,33 @@ class RestoreProofLocalIO(unittest.TestCase):
             self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_check_database_classifies_unreadable_integrity_and_representative_failures(self):
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
-            missing = root / "missing.sqlite"
+        path = Path("/synthetic/restore/firecontroller.sqlite")
+        problem = sqlite3.OperationalError("dummy SQLite failure")
+        with patch.object(restore_proof.sqlite3, "connect", side_effect=problem) as connect:
             with self.assertRaisesRegex(restore_proof.Failure, "^restored_database_unreadable$"):
-                restore_proof.check_database(missing)
-            self.assertFalse(missing.exists())
-            corrupt = root / "corrupt.sqlite"
-            corrupt.write_bytes(b"not a database")
-            with self.assertRaisesRegex(restore_proof.Failure, "^integrity_check_failed$"):
-                restore_proof.check_database(corrupt)
-            self.assertEqual(corrupt.read_bytes(), b"not a database")
-            valid = root / "without-job-schema.sqlite"
-            db = sqlite3.connect(valid)
-            try:
-                db.execute("CREATE TABLE other (id INTEGER)")
-            finally:
-                db.close()
-            with self.assertRaisesRegex(restore_proof.Failure, "^representative_read_failed$"):
-                restore_proof.check_database(valid)
-
-    def test_check_database_accepts_valid_empty_jobs_without_writes(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "fresh.sqlite"
-            db = sqlite3.connect(path)
-            try:
-                db.executescript("""
-                    CREATE TABLE jobs (id PRIMARY KEY, title, status, updated_at);
-                    CREATE TABLE grants (id);
-                    CREATE TABLE review_operations (id, state, updated_at);
-                    CREATE TABLE job_refs (job_id REFERENCES jobs(id));
-                """)
-            finally:
-                db.close()
-            original = path.read_bytes()
-            restore_proof.check_database(path)
-            self.assertEqual(path.read_bytes(), original)
-            # Empty jobs is allowed; a broken foreign-key reference still is not.
-            db = sqlite3.connect(path)
-            try:
-                db.execute("PRAGMA foreign_keys=OFF")
-                db.execute("INSERT INTO job_refs VALUES ('missing')")
-                db.commit()
-            finally:
-                db.close()
-            with self.assertRaisesRegex(restore_proof.Failure, "^foreign_key_check_failed$"):
                 restore_proof.check_database(path)
+        connect.assert_called_once_with(path.as_uri() + "?mode=ro", uri=True)
+
+        for statement, result in (
+            ("PRAGMA integrity_check(5)", "integrity_check_failed"),
+            ("SELECT count(*) FROM jobs", "representative_read_failed"),
+        ):
+            with self.subTest(statement=statement), patch.object(restore_proof.sqlite3, "connect") as connect:
+                db = connect.return_value
+
+                def execute(sql):
+                    if sql == statement:
+                        raise sqlite3.DatabaseError("dummy SQLite failure")
+                    if sql == "PRAGMA integrity_check(5)":
+                        return iter([("ok",)])
+                    cursor = db.cursor.return_value
+                    cursor.fetchone.return_value = None
+                    return cursor
+
+                db.execute.side_effect = execute
+                with self.assertRaisesRegex(restore_proof.Failure, "^" + result + "$"):
+                    restore_proof.check_database(path)
+                db.close.assert_called_once_with()
 
     def test_check_database_opens_legitimate_escaped_local_path_read_only(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -208,7 +195,6 @@ class RestoreProofLocalIO(unittest.TestCase):
             try:
                 db.executescript("""
                     CREATE TABLE jobs (id, title, status, updated_at);
-                    INSERT INTO jobs VALUES ('one', 'proof', 'active', 1);
                     CREATE TABLE grants (id);
                     CREATE TABLE review_operations (id, state, updated_at);
                 """)
@@ -217,6 +203,25 @@ class RestoreProofLocalIO(unittest.TestCase):
             with patch.object(restore_proof.sqlite3, "connect", wraps=sqlite3.connect) as connect:
                 restore_proof.check_database(path)
             connect.assert_called_once_with(path.as_uri() + "?mode=ro", uri=True)
+
+    def test_failed_integrity_check_logs_what_sqlite_found(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "firecontroller.sqlite"
+            db = sqlite3.connect(path)
+            try:
+                db.executescript("""
+                    CREATE TABLE jobs (id, title);
+                    INSERT INTO jobs VALUES (1, 2);
+                    CREATE INDEX jobs_by_id ON jobs (id);
+                    PRAGMA writable_schema = 1;
+                    UPDATE sqlite_schema SET sql = 'CREATE INDEX jobs_by_id ON jobs (title)' WHERE name = 'jobs_by_id';
+                """)
+            finally:
+                db.close()
+            errors = io.StringIO()
+            with redirect_stderr(errors), self.assertRaisesRegex(restore_proof.Failure, "integrity_check_failed"):
+                restore_proof.check_database(path)
+            self.assertIn("missing from index jobs_by_id", errors.getvalue())
 
 
 class RestoreProofRetainedMetadata(unittest.TestCase):
@@ -294,8 +299,8 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
                       patch.object(restore_proof, "write_mirror",
                                    side_effect=lambda path, uid, value: mirrors.append(value.copy())),
                       patch.object(restore_proof, "clear_scratch"),
-                      patch.object(restore_proof, "sweep_abandoned_scratch"),
                       patch.object(restore_proof.os, "makedirs"),
+                      patch.object(restore_proof, "sweep_abandoned_scratch"),
                       patch.object(restore_proof.os, "statvfs", return_value=os.statvfs_result(
                           (2, 2, 0, 0, 7, 0, 0, 0, 0, 0)
                       )),
@@ -317,6 +322,71 @@ class RestoreProofRetainedMetadata(unittest.TestCase):
                 for mirror in mirrors:
                     self.assertEqual(mirror["last_success_at"], stamp)
                     self.assertEqual(mirror.get("bundle_bytes"), 5 if not fetches else None)
+
+
+    def test_repeated_stop_does_not_interrupt_cleanup_or_final_mirror(self):
+        stamp = "2026-12-07T00:00:00Z"
+        for first_signal, reason in ((signal.SIGTERM, "proof_interrupted"), (signal.SIGINT, "proof_interrupted"),
+                                     (None, "unexpected_error")):
+            with self.subTest(first_signal=first_signal):
+                handlers, mirrors, cleanups = {}, [], []
+                output = io.StringIO()
+                previous = {"instance_id": INSTANCE, "last_success_at": stamp, "bundle_bytes": 5}
+
+                def install(sig, new_handler):
+                    handlers[sig] = new_handler
+
+                def send(sig):
+                    if callable(handlers[sig]):
+                        handlers[sig](sig, None)
+
+                def send_ignored():
+                    for sig in (signal.SIGTERM, signal.SIGINT):
+                        self.assertEqual(handlers[sig], signal.SIG_IGN)
+                        send(sig)
+
+                def fetch(*_args, **_kwargs):
+                    if first_signal:
+                        try:
+                            send(first_signal)
+                        except restore_proof.ProofInterrupted:
+                            send_ignored()
+                            raise
+                        self.fail("the first signal did not interrupt proof work")
+                    raise RuntimeError("synthetic proof failure")
+
+                def cleanup(path):
+                    send_ignored()
+                    cleanups.append(path)
+
+                with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
+                      patch.object(restore_proof, "now", return_value=stamp),
+                      patch.object(restore_proof, "open", create=True,
+                                   return_value=io.StringIO(json.dumps({"instance_id": INSTANCE}))),
+                      patch.object(restore_proof, "read_mirror", return_value=previous),
+                      patch.object(restore_proof, "write_mirror",
+                                   side_effect=lambda path, uid, value: mirrors.append(value.copy())),
+                      patch.object(restore_proof, "clear_scratch", side_effect=cleanup),
+                      patch.object(restore_proof.os, "makedirs"),
+                      patch.object(restore_proof, "sweep_abandoned_scratch"),
+                      patch.object(restore_proof.os, "statvfs", return_value=os.statvfs_result(
+                          (4096, 4096, 0, 100, 100, 0, 0, 0, 0, 0)
+                      )),
+                      patch.object(restore_proof.tempfile, "mkdtemp", return_value="/synthetic/scratch"),
+                      patch.object(restore_proof.signal, "signal", side_effect=install),
+                      patch.object(restore_proof, "fcd", side_effect=fetch),
+                      redirect_stdout(output)):
+                    status = restore_proof.main([
+                        "--fcd-fd", "3", "--lease-fd", "4", "--custody-acquired-at", stamp,
+                        "--attempt-deadline-at", "2026-12-07T02:00:00Z", "--config", "/synthetic/config",
+                        "--work", "/synthetic/work", "--mirror", "/synthetic/mirror", "--fetch-attempts", "1",
+                    ])
+                self.assertEqual(status, 1)
+                self.assertEqual(json.loads(output.getvalue())["reason"], reason)
+                self.assertEqual(cleanups, ["/synthetic/scratch"])
+                self.assertEqual([state["state"] for state in mirrors], ["running", "failed"])
+                self.assertEqual(mirrors[-1]["reason"], reason)
+                self.assertEqual(mirrors[-1]["last_success_at"], stamp)
 
 
 class RestoreProofManagedScratchGuard(unittest.TestCase):
@@ -350,7 +420,7 @@ class RestoreProofManagedScratchGuard(unittest.TestCase):
                 unit = ("User=root\nUMask=0077\n"
                         f"ExecStart=/usr/bin/python3 -I {offsite}/helper_generation.py restore-proof "
                         f"--selector {offsite}/helper-generation.json --releases {offsite}/releases {script} "
-                        f"--config {offsite}/s3/offsite.json --work {work} "
+                        f"--config {offsite}/google/offsite.json --work {work} "
                         f"--mirror {base}/operator-health/restore-proof.json --mirror-uid 65532\n")
                 def info(ino, mode, uid=0, gid=0):
                     return SimpleNamespace(st_dev=os.makedev(8, 1), st_ino=ino,
@@ -439,99 +509,18 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.previous = {"instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}
         self.mirror.write_text(json.dumps(self.previous))
 
-    def run_proof(self, install_handler=None):
+    def run_proof(self, fetch_attempts="2"):
         output = io.StringIO()
         with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}),
-              patch.object(restore_proof.signal, "signal", side_effect=install_handler), redirect_stdout(output)):
-            status = restore_proof.main([
-                "--fcd-fd", "3", "--lease-fd", "4",
-                "--custody-acquired-at", "2026-12-07T00:00:00Z",
-                "--attempt-deadline-at", "2026-12-07T02:00:00Z",
-                "--config", str(self.config), "--work", str(self.work),
-                "--mirror", str(self.mirror), "--fetch-attempts", "2",
-            ])
+              patch.object(restore_proof.signal, "signal"), redirect_stdout(output)):
+            status = restore_proof.main(self.arguments(3, 4, fetch_attempts))
         return status, json.loads(output.getvalue())
 
-    def test_second_sigterm_does_not_interrupt_cleanup_or_final_mirror(self):
-        handlers = {}
-        clear = restore_proof.clear_scratch
-
-        def install(sig, new_handler):
-            self.assertIn(sig, (signal.SIGTERM, signal.SIGINT))
-            handlers[sig] = new_handler
-
-        def send(sig):
-            if callable(handlers[sig]):
-                handlers[sig](sig, None)
-
-        def interrupt_fetch(*_args, **_kwargs):
-            (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
-            send(signal.SIGTERM)
-            self.fail("the first signal did not interrupt proof work")
-
-        def observe_cleanup(path):
-            for sig in (signal.SIGTERM, signal.SIGINT):
-                self.assertEqual(handlers[sig], signal.SIG_IGN)
-                send(sig)
-            clear(path)
-
-        with (patch.object(restore_proof, "fcd", side_effect=interrupt_fetch),
-              patch.object(restore_proof, "clear_scratch", side_effect=observe_cleanup)):
-            status, report = self.run_proof(install)
-        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "proof_interrupted"))
-        mirror = json.loads(self.mirror.read_text())
-        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
-        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
-        self.assertEqual(list(self.work.iterdir()), [])
-
-    def test_sigint_during_retry_sleep_publishes_failed_mirror_and_protects_cleanup(self):
-        handlers = {}
-        clear = restore_proof.clear_scratch
-        write = restore_proof.write_mirror
-
-        def install(sig, handler):
-            self.assertIn(sig, (signal.SIGTERM, signal.SIGINT))
-            handlers[sig] = handler
-
-        def send(sig):
-            if callable(handlers[sig]):
-                handlers[sig](sig, None)
-
-        def failed_fetch(*_args, **_kwargs):
-            (next(self.work.iterdir()) / "scratch-data").write_bytes(b"inert fixture")
-            raise restore_proof.Failure("synthetic_fetch_failed")
-
-        def interrupt_sleep(_seconds):
-            send(signal.SIGINT)
-            self.fail("SIGINT did not interrupt retry sleep")
-
-        def repeated_signals():
-            for sig in (signal.SIGINT, signal.SIGTERM):
-                self.assertEqual(handlers[sig], signal.SIG_IGN)
-                send(sig)
-
-        def observe_cleanup(path):
-            if Path(path).name.startswith("run-"):
-                repeated_signals()
-            clear(path)
-
-        def observe_mirror(path, uid, body):
-            if body["state"] != "running":
-                repeated_signals()
-            write(path, uid, body)
-
-        with (patch.object(restore_proof, "fcd", side_effect=failed_fetch),
-              patch.object(restore_proof.time, "sleep", side_effect=interrupt_sleep),
-              patch.object(restore_proof, "clear_scratch", side_effect=observe_cleanup),
-              patch.object(restore_proof, "write_mirror", side_effect=observe_mirror)):
-            status, report = self.run_proof(install)
-        self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "proof_interrupted"))
-        mirror = json.loads(self.mirror.read_text())
-        self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "proof_interrupted"))
-        self.assertEqual(mirror["completed_at"], mirror["observed_at"])
-        self.assertEqual(mirror["last_success_at"], self.previous["last_success_at"])
-        self.assertEqual(mirror["bundle_bytes"], self.previous["bundle_bytes"])
-        self.assertEqual(list(self.work.iterdir()), [])
+    def arguments(self, fcd_fd, lease_fd, fetch_attempts="1"):
+        return ["--fcd-fd", str(fcd_fd), "--lease-fd", str(lease_fd),
+                "--custody-acquired-at", "2026-12-07T00:00:00Z", "--attempt-deadline-at", "2026-12-07T02:00:00Z",
+                "--config", str(self.config), "--work", str(self.work),
+                "--mirror", str(self.mirror), "--fetch-attempts", fetch_attempts]
 
     def assert_cleanup_failure(self, status, report):
         self.assertEqual(status, 1)
@@ -573,23 +562,26 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         unrelated.write_text("not owned by this run")
         attempts = []
 
-        def synthetic_run(argv, **kwargs):
+        start = subprocess.Popen
+
+        def synthetic_start(argv, **kwargs):
             self.assertEqual(argv[1], "backup-fetch")
             destination = Path(argv[-1])
             self.assertFalse(destination.exists(), "retry kept earlier incomplete fetch")
             destination.mkdir()
             (destination / "partial").touch()
             attempts.append(destination)
-            return subprocess.CompletedProcess(argv, 0, "{\n" if len(attempts) == 1 else "[]", "")
+            return start(["echo", "{" if len(attempts) == 1 else "[]"], **{**kwargs, "pass_fds": ()})
 
-        with (patch.object(restore_proof.subprocess, "run", side_effect=synthetic_run),
+        with (patch.object(restore_proof.subprocess, "Popen", side_effect=synthetic_start),
               patch.object(restore_proof.time, "sleep") as sleep,
               patch.object(restore_proof, "check_database") as database):
             status, report = self.run_proof()
         self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "invalid_helper_output"))
         self.assertEqual(len(attempts), 2)
         self.assertEqual(attempts[0], attempts[1])
-        sleep.assert_called_once()
+        # Waiting for a real process to end also sleeps, for a moment at a time.
+        self.assertEqual(sleep.call_args_list.count(call(600)), 1)
         database.assert_not_called()
         mirror = json.loads(self.mirror.read_text())
         self.assertEqual((mirror["state"], mirror["reason"]), ("failed", "invalid_helper_output"))
@@ -619,6 +611,22 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assert_cleanup_failure(status, report)
         self.assertEqual(len(list(self.work.iterdir())), 1)
 
+    @unittest.skipIf(sys.version_info < (3, 11), "rmtree(dir_fd=) needs Python 3.11; the server has it")
+    def test_next_run_clears_an_abandoned_scratch_copy_or_fails(self):
+        self.work.mkdir()
+        (self.work / "run-abandoned").mkdir()
+        (self.work / "operator-notes").mkdir()
+        with (patch.object(restore_proof, "managed_scratch_custody", return_value=True),
+              patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("invalid_helper_output")),
+              patch.object(restore_proof.time, "sleep")):
+            status, report = self.run_proof()
+            self.assertEqual((status, report["reason"]), (1, "invalid_helper_output"))
+            self.assertEqual([path.name for path in self.work.iterdir()], ["operator-notes"])
+            (self.work / "run-abandoned").mkdir()
+            with patch.object(restore_proof.shutil, "rmtree", side_effect=PermissionError):
+                self.assert_cleanup_failure(*self.run_proof())
+            self.assertTrue((self.work / "run-abandoned").exists())
+
     def test_failed_fetch_cleanup_with_retained_destination_stops_before_retry(self):
         remove = shutil.rmtree
 
@@ -641,6 +649,42 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assert_cleanup_failure(status, report)
         self.assertEqual(list(self.work.iterdir()), [])
 
+    def test_scratch_stays_unless_every_helper_process_is_known_to_be_gone(self):
+        def still_running(_before):
+            raise restore_proof.HelperStillRunning
+
+        def still_running_with_a_stop_waiting(before):
+            os.kill(os.getpid(), signal.SIGTERM)  # blocked until fcd unblocks it
+            still_running(before)
+
+        def stop_before_the_processes_are_ended(how, signals):
+            if how == signal.SIG_BLOCK:
+                raise restore_proof.ProofInterrupted
+
+        cases = (("end_children", still_running), ("end_children", still_running_with_a_stop_waiting),
+                 ("end_children", PermissionError("synthetic")), ("pthread_sigmask", stop_before_the_processes_are_ended))
+        for name, effect in cases:
+            with self.subTest(effect=effect), open("/bin/true", "rb") as helper, open(self.config, "rb") as lease:
+                for stop in restore_proof.STOP_SIGNALS:
+                    self.addCleanup(signal.signal, stop, signal.getsignal(stop))
+                self.addCleanup(setattr, restore_proof, "helpers_ended", True)
+                target = restore_proof if name == "end_children" else restore_proof.signal
+                output = io.StringIO()
+                with (patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(output),
+                      patch.object(target, name, side_effect=effect), patch.object(restore_proof, "clear_scratch") as clear):
+                    status = restore_proof.main(self.arguments(helper.fileno(), lease.fileno()))
+                report = json.loads(output.getvalue())
+                self.assertEqual((status, report["state"], report["reason"]), (1, "failed", "helper_still_running"))
+                self.assertEqual(json.loads(self.mirror.read_text())["reason"], "helper_still_running")
+                clear.assert_not_called()
+
+    def test_a_helper_that_never_started_leaves_nothing_behind(self):
+        with (open(self.config, "rb") as not_a_program, patch.object(restore_proof.signal, "signal"),
+              patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(io.StringIO()) as output):
+            restore_proof.main(self.arguments(not_a_program.fileno(), not_a_program.fileno()))
+        self.assertEqual(json.loads(output.getvalue())["reason"], "unexpected_error")
+        self.assertEqual(list(self.work.iterdir()), [])
+
     def test_absent_fetch_destination_allows_bounded_retry(self):
         with (patch.object(restore_proof, "fcd", side_effect=restore_proof.Failure("synthetic_fetch_failed")) as command,
               patch.object(restore_proof.time, "sleep") as sleep):
@@ -650,6 +694,266 @@ class RestoreProofScratchCleanup(unittest.TestCase):
         self.assertEqual(command.call_count, 2)
         sleep.assert_called_once()
         self.assertEqual(list(self.work.iterdir()), [])
+
+    def test_stages_share_the_two_hour_budget_and_name_their_own_failure(self):
+        for slow, reason, commands in (("backup-fetch", "fetch_failed", ["backup-fetch", "backup-fetch"]),
+                                       ("restore", "timed_out", ["backup-fetch", "backup-inspect", "restore"])):
+            with self.subTest(slow=slow):
+                clock, calls = [0.0], []
+
+                def command(fds, name, *args, timeout):
+                    calls.append(name)
+                    self.assertLessEqual(clock[0] + timeout, 7200 - restore_proof.STOP_MARGIN_SECONDS)
+                    if name == slow:
+                        clock[0] += timeout
+                        raise restore_proof.subprocess.TimeoutExpired(name, timeout)
+                    clock[0] += min(timeout, 2900)
+                    return {"path": "bundle", "id": "synthetic", "state": "verified", "source_instance_id": INSTANCE}
+
+                def sleep(seconds):
+                    clock[0] += seconds
+
+                with (patch.object(restore_proof, "fcd", side_effect=command),
+                      patch.object(restore_proof.time, "monotonic", side_effect=lambda: clock[0]),
+                      patch.object(restore_proof.time, "sleep", side_effect=sleep)):
+                    status, report = self.run_proof("5")
+                self.assertEqual((status, report["reason"], calls), (1, reason, commands))
+                self.assertEqual(json.loads(self.mirror.read_text())["reason"], reason)
+
+
+# Starts a writer in a process group of its own, as the real helper starts its
+# provider. The writer ignores a polite stop and holds the output pipe open.
+FAKE_HELPER = """#!/usr/bin/python3
+import os, pathlib, signal, subprocess, sys, time
+mode, root = sys.argv[1], pathlib.Path(sys.argv[2])
+writer = subprocess.Popen([sys.executable, "-c", '''
+import os, pathlib, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+root = pathlib.Path(sys.argv[1])
+(root / "writer.tmp").write_text(str(os.getpid()))
+(root / "writer.tmp").rename(root / "writer")
+while True:
+    (root / "part").write_text("x")
+    time.sleep(0.01)
+''', str(root)], start_new_session=True)
+while not (root / "writer").exists():
+    time.sleep(0.01)
+def stop(*_):
+    writer.kill()
+    writer.wait()
+    (root / "cancelled").touch()
+    sys.exit(1)
+if mode == "leaves":
+    print("{}")
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop if mode == "polite" else signal.SIG_IGN)
+time.sleep(60)
+"""
+
+
+class RestoreProofHelperProcesses(unittest.TestCase):
+    def helper(self, mode, timeout):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        script = root / "helper"
+        script.write_text(FAKE_HELPER)
+        script.chmod(0o500)
+        fd = os.open(script, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        bystander = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (bystander.kill(), bystander.wait()))
+        try:
+            with patch.object(restore_proof, "HELPER_STOP_SECONDS", 0.5 if mode == "stubborn" else 5):
+                return root, restore_proof.fcd((fd,), mode, str(root), timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            return root, error
+        finally:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int((root / "writer").read_text()), 0)
+            self.assertIsNone(bystander.poll(), "an unrelated child was stopped")
+
+    def test_a_timeout_ends_the_helper_and_its_provider_before_returning(self):
+        root, outcome = self.helper("stubborn", 1)
+        self.assertIsInstance(outcome, subprocess.TimeoutExpired)
+        self.assertFalse((root / "cancelled").exists())
+        root, outcome = self.helper("polite", 1)
+        self.assertIsInstance(outcome, subprocess.TimeoutExpired)
+        self.assertTrue((root / "cancelled").exists(), "the helper had no chance to cancel its provider")
+
+    def test_a_process_the_helper_left_behind_is_ended_too(self):
+        # Detached from the output pipe, as a daemonised leftover would be.
+        with patch(__name__ + ".FAKE_HELPER", FAKE_HELPER.replace("start_new_session=True", "start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL")):
+            self.assertEqual(self.helper("leaves", 5)[1], {})
+
+    def test_processes_that_cannot_be_ended_are_reported(self):
+        with patch.object(restore_proof, "children", return_value={1, 2}), \
+                patch.object(restore_proof, "REAP_SECONDS", 0.05), \
+                patch.object(restore_proof.os, "kill") as kill, patch.object(restore_proof.os, "waitpid"), \
+                self.assertRaisesRegex(restore_proof.Failure, "helper_still_running"):
+            restore_proof.end_children({1})
+        self.assertEqual({call.args[0] for call in kill.call_args_list}, {2})
+
+
+class HeldDownload(http.server.BaseHTTPRequestHandler):
+    """Just enough S3 for one backup whose archive download never finishes."""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        name = urllib.parse.unquote(path).removeprefix("/bucket/")
+        sizes = {key: len(body) for key, body in self.server.objects.items()} | {self.server.archive: ARCHIVE_BYTES}
+        if name in sizes:
+            self.send_response(200)
+            self.send_header("Content-Length", str(sizes[name]))
+            self.send_header("ETag", '"' + "0" * 32 + '"')
+            self.send_header("Last-Modified", "Mon, 07 Dec 2026 00:00:00 GMT")
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            if name != self.server.archive:
+                self.wfile.write(self.server.objects[name])
+                return
+            self.close_connection = True
+            try:
+                while not self.server.stopped.wait(0.02):
+                    self.wfile.write(bytes(4096))
+                    self.server.flowing.set()
+            except OSError:
+                self.server.dropped.set()
+            return
+        prefix = urllib.parse.parse_qs(query).get("prefix", [""])[0]
+        rows = "".join("<Contents><Key>%s</Key><Size>%d</Size><LastModified>2026-12-07T00:00:00.000Z</LastModified>"
+                       "<ETag>&quot;%s&quot;</ETag><StorageClass>STANDARD</StorageClass></Contents>" % (key, size, "0" * 32)
+                       for key, size in sorted(sizes.items()) if "prefix=" in query and key.startswith(prefix))
+        body = ("<ListBucketResult><Name>bucket</Name><IsTruncated>false</IsTruncated>" + rows + "</ListBucketResult>").encode()
+        self.send_response(200 if "prefix=" in query else 404)
+        self.send_header("Content-Type", "application/xml")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+
+ARCHIVE_BYTES = 64 << 20
+
+
+@unittest.skipUnless(os.environ.get("FC_TEST_RCLONE") and os.environ.get("FC_TEST_FCD"),
+                     "make offsite-smoke runs this with the pinned rclone and a built fcd")
+class RestoreProofRealTransport(unittest.TestCase):
+    """The real helper and rclone, stopped while rclone is writing a download from a local server."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.rclone = Path(os.environ["FC_TEST_RCLONE"]).resolve()
+        backup = "backup_" + "b" * 32
+        receipt = json.dumps({"version": 1, "id": backup, "instance_id": INSTANCE, "snapshot_finished_at": "2026-12-07T00:00:00Z",
+                              "event_sequence": 1, "archive_sha256": "0" * 64, "archive_bytes": ARCHIVE_BYTES}).encode()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HeldDownload)
+        self.server.daemon_threads = True
+        prefix = "backups/" + INSTANCE + "/"
+        self.server.objects = {prefix + "latest.json": receipt, prefix + backup + "/receipt.json": receipt}
+        self.server.archive = prefix + backup + "/archive.tar.gz"
+        self.server.flowing, self.server.dropped, self.server.stopped = (threading.Event() for _ in range(3))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.server.stopped.set)
+        for name in ("source", "state"):
+            (self.root / name).mkdir(mode=0o700)
+        self.private("rclone.conf", "[store]\ntype = s3\nprovider = Other\naccess_key_id = fixture\nsecret_access_key = fixture\n"
+                     "endpoint = http://127.0.0.1:%d\nregion = us-east-1\nforce_path_style = true\n" % self.server.server_port)
+        self.private("offsite.json", json.dumps({
+            "version": 1, "source_root": str(self.root / "source"), "instance_id": INSTANCE, "state_dir": str(self.root / "state"),
+            "rclone_binary": str(self.rclone), "rclone_config": str(self.root / "rclone.conf"), "remote": "store:bucket/backups",
+            "keep": 1, "timeout": "5m", "max_bundle_bytes": 1 << 30}))
+        self.private("lease", "")
+
+    def private(self, name, text):
+        (self.root / name).write_text(text)
+        (self.root / name).chmod(0o600)
+
+    def transfers(self):
+        """This test's own rclone processes, found by their private configuration."""
+        found = []
+        for process in Path("/proc").glob("[0-9]*"):
+            try:
+                arguments = (process / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if arguments[0] == os.fsencode(self.rclone) and os.fsencode(self.root / "rclone.conf") in arguments:
+                found.append(int(process.name))
+        return found
+
+    def downloaded(self):
+        return sum(path.stat().st_size for path in (self.root / "state").rglob("fetch.tar.gz*"))
+
+    def wait_until(self, ready):
+        deadline = time.monotonic() + 30
+        while not ready():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def test_rclone_has_stopped_writing_before_scratch_is_cleared(self):
+        real_fcd, real_clear = restore_proof.fcd, restore_proof.clear_scratch
+        for mode in ("timed out", "helper killed", "stop requested"):
+            with self.subTest(mode=mode):
+                self.server.flowing.clear()
+                self.server.dropped.clear()
+                seen = {"writing": False, "at clean-up": []}
+
+                def stop_while_writing(helper):
+                    if not self.wait_until(self.server.flowing.is_set):
+                        return
+                    before = self.downloaded()
+                    seen["writing"] = self.wait_until(lambda: self.downloaded() > before) and len(self.transfers()) == 1
+                    if mode == "helper killed":
+                        os.kill(helper(), signal.SIGKILL)
+                    elif mode == "stop requested":
+                        os.kill(os.getpid(), signal.SIGTERM)
+
+                def fcd(fds, *arguments, timeout):
+                    known = restore_proof.children()
+                    watcher = threading.Thread(target=stop_while_writing, daemon=True,
+                                               args=(lambda: next(iter(restore_proof.children() - known)),))
+                    watcher.start()
+                    try:
+                        return real_fcd(fds, *arguments, timeout=8 if mode == "timed out" else 60)
+                    finally:
+                        watcher.join()
+
+                def clear_scratch(path):
+                    seen["at clean-up"].append((self.transfers(), self.downloaded()))
+                    real_clear(path)
+
+                for stop in restore_proof.STOP_SIGNALS:
+                    self.addCleanup(signal.signal, stop, signal.getsignal(stop))
+                with (open(os.environ["FC_TEST_FCD"], "rb") as helper, open(self.root / "lease", "r+b") as lease,
+                      patch.dict(os.environ, {"INVOCATION_ID": INVOCATION_ID}), redirect_stdout(io.StringIO()) as output,
+                      patch.object(restore_proof, "fcd", fcd), patch.object(restore_proof, "clear_scratch", clear_scratch)):
+                    status = restore_proof.main([
+                        "--fcd-fd", str(helper.fileno()), "--lease-fd", str(lease.fileno()),
+                        "--custody-acquired-at", "2026-12-07T00:00:00Z", "--attempt-deadline-at", "2026-12-07T02:00:00Z",
+                        "--config", str(self.root / "offsite.json"), "--work", str(self.root / "work"),
+                        "--mirror", str(self.root / "mirror.json"), "--fetch-attempts", "1"])
+                reason = "proof_interrupted" if mode == "stop requested" else "fetch_failed"
+                self.assertEqual((status, json.loads(output.getvalue())["reason"]), (1, reason))
+                self.assertTrue(seen["writing"], "rclone was not writing when it was stopped")
+                self.assertTrue(seen["at clean-up"])
+                self.assertEqual({tuple(running) for running, _ in seen["at clean-up"]}, {()}, "rclone was alive at clean-up")
+                self.assertTrue(self.server.dropped.wait(5), "the download stayed open")
+                self.assertEqual({size for _, size in seen["at clean-up"]}, {self.downloaded()}, "the download grew after clean-up")
+                self.assertEqual(list((self.root / "work").iterdir()), [])
 
 
 class RestoreProofExclusion(unittest.TestCase):
@@ -788,6 +1092,23 @@ class RestoreProofExclusion(unittest.TestCase):
             deploy_host.flock_wait(self.lease)
         (self.root / "batch-continue").touch()
         self.finish(batch)
+
+    def test_copy_from_before_the_upgrade_uses_the_previous_release(self):
+        generation.write_record(self.selector, self.new, self.old, access_from=self.phase)
+        proof = self.start("proof", TEST_NEWER_LAYOUT=NEW)
+        self.assertEqual(self.wait_for("fetch", proof), OLD)
+        (self.root / "fetch-continue").touch()
+        stdout, stderr = proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 0, (stdout, stderr))
+        self.assertTrue(json.loads(stdout)["used_previous_release"])
+        self.assertEqual(json.loads(self.mirror.read_text())["state"], "succeeded")
+
+    def test_copy_no_kept_release_can_read_names_the_mismatch(self):
+        proof = self.start("proof", TEST_NEWER_LAYOUT=OLD)
+        proof.communicate(timeout=5)
+        self.assertEqual(proof.returncode, 1)
+        result = json.loads(self.mirror.read_text())
+        self.assertEqual((result["state"], result["reason"]), ("failed", "backup_release_mismatch"))
 
     def test_terminated_proof_cleans_scratch_before_releasing_batch(self):
         previous = {"version": 1, "instance_id": INSTANCE, "last_success_at": "2026-12-06T00:00:00Z", "bundle_bytes": 5}

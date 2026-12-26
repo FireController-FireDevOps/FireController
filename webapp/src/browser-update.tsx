@@ -12,13 +12,6 @@ export function notifyBrowserUpdateSafety(): void {
   window.dispatchEvent(new Event(safetyEvent));
 }
 const writeGuards = new Set<() => boolean>();
-// Explicit read-only filters keep their applied values in the URL, not in a
-// draft. Independently marked drafts, text editors and focused controls still
-// block updates; the exemption only affects the fallback for ordinary forms.
-const openEditor =
-  'textarea, [contenteditable="true"], form.browser-action-form, form:not([data-browser-readonly-filter]):has(input:not([type="button"]):not([type="submit"]):not([type="hidden"]), textarea, [contenteditable="true"])';
-const draftState = '[data-browser-dirty="true"], [data-browser-busy="true"]';
-
 export function guardBrowserUpdate(unsafe: () => boolean): () => void {
   writeGuards.add(unsafe);
   return () => {
@@ -29,12 +22,12 @@ export function browserUpdateSafe(root: Document = document): boolean {
   if (
     root.visibilityState !== 'visible' ||
     [...writeGuards].some((unsafe) => unsafe()) ||
-    root.querySelector([draftState, openEditor, '[data-browser-window-unsafe="true"]'].join(', '))
+    root.querySelector('[data-browser-dirty="true"], [data-browser-busy="true"], [data-browser-window-unsafe="true"]')
   )
     return false;
   const active = root.activeElement;
   return !active?.matches(
-    'input:not([type="button"]):not([type="submit"]):not([type="hidden"]), textarea, select, [contenteditable="true"]',
+    '[data-browser-draft] input, [data-browser-draft] textarea, [data-browser-draft] select, [data-browser-draft] [contenteditable="true"]',
   );
 }
 export function BrowserUpdate() {
@@ -73,7 +66,10 @@ export function BrowserUpdate() {
       if (document.visibilityState === 'visible') owner.check();
     };
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (document.querySelector([draftState, openEditor].join(', ')) || [...writeGuards].some((unsafe) => unsafe())) {
+      if (
+        [...writeGuards].some((unsafe) => unsafe()) ||
+        document.querySelector('[data-browser-dirty="true"], [data-browser-busy="true"]')
+      ) {
         event.preventDefault();
         event.returnValue = '';
       }

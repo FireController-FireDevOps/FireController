@@ -1,0 +1,38 @@
+body {
+  margin: 0;
+  background: #e8e7e4;
+  color: #252833;
+  font:
+    16px/1.5 Inter,
+    ui-sans-serif,
+    system-ui,
+    sans-serif;
+}
+main {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 32px 20px 64px;
+}
+h1 {
+  margin: 0;
+  font-size: 28px;
+}
+h2 {
+  margin: 32px 0 0;
+  font-size: 19px;
+}
+p {
+  margin: 4px 0 0;
+  color: #666874;
+}
+ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 4px 24px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+a {
+  color: #a51e28;
+}

@@ -6,9 +6,35 @@ The worker-pause API, storage, typed client, CLI and MCP adapters are implemente
 
 ## Explicit state
 
-A worker has an explicit paused flag within its project, an optional short reason and an independent revision. The initial state is `{worker_id, revision:0, paused:false, reason:""}`. Pausing records a coordination choice; it does not stop an agent, deny mutations, change job status or assignment, clear primary focus, acknowledge messages, or pause review execution. New assignments, progress writes, reconnects and ordinary restarts preserve the pause. Resuming explicitly clears the flag and reason without changing jobs.
+A worker has an explicit paused flag within its project, an optional short reason and an independent revision. The initial state is `{worker_id, revision:0, paused:false, reason:""}`. Pausing records a coordination choice; it [asks a working chat to finish up](#what-the-paused-worker-is-told) but does not stop an agent by force, deny mutations, change job status or assignment, clear primary focus, acknowledge messages, or pause review execution. New assignments, progress writes, reconnects and ordinary restarts preserve the pause. Resuming explicitly clears the flag and reason without changing jobs.
 
 A reason is valid UTF-8, at most 1024 bytes and contains no control characters except newline and tab. A paused worker may have an empty reason. An unpaused replacement requires an empty reason. Reasons remain private project data and are not included in compact events. Pause does not infer presence or resume an agent automatically. A caller can separately update [current job progress](job-state.md) through the ordinary guarded job update; that does not change the worker pause.
+
+## What the paused worker is told
+
+When someone else pauses a worker whose chat is working, the chat gets one message: "FireController is asking you to pause. Please finish up what you're doing, note on your job where you got to, and stop." The pause reason follows when there is one. The words are the same for every provider, and nothing is stopped by force.
+
+- **Working chat:** the [wake helper](worker-wake.md#waking) adds the message to the running turn, where the chat sees it at its next step. It does not wait for the settle time, quiet hours or the least time between wakes.
+- **Sleeping chat:** it is not woken and not told. The message is never queued, so it can't start a turn later.
+- **Not told:** a Codex chat outside the shared Codex app-server, or in a turn Codex won't add to; a claude.ai routine; a ChatGPT dot. FireController can't see whether these are working, or can't reach the running turn. They finish their current turn and are then not woken. A Claude Code session that is idle while a background task runs counts as sleeping.
+- **Pausing yourself:** a worker that pauses itself gets no message.
+- **While paused:** later messages and ready jobs wait. `doctor` shows the pause, so a chat can check the request.
+- **Resuming:** messages still pending wake the worker again, including any that arrived during the pause. When someone else resumes it, its most recently updated active job is announced as ready again, so the worker goes back to it.
+
+The pause change appends `worker.pause_requested` or `worker.resumed` for the wake feeds. Only readers that send `X-FC-Wake-Pause: 1` receive them, because older helpers refuse unknown event types. An older helper keeps working without the message.
+
+## What senders are told
+
+Giving work or a message to a paused worker is accepted. The receipt then carries `worker_notice`: `{worker_id, state, reason?, message}`. `state` is `paused` with the pause reason, or `no_wake_location` when [nothing can wake the worker](worker-wake.md): it has no wake location, no live [event subscription](remote-mcp.md#events) and no launch still starting. `message` says in words what that means and, for a job, suggests giving it to another worker.
+
+- Creating a job for the worker, moving a job to it, or changing the status of its unfinished job returns the notice. Other job edits do not.
+- Sending or replying to the worker returns it for a worker ID, `role:NAME`, `coordinator` and `job:JOB_ID` alike.
+- [Sending a message from a page](page-questions.md) returns it when the job's agent, or the project's coordinator, is paused or cannot be woken.
+- A worker writing to itself gets none.
+
+The HTTP API returns the notice only to a request with the header `X-FC-Worker-Notice: 1`. Older clients refuse unknown fields, so they would report a delivered message as uncertain and send it again. The CLI, MCP and browser send the header, and the browser shows the message after a send. A replay with the original key returns the original receipt, so it does not reflect a later resume.
+
+An active job that stops moving on a paused worker [alerts the project's coordinator](job-state.md#quiet-work) instead of that worker. Pausing is not a way to stop work that cannot proceed: park the job, record what it waits on, or give it to another worker.
 
 ## API and history
 
@@ -30,7 +56,7 @@ This slice adds jobs schema five with `worker_pause_state` and `worker_pause_his
 
 Typed client operations read, replace and page history. Profile-bound CLI commands are `workers pause-state`, `workers pause-history`, `workers pause --reason TEXT --expect-revision N --key KEY`, and `workers resume --expect-revision N --key KEY`. `--reason` is explicit for pause, including an empty string. MCP tools are `worker_pause_read`, `worker_pause_replace` and `worker_pause_history`; replacement requires the same full state as the API. Tool calls inherit project/worker from the private profile. Strict validation precedes credential/network access, the existing five-second total budget applies, and uncertain responses recover with the original key. Reads perform no provider work, durable writes, automatic history reads or message acknowledgments.
 
-CLI and MCP `doctor` verify the instance and read the bound worker through the existing worker read. In this checkout, the result does not include the retained worker pause. Read it explicitly with `workers pause-state` (CLI) or `worker_pause_read` (MCP). A pause is coordination information and does not make a successful doctor result permission to resume.
+CLI and MCP `doctor` include a required `worker_pause` object with the bound worker’s exact current `{worker_id, revision, paused, reason}`, including revision zero and explicit false/empty values. This exposes a retained pause during the existing startup identity check. After instance verification, the client reads the existing authorized pause endpoint, which also verifies worker existence, instead of making a separate worker read. There is still one domain read, with the existing validation and total command budget; no extra startup call, history read, mutation or provider work is required. A pause is coordination information and does not make a successful doctor result permission to resume.
 
 The explicit [worker-details browser view](browser-coordination.md) reads pause and its reason without inferring agent presence or changing job presentation. History is deliberately opened and cursor-paged. Routine project and worker lists do not add one automatic pause request per worker.
 

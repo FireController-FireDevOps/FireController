@@ -104,9 +104,9 @@ func TestAgentCIWatchPendingContinuationKeepsOnlyTrustedBase(t *testing.T) {
 				item.MainJob = &client.CIMainJobObservation{Status: "running"}
 				out := client.AgentCIWatch(client.CIWatchResult{State: "pending", Targets: []client.CIWatchTargetResult{item}})
 				target := out.Targets[0]
-				if out.AllTargetsPassed || target.Phase != "main_job_running" ||
+				if out.AllTargetsPassed || target.Phase != "running" ||
 					!reflect.DeepEqual(target.CIWatchTargetResult, item) || target.Diagnostic == nil ||
-					!strings.Contains(target.Diagnostic.Explanation, "does not establish that required CI passed") ||
+					!strings.Contains(target.Diagnostic.Explanation, "required CI has not passed") ||
 					!strings.Contains(target.Diagnostic.NextAction, "omit return_on_start") ||
 					!strings.Contains(target.Diagnostic.NextAction, test.want) {
 					t.Fatal("running wake changed the raw result, verdict or exact comparison guidance", out)
@@ -248,7 +248,8 @@ func TestCIWatchInvalidProviderResponsesKeepCanonicalGuidance(t *testing.T) {
 	got := out.Targets[0]
 	if got.Phase != "observation_unproven" || got.Diagnostic == nil ||
 		!strings.Contains(got.Diagnostic.Explanation, "has not established a current required-CI result") ||
-		!strings.HasPrefix(got.Diagnostic.NextAction, "Start another bounded CI wait for the remaining targets when you need a newer result.") ||
+		!strings.HasPrefix(got.Diagnostic.NextAction, "If this is the current head of a queued PR and your login can write, CI's result reaches your inbox by itself") ||
+		!strings.Contains(got.Diagnostic.NextAction, "To look again anyway, start another bounded CI wait") ||
 		!strings.Contains(got.Diagnostic.NextAction, "verify the original comparison and supply an explicit base_sha") ||
 		!reflect.DeepEqual(got.CIWatchTargetResult, item) {
 		t.Fatal("unrelated reason lost bounded-wait fallback or changed wire facts", got)
@@ -299,5 +300,23 @@ func TestCIWatchCollectionRacesKeepCanonicalGuidance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAgentCIWatchShowsObservedPendingStackChecks(t *testing.T) {
+	item := client.CIWatchTargetResult{
+		PullNumber: 2, HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40),
+		ObservedHeadSHA: strings.Repeat("a", 40), ObservedBaseSHA: strings.Repeat("b", 40),
+		BaseRef: "develop", GateRef: "develop", Selection: "test_merge", CICommitSHA: strings.Repeat("c", 40),
+		ObservedAt: "2026-11-01T00:00:00Z", State: "pending", Reason: "ci_watch_check_pending",
+		Required: 1, Pending: 1, Checks: []client.ReviewCIContext{
+			{Context: "Required build", State: "pending", Reason: "ci_required_check_pending"},
+		},
+	}
+	raw := client.CIWatchResult{State: "pending", TimedOut: true, Targets: []client.CIWatchTargetResult{item}}
+	out := client.AgentCIWatch(raw)
+	if !reflect.DeepEqual(out.CIWatchResult, raw) || out.AllTargetsPassed || out.Targets[0].Phase != "checks_pending" ||
+		out.Targets[0].Diagnostic == nil || !strings.Contains(out.Targets[0].Diagnostic.Explanation, "GitHub checks still pending as of observed_at") {
+		t.Fatalf("lost the observed pending checks or changed the verdict: %+v", out.Targets[0])
 	}
 }

@@ -7,16 +7,16 @@ import (
 	"time"
 )
 
-// workspaceEligibilityRecordError marks logical corruption of one selected
-// attempt. Transaction, query, and cancellation failures are not item-local.
-type workspaceEligibilityRecordError struct{ cause error }
+// ErrWorkspaceRecord protects one inconsistent checkout without stopping independent cleanup.
+var ErrWorkspaceRecord = errors.New("inconsistent workspace retention record")
 
-func (e workspaceEligibilityRecordError) Error() string                 { return e.cause.Error() }
-func (e workspaceEligibilityRecordError) Unwrap() error                 { return e.cause }
-func (workspaceEligibilityRecordError) CheckoutEligibilityRecordError() {}
+func workspaceRecordFailure() error {
+	return errors.Join(ErrWorkspaceRecord, persistenceFailure())
+}
 
-func workspaceEligibilityRecordFailure() error {
-	return workspaceEligibilityRecordError{cause: persistenceFailure()}
+func retentionWorkspaceRevision(value any) (int64, bool) {
+	revision, ok := value.(int64)
+	return revision, ok && revision > 0
 }
 
 // WorkspaceDisposable is an internal runtime read, not an agent permission.
@@ -30,37 +30,37 @@ func (e *Engine) WorkspaceDisposable(ctx context.Context, capabilityID, attemptI
 	if !ok {
 		return false, conflict()
 	}
-	tx, err := e.store.DB().BeginTx(ctx, nil)
+	tx, err := e.store.DB().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
 	var stamp, created, updated string
-	var revision int64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(t.created_at,''),o.created_at,o.updated_at,a.revision
+	var revised any
+	err = tx.QueryRowContext(ctx, `SELECT t.created_at,o.created_at,o.updated_at,a.revision
  FROM review_execution_attempts a
  JOIN review_operations o ON o.id=a.operation_id AND o.project_id=a.project_id
  JOIN review_execution_config c ON c.project_id=o.project_id AND c.revision=o.configuration_revision
- LEFT JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision AND t.state=a.state
- WHERE a.id=? AND a.provider=? AND a.account=? AND o.channel IN ('cli','hosted')
+ JOIN review_execution_transitions t ON t.attempt_id=a.id AND t.revision=a.revision AND t.state=a.state
+ WHERE ((a.provider=? AND a.account=?) OR (o.channel='cli' AND (`+cliRecoveryAccounts+`))) AND a.id=? AND o.channel IN ('cli','hosted')
  AND a.state IN ('completed','held','failed','cancelled','rate_limited')
- AND (t.attempt_id IS NULL OR (o.attempt_id=a.id AND o.state=a.state)
- OR (((o.channel='hosted' AND t.reason='hosted_allowance_cooldown') OR (o.channel='cli' AND t.reason='allowance_exhausted')) AND a.state='held' AND a.anchor_json='null' AND a.intent='' AND a.external_id=''
- AND EXISTS(SELECT 1 FROM review_operation_waits w WHERE w.operation_id=o.id AND w.baseline_attempt_id IS NOT NULL))
- OR (o.channel='cli' AND t.reason='cli_draft_wait' AND a.state='held' AND a.anchor_json='null' AND a.intent='' AND a.external_id=''))
+ AND ((o.attempt_id=a.id AND o.state=a.state)
+ OR (a.anchor_json='null' AND a.intent='' AND a.external_id='')
+ OR (o.attempt_id<>a.id AND a.external_id='' AND (a.state='cancelled' AND t.reason='`+supervisorInterruptedReason+`' OR a.state='failed' AND t.reason='`+hostedChatGateHold+`')))
  AND NOT EXISTS(SELECT 1 FROM review_execution_reservations r WHERE r.attempt_id=a.id)
- AND json_valid(c.body_json) AND json_extract(c.body_json,'$.capability_id')=?`, attemptID, capability.Provider, capability.Account, capabilityID).Scan(&stamp, &created, &updated, &revision)
+ AND json_valid(c.body_json) AND json_extract(c.body_json,'$.capability_id')=?`, append(append([]any{capability.Provider, capability.Account}, capability.cliRecoveryArguments()...), attemptID, capabilityID)...).Scan(&stamp, &created, &updated, &revised)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	revision, revisionOK := retentionWorkspaceRevision(revised)
 	at, valid := attemptRecordedTime(stamp)
 	start, startOK := attemptRecordedTime(created)
 	last, lastOK := attemptRecordedTime(updated)
-	if !valid || !startOK || !lastOK || last.Before(start) || at.Before(start) || at.After(last) {
-		return false, workspaceEligibilityRecordFailure()
+	if !revisionOK || !valid || !startOK || !lastOK || last.Before(start) || at.Before(start) || at.After(last) {
+		return false, workspaceRecordFailure()
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT revision,created_at FROM review_execution_transitions WHERE attempt_id=? ORDER BY revision`, attemptID)
 	if err != nil {
@@ -69,14 +69,15 @@ func (e *Engine) WorkspaceDisposable(ctx context.Context, capabilityID, attemptI
 	defer rows.Close()
 	previous, expected := start, int64(1)
 	for rows.Next() {
-		var rev int64
+		var value any
 		var raw string
-		if err := rows.Scan(&rev, &raw); err != nil {
+		if err := rows.Scan(&value, &raw); err != nil {
 			return false, err
 		}
+		rev, revOK := retentionWorkspaceRevision(value)
 		current, ok := attemptRecordedTime(raw)
-		if !ok || rev != expected || current.Before(previous) || current.After(at) {
-			return false, workspaceEligibilityRecordFailure()
+		if !revOK || !ok || rev != expected || current.Before(previous) || current.After(at) {
+			return false, workspaceRecordFailure()
 		}
 		previous, expected = current, expected+1
 	}
@@ -84,7 +85,7 @@ func (e *Engine) WorkspaceDisposable(ctx context.Context, capabilityID, attemptI
 		return false, err
 	}
 	if expected != revision+1 || !previous.Equal(at) {
-		return false, workspaceEligibilityRecordFailure()
+		return false, workspaceRecordFailure()
 	}
 	return !at.After(now.Add(-5 * time.Minute)), nil
 }

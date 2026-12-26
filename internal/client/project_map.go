@@ -38,6 +38,7 @@ type ProjectMapEditable struct {
 	Links       []ProjectMapLink  `json:"links"`
 	Archived    bool              `json:"archived"`
 	Position    int64             `json:"position,omitempty"`
+	Placement   string            `json:"placement,omitempty"`
 }
 
 type ProjectMapEntry struct {
@@ -57,6 +58,33 @@ type ProjectMapEntry struct {
 	CreatedAt   string            `json:"created_at"`
 	UpdatedAt   string            `json:"updated_at"`
 	Position    int64             `json:"position,omitempty"`
+	Placement   string            `json:"placement,omitempty"`
+}
+
+// ProjectMapOverview is the top of the Project page: its handwritten parts and
+// the counts beside them. Pulls is missing until GitHub has been asked.
+type ProjectMapOverview struct {
+	ProjectID  string            `json:"project_id"`
+	Goal       *ProjectMapEntry  `json:"goal,omitempty"`
+	Areas      []ProjectMapEntry `json:"areas"`
+	Pieces     []ProjectMapEntry `json:"pieces"`
+	UpdatedAt  string            `json:"updated_at,omitempty"`
+	ActiveJobs int               `json:"active_jobs"`
+	Pulls      *ProjectPulls     `json:"pulls,omitempty"`
+}
+
+type ProjectPulls struct {
+	Open         int               `json:"open"`
+	Merged       int               `json:"merged"`
+	MergedMonth  int               `json:"merged_30_days"`
+	FirstMergeAt string            `json:"first_merge_at,omitempty"`
+	Weeks        []ProjectPullWeek `json:"weeks"`
+	CountedAt    string            `json:"counted_at"`
+}
+
+type ProjectPullWeek struct {
+	Monday string `json:"monday"`
+	Merged int    `json:"merged"`
 }
 
 type ProjectMapSummary struct {
@@ -128,6 +156,10 @@ func projectMapKind(kind string) bool {
 	return kind == "workstream" || kind == "return_point" || kind == "section"
 }
 
+func projectMapPlacement(entry ProjectMapEditable) bool {
+	return entry.Placement == "" || entry.Kind == "workstream" && (entry.Placement == "goal" || entry.Placement == "area" || entry.Placement == "piece")
+}
+
 func projectMapTitle(title string, maximum int) bool {
 	return noteText(title, maximum, true, false) && title == strings.TrimSpace(title)
 }
@@ -144,8 +176,8 @@ func projectMapPhaseID(id string) bool {
 	return true
 }
 
-func validProjectMapEditableFields(entry ProjectMapEditable) bool {
-	if !projectMapKind(entry.Kind) || entry.Position < 0 || entry.Position > 1000000 || !projectMapTitle(entry.Title, 240) || !noteText(entry.State, 240, false, false) || !noteText(entry.Description, 8<<10, false, true) || !noteText(entry.Where, 8<<10, false, true) || !noteText(entry.Next, 8<<10, false, true) || !noteText(entry.Trigger, 8<<10, false, true) || entry.Phases == nil || entry.Links == nil || len(entry.Phases) > 64 || len(entry.Links) > 12 {
+func validProjectMapEditable(entry ProjectMapEditable) bool {
+	if !projectMapKind(entry.Kind) || !projectMapPlacement(entry) || entry.Position < 0 || entry.Position > 1000000 || !projectMapTitle(entry.Title, 240) || !noteText(entry.State, 240, false, false) || !noteText(entry.Description, 8<<10, false, true) || !noteText(entry.Where, 8<<10, false, true) || !noteText(entry.Next, 8<<10, false, true) || !noteText(entry.Trigger, 8<<10, false, true) || entry.Phases == nil || entry.Links == nil || len(entry.Phases) > 64 || len(entry.Links) > 12 {
 		return false
 	}
 	if entry.Kind == "workstream" && entry.Trigger != "" || entry.Kind == "return_point" && (entry.Where != "" || entry.Next != "" || len(entry.Phases) != 0) || entry.Kind == "section" && (entry.Where != "" || entry.Next != "" || entry.Trigger != "" || len(entry.Phases) != 0) {
@@ -164,16 +196,8 @@ func validProjectMapEditableFields(entry ProjectMapEditable) bool {
 			return false
 		}
 	}
-	return true
-}
-
-func projectMapEditableFits(entry ProjectMapEditable) bool {
 	body, err := json.Marshal(entry)
 	return err == nil && len(body) <= 64<<10
-}
-
-func validProjectMapEditable(entry ProjectMapEditable) bool {
-	return validProjectMapEditableFields(entry) && projectMapEditableFits(entry)
 }
 
 func normalizeProjectMap(entry ProjectMapEditable) ProjectMapEditable {
@@ -199,16 +223,6 @@ func ValidateProjectMapEditable(entry ProjectMapEditable) error {
 // DecodeProjectMapEditable validates an explicit input document before client
 // setup. Optional omission means replacement defaults; scalar null is invalid.
 func DecodeProjectMapEditable(data []byte) (ProjectMapEditable, error) {
-	entry, err := decodeProjectMapEditableFields(data)
-	if err != nil || !projectMapEditableFits(entry) {
-		return ProjectMapEditable{}, mutationValidation()
-	}
-	return entry, nil
-}
-
-// Decode field shape and normalize names without applying a full-record
-// encoding limit. A partial edit may use this with an artificial entry shape.
-func decodeProjectMapEditableFields(data []byte) (ProjectMapEditable, error) {
 	var entry ProjectMapEditable
 	if len(data) > 256<<10 || strictjson.Decode(data, &entry) != nil {
 		return ProjectMapEditable{}, mutationValidation()
@@ -236,7 +250,7 @@ func decodeProjectMapEditableFields(data []byte) (ProjectMapEditable, error) {
 		}
 	}
 	entry = normalizeProjectMap(entry)
-	if !validProjectMapEditableFields(entry) {
+	if !validProjectMapEditable(entry) {
 		return ProjectMapEditable{}, mutationValidation()
 	}
 	return entry, nil
@@ -299,7 +313,7 @@ func (c *Client) ReplaceProjectMapEntry(ctx context.Context, key, id string, req
 }
 
 func (c *Client) validProjectMapEntry(entry ProjectMapEntry, id string) bool {
-	return entry.ID == id && validID(id) && entry.ProjectID == c.identity.ProjectID && entry.Revision > 0 && len(entry.CreatedAt) <= 64 && len(entry.UpdatedAt) <= 64 && noteTimes(entry.CreatedAt, entry.UpdatedAt) && validProjectMapEditable(ProjectMapEditable{Kind: entry.Kind, Title: entry.Title, Description: entry.Description, State: entry.State, Where: entry.Where, Next: entry.Next, Trigger: entry.Trigger, Phases: entry.Phases, Links: entry.Links, Archived: entry.Archived, Position: entry.Position})
+	return entry.ID == id && validID(id) && entry.ProjectID == c.identity.ProjectID && entry.Revision > 0 && len(entry.CreatedAt) <= 64 && len(entry.UpdatedAt) <= 64 && noteTimes(entry.CreatedAt, entry.UpdatedAt) && validProjectMapEditable(ProjectMapEditable{entry.Kind, entry.Title, entry.Description, entry.State, entry.Where, entry.Next, entry.Trigger, entry.Phases, entry.Links, entry.Archived, entry.Position, entry.Placement})
 }
 
 func (c *Client) ProjectMapEntry(ctx context.Context, id string) (ProjectMapEntry, error) {
@@ -351,6 +365,30 @@ func (c *Client) ProjectMapEntries(ctx context.Context, options PageOptions, fil
 		}
 		seen[entry.ID] = true
 		previous = entry.ID
+	}
+	return result, nil
+}
+
+func (c *Client) ProjectMapOverview(ctx context.Context) (ProjectMapOverview, error) {
+	var result ProjectMapOverview
+	if err := c.get(ctx, c.projectPath("map", "overview"), nil, true, &result); err != nil {
+		return ProjectMapOverview{}, err
+	}
+	valid := result.ProjectID == c.identity.ProjectID && result.Areas != nil && result.Pieces != nil && result.ActiveJobs >= 0
+	placed := func(entry ProjectMapEntry, placement string) {
+		valid = valid && c.validProjectMapEntry(entry, entry.ID) && entry.Placement == placement && !entry.Archived
+	}
+	if result.Goal != nil {
+		placed(*result.Goal, "goal")
+	}
+	for _, entry := range result.Areas {
+		placed(entry, "area")
+	}
+	for _, entry := range result.Pieces {
+		placed(entry, "piece")
+	}
+	if !valid {
+		return ProjectMapOverview{}, invalidResponse()
 	}
 	return result, nil
 }
@@ -444,6 +482,38 @@ func (c *Client) JobWorkstreamHistory(ctx context.Context, jobID string, options
 			return Page[JobWorkstreamHistoryEntry]{}, invalidResponse()
 		}
 		previous = entry.Revision
+	}
+	return result, nil
+}
+
+// ProjectMapEditorial reads one bounded active editorial page, without walking
+// the continuation or expanding any history or provider observation.
+func (c *Client) ProjectMapEditorial(ctx context.Context, options PageOptions) (Page[ProjectMapEntry], error) {
+	if options.Limit == 0 {
+		options.Limit = 5
+	}
+	if options.Limit < 1 || options.Limit > 10 || options.Cursor != "" && !validOpaqueCursor(options.Cursor) {
+		return Page[ProjectMapEntry]{}, validation()
+	}
+	q, err := pageQuery(options)
+	if err != nil {
+		return Page[ProjectMapEntry]{}, err
+	}
+	var result Page[ProjectMapEntry]
+	if err := c.get(ctx, c.projectPath("map", "editorial"), q, true, &result); err != nil {
+		return Page[ProjectMapEntry]{}, err
+	}
+	if !validPage(result, options) || result.Cursor != "" && !validOpaqueCursor(result.Cursor) {
+		return Page[ProjectMapEntry]{}, invalidResponse()
+	}
+	seen := make(map[string]bool, len(result.Items))
+	var previous ProjectMapEntry
+	for i, item := range result.Items {
+		if !c.validProjectMapEntry(item, item.ID) || item.Archived || seen[item.ID] || i > 0 && (item.Position < previous.Position || item.Position == previous.Position && item.ID <= previous.ID) {
+			return Page[ProjectMapEntry]{}, invalidResponse()
+		}
+		seen[item.ID] = true
+		previous = item
 	}
 	return result, nil
 }

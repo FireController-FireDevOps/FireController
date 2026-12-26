@@ -3,13 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
-import { Api } from './api';
-import { ReviewAcceptedCounts, ReviewHistoryGroups, ReviewRoundHistory } from './review-workspace';
+import { Api, ApiError } from './api';
+import { ReviewAcceptedCounts, ReviewHistoryGroups, ReviewRoundHistory, ReviewRunsView } from './review-workspace';
 import { ReviewArchive } from './review-archive';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ReviewChannel, ReviewRunOptions, ReviewRunSummary, ReviewRuns } from './types';
 
-const retained = vi.hoisted(() => ({ archives: [] as unknown[], identities: [] as unknown[] }));
+const retained = vi.hoisted(() => ({ archives: [] as unknown[], serverPage: undefined as ReviewRuns | undefined }));
 vi.mock('./review-archive', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./review-archive')>();
   return {
@@ -20,8 +20,8 @@ vi.mock('./review-archive', async (importOriginal) => {
         identity: ConstructorParameters<typeof actual.ReviewArchive>[1],
       ) {
         super(read, identity);
+        if (retained.serverPage) this.reset(retained.serverPage);
         retained.archives.push(this);
-        retained.identities.push(identity);
       }
     },
   };
@@ -85,9 +85,7 @@ async function fixture() {
     renderToStaticMarkup(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <WorkspaceContext.Provider
-            value={{ session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true }}
-          >
+          <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: () => {} }}>
             {content}
           </WorkspaceContext.Provider>
         </QueryClientProvider>
@@ -118,7 +116,6 @@ afterEach(() => {
   clients.splice(0).forEach((client) => client.close());
   caches.splice(0).forEach((cache) => cache.clear());
   retained.archives = [];
-  retained.identities = [];
   vi.unstubAllGlobals();
 });
 
@@ -131,7 +128,7 @@ describe('bounded channel review history', () => {
     );
     const withSplit = {
       ...captured,
-      accepted_severity: { critical: 0, major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
+      accepted_severity: { major: 1, minor: 0, trivial: 0, unknown: 0, complete: true },
     };
     expect(count(withSplit)).toContain('Accepted: <strong>1/0/0</strong>');
     expect(count(withSplit)).toContain('(captured)');
@@ -140,8 +137,71 @@ describe('bounded channel review history', () => {
     expect(current).toContain('(was 1)');
     expect(current).not.toContain('(captured)');
   });
-  it('keeps the round identity callback stable across renders', async () => {
-    const { render } = await fixture();
+
+  it('validates channel selectors before network', async () => {
+    const { api } = await fixture();
+    const fetch = vi.fn(async () => json({ ...metadata, items: [run('cli', 1)], has_more: false }));
+    vi.stubGlobal('fetch', fetch);
+    for (const channel of ['', 'all', 'HOSTED', null, 1, ['hosted']])
+      await expect(api.reviewRuns(2967, { channel } as ReviewRunOptions)).rejects.toMatchObject({
+        code: 'invalid_request',
+      });
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(api.reviewRuns(2967, { channel: 'hosted', snapshot, limit: 6 })).resolves.toBeDefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares bounded hero/queue channel reads and retrieves old Hosted despite forty newer CLI rounds', async () => {
+    const { client, render } = await fixture();
+    const fetch = fetchChannels();
+    const props = { number: 2967, snapshot, head: 'b'.repeat(40), attempts: [], expected: 47, channelTotals: totals };
+    render(
+      <>
+        <ReviewRunsView {...props} compact />
+        <ReviewRunsView {...props} />
+      </>,
+    );
+    const queries = client.getQueryCache().getAll();
+    expect(queries).toHaveLength(3);
+    expect(queries.map((query) => query.queryKey.at(-4)).sort()).toEqual(['cli', 'hosted', 'subagent']);
+    expect(queries.every((query) => query.queryKey.at(-3) === 'timeline')).toBe(true);
+    expect(queries.every((query) => query.queryKey.at(-1) === 6)).toBe(true);
+    const pages = await Promise.all(
+      queries.map((query) => client.fetchQuery({ ...query.options, queryKey: query.queryKey }) as Promise<ReviewRuns>),
+    );
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const call of fetch.mock.calls) {
+      const url = new URL(String(call[0]));
+      expect(url.pathname).toBe('/api/v1/projects/project_one/reviews/pulls/2967/runs');
+      expect(url.searchParams.get('snapshot')).toBe(snapshot);
+      expect(url.searchParams.get('limit')).toBe('6');
+      expect(url.searchParams.get('view')).toBe('timeline');
+      expect(url.searchParams.has('cursor')).toBe(false);
+    }
+    const hosted = pages.find((page) => page.items[0].channel === 'hosted')!;
+    expect(hosted.items.map((item) => item.source_run_id)).toEqual(['hosted-2', 'hosted-1']);
+    const html = render(
+      <ReviewHistoryGroups
+        number={2967}
+        snapshot={snapshot}
+        head={'b'.repeat(40)}
+        runs={pages.flatMap((page) => page.items)}
+        partial
+        loading={false}
+        failed={false}
+        channelTotals={totals}
+      />,
+    );
+    expect(html).toContain('data-run-id="' + run('hosted', 1).id + '"');
+    expect(html).toContain('CLI #40');
+    expect(html).not.toContain('PRIVATE_FINDING_BODY');
+  });
+
+  it.each([
+    ['connection_failed', false, 'The service could not be reached in time.'],
+    ['unauthorized', true, 'Access ended. Connect again'],
+  ] as const)('announces initial timeline %s on the appropriate surface', async (code, terminal, detail) => {
+    const { client, render } = await fixture();
     const history = (
       <ReviewRoundHistory
         number={2967}
@@ -151,40 +211,42 @@ describe('bounded channel review history', () => {
         channelTotals={totals}
       />
     );
-    render(history);
-    render(history);
-    expect(retained.identities).toHaveLength(2);
-    expect(retained.identities[0]).toBe(retained.identities[1]);
-  });
-
-  it('uses one persistent status region for loading and initial timeline failure', async () => {
-    const { render } = await fixture();
-    const props = {
-      number: 2967,
-      runs: [],
-      snapshot,
-      head: 'b'.repeat(40),
-      partial: false,
-      channelTotals: { hosted: 0, cli: 0, subagent: 0, manual: 0 },
-    };
-    const pending = render(<ReviewHistoryGroups {...props} loading failed={false} />);
-    const failure = render(<ReviewHistoryGroups {...props} loading={false} failed />);
-    const empty = render(<ReviewHistoryGroups {...props} loading={false} failed={false} />);
-    expect(pending).toContain('<p role="status">Loading retained rounds…</p>');
-    expect(failure).toContain('<p role="status" class="review-empty">Round history could not be loaded.</p>');
-    expect(empty).toContain('<p role="status" class="visually-hidden"></p>');
-    for (const html of [pending, failure, empty]) {
+    const pending = render(history);
+    expect(pending).toContain('<p role="status" class="visually-hidden">Loading retained rounds</p>');
+    expect(pending).toContain('<div aria-hidden="true"><div class="page-skeleton" role="status">');
+    const [query] = client.getQueryCache().getAll();
+    const error = new ApiError(code, 'Fixture timeline failure');
+    await expect(
+      client.fetchQuery({
+        queryKey: query.queryKey,
+        queryFn: async () => {
+          throw error;
+        },
+      }),
+    ).rejects.toBe(error);
+    // A fresh server render represents this same failed request, not a new attempt.
+    client.setDefaultOptions({ queries: { retry: false, retryOnMount: false } });
+    const html = render(history);
+    expect(html).toContain(detail);
+    expect(html).not.toContain('Loading retained rounds');
+    if (terminal) {
+      expect(html.match(/role="alert"/gu)).toHaveLength(1);
+      expect(html).not.toContain('review-timeline');
+      expect(html).not.toContain('Retry round history');
+    } else {
       expect(html.match(/role="status"/gu)).toHaveLength(1);
-      expect(html).not.toContain('review-score-graphs');
+      expect(html).toContain('<p role="status" class="empty-line">Round history could not be loaded.');
+      expect(html).not.toContain('role="alert"');
+      expect(html).toContain('<button type="button">Retry round history</button>');
     }
   });
 
-  it('recovers the first timeline page in place on the same snapshot', async () => {
+  it('retries the first timeline page on the same pinned snapshot', async () => {
     const { client, render } = await fixture();
-    // An SSR render attaches a new observer; inspect the failed state without a mount retry.
     client.setDefaultOptions({ queries: { retry: false, retryOnMount: false } });
+    const row = run('cli', 1);
     const fetch = vi
-      .fn(async (_input: RequestInfo | URL) => json({ ...metadata, items: [run('cli', 1)], has_more: false }))
+      .fn(async (_input: RequestInfo | URL) => json({ ...metadata, items: [row], has_more: false }))
       .mockImplementationOnce(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetch);
     const history = (
@@ -196,45 +258,43 @@ describe('bounded channel review history', () => {
         channelTotals={{ hosted: 0, cli: 1, subagent: 0, manual: 0 }}
       />
     );
-
     expect(render(history)).not.toContain('Retry round history');
     expect(fetch).not.toHaveBeenCalled();
     const [query] = client.getQueryCache().getAll();
     const options = { ...query.options, queryKey: query.queryKey };
     await expect(client.fetchQuery(options)).rejects.toThrow();
-    const failed = render(history);
-    expect(failed).toContain('<p role="status" class="review-empty">Round history could not be loaded.</p>');
-    expect(failed).toContain('<button type="button">Retry round history</button>');
-    expect(fetch).toHaveBeenCalledTimes(1);
-
-    const retried = await new QueryObserver(client, options).refetch();
+    expect(render(history)).toContain('<button type="button">Retry round history</button>');
+    const retried = await new QueryObserver(client, options).refetch({ cancelRefetch: false });
     expect(retried.isSuccess).toBe(true);
-    const recovered = render(history);
-    expect(recovered).toContain('review-history-run-list');
-    expect(recovered).not.toContain('Retry round history');
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((retried.data as ReviewRuns | undefined)?.items).toEqual([row]);
+    expect(render(history)).not.toContain('Retry round history');
     expect(client.getQueryCache().getAll()).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
     for (const [input] of fetch.mock.calls) {
       const url = new URL(String(input));
       expect(url.searchParams.get('snapshot')).toBe(snapshot);
       expect(url.searchParams.get('view')).toBe('timeline');
-      expect(url.searchParams.get('limit')).toBe('8');
+      expect(url.searchParams.get('limit')).toBe('25');
       expect(url.searchParams.has('cursor')).toBe(false);
+      expect(url.searchParams.has('channel')).toBe(false);
     }
   });
 
-  it('scores the loaded timeline above its list without an extra history read', async () => {
+  it('loads one mixed chronological page and prepends only one earlier page on demand', async () => {
     const { client, render } = await fixture();
-    const newest = [run('cli', 40), run('hosted', 2), ...Array.from({ length: 6 }, (_, i) => run('cli', 39 - i))];
-    const earlier = [run('hosted', 1), ...Array.from({ length: 7 }, (_, i) => run('cli', 33 - i))];
+    const newest = [run('cli', 40), run('hosted', 2), ...Array.from({ length: 23 }, (_, i) => run('cli', 39 - i))];
+    const earlier = [
+      run('hosted', 1),
+      ...Array.from({ length: 16 }, (_, i) => run('cli', 16 - i)),
+      ...Array.from({ length: 5 }, (_, i) => run('subagent', 5 - i)),
+    ];
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
-      const continued = url.searchParams.has('cursor');
       return json({
         ...metadata,
-        items: continued ? earlier : newest,
-        has_more: true,
-        cursor: continued ? 'next_mixed_continuation' : 'mixed_continuation',
+        items: url.searchParams.has('cursor') ? earlier : newest,
+        has_more: !url.searchParams.has('cursor'),
+        ...(!url.searchParams.has('cursor') ? { cursor: 'mixed_continuation' } : {}),
       });
     });
     vi.stubGlobal('fetch', fetch);
@@ -253,28 +313,60 @@ describe('bounded channel review history', () => {
     expect(queries[0].queryKey).toContain('timeline');
     const page = (await client.fetchQuery({ ...queries[0].options, queryKey: queries[0].queryKey })) as ReviewRuns;
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(page.items).toEqual(newest);
-    expect(page.has_more).toBe(true);
-    const html = render(history);
+    // SSR skips the layout effect that installs the fetched page into the archive.
+    // Seed the new render's real archive with exactly that page, as a mounted view would.
+    const html = (() => {
+      retained.serverPage = page;
+      try {
+        return render(history);
+      } finally {
+        retained.serverPage = undefined;
+      }
+    })();
     const graph = html.indexOf('review-score-graphs');
-    expect(graph).toBeGreaterThan(-1);
-    expect(graph).toBeLessThan(html.indexOf('review-history-run-list'));
-    expect(html).toContain('Hosted CodeRabbit accepted-finding score by round: round 2 unknown');
+    const list = html.indexOf('review-history-run-list');
+    expect(graph).toBeGreaterThanOrEqual(0);
+    expect(list).toBeGreaterThan(graph);
+    expect(html).toContain('Hosted CodeRabbit accepted-finding score by round:');
     expect(html).toContain('CLI CodeRabbit accepted-finding score by round:');
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(client.getQueryCache().getAll()).toHaveLength(1);
     const archive = retained.archives[0] as ReviewArchive<ReviewRunSummary>;
     archive.reset(page);
     await archive.more();
-    expect(archive.snapshot().items).toEqual([...newest, ...earlier]);
-    expect(archive.snapshot().hasMore).toBe(true);
+    expect(archive.snapshot().items).toHaveLength(47);
+    expect(archive.snapshot().items.slice(0, 25)).toEqual(newest);
+    expect(archive.snapshot().hasMore).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(2);
     for (const call of fetch.mock.calls) {
       const url = new URL(String(call[0]));
       expect(url.searchParams.get('view')).toBe('timeline');
-      expect(url.searchParams.get('limit')).toBe('8');
+      expect(url.searchParams.get('limit')).toBe('25');
       expect(url.searchParams.has('channel')).toBe(false);
       expect(url.searchParams.get('snapshot')).toBe(snapshot);
     }
     expect(new URL(String(fetch.mock.calls[1][0])).searchParams.get('cursor')).toBe('mixed_continuation');
+  });
+
+  it('marks a missing expected channel page unavailable instead of treating it as empty or outside a global preview', async () => {
+    const { client, render } = await fixture();
+    client.setQueryData([...key, 'reviews', snapshot, 'pull', 2967, 'runs', 'hosted', 'timeline', 'archive-first', 6], {
+      ...metadata,
+      items: [],
+      has_more: false,
+    });
+    const html = render(
+      <ReviewRunsView
+        number={2967}
+        snapshot={snapshot}
+        head={'b'.repeat(40)}
+        attempts={[]}
+        expected={2}
+        channelTotals={{ hosted: 2, cli: 0, manual: 0, subagent: 0 }}
+      />,
+    );
+    expect(html).toContain('2 runs');
+    expect(html).toContain('Round history could not be loaded.');
+    expect(html).not.toContain('No rounds in this preview.');
   });
 });

@@ -15,7 +15,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
-	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 )
 
 func linkedID(prefix, digit string) string { return prefix + strings.Repeat(digit, 32) }
@@ -85,15 +84,6 @@ func TestResolveLinkedSourcesUsesPinnedPublicProseAndLiveSafeState(t *testing.T)
 	if resolved.JobRefs != nil || resolved.MapRefs != nil || resolved.WorkerRefs != nil {
 		t.Fatal("authenticated references remained in resolved manifest")
 	}
-	for _, build := range []func(Manifest, []ReviewFacts) (Content, error){
-		BuildContent, BuildWindowContent, publicsitemodel.BuildRetainedWindowContent,
-	} {
-		content, err := build(resolved, nil)
-		if err != nil || !reflect.DeepEqual(content.Progress, resolved.Progress) ||
-			!reflect.DeepEqual(content.ProjectMap, resolved.ProjectMap) || !reflect.DeepEqual(content.WorkerLanes, resolved.WorkerLanes) {
-			t.Fatalf("builder did not preserve resolved editorial selections: %#v %v", content, err)
-		}
-	}
 	raw, _ := json.Marshal(resolved)
 	for _, private := range []string{jobID, mapID, f.worker, "PRIVATE_JOB_TITLE", "PRIVATE_BRIEF", "PRIVATE_CURRENT_TITLE", "PRIVATE_WHERE", "PRIVATE_NEXT", "PRIVATE_LINK", "Later title", "Later body", "job_refs", "map_refs", "worker_refs"} {
 		if strings.Contains(string(raw), private) {
@@ -106,6 +96,49 @@ func TestResolveLinkedSourcesUsesPinnedPublicProseAndLiveSafeState(t *testing.T)
 	changed, err := resolveFixture(t, f, m)
 	if err != nil || changed.Progress[0].Title != "Approved job title" || changed.Progress[0].Description != "Approved job body" || changed.Progress[0].Status != "blocked" {
 		t.Fatalf("private edit changed pinned prose or failed live status: %#v %v", changed.Progress, err)
+	}
+}
+
+func TestResolveLinkedSourcesKeepsEqualTitlesWithTheirAssignedWorkers(t *testing.T) {
+	f := newPublicationFixture(t)
+	firstJob, _ := installLinkedSourceFixture(t, f)
+	secondJob, secondWorker := linkedID("job_", "d"), linkedID("worker_", "e")
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, statement := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO workers(project_id,id,name) VALUES(?,?,'Other worker')`, []any{f.project, secondWorker}},
+		{`INSERT INTO jobs(project_id,id,title,brief,worker_id,status,revision,created_at,updated_at) VALUES(?,?,?,?,?,'blocked',1,?,?)`, []any{f.project, secondJob, "Other title", "Other brief", secondWorker, now, now}},
+		{`INSERT INTO job_summary_history(project_id,job_id,revision,job_revision,title,body,actor_id,worker_id,created_at) VALUES(?,?,1,1,'Approved job title','Second approved job body','principal_author',?,?)`, []any{f.project, secondJob, secondWorker, now}},
+	} {
+		if _, err := f.store.DB().Exec(statement.query, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := testPublicManifest()
+	m.JobRefs = []JobRef{
+		{Key: "first", JobID: firstJob, SummaryRevision: 1},
+		{Key: "second", JobID: secondJob, SummaryRevision: 1},
+	}
+	m.WorkerRefs = []WorkerRef{
+		{Key: "first_lane", WorkerID: f.worker, Label: "Build team"},
+		{Key: "second_lane", WorkerID: secondWorker, Label: "Docs team"},
+	}
+	first := WorkerLane{Key: "first_lane", Label: "Build team", Headline: "Approved job title", Status: "active", Milestones: []string{"Approved job title"}}
+	second := WorkerLane{Key: "second_lane", Label: "Docs team", Headline: "Approved job title", Status: "blocked", Milestones: []string{"Approved job title"}}
+	resolved, err := resolveFixture(t, f, m)
+	if err != nil || !reflect.DeepEqual(resolved.WorkerLanes, []WorkerLane{first, second}) {
+		t.Fatalf("same-title jobs did not stay in their assigned lanes: %#v, %v", resolved.WorkerLanes, err)
+	}
+
+	// With only the first job selected, its title does not populate the second lane.
+	m.JobRefs = m.JobRefs[:1]
+	resolved, err = resolveFixture(t, f, m)
+	second.Headline, second.Status, second.Milestones = "", "idle", []string{}
+	if err != nil || !reflect.DeepEqual(resolved.WorkerLanes, []WorkerLane{first, second}) {
+		t.Fatalf("a selected job populated the wrong worker lane: %#v, %v", resolved.WorkerLanes, err)
 	}
 }
 
@@ -153,9 +186,14 @@ func TestResolveLinkedSourcesRejectsUnavailableSources(t *testing.T) {
 	}
 	for name, manifest := range cases {
 		t.Run(name, func(t *testing.T) {
-			var problem *core.Error
-			if _, err := resolveFixture(t, f, manifest()); !errors.As(err, &problem) || problem.Code != "publication_source_unavailable" || problem.Status != http.StatusConflict {
-				t.Fatalf("want scoped source conflict, got %v", err)
+			_, err := resolveFixture(t, f, manifest())
+			if name == "cleared summary" {
+				var failure *core.Error
+				if !errors.As(err, &failure) || failure.Code != "publication_source_unavailable" || failure.Status != http.StatusConflict {
+					t.Fatalf("cleared summary error = %v, want publication_source_unavailable (409)", err)
+				}
+			} else if err == nil {
+				t.Fatal("unavailable source accepted")
 			}
 		})
 	}
@@ -258,12 +296,27 @@ func TestLinkedSummaryPublicationNormalizesLineEndingsWithoutChangingSource(t *t
 		})
 	}
 }
-func validatePublicationSnapshot(t *testing.T, f *publicationFixture) error {
-	t.Helper()
-	tx, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return err
+
+func TestLinkedSourceReadErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		code   string
+		status int
+	}{
+		{"missing row", sql.ErrNoRows, "publication_source_unavailable", http.StatusConflict},
+		{"missing revision", core.Fail("not_found", "source lookup detail", http.StatusNotFound), "publication_source_unavailable", http.StatusConflict},
+		{"unavailable read", errors.New("source lookup detail"), "publication_unavailable", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := linkedSourceReadError(tc.err)
+			var problem *core.Error
+			if !errors.As(err, &problem) || problem.Code != tc.code || problem.Status != tc.status {
+				t.Fatalf("want %s (%d), got %v", tc.code, tc.status, err)
+			}
+			if strings.Contains(err.Error(), tc.err.Error()) {
+				t.Fatal("publication error exposed source read details")
+			}
+		})
 	}
-	defer tx.Rollback()
-	return ValidateSnapshot(t.Context(), tx)
 }

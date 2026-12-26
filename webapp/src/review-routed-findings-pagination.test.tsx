@@ -22,7 +22,11 @@ vi.mock('react', async (load) => ({
   useRef: () => ({ current: null }),
   useCallback: (callback: unknown) => callback,
   useLayoutEffect: () => {},
-  useState: (value: unknown) => [value, vi.fn()],
+  useState: <T,>(initial: T) => [initial, vi.fn()],
+}));
+vi.mock('./review-deferred-findings', () => ({
+  ReviewDeferredFindings: () => null,
+  useDeferredTotal: () => undefined,
 }));
 vi.mock('./workspace', async (load) => ({
   ...(await load<typeof import('./workspace')>()),

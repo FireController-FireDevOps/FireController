@@ -15,15 +15,6 @@ type reviewQueueChangeInvocation struct {
 	input       client.ReviewQueueChange
 }
 
-func isReviewQueueChangeCommand(command string) bool {
-	switch command {
-	case "queue-add", "queue-move", "queue-remove", "queue-restore", "queue-reorder":
-		return true
-	default:
-		return false
-	}
-}
-
 func parseReviewQueueChange(call invocation, args []string) (invocation, bool) {
 	if len(args) < 1 {
 		return call, false

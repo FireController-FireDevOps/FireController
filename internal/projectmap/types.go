@@ -22,6 +22,8 @@ type Editable struct {
 	Links       []Link  `json:"links"`
 	Archived    bool    `json:"archived"`
 	Position    int64   `json:"position,omitempty"`
+	// Placement puts a workstream on the Project page. See overview.go.
+	Placement string `json:"placement,omitempty"`
 }
 type Entry struct {
 	ID          string  `json:"id"`
@@ -40,6 +42,7 @@ type Entry struct {
 	CreatedAt   string  `json:"created_at"`
 	UpdatedAt   string  `json:"updated_at"`
 	Position    int64   `json:"position,omitempty"`
+	Placement   string  `json:"placement,omitempty"`
 }
 type Summary struct {
 	ID       string `json:"id"`

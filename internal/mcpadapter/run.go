@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -96,12 +97,13 @@ func Run(ctx context.Context, args []string, env map[string]string, stdin io.Rea
 	if !ok {
 		reader = io.NopCloser(stdin)
 	}
-	// Leave room for a job edit and its JSON-RPC envelope. Each tool still
-	// enforces its own independent argument and decoded-field limits.
-	const maxRequestLine = maxJobEditArguments + (4 << 10)
+	// The largest admitted body is the combined job PATCH. Leave bounded space
+	// for its tool selectors and JSON-RPC envelope; per-tool parsers retain their
+	// own smaller limits for every other operation.
+	// Progress keepalives must never block a result behind a stalled pipe.
 	writer, releaseWriter := newProgressStdioWriter(stdout)
 	defer releaseWriter()
-	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writer, MaxLineLength: maxRequestLine}); err != nil {
+	if err = server.Run(ctx, &mcp.IOTransport{Reader: reader, Writer: writer, MaxLineLength: client.ReviewBatchMaxBytes + 16<<10}); err != nil {
 		if ctx.Err() != nil {
 			return 6
 		}

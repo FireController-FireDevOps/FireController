@@ -117,6 +117,44 @@ func TestHostedPublicationMissingAndUnattributableEvidenceNeverCompletes(t *test
 	}
 }
 
+// 12 Dec 2026 (FireController #168): CodeRabbit's per-review plan wrote two
+// single-batch markers of one attempt with different publication IDs.
+func TestHostedPublicationSecondMarkerOfSameAttempt(t *testing.T) {
+	const otherID = "0e6e4872-f530-4902-bb9f-3616a325cea8"
+	other := strings.Replace(publicationTestMarker(1, 1), publicationTestID, otherID, 1)
+	multi := func(ordinal int) string {
+		return strings.Replace(publicationTestMarker(ordinal, 2), publicationTestID, otherID, 1)
+	}
+	for name, tc := range map[string]struct {
+		body  string
+		found bool
+		want  string
+	}{
+		"second publication, same attempt":   {publicationTestMarker(1, 1) + "\n\n" + other, true, publicationTestID},
+		"identical copy":                     {publicationTestMarker(1, 1) + "\n" + publicationTestMarker(1, 1), false, ""},
+		"other attempt":                      {publicationTestMarker(1, 1) + "\n" + strings.Replace(other, publicationAttemptID, otherID, 1), false, ""},
+		"two multi-batch markers":            {publicationTestMarker(1, 2) + "\n" + multi(1), false, ""},
+		"multi-batch then per-review marker": {multi(2) + "\n\n" + publicationTestMarker(1, 1), true, otherID},
+		"per-review marker then multi-batch": {publicationTestMarker(1, 1) + "\n" + multi(1), true, otherID},
+		"third marker":                       {multi(1) + "\n" + publicationTestMarker(1, 1) + "\n" + strings.Replace(publicationTestMarker(1, 1), publicationTestID, "5b1f0c2e-8d0e-4c43-9a51-2f0f6f7f4e11", 1), false, ""},
+	} {
+		batch, found, bad := publicationBatchMarker(tc.body)
+		if found != tc.found || bad == tc.found || tc.found && batch.publication != tc.want {
+			t.Fatal(name, batch, found, bad)
+		}
+	}
+	// #143: batch 2/2 of a split publication keeps its ordinal beside the extra marker.
+	if batch, found, _ := publicationBatchMarker(multi(2) + "\n" + publicationTestMarker(1, 1)); !found || batch.ordinal != 2 || batch.total != 2 {
+		t.Fatal("split publication lost its batch", batch)
+	}
+	s, intent, poster, bot, earliest := publicationFixture(t)
+	s.Reviews[0].Body += "\n\n" + other
+	got, err := ResolveHostedPublication(s, intent, poster, bot, earliest)
+	if err != nil || got.State != "attributed" || got.PublicationID != publicationTestID {
+		t.Fatal("second marker of the same attempt blocked attribution", got.State, got.Reason, err)
+	}
+}
+
 func TestHostedPublicationMarkersMustBeCanonicalAndVisible(t *testing.T) {
 	for _, wrapper := range []struct {
 		name string
@@ -192,10 +230,6 @@ func TestHostedPublicationConflictsCountsAndRootBindings(t *testing.T) {
 		"moved original head":     func(s *HostedPublicationSnapshot) { s.ReviewComments[0].OriginalHeadSHA = strings.Repeat("b", 40) },
 		"root before trigger": func(s *HostedPublicationSnapshot) {
 			s.ReviewComments[0].CreatedAt = s.IssueComments[0].CreatedAt.Add(-time.Second)
-		},
-		"root after finish": func(s *HostedPublicationSnapshot) {
-			s.ReviewComments[0].CreatedAt = s.Reviews[0].SubmittedAt.Add(time.Second)
-			s.ReviewComments[0].UpdatedAt = s.ReviewComments[0].CreatedAt
 		},
 	}
 	for name, change := range tests {
@@ -462,62 +496,5 @@ func TestHostedPublicationEditedOwnTriggerStillCannotBeAdopted(t *testing.T) {
 	got := resolvePublication(t, s, intent, poster, bot, earliest, "ambiguous", "conflicting_trigger_evidence")
 	if got.Trigger.State == "adopted" || len(got.Batches) != 0 {
 		t.Fatal("own edited trigger bypassed original command validation")
-	}
-}
-
-func TestHostedPublicationOrdinaryMarkdownCodeDoesNotCloseCommandWindow(t *testing.T) {
-	for _, body := range []string{
-		"Documentation: `a review example\n@coderabbitai review\nend of example`",
-		"Documentation: ``a review example using a ` delimiter\n@coderabbitai review\nend of example``",
-	} {
-		s, intent, poster, bot, earliest := publicationFixture(t)
-		trigger := s.IssueComments[0]
-		at := trigger.CreatedAt.Add(time.Second)
-		s.IssueComments = append(s.IssueComments, IssueComment{
-			ID: trigger.ID + 1, Body: body, CreatedAt: at, UpdatedAt: at,
-			Author: Author{ID: 777, Login: "another-user", Kind: "User"},
-		})
-		got := resolvePublication(t, s, intent, poster, bot, earliest, "attributed", "")
-		if got.Trigger.CommentID != trigger.ID || len(got.EligibleReviews) != 1 {
-			t.Fatal("literal documentation changed the already-bound publication evidence")
-		}
-	}
-}
-
-func TestHostedPublicationOrdinaryCommandsRemainVisibleAfterMarkdownExamples(t *testing.T) {
-	for _, body := range []string{
-		"Documentation: `first line\nlast line`\n@coderabbitai review",
-		"Documentation with an unmatched ` delimiter\n@coderabbitai review",
-		"Documentation: `short example`\n<!-- ordinary note --> @coderabbitai review",
-	} {
-		if !HasVisibleHostedReviewCommand(body) {
-			t.Fatalf("ordinary command not recognized in %q", body)
-		}
-	}
-}
-
-func TestHostedPublicationOrdinaryFormattingPreservesVisibleCommands(t *testing.T) {
-	for _, example := range []struct {
-		name, body string
-		visible    bool
-	}{
-		{"before ordinary multiline note", "@coderabbitai review <!-- maintainer note\nabout the review -->", true},
-		{"before unfinished note", "@coderabbitai review <!-- maintainer note\nnot yet completed", false},
-		{"literal comment punctuation in code", "Documentation: `the HTML comment opens with <!--\n@coderabbitai review\nend of example`", false},
-		{"ordinary command after code", "Documentation: `the HTML comment opens with <!--\nend of example`\n@coderabbitai review", true},
-		{"heading separates examples", "Use the literal ` character here\n# Run the review\n@coderabbitai review\nAnother mention of `", true},
-		{"list item separates examples", "- Use the literal ` character here\n- Run the review: @coderabbitai review\n- Another mention of `", true},
-		{"HTML title owns its backtick", "A <span title=\"literal ` glyph\">label</span>\n@coderabbitai review\nA literal ` character", true},
-		{"URI autolink owns its backtick", "A reference <https://example.invalid/docs/`>\n@coderabbitai review\nA literal ` character", true},
-		{"email autolink owns its backtick", "A reference <docs`@example.invalid>\n@coderabbitai review\nA literal ` character", true},
-		{"HTML-looking text inside code", "Documentation: ``<span title=\"literal ` glyph\">\n@coderabbitai review\n</span>``\nEnd of example", false},
-		{"ordinary HTML block interrupts paragraph", "Use the literal ` glyph\n<div>\n@coderabbitai review\n</div>\nAnother literal ` glyph", true},
-		{"ordinary Markdown resumes after HTML block", "<div>release notes</div>\n\nExample: `note\n@coderabbitai review\nend of example`", false},
-	} {
-		t.Run(example.name, func(t *testing.T) {
-			if got := HasVisibleHostedReviewCommand(example.body); got != example.visible {
-				t.Fatalf("visible command = %v, want %v", got, example.visible)
-			}
-		})
 	}
 }

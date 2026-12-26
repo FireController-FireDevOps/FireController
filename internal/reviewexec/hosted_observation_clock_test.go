@@ -46,6 +46,7 @@ func TestHostedObservationClockRollbackReadReplayAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markLaunched(t, f.e, a)
 	if err = f.e.RecoverInterrupted(t.Context()); err != nil {
 		t.Fatal(err)
 	}

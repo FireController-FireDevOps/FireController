@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 // The words of a job are its title and brief plus every retained progress
@@ -24,8 +26,8 @@ JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id A
 WHERE c.project_id=? AND c.id=?`
 
 type finding struct {
-	sourceFindingID                                                         string
 	position                                                                int64
+	sourceFindingID                                                         string
 	title, detail, severity, disposition, reason, proof, fix, channel, head string
 	pull                                                                    int64
 	at                                                                      string
@@ -247,7 +249,7 @@ func (h hit) read(ctx context.Context, tx *sql.Tx, project string, terms []term,
 		err = tx.QueryRowContext(ctx, findingRow+` AND f.position=?`, project, h.owner, h.part).Scan(f.fields()...)
 		revision = f.revision
 		currentDoc = f.document(h.owner)
-		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, f.severity
+		item.Finding, item.Title, item.Status, item.Severity = &f.position, f.title, f.disposition, reviewprovider.ShownSeverity(f.severity)
 		item.SourceFindingID = f.sourceFindingID
 		item.PullNumber, item.Channel, item.At = f.pull, f.channel, f.at
 		parts = append(parts, part{"finding", f.detail, ""}, part{"decision", f.reason, ""}, part{"fix", f.proof, ""})

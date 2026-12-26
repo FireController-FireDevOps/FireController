@@ -86,11 +86,7 @@ func readJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64,
 				cause: err,
 			}
 		}
-		label := fmt.Sprintf("%d bytes", limit)
-		if limit%1024 == 0 {
-			label = fmt.Sprintf("%d KiB", limit/1024)
-		}
-		return Fail("validation_failed", "The request body is unavailable or exceeds "+label+".", 400)
+		return Fail("validation_failed", fmt.Sprintf("The request body is unavailable or exceeds %d KiB.", limit>>10), 400)
 	}
 	if strictjson.Decode(data, dst) != nil {
 		return Fail("validation_failed", "Use one strict JSON object with declared fields, unique keys and valid Unicode.", 400)

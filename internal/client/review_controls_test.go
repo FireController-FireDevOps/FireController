@@ -55,7 +55,7 @@ func TestReviewControlsNativeHTTPReceiptsReplayAndReadIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	zero := int64(0)
-	_, err = e.ConfigurePolicy(ctx, scope, "seed-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli", "hosted"}, PausedChannels: []string{}, MaxReviewFiles: 0})
+	_, err = e.ConfigurePolicy(ctx, scope, "seed-policy", reviewexec.PolicyConfiguration{ExpectedRevision: &zero, RequiredChannels: []string{"cli", "hosted"}, MaxReviewFiles: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestReviewControlsNativeHTTPReceiptsReplayAndReadIsolation(t *testing.T) {
 		t.Fatalf("lost outcome not safe/single-shot: %v", err)
 	}
 	state, err = c.ReviewAdjudication(ctx, capture.ID)
-	if err != nil || state.Revision != 1 {
+	if err != nil || state.Revision != 1 || !state.Finalized || state.FrozenCounts == nil || state.FrozenCounts.Accepted != 1 {
 		t.Fatal("committed lost-response decision unavailable")
 	}
 	one := counts()
@@ -167,7 +167,7 @@ func TestReviewControlsNativeHTTPReceiptsReplayAndReadIsolation(t *testing.T) {
 		t.Fatalf("fix: %+v %v", fix, err)
 	}
 	final, err := c.FinalizeReviewSource(ctx, "finalize-once", capture.ID, client.ReviewFinalizeRequest{ExpectedRevision: 2})
-	if err != nil || final.State != "finalized" || final.Revision != 3 {
+	if err != nil || final.State != "finalized" || final.Revision != 2 {
 		t.Fatalf("finalize: %+v %v", final, err)
 	}
 	state, err = c.ReviewAdjudication(ctx, capture.ID)
@@ -274,6 +274,45 @@ func TestReviewControlsInputAdmissionAndUnknownReceipts(t *testing.T) {
 	var failure *client.Error
 	if !errors.As(err, &failure) || !failure.OutcomeUnknown || calls.Load() != 1 {
 		t.Fatal("invalid mutation receipt must be unknown without retry")
+	}
+}
+
+func TestReviewOperationalFixWire(t *testing.T) {
+	var calls atomic.Int64
+	at := "2026-10-15T00:00:00Z"
+	digest := strings.Repeat("a", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		calls.Add(1)
+		if r.Method == http.MethodGet {
+			write(w, 200, client.ReviewAdjudication{EvidenceID: controlEvidenceID, Revision: 2, Findings: []client.ReviewFindingDecision{{Disposition: "accepted", Reason: "confirmed", ActorID: "principal_writer", DecidedAt: at, OperationalProof: &client.ReviewOperationalProof{Digest: digest, Note: "verified", ActorID: "principal_writer", RecordedAt: at}}}})
+			return
+		}
+		var req client.ReviewOperationalFixRequest
+		if !strings.HasSuffix(r.URL.Path, "/"+controlEvidenceID+"/operational-fixes") || json.NewDecoder(r.Body).Decode(&req) != nil || req.ExpectedRevision != 1 || req.ExpectedDigest != "" || req.ProofNote != "verified" {
+			t.Error("unexpected operational fix wire")
+		}
+		write(w, 200, client.ReviewControlReceipt{ID: controlEvidenceID, State: "operational_fix_recorded", Revision: 2})
+	}))
+	defer srv.Close()
+	c := newClient(t, srv)
+	ctx := context.Background()
+	req := client.ReviewOperationalFixRequest{ExpectedRevision: 1, ExpectedDigest: "not-a-digest", ProofNote: "verified"}
+	_, err := c.RecordReviewOperationalFix(ctx, "operational", controlEvidenceID, req)
+	checkError(t, err, "validation_failed")
+	if calls.Load() != 0 {
+		t.Fatal("invalid request reached server")
+	}
+	req.ExpectedDigest = ""
+	if got, err := c.RecordReviewOperationalFix(ctx, "operational", controlEvidenceID, req); err != nil || got.Revision != 2 {
+		t.Fatalf("operational receipt: %+v %v", got, err)
+	}
+	got, err := c.ReviewAdjudication(ctx, controlEvidenceID)
+	if err != nil || got.Findings[0].OperationalProof == nil || got.Findings[0].OperationalProof.Digest != digest || got.Findings[0].FixSHA != "" {
+		t.Fatalf("operational proof read: %+v %v", got, err)
 	}
 }
 
@@ -424,6 +463,27 @@ func TestReviewHostedEvidenceChannelFactsAndLiteralSourcePreservation(t *testing
 				t.Fatalf("valid explicit channel/source facts changed: %s %v", name, err)
 			}
 		})
+	}
+}
+
+func TestReviewHostedMixedLocationEvidencePreservesFullCapture(t *testing.T) {
+	value := sampleHostedControlEvidence()
+	fingerprint := fmt.Sprintf("%024x", 4)
+	value.Capture.Findings = append(value.Capture.Findings, client.ReviewEvidenceFinding{
+		Finding: 3, Title: "Architecture observation", Detail: "Read the retained capture as a whole.", Severity: "low",
+		Source: &client.ReviewHostedFindingSource{
+			Kind: "architecture", ReviewID: 12, Fingerprint: fingerprint,
+			SourceKey: "hosted-review:12:architecture:" + fingerprint,
+		},
+	})
+	value.Capture.ReportedFindings = int64(len(value.Capture.Findings))
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readControlEvidenceWire(t, data)
+	if err != nil || !reflect.DeepEqual(got, value) {
+		t.Fatalf("mixed-location Hosted capture was not retained exactly: %v", err)
 	}
 }
 
@@ -586,59 +646,52 @@ func TestReviewHostedEvidenceStrictWirePresenceAndShape(t *testing.T) {
 	}
 }
 
-func TestReviewSubmittedEvidenceStrictVariantAndAdditionalSources(t *testing.T) {
-	fixture := func() client.ReviewEvidence {
-		v := sampleHostedControlEvidence()
-		h := v.Capture.Hosted
-		h.PublicationID, h.ProviderAttemptID = "", ""
-		h.ReviewIDs = []int64{11}
-		h.SubmittedReview = &client.ReviewHostedSubmittedReview{ProviderRunID: "33333333-3333-4333-8333-333333333333", AcknowledgementCommentID: 102}
-		finding := &v.Capture.Findings[1]
-		finding.Source.Kind = "additional"
-		finding.Source.SourceKey = "hosted-review:11:additional:" + finding.Source.Fingerprint
-		return v
+func TestReviewAdditionalEvidenceWireRetainsRealSource(t *testing.T) {
+	value := sampleHostedControlEvidence()
+	s := value.Capture.Findings[2].Source
+	s.Kind = "additional"
+	s.SourceKey = "hosted-review:11:additional:" + s.Fingerprint
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
 	}
-	cases := map[string]func(*client.ReviewEvidence){
-		"valid": func(*client.ReviewEvidence) {},
-		"mixed-publication": func(v *client.ReviewEvidence) {
-			v.Capture.Hosted.PublicationID = "11111111-1111-4111-8111-111111111111"
-		},
-		"mixed-attempt": func(v *client.ReviewEvidence) {
-			v.Capture.Hosted.ProviderAttemptID = "22222222-2222-4222-8222-222222222222"
-		},
-		"mixed-standing": func(v *client.ReviewEvidence) {
-			v.Capture.Hosted.StandingSummary = &client.ReviewHostedStandingSummary{}
-		},
-		"missing-run": func(v *client.ReviewEvidence) { v.Capture.Hosted.SubmittedReview.ProviderRunID = "" },
-		"missing-ack": func(v *client.ReviewEvidence) { v.Capture.Hosted.SubmittedReview.AcknowledgementCommentID = 0 },
-		"ack-is-trigger": func(v *client.ReviewEvidence) {
-			v.Capture.Hosted.SubmittedReview.AcknowledgementCommentID = v.Capture.Hosted.TriggerCommentID
-		},
-		"multiple-reviews": func(v *client.ReviewEvidence) { v.Capture.Hosted.ReviewIDs = append(v.Capture.Hosted.ReviewIDs, 12) },
-		"empty-positive": func(v *client.ReviewEvidence) {
-			v.Capture.Findings = []client.ReviewEvidenceFinding{}
-			v.Capture.ReportedFindings = 0
-		},
-		"invented-additional-comment": func(v *client.ReviewEvidence) { v.Capture.Findings[1].Source.CommentID = 999 },
-		"unknown-additional-line":     func(v *client.ReviewEvidence) { v.Capture.Findings[1].StartLine = 0 },
+	got, err := readControlEvidenceWire(t, data)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, mutate := range cases {
-		t.Run(name, func(t *testing.T) {
-			value := fixture()
-			mutate(&value)
-			raw, err := json.Marshal(value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := readControlEvidenceWire(t, raw)
-			if name == "valid" {
-				if err != nil || !reflect.DeepEqual(got, value) {
-					t.Fatal("submitted source changed", err)
-				}
-			} else if err == nil {
-				t.Fatal("invalid submitted variant accepted")
-			}
-		})
+	if got.Capture.Findings[2].Source.Kind != "additional" || got.Capture.Findings[2].Source.CommentID != 0 {
+		t.Fatal("additional identity lost")
+	}
+	s.CommentID = 21
+	data, err = json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = readControlEvidenceWire(t, data); err == nil {
+		t.Fatal("invented additional comment accepted")
+	}
+}
+
+func TestReviewHostedSubmittedSplitEvidenceWire(t *testing.T) {
+	value := sampleHostedControlEvidence()
+	h := value.Capture.Hosted
+	h.PublicationID, h.ProviderAttemptID = "", ""
+	h.SubmittedReview = &client.ReviewHostedSubmittedReview{ProviderRunID: "33333333-3333-4333-8333-333333333333", AcknowledgementCommentID: 19}
+	last := value.Capture.Findings[2].Source
+	last.Kind, last.ReviewID, last.Side = "outside_diff", 12, ""
+	last.SourceKey = "hosted-review:12:outside_diff:" + last.Fingerprint
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readControlEvidenceWire(t, data)
+	if err != nil || !reflect.DeepEqual(got, value) {
+		t.Fatal("split wire evidence lost its original review IDs", err)
+	}
+	last.ReviewID, last.SourceKey = 11, "hosted-review:11:outside_diff:"+last.Fingerprint
+	data, _ = json.Marshal(value)
+	if _, err = readControlEvidenceWire(t, data); err == nil {
+		t.Fatal("a second review ID without source evidence was accepted")
 	}
 }
 
@@ -690,6 +743,17 @@ func TestReviewHostedExtensibleProvenanceLabelRead(t *testing.T) {
 	}
 }
 
+func TestReviewReadFailureExplainsRunningClientRecovery(t *testing.T) {
+	v := sampleHostedControlEvidence()
+	v.Capture.Findings[0].Source.Fingerprint = "PRIVATE_SENTINEL"
+	data, _ := json.Marshal(v)
+	_, err := readControlEvidenceWire(t, data)
+	var failure *client.Error
+	if !errors.As(err, &failure) || failure.Code != "invalid_response" || !strings.Contains(failure.Action, "client_source_revision") || !strings.Contains(failure.Action, "reconnect") || strings.Contains(failure.Action, "PRIVATE_SENTINEL") {
+		t.Fatal("invalid read lacks safe running-client recovery", err)
+	}
+}
+
 func TestReviewStandingZeroRejectsSubmittedReviewVariantWire(t *testing.T) {
 	value := sampleStandingControlEvidence()
 	if value.Capture.Hosted.StandingSummary == nil || len(value.Capture.Findings) != 0 || value.Capture.ReportedFindings != 0 {
@@ -706,27 +770,78 @@ func TestReviewStandingZeroRejectsSubmittedReviewVariantWire(t *testing.T) {
 	assertStandingControlInvalid(t, standingControlJSON(t, value))
 }
 
-func TestReviewHostedArchitectureWireRejectsFabricatedLocation(t *testing.T) {
-	for _, bad := range []bool{false, true} {
-		value := sampleHostedControlEvidence()
-		finding := &value.Capture.Findings[0]
-		finding.Path = ""
-		finding.StartLine = 0
-		finding.EndLine = 0
-		finding.Source.Kind = "architecture"
-		finding.Source.Side = ""
-		finding.Source.CommentID = 0
-		finding.Source.SourceKey = fmt.Sprintf("hosted-review:%d:architecture:%s", finding.Source.ReviewID, finding.Source.Fingerprint)
-		if bad {
-			finding.Path = "settings.go"
+func TestRecoveredCLIEvidenceLongTitleAndProvenance(t *testing.T) {
+	value := sampleControlEvidence()
+	value.Capture.Findings[0].Title = strings.Repeat("title", 123)
+	value.Recovery = &client.ReviewEvidenceRecovery{PriorFingerprint: strings.Repeat("b", 64), RecoveredAt: value.RecordedAt, Reason: "cli_capture_reparsed"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
 		}
-		data, err := json.Marshal(value)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(value)
+	}))
+	defer srv.Close()
+	c := newClient(t, srv)
+	defer c.Close()
+	got, err := c.ReviewEvidence(context.Background(), controlEvidenceID)
+	if err != nil || got.Recovery == nil || got.Capture.Findings[0].Title != value.Capture.Findings[0].Title {
+		t.Fatal(got, err)
+	}
+	value.Recovery.Reason = "untrusted"
+	if _, err = c.ReviewEvidence(context.Background(), controlEvidenceID); err == nil {
+		t.Fatal("bad provenance accepted")
+	}
+}
+
+// Findings imported as raw text read back whether or not they state a place.
+func TestReviewHostedUnrecognisedEvidenceWire(t *testing.T) {
+	sample := func() (client.ReviewEvidence, *client.ReviewEvidenceFinding) {
+		v := sampleHostedControlEvidence()
+		f := &v.Capture.Findings[1]
+		f.Path, f.StartLine, f.EndLine = "", 0, 0
+		f.Source.Kind, f.Source.Side = "unrecognised", ""
+		f.Source.SourceKey = "hosted-review:11:unrecognised:" + f.Source.Fingerprint
+		return v, f
+	}
+	read := func(v client.ReviewEvidence) error {
+		data, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got, err := readControlEvidenceWire(t, data)
-		if bad && err == nil || !bad && (err != nil || !reflect.DeepEqual(got, value)) {
-			t.Fatalf("bad=%v: %v", bad, err)
+		if err == nil && !reflect.DeepEqual(got, v) {
+			t.Fatal("raw evidence changed on the wire")
+		}
+		return err
+	}
+	v, f := sample()
+	if err := read(v); err != nil {
+		t.Fatal("unlocated raw text rejected", err)
+	}
+	f.Path, f.StartLine, f.EndLine = "a.go", 3, 4
+	if err := read(v); err != nil {
+		t.Fatal("located raw text rejected", err)
+	}
+	v, _ = sample()
+	v.Capture.Findings[0].Source.Kind = "unrecognised"
+	if err := read(v); err != nil {
+		t.Fatal("raw inline comment rejected", err)
+	}
+	for name, change := range map[string]func(*client.ReviewEvidenceFinding){
+		"line without a file": func(f *client.ReviewEvidenceFinding) { f.StartLine, f.EndLine = 3, 3 },
+		"key of another kind": func(f *client.ReviewEvidenceFinding) {
+			f.Source.SourceKey = "hosted-review:11:duplicate:" + f.Source.Fingerprint
+		},
+		"known kind without a file": func(f *client.ReviewEvidenceFinding) {
+			f.Source.Kind, f.Source.SourceKey = "duplicate", "hosted-review:11:duplicate:"+f.Source.Fingerprint
+		},
+	} {
+		v, f := sample()
+		change(f)
+		if read(v) == nil {
+			t.Error("accepted:", name)
 		}
 	}
 }

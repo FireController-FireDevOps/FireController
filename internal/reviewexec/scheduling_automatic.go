@@ -14,13 +14,10 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 var errAutomaticParentCycle = errors.New("automatic scheduling retained parent cycle")
-var errAutomaticPullHistoryLimit = errors.New("automatic scheduling retained pull history limit")
-
-const automaticPullHistoryLimitReason = "automatic_pull_history_limit"
 
 // Tag only validated project-local retained-data refusals. Public status codes
 // deliberately remain unchanged; storage_unavailable alone is not a safe reason
@@ -42,10 +39,6 @@ func automaticDenied() error {
 	return core.Fail("automation_authorization_changed", "Automatic review scheduling is disabled or its original authorizer is no longer authorized.", 403)
 }
 func (e *Engine) requireAutomaticRun(ctx context.Context, tx *sql.Tx, r Run) error {
-	return e.requireAutomaticRunWithCooldownRetention(ctx, tx, r, false)
-}
-
-func (e *Engine) requireAutomaticRunWithCooldownRetention(ctx context.Context, tx *sql.Tx, r Run, retainCooldown bool) error {
 	var retainedRevision any
 	var actor, worker, credential string
 	err := tx.QueryRowContext(ctx, `SELECT scheduling_revision,actor_id,worker_id,credential_id FROM review_automatic_selections WHERE project_id=? AND selection_id=?`, r.ProjectID, r.ID).Scan(&retainedRevision, &actor, &worker, &credential)
@@ -94,15 +87,36 @@ func (e *Engine) requireAutomaticRunWithCooldownRetention(ctx context.Context, t
 	}
 	c, err := continuationForSelection(ctx, tx, r.ProjectID, r.ID)
 	if err != nil || c == nil {
-		return err
+		return automaticContinuationReadError(err)
 	}
-	return e.validateHostedContinuationWithCooldownRetention(ctx, tx, c, retainCooldown)
-}
-func (e *Engine) requireAutomaticOperation(ctx context.Context, tx *sql.Tx, o Operation) error {
-	return e.requireAutomaticOperationWithCooldownRetention(ctx, tx, o, false)
+	return automaticContinuationReadError(e.validateHostedContinuation(ctx, tx, c))
 }
 
-func (e *Engine) requireAutomaticOperationWithCooldownRetention(ctx context.Context, tx *sql.Tx, o Operation, retainCooldown bool) error {
+// Unknown retained continuation evidence fences this automatic selection,
+// not both selection workers. Operational query errors remain unchanged.
+func automaticContinuationReadError(err error) error {
+	if isWaitUnavailable(err) && !automaticProjectRefused(err) {
+		return &automaticProjectStateError{err}
+	}
+	return err
+}
+func automaticOperationSelection(ctx context.Context, tx *sql.Tx, o Operation) (string, error) {
+	lineage, lineageErr := readIntentLineage(ctx, tx, o.ProjectID, o.ID)
+	if lineageErr != nil {
+		return "", lineageErr
+	}
+	if lineage != nil {
+		o.ID = lineage.RootOperationID
+	}
+	var selection string
+	err := tx.QueryRowContext(ctx, `SELECT s.id FROM review_selections s JOIN review_automatic_selections a ON a.selection_id=s.id AND a.project_id=s.project_id WHERE s.project_id=? AND s.operation_id=?`, o.ProjectID, o.ID).Scan(&selection)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return selection, err
+}
+
+func (e *Engine) requireAutomaticOperation(ctx context.Context, tx *sql.Tx, o Operation) error {
 	selection, err := automaticOperationSelection(ctx, tx, o)
 	if err != nil || selection == "" {
 		return err
@@ -122,7 +136,7 @@ func (e *Engine) requireAutomaticOperationWithCooldownRetention(ctx context.Cont
 	if r.OperationID != originalID || r.ActorID != o.ActorID || r.WorkerID != o.WorkerID || r.Channel != o.Channel {
 		return &automaticProjectStateError{schedulingUnavailable()}
 	}
-	if err := e.requireAutomaticRunWithCooldownRetention(ctx, tx, r, retainCooldown); err != nil {
+	if err := e.requireAutomaticRun(ctx, tx, r); err != nil {
 		return err
 	}
 	c, err := continuationForSelection(ctx, tx, r.ProjectID, r.ID)
@@ -149,7 +163,7 @@ func (e *Engine) requireAutomaticOperationWithCooldownRetention(ctx context.Cont
 // index hints can change without changing any retained digest.
 const automaticCurrentRunsBasisQuery = `SELECT v.id,v.channel,v.head_sha,v.complete,v.finalized,v.found,v.accepted,v.routed,v.fixed FROM review_current_runs c CROSS JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision CROSS JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision WHERE c.project_id=? AND c.pull_number=? AND v.channel='hosted' AND v.outcome='completed' ORDER BY v.id LIMIT 10001`
 const automaticCurrentFindingsBasisQuery = `SELECT f.run_id,f.source_finding_id,f.disposition,f.fix_sha,f.proof_note,f.route_json FROM review_current_runs c CROSS JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision CROSS JOIN review_finding_versions f ON f.project_id=m.project_id AND f.run_id=m.id AND f.run_version_revision=m.version_revision WHERE c.project_id=? AND c.pull_number=? ORDER BY f.run_id,f.position LIMIT 10001`
-const automaticAdjudicationBasisQuery = `SELECT a.evidence_id,CASE WHEN o.channel='hosted' THEN a.revision WHEN json_valid(e.body_json) THEN CASE WHEN COALESCE(json_type(e.body_json,'$.capture.review.Findings'),'null') IN ('array','null') THEN a.revision END END FROM review_operations o CROSS JOIN review_execution_evidence e ON e.operation_id=o.id AND e.project_id=o.project_id CROSS JOIN review_adjudication_state a ON a.evidence_id=e.id AND a.project_id=e.project_id WHERE o.project_id=? AND o.pull_number=? AND CASE WHEN o.channel='hosted' THEN 1 WHEN json_valid(e.body_json) THEN CASE COALESCE(json_type(e.body_json,'$.capture.review.Findings'),'null') WHEN 'array' THEN json_array_length(e.body_json,'$.capture.review.Findings')>0 WHEN 'null' THEN 0 ELSE 1 END ELSE 1 END ORDER BY a.evidence_id LIMIT 10001`
+const automaticAdjudicationBasisQuery = `SELECT a.evidence_id,a.revision FROM review_operations o CROSS JOIN review_execution_evidence e ON e.operation_id=o.id AND e.project_id=o.project_id CROSS JOIN review_adjudication_state a ON a.evidence_id=e.id AND a.project_id=e.project_id WHERE o.project_id=? AND o.pull_number=? AND (o.channel='hosted' OR json_array_length(json_extract(e.body_json,'$.capture.review.Findings'))>0) ORDER BY a.evidence_id LIMIT 10001`
 
 // automaticIntentDigestVersion frames every per-PR intent digest. Change it only
 // when the set or meaning of digested facts changes: every retained digest then
@@ -161,6 +175,12 @@ type automaticBasisFact struct {
 	query string
 	args  []any
 }
+
+// Both branches walk only one endpoint of the selected PR, already ordered
+// by ID. A self-route belongs to the source branch only, matching the old OR.
+const automaticFindingRoutesBasisQuery = `SELECT id,revision,state,disposition,has_fix FROM review_finding_routes WHERE project_id=?1 AND source_pull_number=?2
+UNION ALL SELECT id,revision,state,disposition,has_fix FROM review_finding_routes WHERE project_id=?1 AND target_pull_number=?2 AND source_pull_number<>?2
+ORDER BY id LIMIT 10001`
 
 // automaticBasisFacts lists the semantic facts behind one PR/channel intent.
 // Labels, not SQL text, identify each fact in the digest.
@@ -175,7 +195,7 @@ func automaticBasisFacts(project string, pull int64, channel string, basisRevisi
 		{"pull_scheduling", `SELECT revision,paused,reason FROM review_pull_scheduling WHERE project_id=? AND pull_number=?`, []any{project, pull}},
 		{"round_control", `SELECT epoch,grant_revision,closed,minimum,maximum,maximum_unbounded,used,dry,tapered FROM review_round_controls WHERE project_id=? AND pull_number=? AND channel=?`, []any{project, pull, channel}},
 		{"adjudication", lane(automaticAdjudicationBasisQuery), []any{project, pull}},
-		{"finding_routes", `SELECT id,revision,state,disposition,has_fix FROM review_finding_routes WHERE project_id=? AND (source_pull_number=? OR target_pull_number=?) ORDER BY id LIMIT 10001`, []any{project, pull, pull}},
+		{"finding_routes", automaticFindingRoutesBasisQuery, []any{project, pull}},
 		{"adoption_obligations", `SELECT o.id,o.revision,o.status FROM review_adoption_targets t JOIN review_adoption_obligations o ON o.id=t.obligation_id AND o.project_id=t.project_id WHERE t.project_id=? AND t.pull_number=? ORDER BY o.id LIMIT 10001`, []any{project, pull}},
 	}
 	if hasWorkspace {
@@ -200,10 +220,6 @@ func automaticChannelBasisRevision(ctx context.Context, tx *sql.Tx, project, cha
 	return hostedRevision, err
 }
 
-// The semantic digest excludes projection revisions, observation timestamps,
-// attempt states and selection/operation transitions. Failed/cancelled requests
-// therefore cannot create their own next automatic request. Only original source
-// facts and deliberate controls, completed results and finding work change it.
 func automaticPullBasisChannel(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string) (string, error) {
 	revision, err := automaticChannelBasisRevision(ctx, tx, project, channel)
 	if err != nil {
@@ -216,9 +232,23 @@ func automaticPullBasisAtRevision(ctx context.Context, tx *sql.Tx, project strin
 	if !validChannel(channel) {
 		return "", invalid()
 	}
-	var hasWorkspace bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_current_pulls' AND type='table')`).Scan(&hasWorkspace); err != nil {
+	hasWorkspace, err := automaticWorkspacePresent(ctx, tx)
+	if err != nil {
 		return "", err
+	}
+	return automaticPullBasisWithWorkspace(ctx, tx, project, pull, channel, basisRevision, hasWorkspace)
+}
+
+func automaticWorkspacePresent(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var present bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_current_pulls' AND type='table')`).Scan(&present)
+	return present, err
+}
+
+// The caller supplies the workspace check from this same transaction.
+func automaticPullBasisWithWorkspace(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string, basisRevision int64, hasWorkspace bool) (string, error) {
+	if !validChannel(channel) {
+		return "", invalid()
 	}
 	h := sha256.New()
 	h.Write([]byte(automaticIntentDigestVersion))
@@ -239,7 +269,65 @@ func automaticPullBasisAtRevision(ctx context.Context, tx *sql.Tx, project strin
 	h.Write([]byte("dependencies"))
 	h.Write([]byte{0})
 	h.Write([]byte(encoded(dependencies)))
+	// Written only while a retry is due, so every other basis is unchanged.
+	retry, err := faultRetryDue(ctx, tx, project, pull, channel)
+	if err != nil {
+		return "", err
+	}
+	if retry != "" {
+		h.Write([]byte("fault_retry\x00" + retry))
+		h.Write([]byte{0})
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// faultRetryWindow bounds how old a fault stop can be and still retry, so a
+// deploy never wakes a burst of long-abandoned lanes; an older one has
+// already alerted (FaultStopSQL).
+const faultRetryWindow = 24 * time.Hour
+
+// faultRetryDue names the newest operation on a PR lane when it is a
+// retryable fault stop whose step on unusedPreparationRetrySchedule has
+// passed. The name joins the lane's automatic basis, so the earlier intent
+// no longer covers it and normal selection, with every guard, reviews the
+// PR again. The retried operation is newer, so the name drops out again.
+func faultRetryDue(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string) (string, error) {
+	var id, updated string
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT o.id,o.updated_at,`+faultRetryCountSQL("o")+` FROM review_operations o
+ WHERE o.project_id=? AND o.pull_number=? AND o.channel=? AND `+faultRetryableSQL("o")+`
+ AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel=o.channel AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))
+ ORDER BY o.created_at DESC,o.id DESC LIMIT 1`, project, pull, channel).Scan(&id, &updated, &count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || count < 1 || count > len(unusedPreparationRetrySchedule) {
+		return "", err
+	}
+	at, valid := attemptRecordedTime(updated)
+	now := schedulingNow(ctx)
+	if !valid || now.Before(at.Add(unusedPreparationRetrySchedule[count-1])) || now.After(at.Add(faultRetryWindow)) {
+		return "", nil
+	}
+	return id, nil
+}
+
+type schedulingNowKey struct{}
+
+// withSchedulingNow carries the engine's scheduling clock to basis reads,
+// which are plain functions of a transaction.
+func (e *Engine) withSchedulingNow(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(schedulingNowKey{}).(time.Time); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, schedulingNowKey{}, e.sampleExecutionTime())
+}
+
+func schedulingNow(ctx context.Context) time.Time {
+	if now, ok := ctx.Value(schedulingNowKey{}).(time.Time); ok {
+		return now
+	}
+	return time.Now()
 }
 
 func appendAutomaticBasisFact(ctx context.Context, tx *sql.Tx, h stdhash.Hash, fact automaticBasisFact) error {
@@ -258,7 +346,8 @@ func appendAutomaticBasisFact(ctx context.Context, tx *sql.Tx, h stdhash.Hash, f
 	for rows.Next() {
 		count++
 		if count > 10000 {
-			return errors.Join(errAutomaticPullHistoryLimit, automaticProjectStateFailure("overloaded", "Automatic scheduling needs a narrower retained review scope.", 503))
+			slog.WarnContext(ctx, "Automatic review planning exceeded a per-PR fact budget", "fact", fact.label, "limit", 10000)
+			return automaticProjectStateFailure("overloaded", "Automatic scheduling needs a narrower retained review scope.", 503)
 		}
 		values := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -267,11 +356,6 @@ func appendAutomaticBasisFact(ctx context.Context, tx *sql.Tx, h stdhash.Hash, f
 		}
 		if err = rows.Scan(ptrs...); err != nil {
 			return err
-		}
-		// An unclassified other-lane record may still represent shared finding
-		// work. Refuse the plan rather than treating it as a clean review.
-		if fact.label == "adjudication" && values[1] == nil {
-			return &automaticProjectStateError{schedulingUnavailable()}
 		}
 		for i, v := range values {
 			if b, ok := v.([]byte); ok {
@@ -302,7 +386,7 @@ func automaticDependencies(ctx context.Context, tx *sql.Tx, project string, pull
 
 func automaticDependenciesChannel(ctx context.Context, tx *sql.Tx, project string, pull int64, channel string) ([]any, error) {
 	out := []any{}
-	byNumber, found, err := automaticDependencyFrame(ctx, tx, project, channel)
+	byNumber, found, err := automaticDependencyIndex(ctx, tx, project, channel)
 	if err != nil || !found {
 		return out, err
 	}
@@ -310,8 +394,6 @@ func automaticDependenciesChannel(ctx context.Context, tx *sql.Tx, project strin
 	if !found {
 		return out, nil
 	}
-	// A walk visits each retained frame member at most once and stops at the
-	// first unobserved parent. The validated frame already bounds its size.
 	seen := map[int64]bool{pull: true}
 	for parent := current.ParentPullNumber; parent != 0; {
 		if seen[parent] {
@@ -333,10 +415,7 @@ func automaticDependenciesChannel(ctx context.Context, tx *sql.Tx, project strin
 	return out, nil
 }
 
-// Planning can move on to a distinct unattempted PR without treating an
-// operation's state transition as a reason to recreate that operation. A
-// selected PR is suppressed by its own semantic basis, independently of peers.
-func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string, channel string) (string, bool, error) {
+func (e *Engine) automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string, channel string) (string, bool, error) {
 	order, err := orderedConfiguredQueue(ctx, tx, project, c)
 	if err != nil {
 		return "", false, err
@@ -354,50 +433,90 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 	}
 	// Head identities are explicitly retained-source facts in this planning phase.
 	// This does not perform source IO or claim admission freshness.
-	heads := map[int64]string{}
-	frame, found, readErr := readFrontFrame(ctx, tx, project, channel)
-	if readErr != nil {
-		return "", false, readErr
-	}
+	frame, found, readErr := readSourceFrame(ctx, tx, project, channel)
+	var byNumber map[int64]framePull
 	// This context never escapes this plan or its transaction. Writer admission
 	// constructs and validates a new frame when it repeats the plan.
-	ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{project, channel, indexAutomaticDependencyFrame(frame), found, nil})
-	if found {
-		for _, p := range frame.plans() {
-			heads[p.Pull.Number] = p.Pull.HeadSHA
+	if readErr == nil {
+		byNumber = indexAutomaticFrame(frame)
+		ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{project, channel, byNumber, found, nil})
+	}
+	var merged map[int64]SourcePlan
+	var mergedBasis string
+	if readErr == nil && len(c.Queue) != 0 {
+		merged, mergedBasis, err = automaticMergedPlanningBasis(ctx, tx, project, c.Queue)
+		if err != nil {
+			return "", false, err
 		}
 	}
 	values := make([]any, 0, len(c.Queue))
 	remaining := []int64{}
+	var checkedWorkspace, hasWorkspace bool
 	for position, pull := range c.Queue {
-		p, err := readPullScheduling(ctx, tx, project, pull)
-		if err != nil {
-			return "", false, err
-		}
-		if p.Paused {
-			values = append(values, []any{pull, "paused", p.Revision})
-			if position >= limit {
-				traceDecision(ctx, pull, heads[pull], "held", "queued_prefix", 0)
-			} else {
-				traceDecision(ctx, pull, heads[pull], "held", "pull_scheduling_paused", 0)
+		if plan, knownMerged := merged[pull]; knownMerged {
+			control, err := readPullScheduling(ctx, tx, project, pull)
+			if storedRecordRefused(err) {
+				e.noteUnreadable(project, pull, "", err)
+				values = append(values, []any{pull, "unreadable"})
+				traceDecision(ctx, pull, plan.Pull.HeadSHA, "held", unreadableHold, 0)
+				continue
+			}
+			if err != nil {
+				return "", false, err
+			}
+			var pending bool
+			if position < limit && !control.Paused {
+				pending, err = automaticHostedPendingPullChannel(ctx, tx, project, pull, channel)
+				if err != nil {
+					return "", false, err
+				}
+			}
+			values = append(values, []any{pull, "verified_merged", control.Revision, control.Paused, control.Reason, pending})
+			switch {
+			case position >= limit:
+				traceDecision(ctx, pull, plan.Pull.HeadSHA, "held", "queued_prefix", 0)
+			case control.Paused:
+				traceDecision(ctx, pull, plan.Pull.HeadSHA, "held", "pull_scheduling_paused", 0)
+			case pending:
+				traceDecision(ctx, pull, plan.Pull.HeadSHA, "held", "operation_pending", 0)
 			}
 			continue
 		}
-		basis, err := automaticPullBasisAtRevision(ctx, tx, project, pull, channel, revision)
-		if errors.Is(err, errAutomaticPullHistoryLimit) {
-			// Only this PR exceeded the bounded digest. No substitute
-			// pull digest or eligible intent is created for that PR.
-			values = append(values, []any{pull, automaticPullHistoryLimitReason})
-			traceDecision(ctx, pull, heads[pull], "held", automaticPullHistoryLimitReason, 0)
+		if !checkedWorkspace {
+			hasWorkspace, err = automaticWorkspacePresent(ctx, tx)
+			if err != nil {
+				return "", false, err
+			}
+			checkedWorkspace = true
+		}
+		basis, err := automaticPullBasisWithWorkspace(ctx, tx, project, pull, channel, revision, hasWorkspace)
+		if storedRecordRefused(err) {
+			// Its own saved records cannot be read: only this PR waits.
+			e.noteUnreadable(project, pull, "", err)
+			values = append(values, []any{pull, "unreadable"})
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", unreadableHold, 0)
 			continue
 		}
 		if err != nil {
 			return "", false, err
 		}
 		values = append(values, []any{pull, basis})
-		traceDecision(ctx, pull, heads[pull], "candidate", "source_selection_required", 0)
+		traceDecision(ctx, pull, byNumber[pull].HeadSHA, "candidate", "source_selection_required", 0)
 		if position >= limit {
-			traceDecision(ctx, pull, heads[pull], "held", "queued_prefix", 0)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "queued_prefix", 0)
+			continue
+		}
+		p, err := readPullScheduling(ctx, tx, project, pull)
+		if storedRecordRefused(err) {
+			e.noteUnreadable(project, pull, "", err)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", unreadableHold, 0)
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if p.Paused {
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "pull_scheduling_paused", 0)
 			continue
 		}
 		pending, err := automaticHostedPendingPullChannel(ctx, tx, project, pull, channel)
@@ -405,7 +524,7 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 			return "", false, err
 		}
 		if pending {
-			traceDecision(ctx, pull, heads[pull], "held", "operation_pending", 0)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "operation_pending", 0)
 			continue
 		}
 		var seen bool
@@ -415,10 +534,14 @@ func automaticPlanningBasisChannel(ctx context.Context, tx *sql.Tx, project stri
 		if !seen {
 			remaining = append(remaining, pull)
 		} else {
-			traceDecision(ctx, pull, heads[pull], "held", "automatic_intent_retained", 0)
+			traceDecision(ctx, pull, byNumber[pull].HeadSHA, "held", "automatic_intent_retained", 0)
 		}
 	}
-	sum := sha256.Sum256([]byte(encoded([]any{values, remaining})))
+	facts := []any{values, remaining}
+	if mergedBasis != "" {
+		facts = append(facts, mergedBasis)
+	}
+	sum := sha256.Sum256([]byte(encoded(facts)))
 	return hex.EncodeToString(sum[:]), len(remaining) > 0, nil
 }
 
@@ -446,116 +569,72 @@ func automaticHostedPendingPullChannel(ctx context.Context, tx *sql.Tx, project 
 	return pending, err
 }
 
-func (e *Engine) automaticPullSuppressionReason(ctx context.Context, tx *sql.Tx, r Run, plan *SourcePlan) (string, error) {
+func (e *Engine) automaticPullSuppressed(ctx context.Context, tx *sql.Tx, r Run, plan *SourcePlan) (bool, error) {
+	ctx = e.withSchedulingNow(ctx)
+	if r.ID == "" {
+		// Lane diagnostics deliberately have no selection identity.
+		return false, nil
+	}
 	pull := plan.Pull.Number
 	var automatic bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE selection_id=? AND project_id=?)`, r.ID, r.ProjectID).Scan(&automatic); err != nil {
-		return "", err
+		return false, err
 	}
 	if !automatic {
-		return "", nil
+		return false, nil
 	}
 	if r.Channel == "cli" {
 		exists, err := partialCLIComparisonExists(ctx, tx, r.ProjectID, plan.Repository.ID, pull,
 			plan.Pull.HeadSHA, plan.Pull.BaseSHA, plan.Pull.BaseRef, plan.ParentSHA, plan.ParentPullNumber)
 		if err != nil || exists {
-			if err != nil {
-				return "", err
-			}
-			return "automatic_intent_already_served", nil
+			return exists, err
 		}
 	}
 	pending, err := automaticHostedPendingPullChannel(ctx, tx, r.ProjectID, pull, r.Channel)
 	if err != nil || pending {
-		if err != nil {
-			return "", err
-		}
-		return "automatic_intent_already_served", nil
+		return pending, err
 	}
 	c, _, err := readConfiguration(ctx, tx, r.ProjectID)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	c.Queue, err = orderedConfiguredQueue(ctx, tx, r.ProjectID, c)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	limit, err := automaticHostedQueuedPrefixChannel(ctx, tx, r.ProjectID, c, r.Channel)
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	if position := slices.Index(c.Queue, pull); position < 0 || position >= limit {
-		return "automatic_intent_already_served", nil
+		return true, nil
 	}
 	basis, err := automaticPullBasisChannel(ctx, tx, r.ProjectID, pull, r.Channel)
-	if errors.Is(err, errAutomaticPullHistoryLimit) {
-		return automaticPullHistoryLimitReason, nil
-	}
 	if err != nil {
-		return "", err
+		return false, err
 	}
 	cRetry, retryErr := continuationForSelection(ctx, tx, r.ProjectID, r.ID)
 	if retryErr != nil {
-		return "", retryErr
+		return false, retryErr
 	}
 	if cRetry != nil && plan.Pull.Number == cRetry.Anchor.PullNumber {
 		if err := e.validateHostedContinuation(ctx, tx, cRetry); err != nil {
-			return "", err
+			return false, err
 		}
-		if !continuationMatches(cRetry, plan) {
-			return "hosted_continuation_changed", nil
-		}
-		return "", nil
+		return !continuationMatches(cRetry, plan), nil
 	}
 	if r.Channel == "hosted" && cRetry == nil {
 		reserved, err := e.continuationOwnsPull(ctx, tx, r.ProjectID, pull)
 		if err != nil || reserved {
-			if err != nil {
-				return "", err
-			}
-			return "automatic_intent_already_served", nil
+			return reserved, err
 		}
 	}
 	var seen bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id<>? AND pull_number=? AND pull_basis_sha256=?)`, r.ProjectID, r.ID, pull, basis).Scan(&seen)
-	if err != nil {
-		return "", err
-	}
-	if seen {
-		return "automatic_intent_already_served", nil
-	}
-	return "", nil
+	return seen, err
 }
-
-// The write-side plan may publish a genuinely new comparison; compare
-// after that publication and before enqueueing or deriving the settlement
-// digest. Absence of a retained projection is supported and cannot stand in
-// for a different retained comparison.
-func automaticSourceProjectionMatches(ctx context.Context, tx *sql.Tx, project string, plan SourcePlan) (bool, error) {
-	var hasProjection bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_current_pulls' AND type='table')`).Scan(&hasProjection); err != nil || !hasProjection {
-		return !hasProjection, err
-	}
-	var head, baseRef, base, state, metadata string
-	err := tx.QueryRowContext(ctx, `SELECT p.head_sha,p.base_ref,p.base_sha,p.state,p.metadata_json FROM review_current_pulls c
- JOIN review_pull_memberships m ON (m.project_id,m.number,m.start_revision)=(c.project_id,c.number,c.start_revision)
- JOIN review_pull_versions p ON (p.project_id,p.number,p.version_revision)=(m.project_id,m.number,m.version_revision)
- WHERE c.project_id=? AND c.number=?`, project, plan.Pull.Number).Scan(&head, &baseRef, &base, &state, &metadata)
-	if errors.Is(err, sql.ErrNoRows) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	display, err := reviews.ReadPullMetadata(metadata, state)
-	if err != nil {
-		return false, err
-	}
-	return state == "open" && head == plan.Pull.HeadSHA && baseRef == plan.Pull.BaseRef && base == plan.Pull.BaseSHA &&
-		(display.IsDraft == nil || !*display.IsDraft), nil
-}
-
 func (e *Engine) settleAutomaticBasis(ctx context.Context, tx *sql.Tx, r Run, pull int64, acceptedOnly bool) error {
+	ctx = e.withSchedulingNow(ctx)
 	var automatic bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE selection_id=? AND project_id=?)`, r.ID, r.ProjectID).Scan(&automatic); err != nil {
 		return err
@@ -566,22 +645,22 @@ func (e *Engine) settleAutomaticBasis(ctx context.Context, tx *sql.Tx, r Run, pu
 	if pull == 0 {
 		continuation, err := continuationForSelection(ctx, tx, r.ProjectID, r.ID)
 		if err != nil || continuation != nil {
-			return err
+			return refuseRow(err)
 		}
 	}
 	c, _, err := readConfiguration(ctx, tx, r.ProjectID)
 	if err != nil {
-		return err
+		return refuseRow(err)
 	}
-	basis, _, err := automaticPlanningBasisChannel(ctx, tx, r.ProjectID, c, r.ID, r.Channel)
+	basis, _, err := e.automaticPlanningBasisChannel(ctx, tx, r.ProjectID, c, r.ID, r.Channel)
 	if err != nil {
-		return err
+		return refuseRow(err)
 	}
 	pullBasis := ""
 	if pull > 0 {
 		pullBasis, err = automaticPullBasisChannel(ctx, tx, r.ProjectID, pull, r.Channel)
 		if err != nil {
-			return err
+			return refuseRow(err)
 		}
 	}
 	if acceptedOnly {
@@ -613,41 +692,56 @@ func (e *Engine) generateAutomaticHosted(ctx context.Context, readers map[string
 	}); err != nil {
 		return false, err
 	}
-	for _, project := range projects {
-		e.automaticCursor = project
-		worked, err := e.generateAutomaticProject(ctx, project, "hosted", readers)
-		if automaticProjectRefused(err) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if worked {
-			return true, nil
-		}
-	}
-	return false, nil
+	return scanAutomaticProjects(ctx, projects, &e.automaticCursor, func(project string) (bool, error) {
+		return e.generateAutomaticProject(ctx, project, "hosted", readers)
+	})
 }
 
-// automaticPlanningInterval spaces automatic planning passes. Each pass digests
-// every queued PR in both channels, so it dominates idle CPU; 15 seconds keeps
-// that cost low while new automatic work still starts promptly.
-const automaticPlanningInterval = 15 * time.Second
+// Automatic planning passes are spaced by settings.review.plan_rescan_seconds
+// (default 15). Each pass digests every queued PR in both channels, so it
+// dominates idle CPU; 15 seconds keeps that cost low while new automatic work
+// still starts promptly.
+
+// hostedLaneStaleAfter is how long an unchanged active Hosted run keeps the
+// whole Hosted lane busy before it holds only its own PR.
+const hostedLaneStaleAfter = 45 * time.Minute
+
+// hostedStaleRunSQL matches a Hosted run, aliased o, that has been active or
+// uncertain with no state change since the bound cutoff (one ? parameter).
+func hostedStaleRunSQL(o string) string {
+	return `(` + o + `.channel='hosted' AND ` + o + `.state IN ('active','uncertain') AND substr(` + o + `.updated_at,1,19)<substr(?,1,19))`
+}
+
+// hostedConfirmedRunningSQL matches a Hosted attempt, by the given id
+// expression, that CodeRabbit has visibly started: its check run or progress
+// comment for this attempt's own trigger is retained as activity evidence.
+// CodeRabbit counts a review against the plan's limit when it is triggered
+// (FireMUD 11 Dec 2026: reviews 62 minutes apart, each an hour after the
+// previous trigger), so a confirmed run has already claimed its slot. Up to
+// that point Hosted dispatch stays strictly serial, so the front of the queue
+// gets the slot on a one-per-hour plan; after it, the next PR may ask whether
+// another review can start (Ben, 12 Dec 2026).
+func hostedConfirmedRunningSQL(attempt string) string {
+	return `EXISTS(SELECT 1 FROM review_execution_attempts ca JOIN review_activity_evidence ce ON ce.attempt_id=ca.id WHERE ca.id=` + attempt + ` AND ca.state IN ('active','uncertain') AND ca.external_id<>'' AND json_valid(ce.body_json) AND json_extract(ce.body_json,'$.kind') IN ('hosted_check_observed','hosted_processing_observed') AND json_extract(ce.body_json,'$.trigger_id')=ca.external_id)`
+}
+
+// hostedLaneFreeRunSQL matches a live Hosted run, aliased o, that no longer
+// holds the Hosted lane: stale (one ? parameter) or confirmed running.
+func hostedLaneFreeRunSQL(o string) string {
+	return `(` + hostedStaleRunSQL(o) + ` OR (` + o + `.channel='hosted' AND ` + o + `.state IN ('active','uncertain') AND ` + hostedConfirmedRunningSQL(o+`.attempt_id`) + `))`
+}
 
 func (e *Engine) coordinateAutomaticHosted(ctx context.Context, readers map[string]TargetReader) (bool, error) {
-	// Another planner must not keep this worker from claiming queued work.
-	if !e.automaticMu.TryLock() {
-		return false, ctx.Err()
-	}
+	e.automaticMu.Lock()
 	defer e.automaticMu.Unlock()
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
 	now := time.Now()
-	if now.Before(e.automaticNext) {
+	if !e.planNow.Swap(false) && now.Before(e.automaticNext) {
 		return false, nil
 	}
-	e.automaticNext = now.Add(automaticPlanningInterval)
+	e.automaticNext = now.Add(e.settingDuration(ctx, "", settingsmodel.PlanRescan))
 	ctx = context.WithValue(ctx, schedulingBasisCacheKey{}, &e.schedulingBasis)
 	worked, hostedErr := e.generateAutomaticHosted(ctx, readers)
 	if ctx.Err() != nil {
@@ -686,6 +780,7 @@ type automaticProjectPlan struct {
 }
 
 func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, channel string, readers map[string]TargetReader) (*automaticProjectPlan, error) {
+	ctx = e.withSchedulingNow(ctx)
 	var restored bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM metadata WHERE (key='restore:provider_state' AND value='held') OR (key='restore:state' AND value='inactive'))`).Scan(&restored); err != nil {
 		return nil, err
@@ -712,9 +807,6 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	}
 	c, _, err := readConfiguration(ctx, tx, project)
 	if err != nil {
-		if isStoredUnavailable(err, storedConfigurationHistory) {
-			return nil, &automaticProjectStateError{err}
-		}
 		var failure *core.Error
 		if errors.As(err, &failure) && failure.Code == "reviews_unconfigured" {
 			traceReason(ctx, "reviews_unconfigured")
@@ -730,51 +822,71 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	// floor or an actually occupied provider lane prevents any start. A PR's
 	// own Hosted cooldown is not evidence that unrelated PRs must wait.
 	if ready, err := e.sourceCandidateDue(ctx, tx, Operation{}, c); err != nil {
-		if ctx.Err() == nil && isWaitUnavailable(err) {
-			traceReason(ctx, "source_credential_wait_unavailable")
-			return nil, nil
-		}
 		return nil, err
 	} else if !ready {
 		traceReason(ctx, "source_credential_wait")
 		return nil, nil
 	}
 	capability := e.capabilities[c.CapabilityID]
+	var providerBusy bool
 	if channel == "cli" {
-		due, err := cliAccountRetryDeadline(ctx, tx, capability, e.sampleExecutionTime())
+		account, retryAt, err := e.availableCLIAccount(ctx, tx, capability, capability.cliPoolFingerprint != "", e.sampleExecutionTime(), project)
 		if err != nil {
-			if ctx.Err() == nil && isWaitUnavailable(err) {
-				traceReason(ctx, "provider_account_wait_unavailable")
-				return nil, nil
-			}
 			return nil, err
 		}
-		if e.sampleExecutionTime().Before(due) {
+		if account == "" && !retryAt.IsZero() {
 			traceReason(ctx, "provider_account_wait")
 			return nil, nil
 		}
-	}
-	var providerBusy bool
-	if channel == "cli" {
-		free, err := e.cliAccountFree(ctx, tx, capability.Provider, capability.Account)
-		if err != nil {
-			return nil, err
-		}
-		providerBusy = free <= 0
-	} else if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_reservations r JOIN projects p ON p.id=? WHERE r.provider=? AND r.account=? AND r.action_class=? AND r.execution_ended_at='' AND r.repository_id=p.github_repository_id)`, project, capability.Provider, capability.Account, channel).Scan(&providerBusy); err != nil {
+		providerBusy = account == ""
+	} else if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_execution_reservations r JOIN projects p ON p.id=? WHERE r.provider=? AND r.account=? AND r.action_class=? AND r.execution_ended_at='' AND r.repository_id=p.github_repository_id AND NOT `+hostedConfirmedRunningSQL("r.attempt_id")+`)`, project, capability.Provider, capability.Account, channel).Scan(&providerBusy); err != nil {
 		return nil, err
 	}
 	if providerBusy {
 		traceReason(ctx, "provider_lane_busy")
 		return nil, nil
 	}
+	if channel == "hosted" {
+		// Every request would only meet CodeRabbit's chat limit again, and an
+		// automatic attempt that meets it counts its commit as tried.
+		if until, err := hostedChatCooldownUntil(ctx, tx, capability.Provider, capability.Account, e.sampleExecutionTime().UTC()); err != nil {
+			return nil, err
+		} else if !until.IsZero() {
+			traceReason(ctx, "hosted_chat_cooldown_wait")
+			return nil, nil
+		}
+	}
 	c.Queue, err = orderedConfiguredQueue(ctx, tx, project, c)
 	if err != nil {
 		return nil, err
 	}
+	// Nothing starts during a stated cooldown, but the front PR still files its
+	// request, so queue order decides who asks first when the cooldown ends.
+	// Later PRs file none until then.
+	cooling, plannable := false, c.Queue
+	if channel == "hosted" {
+		until, err := hostedSharedCooldownUntil(ctx, tx, project, capability.Provider, capability.Account, e.sampleExecutionTime())
+		if err != nil {
+			return nil, err
+		}
+		if cooling = !until.IsZero(); cooling {
+			plannable, err = queueAheadOfHostedRequests(ctx, tx, project, c.Queue)
+			if err != nil {
+				return nil, err
+			}
+			if len(plannable) == 0 {
+				traceReason(ctx, "hosted_cooldown_wait")
+				return nil, nil
+			}
+		}
+	}
 	unpaused := false
 	for _, pull := range c.Queue {
 		p, err := readPullScheduling(ctx, tx, project, pull)
+		if storedRecordRefused(err) {
+			e.noteUnreadable(project, pull, "", err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -797,14 +909,16 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		traceReason(ctx, "reviews_policy_unconfigured")
 		return nil, nil
 	}
-	if slices.Contains(policy.Policy.PausedChannels, channel) {
-		traceReason(ctx, "reviews_paused")
-		return nil, nil
-	}
 	var busy bool
-	// A queued operation is only a per-PR intent. The live Hosted lane
-	// and unfinished selection still block planning; CLI capacity is checked above.
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND state IN('queued','selecting')) OR ?<>'cli' AND EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN('preparing','posting','active','uncertain'))`, project, channel, channel, project, channel).Scan(&busy); err != nil {
+	// CLI runs on other PRs proceed in parallel: planning already skips PRs
+	// with live work, and account capacity was checked above. A Hosted run
+	// with no state change for hostedLaneStaleAfter (CodeRabbit dropped the
+	// trigger, FireController #135 on 8 Dec 2026) holds only its own PR: the
+	// lane moves on and the stuck-review alert covers that PR (Ben's rule).
+	// A Hosted run CodeRabbit has visibly started holds only its own PR too
+	// (hostedConfirmedRunningSQL).
+	staleBefore := e.sampleExecutionTime().UTC().Add(-hostedLaneStaleAfter).Format(time.RFC3339Nano)
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_selections WHERE project_id=? AND channel=? AND state IN('queued','selecting')) OR ?<>'cli' AND EXISTS(SELECT 1 FROM review_operations WHERE project_id=? AND channel=? AND state IN('preparing','posting','active','uncertain') AND NOT `+hostedLaneFreeRunSQL("review_operations")+`)`, project, channel, channel, project, channel, staleBefore).Scan(&busy); err != nil {
 		return nil, err
 	}
 	if busy {
@@ -821,9 +935,9 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 		}
 	}
 	// Ordinary eligible work keeps priority. A receipt that meets a transient
-	// earlier front retains its same selection for a delayed guarded recheck.
+	// earlier PR retains its same selection for a delayed guarded recheck.
 	continuationPlan := func() (*automaticProjectPlan, error) {
-		if channel != "hosted" {
+		if channel != "hosted" || cooling {
 			return nil, nil
 		}
 		cRetry, err := e.pendingHostedContinuation(ctx, tx, project, c)
@@ -854,7 +968,7 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 			return nil, nil
 		}
 		prefix.Queue = c.Queue[:position]
-		_, earlier, err := automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel)
+		_, earlier, err := e.automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel)
 		if err != nil {
 			return nil, err
 		}
@@ -862,9 +976,16 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 			return continuation, nil
 		}
 	}
-	basis, candidates, err := automaticPlanningBasisChannel(ctx, tx, project, c, "", channel)
+	basis, candidates, err := e.automaticPlanningBasisChannel(ctx, tx, project, c, "", channel)
 	if err != nil {
 		return nil, err
+	}
+	if candidates && cooling {
+		prefix := c
+		prefix.Queue = plannable
+		if _, candidates, err = e.automaticPlanningBasisChannel(ctx, tx, project, prefix, "", channel); err != nil {
+			return nil, err
+		}
 	}
 	if !candidates {
 		return continuationPlan()
@@ -876,19 +997,25 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND basis_sha256=?), EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND settled_basis_sha256=?)`, project, basis, project, basis).Scan(&accepted, &settled); err != nil {
 		return nil, err
 	}
-	// A productive settlement describes an attempted pull, not the entire
-	// eligible set. The planner already removed that pull's exact basis
-	// above; any remaining candidate may occur on either side of it.
+	// An already accepted digest cannot be inserted again. A matching
+	// settlement alone may describe an unattempted tail past the chosen PR.
 	if settled && !accepted {
 		var selected int64
 		if err = tx.QueryRowContext(ctx, `SELECT pull_number FROM review_automatic_selections WHERE project_id=? AND settled_basis_sha256=? ORDER BY rowid DESC LIMIT 1`, project, basis).Scan(&selected); err != nil {
 			return nil, err
 		}
-		if selected > 0 {
-			settled = false
+		if position := slices.Index(c.Queue, selected); selected > 0 && position >= 0 && position+1 < len(plannable) {
+			tail := c
+			tail.Queue = plannable[position+1:]
+			_, unseen, err := e.automaticPlanningBasisChannel(ctx, tx, project, tail, "", channel)
+			if err != nil {
+				return nil, err
+			}
+			if unseen {
+				settled = false
+			}
 		}
 	}
-
 	plan := &automaticProjectPlan{scheduling: s, scope: scope, basis: basis}
 	if accepted || settled {
 		plan.retry, err = e.automaticSourceRetryCandidate(ctx, tx, project, basis, s.Revision, time.Now(), channel)
@@ -896,7 +1023,12 @@ func (e *Engine) planAutomaticProject(ctx context.Context, tx *sql.Tx, project, 
 			return nil, err
 		}
 		if plan.retry == nil {
-			return continuationPlan()
+			if plan.basis, err = e.walkAgainBasis(ctx, tx, project, channel, basis, plannable); err != nil {
+				return nil, err
+			}
+			if plan.basis == "" {
+				return continuationPlan()
+			}
 		}
 	}
 	return plan, nil
@@ -917,29 +1049,29 @@ func (e *Engine) generateAutomaticProject(ctx context.Context, project, channel 
 		if resultErr != nil {
 			outcome = "error"
 			reason = automaticPlanErrorReason(resultErr)
+			if storedRecordRefused(resultErr) && automaticProjectRefused(resultErr) {
+				e.noteUnreadable(project, 0, "", resultErr)
+			}
 			slog.WarnContext(ctx, "automatic review planning failed", "project_id", project, "channel", channel, "stage", stage, "reason", reason, "candidate_phase", "preflight", "candidate_count", len(trace.candidates), "elapsed_ms", time.Since(started).Milliseconds())
 		}
 		// A busy writer must not turn an idle scheduler pass into a work-stopping wait.
-		telemetryCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
-		defer cancel()
-		// Observation failure never authorizes or cancels scheduler work.
-		err := e.store.BackgroundWrite(telemetryCtx, func(ctx context.Context, tx *sql.Tx) error {
-			return writeSelectionDecision(ctx, tx, project, channel, SelectionDecision{Phase: "automatic_plan", Outcome: outcome, Reason: reason, Candidates: trace.candidates}, time.Now())
+		decision, at := SelectionDecision{Phase: "automatic_plan", Outcome: outcome, Reason: reason, Candidates: trace.candidates}, time.Now()
+		e.recordDecisionHistory(project, channel, func(ctx context.Context, tx *sql.Tx) error {
+			return writeSelectionDecision(ctx, tx, project, channel, decision, at)
 		})
-		if err != nil {
-			e.decisionOmissions.add(project, channel)
-			slog.WarnContext(ctx, "scheduler decision history unavailable", "project_id", project, "channel", channel)
-		}
 	}()
 
 	var candidate *automaticProjectPlan
-	err := e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := e.readAdmissionWithProjectDeadline(ctx, refusedLocally(func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		candidate, err = e.planAutomaticProject(ctx, tx, project, channel, readers)
 		return err
-	})
+	}), true)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
+	}
+	if err == nil {
+		err = e.clearIdleWalkFailure(ctx, project, channel)
 	}
 	if err != nil || candidate == nil {
 		return false, err
@@ -961,7 +1093,7 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 		writerPlanContext := context.WithValue(ctx, decisionTraceKey{}, &decisionTrace{})
 		current, err := e.planAutomaticProject(writerPlanContext, tx, project, channel, readers)
 		if err != nil || current == nil {
-			return err
+			return refuseRow(err)
 		}
 		if current.basis != candidate.basis || current.scheduling.Revision != candidate.scheduling.Revision || (current.retry == nil) != (candidate.retry == nil) ||
 			(current.operationRetry == nil) != (candidate.operationRetry == nil) || (current.continuation == nil) != (candidate.continuation == nil) {
@@ -971,22 +1103,11 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 			if current.operationRetry.ID != candidate.operationRetry.ID || current.operationRetry.Revision != candidate.operationRetry.Revision {
 				return nil
 			}
-			available, err := reviewRequestCapacityAvailable(ctx, tx, project)
-			if err != nil || !available {
-				return err
-			}
 			err = e.requeueUnusedPreparation(ctx, tx, *current.operationRetry)
-			if err != nil {
-				return err
-			}
 			requeued = current.operationRetry.ID
 		} else if current.retry != nil {
 			if current.retry.ID != candidate.retry.ID || current.retry.Revision != candidate.retry.Revision {
 				return nil
-			}
-			available, capacityErr := reviewSelectionCapacityAvailable(ctx, tx, project)
-			if capacityErr != nil || !available {
-				return capacityErr
 			}
 			err = updateRunAt(ctx, tx, *current.retry, "queued", "", "", time.Now())
 		} else {
@@ -1044,11 +1165,17 @@ func (e *Engine) acceptAutomaticProjectWithEnqueue(ctx context.Context, project,
 	return worked && err == nil, err
 }
 
-// Read a channel's basis only for an actual Controller-created automatic selection.
-func retainedAutomaticBasisRevision(ctx context.Context, tx *sql.Tx, r Run) (int64, error) {
-	var automatic bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_automatic_selections WHERE project_id=? AND selection_id=?)`, r.ProjectID, r.ID).Scan(&automatic); err != nil || !automatic {
-		return 0, err
-	}
-	return automaticChannelBasisRevision(ctx, tx, r.ProjectID, r.Channel)
+// Planning can move on to a distinct unattempted PR without treating an
+// operation's state transition as a reason to recreate that operation. A
+// selected PR is suppressed by its own semantic basis, independently of peers.
+func (e *Engine) automaticPlanningBasis(ctx context.Context, tx *sql.Tx, project string, c Configuration, ignoreSelection string) (string, bool, error) {
+	return e.automaticPlanningBasisChannel(ctx, tx, project, c, ignoreSelection, "hosted")
+}
+
+// The semantic digest excludes projection revisions, observation timestamps,
+// attempt states and selection/operation transitions. Failed/cancelled requests
+// therefore cannot create their own next automatic request. Only original source
+// facts and deliberate controls, completed results and finding work change it.
+func automaticPullBasis(ctx context.Context, tx *sql.Tx, project string, pull int64) (string, error) {
+	return automaticPullBasisChannel(ctx, tx, project, pull, "hosted")
 }

@@ -26,12 +26,12 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
     const secondSnapshot = new Promise((resolve) => { secondRead = resolve; });
     const firstFinished = new Promise((resolve) => { firstDone = resolve; });
     await Promise.all([
-      prune(directory, undefined, async (dir) => {
+      prune(directory, async (dir) => {
         const entries = await readdir(dir);
         await secondSnapshot;
         return entries;
       }).finally(firstDone),
-      prune(directory, undefined, async (dir) => {
+      prune(directory, async (dir) => {
         const entries = await readdir(dir);
         secondRead();
         await firstFinished;
@@ -49,49 +49,53 @@ test('concurrent pruners tolerate missing files but do not swallow real removal 
   }
 });
 
-test('a capture survives its own retention pass after the clock moves backwards', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-clock-'));
+test('pictures with fresh file times survive concurrent pruning and the limit returns afterwards', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-fresh-'));
   try {
-    const future = Array.from({ length: 100 }, (_, i) =>
-      `20990101T000000-page-${i.toString(16).padStart(6, '0')}`);
-    const current = '20260101T000000-page-aabbcc';
-    const names = [...future, current].flatMap((base) => [`${base}.png`, `${base}.txt`]);
-    await Promise.all(names.map((name) => writeOld(path.join(directory, name))));
-    await writeFile(path.join(directory, 'unrelated'), '');
-
-    await prune(directory, current);
-
-    await assert.rejects(prune(directory, '../' + current), /Invalid picture basename/);
-    const retained = (await readdir(directory)).sort();
-    assert.deepEqual(retained, [...names.filter((name) => !name.startsWith(future[0] + '.')), 'unrelated'].sort());
+    const pair = (day, i) => ['png', 'txt'].map((kind) => `${day}T000000-page-${i.toString(16).padStart(6, '0')}.${kind}`);
+    // The clock went back since these were saved, so new names sort first.
+    const older = Array.from({ length: 100 }, (_, i) => pair('20990101', i)).flat();
+    const saved = [0, 1, 2].flatMap((i) => pair('20260101', i));
+    await Promise.all(older.map((name) => writeOld(path.join(directory, name))));
+    await Promise.all(saved.map((name) => writeFile(path.join(directory, name), '')));
+    await Promise.all([prune(directory), prune(directory), prune(directory)]);
+    assert.deepEqual((await readdir(directory)).sort(), [...saved, ...older].sort());
+    for (const name of saved) await utimes(path.join(directory, name), old, old);
+    await prune(directory);
+    assert.deepEqual((await readdir(directory)).sort(), older.sort());
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-test('concurrent fresh pairs survive grace; a larger clock rollback can expire another pair', async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-grace-'));
+test('retention grace includes both ten-minute boundaries but not larger clock changes', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pageshot-clock-grace-'));
   try {
-    const pair = (base) => ['png', 'txt'].map((kind) => `${base}.${kind}`);
-    const older = Array.from({ length: 100 }, (_, i) =>
-      pair(`20990101T000000-page-${i.toString(16).padStart(6, '0')}`)).flat();
-    const a = '20260101T000000-page-aabbcc';
-    const b = '20260101T000000-page-bbccdd';
-    const fresh = [...pair(a), ...pair(b)];
-    await Promise.all(older.map((name) => writeOld(path.join(directory, name))));
-    await Promise.all(fresh.map((name) => writeFile(path.join(directory, name), '')));
+    const now = Date.UTC(2026, 0, 1, 0, 0, 0);
+    t.mock.method(Date, 'now', () => now);
+    const names = (stamp, i) => ['png', 'txt'].map((kind) => `${stamp}T000000-page-${i.toString(16).padStart(6, '0')}.${kind}`);
+    const newer = Array.from({ length: 100 }, (_, i) => names('20990101', i)).flat();
+    const boundary = [...names('20260101', 0), ...names('20260101', 1)];
+    const outside = [...names('20260101', 2), ...names('20260101', 3)];
+    for (const [files, offset] of [
+      [newer, -3600e3],
+      [names('20260101', 0), -600e3],
+      [names('20260101', 1), 600e3],
+      [names('20260101', 2), -601e3],
+      [names('20260101', 3), 601e3],
+    ]) {
+      const timestamp = new Date(now + offset);
+      for (const name of files) {
+        const file = path.join(directory, name);
+        await writeFile(file, '');
+        await utimes(file, timestamp, timestamp);
+      }
+    }
 
-    // Simulate a small backwards clock correction via future mtimes.
-    const withinGrace = new Date(Date.now() + 5 * 60 * 1000);
-    for (const name of fresh) await utimes(path.join(directory, name), withinGrace, withinGrace);
-    await Promise.all([prune(directory, a), prune(directory, b)]);
-    assert.deepEqual((await readdir(directory)).sort(), [...older.slice(2), ...fresh].sort());
-
-    // The other command's pair may expire across a larger rollback.
-    const outsideGrace = new Date(Date.now() + 15 * 60 * 1000);
-    for (const name of fresh) await utimes(path.join(directory, name), outsideGrace, outsideGrace);
-    await prune(directory, a);
-    assert.deepEqual((await readdir(directory)).sort(), [...older.slice(2), ...pair(a)].sort());
+    await Promise.all([prune(directory), prune(directory)]);
+    const remaining = await readdir(directory);
+    assert.deepEqual(remaining.sort(), [...boundary, ...newer].sort());
+    assert.ok(outside.every((name) => !remaining.includes(name)));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -100,9 +104,9 @@ test('concurrent fresh pairs survive grace; a larger clock rollback can expire a
 test('failure diagnostics are same-origin bounded labels, without raw browser details', () => {
   const page = new EventEmitter();
   const failures = observeFailures(page, 'https://controller.example');
-  const failed = (url) => page.emit('requestfailed', {
+  const failed = (url, errorText = 'net::ERR_FAILED PRIVATE_DETAIL') => page.emit('requestfailed', {
     url: () => url,
-    failure: () => { throw new Error('must never read raw browser diagnostics'); },
+    failure: () => ({ errorText }),
   });
   const response = (url, status) => page.emit('response', { url: () => url, status: () => status });
   failed('https://another.example/PRIVATE_PATH?token=PRIVATE_TOKEN');
@@ -110,6 +114,7 @@ test('failure diagnostics are same-origin bounded labels, without raw browser de
   failed('not-a-url');
   failed('data:image/png;base64,SECRET');
   failed('blob:https://controller.example/PRIVATE_BLOB');
+  failed('https://controller.example/api/v1/project-events/stream', 'net::ERR_ABORTED');
   response('https://another.example/api/v1/browser-session', 401);
   assert.equal(failures.refused(), false);
   failed('https://controller.example/images/logo.png?token=PRIVATE_TOKEN#PRIVATE_FRAGMENT');
@@ -123,7 +128,7 @@ test('failure diagnostics are same-origin bounded labels, without raw browser de
   assert.equal(failures.requests()[3].length, 'transport_failure '.length + 512);
   for (let i = 0; i < 20; i++) failed(`https://controller.example/image-${i}`);
   assert.equal(failures.requests().length, 10);
-  response('https://controller.example/api/v1/browser-session?token=PRIVATE_TOKEN', 401);
+  response('https://controller.example/api/v1/browser-session/adopt?token=PRIVATE_TOKEN', 401);
   assert.equal(failures.refused(), true, 'sign-in denial is retained even after the diagnostic limit');
   assert.equal(failures.requests().length, 10);
 });

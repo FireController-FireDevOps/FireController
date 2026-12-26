@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
@@ -19,7 +20,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithDeadline(lifetime, started.Add(actionsDiagnosticBudget))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -32,6 +33,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		RunID      *int64 `json:"run_id"`
 		RunAttempt *int64 `json:"run_attempt"`
 		Limit      *int   `json:"limit"`
+		Wait       int    `json:"wait_seconds"`
 	}
 	err = readActionsDiagnosticJSON(w, r, &input)
 	if err != nil {
@@ -42,7 +44,22 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, invalid())
 		return
 	}
-	result, err := e.ObserveActionsRunDiagnostic(r.Context(), scope, *input.RunID, *input.RunAttempt, *input.Limit)
+	if input.Wait < 0 || input.Wait > 900 {
+		core.WriteError(w, invalid())
+		return
+	}
+	if input.Wait > 0 {
+		// The last read may start as the wait ends, so it keeps a full budget.
+		budget := time.Duration(input.Wait)*time.Second + actionsDiagnosticBudget
+		if err := operationResponseDeadlineAt(w, started.Add(budget+5*time.Second)); err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		waitCtx, cancelWait := context.WithDeadline(lifetime, started.Add(budget))
+		defer cancelWait()
+		r = r.WithContext(waitCtx)
+	}
+	result, err := e.WaitActionsRunDiagnostic(r.Context(), scope, *input.RunID, *input.RunAttempt, *input.Limit, input.Wait)
 	if err != nil {
 		core.WriteError(w, err)
 		return

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -23,6 +24,11 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Prefer")
 	w.Header().Add("Vary", "X-FC-CI-Watch")
 	w.Header().Add("Vary", "X-FC-CI-Workflow-Details")
+	w.Header().Add("Vary", "X-FC-CI-Failed-Tests")
+	w.Header().Add("Vary", incomingRoutesHeader)
+	w.Header().Add("Vary", hostedRunningHeader)
+	w.Header().Add("Vary", ownPendingFixesHeader)
+	w.Header().Add("Vary", ownUndecidedFindingsHeader)
 	watchVersion := r.Header.Get("X-FC-CI-Watch")
 	changeAware := len(r.Header.Values("X-FC-CI-Watch")) == 1 && (watchVersion == "change-v1" || watchVersion == "change-v2" || watchVersion == "change-v3")
 	workflowVersion := r.Header.Get("X-FC-CI-Workflow-Details")
@@ -47,7 +53,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithDeadline(waitCtx, started.Add(time.Duration(wait+5)*time.Second))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := apiroutes.Authorize(e.store, r)
 	if err != nil {
 		var failure *core.Error
 		if errors.Is(context.Cause(ctx), errResultWaitLifetime) && errors.As(err, &failure) && failure.Code == "overloaded" {
@@ -63,11 +69,12 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Targets []struct {
 			PullNumber          int64           `json:"pull_number"`
-			HeadSHA             string          `json:"head_sha"`
+			HeadSHA             json.RawMessage `json:"head_sha"`
+			ResolveHead         json.RawMessage `json:"resolve_head,omitempty"`
 			BaseSHA             json.RawMessage `json:"base_sha,omitempty"`
 			AfterObservationKey json.RawMessage `json:"after_observation_key,omitempty"`
-			FailureWorkflowIDs  json.RawMessage `json:"failure_workflow_ids,omitempty"`
 			MainJob             json.RawMessage `json:"main_job,omitempty"`
+			FailureWorkflowIDs  json.RawMessage `json:"failure_workflow_ids,omitempty"`
 		} `json:"targets"`
 	}
 	if err = readCIWatchBody(w, r, &input); err != nil {
@@ -79,6 +86,15 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	targets := make([]CIWatchTarget, 0, len(input.Targets))
 	for _, value := range input.Targets {
+		head := ""
+		if len(value.HeadSHA) > 0 && (json.Unmarshal(value.HeadSHA, &head) != nil || head == "") {
+			core.WriteError(w, invalid())
+			return
+		}
+		if head == "" && string(value.ResolveHead) != "true" || head != "" && len(value.ResolveHead) > 0 {
+			core.WriteError(w, invalid())
+			return
+		}
 		base := ""
 		if len(value.BaseSHA) > 0 && (json.Unmarshal(value.BaseSHA, &base) != nil || string(value.BaseSHA) == "null" || base == "") {
 			core.WriteError(w, invalid())
@@ -111,7 +127,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		targets = append(targets, CIWatchTarget{MainJobRequest: mainJob, AllowPassedRearm: changeAware && watchVersion == "change-v3", PullNumber: value.PullNumber, HeadSHA: value.HeadSHA, BaseSHA: base, AfterObservationKey: after, FailureWorkflowIDs: workflows, AllowHeadAttention: headAttention && len(workflows) > 0, AllowHistoricalAttention: headAttention && watchVersion == "change-v3" && (workflowVersion == "3" || mainJobAware) && len(workflows) > 0})
+		targets = append(targets, CIWatchTarget{MainJobRequest: mainJob, IncludeFailedTests: len(input.Targets) == 1 && len(r.Header.Values("X-FC-CI-Failed-Tests")) == 1 && r.Header.Get("X-FC-CI-Failed-Tests") == "1", IncludeFailedJobs: len(r.Header.Values("X-FC-CI-Failed-Jobs")) == 1 && r.Header.Get("X-FC-CI-Failed-Jobs") == "1", AllowPassedRearm: changeAware && watchVersion == "change-v3", PullNumber: value.PullNumber, HeadSHA: head, BaseSHA: base, AfterObservationKey: after, FailureWorkflowIDs: workflows, AllowHeadAttention: headAttention && len(workflows) > 0, AllowHistoricalAttention: headAttention && watchVersion == "change-v3" && (workflowVersion == "3" || mainJobAware) && len(workflows) > 0})
 	}
 	if !validCIWatchTargets(targets) {
 		core.WriteError(w, invalid())
@@ -149,9 +165,61 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		return result
 	}
 	result, err := e.watchCIFromProjected(r.Context(), scope, targets, wait, started, project)
+	if wait > 0 {
+		e.settleCIWaits(r.Context(), scope, targets, result, started)
+	}
 	if err != nil {
 		core.WriteError(w, err)
 		return
+	}
+	e.labelFailuresWithoutChange(r, scope, result.Targets)
+	if incomingRoutesRequested(r) {
+		numbers := make([]int64, 0, len(result.Targets))
+		for _, item := range result.Targets {
+			numbers = append(numbers, item.PullNumber)
+		}
+		counts := e.readIncomingRouteAttention(r.Context(), scope, numbers)
+		for i := range result.Targets {
+			result.Targets[i].IncomingRoutesPending = counts[result.Targets[i].PullNumber]
+		}
+	}
+	if hostedRunningRequested(r) {
+		numbers := make([]int64, 0, len(result.Targets))
+		for _, item := range result.Targets {
+			numbers = append(numbers, item.PullNumber)
+		}
+		running := e.readHostedRunning(r.Context(), scope, numbers)
+		for i := range result.Targets {
+			result.Targets[i].HostedReviewRunning = running[result.Targets[i].PullNumber]
+		}
+	}
+	if view := ownFindingAttentionRequested(r); view.fixes || view.undecided {
+		numbers := make([]int64, 0, len(result.Targets))
+		for _, item := range result.Targets {
+			numbers = append(numbers, item.PullNumber)
+		}
+		fixes, undecided := e.readOwnFindingAttention(r.Context(), scope, numbers)
+		for i := range result.Targets {
+			n := result.Targets[i].PullNumber
+			if view.fixes {
+				result.Targets[i].OwnPendingFixes, result.Targets[i].OwnPendingFixItems = fixes[n].count, fixes[n].items
+			}
+			if view.undecided {
+				result.Targets[i].OwnUndecidedFindings, result.Targets[i].OwnUndecidedItems = undecided[n].count, undecided[n].items
+			}
+		}
+	}
+	if mergeGateHoldRequested(r) {
+		pulls := map[int64]gateHoldPull{}
+		for _, item := range result.Targets {
+			if slices.ContainsFunc(item.Checks, func(c SourceCIContext) bool { return gateUnsettled(c.Context, c.State) }) {
+				pulls[item.PullNumber] = gateHoldPull{head: item.ObservedHeadSHA, base: item.BaseRef, delivery: item.GateRef}
+			}
+		}
+		holds := e.readMergeGateHolds(r.Context(), scope, pulls)
+		for i := range result.Targets {
+			result.Targets[i].MergeGateHold = holds[result.Targets[i].PullNumber]
+		}
 	}
 	if changeAware && watchVersion == "change-v3" {
 		w.Header().Set("X-FC-CI-Watch", "change-v3")

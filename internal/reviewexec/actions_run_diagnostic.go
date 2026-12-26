@@ -7,48 +7,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
-type ActionsRunDiagnosticRun struct {
-	ID           int64  `json:"id"`
-	CheckSuiteID int64  `json:"check_suite_id"`
-	WorkflowID   int64  `json:"workflow_id"`
-	RunNumber    int64  `json:"run_number"`
-	RunAttempt   int64  `json:"run_attempt"`
-	HeadSHA      string `json:"head_sha"`
-	Event        string `json:"event"`
-	Status       string `json:"status"`
-	Conclusion   string `json:"conclusion"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
-}
-type ActionsRunDiagnosticJob struct {
-	ID          int64  `json:"id"`
-	CheckRunID  int64  `json:"check_run_id"`
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	Conclusion  string `json:"conclusion"`
-	StartedAt   string `json:"started_at"`
-	CompletedAt string `json:"completed_at"`
-}
-type ActionsRunDiagnostic struct {
-	ProjectID    string                    `json:"project_id"`
-	Repository   string                    `json:"repository"`
-	RepositoryID int64                     `json:"repository_id"`
-	ObservedAt   string                    `json:"observed_at"`
-	Run          ActionsRunDiagnosticRun   `json:"run"`
-	Limit        int                       `json:"limit"`
-	Total        int                       `json:"total"`
-	Pending      int                       `json:"pending"`
-	Running      int                       `json:"running"`
-	Completed    int                       `json:"completed"`
-	Omitted      int                       `json:"omitted"`
-	Capacity     string                    `json:"capacity"`
-	Completeness string                    `json:"completeness"`
-	Jobs         []ActionsRunDiagnosticJob `json:"jobs"`
-}
+type ActionsRunDiagnosticRun = cimodel.ActionsRunDiagnosticRun
+type ActionsRunDiagnosticJob = cimodel.ActionsRunDiagnosticJob
+type ActionsRunDiagnostic = cimodel.ActionsRunDiagnostic
+
 type actionsRunDiagnosticReader interface {
 	ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error)
 }
@@ -66,48 +33,30 @@ func actionsRunTime(value time.Time) string {
 	}
 	return value.UTC().Format(time.RFC3339Nano)
 }
-func actionsRunState(status, conclusion string) bool {
-	if status == "completed" {
-		switch conclusion {
-		case "success", "failure", "neutral", "cancelled", "skipped", "timed_out", "action_required", "stale", "startup_failure":
-			return true
-		}
-		return false
-	}
-	switch status {
-	case "queued", "in_progress", "waiting", "pending", "requested":
-		return conclusion == ""
-	}
-	return false
-}
-func actionsRunPriority(status, conclusion string) int {
-	if status == "in_progress" {
-		return 0
-	}
-	if status == "completed" {
-		switch conclusion {
-		case "success", "skipped", "neutral":
-			return 3
-		default:
-			return 2
-		}
-	}
-	return 1
-}
 func actionsRunJobTimes(status, conclusion string, start, end time.Time) bool {
 	return (status != "in_progress" || !start.IsZero()) && ((status == "completed") == !end.IsZero()) && (start.IsZero() || end.IsZero() || !end.Before(start) || status == "completed" && (conclusion == "skipped" || conclusion == "cancelled"))
 }
 func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts reviewprovider.ActionsRunObservation) (ActionsRunDiagnostic, error) {
 	b, run := request.binding, facts.Run
 	latestObservedTime := facts.ObservedAt.Add(reviewprovider.ActionsDiagnosticClockSkew)
-	if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID != request.runID || run.RunAttempt != request.attempt || run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !sha.MatchString(run.HeadSHA) || !actionsDiagnosticEvent(run.Event) || !actionsRunState(run.Status, run.Conclusion) || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(latestObservedTime) || facts.ObservedAt.Before(request.started) || facts.ObservedAt.After(time.Now().Add(5*time.Second)) || facts.ObservedAt.IsZero() || facts.Jobs == nil || len(facts.Jobs) > 800 {
+	if run.RepositoryID != b.repositoryID || !strings.EqualFold(run.Repository, b.repository) || run.ID != request.runID || run.RunAttempt != request.attempt || run.ID <= 0 || run.CheckSuiteID <= 0 || run.WorkflowID <= 0 || run.RunNumber <= 0 || !sha.MatchString(run.HeadSHA) || !cimodel.ValidDiagnosticEvent(run.Event) || !cimodel.ValidRunState(run.Status, run.Conclusion) || run.CreatedAt.IsZero() || run.UpdatedAt.Before(run.CreatedAt) || run.UpdatedAt.After(latestObservedTime) || facts.ObservedAt.Before(request.started) || facts.ObservedAt.After(time.Now().Add(5*time.Second)) || facts.ObservedAt.IsZero() || facts.Jobs == nil || len(facts.Jobs) > 800 {
 		return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 	}
-	out := ActionsRunDiagnostic{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: actionsRunTime(facts.ObservedAt), Run: ActionsRunDiagnosticRun{run.ID, run.CheckSuiteID, run.WorkflowID, run.RunNumber, run.RunAttempt, run.HeadSHA, run.Event, run.Status, run.Conclusion, actionsRunTime(run.CreatedAt), actionsRunTime(run.UpdatedAt)}, Limit: request.limit, Total: len(facts.Jobs), Capacity: "unknown", Completeness: "non_atomic_attempt_jobs", Jobs: []ActionsRunDiagnosticJob{}}
+	out := ActionsRunDiagnostic{
+		ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: actionsRunTime(facts.ObservedAt),
+		Run: ActionsRunDiagnosticRun{
+			ID: run.ID, CheckSuiteID: run.CheckSuiteID, WorkflowID: run.WorkflowID,
+			RunNumber: run.RunNumber, RunAttempt: run.RunAttempt, HeadSHA: run.HeadSHA,
+			Event: run.Event, Status: run.Status, Conclusion: run.Conclusion,
+			CreatedAt: actionsRunTime(run.CreatedAt), UpdatedAt: actionsRunTime(run.UpdatedAt),
+		},
+		Limit: request.limit, Total: len(facts.Jobs),
+		Capacity: "unknown", Completeness: "non_atomic_attempt_jobs", Jobs: []ActionsRunDiagnosticJob{},
+	}
 	ids, checks := map[int64]bool{}, map[int64]bool{}
 	for _, job := range facts.Jobs {
 		label, validLabel := reviewprovider.NormalizeActionsDiagnosticJobLabel(job.Name)
-		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !validLabel || !actionsRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.StartedAt.After(latestObservedTime) || job.CompletedAt.After(latestObservedTime) {
+		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || job.HeadSHA != run.HeadSHA || !validLabel || !cimodel.ValidRunState(job.Status, job.Conclusion) || !actionsRunJobTimes(job.Status, job.Conclusion, job.StartedAt, job.CompletedAt) || job.StartedAt.After(latestObservedTime) || job.CompletedAt.After(latestObservedTime) {
 			return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 		}
 		ids[job.ID], checks[job.CheckRunID] = true, true
@@ -119,10 +68,14 @@ func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts review
 		default:
 			out.Pending++
 		}
-		out.Jobs = append(out.Jobs, ActionsRunDiagnosticJob{job.ID, job.CheckRunID, label, job.Status, job.Conclusion, actionsRunTime(job.StartedAt), actionsRunTime(job.CompletedAt)})
+		out.Jobs = append(out.Jobs, ActionsRunDiagnosticJob{
+			ID: job.ID, CheckRunID: job.CheckRunID, Name: label,
+			Status: job.Status, Conclusion: job.Conclusion, StartedAt: actionsRunTime(job.StartedAt),
+			CompletedAt: actionsRunTime(job.CompletedAt),
+		})
 	}
 	sort.Slice(out.Jobs, func(i, j int) bool {
-		a, b := actionsRunPriority(out.Jobs[i].Status, out.Jobs[i].Conclusion), actionsRunPriority(out.Jobs[j].Status, out.Jobs[j].Conclusion)
+		a, b := cimodel.RunPriority(out.Jobs[i].Status, out.Jobs[i].Conclusion), cimodel.RunPriority(out.Jobs[j].Status, out.Jobs[j].Conclusion)
 		if a != b {
 			return a < b
 		}
@@ -137,7 +90,7 @@ func projectActionsRunDiagnostic(request *actionsDiagnosticRequest, facts review
 		if err != nil {
 			return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
 		}
-		if len(raw)+1 <= actionsDiagnosticBytes {
+		if len(raw)+1+len(`,"timed_out":true`) <= actionsDiagnosticBytes {
 			return out, nil
 		}
 		if len(out.Jobs) == 0 {

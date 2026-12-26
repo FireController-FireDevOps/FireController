@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { Api, ApiError } from './api';
+import * as workspace from './workspace';
 import { WorkspaceContext, type Session } from './workspace';
 import * as reviewProviderText from './review-provider-text';
 import {
@@ -54,9 +55,7 @@ function fixture(page?: AdoptionObligationPage, selectedApi?: Api) {
   const render = (content: ReactNode = <ReviewObligations number={3251} />) =>
     renderToStaticMarkup(
       <QueryClientProvider client={client}>
-        <WorkspaceContext.Provider
-          value={{ session, key, home: '/projects/project_one', selectWorker: () => {}, fail: () => {}, ready: true }}
-        >
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/project_one', fail: () => {} }}>
           {content}
         </WorkspaceContext.Provider>
       </QueryClientProvider>,
@@ -76,7 +75,7 @@ describe('private carried review work', () => {
         retarget: {
           revision: 2,
           target_pull_number: 3310,
-          reason: 'Continue the fix in its replacement PR.',
+          reason: 'Continue the fix in its [replacement PR](https://example.invalid/receiving).',
           actor_id: 'principal_two',
           worker_id: 'worker_two',
           changed_at: '2026-11-02T00:00:00Z',
@@ -89,6 +88,12 @@ describe('private carried review work', () => {
       expect(html).toContain('Original affected PRs');
       expect(html).toContain('#3251');
       expect(html).toContain('Continue the fix');
+      expect(html).toContain('href="https://example.invalid/receiving"');
+      const retained = f.render(<CarriedObligationContent value={value} receiverSnapshot />);
+      expect(retained).toContain('Receiver in this snapshot');
+      expect(retained).toContain('PR #3310');
+      expect(retained).not.toContain('Current receiver');
+      expect(retained).not.toContain('href="https://example.invalid/receiving"');
       expect(
         f.render(
           <CarriedObligationContent
@@ -97,6 +102,35 @@ describe('private carried review work', () => {
         ),
       ).toContain('Unassigned');
     } finally {
+      f.client.clear();
+    }
+  });
+
+  it('keeps Previous on a recoverable later-page error but no actions on terminal refusal', () => {
+    const paging = vi.spyOn(workspace, 'usePaging').mockReturnValue({
+      cursor: 'cursor_next',
+      number: 2,
+      reloadRetained: false,
+      previous: vi.fn(),
+      next: vi.fn(),
+    });
+    const f = fixture();
+    try {
+      const laterKey = [...listKey.slice(0, -1), 'cursor_next'];
+      f.client.setQueryData(laterKey, { items: [] } satisfies AdoptionObligationPage);
+      const query = f.client.getQueryCache().find({ queryKey: laterKey })!;
+      query.setState({ status: 'error', error: new ApiError('connection_failed', 'upstream unavailable', 0) });
+      const recoverable = f.render();
+      expect(recoverable).toContain('Retry carried work');
+      expect(recoverable).toContain('aria-label="Previous carried obligations"');
+      expect(recoverable).not.toContain('aria-label="Previous carried obligations" disabled');
+      expect(recoverable).toContain('aria-label="Next carried obligations" disabled');
+      query.setState({ status: 'error', error: new ApiError('forbidden', 'access denied', 403) });
+      const terminal = f.render();
+      expect(terminal).toContain('Carried review work could not be checked.');
+      expect(terminal).not.toMatch(/Retry carried work|Previous carried obligations|Next carried obligations/u);
+    } finally {
+      paging.mockRestore();
       f.client.clear();
     }
   });
@@ -122,7 +156,10 @@ describe('private carried review work', () => {
   });
 
   it('keeps a route-only page with a continuation distinct from an empty PR', () => {
-    const f = fixture({ items: [{ ...item, kind: 'route', affected_pull_numbers: [3251] }], next_cursor: 'cursor_next' });
+    const f = fixture({
+      items: [{ ...item, kind: 'route', affected_pull_numbers: [3251] }],
+      next_cursor: 'cursor_next',
+    });
     try {
       const html = f.render(<ReviewObligations number={3251} excludeRoutes />);
       expect(html).toContain('No open carried items on this page. Use Next to continue.');
@@ -180,22 +217,39 @@ describe('private carried review work', () => {
     const json = (value: unknown) =>
       new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
     const project = { id: 'project_one', name: 'Project', github_repository_id: 17, repository: 'owner/project' };
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
-      String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : json(project)));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        String(input).endsWith('/instance') ? json({ instance_id: 'instance_one' }) : json(project),
+      ),
+    );
     const id = 'adoption_obligation_' + 'a'.repeat(32);
     try {
       await api.connect();
       const keyObject = { label: 'ordinary fixture' };
       const list = { items: [{ ...item, id }] };
       const exact = { ...detail, id };
-      vi.stubGlobal('fetch', vi.fn(async () => json(list)));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(list)),
+      );
       await expect(api.reviewObligations(3251, { limit: 20, status: 'open' })).resolves.toEqual(list);
-      vi.stubGlobal('fetch', vi.fn(async () => json(exact)));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json(exact)),
+      );
       await expect(api.reviewObligation(id)).resolves.toEqual(exact);
-      vi.stubGlobal('fetch', vi.fn(async () => json({ items: [{ ...list.items[0], source_key: keyObject }] })));
-      await expect(api.reviewObligations(3251, { limit: 20, status: 'open' }))
-        .rejects.toMatchObject({ code: 'invalid_response' });
-      vi.stubGlobal('fetch', vi.fn(async () => json({ ...exact, original: { ...exact.original, source_key: keyObject } })));
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ items: [{ ...list.items[0], source_key: keyObject }] })),
+      );
+      await expect(api.reviewObligations(3251, { limit: 20, status: 'open' })).rejects.toMatchObject({
+        code: 'invalid_response',
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => json({ ...exact, original: { ...exact.original, source_key: keyObject } })),
+      );
       await expect(api.reviewObligation(id)).rejects.toMatchObject({ code: 'invalid_response' });
     } finally {
       api.close();
@@ -209,10 +263,16 @@ describe('private carried review work', () => {
     const page = { items: [selected, sibling], next_cursor: 'old-next' };
     const refreshed = { items: [sibling], next_cursor: 'new-next' };
     const resolved: AdoptionObligationDetail = {
-      ...detail, status: 'resolved', revision: 2,
+      ...detail,
+      status: 'resolved',
+      revision: 2,
       resolution: {
-        revision: 2, reason: 'Confirmed in the active comparison.', evidence: [],
-        actor_id: 'principal_one', worker_id: 'worker_one', resolved_at: '2026-10-16T01:05:00Z',
+        revision: 2,
+        reason: 'Confirmed in the active comparison.',
+        evidence: [],
+        actor_id: 'principal_one',
+        worker_id: 'worker_one',
+        resolved_at: '2026-10-16T01:05:00Z',
       },
     };
     const otherPageKey = [...key, 'reviews', 'current', 'adoption-obligations', 3251, 'other'];
@@ -224,7 +284,9 @@ describe('private carried review work', () => {
     const detailKey = [...key, 'reviews', 'current', 'adoption-obligation', item.id, item.revision];
     const f = fixture(page);
     let finishRefresh!: (value: AdoptionObligationPage) => void;
-    const pendingRefresh = new Promise<AdoptionObligationPage>((resolve) => { finishRefresh = resolve; });
+    const pendingRefresh = new Promise<AdoptionObligationPage>((resolve) => {
+      finishRefresh = resolve;
+    });
     f.api.reviewObligations.mockReturnValue(pendingRefresh);
     f.api.reviewObligation.mockResolvedValue(resolved);
     f.client.setQueryData(otherPageKey, page);
@@ -293,9 +355,13 @@ describe('private carried review work', () => {
     f.client.setQueryData(snapshotKey, empty);
     let resolveOld!: (page: AdoptionObligationPage) => void;
     let resolveNew!: (page: AdoptionObligationPage) => void;
-    const oldResponse = new Promise<AdoptionObligationPage>((resolve) => { resolveOld = resolve; });
-    const newResponse = new Promise<AdoptionObligationPage>((resolve) => { resolveNew = resolve; });
-    f.api.reviewObligations.mockImplementation((pull) => pull === 3251 ? oldResponse : newResponse);
+    const oldResponse = new Promise<AdoptionObligationPage>((resolve) => {
+      resolveOld = resolve;
+    });
+    const newResponse = new Promise<AdoptionObligationPage>((resolve) => {
+      resolveNew = resolve;
+    });
+    f.api.reviewObligations.mockImplementation((pull) => (pull === 3251 ? oldResponse : newResponse));
     f.render();
     f.render(<ReviewObligations number={3310} />);
     f.render(<CarriedObligationDetail item={selected} receiver={3251} onRetireFocus={onRetire} />);
@@ -436,7 +502,9 @@ describe('private carried review work', () => {
 
   it('renders ordinary summaries as Markdown but shows over-budget summaries as literal text', () => {
     const f = fixture();
-    const guard = vi.spyOn(reviewProviderText, 'reviewMarkdownNeedsLiteral').mockImplementation((value) => value.length > 32);
+    const guard = vi
+      .spyOn(reviewProviderText, 'reviewMarkdownNeedsLiteral')
+      .mockImplementation((value) => value.length > 32);
     const small = '**Ordinary**';
     const overBudget = '**A longer fixture summary**\n\nSecond line with <brackets>';
     const renderSummary = (summary: string) =>
@@ -458,24 +526,44 @@ describe('private carried review work', () => {
   it('keeps normal retarget and resolution reason Markdown and falls back to literal text over budget', () => {
     const f = fixture();
     const large = '**A fixture reason which uses the literal fallback**';
-    const guard = vi.spyOn(reviewProviderText, 'reviewMarkdownNeedsLiteral').mockImplementation((value) => value === large);
+    const guard = vi
+      .spyOn(reviewProviderText, 'reviewMarkdownNeedsLiteral')
+      .mockImplementation((value) => value === large);
     const value: AdoptionObligationDetail = {
       ...detail,
       original: { ...detail.original, kind: 'route' },
       revision: 3,
       status: 'resolved',
-      retarget: { revision: 2, target_pull_number: 3310, reason: '**Retargeted**', actor_id: 'principal_one',
-        worker_id: 'worker_one', changed_at: '2026-10-16T01:06:00Z' },
-      resolution: { revision: 3, reason: '**Fixed**', evidence: [], actor_id: 'principal_one',
-        worker_id: 'worker_one', resolved_at: '2026-10-16T01:07:00Z' },
+      retarget: {
+        revision: 2,
+        target_pull_number: 3310,
+        reason: '**Retargeted**',
+        actor_id: 'principal_one',
+        worker_id: 'worker_one',
+        changed_at: '2026-10-16T01:06:00Z',
+      },
+      resolution: {
+        revision: 3,
+        reason: '**Fixed**',
+        evidence: [],
+        actor_id: 'principal_one',
+        worker_id: 'worker_one',
+        resolved_at: '2026-10-16T01:07:00Z',
+      },
     };
     try {
       const normal = f.render(<CarriedObligationContent value={value} />);
       expect(normal).toContain('<strong>Retargeted</strong>');
       expect(normal).toContain('<strong>Fixed</strong>');
-      const literal = f.render(<CarriedObligationContent value={{
-        ...value, retarget: { ...value.retarget!, reason: large }, resolution: { ...value.resolution!, reason: large },
-      }} />);
+      const literal = f.render(
+        <CarriedObligationContent
+          value={{
+            ...value,
+            retarget: { ...value.retarget!, reason: large },
+            resolution: { ...value.resolution!, reason: large },
+          }}
+        />,
+      );
       expect(literal.split(large)).toHaveLength(3);
       expect(literal.match(/<pre class="full-text"/g)).toHaveLength(2);
     } finally {
@@ -492,8 +580,12 @@ describe('private carried review work', () => {
         status: 'resolved',
         revision: 2,
         resolution: {
-          revision: 2, reason: 'Verified after cutover', evidence: [],
-          actor_id: 'principal_two', worker_id: 'worker_two', resolved_at: '2026-10-23T01:00:00Z',
+          revision: 2,
+          reason: 'Verified after cutover',
+          evidence: [],
+          actor_id: 'principal_two',
+          worker_id: 'worker_two',
+          resolved_at: '2026-10-23T01:00:00Z',
         },
       };
       const missingResolution = f.render(<CarriedObligationContent value={resolved} />);
@@ -501,11 +593,15 @@ describe('private carried review work', () => {
       expect(missingResolution).toContain('No evidence pointers were recorded for this resolution.');
       expect(missingResolution).not.toContain('No original evidence pointers were retained.');
 
-      const missingOriginal = f.render(<CarriedObligationContent value={{
-        ...resolved,
-        original: { ...resolved.original, evidence: [] },
-        resolution: { ...resolved.resolution!, evidence: ['commit:verified-current-head'] },
-      }} />);
+      const missingOriginal = f.render(
+        <CarriedObligationContent
+          value={{
+            ...resolved,
+            original: { ...resolved.original, evidence: [] },
+            resolution: { ...resolved.resolution!, evidence: ['commit:verified-current-head'] },
+          }}
+        />,
+      );
       expect(missingOriginal).toContain('No original evidence pointers were retained.');
       expect(missingOriginal).toContain('commit:verified-current-head');
       expect(missingOriginal).not.toContain('No evidence pointers were recorded for this resolution.');

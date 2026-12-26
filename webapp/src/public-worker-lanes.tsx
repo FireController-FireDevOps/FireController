@@ -1,12 +1,12 @@
 import type { PublicLane } from './public-site-api';
-import { DeliveryJobCard, WorkerLaneDisplay } from './delivery-display';
+import { DeliveryJobCard, titleWords, WorkerLaneDisplay } from './delivery-display';
 
 function ApprovedLaneStatus({ value }: { value: string }) {
   const status = value.trim(),
     normalized = status.toLowerCase();
-  const known = ['active', 'blocked', 'parked', 'completed'].includes(normalized);
+  const known = ['active', 'blocked', 'parked', 'completed', 'dropped'].includes(normalized);
   return (
-    <span className={`badge${known ? ` status-${normalized}` : ''}`}>
+    <span className={`badge${known ? ` status-${normalized === 'dropped' ? 'parked' : normalized}` : ''}`}>
       {known ? normalized[0].toUpperCase() + normalized.slice(1) : status || 'Status not published'}
     </span>
   );
@@ -37,7 +37,7 @@ export function PublicWorkerLanes({ lanes }: { lanes: PublicLane[] }) {
           >
             {hasContent ? (
               <ul className="delivery-job-list">
-                <DeliveryJobCard title={headline} status={status}>
+                <DeliveryJobCard title={headline && titleWords(headline)} status={status}>
                   {milestones.length > 0 && (
                     <div className="delivery-job-context">
                       <ul className="public-milestones">

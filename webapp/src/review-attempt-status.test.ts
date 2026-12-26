@@ -324,9 +324,9 @@ describe('attempt activity is separate from a PR review verdict', () => {
       description: expect.stringContaining('stage of existing pending reviews is unavailable'),
     });
     expect(reviewAttemptStatus(undefined, { ...unknown, pending: 0 })?.text).toBe('Closed');
-    expect(
-      reviewAttemptStatus(undefined, { ...unknown, pending_execution: 0, pending_adjudication: 1 })?.text,
-    ).toBe('Needs adjudication');
+    expect(reviewAttemptStatus(undefined, { ...unknown, pending_execution: 0, pending_adjudication: 1 })?.text).toBe(
+      'Needs adjudication',
+    );
     expect(reviewAttemptStatus(undefined, { ...unknown, used: unknown.maximum, pending: 0 })?.text).toBe('Cap reached');
   });
   it('keeps merged/closed history quiet and closed grants separate from unfinished activity', () => {
@@ -370,6 +370,8 @@ describe('visible attempt reasons', () => {
       'hosted_finished_incomplete',
       'CodeRabbit finished but FireController couldn’t read the review. The review agent records it by hand.',
     ],
+    ['target_superseded', 'The PR changed, so this review ended without a result'],
+    ['hosted_comparison_changed', 'The PR changed, so the result covers another comparison'],
     ['allowance_exhausted', 'Included CLI quota was exhausted'],
     ['constructor', 'Constructor'],
     ['new_safe_reason', 'New safe reason'],

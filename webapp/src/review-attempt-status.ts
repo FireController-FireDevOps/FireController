@@ -14,7 +14,7 @@ import {
   hasUnclassifiedClosedPending,
   reviewFixesPending,
   type ReviewChannelPosition,
-} from './review-fronts';
+} from './next-reviews';
 
 export interface ReviewAttemptStatus {
   text: string;
@@ -249,11 +249,15 @@ export function reviewAttemptCause(attempt: ReviewAttemptSummary): string {
     hosted_finished_inventory_unproven: 'CodeRabbit finished. FireController could not verify all findings.',
     hosted_finished_incomplete:
       'CodeRabbit finished but FireController couldn’t read the review. The review agent records it by hand.',
+    hosted_request_lost: 'The request never reached the PR, so FireController asks again',
+    target_superseded: 'The PR changed, so this review ended without a result',
+    hosted_comparison_changed: 'The PR changed, so the result covers another comparison',
     hosted_allowance_cooldown: 'Hosted allowance stopped this attempt',
     allowance_exhausted: 'Included CLI quota was exhausted',
     allowance_unavailable: 'CLI quota could not be checked',
     process_not_started: 'The review process could not start',
     execution_interrupted: 'The review process was interrupted',
+    cli_time_limit: 'The review was still running when its time limit ran out',
     cli_partial_settled: 'The CLI review ended without full coverage',
     source_rate_limit_wait: 'GitHub rate limit delayed preparation',
     cli_partial_comparison_already_reviewed: 'Automatic CLI is waiting for the comparison to change',
@@ -415,7 +419,13 @@ export function reviewAttemptStatus(
   if ((progress?.pending ?? 0) > 0)
     return {
       text: 'Pending',
-      description: `Pending work is recorded, but its stage is unavailable.${settled ? '' : ` ${diagnostic}`}`,
+      description: [
+        'Pending work is recorded, but its stage is unavailable.',
+        position?.text === 'Queue order only' ? position.description : undefined,
+        settled ? undefined : diagnostic,
+      ]
+        .filter(Boolean)
+        .join(' '),
     };
   const cancelled = progress?.cancelled_wait;
   if (
@@ -449,8 +459,8 @@ export function reviewAttemptStatus(
       text: 'Status unavailable',
       description:
         attempt.channel === 'hosted'
-          ? 'Last check found a Hosted cooldown. Current status could not be loaded.'
-          : 'Last check found the CLI quota exhausted. Current status could not be loaded.',
+          ? 'Last check found a Hosted cooldown. Current status could not be loaded; this page keeps trying.'
+          : 'Last check found the CLI quota exhausted. Current status could not be loaded; this page keeps trying.',
     };
   }
   if (stopped && !settled && !priorSourceWait) {
@@ -539,14 +549,3 @@ const exhaustedRounds: ReviewAttemptStatus = {
   text: 'Cap reached',
   description: 'Rounds used up (your limit). Set more rounds to continue.',
 };
-
-export function visibleReviewOperationWait(
-  status: ReviewAttemptStatus | undefined,
-  wait: ReviewRoundProgress['wait'],
-  historical: boolean,
-): ReviewRoundProgress['wait'] {
-  return !historical && !status ? wait : undefined;
-}
-
-// Use the same 45-minute window as the local lane policy for the display
-// only. Age is not evidence of external termination or available capacity.

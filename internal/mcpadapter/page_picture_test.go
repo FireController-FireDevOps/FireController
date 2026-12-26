@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,21 +18,23 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicture"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 // Hosted connections list the tool only while the setting is on. An agent
 // holding an old list, or a local connection, gets a plain answer.
-func TestPagePictureToolConfiguredReturnsAnImage(t *testing.T) {
-	f, service, _, _, _ := connectorFixtureWithWriteTimeout(t, 2*time.Second, true)
+func TestPagePictureToolFollowsTheSettingAndReturnsAnImage(t *testing.T) {
+	f, service, _, _, _ := connectorFixture(t)
 	image := []byte("\x89PNG\r\n\x1a\nsynthetic")
 	asked := 0
 	browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++
-		_, _ = io.Copy(io.Discard, r.Body)
-		_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "page_height": 900, "text": "Queue words", "image": base64.StdEncoding.EncodeToString(image)})
+		var wanted struct{ Path string }
+		_ = json.NewDecoder(r.Body).Decode(&wanted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"state": "ready", "address": wanted.Path, "page_height": 900, "text": "Queue words", "image": base64.StdEncoding.EncodeToString(image)})
 	}))
 	t.Cleanup(browser.Close)
-	pagepicture.Register(f.handler.(*http.ServeMux), f.store, pagepicture.Config{Enabled: true, Service: browser.URL, Origin: service.URL}, t.Context())
+	pagepicture.Register(f.handler.(*http.ServeMux), f.store, pagepicture.Config{Service: browser.URL, Origin: service.URL}, t.Context())
 	bearer := core.NewID("synthetic")
 	connectorGrant(t, f, bearer, f.sender, "grant-pictures", []string{"read"}, 200)
 	other := connectorNative(t, f, "POST", "/api/v1/projects", f.admin, "", "other-pictures",
@@ -45,6 +46,16 @@ func TestPagePictureToolConfiguredReturnsAnImage(t *testing.T) {
 		return slices.ContainsFunc(remoteToolCatalog(t, session), func(tool *mcp.Tool) bool { return tool.Name == "page_picture" })
 	}
 	page := map[string]any{"page": "reviews"}
+	if listed(remote) || !listed(local) {
+		t.Fatal("wrong list while the setting is off")
+	}
+	errorResult(t, call(t, remote, "page_picture", page), "page_pictures_off", bearer)
+	errorResult(t, call(t, local, "page_picture", page), "page_pictures_off", bearer)
+	if asked != 0 {
+		t.Fatal("the browser started while the setting is off")
+	}
+
+	pagePicturesOn(t, f)
 	if !listed(remote) || !listed(local) {
 		t.Fatal("not listed while the setting is on")
 	}
@@ -60,15 +71,19 @@ func TestPagePictureToolConfiguredReturnsAnImage(t *testing.T) {
 			t.Fatalf("picture result: %+v", result)
 		}
 	}
-	// The arguments cannot name a project or an address.
-	for _, args := range []map[string]any{{"page": "reviews", "project_id": other}, {"page": "/projects/" + other}, {"page": "reviews", "url": "https://example.invalid"}, {"page": "job"}} {
+	// The arguments cannot leave the bound project.
+	for _, args := range []map[string]any{{"page": "reviews", "project_id": other}, {"page": "/projects/" + other}, {"page": "reviews", "url": "https://example.invalid"}, {"page": "../" + other}, {"page": "https://example.invalid"}, {}} {
 		errorResult(t, call(t, remote, "page_picture", args), "invalid_arguments", bearer)
+	}
+	// A batch would drop the images, so it refuses the tool before any call runs.
+	if refused := call(t, remote, "batch", map[string]any{"calls": []any{map[string]any{"tool": "page_picture", "arguments": page}}}); !refused.IsError {
+		t.Fatal("batch accepted a page picture")
 	}
 	// Optional schema strings may be omitted, but explicitly null or empty is invalid.
 	for _, session := range []*mcp.ClientSession{remote, local} {
 		for _, args := range []map[string]any{
-			{"page": "reviews", "size": nil}, {"page": "reviews", "id": nil}, {"page": nil},
-			{"page": "reviews", "size": ""}, {"page": "reviews", "id": ""},
+			{"page": "reviews", "size": nil}, {"page": "reviews", "scroll_to": nil}, {"page": nil},
+			{"page": "reviews", "size": ""}, {"page": "reviews", "scroll_to": ""},
 		} {
 			t.Run("invalid optional value", func(t *testing.T) {
 				errorResult(t, call(t, session, "page_picture", args), "invalid_arguments", bearer)
@@ -80,20 +95,14 @@ func TestPagePictureToolConfiguredReturnsAnImage(t *testing.T) {
 	}
 }
 
-func TestPagePictureDisabledOnHostedCatalogAndNativeRoute(t *testing.T) {
-	f, service, _, _, _ := connectorFixture(t)
-	pagepicture.Register(f.handler.(*http.ServeMux), f.store, pagepicture.Config{}, t.Context())
-	bearer := core.NewID("synthetic")
-	connectorGrant(t, f, bearer, f.sender, "disabled-pictures", []string{"read"}, 200)
-	remote := connectorSDK(t, service, bearer, "2026-07-28")
-	if slices.ContainsFunc(remoteToolCatalog(t, remote), func(tool *mcp.Tool) bool { return tool.Name == "page_picture" }) {
-		t.Fatal("disabled page picture listed")
-	}
-	errorResult(t, call(t, remote, "page_picture", map[string]any{"page": "reviews"}), "page_pictures_off", bearer)
+func pagePicturesOn(t *testing.T, f *mutationAPI) {
+	t.Helper()
+	connectorNative(t, f, "PUT", "/api/v1/projects/"+f.project+"/settings/"+settingsmodel.PagePictures, f.admin, "", "pictures-on",
+		map[string]any{"scope": "instance", "value": "on", "expected_revision": 0}, 200)
 }
 
 func TestRemotePagePicturesDoNotOccupyMessageWaitSlots(t *testing.T) {
-	f, service, waitReady, waitDone, _ := connectorFixtureWithWriteTimeout(t, 2*time.Second, true)
+	f, service, waitReady, waitDone, _ := connectorFixture(t)
 	// Exercise real hosted SDK admission and native dispatch, replacing
 	// only the expensive picture endpoint with an inert, held response.
 	// The real daemon queue has its own independently tested caller/total cap.
@@ -118,7 +127,7 @@ func TestRemotePagePicturesDoNotOccupyMessageWaitSlots(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	})
-
+	pagePicturesOn(t, f)
 	sessions := make([]*mcp.ClientSession, 3)
 	bearers := make([]string, 3)
 	for i := range sessions {

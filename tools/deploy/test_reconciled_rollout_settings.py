@@ -28,6 +28,7 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
         }}}
         patch_values = {
             "DEPLOY_LOCK": root / "deploy.lock",
+            "REPLAY_DIR": root / "replay",
             "INSTANCE_FILE": instance,
             "URL": "https://example.invalid",
             "sha256": Mock(return_value=self.digest),
@@ -35,7 +36,7 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
             "flock_wait": Mock(side_effect=[contextlib.nullcontext(Mock(fileno=lambda fd=fd: fd))
                                            for fd in (10, 11, 12)]),
             "kubectl_json": Mock(return_value=before),
-            "_reconcile_pending_helpers_locked": Mock(return_value=True),
+            "_settle_pending_rollout_locked": Mock(return_value="candidate"),
             "snapshot": Mock(return_value=instance),
             "rehearse_migration": Mock(return_value={}),
             "_install_helpers_locked": Mock(return_value=False),
@@ -54,27 +55,38 @@ class ReconciledRolloutSettingsTests(unittest.TestCase):
         self.args = ["--source", self.source, "--fcd-sha256", self.digest, "--image", self.image,
                      "--fcd", str(root / "fcd"), "--memory-limit", "2048Mi",
                      "--retention-mode", "dry-run", "--tmp-size-limit", "256Mi",
-                     "--backup-max-bytes", "1048576", "--require-idle"]
+                     "--backup-max-bytes", "1048576", "--backup-keep", "2", "--require-idle"]
 
     def test_healthy_exact_retry_still_rolls_out_requested_settings_under_custody(self):
         self.assertEqual(host.main(self.args), 0)
-        host._reconcile_pending_helpers_locked.assert_called_once()
+        host._settle_pending_rollout_locked.assert_called_once()
         host.rehearse_migration.assert_called_once()
         host._begin_helper_rollout_locked.assert_called_once()
         self.run_rollout.assert_called_once()
         command = self.run_rollout.call_args.args[0]
         for name, expected in (("--memory-limit", "2048Mi"), ("--retention-mode", "dry-run"),
-                               ("--tmp-size-limit", "256Mi"), ("--backup-max-bytes", "1048576")):
+                               ("--tmp-size-limit", "256Mi"), ("--backup-max-bytes", "1048576"), ("--backup-keep", "2")):
             self.assertEqual(command[command.index(name) + 1], expected)
         self.assertIn("--require-idle", command)
         self.assertEqual(self.run_rollout.call_args.kwargs["pass_fds"], (10, 11, 12))
         host.verify.assert_called_once_with(self.source, self.image)
         host._select_verified_helper_generation_locked.assert_called_once()
 
-    def test_verified_recovery_retry_refuses_to_silently_drop_recovery_flag(self):
-        with self.assertRaisesRegex(host.DeployError, "retry without --recover-crashloop"):
-            host.main(self.args[:-1] + ["--recover-crashloop"])
-        host._reconcile_pending_helpers_locked.assert_called_once()
-        host.snapshot.assert_not_called()
-        host._begin_helper_rollout_locked.assert_not_called()
+    def test_a_release_chosen_before_another_deploy_finished_is_refused_untouched(self):
+        with self.assertRaisesRegex(host.DeployError, "another deploy finished"):
+            host.main([*self.args, "--expect-rollout-record", "0" * 64])
+        host._settle_pending_rollout_locked.assert_not_called()
         self.run_rollout.assert_not_called()
+
+    def test_recovery_flag_is_preserved_through_guarded_rollout(self):
+        host._settle_pending_rollout_locked.return_value = "crashloop"
+        self.assertEqual(host.main(self.args[:-1] + ["--recover-crashloop"]), 0)
+        host._settle_pending_rollout_locked.assert_called_once_with(host.HELPER_SELECTOR, host.HELPER_RELEASES, True)
+        host._begin_helper_rollout_locked.assert_called_once()
+        self.assertIs(host._begin_helper_rollout_locked.call_args.kwargs["recover_crashloop"], True)
+        self.run_rollout.assert_called_once()
+        command = self.run_rollout.call_args.args[0]
+        self.assertIn("--recover-crashloop", command)
+        self.assertNotIn("--require-idle", command)
+        self.assertEqual(self.run_rollout.call_args.kwargs["pass_fds"], (10, 11, 12))
+        self.assertEqual(self.run_rollout.call_args.kwargs["env"]["FC_ROLLOUT_CUSTODY_FDS"], "10,11,12")

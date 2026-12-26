@@ -1,60 +1,36 @@
 package mcpadapter
 
 import (
-	"context"
 	"encoding/json"
-	"strings"
 	"testing"
-	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func TestMCPWaitCapShortensAndExplainsWithoutLosingExactIntegers(t *testing.T) {
-	for _, requested := range []int{0, 50, 180, 181, 900} {
-		args := arguments{reviewSourceWait: requested}
-		applied, capped := capParsedToolWait("wait_for_ci", args)
-		if applied.reviewSourceWait != min(requested, 180) || (requested > 180 && capped != requested) || (requested <= 180 && capped != 0) || args.reviewSourceWait != requested {
-			t.Fatal("cap decision", requested, applied.reviewSourceWait, capped)
+func TestMCPWaitCapShortensAndExplains(t *testing.T) {
+	for raw, want := range map[string]int{`{"cursor":"c","wait_seconds":900}`: 900, `{"wait_seconds":181}`: 181, `{"wait_seconds":180}`: 0, `{"wait_seconds":901}`: 0, `{"wait_seconds":"x"}`: 0, `{}`: 0} {
+		out, requested := capToolWait(json.RawMessage(raw))
+		if requested != want {
+			t.Fatal("cap decision", raw, requested)
+		}
+		var fields map[string]any
+		_ = json.Unmarshal(out, &fields)
+		if want > 0 && (fields["wait_seconds"] != float64(mcpWaitCeilingSeconds) || raw == `{"cursor":"c","wait_seconds":900}` && fields["cursor"] != "c") {
+			t.Fatal("capped arguments", string(out))
+		}
+		if want == 0 && string(out) != raw {
+			t.Fatal("uncapped arguments changed", string(out))
 		}
 	}
-	args := arguments{reviewSourceWait: 900, operationStatus: &operationStatusInput{WaitSeconds: 900}}
-	capped, requested := capParsedToolWait("review_operation_read", args)
-	if requested != 900 || capped.operationStatus.WaitSeconds != 180 || args.operationStatus.WaitSeconds != 900 {
-		t.Fatal("typed wait copy changed")
-	}
-	for _, name := range []string{"job_update", "review_queue_edit"} {
-		got, cap := capParsedToolWait(name, args)
-		if cap != 0 || got.reviewSourceWait != 900 {
-			t.Fatal("unrelated tool capped", name)
-		}
-	}
-	for _, raw := range []string{`{"cursor":"c","wait_seconds":60}`, `{"cursor":"c","wait_seconds":61}`, `{"cursor":"c","wait_seconds":1,"wait_seconds":900}`} {
-		_, err := messageWaitArguments(json.RawMessage(raw))
-		if (err == nil) != strings.Contains(raw, `"wait_seconds":60`) {
-			t.Fatal("endpoint raw validation", raw, err)
-		}
-	}
-	got := noteWaitCap(result(map[string]any{"revision": int64(9007199254740993), "timed_out": true}, false), 900)
-	data, err := json.Marshal(got.StructuredContent)
-	if err != nil || !strings.Contains(string(data), `"revision":9007199254740993`) || !strings.Contains(string(data), `"applied_seconds":180`) || !strings.Contains(string(data), `"requested_seconds":900`) {
-		t.Fatal("wait cap lost result precision", string(data), err)
+	noted := noteWaitCap(result(map[string]any{"timed_out": true}, false), 900)
+	fields := noted.StructuredContent.(map[string]any)
+	capped, _ := fields["wait_capped"].(map[string]any)
+	if fields["timed_out"] != true || capped["requested_seconds"] != 900 || capped["applied_seconds"] != mcpWaitCeilingSeconds || capped["next_action"] == "" {
+		t.Fatal("capped result lacks its note", fields)
 	}
 	failure := resultFailure(invalidArguments())
 	if noteWaitCap(failure, 900) != failure || noteWaitCap(nil, 900) != nil {
-		t.Fatal("errors modified")
+		t.Fatal("errors must stay unchanged")
 	}
-}
-
-func TestWaitCapReportsPolicyCeilingWhenCallerFitsShorterWait(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-	defer cancel()
-	args, requested := capParsedToolWait("wait_for_ci", arguments{reviewSourceWait: 900})
-	fitted := fitReviewWait(ctx, "wait_for_ci", args)
-	if fitted.reviewSourceWait != 0 || requested != 900 {
-		t.Fatal("caller deadline did not shorten the capped wait", fitted.reviewSourceWait, requested)
-	}
-	got := noteWaitCap(result(map[string]any{"timed_out": true}, false), requested)
-	data, err := json.Marshal(got.StructuredContent)
-	if err != nil || !strings.Contains(string(data), `"applied_seconds":180`) || !strings.Contains(string(data), "policy ceiling") || !strings.Contains(string(data), "remaining caller deadline can shorten the forwarded wait further") {
-		t.Fatal("cap notice misstates the forwarded wait", string(data), err)
-	}
+	_ = (*mcp.CallToolResult)(noted)
 }

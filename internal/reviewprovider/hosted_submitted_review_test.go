@@ -276,6 +276,12 @@ func TestHostedSubmittedReviewUnsafeEvidenceNeverCredits(t *testing.T) {
 			f := submittedTestFixture(t)
 			tc.mutate(&f)
 			got := f.extract(t)
+			// Wording, quoting and block names are layout; the inline roots
+			// from the API are the inventory when the count is not readable.
+			if layoutOnly("quoted-prompt-header", "missing-count", "quoted-count", "fenced-count", "unknown-config-scope")[tc.name] {
+				requireLayoutTolerated(t, got)
+				return
+			}
 			if got.Complete || got.Publication.SubmittedReview != nil {
 				t.Fatalf("unsafe evidence credited: %+v", got)
 			}
@@ -382,6 +388,10 @@ func TestHostedCurrentSubmittedReviewWithIgnoredFiles(t *testing.T) {
 				t.Fatal("ignored files fixture did not apply")
 			}
 			got := f.extract(t)
+			if mode == "wrong count" {
+				requireLayoutTolerated(t, got) // the ignored-files count is prose
+				return
+			}
 			if mode != "complete" {
 				if got.Complete {
 					t.Fatal("invalid ignored files supplied completed inventory")
@@ -392,5 +402,62 @@ func TestHostedCurrentSubmittedReviewWithIgnoredFiles(t *testing.T) {
 				t.Fatal("submitted inventory did not retain the original finding and source", got.Reason, got.Publication.Reason)
 			}
 		})
+	}
+}
+
+// CodeRabbit stopped posting "Full review finished" (FireMUD #3565, 17 Dec
+// 2026): its own finished check run on the exact head proves the review
+// finished instead, while every other submitted-review check stays.
+func TestHostedSubmittedReviewProvenByFinishedCheck(t *testing.T) {
+	checked := func(f hfFixture, check HostedProviderCheck) HostedFindingInventory {
+		t.Helper()
+		got, err := ExtractHostedFindingsWithCheck(f.snapshot, f.intent, f.poster, f.bot, f.earliest, check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	noAck := func() (hfFixture, HostedProviderCheck) {
+		f := submittedTestFixture(t)
+		f.snapshot.IssueComments = f.snapshot.IssueComments[:1]
+		trigger := f.snapshot.IssueComments[0].CreatedAt
+		return f, HostedProviderCheck{ID: 9, StartedAt: trigger.Add(time.Second), FinishedAt: trigger.Add(3 * time.Second)}
+	}
+	f, check := noAck()
+	if got := f.extract(t); got.Complete || got.Reason != "publication_not_proven" {
+		t.Fatalf("strict path must still need a finish proof: %+v", got.Reason)
+	}
+	got := checked(f, check)
+	p := got.Publication
+	if !got.Complete || len(got.Findings) != 2 || p.State != "attributed" || p.SubmittedReview == nil || p.SubmittedReview.CheckRunID != 9 || p.SubmittedReview.Acknowledgement.ID != 0 || !p.FinishedAt.Equal(check.FinishedAt) {
+		t.Fatalf("finished check did not prove the submitted review: %+v", got)
+	}
+	for name, mutate := range map[string]func(*hfFixture, *HostedProviderCheck){
+		"check-started-before-trigger": func(f *hfFixture, c *HostedProviderCheck) { c.StartedAt = f.snapshot.IssueComments[0].CreatedAt },
+		"check-finished-before-review": func(f *hfFixture, c *HostedProviderCheck) {
+			c.FinishedAt = f.snapshot.Reviews[0].SubmittedAt.Add(-time.Nanosecond)
+		},
+		"review-before-check-start": func(f *hfFixture, c *HostedProviderCheck) {
+			c.StartedAt = f.snapshot.Reviews[0].SubmittedAt.Add(time.Nanosecond)
+		},
+		"check-after-observation": func(f *hfFixture, c *HostedProviderCheck) { c.FinishedAt = f.snapshot.ObservedAt.Add(time.Second) },
+		"no-check-id":             func(f *hfFixture, c *HostedProviderCheck) { c.ID = 0 },
+		"fresh-orphan-root": func(f *hfFixture, c *HostedProviderCheck) {
+			orphan := f.snapshot.ReviewComments[0]
+			orphan.ID, orphan.ReviewID = 599, 399
+			f.snapshot.ReviewComments = append(f.snapshot.ReviewComments, orphan)
+		},
+		"edited-old-root-without-baseline": func(f *hfFixture, c *HostedProviderCheck) {
+			old := f.snapshot.ReviewComments[0]
+			old.ID, old.ReviewID, old.OriginalHeadSHA = 599, 399, strings.Repeat("d", 40)
+			old.CreatedAt, old.UpdatedAt = c.StartedAt.Add(-time.Hour), c.StartedAt
+			f.snapshot.ReviewComments = append(f.snapshot.ReviewComments, old)
+		},
+	} {
+		f, check := noAck()
+		mutate(&f, &check)
+		if got := checked(f, check); got.Complete || got.Publication.State == "attributed" {
+			t.Fatalf("%s credited: %+v", name, got.Publication)
+		}
 	}
 }

@@ -111,6 +111,17 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 		if err != nil {
 			return hint, false, err
 		}
+		action, _ := text(top, "action")
+		if event == "check_run" {
+			status, statusErr := text(check, "status")
+			hint.Started = action == "created" && (statusErr != nil || status != "completed")
+			hint.CheckName = checkName(check, "name")
+		}
+		hint.Progress = event == "workflow_run" && (action == "requested" || action == "in_progress") || event == "check_suite" && action == "requested"
+		if event == "workflow_run" && action == "completed" {
+			// An unusable ID costs a waiting reader its early wake, not the event.
+			hint.CompletedRunID, _ = positive(check, "id", 1<<63-1)
+		}
 		raw, err = field(check, "pull_requests")
 		if err != nil {
 			return hint, false, err
@@ -126,6 +137,7 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 		if err != nil {
 			return hint, false, err
 		}
+		hint.CheckName = checkName(top, "context")
 	case "push":
 		ref, err := text(top, "ref")
 		if err != nil || ref == "" {
@@ -160,6 +172,21 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 		}
 	}
 	return hint, false, nil
+}
+
+// checkName returns a bounded, printable check name, or "" when absent or
+// unusable; an empty name never lets a receiver skip the event.
+func checkName(v map[string]json.RawMessage, key string) string {
+	name, err := text(v, key)
+	if err != nil || name == "" || len(name) > 255 || !utf8.ValidString(name) {
+		return ""
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	return name
 }
 func knownAction(event, action string) bool {
 	switch event {

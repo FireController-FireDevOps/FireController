@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
@@ -16,7 +17,7 @@ import (
 type Progress struct {
 	Summary  string   `json:"summary"`
 	Next     string   `json:"next"`
-	Blocker  string   `json:"blocker"`
+	Blocker  string   `json:"blocker,omitempty"`
 	Evidence []string `json:"evidence"`
 }
 
@@ -24,7 +25,6 @@ type Progress struct {
 type ProgressPatch struct {
 	Summary  *string   `json:"summary,omitempty"`
 	Next     *string   `json:"next,omitempty"`
-	Blocker  *string   `json:"blocker,omitempty"`
 	Evidence *[]string `json:"evidence,omitempty"`
 }
 type JobChecklistSummary struct {
@@ -66,10 +66,8 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 	if p.ExpectedRevision < 1 || p.ExpectedRevision == math.MaxInt64 {
 		return p, fail("invalid_revision", "A positive writable job revision is required.", "Read the current job and supply its revision.", 400)
 	}
-	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.BlockedBy == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.WhatChanged == nil {
-		return p, mutationValidation()
-	}
-	if q := p.WhatChanged; q != nil && (q.Title == nil || q.Body == nil || !validSummaryText(*q.Title, *q.Body) || q.ExpectedRevision != nil && (*q.ExpectedRevision < 0 || *q.ExpectedRevision == math.MaxInt64)) {
+	if p.Title == nil && p.Brief == nil && p.WorkerID == nil && p.Status == nil && p.Progress == nil && p.AddBlocker == nil && p.ClearBlocker == nil && p.QuietTimeoutSeconds == nil && p.WhatChanged == nil &&
+		p.DoneWhen == nil && p.NeedsCheck == nil && p.Result == nil && p.Check == nil && p.ApprovedWork == nil && p.CheckOffReason == nil && p.AskedBy == nil && p.ShowVisitors == nil && p.Dropped == nil {
 		return p, mutationValidation()
 	}
 	if p.Title != nil {
@@ -89,35 +87,31 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		}
 		p.WorkerID = &v
 	}
-	if p.AddBlocker != nil && p.ClearBlocker != nil || p.BlockedBy != nil && (p.AddBlocker != nil || p.ClearBlocker != nil) || p.Status != nil && *p.Status == "completed" && (p.AddBlocker != nil || p.ClearBlocker != nil) {
+	if p.AddBlocker != nil && (p.ClearBlocker != nil || !p.AddBlocker.Valid()) ||
+		p.ClearBlocker != nil && !p.ClearBlocker.Valid() ||
+		p.QuietTimeoutSeconds != nil && (*p.QuietTimeoutSeconds < 0 || *p.QuietTimeoutSeconds > jobblocker.MaxQuietSeconds) {
 		return p, mutationValidation()
 	}
-	if a := p.AddBlocker; a != nil && (!a.Valid() || a.Kind == jobblocker.CI || a.Kind == jobblocker.PRMerged) {
+	if !validClosing(p) {
 		return p, mutationValidation()
 	}
-	if c := p.ClearBlocker; c != nil && (!c.Valid() || strings.TrimSpace(c.Reason) == "") {
+	if p.DoneWhen != nil && !validDoneWhen(*p.DoneWhen) || p.ApprovedWork != nil && !validApprovedWork(*p.ApprovedWork) || p.Result != nil && !p.Result.valid() || p.Check != nil && (p.Result != nil || !p.Check.valid()) ||
+		p.CheckOffReason != nil && (p.NeedsCheck == nil || *p.NeedsCheck || !checkpointText(*p.CheckOffReason, 2000, true)) {
 		return p, mutationValidation()
 	}
-	if p.BlockedBy != nil {
-		if *p.BlockedBy == nil {
-			empty := []string{}
-			p.BlockedBy = &empty
-		}
-		if len(*p.BlockedBy) > 20 {
+	if p.AskedBy != nil {
+		v := strings.TrimSpace(*p.AskedBy)
+		if !validPersonName(v, false) {
 			return p, mutationValidation()
 		}
-		for _, id := range *p.BlockedBy {
-			if !validID(id) {
-				return p, mutationValidation()
-			}
-		}
+		p.AskedBy = &v
 	}
 	if p.Status != nil && !validStatus(*p.Status) {
 		return p, mutationValidation()
 	}
 	if p.Progress != nil {
 		v := *p.Progress
-		if v.Summary == nil && v.Next == nil && v.Blocker == nil && v.Evidence == nil {
+		if v.Summary == nil && v.Next == nil && v.Evidence == nil {
 			return p, mutationValidation()
 		}
 		full := Progress{Evidence: []string{}}
@@ -126,9 +120,6 @@ func normalizeJobPatch(p UpdateJobRequest) (UpdateJobRequest, error) {
 		}
 		if v.Next != nil {
 			full.Next = *v.Next
-		}
-		if v.Blocker != nil {
-			full.Blocker = *v.Blocker
 		}
 		if v.Evidence != nil {
 			if *v.Evidence == nil {
@@ -164,7 +155,7 @@ func nonnullJobPatch(data []byte) bool {
 		if strings.TrimSpace(string(raw)) == "null" {
 			return false
 		}
-		if name == "progress" || name == "add_blocker" || name == "clear_blocker" || name == "what_changed" {
+		if name == "progress" || name == "add_blocker" || name == "clear_blocker" || name == "what_changed" || name == "result" || name == "check" || name == "dropped" {
 			var nested map[string]json.RawMessage
 			if json.Unmarshal(raw, &nested) != nil || nested == nil {
 				return false
@@ -173,6 +164,10 @@ func nonnullJobPatch(data []byte) bool {
 				if strings.TrimSpace(string(r)) == "null" {
 					return false
 				}
+			}
+			// A missing verdict would otherwise read as "doesn't match".
+			if name == "check" && nested["matches"] == nil {
+				return false
 			}
 		}
 	}
@@ -196,7 +191,7 @@ func (c *Client) JobProgressHistory(ctx context.Context, id string, options Page
 	seen := map[string]bool{}
 	var prior int64
 	for _, v := range page.Items {
-		if !validID(v.ID) || seen[v.ID] || v.ProjectID != c.identity.ProjectID || v.JobID != id || v.JobRevision < 1 || v.Sequence < 1 || prior != 0 && v.Sequence >= prior || !validID(v.ActorID) || !validJobOwner(v.WorkerID) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) {
+		if !validID(v.ID) || seen[v.ID] || v.ProjectID != c.identity.ProjectID || v.JobID != id || v.JobRevision < 1 || v.Sequence < 1 || prior != 0 && v.Sequence >= prior || !validID(v.ActorID) || v.WorkerID != "" && !validID(v.WorkerID) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) {
 			return Page[ProgressHistoryEntry]{}, invalidResponse()
 		}
 		seen[v.ID] = true
@@ -209,7 +204,7 @@ func validProgressPreview(text string, truncated bool) bool {
 }
 
 func (c *Client) validJobCurrent(v Job) bool {
-	if !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
+	if !validJobQuestions(v.ID, v.Questions) || !validJobFiles(v.ID, v.Files) || !validJobFinish(v.Finish) || !validJobWork(v.Work) || v.AskedBy != nil && !validPerson(*v.AskedBy) || !validJobWriter(v.CreatedBy) || !validJobWriter(v.InstructionsBy) || v.Progress.Blocker != "" || !validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) || !validProgress(v.Progress) || !validJobProgressTime(v.CreatedAt) || !validJobProgressTime(v.UpdatedAt) || (!utf8.ValidString(v.Brief) || len(v.Brief) > 32<<10) {
 		return false
 	}
 	check := v.Checklist
@@ -231,14 +226,49 @@ func (c *Client) validJobCurrent(v Job) bool {
 		if !c.validNoteSummary(*note) || note.JobID != v.ID || note.Status != "pending" || seen[note.ID] {
 			return false
 		}
-		if previous != nil && !notePrecedes(*previous, *note) {
-			return false
+		if previous != nil {
+			a, _ := time.Parse(time.RFC3339Nano, previous.CreatedAt)
+			b, _ := time.Parse(time.RFC3339Nano, note.CreatedAt)
+			if b.After(a) || b.Equal(a) && note.ID >= previous.ID {
+				return false
+			}
 		}
 		seen[note.ID] = true
 		previous = note
 	}
 	return true
 }
+
+func jobReadPath(parts []string) bool {
+	return len(parts) == 6 && parts[2] == "projects" && parts[4] == "jobs"
+}
+
+// An older service sends no writers.
+func validJobWriter(v *JobWriter) bool {
+	if v == nil {
+		return true
+	}
+	switch v.Writer {
+	case "coordinator", "other_worker":
+		return validID(v.WorkerID)
+	}
+	return v.Writer == "unknown" && v.WorkerID == ""
+}
+
 func (c *Client) validJobState(v JobState) bool {
-	return validID(v.ID) && v.ProjectID == c.identity.ProjectID && cleanText(v.Title, 240) && utf8.ValidString(v.Brief) && len(v.Brief) <= 32<<10 && validJobOwner(v.WorkerID) && validStatus(v.Status) && v.Revision > 0 && validJobProgressTime(v.CreatedAt) && validJobProgressTime(v.UpdatedAt) && (v.Progress == nil || validProgress(*v.Progress))
+	return validJobBlockers(v.Blockers, v.QuietTimeoutSeconds) && (v.ClearedBlocker == nil || v.ClearedBlocker.Blocker.Valid() && v.ClearedBlocker.Outcome != "") && validID(v.ID) && v.ProjectID == c.identity.ProjectID && cleanText(v.Title, 240) && utf8.ValidString(v.Brief) && len(v.Brief) <= 32<<10 && (v.WorkerID == "" || validID(v.WorkerID)) && validStatus(v.Status) && v.Revision > 0 && validJobProgressTime(v.CreatedAt) && validJobProgressTime(v.UpdatedAt) && (v.Progress == nil || validProgress(*v.Progress))
+}
+
+func validJobBlockers(entries []jobblocker.Entry, timeout int) bool {
+	if len(entries) > jobblocker.MaxReadableEntries || timeout < 0 || timeout > jobblocker.MaxQuietSeconds {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if !entry.Valid() || seen[entry.ID] {
+			return false
+		}
+		seen[entry.ID] = true
+	}
+	return true
 }

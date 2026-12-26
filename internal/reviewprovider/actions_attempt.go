@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,15 +15,17 @@ import (
 )
 
 type ActionsJob struct {
-	ID           int64     `json:"id"`
-	CheckRunID   int64     `json:"check_run_id"`
-	Name         string    `json:"name"`
-	IdentityName string    `json:"-"`
-	HeadSHA      string    `json:"head_sha"`
-	Status       string    `json:"status"`
-	Conclusion   string    `json:"conclusion"`
-	StartedAt    time.Time `json:"started_at"`
-	CompletedAt  time.Time `json:"completed_at"`
+	ID              int64     `json:"id"`
+	CheckRunID      int64     `json:"check_run_id"`
+	Name            string    `json:"name"`
+	HeadSHA         string    `json:"head_sha"`
+	Status          string    `json:"status"`
+	Conclusion      string    `json:"conclusion"`
+	StartedAt       time.Time `json:"started_at"`
+	CompletedAt     time.Time `json:"completed_at"`
+	StackComparison string    `json:"stack_comparison,omitempty"`
+	// NoRunner: GitHub canceled the job before any machine took it.
+	NoRunner bool `json:"-"`
 }
 
 // ActionsAttempt proves a current attempt inventory, not successful required CI.
@@ -43,6 +46,38 @@ type ActionsAttempt struct {
 	Conclusion   string       `json:"conclusion"`
 	ObservedAt   time.Time    `json:"observed_at"`
 	Jobs         []ActionsJob `json:"jobs"`
+}
+
+// JobsWithoutMachine names the jobs GitHub never gave a machine when they are
+// the only reason the attempt did not pass, so nothing in it was tested and
+// found wrong. One job may have failed as well if it started only after every
+// other job had ended: such a job (FireController's validate) reports on the
+// others and fails because of them. Any other failure returns nil.
+func (a ActionsAttempt) JobsWithoutMachine() []string {
+	var names []string
+	var summary *ActionsJob
+	var ended time.Time
+	for i, job := range a.Jobs {
+		switch {
+		case job.NoRunner:
+			names = append(names, job.Name)
+		case job.Conclusion == "skipped":
+			continue
+		case job.Conclusion == "success" || job.Conclusion == "neutral":
+		case job.Conclusion == "failure" && summary == nil:
+			summary = &a.Jobs[i]
+			continue
+		default:
+			return nil
+		}
+		if job.CompletedAt.After(ended) {
+			ended = job.CompletedAt
+		}
+	}
+	if summary != nil && (ended.IsZero() || summary.StartedAt.Before(ended)) {
+		return nil
+	}
+	return names
 }
 
 type githubActionsRun struct {
@@ -87,6 +122,9 @@ type githubActionsJob struct {
 	Conclusion  *string `json:"conclusion,required"`
 	StartedAt   *string `json:"started_at,required"`
 	CompletedAt *string `json:"completed_at,required"`
+	// GitHub sends null for a job no machine took, such as a skipped job.
+	RunnerID *int64          `json:"runner_id"`
+	Steps    json.RawMessage `json:"-"`
 }
 
 func (j *githubActionsJob) UnmarshalJSON(data []byte) error {
@@ -102,14 +140,26 @@ func (j *githubActionsJob) UnmarshalJSON(data []byte) error {
 	if _, present := fields["run_attempt"]; present && value.RunAttempt == nil {
 		return errors.New("invalid attempt identity")
 	}
+	// Step shape is optional evidence for one watch. Keep it out of the
+	// generic attempt decoder so unrelated jobs retain their existing contract.
+	value.Steps = fields["steps"]
 	*j = githubActionsJob(value)
 	return nil
 }
 
+// Live attempt-jobs reads for large partial reruns regularly exceeded 10s even
+// with GitHub healthy, so the same PRs timed out every cycle. The caller's
+// aggregate CI deadline still bounds the whole collection.
+const actionsJobsRequestLimit = 25 * time.Second
+
 type actionsBudget struct{ bytes, items, pages int }
 
 func (g *GitHub) actionsRead(ctx context.Context, path string, query url.Values, budget *actionsBudget, dst any) (http.Header, error) {
-	data, headers, status, err := g.requestBytes(ctx, http.MethodGet, path, query, nil)
+	return g.actionsReadWithClient(ctx, g.httpClient, path, query, budget, dst)
+}
+
+func (g *GitHub) actionsReadWithClient(ctx context.Context, client *http.Client, path string, query url.Values, budget *actionsBudget, dst any) (http.Header, error) {
+	data, headers, status, err := g.requestBytesWithClient(ctx, client, http.MethodGet, path, query, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +172,20 @@ func (g *GitHub) actionsRead(ctx context.Context, path string, query url.Values,
 	}
 	return headers, nil
 }
+
+func (g *GitHub) settledActionsRead(path string, query url.Values, settledAfter time.Time, budget *actionsBudget, dst any) (http.Header, error) {
+	data, headers, ok := g.settledConditional(path, query, settledAfter)
+	if !ok {
+		return nil, errActionsNotRetained
+	}
+	budget.bytes += len(data)
+	if budget.bytes > githubMaxAggregate || decodeProviderJSON(data, dst) != nil {
+		return nil, invalidResponse(false, http.StatusOK)
+	}
+	return headers, nil
+}
+
+var errActionsNotRetained = errors.New("actions response not retained")
 
 func actionsState(status string, conclusion *string) (string, bool) {
 	if status == "completed" {
@@ -143,8 +207,7 @@ func actionsState(status string, conclusion *string) (string, bool) {
 
 func actionsTime(value string) (time.Time, bool) {
 	instant, err := time.Parse(time.RFC3339Nano, value)
-	instant = instant.UTC()
-	return instant, err == nil && !instant.IsZero() && instant.Year() >= 0 && instant.Year() <= 9999
+	return instant.UTC(), err == nil && !instant.IsZero()
 }
 
 func validActionsRun(r githubActionsRun, repository, head string, suite int64) bool {
@@ -159,7 +222,25 @@ func validActionsRun(r githubActionsRun, repository, head string, suite int64) b
 // GitHub documents the two run selectors and the attempt-specific jobs path:
 // https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository
 // https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
-func (g *GitHub) CurrentActionsAttempt(ctx context.Context, repository, head string, suiteID int64) (result ActionsAttempt, err error) {
+func (g *GitHub) CurrentActionsAttempt(ctx context.Context, repository, head string, suiteID int64) (ActionsAttempt, error) {
+	return g.currentActionsAttempt(ctx, repository, head, suiteID, nil)
+}
+
+// ActionsRunAttempt reads the current attempt of one run from a head inventory.
+func (g *GitHub) ActionsRunAttempt(ctx context.Context, run ActionsHeadRun) (ActionsAttempt, error) {
+	return g.currentActionsAttempt(ctx, run.Repository, run.HeadSHA, run.CheckSuiteID, &run)
+}
+
+// A same-observation complete head inventory can supply discovery identity only.
+// Direct current-run, exact-attempt jobs and final-run reads remain mandatory.
+func (g *GitHub) currentActionsAttempt(ctx context.Context, repository, head string, suiteID int64, discovered *ActionsHeadRun) (ActionsAttempt, error) {
+	return g.collectActionsAttempt(ctx, repository, head, suiteID, discovered, false)
+}
+
+// An initial run from the complete same-observation inventory may select the
+// exact attempt jobs. The final direct current-run witness is never omitted:
+// stale inventory or a rerun must reject the collected attempt, not credit it.
+func (g *GitHub) collectActionsAttempt(ctx context.Context, repository, head string, suiteID int64, discovered *ActionsHeadRun, inventoryInitial bool) (result ActionsAttempt, err error) {
 	if ctx == nil || !validRepositorySelector(repository) || !validSHA(head) || strings.ToLower(head) != head || suiteID <= 0 {
 		return ActionsAttempt{}, invalidSelector()
 	}
@@ -172,21 +253,32 @@ func (g *GitHub) CurrentActionsAttempt(ctx context.Context, repository, head str
 	defer func() { result.ObservedAt = time.Now().UTC() }()
 	budget := &actionsBudget{}
 	path := "/repos/" + repository + "/actions/runs"
-	rows, err := g.actionsRuns(ctx, path, repository, head, suiteID, budget)
-	if err != nil {
-		return result, err
-	}
-	if len(rows) != 1 {
-		result.Reason = "ci_attempt_missing"
-		if len(rows) > 1 {
-			result.Reason = "ci_attempt_ambiguous"
+	var selected githubActionsRun
+	if discovered == nil {
+		rows, readErr := g.actionsRuns(ctx, path, repository, head, suiteID, budget)
+		if readErr != nil {
+			return result, readErr
 		}
-		return result, nil
+		if len(rows) != 1 {
+			result.Reason = "ci_attempt_missing"
+			if len(rows) > 1 {
+				result.Reason = "ci_attempt_ambiguous"
+			}
+			return result, nil
+		}
+		selected = rows[0]
+	} else {
+		selected.ID, selected.WorkflowID, selected.RunNumber = discovered.ID, discovered.WorkflowID, discovered.RunNumber
+		selected.Repository.ID = discovered.RepositoryID
+		if discovered.HeadSHA != head || discovered.CheckSuiteID != suiteID || !strings.EqualFold(discovered.Repository, repository) || selected.ID <= 0 || selected.WorkflowID <= 0 || selected.RunNumber <= 0 || selected.Repository.ID <= 0 {
+			return result, invalidSelector()
+		}
 	}
-	selected := rows[0]
 	currentPath := path + "/" + strconv.FormatInt(selected.ID, 10)
 	var current githubActionsRun
-	if _, err = g.actionsRead(ctx, currentPath, nil, budget, &current); err != nil {
+	if inventoryInitial && discovered != nil {
+		current = actionsHeadRunWire(*discovered)
+	} else if _, err = g.actionsRead(ctx, currentPath, nil, budget, &current); err != nil {
 		return result, err
 	}
 	if !validActionsRun(current, repository, head, suiteID) || current.ID != selected.ID || current.WorkflowID != selected.WorkflowID || current.RunNumber != selected.RunNumber || current.Repository.ID != selected.Repository.ID {
@@ -284,7 +376,32 @@ func (g *GitHub) actionsJobs(ctx context.Context, path, repository string, run g
 	return g.actionsJobsBounded(ctx, path, repository, run, budget, githubMaxPages, githubMaxItems, false)
 }
 
+// A numbered attempt stops changing once its run completes: a rerun gets a new
+// attempt number and therefore a different jobs path. Jobs retained from a
+// response GitHub served at least this long after completion are reused
+// without a request. The caller's direct final run read still runs.
+const actionsSettledAttemptMargin = time.Minute
+
 func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool) ([]ActionsJob, error) {
+	if updated, ok := actionsTime(run.UpdatedAt); ok && run.Status == "completed" {
+		retained := *budget
+		if rows, err := g.actionsJobPages(ctx, path, repository, run, &retained, maxPages, maxItems, diagnostic, updated.Add(actionsSettledAttemptMargin)); err == nil {
+			*budget = retained
+			return rows, nil
+		}
+	}
+	return g.actionsJobPages(ctx, path, repository, run, budget, maxPages, maxItems, diagnostic, time.Time{})
+}
+
+// A non-zero settledAfter reads only retained pages and fails unless every
+// page is retained and every job is completed.
+func (g *GitHub) actionsJobPages(ctx context.Context, path, repository string, run githubActionsRun, budget *actionsBudget, maxPages, maxItems int, diagnostic bool, settledAfter time.Time) ([]ActionsJob, error) {
+	// GitHub's attempt jobs endpoint can take longer for large partial reruns.
+	// Keep the caller's aggregate attempt deadline and all inventory bounds.
+	client := *g.httpClient
+	if client.Timeout != 0 {
+		client.Timeout = max(client.Timeout, actionsJobsRequestLimit)
+	}
 	rows := make([]ActionsJob, 0)
 	seen, checks := map[int64]bool{}, map[int64]bool{}
 	total := int64(-1)
@@ -298,7 +415,13 @@ func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string
 			TotalCount int64              `json:"total_count,required"`
 			Jobs       []githubActionsJob `json:"jobs,required"`
 		}
-		headers, err := g.actionsRead(ctx, path, query, budget, &envelope)
+		var headers http.Header
+		var err error
+		if settledAfter.IsZero() {
+			headers, err = g.actionsReadWithClient(ctx, &client, path, query, budget, &envelope)
+		} else {
+			headers, err = g.settledActionsRead(path, query, settledAfter, budget, &envelope)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -309,7 +432,7 @@ func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string
 		total = envelope.TotalCount
 		for _, raw := range envelope.Jobs {
 			job, valid := normalizeActionsJob(raw, repository, run, diagnostic)
-			if !valid || seen[job.ID] || checks[job.CheckRunID] {
+			if !valid || seen[job.ID] || checks[job.CheckRunID] || !settledAfter.IsZero() && job.Status != "completed" {
 				return nil, invalidResponse(false, http.StatusOK)
 			}
 			seen[job.ID], checks[job.CheckRunID] = true, true
@@ -330,16 +453,16 @@ func (g *GitHub) actionsJobsBounded(ctx context.Context, path, repository string
 }
 
 func normalizeActionsJob(raw githubActionsJob, repository string, run githubActionsRun, diagnostic bool) (ActionsJob, bool) {
+	raw.Name = boundedCheckName(raw.Name)
 	job := ActionsJob{ID: raw.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status}
 	conclusion, valid := actionsState(raw.Status, raw.Conclusion)
 	if !valid || raw.ID <= 0 || raw.RunID != run.ID || raw.RunAttempt != nil && *raw.RunAttempt != run.RunAttempt || raw.HeadSHA != run.HeadSHA || !validPlainText(raw.Name, 255) || strings.TrimSpace(raw.Name) == "" {
 		return ActionsJob{}, false
 	}
 	job.Conclusion = conclusion
+	job.NoRunner = conclusion == "cancelled" && (raw.RunnerID == nil || *raw.RunnerID == 0) && string(bytes.TrimSpace(raw.Steps)) == "[]"
 	if diagnostic {
-		job.IdentityName = job.Name
-		job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name)
-		if !valid {
+		if job.Name, valid = NormalizeActionsDiagnosticJobLabel(job.Name); !valid {
 			return ActionsJob{}, false
 		}
 	}
@@ -363,16 +486,15 @@ func normalizeActionsJob(raw githubActionsJob, repository string, run githubActi
 	if raw.CompletedAt != nil {
 		var ok bool
 		job.CompletedAt, ok = actionsTime(*raw.CompletedAt)
-		// The exact diagnostic reports the provider timestamps as observations,
-		// not an elapsed duration or a CI decision. Preserve the cancelled
-		// synthetic start accepted by that diagnostic's public client only.
-		diagnosticCancellation := diagnostic && raw.Status == "completed" && conclusion == "cancelled"
-		if !ok || !diagnosticCancellation && !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
+		if !ok || !validCIInterval(raw.Status, conclusion, job.StartedAt, job.CompletedAt) {
 			return ActionsJob{}, false
 		}
 	}
 	if (raw.Status == "completed") != (raw.CompletedAt != nil) || raw.Status == "in_progress" && raw.StartedAt == nil {
 		return ActionsJob{}, false
+	}
+	if raw.Name == ScopedStackCIContext && run.WorkflowID == scopedStackCIWorkflowID && run.Repository.ID == scopedStackCIRepositoryID && strings.EqualFold(repository, scopedStackCIRepository) {
+		job.StackComparison = scopedStackCIMarker(raw.Steps)
 	}
 	return job, true
 }

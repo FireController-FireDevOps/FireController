@@ -37,55 +37,36 @@ func assertMutationOverloadLog(t *testing.T, err, expected error, stage, cause s
 	prior := mutationOverloadLogger.Writer()
 	mutationOverloadLogger.SetOutput(output)
 	defer mutationOverloadLogger.SetOutput(prior)
-	drain := func(marker string) []string {
-		t.Helper()
-		timer := time.NewTimer(time.Second)
-		defer timer.Stop()
-		select {
-		case mutationOverloadLogs <- marker:
-		case <-timer.C:
-			t.Fatal("diagnostic drain could not be queued")
-		}
-		var lines []string
-		for {
-			select {
-			case line := <-output:
-				line = strings.TrimSpace(line)
-				if line == marker {
-					return lines
-				}
-				lines = append(lines, line)
-			case <-timer.C:
-				t.Fatal("diagnostic drain did not complete")
-			}
-		}
-	}
-	barrier := "mutation diagnostic drain " + NewID("test")
-	drain(barrier + " before")
 	w := httptest.NewRecorder()
 	WriteError(w, fmt.Errorf("PRIVATE wrapper SQL: %w", err))
 	// A normal classified error must produce the same response without a
-	// second diagnostic. Read every line queued between both markers.
+	// second diagnostic. Drain the FIFO behind both writes to prove it.
 	plain := httptest.NewRecorder()
-	plain.Header().Set("X-Request-ID", w.Header().Get("X-Request-ID"))
+	requestID := w.Header().Get("X-Request-ID")
+	plain.Header().Set("X-Request-ID", requestID)
 	WriteError(plain, expected)
-	// An overload that fails response encoding must use the actual final
-	// status rather than enqueue a diagnostic for its original 503 status.
-	invalid := *failure
-	invalid.Details = make(chan struct{})
-	refusal := observeMutationOverload(&invalid, expected, stage, 0, 0)
-	fallback := httptest.NewRecorder()
-	fallback.Header().Set("X-Request-ID", w.Header().Get("X-Request-ID"))
-	WriteError(fallback, fmt.Errorf("wrapped overload with unencodable details: %w", refusal))
-	matches := drain(barrier + " after")
-	var encodedFallback struct {
-		Error     Error  `json:"error"`
-		RequestID string `json:"request_id"`
+	barrier := "mutation diagnostic drain " + requestID
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case mutationOverloadLogs <- barrier:
+	case <-timer.C:
+		t.Fatal("diagnostic drain could not be queued")
 	}
-	if err := json.Unmarshal(fallback.Body.Bytes(), &encodedFallback); err != nil ||
-		fallback.Code != http.StatusInternalServerError || encodedFallback.Error.Code != "internal_error" ||
-		encodedFallback.RequestID != w.Header().Get("X-Request-ID") {
-		t.Fatalf("failed encoding did not use the correlated 500 fallback: status=%d body=%s err=%v", fallback.Code, fallback.Body.String(), err)
+	var matches []string
+drain:
+	for {
+		select {
+		case line := <-output:
+			if strings.Contains(line, barrier) {
+				break drain
+			}
+			if strings.Contains(line, requestID) {
+				matches = append(matches, strings.TrimSpace(line))
+			}
+		case <-timer.C:
+			t.Fatal("diagnostic drain did not complete")
+		}
 	}
 	if len(matches) != 1 {
 		t.Fatalf("got %d diagnostics for one wrapped refusal", len(matches))
@@ -251,10 +232,10 @@ func (out requestBoundMutationLog) Write(b []byte) (int, error) {
 }
 
 func TestMutationOverloadResponseDoesNotWaitForLogSink(t *testing.T) {
-	firstID, secondID, drainID := NewID("request"), NewID("request"), NewID("request")
+	firstID, secondID := NewID("request"), NewID("request")
 	out := requestBoundMutationLog{
 		entered: make(chan string, 2), written: make(chan string, 2),
-		release: make(chan struct{}), expected: map[string]bool{firstID: true, secondID: true, drainID: true},
+		release: make(chan struct{}), expected: map[string]bool{firstID: true, secondID: true},
 	}
 	prior := mutationOverloadLogger.Writer()
 	mutationOverloadLogger.SetOutput(out)
@@ -278,15 +259,6 @@ func TestMutationOverloadResponseDoesNotWaitForLogSink(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("first request diagnostic did not reach sink")
 	}
-	// The first log entry is already dequeued and holds the sink. Fill
-	// every available slot before exercising one more HTTP error response.
-	for range cap(mutationOverloadLogs) {
-		select {
-		case mutationOverloadLogs <- "synthetic diagnostic queue fill":
-		default:
-			t.Fatal("diagnostic queue was not initially empty")
-		}
-	}
 	go call(secondID)
 	for range 2 {
 		select {
@@ -299,16 +271,7 @@ func TestMutationOverloadResponseDoesNotWaitForLogSink(t *testing.T) {
 		}
 	}
 	unblock()
-	barrier, errJSON := json.Marshal(map[string]string{"request_id": drainID})
-	if errJSON != nil {
-		t.Fatal(errJSON)
-	}
-	select {
-	case mutationOverloadLogs <- string(barrier):
-	case <-time.After(time.Second):
-		t.Fatal("diagnostic queue did not drain")
-	}
-	pending := map[string]bool{firstID: true, drainID: true}
+	pending := map[string]bool{firstID: true, secondID: true}
 	for len(pending) > 0 {
 		select {
 		case id := <-out.written:

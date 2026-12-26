@@ -1,4 +1,4 @@
-import { workerIdentity } from './browser-session';
+import { sessionIdentity } from './browser-session';
 import type { JobSummary } from './types';
 
 export type JobFilters = { status: JobSummary['status'] | 'open' | ''; workerID: string };
@@ -12,7 +12,7 @@ export function readJobFilters(search: URLSearchParams): JobFilters {
   const workers = search.getAll('worker_id');
   return {
     status: status === 'all' ? '' : (status as JobFilters['status']),
-    workerID: workers.length === 1 && workerIdentity(workers[0]) ? workers[0] : '',
+    workerID: workers.length === 1 && sessionIdentity(workers[0]) ? workers[0] : '',
   };
 }
 
@@ -20,6 +20,6 @@ export function jobFilterSearch(filters: JobFilters): string {
   const search = new URLSearchParams();
   if (filters.status === '') search.set('status', 'all');
   else if (filters.status !== 'open' && statuses.has(filters.status)) search.set('status', filters.status);
-  if (workerIdentity(filters.workerID)) search.set('worker_id', filters.workerID);
+  if (sessionIdentity(filters.workerID)) search.set('worker_id', filters.workerID);
   return search.size ? `?${search}` : '';
 }

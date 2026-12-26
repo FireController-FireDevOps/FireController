@@ -39,7 +39,7 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 		}
 		return out
 	}
-	update := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "what-changed", "--what-changed", "--profile", "--what-changed-detail", "Literal summary", "--expect-summary-revision", "0"}
+	update := []string{"jobs", "update", job, "--expect-revision", "1", "--key", "what-changed", "--what-changed", "--profile", "--what-changed-detail", "Literal summary", "--change-size", "big"}
 	first := invoke(update...)
 	if first != invoke(update...) || strings.Contains(first, "Literal summary") {
 		t.Fatal("update replay or echo")
@@ -47,6 +47,15 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 	var changes client.JobChanges
 	if json.Unmarshal([]byte(invoke("jobs", "changes", "--days", "1")), &changes) != nil || len(changes.Items) != 1 || changes.Items[0].Title != "--profile" || changes.Items[0].Body != "Literal summary" {
 		t.Fatal(changes)
+	}
+	// Verify the CLI keeps the uncertainty flag instead of presenting an
+	// old migrated date as exact. Create the controlled historical flag
+	// directly here; real migration is covered by the jobs integration test.
+	if _, err := f.store.DB().Exec("UPDATE job_change_entries SET at_is_latest_possible_start=1 WHERE job_id=?", job); err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal([]byte(invoke("jobs", "changes", "--days", "1")), &changes) != nil || len(changes.Items) != 1 || !changes.Items[0].AtIsLatestPossibleStart {
+		t.Fatalf("CLI dropped date certainty: %+v", changes)
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -71,7 +80,7 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 			t.Fatalf("empty cursor did not select the first page: %v, %+v", args, got)
 		}
 	}
-	invoke("jobs", "update", job, "--expect-revision", "2", "--key", "clear", "--what-changed=", "--what-changed-detail=", "--expect-summary-revision", "1")
+	invoke("jobs", "update", job, "--expect-revision", "2", "--key", "clear", "--what-changed=", "--what-changed-detail=")
 	if json.Unmarshal([]byte(invoke("jobs", "changes")), &changes) != nil || len(changes.Items) != 0 {
 		t.Fatal(changes)
 	}
@@ -79,7 +88,7 @@ func TestSearchAndWhatChangedCLI(t *testing.T) {
 
 func TestSearchAndWhatChangedCLIRejectBeforeProfile(t *testing.T) {
 	base := []string{"jobs", "update", "job-one", "--key", "key", "--expect-revision", "1"}
-	for _, args := range [][]string{append(append([]string{}, base...), "--what-changed=title"), append(append([]string{}, base...), "--what-changed-detail="), append(append([]string{}, base...), "--expect-summary-revision", "0"), append(append([]string{}, base...), "--what-changed=title", "--what-changed-detail=body", "--expect-summary-revision=-1"), append(append([]string{}, base...), "--what-changed=title", "--what-changed-detail=body", "--expect-summary-revision=9223372036854775807"), {"search", "all", "word", "--cursor", "cursor"}, {"search", "jobs", "word", "--limit", "101"}, {"search", "jobs", "word", "--limit="}, {"search", "jobs", "word", "--cursor"}, {"search", "jobs", "word", "--cursor=", "--cursor="}, {"jobs", "changes", "--days", "31"}} {
+	for _, args := range [][]string{append(append([]string{}, base...), "--what-changed=title"), append(append([]string{}, base...), "--what-changed-detail="), {"search", "all", "word", "--cursor", "cursor"}, {"search", "jobs", "word", "--limit", "101"}, {"search", "jobs", "word", "--limit="}, {"search", "jobs", "word", "--cursor"}, {"search", "jobs", "word", "--cursor=", "--cursor="}, {"jobs", "changes", "--days", "31"}} {
 		code, out, _ := run(append([]string{"--profile", "absent", "--profiles-file", "/missing/profiles.json"}, args...), nil)
 		if code != cli.ExitUsage || out != "" {
 			t.Fatalf("invalid command reached profile: %v", args)

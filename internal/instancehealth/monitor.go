@@ -3,13 +3,16 @@ package instancehealth
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,99 +20,136 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 const (
-	Tick                = 5 * time.Minute
-	unknownGrace        = time.Hour
-	backupEscalate      = 24 * time.Hour
-	stuckAfter          = 2 * time.Hour
-	stuckLimit          = 50
-	stuckRecoveryLimit  = 200
-	diskWarnPercent     = 15
-	diskCriticalPercent = 5
+	Tick           = 5 * time.Minute
+	unknownGrace   = time.Hour
+	backupEscalate = 24 * time.Hour
+	stuckAfter     = 2 * time.Hour
+	// A triggered Hosted review normally publishes in minutes. Its observer
+	// keeps checking, so an unpublished one would otherwise wait the full
+	// stuckAfter unnoticed (FireMUD #3544, 11 Dec).
+	hostedActiveStuckAfter = time.Hour
+	// stuckLimit is shared by the seven states stuckDiscoveryPage reads, at
+	// least eight reviews each per check.
+	stuckLimit = 58
+	// An unread Hosted review is a controller fault the PR's owner cannot
+	// fix, so it is reported to the operators on the next check and pushed once its issue has been open
+	// unreadEscalate.
+	unreadAfter    = 0
+	unreadEscalate = 3 * time.Hour
+	// A finished Hosted review still being re-read as "import failed" is the
+	// same fault before its request ends. Late comments arrive within seconds
+	// to a few minutes, so this wait covers them (FireMUD #3597, 22 Dec 2026).
+	importBlockedAfter = 5 * time.Minute
+	// A review lane left on a fault stop (not a normal wait) is reported once
+	// it has stayed the PR lane's newest operation this long; stops older
+	// than faultStopMaxAge are history, not news.
+	faultStopAfter  = 15 * time.Minute
+	faultStopMaxAge = 3 * 24 * time.Hour
+	// Kubernetes starts deleting unused images, a staged release among them, at
+	// 20% free, and an offsite batch needs about as much. Warn before both.
+	diskWarnPercent     = 25
+	diskCriticalPercent = 15
 	memoryWarnPercent   = 85
 	memoryWarnTicks     = 3
+	memoryClearTicks    = 2
+	restoreProofMaxAge  = 8 * 24 * time.Hour
 	reportEscalate      = 24 * time.Hour
-	inboxNoticeTimeout  = 5 * time.Second
+	// A lane decision older than this means the lane stopped scanning.
+	blockedLaneFresh = 30 * time.Minute
 )
-
-// ErrScheduledPush reports a failed scheduled notification without retaining
-// provider error text, which can contain the private topic URL.
-var ErrScheduledPush = errors.New("scheduled health notification failed")
-
-// ErrBranchPushReceipt distinguishes an accepted branch notification from a
-// failed send when the durable delivery receipt could not be recorded.
-var ErrBranchPushReceipt = errors.New("accepted branch health notification receipt could not be recorded")
-
-// ErrBranchPushWatchRead identifies branch opening eligibility read failures.
-var ErrBranchPushWatchRead = errors.New("branch health notification watch state could not be read")
-
-// ErrBranchPushClearanceFallback marks a failed clearance pass before delivery.
-var ErrBranchPushClearanceFallback = errors.New("branch health clearance fallback did not complete")
-
-// ErrScheduledInbox marks failure of the independent inbox notice pass.
-var ErrScheduledInbox = errors.New("scheduled health inbox notice failed")
-
-// ErrBranchContactDelivery marks an isolated branch contact write failure.
-var ErrBranchContactDelivery = errors.New("scheduled branch contact notice failed")
 
 // Config selects the facts the monitor reads. Paths are operator files; the
 // monitor never lists directories or contacts storage providers.
 type Config struct {
-	BranchCI     func(context.Context, string) BranchCIReader
-	DataDir      string
-	OffsiteFiles []string
-	CgroupDir    string
-	LocalBackup  func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
-	Pusher       *Pusher
-	Report       func(error)
-	Now          func() time.Time
+	DataDir          string
+	OffsiteFiles     []string
+	RestoreProofFile string
+	DeployWaitFile   string
+	KeyCopyFile      string
+	CgroupDir        string
+	LocalBackup      func(context.Context, *sql.Tx) (backuphealth.LocalRecord, error)
+	Pusher           *Pusher
+	Alive            *Alive
+	// BranchCI returns the CI reader for a project's watched branches, or
+	// nil when the project has none; nil disables the branch CI check.
+	BranchCI func(context.Context, string) BranchCIReader
+	// UnreadableRecords diagnoses damaged review records, and which of the
+	// open issues' subjects are clean again; nil leaves them alone.
+	UnreadableRecords func(context.Context, []string) (reviewexec.UnreadableReport, error)
+	// RefusedWebhooks is the number of GitHub deliveries refused for good
+	// since start; nil when no webhook is configured.
+	RefusedWebhooks func() uint64
+	Report          func(error)
+	Now             func() time.Time
 }
 
 // Monitor runs the periodic health detectors on one goroutine.
 type Monitor struct {
-	store  *core.Store
-	config Config
+	quietProject   string
+	started        time.Time
+	store          *core.Store
+	config         Config
+	openCgroupFile func(string) (io.ReadCloser, error)
+	mirrorReads    *backuphealth.Reads[backuphealth.Mirror]
+	keyCopyReads   *backuphealth.Reads[backuphealth.KeyCopy]
+	proofReads     *backuphealth.Reads[backuphealth.RestoreProof]
+	waitReads      *backuphealth.Reads[backuphealth.DeployWait]
 
-	mu                    sync.Mutex
-	unknownSince          map[string]time.Time
-	memoryHigh            int
-	memoryDir             string
-	lastTestPush          time.Time
-	branchNext            uint64 // rotates the first provider read across budget-limited passes
-	branchWitnesses       branchAttemptWitnessCache
-	clearanceAfter        struct{ resolvedAt, id string } // bounded in-memory reserved-slot cursor
-	clearOnlyAfter        [branchDelivery + 1]struct{ resolvedAt, id string }
-	clearanceDisplacement [branchDelivery + 1]uint64
-	normalPushAfter       [branchDelivery + 1]struct {
-		lowerPriority, previouslySent bool
-		lastPushAt, id                string
-	}
+	// Only the Run goroutine uses these two.
+	checked   bool // the current round recorded its results
+	aliveTold bool
 
-	// Serialize recovery pagination and publish its checkpoint only after
-	// detector reconciliation commits.
-	recoveryMu    sync.Mutex
-	recoveryAfter string
-
-	branchReconcileMu   sync.Mutex
-	branchRecoveryAfter string
-	pushMu              sync.Mutex
-
-	// Keep independent committed cursors for the scheduled notice filters.
-	inboxOnce  sync.Once
-	inboxGate  chan struct{}
-	inboxAfter [3]string
+	mu           sync.Mutex
+	unknownSince map[string]time.Time
+	// noCoordinator holds when each project was first seen without one.
+	// Guarded by stuckCheckMu.
+	noCoordinator        map[string]time.Time
+	memoryHigh           int
+	memoryLow            int
+	cpuLast              cpuSample
+	cpuHigh              int
+	cpuLow               int
+	refusedLast          uint64
+	refusedSeen          bool
+	refusedHigh          int
+	refusedLow           int
+	webhookLast          uint64
+	webhookQuiet         int
+	lastTestPush         time.Time
+	branchClearanceAfter struct{ at, id string }
+	branchAttempts       map[branchAttempt]reviewprovider.ActionsAttempt // from the last pass
+	branchCooldown       map[BranchCIReader]time.Time
+	normalPushAfter      string // process-local progress past held normal notices
+	reviewIdleCursor     reviewIdleCursor
+	reviewIdleOpenOffset int
+	stuckCheckMu         sync.Mutex
+	stuckAfterCursor     stuckDiscoveryCursor
 }
 
 func New(store *core.Store, config Config) *Monitor {
 	if config.Now == nil {
 		config.Now = time.Now
 	}
+	if config.CgroupDir == "" {
+		config.CgroupDir = defaultCgroupDir
+	}
 	if config.Report == nil {
 		config.Report = func(error) {}
 	}
-	return &Monitor{store: store, config: config, unknownSince: map[string]time.Time{}}
+	config.OffsiteFiles = append([]string(nil), config.OffsiteFiles...)
+	return &Monitor{
+		store: store, config: config, started: config.Now().UTC(), unknownSince: map[string]time.Time{},
+		mirrorReads: backuphealth.NewReads(backuphealth.ReadMirror), keyCopyReads: backuphealth.NewReads(backuphealth.ReadKeyCopy),
+		proofReads: backuphealth.NewReads(backuphealth.ReadRestoreProof), waitReads: backuphealth.NewReads(backuphealth.ReadDeployWait),
+	}
 }
 
 // Run checks once at start and then every Tick until ctx ends.
@@ -119,276 +159,167 @@ func (m *Monitor) Run(ctx context.Context) <-chan struct{} {
 		defer close(done)
 		timer := time.NewTimer(30 * time.Second)
 		defer timer.Stop()
-		m.reportDelivery(ctx, m.deliverInbox(ctx, m.config.Now().UTC(), true))
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-timer.C:
 			}
-			checkErr, inboxErr, pushErr := m.check(ctx)
-			m.reportDelivery(ctx, checkErr)
-			m.reportDelivery(ctx, inboxErr)
-			m.reportDelivery(ctx, pushErr)
+			m.checked = false
+			if err := m.Check(ctx); err != nil && ctx.Err() == nil {
+				m.config.Report(err)
+			}
+			m.reportAlive(ctx)
 			timer.Reset(Tick)
 		}
 	}()
 	return done
 }
 
-func (m *Monitor) reportDelivery(ctx context.Context, err error) {
-	if err != nil && ctx.Err() == nil {
-		m.config.Report(err)
-	}
-}
-
-// Check commits the detector results before attempting both notification channels.
-func (m *Monitor) Check(ctx context.Context) error {
-	checkErr, inboxErr, pushErr := m.check(ctx)
-	return errors.Join(checkErr, inboxErr, pushErr)
-}
-
-func (m *Monitor) check(ctx context.Context) (checkErr, inboxErr, pushErr error) {
-	now := m.config.Now().UTC()
-	checkErr = m.reconcileDetectors(ctx, now)
-	if checkErr == nil {
-		// Deliver unrelated issues before remote polling only when their own
-		// observations committed. Branch detection has a separate transaction.
-		inboxErr = m.deliverInboxFor(ctx, now, false, nonBranchDelivery)
-		pushErr = m.pushFor(ctx, now, nonBranchDelivery, false)
-	}
-	if ctx.Err() != nil {
-		return checkErr, inboxErr, pushErr
-	}
-	if m.config.BranchCI == nil {
-		// Persisted branch clearances remain deliverable without polling.
-		if ctx.Err() == nil {
-			pushErr = errors.Join(pushErr, m.pushFor(ctx, now, branchDelivery, true))
-		}
-	} else if m.branchReconcileMu.TryLock() {
-		defer m.branchReconcileMu.Unlock()
-		branchNow := m.config.Now().UTC()
-		branchCommitted, branchErr := m.reconcileBranchDetector(ctx, branchNow)
-		if branchCommitted {
-			var contactErr error
-			branchErr, contactErr = splitBranchContactDelivery(branchErr)
-			inboxErr = errors.Join(inboxErr, contactErr, m.deliverInboxFor(ctx, branchNow, false, branchDelivery))
-			pushErr = errors.Join(pushErr, m.pushFor(ctx, branchNow, branchDelivery, false))
-		} else {
-			// A committed clearance does not depend on a new branch observation.
-			pushErr = errors.Join(pushErr, m.pushFor(ctx, branchNow, branchDelivery, true))
-		}
-		checkErr = errors.Join(checkErr, branchErr)
-	}
-	return checkErr, inboxErr, pushErr
-}
-
-// Separate delivery diagnostics only after the detector's transaction commits.
-func splitBranchContactDelivery(err error) (detector, delivery error) {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, issue := range joined.Unwrap() {
-			if errors.Is(issue, ErrBranchContactDelivery) {
-				delivery = errors.Join(delivery, issue)
-			} else {
-				detector = errors.Join(detector, issue)
-			}
-		}
+// reportAlive tells the outside monitor only after a full round of checks, so
+// a controller that serves pages while its checks are stuck falls silent too.
+func (m *Monitor) reportAlive(ctx context.Context) {
+	if m.config.Alive == nil || !m.checked {
 		return
 	}
-	if errors.Is(err, ErrBranchContactDelivery) {
-		return nil, err
+	err := m.config.Alive.Ping(ctx)
+	if ctx.Err() != nil {
+		return
 	}
-	return err, nil
+	if err != nil {
+		m.aliveTold = false
+		m.config.Report(err)
+	} else if !m.aliveTold {
+		m.aliveTold = true
+		slog.Info("Outside monitor told that the controller is alive")
+	}
 }
 
-func (m *Monitor) reconcileBranchDetector(ctx context.Context, now time.Time) (bool, error) {
-	f, err := m.branchCI(ctx)
-	if err != nil {
-		return false, err
+// Check runs every detector once, records the result and sends due pushes.
+func (m *Monitor) Check(ctx context.Context) error {
+	now := m.config.Now().UTC()
+	limits := readThresholds(ctx, m.store)
+	findings := []finding{m.offsite(ctx, now), m.disk(limits), m.memory(limits), m.overload(now), githubLimit(now, reviewprovider.GitHubCoreLimit), ciReadFailures(now, reviewprovider.CIReadFaults)}
+	if m.config.RestoreProofFile != "" {
+		findings = append(findings, m.restoreProof(ctx, now, limits))
 	}
-	var isolated []error
-	var recoveryNext string
-	err = m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := reconcileBranchStates(ctx, tx, &f, &isolated, now); err != nil {
-			return err
-		}
-		var err error
-		f.recovered, recoveryNext, err = recoverableBranchIssues(ctx, tx, m.branchRecoveryAfter)
+	if m.config.DeployWaitFile != "" {
+		findings = append(findings, m.deployWait(ctx, now))
+	}
+	if m.config.BranchCI != nil {
+		findings = append(findings, m.branchCI(ctx))
+	}
+	// The owner-idle scan reads stored review results for many PRs. Do it in
+	// a read snapshot so the single writer is held only for reconciliation.
+	// Only this monitor writes owner-idle issues, so the snapshot's open set
+	// stays current until the write below.
+	idle := finding{kind: reviewIdleKind}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		idle = finding{kind: reviewIdleKind}
+		return m.collectReviewIdle(ctx, tx, now, &idle)
+	}); err != nil {
+		return err
+	}
+	chat := finding{kind: chatLimitKind}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		chat, err = chatLimits(ctx, tx, now)
+		return err
+	}); err != nil {
+		return err
+	}
+	findings = append(findings, chat)
+	if m.config.UnreadableRecords != nil {
+		damaged, err := m.unreadableRecords(ctx)
 		if err != nil {
 			return err
 		}
-		f.recovered = slices.DeleteFunc(f.recovered, func(issue Issue) bool {
-			return unreadableBranchIssueProject(issue.Subject, f.branches.unreadable)
-		})
-		return reconcileFindings(ctx, tx, now, []finding{f})
-	})
-	if err == nil {
-		m.branchRecoveryAfter = recoveryNext
+		findings = append(findings, damaged)
 	}
-	// An isolated contact failure can coexist with a committed issue. Only
-	// the failed detector commit makes branch delivery unsafe this pass.
-	if err != nil {
-		return false, err
-	}
-	return true, errors.Join(isolated...)
-}
-
-func persistBranchOperatorOpening(ctx context.Context, tx *sql.Tx, subject string, transition branchOperatorOpening, newOccurrence bool) error {
-	issue, err := openBranchEpisode(ctx, tx, subject)
-	if err != nil {
+	passed := finding{kind: ciPassedKind}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		passed, err = ciPasses(ctx, tx, now)
+		return err
+	}); err != nil {
 		return err
 	}
-	if issue.ID == "" {
-		return nil
-	}
-	old, err := readBranchOperatorOpening(ctx, tx, subject)
-	if err != nil {
+	findings = append(findings, passed)
+	partly := []string{}
+	if err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) (err error) {
+		partly, err = partlyReadReviews(ctx, tx, now)
+		return err
+	}); err != nil {
 		return err
 	}
-	if old.Issue == issue.ID && (!newOccurrence || len(old.Delivered) > 0 || issue.NotifiedAt != "") {
-		return nil
-	}
-	// A prior contact receipt covers this opening only while its
-	// exact failure occurrence is still the one awaiting delivery.
-	// A partial observation that kept the prior cohort must not retire
-	// contact coverage. A previously sent exact cohort also remains covered
-	// when a complete observation prunes older retained failures.
-	sameFailureSet := old.FailureSet != "" && old.FailureSet == transition.FailureSet
-	if old.Issue == issue.ID && newOccurrence && old.Transition != transition.Transition && !sameFailureSet {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM metadata WHERE key=?`, branchOpeningKey(subject)); err != nil {
-			return err
-		}
-	}
-	transition.Issue = issue.ID
-	transition.ContactCursor, err = branchContactCursor(ctx, tx, transition.contactSubject)
-	if err != nil {
-		return err
-	}
-	if err := writeBranchOperatorOpening(ctx, tx, subject, transition); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (m *Monitor) reconcileDetectors(ctx context.Context, now time.Time) error {
-	findings := []finding{m.offsite(now), m.disk(), m.memory()}
-	m.recoveryMu.Lock()
-	defer m.recoveryMu.Unlock()
-	var recoveryNext string
+	m.stuckCheckMu.Lock()
+	nextStuckAfter := m.stuckAfterCursor
 	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		local, err := m.local(ctx, tx, now)
 		if err != nil {
 			return err
 		}
-		stuck, next, err := stuckOperations(ctx, tx, now, m.recoveryAfter)
+		candidates, next, err := stuckDiscoveryPage(ctx, tx, now, limits, m.stuckAfterCursor)
 		if err != nil {
 			return err
 		}
-		recoveryNext = next
-		all := append([]finding{local, stuck, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
-		// Reported issues are not re-observed here. Escalate them by age
-		// before reconciliation selects due reminders.
-		if err = escalateReportedIssues(ctx, tx, now); err != nil {
+		nextStuckAfter = next
+		stuck, err := stuckOperations(ctx, tx, now, limits, candidates, partly)
+		if err != nil {
 			return err
 		}
-		if err = reconcileFindings(ctx, tx, now, all); err != nil {
+		blocked, err := blockedReviews(ctx, tx, now)
+		if err != nil {
 			return err
 		}
-		// A running or temporarily unavailable backup report can retain an open
-		// warning without re-observing it. Escalate only issues still open.
-		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('backup_local','backup_offsite') AND first_seen_at<=?`, stamp(now.Add(-backupEscalate))); err != nil {
+		blocked.problems = append(blocked.problems, idle.problems...)
+		if len(idle.keep) > 0 && blocked.keep == nil {
+			blocked.keep = map[string]bool{}
+		}
+		for subject := range idle.keep {
+			blocked.keep[subject] = true
+		}
+		quiet, err := m.quietComputers(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		contacts, err := m.missingCoordinators(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		all := append([]finding{local, stuck, blocked, quiet, contacts, {kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}, findings...)
+		jobAttention, err := m.findJobAttention(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		all = append(all, jobAttention...)
+		if err = reconcile(ctx, tx, now, all); err != nil {
+			return err
+		}
+		// Reported issues are not re-observed here; escalate them by age.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate))); err != nil {
+			return err
+		}
+		// A crash loop is critical while it lasts, not for the day its record
+		// stays open.
+		if _, err = tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='warning' WHERE state='open' AND severity='critical' AND kind='unclean_restart' AND last_seen_at<=?`, stamp(now.Add(-crashLoopWindow))); err != nil {
 			return err
 		}
 		return pruneResolved(ctx, tx, now)
 	})
 	if err == nil {
-		m.recoveryAfter = recoveryNext
+		m.stuckAfterCursor = nextStuckAfter
 	}
-	return err
-}
-
-func escalateReportedIssues(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET severity='critical' WHERE state='open' AND severity='warning' AND kind IN ('wake_failed','wake_stuck','controller_fault') AND first_seen_at<=?`, stamp(now.Add(-reportEscalate)))
-	return err
-}
-
-// reconcileStartupHealth commits state before the startup publication
-// transaction. Boot may have had no unclean predecessor to reconcile.
-func (m *Monitor) reconcileStartupHealth(ctx context.Context, now time.Time) error {
-	return m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := reconcileFindings(ctx, tx, now, []finding{{kind: "unclean_restart", ok: true, resolveAfter: uncleanResolveAfter}}); err != nil {
-			return err
-		}
-		return escalateReportedIssues(ctx, tx, now)
-	})
-}
-
-// deliverInbox commits a bounded due pass with the current roster. A failed
-// fanout rolls back its messages and delivery markers without undoing detectors.
-func (m *Monitor) deliverInbox(ctx context.Context, now time.Time, startup bool) error {
-	return m.deliverInboxFor(ctx, now, startup, allDelivery)
-}
-
-func (m *Monitor) deliverInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
-	ctx, cancel := context.WithTimeout(ctx, inboxNoticeTimeout)
-	defer cancel()
-	if startup {
-		if err := m.reconcileStartupHealth(ctx, now); err != nil {
-			return errors.Join(ErrScheduledInbox, err)
-		}
-	}
-	return m.writeInboxFor(ctx, now, startup, filter)
-}
-
-func (m *Monitor) writeInbox(ctx context.Context, now time.Time, startup bool) error {
-	return m.writeInboxFor(ctx, now, startup, allDelivery)
-}
-
-// acquireInbox serializes both durable delivery and in-memory cursor publication.
-func (m *Monitor) acquireInbox(ctx context.Context) error {
-	m.inboxOnce.Do(func() { m.inboxGate = make(chan struct{}, 1) })
-	select {
-	case m.inboxGate <- struct{}{}:
-		if ctx.Err() == nil {
-			return nil
-		}
-		<-m.inboxGate
-	case <-ctx.Done():
-	}
-	return errors.Join(ErrScheduledInbox, ctx.Err(), context.Cause(ctx))
-}
-
-func (m *Monitor) writeInboxFor(ctx context.Context, now time.Time, startup bool, filter healthDelivery) error {
-	if err := m.acquireInbox(ctx); err != nil {
+	m.stuckCheckMu.Unlock()
+	if err != nil {
 		return err
 	}
-	defer func() { <-m.inboxGate }()
-	var after, next string
-	if !startup {
-		after = m.inboxAfter[filter]
-	}
-	var isolated []error
-	if err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		ops, err := readOperators(ctx, tx)
-		if err != nil {
-			return err
+	m.checked = true
+	pushErr := errors.Join(m.push(ctx, now), inbox.RemindReviews(ctx, m.store, now), reviews.NotifyStackBreaks(ctx, m.store, now))
+	for _, f := range findings {
+		if f.branches != nil && f.branches.noticeErr != nil {
+			pushErr = errors.Join(pushErr, f.branches.noticeErr)
 		}
-		// Per-issue failures are reported only after successful sibling writes commit.
-		deliveryNow := func() time.Time { return now }
-		if filter == branchDelivery {
-			deliveryNow = m.config.Now
-		}
-		return remindFor(ctx, tx, ops, deliveryNow, startup, filter, &isolated, after, &next)
-	}); err != nil {
-		return errors.Join(ErrScheduledInbox, err)
 	}
-	if !startup {
-		m.inboxAfter[filter] = next
-	}
-	if len(isolated) != 0 {
-		return errors.Join(ErrScheduledInbox, errors.Join(isolated...))
-	}
-	return nil
+	return pushErr
 }
 
 // backupFinding turns a backuphealth row into a finding. Unknown waits an
@@ -400,23 +331,21 @@ func (m *Monitor) backupFinding(f *finding, kind, subject string, row backupheal
 	if row.State != "unknown" {
 		delete(m.unknownSince, key)
 	}
-	detail := backupDetail(row, now)
-	if kind == "backup_offsite" && row.Label != "" {
-		detail = redact(row.Label) + ": " + detail
-	}
 	switch row.State {
 	case "healthy", "unconfigured":
 	case "running":
+		// Starting another attempt is not a recovery. It must not clear a failed
+		// or overdue copy; only its outcome can.
 		f.keep[subject] = true
 	case "failed", "overdue":
-		f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: detail})
+		f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: backupDetail(row, now)})
 	default:
 		since, seen := m.unknownSince[key]
 		if !seen {
 			m.unknownSince[key], since = now, now
 		}
 		if now.Sub(since) > unknownGrace {
-			f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: detail + " Status has been unavailable for " + duration(now.Sub(since)) + "."})
+			f.problems = append(f.problems, observation{kind: kind, subject: subject, severity: "warning", escalate: backupEscalate, detail: backupDetail(row, now) + " Status has been unavailable for " + duration(now.Sub(since)) + "."})
 		} else {
 			f.keep[subject] = true
 		}
@@ -455,21 +384,144 @@ func (m *Monitor) local(ctx context.Context, tx *sql.Tx, now time.Time) (finding
 	return f, nil
 }
 
-func (m *Monitor) offsite(now time.Time) finding {
+func (m *Monitor) offsite(ctx context.Context, now time.Time) finding {
 	f := finding{kind: "backup_offsite", ok: true, keep: map[string]bool{}}
-	if backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
+	if ctx.Err() != nil || backuphealth.ValidateFiles(m.config.OffsiteFiles) != nil {
 		return finding{kind: "backup_offsite"}
 	}
+	readCtx, cancel := context.WithTimeout(ctx, backuphealth.ReadBudget)
+	defer cancel()
+	reads := make([]*backuphealth.Read[backuphealth.Mirror], 0, len(m.config.OffsiteFiles))
 	for _, path := range m.config.OffsiteFiles {
+		reads = append(reads, m.mirrorReads.Start(path))
+	}
+	verified := make(map[string]bool, len(reads))
+	complete := true
+	for i, read := range reads {
 		row := backuphealth.Unknown()
-		if mirror, err := backuphealth.ReadMirror(path); err == nil {
+		subject := "report " + strconv.Itoa(i+1)
+		if mirror, err := read.Wait(readCtx); err == nil {
 			row = backuphealth.Offsite(mirror, m.store.InstanceID(), now)
 		}
-		// A report's label can change or be duplicated. Hash the configured
-		// path to retain identity without storing or publishing the path.
-		source := sha256.Sum256([]byte(path))
-		m.backupFinding(&f, "backup_offsite", fmt.Sprintf("report %x", source[:8]), row, now)
+		if row.Reason == "report_unavailable" {
+			complete = false
+		} else {
+			subject = row.Label
+			verified[subject] = true
+		}
+		m.backupFinding(&f, "backup_offsite", subject, row, now)
 	}
+	if m.keyCopy(readCtx, &f, now) {
+		verified[keyCopySubject] = true
+	}
+	if !complete {
+		// An unreadable report has no verified destination label. Its
+		// positional fallback must not clear an unseen named issue.
+		f.resolveOnly = verified
+	}
+	return f
+}
+
+const (
+	keyCopySubject = "backup key copy"
+	// The copy ends every hourly batch that succeeds. The backups themselves
+	// alert long before this when batches stop or fail.
+	keyCopyOverdue = 13 * time.Hour
+)
+
+// keyCopy reports the host job that keeps the backup key, restore note and
+// set-up files beside the offsite copies, when it failed or stopped running.
+// It returns whether there is a current result; without the job there is none.
+func (m *Monitor) keyCopy(ctx context.Context, f *finding, now time.Time) bool {
+	if m.config.KeyCopyFile == "" {
+		return false
+	}
+	check, err := m.keyCopyReads.Start(m.config.KeyCopyFile).Wait(ctx)
+	if unfinished(err) {
+		f.keep[keyCopySubject] = true
+		return false
+	}
+	observed := parse(check.ObservedAt)
+	if err != nil || observed.IsZero() || observed.After(now) {
+		return false
+	}
+	detail := ""
+	if check.FailingSince != "" {
+		detail = "The copy of the backup key, restore note and set-up files failed (" + check.Problem + ")."
+	} else if now.Sub(observed) > keyCopyOverdue {
+		detail = "The copy of the backup key, restore note and set-up files last ran " + duration(now.Sub(observed)) + " ago; it should follow every hourly offsite backup."
+	}
+	if detail != "" {
+		f.problems = append(f.problems, observation{kind: f.kind, subject: keyCopySubject, severity: "warning", escalate: backupEscalate,
+			detail: detail + " The backups themselves are separate. On the host: journalctl -u firecontroller-offsite-batch.service -n 50"})
+	}
+	return true
+}
+
+// unfinished reports a read that outlasted its budget. It says nothing about
+// the file, so it neither opens nor clears an issue. The offsite reports share
+// the disk, and staying unreadable for an hour alerts there.
+func unfinished(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
+func (m *Monitor) restoreProof(ctx context.Context, now time.Time, limits thresholds) finding {
+	readCtx, cancel := context.WithTimeout(ctx, backuphealth.ReadBudget)
+	defer cancel()
+	proof, err := m.proofReads.Start(m.config.RestoreProofFile).Wait(readCtx)
+	if unfinished(err) {
+		return finding{kind: "restore_proof"}
+	}
+	f := finding{kind: "restore_proof", ok: true, keep: map[string]bool{}}
+	if err != nil || proof.InstanceID != m.store.InstanceID() {
+		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: "No restore proof result is available for this instance; run firecontroller-restore-proof.service on the host."})
+		return f
+	}
+	if proof.State == "failed" {
+		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "critical", detail: fmt.Sprintf("The last restore proof, %s, failed (%s). Last success %s.", ago(now, proof.LastAttemptAt), proof.Reason, ago(now, proof.LastSuccessAt))})
+		return f
+	}
+	// A new attempt says nothing yet about the one that failed before it.
+	f.keep[""] = proof.State == "running"
+	if success := parse(proof.LastSuccessAt); success.IsZero() || now.Sub(success) > limits.restoreProofMaxAge {
+		f.problems = append(f.problems, observation{kind: "restore_proof", severity: "warning", detail: fmt.Sprintf("Restore proof is overdue: no success for more than %d days (last success %s).", int(limits.restoreProofMaxAge/(24*time.Hour)), ago(now, proof.LastSuccessAt))})
+	}
+	return f
+}
+
+var deployHolderUnit = regexp.MustCompile(`^firecontroller-[a-z0-9-]{1,90}\.service$`)
+
+func (m *Monitor) deployWait(ctx context.Context, now time.Time) finding {
+	readCtx, cancel := context.WithTimeout(ctx, backuphealth.ReadBudget)
+	defer cancel()
+	wait, err := m.waitReads.Start(m.config.DeployWaitFile).Wait(readCtx)
+	if unfinished(err) {
+		return finding{kind: "deploy_wait"}
+	}
+	f := finding{kind: "deploy_wait", ok: true}
+	observed := parse(wait.ObservedAt)
+	if err != nil || wait.Version != 1 || wait.InstanceID != m.store.InstanceID() || wait.WaitSeconds < 45*60 ||
+		observed.IsZero() || observed.After(now) || now.Sub(observed) > 3*time.Minute {
+		return f
+	}
+	var lease string
+	switch wait.Lease {
+	case "helper-generation":
+		lease = "helper-generation lease"
+	case "backup-phase":
+		lease = "backup phase lock"
+	default:
+		return f
+	}
+	holder := "holder could not be identified"
+	if wait.PID > 0 {
+		holder = fmt.Sprintf("PID %d", wait.PID)
+		if deployHolderUnit.MatchString(wait.Unit) {
+			holder = wait.Unit + " (" + holder + ")"
+		}
+	}
+	f.problems = append(f.problems, observation{kind: f.kind, severity: "warning",
+		detail: fmt.Sprintf("A deploy has waited at least 45 minutes for custody. Waiting for the %s, %s.", lease, holder)})
 	return f
 }
 
@@ -482,6 +534,9 @@ func ago(now time.Time, value string) string {
 	at := parse(value)
 	if at.IsZero() {
 		return "at an unknown time"
+	}
+	if at.After(now) {
+		return "at a time ahead of the controller clock"
 	}
 	return duration(now.Sub(at)) + " ago"
 }
@@ -506,7 +561,7 @@ func channelName(channel string) string {
 	return "Hosted"
 }
 
-func (m *Monitor) disk() finding {
+func (m *Monitor) disk(limits thresholds) finding {
 	f := finding{kind: "disk_low"}
 	free, total, err := diskSpace(m.config.DataDir)
 	if err != nil || total == 0 {
@@ -514,9 +569,9 @@ func (m *Monitor) disk() finding {
 	}
 	f.ok = true
 	percent := float64(free) * 100 / float64(total)
-	if percent < diskWarnPercent {
+	if percent < float64(limits.diskWarn) {
 		severity := "warning"
-		if percent < diskCriticalPercent {
+		if percent < float64(limits.diskCritical) {
 			severity = "critical"
 		}
 		f.problems = append(f.problems, observation{kind: "disk_low", severity: severity, detail: fmt.Sprintf("Data volume has %.1f%% free (%d MiB of %d MiB).", percent, free>>20, total>>20)})
@@ -524,552 +579,584 @@ func (m *Monitor) disk() finding {
 	return f
 }
 
-func (m *Monitor) memory() finding {
-	return m.memoryWithCgroup(daemonCgroupDir)
-}
-
-func (m *Monitor) memoryWithCgroup(resolve func() string) finding {
-	dir := m.config.CgroupDir
-	if dir == "" {
-		dir = resolve()
-	}
-	f := finding{kind: "memory_high", keep: map[string]bool{}}
+func (m *Monitor) memory(limits thresholds) finding {
 	var used, limit uint64
 	var err error
-	if dir != "" {
-		used, limit, err = cgroupMemory(dir)
+	if m.config.CgroupDir == defaultCgroupDir {
+		used, limit, err = visibleCgroupMemory(m.openCgroupFile)
+	} else {
+		used, limit, err = cgroupMemoryWithOpen(m.config.CgroupDir, m.openCgroupFile)
 	}
+	if errors.Is(err, errIncoherentCgroupMemory) {
+		// No observation: retain both streaks and leave the warning unevaluated.
+		return finding{kind: "memory_high"}
+	}
+	return m.memoryEstimate(limits, used, limit, err == nil)
+}
+
+func (m *Monitor) memoryEstimate(limits thresholds, used, limit uint64, available bool) finding {
+	f := finding{kind: "memory_high", keep: map[string]bool{}}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if dir != m.memoryDir {
-		m.memoryDir, m.memoryHigh = dir, 0
-	}
-	if err != nil || limit == 0 {
-		// A gap breaks the consecutive-sample streak, but an unevaluated
-		// finding must leave any existing issue open.
-		m.memoryHigh = 0
+	if !available || limit == 0 {
+		m.memoryLow = 0
 		return f
 	}
 	f.ok = true
 	percent := float64(used) * 100 / float64(limit)
-	if percent <= memoryWarnPercent {
+	if percent <= float64(limits.memoryWarn) {
 		m.memoryHigh = 0
+		if m.memoryLow < memoryClearTicks {
+			m.memoryLow++
+		}
+		if m.memoryLow < memoryClearTicks {
+			f.keep[""] = true
+		}
 		return f
 	}
-	if m.memoryHigh < memoryWarnTicks {
-		m.memoryHigh++
-	}
+	m.memoryLow = 0
+	m.memoryHigh++
 	if m.memoryHigh >= memoryWarnTicks {
-		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Controller memory working set is %.0f%% of its limit (%d of %d MiB) for at least %d checks.", percent, used>>20, limit>>20, memoryWarnTicks)})
+		f.problems = append(f.problems, observation{kind: "memory_high", severity: "warning", detail: fmt.Sprintf("Memory working set is %.0f%% of a cgroup limit (%d of %d MiB) for %d checks.", percent, used>>20, limit>>20, m.memoryHigh)})
 	} else {
 		f.keep[""] = true
 	}
 	return f
 }
 
-// cgroupMemory estimates cgroup v2 pressure as usage minus clean file
-// cache, active or inactive. Shared, dirty, and writeback pages stay counted.
-// The kubelet's working set (usage minus only inactive file) counted
-// SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
+// cgroupMemory reads the cgroup v2 memory the kernel cannot reclaim: usage
+// minus file cache, active or inactive, except shmem, which has no backing
+// file without swap. The kubelet's working set (usage minus only inactive
+// file) counted SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
 // 1308 of 1536 MiB while the process held about 180 MiB of anonymous memory,
 // and the kernel reclaims active file pages too before any OOM kill.
-func cgroupMemory(dir string) (uint64, uint64, error) {
+func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) (uint64, uint64, error) {
+	if open == nil {
+		open = func(path string) (io.ReadCloser, error) { return os.Open(path) }
+	}
 	read := func(name string) (string, error) {
-		body, err := os.ReadFile(filepath.Join(dir, name))
+		f, err := open(filepath.Join(dir, name))
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		body, err := io.ReadAll(io.LimitReader(f, 65))
 		if err != nil || len(body) > 64 {
 			return "", errors.New("unavailable")
 		}
 		return strings.TrimSpace(string(body)), nil
 	}
-	return cgroupMemoryWithinStableLimit(func() (string, error) { return read("memory.max") }, func() (uint64, error) {
-		return stableCgroupWorkingSet(func() (uint64, error) {
-			current, err := read("memory.current")
-			if err != nil {
-				return 0, err
-			}
-			return strconv.ParseUint(current, 10, 64)
-		}, func() (uint64, error) {
-			return cgroupCleanFileCache(dir)
-		})
-	})
-}
-
-// Bracket the bounded working-set read without adding another retry budget.
-func cgroupMemoryWithinStableLimit(maximumReading func() (string, error), workingSet func() (uint64, error)) (uint64, uint64, error) {
-	maximum, err := maximumReading()
-	if err != nil || maximum == "max" {
-		return 0, 0, errors.New("unlimited")
+	maximum, err := read("memory.max")
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, 0, errMissingCgroupMax
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	if maximum == "max" {
+		return 0, 0, errUnlimitedCgroupMemory
 	}
 	limit, err := strconv.ParseUint(maximum, 10, 64)
 	if err != nil {
 		return 0, 0, err
 	}
-	used, err := workingSet()
+	current, err := read("memory.current")
 	if err != nil {
 		return 0, 0, err
 	}
-	after, err := maximumReading()
-	if err != nil || after != maximum {
-		return 0, 0, errors.New("memory limit changed or became unavailable during collection")
+	used, err := strconv.ParseUint(current, 10, 64)
+	if err != nil {
+		return 0, 0, err
+	}
+	if stat, err := open(filepath.Join(dir, "memory.stat")); err == nil {
+		var file, shmem uint64
+		var haveFile, haveShmem bool
+		scanner := bufio.NewScanner(stat)
+		for lines := 0; scanner.Scan() && lines < 64; lines++ {
+			name, value, _ := strings.Cut(scanner.Text(), " ")
+			if name == "file" || name == "shmem" {
+				if n, err := strconv.ParseUint(value, 10, 64); err == nil {
+					if name == "file" {
+						file, haveFile = n, true
+					} else {
+						shmem, haveShmem = n, true
+					}
+				}
+			}
+		}
+		stat.Close()
+		// A partial stat cannot prove how much of file is reclaimable.
+		if haveFile && haveShmem && file > shmem {
+			cache := file - shmem
+			if cache > used {
+				// This adjustment cannot belong to the earlier usage read.
+				return 0, 0, errIncoherentCgroupMemory
+			}
+			// The cache may have grown after the first usage read. Bracket
+			// the stat read and subtract from the larger observed total
+			// instead of applying a newer cache size to the older total.
+			// This is a conservative estimate, not an atomic snapshot.
+			after, err := read("memory.current")
+			if err != nil {
+				return 0, 0, errIncoherentCgroupMemory
+			}
+			later, err := strconv.ParseUint(after, 10, 64)
+			if err != nil {
+				return 0, 0, errIncoherentCgroupMemory
+			}
+			used = max(used, later)
+			if cache < used {
+				used -= cache
+			}
+		}
 	}
 	return used, limit, nil
 }
 
-// The kernel publishes the live counters separately. Accept at most one
-// base page of movement and use the smaller reading so a rising or falling
-// counter cannot inflate the estimate. Larger changes get one fresh attempt.
-func stableCgroupWorkingSet(current, cleanCache func() (uint64, error)) (uint64, error) {
-	for range 2 {
-		used, err := current()
-		if err != nil {
-			return 0, err
-		}
-		clean, err := cleanCache()
-		if err != nil {
-			return 0, err
-		}
-		after, err := current()
-		if err != nil {
-			return 0, err
-		}
-		low, high := min(used, after), max(used, after)
-		if high-low > uint64(os.Getpagesize()) || clean > low {
-			continue
-		}
-		return low - clean, nil
-	}
-	return 0, errors.New("memory sample changed during collection")
-}
+var errIncoherentCgroupMemory = errors.New("incoherent cgroup memory sample")
 
-func cgroupCleanFileCache(dir string) (uint64, error) {
-	stat, err := os.Open(filepath.Join(dir, "memory.stat"))
-	if err != nil {
-		return 0, errors.New("unavailable")
-	}
-	defer stat.Close()
-	var file, shmem, dirty, writeback uint64
-	scanner := bufio.NewScanner(stat)
-	for lines := 0; scanner.Scan() && lines < 64; lines++ {
-		name, value, _ := strings.Cut(scanner.Text(), " ")
-		switch name {
-		case "file", "shmem", "file_dirty", "file_writeback":
-			if n, err := strconv.ParseUint(value, 10, 64); err == nil {
-				switch name {
-				case "file":
-					file = n
-				case "shmem":
-					shmem = n
-				case "file_dirty":
-					dirty = n
-				case "file_writeback":
-					writeback = n
-				}
-			}
+type stuckDiscoveryCursor [7]struct{ created, id string }
+
+const stuckDiscoverySeek = `SELECT id,created_at FROM review_operations INDEXED BY review_operations_pending
+ WHERE state=? AND (created_at,id)>(?,?) AND updated_at<?
+ AND (state NOT IN ('failed','held','cancelled') OR (updated_at>=? AND updated_at<? AND (state<>'cancelled' OR reason IN ('supervisor_stopping','supervisor_interrupted')))
+  OR (state='failed' AND channel='hosted' AND reason='` + reviewexec.HostedFinishedIncompleteReason + `'))
+ ORDER BY created_at,id LIMIT ?`
+
+// Split the bounded discovery allowance across indexed states.
+func stuckDiscoveryPage(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds, after stuckDiscoveryCursor) (string, stuckDiscoveryCursor, error) {
+	states := [...]string{"active", "preparing", "posting", "uncertain", "failed", "held", "cancelled"}
+	ids := make([]string, 0, stuckLimit)
+	next := after
+	for i, state := range states {
+		limit := stuckLimit / len(states)
+		if i < stuckLimit%len(states) {
+			limit++
 		}
-	}
-	if scanner.Err() != nil {
-		return 0, errors.New("unavailable")
-	}
-	clean := file
-	for _, retained := range [...]uint64{shmem, dirty, writeback} {
-		clean -= min(clean, retained)
-	}
-	return clean, nil
-}
-
-// Review writers use UTC RFC3339Nano, with no fractional field for whole
-// seconds and without trailing zeros otherwise. Pad to the receipt cutoff
-// format before comparison, without rounding through SQLite date functions.
-const fixedReviewTimestampSQL = `(substr(%[1]s,1,19)||'.'||substr(rtrim(substr(%[1]s,21),'Z')||'000000000',1,9)||'Z')`
-
-// stuckOperations reads only the pending-state index and per-operation keys.
-func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, recoveryAfter string) (finding, string, error) {
-	f := finding{kind: "stuck_review_operation", ok: true}
-	cutoff := stamp(now.Add(-stuckAfter))
-	inactive := `o.state IN ('preparing','posting','active','uncertain') AND ` +
-		fmt.Sprintf(fixedReviewTimestampSQL, "o.updated_at") + `<?
- AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND ` +
-		fmt.Sprintf(fixedReviewTimestampSQL, "t.created_at") + `>=?)`
-	const tracked = `EXISTS(SELECT 1 FROM instance_health_issues i
- WHERE i.state='open' AND i.kind='stuck_review_operation' AND i.subject=o.id)`
-	read := func(trackedFilter string, limit int) error {
-		rows, err := tx.QueryContext(ctx, `SELECT o.id,o.pull_number,o.channel,o.state,o.updated_at FROM review_operations o INDEXED BY review_operations_pending
- WHERE `+inactive+` AND `+trackedFilter+` ORDER BY o.state,o.created_at,o.id LIMIT ?`, cutoff, cutoff, limit)
+		cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
+		switch state {
+		case "failed", "held", "cancelled":
+			cutoff = now
+		case "uncertain":
+			cutoff = now.Add(-min(limits.stuck, limits.hostedStuck, importBlockedAfter))
+		}
+		rows, err := tx.QueryContext(ctx, stuckDiscoverySeek, state, after[i].created, after[i].id, stamp(cutoff), stamp(now.Add(-faultStopMaxAge)), stamp(now.Add(-faultStopAfter)), limit)
 		if err != nil {
-			return err
+			return "", after, err
 		}
-		defer rows.Close()
+		var n int
 		for rows.Next() {
-			var id, channel, state, updated string
-			var pull int64
-			if err = rows.Scan(&id, &pull, &channel, &state, &updated); err != nil {
-				return err
+			if err = rows.Scan(&next[i].id, &next[i].created); err != nil {
+				rows.Close()
+				return "", after, err
 			}
-			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("Review operation for PR #%d (%s) is %s, with no recent operation update or attempt transition (last operation update: %s).", pull, channel, state, updated)})
+			ids = append(ids, next[i].id)
+			n++
 		}
-		return rows.Err()
-	}
-	// Discover untracked operations first without sorting all pending rows by
-	// tracking status. Fill unused slots with tracked observations as before.
-	if err := read("NOT "+tracked, stuckLimit); err != nil {
-		return f, "", err
-	}
-	if remaining := stuckLimit - len(f.problems); remaining > 0 {
-		if err := read(tracked, remaining); err != nil {
-			return f, "", err
-		}
-	}
-	// Select tracked recovery work before reconciliation can insert new
-	// observations. Only an explicitly rechecked issue can be resolved.
-	open, err := stuckRecoveryPage(ctx, tx, f.kind, recoveryAfter)
-	if err != nil {
-		return f, "", err
-	}
-	next := ""
-	if len(open) == stuckRecoveryLimit {
-		next = open[len(open)-1].Subject
-	}
-	f.recovered = make([]Issue, 0, len(open))
-	for _, issue := range open {
-		var stillStuck bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_operations o WHERE o.id=? AND `+inactive+`)`, issue.Subject, cutoff, cutoff).Scan(&stillStuck)
+		err = rows.Err()
+		rows.Close()
 		if err != nil {
-			return f, "", err
+			return "", after, err
 		}
-		if !stillStuck {
-			f.recovered = append(f.recovered, issue)
+		if n < limit {
+			next[i] = struct{ created, id string }{}
 		}
 	}
-	return f, next, nil
+	data, err := json.Marshal(ids)
+	return string(data), next, err
 }
 
-// stuckRecoveryPage rotates through the open index rather than letting
-// persistently stuck earlier subjects hide recovered later subjects.
-func stuckRecoveryPage(ctx context.Context, tx *sql.Tx, kind, after string) ([]Issue, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
-		WHERE state='open' AND kind=? AND subject>? ORDER BY subject LIMIT ?`, kind, after, stuckRecoveryLimit)
+// Recheck all currently open subjects by exact ID independently of discovery position.
+const stuckOperationSource = `WITH candidates(id) AS MATERIALIZED (
+ SELECT value FROM json_each(?)
+ UNION
+ SELECT subject FROM instance_health_issues WHERE kind='stuck_review_operation' AND state='open'
+) SELECT `
+const stuckOperationFrom = ` FROM candidates c CROSS JOIN review_operations o ON o.id=c.id JOIN projects p ON p.id=o.project_id`
+
+// partlyReadReviews lists recent completed Hosted reviews on open PRs that may
+// have findings FireController could not read. It parses stored results, so it
+// runs outside the write transaction; stuckOperations rechecks each by ID.
+func partlyReadReviews(ctx context.Context, tx *sql.Tx, now time.Time) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT o.id FROM review_operations o
+ WHERE o.channel='hosted' AND o.state='completed' AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND `+reviewexec.HostedPartlyReadSQL+`
+ ORDER BY o.updated_at DESC,o.id LIMIT ?`, stamp(now.Add(-faultStopMaxAge)), stuckLimit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var page []Issue
+	ids := []string{}
 	for rows.Next() {
-		issue, err := scanIssue(rows)
-		if err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		page = append(page, issue)
+		ids = append(ids, id)
 	}
-	return page, rows.Err()
+	return ids, rows.Err()
 }
 
-// push sends due critical pushes and clear notices. A failed push leaves
-// last_push_at unchanged so the next tick retries.
+// stuckOperations rechecks indexed candidate and open-operation IDs.
+func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thresholds, candidates string, partly []string) (finding, error) {
+	f := finding{kind: "stuck_review_operation", ok: true}
+	// Keep the indexed prefilter broad enough for either independently
+	// configured bound; enforce the exact lane/state bound on each candidate.
+	cutoff := now.Add(-min(limits.stuck, limits.hostedStuck))
+	hosted, general := stamp(now.Add(-limits.hostedStuck)), stamp(now.Add(-limits.stuck))
+	// Reported below as an import fault, sooner and whatever its check run says.
+	importBlocked := `o.channel='hosted' AND o.state='uncertain' AND o.reason='hosted_finished_inventory_unproven' AND NOT ` + reviewexec.HostedPullClosedSQL("o")
+	const laneCutoff = `CASE WHEN o.channel='hosted' AND o.state IN ('active','uncertain') THEN ? ELSE ? END`
+	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at,o.project_id,
+ o.reason IN ('capture_invalid','coverage_incomplete','execution_interrupted') AND EXISTS(SELECT 1 FROM review_execution_evidence v WHERE v.attempt_id=o.attempt_id),
+ coalesce((SELECT r.execution_ended_at FROM review_execution_reservations r WHERE r.attempt_id=o.attempt_id AND r.action_class='cli'),'')`+stuckOperationFrom+`
+ WHERE o.state IN ('preparing','posting','active','uncertain') AND o.updated_at<? AND NOT (`+importBlocked+`)
+ AND o.updated_at<(`+laneCutoff+`)
+ AND NOT EXISTS(SELECT 1 FROM review_execution_transitions t WHERE t.attempt_id=o.attempt_id AND t.created_at>=(`+laneCutoff+`))
+ AND NOT EXISTS(SELECT 1 FROM review_hosted_reply_waits w WHERE w.operation_id=o.id AND w.state='waiting' AND w.deadline_at>?)
+ AND NOT (o.channel='hosted' AND EXISTS(
+   SELECT 1 FROM review_activity_evidence e
+   JOIN review_execution_attempts a ON a.id=e.attempt_id AND a.operation_id=o.id
+   WHERE e.attempt_id=o.attempt_id AND e.project_id=o.project_id
+   AND json_extract(e.body_json,'$.attempt_id')=o.attempt_id AND json_extract(e.body_json,'$.head_sha')=o.head_sha
+   AND json_extract(e.body_json,'$.trigger_id')=a.external_id
+   AND json_extract(e.body_json,'$.check_run_id')>0 AND json_extract(e.body_json,'$.check_finished_at') IS NULL))
+ ORDER BY o.state,o.created_at,o.id`, candidates, stamp(cutoff), hosted, general, hosted, general, stamp(now))
+	if err != nil {
+		return f, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, project, channel, state, updated, projectID, ended string
+		var pull int64
+		var settleable bool
+		if err = rows.Scan(&id, &project, &pull, &channel, &state, &updated, &projectID, &settleable, &ended); err != nil {
+			return f, err
+		}
+		age := duration(now.Sub(parse(updated)))
+		if channel == "hosted" && (state == "active" || state == "uncertain") {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a proven CodeRabbit publication or a confirmed running check. Check the original review on GitHub.", project, pull, state, age)})
+			continue
+		}
+		if channel == "cli" && state == "uncertain" && settleable {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", coordinatorOf: projectID, coordinatorSteps: cliEndSteps(id, ended != ""), detail: fmt.Sprintf("%s PR #%d: a CLI review stopped %s ago with an incomplete result. %s Only this PR's CLI reviews wait.", project, pull, age, cliEnded(now, ended))})
+			continue
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the %s review has been %s with no change for %s and no live observer activity.", project, pull, channelName(channel), state, age)})
+	}
+	if err = rows.Err(); err != nil {
+		return f, err
+	}
+	rows.Close()
+	unread, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,o.attempt_id,o.state,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
+ WHERE o.state='failed' AND o.updated_at<? AND `+reviewexec.HostedUnreadUndecidedSQL("o")+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
+ OR o.updated_at<? AND `+importBlocked+`
+ ORDER BY o.created_at,o.id`, candidates, stamp(now.Add(-unreadAfter)), stamp(now.Add(-importBlockedAfter)))
+	if err != nil {
+		return f, err
+	}
+	defer unread.Close()
+	for unread.Next() {
+		var id, projectID, attempt, state, project, updated string
+		var pull int64
+		if err = unread.Scan(&id, &projectID, &attempt, &state, &project, &pull, &updated); err != nil {
+			return f, err
+		}
+		// A review still being reread by its observer cannot be settled yet.
+		coordinatorOf := ""
+		if state == "failed" {
+			coordinatorOf = projectID
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, coordinatorOf: coordinatorOf, coordinatorSteps: unreadSteps(attempt), detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s could not be read. This is a FireController import fault: fix the decoder, then recover the capture (review_hosted_recover if the request has ended; otherwise the running observer reads it again by itself). The Hosted lane waits until then.", project, pull, ago(now, updated))})
+	}
+	if err = unread.Err(); err != nil {
+		return f, err
+	}
+	unread.Close()
+	recent, err := json.Marshal(partly)
+	if err != nil {
+		return f, err
+	}
+	missing, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,o.attempt_id,p.name,o.pull_number,o.updated_at`+stuckOperationFrom+`
+ WHERE `+reviewexec.HostedPartlyReadSQL+` AND NOT `+reviewexec.HostedPullClosedSQL("o")+`
+ ORDER BY o.created_at,o.id`, string(recent))
+	if err != nil {
+		return f, err
+	}
+	defer missing.Close()
+	for missing.Next() {
+		var id, projectID, attempt, project, updated string
+		var pull int64
+		if err = missing.Scan(&id, &projectID, &attempt, &project, &pull, &updated); err != nil {
+			return f, err
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", escalate: unreadEscalate, coordinatorOf: projectID, coordinatorSteps: unreadSteps(attempt), detail: fmt.Sprintf("%s PR #%d: a Hosted review that finished %s was imported, but some of its findings could not be read. This is a FireController import fault: fix the decoder. The PR's merge is held until someone records them by hand and releases it (review_hosted_unread_read, review_hosted_release).", project, pull, ago(now, updated))})
+	}
+	if err = missing.Err(); err != nil {
+		return f, err
+	}
+	missing.Close()
+	faults, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,o.project_id,p.name,o.pull_number,o.channel,o.state,o.reason,o.updated_at`+stuckOperationFrom+`
+ WHERE (`+reviewexec.FaultStopSQL("o")+` OR `+reviewexec.FaultRetryOverdueSQL("o")+`) AND o.updated_at<? AND o.updated_at>=? AND NOT `+reviewexec.HostedPullClosedSQL("o")+` AND NOT (o.state='failed' AND `+reviewexec.HostedUnreadUndecidedSQL("o")+`)
+ AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel=o.channel AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))
+ ORDER BY o.updated_at,o.id`, candidates, stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopAfter)), stamp(now.Add(-faultStopMaxAge)))
+	if err != nil {
+		return f, err
+	}
+	defer faults.Close()
+	type faultStop struct {
+		id, projectID, project, channel, state, reason, updated string
+		pull                                                    int64
+	}
+	var stops []faultStop
+	for faults.Next() {
+		var s faultStop
+		if err = faults.Scan(&s.id, &s.projectID, &s.project, &s.pull, &s.channel, &s.state, &s.reason, &s.updated); err != nil {
+			return f, err
+		}
+		stops = append(stops, s)
+	}
+	if err = errors.Join(faults.Err(), faults.Close()); err != nil {
+		return f, err
+	}
+	for _, s := range stops {
+		detail := fmt.Sprintf("%s PR #%d: the %s review stopped %s (%s %s) and nothing newer has run. This is not a normal wait; check the operation, fix the cause and request the review again.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.state, s.reason)
+		if s.reason == reviewexec.HostedRequestLostReason {
+			detail = fmt.Sprintf("%s PR #%d: FireController keeps losing the connection while asking CodeRabbit for a Hosted review, last %s. Its request comment is not on the PR, so nothing was asked and no review was used. Only this PR waits. Check that GitHub accepts a comment on the PR, then request the review again (review_request).", s.project, s.pull, ago(now, s.updated))
+		}
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id, severity: "warning", detail: detail})
+		// Automatic retries have run out (or never applied), so the PR's
+		// owner hears too: operators alone left lanes on "Tried this commit"
+		// unnoticed by the agents working the PR (21 Dec 2026, #225).
+		owner, err := reviews.FollowerNoticeRecipient(ctx, tx, s.projectID, s.pull, false)
+		if err != nil {
+			return f, err
+		}
+		if owner != "" {
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id + " owner", severity: "warning", detail: detail + " Automatic retries have stopped; request the review again once the cause is fixed.", project: s.projectID, recipient: owner})
+		}
+	}
+	lanes, err := reviewexec.FailingLanes(ctx, tx)
+	if err != nil {
+		return f, err
+	}
+	for _, l := range lanes {
+		f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: "queue " + l.ProjectID + " " + l.Channel, severity: "warning", detail: fmt.Sprintf("%s: checking the %s review queue has kept failing for %s (%s), so no automatic review starts there. Check the project's GitHub access, or the stored data the reason names. The last check was %s. FireController checks again by itself when it can, and this clears once a check works.", l.ProjectName, channelName(l.Channel), duration(now.Sub(l.Since)), l.Reason, ago(now, stamp(l.Last)))})
+	}
+	return f, nil
+}
+
+// blockedReviews turns review lanes held on an owner-fixed reason into owned
+// conditions for the PR's review owner. The subject names the PR head, so a
+// new push clears the old condition and starts afresh.
+func blockedReviews(ctx context.Context, tx *sql.Tx, now time.Time) (finding, error) {
+	f := finding{kind: "review_blocked", ok: true}
+	pulls, err := reviewexec.BlockedPulls(ctx, tx, now.Add(-blockedLaneFresh))
+	if err != nil {
+		return f, err
+	}
+	for _, p := range pulls {
+		owner := p.Recipient
+		if owner == "" {
+			if owner, err = reviews.FollowerNoticeRecipient(ctx, tx, p.ProjectID, p.PullNumber, false); err != nil {
+				return f, err
+			}
+		}
+		lanes := strings.Join(p.Lanes, " and ")
+		detail := fmt.Sprintf("%s PR #%d at %s: the %s review lane is held (%s) and cannot review it.", p.ProjectName, p.PullNumber, p.Head[:12], lanes, p.Reason)
+		if p.Reason == "parent_moved" {
+			detail += " The PR head does not contain its parent PR's current head, or GitHub kept an old base commit the controller's same-base repair could not refresh. Restack this PR onto its parent's current head and push (pushes resolve this), or reapply the same base if the head already contains the parent."
+		}
+		if p.RestackConflict != "" {
+			// Auto-restack hit a conflict: same condition, reworded in place.
+			detail = fmt.Sprintf("%s PR #%d at %s: %s", p.ProjectName, p.PullNumber, p.Head[:12], p.RestackConflict)
+		}
+		if p.Reason == "target_changed" {
+			detail = fmt.Sprintf("%s PR #%d: your %s review request was for head %s, but the PR moved to a new head before the review started, so it was not run. If you still want it, ask again for the current head; nothing else will.", p.ProjectName, p.PullNumber, lanes, p.Head[:12])
+		}
+		if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplyCooldownElapsed {
+			detail += " CodeRabbit replied with a cooldown that left no time for a follow-up before the deadline. No review started. Check CodeRabbit, then make one fresh Hosted review request."
+		} else if p.Reason == reviewexec.HostedReplyWaitReason && p.HostedReplyOutcome == reviewexec.HostedReplyReplacementRequestCapacity {
+			detail += " The Hosted wait expired, and FireController could not queue its replacement because review request capacity was full. If you still want the review, make one fresh Hosted review request after capacity frees up."
+		} else if p.Reason == reviewexec.HostedReplyWaitReason {
+			detail += " CodeRabbit did not answer FireController's rate-limit query through the reply wait and its one re-ask, or the retry chain reached its cap. Check CodeRabbit on the PR, then make one fresh Hosted review request; a newer request, a new push or closing the PR clears this."
+		}
+		if owner == "" {
+			// Nobody to remind: recorded unowned, it goes straight to the
+			// stuck work line, never to a notice, health issue or push.
+			detail = "No review owner is assigned to this PR. " + detail
+		}
+		f.problems = append(f.problems, observation{kind: "review_blocked", subject: fmt.Sprintf("%s #%d %s %s", p.ProjectID, p.PullNumber, p.Head[:12], p.Reason), severity: "warning", detail: detail, project: p.ProjectID, recipient: owner})
+
+		if p.Reason == "integration_blocked" && p.Recipient != "" {
+			// The coordinator hears about it, and the PR's owner keeps pushing
+			// to the branch, so it hears too (21 Dec 2026: #220's owner never
+			// did and pushed four conflicting heads).
+			prOwner, err := reviews.FollowerNoticeRecipient(ctx, tx, p.ProjectID, p.PullNumber, false)
+			if err != nil {
+				return f, err
+			}
+			if prOwner != "" && prOwner != owner {
+				f.problems = append(f.problems, observation{kind: "review_blocked", subject: fmt.Sprintf("%s #%d %s %s owner", p.ProjectID, p.PullNumber, p.Head[:12], p.Reason), severity: "warning", detail: detail, project: p.ProjectID, recipient: prOwner})
+			}
+		}
+	}
+	return f, nil
+}
+
+// ErrBranchPushReceipt identifies an accepted branch push with no durable receipt.
+var ErrBranchPushReceipt = errors.New("accepted branch health notification receipt could not be recorded")
+
+const duePush = operatorIssue + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
+ OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
+
+// push sends due critical pushes and clear notices, reserving a bounded slot
+// for one previously delivered branch issue's clearance before openings.
 func (m *Monitor) push(ctx context.Context, now time.Time) error {
-	return m.pushFor(ctx, now, allDelivery, false)
-}
-
-func (m *Monitor) pushFor(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool) error {
-	// Keep selection, send, fallback, and recording in one local gate.
-	// pushForExcept can recurse for fallback without reacquiring it.
-	if !m.pushMu.TryLock() {
-		// The in-flight pass owns delivery. The next poll can retry
-		// anything it could not commit.
-		return nil
-	}
-	defer m.pushMu.Unlock()
-	return m.pushForExcept(ctx, now, filter, clearOnly, nil)
-}
-
-func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healthDelivery, clearOnly bool, attempted []string) error {
 	if m.config.Pusher == nil {
 		return nil
 	}
-	due := operatorIssue + filter.where() + ` AND (state='open' AND severity='critical' AND (last_push_at='' OR last_push_at<=?)
- OR state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?)`
-	if clearOnly {
-		due += ` AND state='resolved'`
-	}
-	// Only openings require a current watch. Clearances settle previously accepted pushes.
-	openingProjects := map[string]string{}
-	var unreadableOpeningRoster bool
-	watchScope := func(ctx context.Context, tx *sql.Tx) (string, []any, error) {
-		watches, unreadable, err := core.WatchedBranchRoster(ctx, tx)
-		if err != nil {
-			return "", nil, err
-		}
-		unreadableOpeningRoster = len(unreadable) > 0
-		for _, watch := range watches {
-			for _, branch := range watch.Branches {
-				subject := branchHealthSubject(branchSubject(watch.ProjectID, branch))
-				if prior, known := openingProjects[subject]; known && prior != watch.ProjectID {
-					// A display-key collision cannot authorize either project.
-					openingProjects[subject] = ""
-				} else {
-					openingProjects[subject] = watch.ProjectID
-				}
-			}
-		}
-		return ` AND (kind!='branch_ci_failed' OR state='resolved' OR subject IN (SELECT value FROM json_each(?)))`,
-			[]any{watchedBranchHealthSubjects(watches)}, nil
-	}
-	const clearRetryWindow = 7 * 24 * time.Hour
-	const pushPageSize = 20
+	const pageLimit = 20
+	const clearWindow = 7 * 24 * time.Hour
 	repeatCutoff := stamp(now.Add(-pushRepeatAfter))
-	var clearCutoff string
 	var pending []Issue
-	normalRank := make(map[string]int, pushPageSize)
-	var reservedClearanceID string
+	var reserved Issue
 	m.mu.Lock()
-	after := m.clearanceAfter
-	normalAfter := m.normalPushAfter[filter]
-	displacement := m.clearanceDisplacement[filter]
-	displaced := false
-	if clearOnly {
-		after = m.clearOnlyAfter[filter]
-	}
+	after := m.branchClearanceAfter
+	normalAfter := m.normalPushAfter
 	m.mu.Unlock()
-	watchReadFailed := false
-	err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		scope := due
-		args := []any{repeatCutoff, nil}
-		if len(attempted) != 0 {
-			scope += " AND id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(attempted)), ",") + ")"
-			for _, id := range attempted {
-				args = append(args, id)
-			}
+	err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		clearCutoff := stamp(m.config.Now().Add(-clearWindow))
+		const clearance = `SELECT ` + issueColumns + ` FROM instance_health_issues WHERE ` + operatorIssue + `
+ AND kind='branch_ci_failed' AND state='resolved' AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?
+ ORDER BY (resolved_at,id)<=(?,?),resolved_at,id LIMIT 1`
+		var err error
+		reserved, err = scanIssue(tx.QueryRowContext(ctx, clearance, clearCutoff, after.at, after.id))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
-		if !clearOnly && filter != nonBranchDelivery {
-			watch, params, err := watchScope(ctx, tx)
-			if err != nil {
-				watchReadFailed = true
-				return core.NormalizeStorageError(err)
-			}
-			scope += watch
-			args = append(args, params...)
+		if reserved.ID != "" {
+			pending = append(pending, reserved)
 		}
-		const lowerTier = `kind IN ('wake_failed','wake_stuck','controller_fault')`
-		const previouslySent = `(last_push_at<>'')`
-		const normalOrder = lowerTier + "," + previouslySent + ",last_push_at,id"
-		order := normalOrder
-		if !clearOnly && normalAfter.id != "" {
-			// Seek and wrap within the same kind tier and delivery-history group.
-			order = lowerTier + "," + previouslySent + ",CASE WHEN " + lowerTier + "=? AND " + previouslySent + "=? THEN (last_push_at,id)<=(?,?) ELSE 0 END,last_push_at,id"
-			args = append(args, normalAfter.lowerPriority, normalAfter.previouslySent, normalAfter.lastPushAt, normalAfter.id)
-		}
-		if clearOnly {
-			order = "resolved_at,id"
-			if after.id != "" {
-				// Seek forward, then wrap within the same bounded page.
-				order = "(resolved_at,id)<=(?,?),resolved_at,id"
-				args = append(args, after.resolvedAt, after.id)
-			}
-		}
-		// Provider polling, the writer wait, or watch loading can expire a clearance.
-		clearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
-		args[1] = clearCutoff
-		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+scope+
-			" ORDER BY "+order+" LIMIT ?", append(args, pushPageSize)...)
+		rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE `+duePush+
+			` AND id<>? AND id>? ORDER BY id LIMIT ?`, repeatCutoff, clearCutoff, reserved.ID, normalAfter, pageLimit-len(pending))
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			issue, err := scanIssue(rows)
+			i, err := scanIssue(rows)
 			if err != nil {
 				return err
 			}
-			if !clearOnly {
-				normalRank[issue.ID] = len(pending) + 1
-			}
-			pending = append(pending, issue)
+			pending = append(pending, i)
 		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		if clearOnly || filter == nonBranchDelivery {
-			return nil
-		}
-		// Even a short page gives the rotating branch clearance an early opportunity.
-		const clearanceQuery = `SELECT ` + issueColumns + ` FROM instance_health_issues
- WHERE ` + operatorIssue + ` AND kind='branch_ci_failed' AND state='resolved'
- AND last_push_at<>'' AND clear_pushed_at='' AND resolved_at>=?`
-		const clearanceOrder = ` ORDER BY resolved_at,id LIMIT 1`
-		var clearance Issue
-		err = sql.ErrNoRows
-		if after.id != "" {
-			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+` AND (resolved_at,id)>(?,?)`+clearanceOrder, clearCutoff, after.resolvedAt, after.id))
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			clearance, err = scanIssue(tx.QueryRowContext(ctx, clearanceQuery+clearanceOrder, clearCutoff))
-		}
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		reservedClearanceID = clearance.ID
-		replace := slices.IndexFunc(pending, func(issue Issue) bool { return issue.ID == clearance.ID })
-		if replace < 0 {
-			if len(pending) < pushPageSize {
-				pending = append(pending, Issue{})
-				replace = len(pending) - 1
-			} else {
-				// Do not displace the same delivery-history group on every pass.
-				replace = len(pending) - 1 - int(displacement%uint64(len(pending)))
-				displaced = true
-			}
-		}
-		// Try the reserved clearance before openings can consume the budget.
-		// Keep the reservation and never exceed the page limit.
-		copy(pending[1:replace+1], pending[:replace])
-		pending[0] = clearance
-		// Already-selected branch clearances share the same live retry window.
-		// Keep the reserved row first, then stably move other clearances ahead
-		// of potentially slow openings. Neither membership nor cutoff changes.
-		isClearance := func(issue Issue) bool {
-			return issue.Kind == branchCIKind && issue.State == "resolved"
-		}
-		slices.SortStableFunc(pending[1:], func(a, b Issue) int {
-			if isClearance(a) == isClearance(b) {
-				return 0
-			}
-			if isClearance(a) {
-				return -1
-			}
-			return 1
-		})
-		return nil
+		return errors.Join(rows.Err(), rows.Close())
 	})
 	if err != nil {
-		if clearOnly {
-			return errors.Join(ErrBranchPushClearanceFallback, err)
-		}
-		if watchReadFailed && ctx.Err() == nil {
-			return errors.Join(ErrBranchPushWatchRead, err, m.pushForExcept(ctx, now, filter, true, nil))
-		}
 		return err
 	}
-	if displaced {
+	// Advance only after we've considered this normal candidate. Starting from
+	// the ordinary lowest ID is unchanged until an opening is held or a send fails. An active
+	// cursor continues across bounded pages and wraps at a short/empty page.
+	advance := func(next string) {
 		m.mu.Lock()
-		m.clearanceDisplacement[filter]++
-		m.mu.Unlock()
+		defer m.mu.Unlock()
+		if m.normalPushAfter == normalAfter {
+			m.normalPushAfter = next
+		}
+		normalAfter = next
+	}
+	consider := func(queued Issue, held bool) {
+		if queued.ID != reserved.ID && (held || normalAfter != "") {
+			advance(queued.ID)
+		}
 	}
 	var failed error
-	if unreadableOpeningRoster {
-		failed = errors.Join(ErrBranchPushWatchRead, core.UnreadableWatchedBranchesError())
-	}
-	blockedWatchProjects := map[string]bool{}
-	openingWatchFailed := false
-	var attemptedClearances []string
-	consumedRank := 0
 	for _, queued := range pending {
-		openingProject := openingProjects[queued.Subject]
-		if blockedWatchProjects[openingProject] && queued.Kind == branchCIKind && queued.State == "open" {
-			continue
-		}
 		var issue Issue
-		watchReadFailed := false
-		err := m.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			itemClearCutoff := clearCutoff
-			if queued.State == "resolved" {
-				// An earlier push or writer wait can consume the remaining window.
-				itemClearCutoff = stamp(m.config.Now().Add(-clearRetryWindow))
-			}
-			scope := due
-			args := []any{queued.ID, queued.State, repeatCutoff, itemClearCutoff}
-			if queued.Kind == branchCIKind && queued.State == "open" {
-				project := openingProject
-				if project == "" {
-					return nil
-				}
-				var active bool
-				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?
- AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))`, project).Scan(&active); err != nil {
-					watchReadFailed = true
-					return core.NormalizeStorageError(err)
-				}
-				if !active {
-					return nil
-				}
-				watches, err := core.ReadWatchedBranches(ctx, tx, project)
-				if err != nil {
-					watchReadFailed = true
-					return core.NormalizeStorageError(err)
-				}
-				if !slices.ContainsFunc(watches.Branches, func(branch string) bool {
-					return branchHealthSubject(branchSubject(project, branch)) == queued.Subject
-				}) {
-					return nil
-				}
-				scope += ` AND subject=?`
-				args = append(args, queued.Subject)
-			}
+		var unreadableWatch bool
+		err := m.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues
- WHERE id=? AND state=? AND `+scope, args...))
+			issue, err = scanIssue(tx.QueryRowContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE id=? AND state=? AND `+duePush,
+				queued.ID, queued.State, repeatCutoff, stamp(m.config.Now().Add(-clearWindow))))
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
-			return err
+			if err != nil || issue.Kind != branchCIKind || issue.State != "open" {
+				return err
+			}
+			project, _, exact := strings.Cut(issue.Subject, " ")
+			if !exact || project == "" {
+				issue = Issue{}
+				return nil
+			}
+			var active bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects p WHERE p.id=?
+ AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=p.id))`, project).Scan(&active)
+			if err != nil {
+				return err
+			}
+			if !active {
+				issue = Issue{}
+				return nil
+			}
+			watch, err := core.ReadWatchedBranches(ctx, tx, project)
+			if err != nil {
+				unreadableWatch = true
+				return err
+			}
+			matches := 0
+			for _, branch := range watch.Branches {
+				if short(branchSubject(project, branch), 160) == issue.Subject {
+					matches++
+				}
+			}
+			if matches != 1 {
+				issue = Issue{}
+			}
+			return nil
 		})
 		if err != nil {
-			if watchReadFailed && ctx.Err() == nil {
-				failed = errors.Join(failed, ErrBranchPushWatchRead, err)
-				openingWatchFailed = true
-				blockedWatchProjects[openingProject] = true
+			failed = errors.Join(failed, err)
+			if unreadableWatch && ctx.Err() == nil {
+				consider(queued, true)
 				continue
 			}
-			if clearOnly {
-				return errors.Join(failed, ErrBranchPushClearanceFallback, err)
-			}
-			return errors.Join(failed, err)
+			return failed
 		}
+		consider(queued, issue.ID == "" && queued.Kind == branchCIKind && queued.State == "open")
 		if issue.ID == "" {
 			continue
 		}
-		title, priority, body := eventPushTitle("FireController critical: ", issue), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+"."
+		title, priority, body := phoneTitle(issue), "urgent", issue.Detail+" Issue "+issue.ID+" opened "+issue.FirstSeenAt+". Kind "+issue.Name()+"."
 		column := "last_push_at"
 		if issue.State == "resolved" {
-			if !clearOnly {
-				attemptedClearances = append(attemptedClearances, issue.ID)
-			}
-			title, priority, body, column = eventPushTitle("FireController cleared: ", issue), "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+".", "clear_pushed_at"
+			priority, body, column = "default", "Resolved "+issue.ResolvedAt+". Issue "+issue.ID+". Kind "+issue.Name()+".", "clear_pushed_at"
 		}
-		if (clearOnly || issue.ID == reservedClearanceID) && ctx.Err() == nil {
-			m.mu.Lock()
-			cursor := &m.clearanceAfter
-			if clearOnly {
-				cursor = &m.clearOnlyAfter[filter]
-			}
-			cursor.resolvedAt, cursor.id = issue.ResolvedAt, issue.ID
-			m.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failed, err)
 		}
-		// Clearance-first transport order must not rewind the normal SQL
-		// seek. Reserved rows count only if originally on the normal page.
-		if rank := normalRank[issue.ID]; len(normalRank) == pushPageSize && rank > consumedRank && ctx.Err() == nil {
-			consumedRank = rank
+		if issue.ID == reserved.ID {
 			m.mu.Lock()
-			cursor := &m.normalPushAfter[filter]
-			cursor.lowerPriority = queued.Kind == "wake_failed" || queued.Kind == "wake_stuck" || queued.Kind == "controller_fault"
-			cursor.previouslySent = queued.LastPushAt != ""
-			cursor.lastPushAt, cursor.id = queued.LastPushAt, queued.ID
+			m.branchClearanceAfter.at, m.branchClearanceAfter.id = issue.ResolvedAt, issue.ID
 			m.mu.Unlock()
 		}
 		if err := m.config.Pusher.Send(ctx, title, priority, body); err != nil {
-			failed = errors.Join(failed, ErrScheduledPush)
+			failed = errors.Join(failed, err)
+			// Keep the success receipt empty, but let the next page get a turn.
+			consider(queued, true)
 			continue
 		}
-		at := stamp(m.config.Now())
-		// Finish bookkeeping for an already accepted push even if the tick is
-		// shutting down. A storage failure can still lead to duplicate delivery.
+		// Finish the receipt for a known accepted notification even if the
+		// detector tick ends. Do not suppress failed storage or commit errors.
 		finalize, cancel := context.WithTimeout(context.WithoutCancel(ctx), pushTimeout)
+		at := stamp(m.config.Now())
 		var receiptConstraint bool
 		err = m.store.BackgroundWrite(finalize, func(ctx context.Context, tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE instance_health_issues SET `+column+`=? WHERE id=?`, at, issue.ID)
-			// Classify the exact update error here, before BackgroundWrite
-			// normalizes it. Other write and commit errors remain fatal.
+			if err == nil {
+				err = recordPhoneAlert(ctx, tx, m.config.Now().UTC(), PhoneAlert{Title: title, Priority: priority, Body: body, IssueID: issue.ID})
+			}
 			var sqlite interface{ Code() int }
 			receiptConstraint = errors.As(err, &sqlite) && sqlite.Code()&0xff == 19 // SQLITE_CONSTRAINT
 			return err
@@ -1081,31 +1168,21 @@ func (m *Monitor) pushForExcept(ctx context.Context, now time.Time, filter healt
 			if issue.Kind == branchCIKind {
 				failed = errors.Join(failed, ErrBranchPushReceipt)
 			}
+			// No retry inside this pass: a later pass may redeliver if the
+			// accepted transport could not be recorded.
 			if receiptConstraint && finalizeErr == nil && ctx.Err() == nil {
-				// This send was accepted but its receipt did not persist.
-				// Keep the failure and let other entries proceed. The same
-				// clearance is excluded from fallback by attemptedClearances;
-				// a later pass can still retry an unrecorded receipt.
 				continue
 			}
 			return failed
 		}
 	}
-	if openingWatchFailed && !clearOnly && ctx.Err() == nil {
-		// Openings may have filled the original page. Give still-due
-		// clearances one bounded pass without consulting the watch roster.
-		failed = errors.Join(failed, m.pushForExcept(ctx, now, filter, true, attemptedClearances))
+	if len(pending) < pageLimit && normalAfter != "" {
+		advance("")
 	}
 	return failed
 }
 
-// Reserve title space for the exact episode ID before shortening display text.
-func eventPushTitle(prefix string, issue Issue) string {
-	suffix := " (" + issue.ID + ")"
-	return prefix + short(issue.Name(), max(0, pushTitleLimit-len(prefix)-len(suffix))) + suffix
-}
-
-// TestPush attempts one test notice per minute of daemon process lifetime.
+// TestPush sends one test notice, at most once a minute.
 func (m *Monitor) TestPush(ctx context.Context) error {
 	if m == nil || m.config.Pusher == nil {
 		return core.Fail("health_push_unconfigured", "No health push topic is configured on this instance.", 409)
@@ -1113,13 +1190,57 @@ func (m *Monitor) TestPush(ctx context.Context) error {
 	m.mu.Lock()
 	if now := time.Now(); now.Sub(m.lastTestPush) < time.Minute {
 		m.mu.Unlock()
-		return core.Fail("rate_limited", "A test push was attempted within the last minute. Retry one minute after the previous attempt.", 429)
+		return core.Fail("rate_limited", "A test push was sent within the last minute.", 429)
 	} else {
 		m.lastTestPush = now
 	}
 	m.mu.Unlock()
-	if err := m.config.Pusher.Send(ctx, "FireController test alert", "default", "Test push from FireController instance health. No action needed."); err != nil {
+	alert := PhoneAlert{Title: "FireController test alert", Priority: "default", Body: "Test push from FireController instance health. No action needed."}
+	if err := m.config.Pusher.Send(ctx, alert.Title, alert.Priority, alert.Body); err != nil {
 		return core.Fail("health_push_failed", "The test push could not be delivered.", 502)
 	}
+	// The alert is already on the phone, so failing to list it is not a failed push.
+	if err := m.store.BackgroundWrite(context.WithoutCancel(ctx), func(ctx context.Context, tx *sql.Tx) error {
+		return recordPhoneAlert(ctx, tx, m.config.Now().UTC(), alert)
+	}); err != nil {
+		m.config.Report(err)
+	}
 	return nil
+}
+
+// thresholds are the operator's health settings for one check.
+type thresholds struct {
+	diskWarn, diskCritical, memoryWarn int
+	stuck, hostedStuck                 time.Duration
+	restoreProofMaxAge                 time.Duration
+}
+
+func defaultThresholds() thresholds {
+	return thresholds{diskWarnPercent, diskCriticalPercent, memoryWarnPercent, stuckAfter, hostedActiveStuckAfter, restoreProofMaxAge}
+}
+
+// readThresholds reads the instance health settings once per check. An
+// unreadable value keeps its built-in default.
+func readThresholds(ctx context.Context, store *core.Store) thresholds {
+	t := defaultThresholds()
+	if store == nil {
+		return t
+	}
+	_ = store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		read := func(key string, fallback int) int {
+			value, err := opvars.IntSetting(ctx, tx, "", key)
+			if err != nil {
+				return fallback
+			}
+			return value
+		}
+		t.diskWarn = read(settingsmodel.DiskWarnPercent, t.diskWarn)
+		t.diskCritical = read(settingsmodel.DiskCritPercent, t.diskCritical)
+		t.memoryWarn = read(settingsmodel.MemoryPercent, t.memoryWarn)
+		t.stuck = time.Duration(read(settingsmodel.StuckSeconds, int(t.stuck/time.Second))) * time.Second
+		t.hostedStuck = time.Duration(read(settingsmodel.HostedStuck, int(t.hostedStuck/time.Second))) * time.Second
+		t.restoreProofMaxAge = time.Duration(read(settingsmodel.RestoreProofDays, int(t.restoreProofMaxAge/(24*time.Hour)))) * 24 * time.Hour
+		return nil
+	})
+	return t
 }

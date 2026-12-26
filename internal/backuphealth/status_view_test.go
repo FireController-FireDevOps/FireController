@@ -13,23 +13,14 @@ func TestBackupStatusSeparatesTransferAndSourceSnapshot(t *testing.T) {
 	const snapshot = "2026-12-15T09:45:00Z"
 	const transfer = "2026-12-15T09:55:00Z"
 	m := Mirror{Version: 1, InstanceID: instance, ObservedAt: "2026-12-15T09:59:00Z", Label: "Archive", MaxAgeSeconds: 3600, LastSnapshotAt: snapshot, LastAttemptAt: transfer}
-	for _, tc := range []struct {
-		name, state, instance, observed, attempt, wantTransfer, wantSnapshot string
-	}{
-		{"ordinary later transfer", "complete", instance, m.ObservedAt, transfer, transfer, snapshot},
-		{"clock stepped backward", "complete", instance, m.ObservedAt, "2026-12-15T09:40:00Z", "2026-12-15T09:40:00Z", snapshot},
-		{"unchanged", "unchanged", instance, m.ObservedAt, transfer, "", snapshot},
-		{"failed", "failed", instance, m.ObservedAt, transfer, "", snapshot},
-		{"running", "running", instance, m.ObservedAt, transfer, "", snapshot},
-		{"foreign", "complete", "foreign", m.ObservedAt, transfer, "", ""},
-		{"report after checked clock", "complete", instance, "2026-12-15T10:01:00Z", transfer, "", ""},
-		{"attempt after report", "complete", instance, m.ObservedAt, "2026-12-15T09:59:01Z", "", ""},
+	for _, tc := range []struct{ state, instance, want string }{
+		{"complete", instance, transfer}, {"unchanged", instance, ""}, {"failed", instance, ""}, {"running", instance, ""}, {"complete", "foreign", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m.AttemptState, m.ObservedAt, m.LastAttemptAt = tc.state, tc.observed, tc.attempt
+		t.Run(tc.state+tc.instance, func(t *testing.T) {
+			m.AttemptState = tc.state
 			result := Transfer(m, tc.instance, now)
-			if result.LastTransferAt != tc.wantTransfer || result.LastSuccessAt != tc.wantSnapshot {
-				t.Fatalf("got %+v, want transfer %q and snapshot %q", result, tc.wantTransfer, tc.wantSnapshot)
+			if result.LastTransferAt != tc.want || (tc.instance == instance && result.LastSuccessAt != snapshot) {
+				t.Fatalf("got %+v, want transfer %q and exact retained snapshot", result, tc.want)
 			}
 		})
 	}

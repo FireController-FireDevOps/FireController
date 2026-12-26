@@ -12,12 +12,14 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
 type FindingRouteRequest struct {
-	// Unassigned proves deliberate zero at the typed boundary.
+	// Unassigned proves deliberate zero at the typed boundary; HTTP derives it from a required target field.
 	Unassigned            bool   `json:"-"`
 	ExpectedRevision      *int64 `json:"expected_revision"`
 	Finding               int64  `json:"finding"`
@@ -36,58 +38,15 @@ type FindingRouteFixRequest struct {
 	FixSHA           string  `json:"fix_sha"`
 	ProofNote        string  `json:"proof_note"`
 }
-type ReviewRoute struct {
-	ID               string `json:"id"`
-	ProjectID        string `json:"project_id"`
-	RepositoryID     int64  `json:"repository_id"`
-	SourceEvidenceID string `json:"source_evidence_id"`
-	Finding          int64  `json:"finding"`
-	SourcePullNumber int64  `json:"source_pull_number"`
-	SourceHeadSHA    string `json:"source_head_sha"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	State            string `json:"state"`
-	Revision         int64  `json:"revision"`
-	Disposition      string `json:"disposition"`
-	RoutingReason    string `json:"routing_reason"`
-	RoutingActorID   string `json:"routing_actor_id"`
-	Reason           string `json:"reason"`
-	ActorID          string `json:"actor_id"`
-	DecidedAt        string `json:"decided_at"`
-	FixSHA           string `json:"fix_sha"`
-	ProofNote        string `json:"proof_note"`
-	FixedAt          string `json:"fixed_at"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
-}
+type ReviewRoute = reviewmodel.ReviewRoute
 type FindingRouteDetail struct {
 	Route         ReviewRoute                  `json:"route"`
 	SourceAnchor  Anchor                       `json:"source_anchor"`
 	SourceFinding reviewprovider.ParsedFinding `json:"source_finding"`
 }
-type FindingRouteSummary struct {
-	ID               string `json:"id"`
-	Revision         int64  `json:"revision"`
-	SourceEvidenceID string `json:"source_evidence_id"`
-	Finding          int64  `json:"finding"`
-	SourcePullNumber int64  `json:"source_pull_number"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	Disposition      string `json:"disposition"`
-	HasFix           bool   `json:"has_fix"`
-	CreatedAt        string `json:"created_at"`
-}
-type FindingRoutesPage struct {
-	ProjectID  string                `json:"project_id"`
-	PullNumber int64                 `json:"pull_number"`
-	Items      []FindingRouteSummary `json:"items"`
-	Cursor     string                `json:"cursor,omitempty"`
-	HasMore    bool                  `json:"has_more"`
-}
-type findingRouteReceipt struct {
-	ID             string `json:"id"`
-	State          string `json:"state"`
-	Revision       int64  `json:"revision"`
-	SourceRevision int64  `json:"source_revision"`
-}
+type FindingRouteSummary = reviewmodel.ReviewFindingRouteSummary
+type FindingRoutesPage = reviewmodel.ReviewRoutePage
+type findingRouteReceipt = reviewmodel.ReviewRouteReceipt
 
 // routeStamp samples only local mutation recording time. Route timestamps use
 // one fixed-width UTC representation, so their lexical order is chronological.
@@ -108,6 +67,7 @@ func routeStampAtLeast(at, minimum string) string {
 func validFindingRouteID(id string) bool { return hostedObservationID(id, "review_route_") }
 func validRouteTarget(n int64) bool      { return n >= 0 && n <= 2147483647 }
 func validRoutePull(n int64) bool        { return n > 0 && n <= 2147483647 }
+
 func routeStorageError() error {
 	return core.Fail("storage_unavailable", "Stored finding route is unavailable.", 500)
 }
@@ -159,7 +119,8 @@ func sameRouteOrigin(a, b ReviewRoute) bool {
 }
 
 // readFindingRoute never loads source adjudication, avoiding recursive loaders.
-// Consumers validate the current source link before using an active obligation.
+// Source-sensitive consumers also validate the current source link; receiving
+// policy separately preserves this self/current-history/origin boundary.
 func readFindingRoute(ctx context.Context, tx EvidenceQuery, project, id string) (ReviewRoute, error) {
 	var route ReviewRoute
 	var repositoryID, finding, sourcePull, targetPull, revision, hasFix int64
@@ -302,13 +263,14 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 	}
 	expected := *request.ExpectedRevision
 	request.ExpectedRevision = &expected
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.evidence.route", Target: evidenceID, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	queued := false
+	raw, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.evidence.route", Target: evidenceID, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		evidence, state, err := sourceRouteState(ctx, tx, scope.ProjectID, evidenceID)
 		if err != nil {
 			return nil, err
 		}
 		if !adjudicationMatches(state, expected) {
-			return nil, conflict()
+			return nil, adjudicationRevisionConflict(state.Revision)
 		}
 		if request.Finding >= int64(len(state.Findings)) {
 			return nil, invalid()
@@ -320,12 +282,10 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		if err != nil {
 			return nil, err
 		}
-		if validateConfigurationShape(c) != nil {
-			return nil, routeStorageError()
-		}
 		if request.TargetPullNumber == evidence.Anchor.PullNumber || request.TargetPullNumber != 0 && !slices.Contains(c.Queue, request.TargetPullNumber) {
 			return nil, invalid()
 		}
+		wasAwaitingDecision := hasUndecidedFindings(state)
 		f := &state.Findings[request.Finding]
 		if f.FixSHA != "" || f.OperationalProof != nil {
 			return nil, conflict()
@@ -342,21 +302,38 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		if err = persistFindingRoute(ctx, tx, scope, route, 0, "routed"); err != nil {
 			return nil, err
 		}
+		if err = notifyIncomingRoute(ctx, tx, scope, route); err != nil {
+			return nil, err
+		}
 		f.Disposition, f.Reason, f.ActorID, f.DecidedAt, f.RouteID = "routed", request.Reason, scope.PrincipalID, at, route.ID
-		if _, err = e.persistReviewAdjudication(ctx, tx, scope, state, "routed", request.Finding, request, at); err != nil {
+		if _, err = e.persistFindingDecision(ctx, tx, scope, evidence, state, wasAwaitingDecision, "routed", request.Finding, request, at, &queued); err != nil {
 			return nil, err
 		}
 		return findingRouteReceipt{ID: route.ID, State: "routed", Revision: 1, SourceRevision: state.Revision + 1}, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	if err == nil && queued {
+		e.wakeCheckpoints()
+	}
+	var receipt findingRouteReceipt
+	if err == nil && json.Unmarshal(raw, &receipt) == nil && validFindingRouteID(receipt.ID) {
+		go e.resolveRoutedThread(scope.ProjectID, evidenceID, request.Finding)
+	}
+	return raw, err
 }
 
 func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, id, kind string, expected int64, request any, change func(*ReviewRoute, string) error) (json.RawMessage, error) {
-	return e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+	raw, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.route." + kind, Target: id, Key: key, Request: request}, func(ctx context.Context, tx *sql.Tx) (any, error) {
 		route, err := readFindingRoute(ctx, tx, scope.ProjectID, id)
 		if err != nil {
 			return nil, err
 		}
-		if route.State != "active" || route.Revision != expected || route.Revision == math.MaxInt64 {
+		if route.State == "active" && route.Revision != expected {
+			return nil, routeRevisionConflict(route.Revision)
+		}
+		if route.State != "active" || route.Revision == math.MaxInt64 {
 			return nil, conflict()
 		}
 		if err = routeRepository(ctx, tx, scope.ProjectID, route.RepositoryID); err != nil {
@@ -378,6 +355,9 @@ func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		if err = persistFindingRoute(ctx, tx, scope, route, expected, kind); err != nil {
 			return nil, err
 		}
+		if err = notifyIncomingRoute(ctx, tx, scope, route); err != nil {
+			return nil, err
+		}
 		if e.publishAdjudication != nil {
 			if err = e.publishAdjudication(ctx, tx, scope, state); err != nil {
 				return nil, err
@@ -386,17 +366,46 @@ func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		if err = refreshEvidenceComparison(ctx, tx, scope.ProjectID, route.SourceEvidenceID); err != nil {
 			return nil, err
 		}
+		if e.publishAdjudication != nil {
+			if err := inbox.RefreshEvidenceAttention(ctx, tx, scope.ProjectID, route.SourceEvidenceID); err != nil {
+				return nil, err
+			}
+		}
 		return Receipt{ID: id, State: kind, Revision: route.Revision}, nil
 	})
+	if err == nil {
+		e.wakeMergeGate()
+	}
+	return raw, err
 }
 func (e *Engine) DecideFindingRoute(ctx context.Context, scope core.Scope, key, id string, request FindingRouteDecisionRequest) (json.RawMessage, error) {
-	if ctx == nil || e == nil || e.store == nil || !validFindingRouteID(id) || request.ExpectedRevision == nil || *request.ExpectedRevision < 1 || *request.ExpectedRevision == math.MaxInt64 || request.Disposition != "accepted" && request.Disposition != "rejected" || !safeText(request.Reason, 2048) || strings.TrimSpace(request.Reason) == "" {
+	if ctx == nil || e == nil || e.store == nil || !validFindingRouteID(id) || request.ExpectedRevision == nil || *request.ExpectedRevision < 1 || *request.ExpectedRevision == math.MaxInt64 || !slices.Contains(decidedFindingDispositions, request.Disposition) || !safeText(request.Reason, 2048) || strings.TrimSpace(request.Reason) == "" {
 		return nil, invalid()
 	}
 	expected := *request.ExpectedRevision
 	request.ExpectedRevision = &expected
+	if entry, err := e.routeIsEntry(ctx, scope, id); err != nil {
+		return nil, err
+	} else if entry {
+		return e.mutateRouteEntry(ctx, scope, key, id, "adjudicated", expected, request, func(r *RouteEntry, at string) error {
+			if r.FixSHA != "" && request.Disposition != "accepted" {
+				return conflict()
+			}
+			r.Disposition, r.Reason, r.ActorID, r.DecidedAt = request.Disposition, request.Reason, scope.PrincipalID, at
+			return nil
+		})
+	}
+	if request.Disposition == "deferred" {
+		detail, err := e.ReadFindingRoute(ctx, scope, id)
+		if err != nil {
+			return nil, err
+		}
+		if severeSourceFinding(detail.SourceFinding, true) {
+			return nil, deferRefused()
+		}
+	}
 	return e.mutateFindingRoute(ctx, scope, key, id, "adjudicated", expected, request, func(r *ReviewRoute, at string) error {
-		if r.FixSHA != "" && request.Disposition == "rejected" {
+		if r.FixSHA != "" && request.Disposition != "accepted" {
 			return conflict()
 		}
 		r.Disposition, r.Reason, r.ActorID, r.DecidedAt = request.Disposition, request.Reason, scope.PrincipalID, at
@@ -409,8 +418,19 @@ func (e *Engine) RecordFindingRouteFix(ctx context.Context, scope core.Scope, ke
 	}
 	expected, expectedSHA := *request.ExpectedRevision, *request.ExpectedSHA
 	request.ExpectedRevision, request.ExpectedSHA = &expected, &expectedSHA
+	if entry, err := e.routeIsEntry(ctx, scope, id); err != nil {
+		return nil, err
+	} else if entry {
+		return e.mutateRouteEntry(ctx, scope, key, id, "fix_recorded", expected, request, func(r *RouteEntry, at string) error {
+			if r.Disposition != "accepted" || r.FixSHA != expectedSHA {
+				return conflict()
+			}
+			r.FixSHA, r.ProofNote, r.FixedAt = request.FixSHA, request.ProofNote, at
+			return nil
+		})
+	}
 	return e.mutateFindingRoute(ctx, scope, key, id, "fix_recorded", expected, request, func(r *ReviewRoute, at string) error {
-		if !validRoutePull(r.TargetPullNumber) || r.Disposition != "accepted" || r.FixSHA != expectedSHA {
+		if r.Disposition != "accepted" || r.FixSHA != expectedSHA {
 			return conflict()
 		}
 		r.FixSHA, r.ProofNote, r.FixedAt = request.FixSHA, request.ProofNote, at
@@ -464,10 +484,10 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 	}
 	result := FindingRoutesPage{ProjectID: scope.ProjectID, PullNumber: targetPR, Items: []FindingRouteSummary{}}
 	err = e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		query := `SELECT id FROM review_finding_routes WHERE project_id=? AND target_pull_number=? AND state='active'`
+		query := `SELECT id FROM (SELECT id,created_at FROM review_finding_routes WHERE project_id=?1 AND target_pull_number=?2 AND state='active' UNION ALL SELECT id,created_at FROM review_route_entries WHERE project_id=?1 AND target_pull_number=?2)`
 		args := []any{scope.ProjectID, targetPR}
 		if position != "" {
-			query += ` AND (created_at,id)<(?,?)`
+			query += ` WHERE (created_at,id)<(?3,?4)`
 			args = append(args, at, id)
 		}
 		query += ` ORDER BY created_at DESC,id DESC LIMIT ?`
@@ -492,16 +512,31 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 			return err
 		}
 		for i, id := range ids {
+			if i == limit {
+				result.HasMore = true
+				break
+			}
+			{
+				if isEntry, err := isRouteEntry(ctx, tx, scope.ProjectID, id); err != nil {
+					return err
+				} else if isEntry {
+					r, err := readRouteEntry(ctx, tx, scope.ProjectID, id)
+					if err != nil {
+						return err
+					}
+					if r.TargetPullNumber != targetPR {
+						return routeStorageError()
+					}
+					result.Items = append(result.Items, FindingRouteSummary{ID: r.ID, Revision: r.Revision, Entry: true, Title: r.Title, SourcePullNumber: r.OriginPullNumber, TargetPullNumber: r.TargetPullNumber, Disposition: r.Disposition, HasFix: r.FixSHA != "", CreatedAt: r.CreatedAt})
+					continue
+				}
+			}
 			r, err := readFindingRoute(ctx, tx, scope.ProjectID, id)
 			if err != nil {
 				return err
 			}
 			if r.State != "active" || r.TargetPullNumber != targetPR {
 				return routeStorageError()
-			}
-			if i == limit {
-				result.HasMore = true
-				break
 			}
 			result.Items = append(result.Items, FindingRouteSummary{ID: r.ID, Revision: r.Revision, SourceEvidenceID: r.SourceEvidenceID, Finding: r.Finding, SourcePullNumber: r.SourcePullNumber, TargetPullNumber: r.TargetPullNumber, Disposition: r.Disposition, HasFix: r.FixSHA != "", CreatedAt: r.CreatedAt})
 		}
@@ -517,24 +552,25 @@ func (e *Engine) ListFindingRoutes(ctx context.Context, scope core.Scope, target
 	return result, nil
 }
 
-// pendingIncomingRoutes reads the exact indexed unresolved count only when its
-// receiving scope has no invalidated route authority. Paging remains independent.
+// Receiving policy needs exact unresolved obligations and valid retained route
+// authority, including apparently resolved rows. A dependency change leaves an
+// indexed invalidation until that route is validated by its owning mutation.
 func pendingIncomingRoutes(ctx context.Context, tx *sql.Tx, project string, pull int64) (int64, error) {
 	var dirty bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_route_policy_invalidations WHERE project_id=? AND target_pull_number=?)`, project, pull).Scan(&dirty); err != nil {
-		return 0, err
-	}
-	if dirty {
-		return 0, routeStorageError()
-	}
 	var pending int64
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM review_route_policy_facts WHERE project_id=? AND target_pull_number=? AND active=1 AND pending=1`, project, pull).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_route_policy_invalidations WHERE project_id=?1 AND target_pull_number=?2),
+		(SELECT count(*) FROM review_route_policy_facts WHERE project_id=?1 AND target_pull_number=?2 AND active=1 AND pending=1)`, project, pull).Scan(&dirty, &pending); err != nil {
 		return 0, err
 	}
 	// Browser JSON must preserve the exact count; this is a wire precision
 	// invariant, not a practical retained-route capacity or page-size limit.
-	if pending < 0 || pending > 1<<53-1 {
-		return 0, routeStorageError()
+	entries, err := pendingRouteEntries(ctx, tx, project, pull, false)
+	if err != nil {
+		return 0, err
+	}
+	pending += entries
+	if dirty || pending < 0 || pending > 1<<53-1 {
+		return 0, &automaticProjectStateError{routeStorageError()}
 	}
 	return pending, nil
 }

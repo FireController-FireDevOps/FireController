@@ -9,14 +9,20 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
-func TestModelWaitBoundsAndEndpointLimits(t *testing.T) {
+func TestModelWaitBoundsAndIdentityBudget(t *testing.T) {
 	parsers := map[string]struct {
 		parse func(json.RawMessage) (arguments, error)
 		input map[string]any
 	}{
 		"wait_for_messages": {messageWaitArguments, map[string]any{"cursor": "cursor"}},
+		"review_start": {func(raw json.RawMessage) (arguments, error) {
+			return reviewRunArguments("review_start", raw)
+		}, map[string]any{"channel": "hosted", "idempotency_key": "start"}},
+		"review_selection_read": {func(raw json.RawMessage) (arguments, error) {
+			return reviewRunArguments("review_selection_read", raw)
+		}, map[string]any{"selection_id": "review_selection_" + strings.Repeat("a", 32)}},
 		"review_operation_read": {func(raw json.RawMessage) (arguments, error) {
-			return reviewControlArguments("review_operation_read", raw)
+			return parseArguments("review_operation_read", raw)
 		}, map[string]any{"operation_id": "review_operation_" + strings.Repeat("a", 32)}},
 		"review_request": {func(raw json.RawMessage) (arguments, error) {
 			return reviewControlArguments("review_request", raw)
@@ -33,21 +39,19 @@ func TestModelWaitBoundsAndEndpointLimits(t *testing.T) {
 	}
 	definitions := append([]definition{messageWaitDefinition()}, reviewExecutionDefinitions()...)
 	definitions = append(definitions, checkpointDefinitions()...)
+	definitions = append(definitions, reviewRunDefinitions()...)
+	definitions = append(definitions, existingManagementDefinitions()...)
 	for name, test := range parsers {
 		t.Run(name, func(t *testing.T) {
-			maximum := maxToolWaitSeconds
-			if name == "wait_for_messages" || name == "review_source_refresh" || name == "review_checkpoint_publish" || name == "review_checkpoint_recover" {
-				maximum = 60
-			}
-			for _, wait := range []int{50, 60, 61, 180, 900, 901} {
+			for _, wait := range []int{0, 60, 900, 901} {
 				test.input["wait_seconds"] = wait
 				raw, err := json.Marshal(test.input)
 				if err != nil {
 					t.Fatal(err)
 				}
 				_, err = test.parse(raw)
-				if (err == nil) != (wait <= maximum) {
-					t.Fatalf("wait %d: error=%v; endpoint maximum=%d", wait, err, maximum)
+				if (err == nil) != (wait <= maxToolWaitSeconds && (name != "wait_for_messages" || wait > 0)) {
+					t.Fatalf("wait %d: error=%v; finite tool wait bounds changed", wait, err)
 				}
 			}
 			found := false
@@ -55,8 +59,8 @@ func TestModelWaitBoundsAndEndpointLimits(t *testing.T) {
 				if definition.name == name {
 					found = true
 					properties := definition.schema["properties"].(map[string]any)
-					if schemaMaximum := properties["wait_seconds"].(map[string]any)["maximum"]; schemaMaximum != maximum {
-						t.Fatal("discovery advertises wrong endpoint maximum", schemaMaximum)
+					if maximum := properties["wait_seconds"].(map[string]any)["maximum"]; maximum != maxToolWaitSeconds {
+						t.Fatal("discovery advertises unsafe wait maximum", maximum)
 					}
 				}
 			}
@@ -65,13 +69,20 @@ func TestModelWaitBoundsAndEndpointLimits(t *testing.T) {
 			}
 		})
 	}
-	if toolCallBudget(arguments{reviewSourceWait: 180}) != 195*time.Second {
-		t.Fatal("MCP operation wait lacks bounded bootstrap and response headroom")
+	for _, name := range []string{"wait_for_messages", "review_start", "review_selection_read", "review_request", "review_operation_read", "review_source_refresh", "review_checkpoint_publish", "review_checkpoint_recover"} {
+		args := arguments{messageWaitSeconds: 900, reviewSourceWait: 900}
+		if got := toolCallBudget(name, args); got != 915*time.Second {
+			t.Fatal("quiet wait lacks identity and response headroom", name, got)
+		}
 	}
-	if client.ValidateReviewOperationWait(900) != nil {
-		t.Fatal("adapter cap narrowed CLI operation waits")
+	if got := toolCallBudget("workers_list", arguments{}); got != 15*time.Second {
+		t.Fatal("ordinary call budget changed", got)
 	}
-	if client.ValidateMessageWait("cursor", 100, 60) != nil || client.ValidateReviewSourceWait(60) != nil {
-		t.Fatal("adapter bound narrowed the CLI/typed-client contract")
+	if client.MessageWaitDefaultSeconds != 300 || client.MessageWaitMaxSeconds != 900 || client.ValidateMessageWait("cursor", 100, 900) != nil || client.ValidateReviewSourceWait(900) != nil {
+		t.Fatal("CLI/client wait bounds diverged")
+	}
+	args, err := messageWaitArguments(json.RawMessage(`{"cursor":"cursor"}`))
+	if err != nil || args.messageWaitSeconds != 180 {
+		t.Fatal("inbox default changed", args.messageWaitSeconds, err)
 	}
 }

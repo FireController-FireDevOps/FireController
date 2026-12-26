@@ -81,7 +81,7 @@ describe('current round progress', () => {
     expect(String(fetch.mock.calls[0][0])).toContain('/reviews/rounds/progress?pull_numbers=31');
     expect(fetch.mock.calls[0][1]?.method ?? 'GET').toBe('GET');
     expect(new Headers(fetch.mock.calls[0][1]?.headers).get('X-FC-Operation-Wait')).toBe('5');
-    expect(new Headers(fetch.mock.calls[0][1]?.headers).get('X-FC-Review-Queue-Details')).toBeNull();
+    expect(new Headers(fetch.mock.calls[0][1]?.headers).get('X-FC-Review-Queue-Details')).toBe('v3');
   });
   it('refuses invalid selectors before any network request', async () => {
     const api = await connected();
@@ -96,6 +96,7 @@ describe('current round progress', () => {
     const queued = { ...current, pending_execution: 1, pending_adjudication: 0, queue };
     expect(validRoundProgress(queued, 'hosted')).toBe(true);
     expect(reviewQueueDescription(queue)).toBe('Holding a slot: #6. Ahead in queue: #8, #2.');
+    expect(reviewQueueDescription(queue, 'hosted')).toBe('In review: #6. Ahead in queue: #8, #2.');
     expect(renderToStaticMarkup(<ReviewProgressView value={queued} queued status="3rd in Hosted queue" />)).not.toMatch(
       /review request pending|awaiting review result/u,
     );
@@ -160,6 +161,7 @@ describe('current round progress', () => {
     expect(await api.reviewProgress([31])).toEqual(response);
     for (const invalid of [
       { ...hold, pull_number: 0 },
+      { ...hold, confirmed: false },
       { ...hold, attempt: { ...attempt, channel: 'cli' } },
       { ...hold, attempt: { ...attempt, state: 'failed' } },
     ]) {
@@ -169,6 +171,20 @@ describe('current round progress', () => {
       );
       await expect(api.reviewProgress([31])).rejects.toMatchObject({ code: 'invalid_response' });
     }
+  });
+  it('accepts the project’s Hosted rate limit time and refuses a malformed one', async () => {
+    const api = await connected();
+    const response = { ...result, hosted_cooldown_until: '2026-12-22T08:00:00.5Z' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json(response)),
+    );
+    expect(await api.reviewProgress([31])).toEqual(response);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => json({ ...result, hosted_cooldown_until: 'soon' })),
+    );
+    await expect(api.reviewProgress([31])).rejects.toMatchObject({ code: 'invalid_response' });
   });
   it('retains the ordinary deadline and cancellation without a second request', async () => {
     const api = await connected();
@@ -302,7 +318,7 @@ describe('current round progress', () => {
       expect(html).toContain('Clean streak target met');
       // The streak detail opens on hover, focus or tap.
       expect(html).toContain(
-        `${dry} reviews in a row with no accepted findings. This can end reviews once the minimum is met.`,
+        `${dry} ${dry === 1 ? 'review' : 'reviews'} in a row with no accepted findings. This can end reviews once the minimum is met.`,
       );
       expect(html).not.toMatch(/Clean streak [12]\/1|No reviews remaining|Clean streak met/u);
     }
@@ -460,6 +476,22 @@ describe('current round progress', () => {
 });
 
 describe('pending review stages', () => {
+  it('says a review is queued until it starts', () => {
+    const box = (changes: object, started = false) =>
+      renderToStaticMarkup(
+        <ReviewProgressView
+          value={{ ...current, pending: 1, pending_execution: 1, pending_adjudication: 0, ...changes }}
+          started={started}
+        />,
+      );
+    const queued_since = '2026-12-24T01:40:00Z';
+    expect(box({ queued_since })).toContain('<span>1 queued</span>');
+    expect(box({ queued_since })).not.toContain('awaiting review result');
+    expect(box({ queued_since, pending: 2, pending_execution: 2 })).toContain('2 queued');
+    // Once one has started, the wording stays as it was.
+    expect(box({ queued_since, pending: 2, pending_execution: 2 }, true)).toContain('2 awaiting review result');
+    expect(box({}, true)).toContain('1 awaiting review result');
+  });
   it('distinguishes result collection from completed results awaiting adjudication', () => {
     const awaiting = renderToStaticMarkup(
       <ReviewProgressView value={{ ...current, pending: 1, pending_execution: 0, pending_adjudication: 1 }} />,
@@ -550,7 +582,7 @@ describe('configuration event progress refresh', () => {
     };
     try {
       expect(html).toContain('Behind #4');
-      if (!validMetadataPage(change, 25, 'project_one')) throw new Error('configuration event rejected by browser decoder');
+      if (!validMetadataPage(change, 25)) throw new Error('configuration event rejected by browser decoder');
       await refreshProjectMetadata(client, key, change, new AbortController().signal);
       expect(reads).toBe(1);
       expect(html).toContain('Behind #9');

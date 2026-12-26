@@ -191,3 +191,83 @@ func TestCIWatchWorkflowObservationsUsesSharedProviderDiagnostic(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentCIWatchNamesOpenIncomingRoutesWithoutChangingTheVerdict(t *testing.T) {
+	out := client.AgentCIWatch(client.CIWatchResult{Targets: []client.CIWatchTargetResult{{PullNumber: 7, State: "passed", IncomingRoutesPending: 1, HostedReviewRunning: true}, {PullNumber: 8, State: "passed"}}})
+	if !out.AllTargetsPassed || !strings.Contains(out.Targets[0].IncomingRoutesAction, "1 incoming routed finding is open on PR #7") || out.Targets[1].IncomingRoutesAction != "" || !strings.Contains(out.Targets[0].HostedReviewAction, "Hosted review running on PR #7. Hold pushes") || out.Targets[1].HostedReviewAction != "" {
+		t.Fatalf("%+v", out)
+	}
+}
+
+func TestAgentCIWatchNamesOwnPendingFixesWithoutChangingTheVerdict(t *testing.T) {
+	ev := "review_evidence_" + strings.Repeat("a", 32)
+	out := client.AgentCIWatch(client.CIWatchResult{Targets: []client.CIWatchTargetResult{{PullNumber: 7, State: "passed", OwnPendingFixes: 6, OwnPendingFixItems: []client.OwnFindingRef{{EvidenceID: ev, Finding: 21}}}, {PullNumber: 8, State: "passed"}}})
+	out.Targets[0].OwnUndecidedFindingsAction = client.OwnUndecidedFindingsAction(7, 1, []client.OwnFindingRef{{EvidenceID: ev, Finding: 3}})
+	if !out.AllTargetsPassed || !strings.Contains(out.Targets[0].OwnPendingFixesAction, "6 accepted findings have no fix recorded on PR #7: "+ev+" finding 21 (first 1 listed)") || out.Targets[1].OwnPendingFixesAction != "" || out.Targets[1].OwnUndecidedFindingsAction != "" || !strings.Contains(out.Targets[0].OwnUndecidedFindingsAction, "1 of PR #7's own review finding has no decision yet: "+ev+" finding 3.") {
+		t.Fatalf("%+v", out)
+	}
+}
+
+func TestCIWatchExactJobV4AcknowledgementAndStarted(t *testing.T) {
+	for _, mode := range []string{"started", "ordinary terminal wait", "exact association", "unproven association", "invalid association", "missing echo", "wrong job", "wrong link", "unrequested wake"} {
+		t.Run(mode, func(t *testing.T) {
+			pin, value := ciWorkflowObservationSample()
+			pin.FailureWorkflowIDs = nil
+			pin.MainJob = &client.CIMainJobRequest{WorkflowID: 301, Name: "Build: Smoke", ReturnOnStart: mode != "ordinary terminal wait" && mode != "unrequested wake"}
+			item := &value.Targets[0]
+			item.WorkflowObservations = nil
+			item.MainJob = &client.CIMainJobObservation{WorkflowID: 301, Name: "Build: Smoke", RunID: 72, RunAttempt: 2, RunURL: "https://github.com/owner/repo/actions/runs/72", JobID: 34, Status: "running"}
+			switch mode {
+			case "exact association":
+				item.MainJob.PRAttribution = "exact_pr_comparison"
+			case "unproven association":
+				item.MainJob.PRAttribution = "unproven"
+			case "invalid association":
+				item.MainJob.PRAttribution = "all_jobs_checked"
+			}
+			if mode != "ordinary terminal wait" {
+				value.State = "started"
+				value.TimedOut = false
+			}
+			if mode == "wrong job" {
+				item.MainJob.Name = "Other"
+			}
+			if mode == "wrong link" {
+				item.MainJob.RunURL = "https://github.com/owner/repo/actions/runs/99"
+			}
+			service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/instance" {
+					handshake(w)
+					return
+				}
+				w.Header().Set("X-FC-CI-Watch", "change-v3")
+				if mode != "missing echo" {
+					w.Header().Set("X-FC-CI-Workflow-Details", "4")
+				}
+				var body struct {
+					Targets []client.CIWatchTarget `json:"targets"`
+				}
+				if r.Header.Get("X-FC-CI-Workflow-Details") != "4" || json.NewDecoder(r.Body).Decode(&body) != nil || !reflect.DeepEqual(body.Targets, []client.CIWatchTarget{pin}) {
+					t.Error("lost exact job request")
+				}
+				write(w, http.StatusOK, value)
+			}))
+			defer service.Close()
+			got, err := newClient(t, service).WatchCI(t.Context(), []client.CIWatchTarget{pin}, 0)
+			wantOK := mode == "started" || mode == "ordinary terminal wait" || mode == "exact association" || mode == "unproven association"
+			if (err == nil) != wantOK {
+				t.Fatalf("got %+v, %v; want success=%t", got, err, wantOK)
+			}
+			if wantOK {
+				out := client.AgentCIWatch(got)
+				if out.AllTargetsPassed || out.Targets[0].Phase != "running" || got.Targets[0].State != "pending" {
+					t.Fatal(out)
+				}
+				if diagnostic := out.Targets[0].Diagnostic; diagnostic == nil ||
+					strings.Contains(diagnostic.Explanation, "association with the current PR comparison is unproven") != (mode != "exact association") {
+					t.Fatalf("named job diagnostic lost attribution qualification: %+v", diagnostic)
+				}
+			}
+		})
+	}
+}

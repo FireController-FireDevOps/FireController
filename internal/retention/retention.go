@@ -7,36 +7,49 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
-	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 )
 
 const (
 	DefaultInterval    = 6 * time.Hour
 	DefaultHistory     = 30 * 24 * time.Hour
 	DefaultDiagnostics = 14 * 24 * time.Hour
-	LastPassKey        = "retention:last_pass"
-	BatchRows          = 500
-	batchYield         = 10 * time.Millisecond
-	vacuumBatches      = 4 // At most 8,000 pages per pass; resume on the next pass.
+	// DefaultReviewInternals keeps raw review internals of a closed PR for
+	// ninety days after it closed and the review finished.
+	DefaultReviewInternals = 90 * 24 * time.Hour
+	// JobFiles is how long the pictures and pages on a job stay after it is
+	// completed. See docs/job-files.md.
+	JobFiles    = 30 * 24 * time.Hour
+	LastPassKey = "retention:last_pass"
+	BatchRows   = 500
+	selectRows  = 20 * BatchRows
+	batchYield  = 10 * time.Millisecond
 )
 
 var errPassRecord = errors.New("pass_record_failed")
 
 type Config struct {
-	Interval        time.Duration
-	DryRun          bool
-	ReviewHistory   time.Duration
-	JobHistory      time.Duration
-	Diagnostics     time.Duration
-	PhaseLease      string
+	Interval      time.Duration
+	DryRun        bool
+	ReviewHistory time.Duration
+	JobHistory    time.Duration
+	Receipts      time.Duration
+	Diagnostics   time.Duration
+	// ReviewInternals is how long raw review internals (Hosted observation
+	// rows and their events) of a closed PR are kept; zero uses the default.
 	ReviewInternals time.Duration
-	Captures        func(context.Context, time.Time) (int64, error)
-	Internals       func(context.Context, time.Time, bool) (map[string]int64, error)
+	PhaseLease      string
+	// Internals, when set, deletes raw review internals older than the cutoff
+	// (or, in a dry run, counts them) and returns rows per table.
+	Internals func(ctx context.Context, cutoff time.Time, dryRun bool) (map[string]int64, error)
+	// Captures, when set, removes retained capture files that are no longer
+	// needed. It runs under the same backup phase lease, never in a dry run.
+	Captures func(context.Context, time.Time) (int64, error)
 }
 
 type Report struct {
@@ -49,15 +62,11 @@ type Report struct {
 	// Scheduled operator diagnostics only; the durable five-field report stays stable.
 	HistoryFailurePhase string `json:"-"`
 	HistoryFailureClass string `json:"-"`
-	additionalFailures  []string
 }
 
 func (c Config) Validate() error {
-	if c.Interval < 0 || c.ReviewHistory <= 0 || c.JobHistory <= 0 || c.Diagnostics <= 0 || c.Internals != nil && c.ReviewInternals <= 0 {
+	if c.Interval < 0 || c.ReviewInternals < 0 || c.ReviewHistory <= 0 || c.JobHistory <= 0 || c.Receipts <= 0 || c.Diagnostics <= 0 {
 		return core.Fail("configuration_invalid", "Retention interval must be non-negative and every retention horizon must be positive.", 400)
-	}
-	if c.PhaseLease == "" {
-		return core.Fail("configuration_invalid", "Retention requires a backup phase lease.", 400)
 	}
 	return nil
 }
@@ -85,12 +94,6 @@ func Run(ctx context.Context, store *core.Store, cfg Config, report func(Report)
 	if cfg.Interval == 0 {
 		return nil
 	}
-	if err := cfg.Validate(); err != nil {
-		if failed != nil && ctx.Err() == nil {
-			failed(err)
-		}
-		return nil
-	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -107,14 +110,7 @@ func Run(ctx context.Context, store *core.Store, cfg Config, report func(Report)
 				report(r)
 			}
 			if err != nil && failed != nil {
-				for _, phase := range r.additionalFailures {
-					failed(errors.New(phase))
-				}
-				recordFailed := errors.Is(err, errPassRecord)
-				if report == nil && r.Error != "" && r.Error != errPassRecord.Error() {
-					failed(errors.New(r.Error))
-				}
-				if recordFailed {
+				if errors.Is(err, errPassRecord) {
 					failed(errPassRecord)
 				} else if r.Error == "" {
 					failed(err)
@@ -141,34 +137,61 @@ func RunPass(ctx context.Context, store *core.Store, cfg Config, now time.Time) 
 	defer release()
 	p := &pass{store: store, dryRun: cfg.DryRun, deleted: make(map[string]int64), yield: batchYield}
 	r := Report{StartedAt: stamp(now), DryRun: cfg.DryRun, Deleted: p.deleted}
-	type step struct {
+	steps := []struct {
 		name string
 		run  func() error
+	}{
+		{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
+		{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
+		{"job_files", func() error {
+			return p.delete(ctx, "job_files", "(project_id,job_id) IN (SELECT project_id,id FROM jobs WHERE status='completed' AND "+legacyTime("updated_at")+"<?)", stamp(now.Add(-JobFiles)))
+		}},
+		{"receipts", func() error { return pruneReceipts(ctx, p, now.Add(-cfg.Receipts)) }},
+		{"named_ci_watches", func() error { return p.delete(ctx, "named_ci_watches", "expires_at <= ?", core.ReceiptTimestamp(now)) }},
+		{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
 	}
-	var steps []step
+	capturesFailed := false
 	if !cfg.DryRun && cfg.Captures != nil {
-		steps = append(steps, step{"captures", func() error {
+		steps = append(steps, struct {
+			name string
+			run  func() error
+		}{"hosted_captures", func() error {
 			n, err := cfg.Captures(ctx, now)
-			p.deleted["capture_files"] += n
-			return err
-		}})
-	}
-	if cfg.Internals != nil {
-		steps = append(steps, step{"review_internals", func() error {
-			counts, err := cfg.Internals(ctx, now.Add(-cfg.ReviewInternals), cfg.DryRun)
-			for table, n := range counts {
-				p.deleted[table] += n
+			capturesFailed = err != nil
+			if n > 0 {
+				p.deleted["hosted_capture_files"] += n
 			}
 			return err
 		}})
 	}
-	steps = append(steps,
-		step{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
-		step{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
-		step{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
-	)
+	internals := cfg.ReviewInternals
+	if internals == 0 {
+		internals = DefaultReviewInternals
+	}
+	if cfg.Internals != nil {
+		steps = append(steps, struct {
+			name string
+			run  func() error
+		}{"review_internals", func() error {
+			// Observation rows go only after their capture files; a failed file
+			// pass leaves them for the next pass.
+			if capturesFailed {
+				return nil
+			}
+			counts, err := cfg.Internals(ctx, now.Add(-internals), cfg.DryRun)
+			for table, n := range counts {
+				if n > 0 {
+					p.deleted[table] += n
+				}
+			}
+			return err
+		}})
+	}
 	if !cfg.DryRun {
-		steps = append(steps, step{"incremental_vacuum", func() error { return reclaim(ctx, p, vacuumBatches) }})
+		steps = append(steps, struct {
+			name string
+			run  func() error
+		}{"incremental_vacuum", func() error { return reclaim(ctx, p) }})
 	}
 	var failures []error
 	for _, step := range steps {
@@ -184,8 +207,6 @@ func RunPass(ctx context.Context, store *core.Store, cfg Config, now time.Time) 
 					r.HistoryFailurePhase = failure.phase
 					r.HistoryFailureClass = historyErrorClass(failure.cause)
 				}
-			} else {
-				r.additionalFailures = append(r.additionalFailures, step.name+"_failed")
 			}
 		}
 	}
@@ -221,6 +242,24 @@ type pass struct {
 
 func ident(s string) string { return "\"" + strings.ReplaceAll(s, "\"", "\"\"") + "\"" }
 
+// selectHistoryRowsSQL lists eligible rows for the batches of one read.
+func selectHistoryRowsSQL(table, where string) string {
+	order := "rowid"
+	if membershipTable(table) {
+		// The snapshot_end index already stores the project’s closed
+		// memberships in end_revision,rowid order. Stop at the limit
+		// without sorting every eligible row.
+		order = "end_revision,rowid"
+	}
+	return "SELECT rowid FROM " + ident(table) + " WHERE " + where + " ORDER BY " + order + " LIMIT " + fmt.Sprint(selectRows)
+}
+
+// deleteHistoryRowsSQL deletes the listed rows that are still eligible.
+// NOT INDEXED keeps the outer lookup on the listed row ids.
+func deleteHistoryRowsSQL(table, where string) string {
+	return "DELETE FROM " + ident(table) + " NOT INDEXED WHERE rowid IN (SELECT value FROM json_each(?)) AND (" + where + ")"
+}
+
 func (p *pass) delete(ctx context.Context, table, where string, args ...any) error {
 	if p.dryRun {
 		var count int64
@@ -230,36 +269,59 @@ func (p *pass) delete(ctx context.Context, table, where string, args ...any) err
 		}
 		return err
 	}
-	return p.batches(ctx, func(ctx context.Context, tx *sql.Tx) (int64, error) {
-		res, err := tx.ExecContext(ctx, "DELETE FROM "+ident(table)+" WHERE rowid IN (SELECT rowid FROM "+ident(table)+" WHERE "+where+" ORDER BY rowid LIMIT "+fmt.Sprint(BatchRows)+")", args...)
-		if err != nil {
-			return 0, err
-		}
-		return res.RowsAffected()
-	}, table)
-}
-
-func (p *pass) batches(ctx context.Context, run func(context.Context, *sql.Tx) (int64, error), table string) error {
+	// Finding eligible rows can read a whole table from disk. Do that on a
+	// reader; the single writer only takes each short batch of deletes.
 	for {
-		var n int64
-		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			n, err = run(ctx, tx)
-			return err
-		})
+		rows, err := p.eligible(ctx, table, where, args)
 		if err != nil {
 			return err
 		}
-		if table != "" {
+		for batch := range slices.Chunk(rows, BatchRows) {
+			keys, err := json.Marshal(batch)
+			if err != nil {
+				return err
+			}
+			var n int64
+			err = p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				res, err := tx.ExecContext(ctx, deleteHistoryRowsSQL(table, where), append([]any{string(keys)}, args...)...)
+				if err != nil {
+					return err
+				}
+				n, err = res.RowsAffected()
+				return err
+			})
+			if err != nil {
+				return err
+			}
 			p.deleted[table] += n
+			if err = wait(ctx, p.yield); err != nil {
+				return err
+			}
 		}
-		if n < BatchRows {
+		if len(rows) < selectRows {
 			return nil
 		}
-		if err = wait(ctx, p.yield); err != nil {
+	}
+}
+
+func (p *pass) eligible(ctx context.Context, table, where string, args []any) ([]int64, error) {
+	var out []int64
+	err := p.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, selectHistoryRowsSQL(table, where), args...)
+		if err != nil {
 			return err
 		}
-	}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err = rows.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, id)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 func wait(ctx context.Context, d time.Duration) error {
@@ -274,20 +336,13 @@ func wait(ctx context.Context, d time.Duration) error {
 }
 
 func pruneDiagnostics(ctx context.Context, p *pass, cutoff time.Time) error {
-	return pruneArchiveHistory(ctx, p, "review_selection_decision_history", reviewexec.DecisionHistoryTimeKeySQL+"<(?,?)", cutoff)
+	return p.delete(ctx, "review_selection_decision_history", legacyTime("last_seen_at")+" < ?", stamp(cutoff))
 }
 
-func reclaim(ctx context.Context, p *pass, batches int) error {
-	for batch := 0; batch < batches; batch++ {
+func reclaim(ctx context.Context, p *pass) error {
+	for {
 		var before, after int64
 		err := p.store.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			var mode int
-			if err := tx.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&mode); err != nil {
-				return err
-			}
-			if mode != 2 {
-				return nil
-			}
 			if err := tx.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&before); err != nil {
 				return err
 			}
@@ -314,12 +369,8 @@ func reclaim(ctx context.Context, p *pass, batches int) error {
 		if after >= before {
 			return errors.New("incremental vacuum did not reduce the freelist")
 		}
-		if batch+1 == batches {
-			return nil
-		}
 		if err = wait(ctx, p.yield); err != nil {
 			return err
 		}
 	}
-	return nil
 }

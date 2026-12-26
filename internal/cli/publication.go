@@ -70,7 +70,7 @@ func parsePublication(operation string, args []string) (*publicationInvocation, 
 	}
 	if operation == "prepare" {
 		in.output = values["--output"]
-		if !filepath.IsAbs(in.output) || len(in.output) > 4096 || in.output == in.file {
+		if !filepath.IsAbs(in.output) || len(in.output) > 4096 || filepath.Clean(in.output) == filepath.Clean(in.file) {
 			return nil, false
 		}
 	}

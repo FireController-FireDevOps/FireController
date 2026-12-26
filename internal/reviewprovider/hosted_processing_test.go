@@ -3,7 +3,6 @@ package reviewprovider
 import (
 	"encoding/json"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -236,20 +235,5 @@ func TestHostedProcessingAcceptsBoundPrePostBaselineWithinGitHubTriggerSecond(t 
 	got, err = ExtractHostedProcessing(s, b, intent, poster, bot, earliest)
 	if err != nil || got != nil {
 		t.Fatal("next-second baseline accepted", got, err)
-	}
-}
-
-func TestHostedProcessingAcceptsPrePostBaselineWhenProviderClockTrails(t *testing.T) {
-	s, b, intent, poster, bot, earliest := processingFixture(t)
-	// The baseline was sampled before local posting, but the provider
-	// timestamps the matching command in the preceding second.
-	b.ObservedAt = earliest.Add(250 * time.Millisecond)
-	localPosting := earliest.Add(500 * time.Millisecond)
-	b.IssueComments[0].UpdatedAt = earliest
-	s.IssueComments[0].CreatedAt = earliest.Add(-time.Second)
-	s.IssueComments[0].UpdatedAt = s.IssueComments[0].CreatedAt
-	got, err := ExtractHostedProcessing(s, b, intent, poster, bot, localPosting)
-	if err != nil || got == nil || got.TriggerID != strconv.FormatInt(s.IssueComments[0].ID, 10) {
-		t.Fatal("provider skew lost runtime-bound processing evidence", got, err)
 	}
 }

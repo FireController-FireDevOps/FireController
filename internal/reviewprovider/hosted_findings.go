@@ -28,6 +28,10 @@ type HostedFinding struct {
 var findingMarker = regexp.MustCompile(`^<!-- cr-comment:v1:([a-f0-9]{24}) -->$`)
 var findingOutsideHeader = regexp.MustCompile(`^\*\*⚠️ Outside diff range comments \((0|[1-9][0-9]*)\)\*\*$`)
 var findingAdditionalHeader = regexp.MustCompile(`^<summary>(?:🔇|` + standingPicture + `) Additional comments: (0|[1-9][0-9]*)</summary><blockquote>$`)
+
+// Minor groups retain provider fingerprints and explicit file/item counts.
+var findingMinorHeader = regexp.MustCompile(`^<summary>` + standingPicture + ` Minor comments: (0|[1-9][0-9]*)</summary><blockquote>$`)
+var findingMinorGroup = regexp.MustCompile(`^<summary>([^<>]+): (0|[1-9][0-9]*)</summary><blockquote>$`)
 var findingAdditionalGroup = regexp.MustCompile(`^<summary>([^<>]+)-([1-9][0-9]*)-([1-9][0-9]*): (0|[1-9][0-9]*)</summary><blockquote>$`)
 var findingDuplicateHeader = regexp.MustCompile(`^<summary>♻️ Duplicate comments \((0|[1-9][0-9]*)\)</summary><blockquote>$`)
 var findingGroupHeader = regexp.MustCompile(`^<summary>([^<>]+) \((0|[1-9][0-9]*)\)</summary><blockquote>$`)
@@ -46,29 +50,28 @@ var findingRange = regexp.MustCompile("^`([0-9]+)-([0-9]+)`: (.+)$")
 var findingTitle = regexp.MustCompile("^\\*\\*((?:[^*`\\r\\n]|`[^`\\r\\n]+`)+)\\*\\*$")
 var findingHTML = regexp.MustCompile(`</?(?:details|blockquote)>`)
 var findingPre = regexp.MustCompile(`(?i)</?pre(?:[ \t/>]|$)`)
-var findingTextareaOpen = regexp.MustCompile(`(?i)^<textarea(?:[ \t>]|$)`)
-var findingTextareaClose = regexp.MustCompile(`(?i)</textarea[ \t]*>`)
 var findingQuotedHTML = regexp.MustCompile(`(?i)</?blockquote(?:[ \t][^<>]*)?>`)
-var findingConfirmation = regexp.MustCompile(`^✅ Confirmed as addressed by @[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$`)
+
+// Provider footers close CodeRabbit's generated inline source. Bytes after one
+// are later provider edits, such as "Addressed in commit" acknowledgements.
+const findingCommentFooter = "<!-- This is an auto-generated comment by CodeRabbit -->"
+const findingReplyFooter = "<!-- This is an auto-generated reply by CodeRabbit -->"
 
 type findingLine struct {
 	start, end, next, quote int
 	text                    string
-	hidden                  bool
+	countText               string // Rendered, comment-excluded text for contradictory count refusal only.
+	hidden, footer          bool
+	code                    bool // Hidden as quoted, fenced, indented or preformatted text, not as an HTML comment.
 }
 
 // findingLines interprets quoting without changing source byte offsets. Hidden
 // examples never supply markers, titles, severity or HTML structural boundaries.
 func findingLines(body string) ([]findingLine, bool) {
-	return scanFindingLines(body, false)
-}
-
-func scanFindingLines(body string, architectureSummary bool) ([]findingLine, bool) {
 	var lines []findingLine
 	var fence byte
 	fenceLength, fenceQuote, pre := 0, 0, 0
-	comment, textarea, textareaOpening := false, false, false
-	var textareaQuote byte
+	comment := false
 	for offset := 0; offset < len(body); {
 		end := strings.IndexByte(body[offset:], '\n')
 		next := len(body)
@@ -91,19 +94,14 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 		l := findingLine{start: offset, end: end, next: next, quote: quote, text: strings.TrimSpace(text)}
 		trimmed := strings.TrimLeft(text, " ")
 		indent := len(text) - len(trimmed)
-		if textareaOpening {
-			l.hidden = true
-			if end := findingTextareaTagEnd(trimmed, &textareaQuote); end >= 0 {
-				textareaOpening = false
-				textarea = !findingTextareaClose.MatchString(trimmed[end+1:])
-			}
-		} else if textarea {
-			l.hidden = true
-			textarea = !findingTextareaClose.MatchString(trimmed)
-		} else if quote > 1 {
-			l.hidden = true
+		preText := trimmed
+		if pre == 0 {
+			preText = findingPreStructuralText(trimmed)
+		}
+		if quote > 1 {
+			l.hidden, l.code = true, true
 		} else if fence != 0 {
-			l.hidden = true
+			l.hidden, l.code = true, true
 			n := 0
 			for n < len(trimmed) && trimmed[n] == fence {
 				n++
@@ -112,10 +110,15 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 				fence = 0
 			}
 		} else if indent > 3 || strings.HasPrefix(trimmed, "\t") {
-			l.hidden = true
-		} else if pre > 0 || findingPre.MatchString(trimmed) {
-			l.hidden = true
-			for _, tag := range findingPre.FindAllString(trimmed, -1) {
+			l.hidden, l.code = true, true
+			if pre > 0 {
+				l.countText = submittedCountComment.ReplaceAllString(l.text, "")
+			}
+		} else if pre > 0 || findingPre.MatchString(preText) {
+			l.hidden, l.code = true, true
+			// HTML preformatted text is still rendered; keep it for count refusal.
+			l.countText = submittedCountComment.ReplaceAllString(l.text, "")
+			for _, tag := range findingPre.FindAllString(preText, -1) {
 				if strings.HasPrefix(tag, "</") {
 					if pre > 0 {
 						pre--
@@ -124,21 +127,22 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 					pre++
 				}
 			}
-		} else if !comment && findingTextareaOpen.MatchString(trimmed) {
-			l.hidden = true
-			if end := findingTextareaTagEnd(trimmed, &textareaQuote); end >= 0 {
-				textarea = !findingTextareaClose.MatchString(trimmed[end+1:])
-			} else {
-				textareaOpening = true
-			}
 		} else if comment {
 			l.hidden = true
-			if strings.Contains(trimmed, "-->") {
+			if at := strings.Index(l.text, "-->"); at >= 0 {
 				comment = false
+				l.countText = l.text[at+3:]
 			}
-		} else if strings.Contains(trimmed, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) && !(architectureSummary && (trimmed == architectureStart || trimmed == architectureEnd)) {
+		} else if strings.Contains(preText, "<!--") && !strings.HasPrefix(trimmed, "<!-- cr-comment") && !publicationMarker.MatchString(trimmed) {
+			// A comment opener quoted in inline code is finding text, not a comment.
 			l.hidden = true
-			comment = !strings.Contains(trimmed[strings.Index(trimmed, "<!--")+4:], "-->")
+			comment = !strings.Contains(preText[strings.Index(preText, "<!--")+4:], "-->")
+			if !comment {
+				l.countText = submittedCountComment.ReplaceAllString(l.text, "")
+			} else {
+				l.countText = l.text[:strings.Index(l.text, "<!--")]
+			}
+			l.footer = quote == 0 && (l.text == findingCommentFooter || l.text == findingReplyFooter)
 		} else if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
 			n := 0
 			for n < len(trimmed) && trimmed[n] == trimmed[0] {
@@ -146,39 +150,34 @@ func scanFindingLines(body string, architectureSummary bool) ([]findingLine, boo
 			}
 			if n >= 3 {
 				fence, fenceLength, fenceQuote = trimmed[0], n, quote
-				l.hidden = true
+				l.hidden, l.code = true, true
 			}
+		}
+		if !l.hidden {
+			l.countText = l.text
 		}
 		lines = append(lines, l)
 		offset = next
 	}
-	return lines, fence == 0 && pre == 0 && !comment && !textarea && !textareaOpening
+	return lines, fence == 0 && pre == 0 && !comment
 }
 
-// findingTextareaTagEnd returns the first unquoted opening-tag terminator.
-// Carry the quote across lines when attributes span a line boundary.
-func findingTextareaTagEnd(line string, quote *byte) int {
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if *quote != 0 {
-			if c == *quote {
-				*quote = 0
-			}
-			continue
-		}
-		switch c {
-		case '"', '\'':
-			*quote = c
-		case '>':
-			return i
-		}
-	}
-	return -1
+// hasFindingMarker reports whether a visible line carries a fingerprint
+// comment, readable or damaged. A finding may write about the marker itself:
+// the bare word, or the marker quoted in inline code, is only its text
+// (FireController #226, 22 Dec 2026).
+func hasFindingMarker(text string) bool {
+	return strings.Contains(text, "cr-comment") && findingMarkerComment.MatchString(findingPreStructuralText(text))
 }
+
+var findingMarkerComment = regexp.MustCompile(`<!--.*cr-comment`)
 
 type findingDecoder struct {
-	inventory *HostedFindingInventory
-	seen      map[string]bool
+	inventory     *HostedFindingInventory
+	seen          map[string]bool
+	splitLatestID int64
+	splitRepeated map[string]bool
+	outsideSource map[string]string
 }
 
 func (d *findingDecoder) fail(reason string) {
@@ -204,11 +203,14 @@ func (d *findingDecoder) record(body string, start, end int, f HostedFinding) {
 		return
 	}
 	if d.seen[f.Fingerprint] {
+		if f.Kind == "outside_diff" && f.ReviewID == d.splitLatestID && d.splitRepeated[f.Fingerprint] {
+			return
+		}
 		d.fail("finding_fingerprint_repeated")
 		return
 	}
 	d.seen[f.Fingerprint] = true
-	if f.Kind == "inline" {
+	if f.CommentID != 0 {
 		f.SourceKey = fmt.Sprintf("hosted-comment:%d:%s", f.CommentID, f.Fingerprint)
 	} else {
 		f.SourceKey = fmt.Sprintf("hosted-review:%d:%s:%s", f.ReviewID, f.Kind, f.Fingerprint)
@@ -220,7 +222,7 @@ func (d *findingDecoder) record(body string, start, end int, f HostedFinding) {
 		d.fail("finding_title_limit")
 		return
 	}
-	if end-start > 16<<10 {
+	if end-start > MaxFindingDetailBytes {
 		d.fail("finding_detail_limit")
 		return
 	}
@@ -252,10 +254,8 @@ func findingSeverity(text string) string {
 		return "info"
 	case "Minor":
 		return "low"
-	case "Major":
+	case "Major", "Critical":
 		return "high"
-	case "Critical":
-		return "critical"
 	}
 	return ""
 }
@@ -336,35 +336,11 @@ func findingSourceMetadata(text string) bool {
 	return text == "" || (strings.HasPrefix(text, "_Source: ") || strings.HasPrefix(text, "_Sources: ")) && strings.HasSuffix(text, "_")
 }
 
-// An edited provider acknowledgement is metadata only. Require the complete
-// known wrapper and bounded handle; neither its actor nor its claim creates a
-// local disposition, fix proof or another source finding.
-func findingConfirmationEnd(lines []findingLine, start int) (int, bool) {
-	if lines[start].quote != 0 || lines[start].text != "<!-- This is an auto-generated reply by CodeRabbit -->" {
-		return start, false
-	}
-	i := start + 1
-	for i < len(lines) && lines[i].text == "" {
-		i++
-	}
-	if i >= len(lines) || lines[i].quote != 0 || lines[i].hidden || !findingConfirmation.MatchString(lines[i].text) {
-		return start, false
-	}
-	i++
-	for i < len(lines) && lines[i].text == "" {
-		i++
-	}
-	if i >= len(lines) || lines[i].quote != 0 || lines[i].text != "<!-- This is an auto-generated comment by CodeRabbit -->" {
-		return start, false
-	}
-	return i, true
-}
-
 func findingTags(text string, details, quotes *int) {
 	if !strings.HasPrefix(text, "<") {
 		return
 	}
-	for _, tag := range findingHTML.FindAllString(text, -1) {
+	for _, tag := range findingHTML.FindAllString(findingPreStructuralText(text), -1) {
 		depth := details
 		if strings.Contains(tag, "blockquote") {
 			depth = quotes
@@ -434,6 +410,13 @@ func hostedInlineCountMatches(roots []ReviewComment, declared int) bool {
 	return inventory.Complete && len(inventory.Findings) == declared
 }
 
+func (root ReviewComment) inlineLines() (*int64, *int64) {
+	if root.OriginalStartLine != nil || root.OriginalLine != nil {
+		return root.OriginalStartLine, root.OriginalLine
+	}
+	return root.StartLine, root.Line
+}
+
 func (d *findingDecoder) inline(root ReviewComment) {
 	lines, sound := findingLines(root.Body)
 	if !sound {
@@ -447,18 +430,22 @@ func (d *findingDecoder) inline(root ReviewComment) {
 	blockquotes := 0
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
-		if after && !pending {
-			if end, ok := findingConfirmationEnd(lines, i); ok {
-				i = end
-				start = lines[end].next
-				continue
+		// Inline identity comes from GitHub's structured comment fields and the
+		// provider fingerprints before the footer. Later provider edits are retained
+		// raw but never supply findings; a visible marker there stays unsupported.
+		if after && !pending && l.footer {
+			for _, rest := range lines[i+1:] {
+				if !rest.hidden && hasFindingMarker(rest.text) {
+					d.fail("finding_format_unsupported")
+				}
 			}
+			break
 		}
 		if l.hidden || l.quote != 0 {
 			continue
 		}
-		if findingQuotedHTML.MatchString(l.text) || blockquotes > 0 {
-			for _, tag := range findingQuotedHTML.FindAllString(l.text, -1) {
+		if tags := findingQuotedHTML.FindAllString(findingPreStructuralText(l.text), -1); len(tags) > 0 || blockquotes > 0 {
+			for _, tag := range tags {
 				if strings.HasPrefix(tag, "</") {
 					blockquotes--
 				} else {
@@ -479,7 +466,7 @@ func (d *findingDecoder) inline(root ReviewComment) {
 			// Nested prompts are retained as raw detail, but their examples do not
 			// supply source markers or other authoritative fields.
 			for j := i + 1; j < end; j++ {
-				if !lines[j].hidden && lines[j].quote == 0 && strings.Contains(lines[j].text, "cr-comment") && !findingKnownNested(findingNestedHeader(lines, i, end)) {
+				if !lines[j].hidden && lines[j].quote == 0 && hasFindingMarker(lines[j].text) && !findingKnownNested(findingNestedHeader(lines, i, end)) {
 					d.fail("finding_format_unsupported")
 				}
 			}
@@ -493,13 +480,9 @@ func (d *findingDecoder) inline(root ReviewComment) {
 		if strings.HasPrefix(strings.ToLower(l.text), "<details") {
 			d.fail("finding_format_unsupported")
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			f := HostedFinding{Kind: "inline", ReviewID: root.ReviewID, CommentID: root.ID, Path: root.Path, Side: root.Side}
-			if root.OriginalStartLine != nil || root.OriginalLine != nil {
-				f.StartLine, f.EndLine = root.OriginalStartLine, root.OriginalLine
-			} else {
-				f.StartLine, f.EndLine = root.StartLine, root.Line
-			}
+			f.StartLine, f.EndLine = root.inlineLines()
 			fields.apply(&f)
 			d.add(root.Body, start, l, f)
 			markers++
@@ -565,7 +548,7 @@ func (d *findingDecoder) outsideItem(body string, lines []findingLine, start, en
 		if depth > 1 && strings.HasPrefix(l.text, "<summary>") {
 			knownNested = findingKnownNested(l.text)
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			if depth == 1 && quotes == 1 {
 				if closed {
 					d.fail("finding_format_unsupported")
@@ -576,6 +559,11 @@ func (d *findingDecoder) outsideItem(body string, lines []findingLine, start, en
 				f := HostedFinding{Kind: "outside_diff", ReviewID: reviewID, Path: fields.path, StartLine: fields.start, EndLine: fields.end}
 				fields.apply(&f)
 				d.add(body, lines[start].start, l, f)
+				if d.outsideSource != nil {
+					if match := findingMarker.FindStringSubmatch(l.text); match != nil {
+						d.outsideSource[match[1]] = body[lines[start].start:lines[end].end]
+					}
+				}
 				markers++
 				closed = true
 			} else if !knownNested {
@@ -679,6 +667,10 @@ func (d *findingDecoder) groupedFindings(body string, lines []findingLine, start
 			continue
 		}
 		if depth == 1 && quotes == 0 {
+			if kind == "minor" && l.text != "" && !findingMinorGroup.MatchString(l.text) {
+				d.fail("summary_format_unsupported")
+			}
+
 			if m := findingGroupHeader.FindStringSubmatch(l.text); m != nil && kind == "duplicate" {
 				path = m[1]
 				var ok bool
@@ -690,6 +682,15 @@ func (d *findingDecoder) groupedFindings(body string, lines []findingLine, start
 					path = ""
 				}
 			}
+			if m := findingMinorGroup.FindStringSubmatch(l.text); m != nil && kind == "minor" {
+				path = m[1]
+				var ok bool
+				expected, ok = findingCount(m[2])
+				if !ok || !validRepoPath(path) {
+					d.fail("finding_location_invalid")
+					path = ""
+				}
+			}
 			if m := findingAdditionalGroup.FindStringSubmatch(l.text); m != nil && kind == "additional" {
 				path = m[1]
 				var countOK, rangeOK bool
@@ -698,10 +699,32 @@ func (d *findingDecoder) groupedFindings(body string, lines []findingLine, start
 				if !countOK || !rangeOK || !validRepoPath(path) {
 					d.fail("finding_location_invalid")
 				}
+			} else if m := findingMinorGroup.FindStringSubmatch(l.text); m != nil && kind == "additional" {
+				path = m[1]
+				var ok bool
+				expected, ok = findingCount(m[2])
+				if !ok || !validRepoPath(path) {
+					d.fail("finding_location_invalid")
+				}
+			}
+		}
+		if kind == "minor" && depth == 1 && quotes == 1 && itemStart >= 0 && l.text == "<details>" {
+			p := submittedReviewParser{lines: lines[:end+1], at: i}
+			if p.fencedPrompt(body, true) {
+				i = p.at - 1
+				continue
+			}
+			p.at = i
+			if p.minorScopeNote() {
+				i = p.at - 1
+				continue
 			}
 		}
 		if depth > 1 && strings.HasPrefix(l.text, "<summary>") {
 			knownNested = findingKnownNested(l.text)
+			if kind == "minor" && !knownNested {
+				d.fail("summary_format_unsupported")
+			}
 		}
 		if depth == 1 && quotes == 1 {
 			if kind == "additional" && itemStart >= 0 && strings.HasPrefix(l.text, "</blockquote>") {
@@ -719,13 +742,16 @@ func (d *findingDecoder) groupedFindings(body string, lines []findingLine, start
 				if !ok {
 					d.fail("finding_location_invalid")
 				}
-				if kind == "additional" && (headerStart == nil || headerEnd == nil || a == nil || b == nil || *a < *headerStart || *b > *headerEnd) {
+				if kind == "additional" && (a == nil || b == nil || headerStart != nil && headerEnd != nil && (*a < *headerStart || *b > *headerEnd)) {
 					d.fail("finding_location_invalid")
 				}
 				fields = findingFields{path: path, start: a, end: b}
-				fields.metadata(m[3])
+				validMetadata, explicitSeverity := fields.metadata(m[3])
+				if kind == "minor" && (!validMetadata || !explicitSeverity) {
+					d.fail("finding_format_unsupported")
+				}
 				itemStart = l.start
-			} else if strings.Contains(l.text, "cr-comment") {
+			} else if hasFindingMarker(l.text) {
 				if kind == "additional" {
 					if !findingMarker.MatchString(l.text) || itemStart < 0 {
 						d.fail("finding_fingerprint_invalid")
@@ -749,7 +775,7 @@ func (d *findingDecoder) groupedFindings(body string, lines []findingLine, start
 			} else if !findingSourceMetadata(l.text) && !strings.HasPrefix(l.text, "</") {
 				d.fail("finding_trailer_unsupported")
 			}
-		} else if strings.Contains(l.text, "cr-comment") && !knownNested {
+		} else if hasFindingMarker(l.text) && !knownNested {
 			d.fail("finding_format_unsupported")
 		}
 		findingTags(l.text, &depth, &quotes)
@@ -840,7 +866,7 @@ func (d *findingDecoder) followupOutside(body string, lines []findingLine, start
 				d.fail("finding_format_unsupported")
 			}
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			if depth == 1 && quotes == 1 && !closed && metadata && title && fields.path != "" && summaryTitle == fields.title && !fields.severityConflict {
 				finding := HostedFinding{Kind: "outside_diff", ReviewID: review.ID, Path: fields.path, StartLine: fields.start, EndLine: fields.end}
 				fields.apply(&finding)
@@ -900,39 +926,73 @@ func (d *findingDecoder) followupOutside(body string, lines []findingLine, start
 	}
 }
 
+// summary decodes one review body. Known CodeRabbit layouts get the strict
+// decoder. When that decoder rejects the layout, the body falls back to its
+// fingerprint markers: every visible cr-comment marker must become one finding
+// with a file and line range, and text without markers is ignored. A
+// recognised category count still has to match its items. A layout change
+// therefore never makes an import incomplete by itself; only a marked finding
+// that cannot be read, or a known count that disagrees, does.
 func (d *findingDecoder) summary(review HostedReview, selected bool) {
-	// Eligible reviews without a batch marker can still carry findings.
-	// This is only a cheap probe; the architecture parser establishes scope.
-	hasArchitecture := strings.Contains(review.Body, "### Architecture review") ||
-		strings.Contains(review.Body, "actionable-architecture-row")
-	if !selected && !hasArchitecture && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
+	if !selected && !strings.Contains(review.Body, "cr-comment") && !strings.Contains(review.Body, "Outside diff range comments") && !strings.Contains(review.Body, "Duplicate comments") && !strings.Contains(review.Body, "Additional comments") {
 		return
 	}
-	lines, sound := scanFindingLines(review.Body, true)
+	// Something unreadable elsewhere in the review, such as in one inline
+	// comment, keeps the import incomplete but never costs this body its own
+	// second reading.
+	if complete, reason := d.inventory.Complete, d.inventory.Reason; !complete {
+		d.inventory.Complete, d.inventory.Reason = true, ""
+		defer func() { d.inventory.Complete, d.inventory.Reason = false, reason }()
+	}
+	found := len(d.inventory.Findings)
+	seen := make(map[string]bool, len(d.seen))
+	for key, value := range d.seen {
+		seen[key] = value
+	}
+	d.strictSummary(review, selected)
+	if d.inventory.Complete || !findingLayoutReason[d.inventory.Reason] {
+		return
+	}
+	// Retry from the pre-summary state. If the marker reading also fails,
+	// keep the strict result: its reason and pieces say more.
+	strict, strictSeen := *d.inventory, d.seen
+	d.inventory.Complete, d.inventory.Reason = true, ""
+	d.inventory.Findings = append([]HostedFinding(nil), strict.Findings[:found]...)
+	d.seen = seen
+	d.markedSummary(review)
+	if !d.inventory.Complete {
+		*d.inventory, d.seen = strict, strictSeen
+	}
+}
+
+// Reasons that only say the strict decoder did not recognise the layout.
+var findingLayoutReason = map[string]bool{
+	"summary_format_unsupported":  true,
+	"finding_format_unsupported":  true,
+	"finding_trailer_unsupported": true,
+	"finding_count_mismatch":      true,
+	"finding_location_invalid":    true,
+}
+
+func (d *findingDecoder) strictSummary(review HostedReview, selected bool) {
+	lines, sound := findingLines(review.Body)
 	if !sound {
 		d.fail("summary_format_unsupported")
 	}
-	if selected || hasArchitecture {
-		rows, header, ok := readArchitectureRows(review.Body, lines)
-		if !ok {
-			d.fail("architecture_format_unsupported")
-			return
-		}
-		if header >= 0 {
-			lines[header].hidden = true
-		}
-		for _, row := range rows {
-			d.addArchitecture(row, review.ID)
-			for i := row.start; i <= row.end; i++ {
-				lines[i].hidden = true
-			}
-		}
-	}
 	followup, followupItems := false, 0
 	currentPrompt, headingClose := false, -1
+	marker, marked, malformed := publicationBatchMarker(review.Body)
+	continuation := selected && marked && !malformed && marker.ordinal > 1
+	visible := 0
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
 		if l.hidden || l.text == "" {
+			continue
+		}
+		visible++
+		// Only an attributed continuation batch may carry this exact leading
+		// decoration. It supplies no finding, count, or publication authority.
+		if continuation && visible == 1 && l.quote == 0 && l.text == "**Review continued from previous batch...**" {
 			continue
 		}
 		if selected && l.quote == 0 {
@@ -969,6 +1029,13 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 				followupItems++
 			} else if findingDuplicateHeader.MatchString(header) {
 				d.groupedSummary(review.Body, lines, i, end, review.ID, "duplicate", findingDuplicateHeader)
+			} else if findingMinorHeader.MatchString(header) {
+				projected, ok := findingAdditionalLayout(lines, i, end)
+				if !ok {
+					d.fail("summary_format_unsupported")
+				} else {
+					d.groupedSummary(review.Body, projected, i, end, review.ID, "minor", findingMinorHeader)
+				}
 			} else if findingAdditionalHeader.MatchString(header) {
 				projected, ok := findingAdditionalLayout(lines, i, end)
 				if !ok {
@@ -982,16 +1049,20 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 					d.reviewInfoCoverage(review.Body, lines, i, end)
 				}
 				known := header == "<summary>🤖 Prompt to fix review comments</summary>" || findingPromptIcon.MatchString(header) || reviewInfo
-				if selected && currentSubmittedPrompt.MatchString(header) {
+				if selected && !known {
 					p := submittedReviewParser{lines: lines, at: i}
-					known = !currentPrompt && p.currentPrompt(review.Body) && p.at == end+1 && p.take("<h6>", false)
-					currentPrompt = currentPrompt || known
+					if !currentPrompt && p.fencedPrompt(review.Body, false) && p.at == end+1 {
+						p.next()
+						_, _, headedInfo := currentReviewInfoHeading(lines, p.at)
+						known = headedInfo || p.take("---", false) && p.block("ℹ️ Review info")
+						currentPrompt = known
+					}
 				}
 				if !known && selected {
 					d.fail("summary_format_unsupported")
 				}
 				for j := i + 1; j < end; j++ {
-					if !lines[j].hidden && strings.Contains(lines[j].text, "cr-comment") {
+					if !lines[j].hidden && hasFindingMarker(lines[j].text) {
 						d.fail("finding_format_unsupported")
 					}
 				}
@@ -999,7 +1070,7 @@ func (d *findingDecoder) summary(review HostedReview, selected bool) {
 			i = end
 			continue
 		}
-		if strings.Contains(l.text, "cr-comment") {
+		if hasFindingMarker(l.text) {
 			d.fail("finding_format_unsupported")
 			continue
 		}
@@ -1044,7 +1115,7 @@ func publicationSummaryOnly(publication HostedPublication) bool {
 		return false
 	}
 	for _, finding := range inventory.Findings {
-		if finding.Kind != "outside_diff" && finding.Kind != "additional" && finding.Kind != architectureKind {
+		if finding.Kind != "outside_diff" && finding.Kind != "additional" {
 			return false
 		}
 	}
@@ -1098,6 +1169,37 @@ func ExtractHostedFindings(snapshot HostedPublicationSnapshot, intent HostedTrig
 	return decodeHostedFindings(publication), nil
 }
 
+// ExtractHostedFindingsWithCheck proves a markerless submitted review finished
+// from CodeRabbit's own finished check run on the exact head, which replaces
+// the "Full review finished" reply CodeRabbit no longer posts. Every other
+// attribution, run, coverage and root check of the submitted-review path stays.
+// Use it only after the strict decoders reported publication_not_proven.
+func ExtractHostedFindingsWithCheck(snapshot HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time, check HostedProviderCheck) (HostedFindingInventory, error) {
+	publication, err := ResolveHostedPublication(snapshot, intent, postingActor, providerActor, earliestPosting)
+	if err != nil {
+		return HostedFindingInventory{Publication: publication, Findings: []HostedFinding{}, Reason: "publication_unavailable"}, err
+	}
+	if publication.State == "active" && publication.Reason == "publication_not_proven" && publication.Trigger.State == "adopted" {
+		closing := publicationClosingTime(snapshot, publication.Trigger, postingActor, providerActor)
+		if submitted, proven := resolveSubmittedReviewBound(snapshot, publication, intent, providerActor, closing, nil, &check); proven {
+			publication = submitted
+		}
+	}
+	return decodeHostedFindings(publication), nil
+}
+
+// ExtractHostedFindingsLenient keeps every attribution check and the strict
+// clean-review proof, but imports the findings it can read when CodeRabbit's
+// counts, lists or item layout disagree, naming each gap as a coverage limit.
+// Use it only after the strict decoders could not complete the inventory.
+func ExtractHostedFindingsLenient(snapshot HostedPublicationSnapshot, intent HostedTriggerIntent, postingActor, providerActor Author, earliestPosting time.Time) (HostedFindingInventory, error) {
+	publication, err := resolveHostedPublication(snapshot, intent, postingActor, providerActor, earliestPosting, true)
+	if err != nil {
+		return HostedFindingInventory{Publication: publication, Findings: []HostedFinding{}, Reason: "publication_unavailable"}, err
+	}
+	return decodeHostedFindings(publication), nil
+}
+
 // decodeHostedFindings shares only inventory decoding; callers establish source
 // attribution independently. It performs no request/attempt or coverage action.
 func decodeHostedFindings(publication HostedPublication) HostedFindingInventory {
@@ -1109,10 +1211,22 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 	if publication.StandingZero != nil {
 		result.Complete = validStandingZero(publication.StandingZero) && len(publication.Batches) == 0 && len(publication.Roots) == 0 && len(publication.EligibleReviews) == 0
 		result.Reason = "standing_zero_inventory_attributed"
+		if result.Complete {
+			// The standing result is zero findings in the diff; architecture
+			// findings are PR-level and listed in its own section.
+			decoder := findingDecoder{inventory: &result, seen: map[string]bool{}}
+			for _, item := range publication.StandingZero.Architecture {
+				decoder.recordArchitecture(item, 0, publication.StandingZero.Summary.ID)
+			}
+		}
 		return result
 	}
 	result.Complete = true
 	decoder := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	if publication.SubmittedReview != nil && len(publication.Batches) == 2 {
+		decoder.splitLatestID = publication.Batches[1].ID
+		decoder.splitRepeated = publication.SubmittedReview.repeatedOutside
+	}
 	for _, root := range publication.Roots {
 		decoder.inline(root)
 	}
@@ -1121,10 +1235,167 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 		selected[batch.ID] = true
 	}
 	for _, review := range publication.EligibleReviews {
+		if publication.preMergeReviewed && selected[review.ID] {
+			decoder.preMergeChecks(review)
+			continue
+		}
 		decoder.summary(review, selected[review.ID])
+		if selected[review.ID] {
+			decoder.architecture(review)
+		}
+	}
+	missing, read, limits := hostedListedMissing(result), len(result.Findings), result.CoverageLimits
+	partly := publication.lenient && !result.Complete && !findingSizeLimitReason[result.Reason]
+	if partly || result.Complete && (missing > 0 || publication.unconfirmed) {
+		// Raw text never shows that nothing is missing: its own warning holds
+		// the merge until an agent has compared the import with the review.
+		if agrees := decoder.recoverUnread(publication); !agrees && (read == 0 || publication.unconfirmed) {
+			// With nothing else read, and a list that disagrees, the review
+			// stays unread, with its raw comments kept for an agent.
+			result.Findings, result.CoverageLimits = result.Findings[:read], limits
+			if publication.unconfirmed {
+				result.Findings, result.Complete, result.Reason = []HostedFinding{}, false, "invalid_actionable_count"
+				result.Publication.State, result.Publication.Reason = "ambiguous", "invalid_actionable_count"
+				return result
+			}
+		}
+	}
+	for _, warning := range publication.Warnings {
+		decoder.addCoverageLimit(warning)
+	}
+	// A part FireController could not read, or a count that disagrees, does not
+	// discard the findings it did read: they import with a warning on the card.
+	// Size limits and an empty result (a clean claim) stay strict.
+	if partly && len(result.Findings) > 0 {
+		decoder.addCoverageLimit("FireController could not read part of this CodeRabbit review (" + result.Reason + "); it imported the findings it could read. " + HostedFindingsMissing)
+		result.Complete = true
 	}
 	if result.Complete {
 		result.Reason = "finding_inventory_complete"
+		if missing := hostedListedMissing(result); missing > 0 {
+			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review lists %d more findings than FireController could read. "+HostedFindingsMissing, missing))
+		}
+		if rows := decoder.unreadSeverityRows(publication); rows > 0 {
+			decoder.addCoverageLimit(fmt.Sprintf("CodeRabbit's review has %d list rows with a severity that FireController could not read. "+HostedFindingsMissing, rows))
+		}
 	}
 	return result
+}
+
+// HostedFindingsMissing ends every warning that findings may be missing from an
+// import. Such a review alerts the operators and holds its PR's merge until an
+// agent settles it.
+const HostedFindingsMissing = "Check the PR on GitHub for any finding missing here."
+
+var hostedListedGroup = regexp.MustCompile(`^<summary>&nbsp;&nbsp;<sub><picture>[^\n]*</picture></sub> · ([1-9][0-9]{0,2})</summary>(?:<blockquote>)?$`)
+
+// hostedListedMissing counts the findings that the actionable layout's lists
+// declare, whatever their label or age, and the import does not hold. A section in a
+// layout the reader does not know therefore shows on the review instead of
+// disappearing (61 findings in 11 reviews had, found 22 Dec 2026).
+func hostedListedMissing(inventory HostedFindingInventory) int {
+	// A split review lists everything in one batch and posts the inline
+	// comments across them, so the batches count together.
+	listed, inline, batches := 0, 0, map[int64]bool{}
+	for _, batch := range inventory.Publication.Batches {
+		batches[batch.ID] = true
+		if !strings.Contains(batch.Body, hostedActionableLayoutMarker) {
+			continue
+		}
+		lines, _ := findingLines(batch.Body)
+		for _, l := range lines {
+			if !l.code && l.quote == 0 {
+				inline += strings.Count(findingPreStructuralText(l.text), "<!-- actionable-inline:")
+			}
+			if !l.hidden {
+				listed += hostedAnyListedCount(l)
+			}
+		}
+	}
+	// The lists name inline and body findings alike. They are
+	// counted apart too, so an unlisted comment never hides an unread item.
+	body := listed - inline
+	for _, f := range inventory.Findings {
+		if !batches[f.ReviewID] {
+			continue
+		}
+		listed--
+		if f.CommentID != 0 && f.Kind != architectureFindingKind {
+			inline--
+		} else {
+			body--
+		}
+	}
+	return max(0, listed, inline, body)
+}
+
+// hostedListedCount is the number of findings one group heading declares.
+func hostedListedCount(l findingLine) int {
+	if l.quote != 0 {
+		return 0
+	}
+	if m := hostedListedGroup.FindStringSubmatch(l.text); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return n
+	}
+	if singletonArchitectureSummary.MatchString(l.text) && !inlineArchitectureContext.MatchString(l.text) {
+		return 1 // One architecture finding, titled instead of counted.
+	}
+	return 0
+}
+
+var findingSizeLimitReason = map[string]bool{
+	"finding_title_limit":     true,
+	"finding_detail_limit":    true,
+	"finding_inventory_limit": true,
+}
+
+// Inline code is literal text, not HTML. This projection is used only to find
+// tags, comments and fingerprint markers: original lines, finding offsets and count evidence stay intact.
+// Unmatched delimiters remain untouched rather than hiding unproven structure.
+func findingPreStructuralText(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if text[i] != '`' {
+			out.WriteByte(text[i])
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && text[i] == '`' {
+			i++
+		}
+		width := i - start
+		// Backslash-escaped delimiters are literal, not a proven code-span boundary.
+		slashes := 0
+		for k := start - 1; k >= 0 && text[k] == '\\'; k-- {
+			slashes++
+		}
+		if slashes%2 != 0 {
+			out.WriteString(text[start:i])
+			continue
+		}
+		end := -1
+		for j := i; j < len(text); {
+			if text[j] != '`' {
+				j++
+				continue
+			}
+			a := j
+			for j < len(text) && text[j] == '`' {
+				j++
+			}
+			if j-a == width {
+				end = j
+				break
+			}
+		}
+		if end < 0 {
+			out.WriteString(text[start:])
+			break
+		}
+		out.WriteByte(' ')
+		i = end
+	}
+	return out.String()
 }

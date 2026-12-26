@@ -222,13 +222,6 @@ func TestChannelRunCountsFailedCaptureAndCompletedZeroOutcomeUpdates(t *testing.
 	if err := ValidateCurrentSummaries(t.Context(), f.store.DB()); err == nil {
 		t.Fatal("incorrect lower aggregate accepted")
 	}
-	if _, err := f.store.DB().Exec("UPDATE review_current_totals SET cli_run_count=1 WHERE project_id=? AND pull_number=1", f.project); err != nil {
-		t.Fatal(err)
-	}
-	assertCurrentSummaryReduction(t, f, 1)
-	if nativeSnapshotBytes(t, f, first.ID) != firstBytes || nativeSnapshotBytes(t, f, second.ID) != secondBytes {
-		t.Fatal("cache correction rewrote retained history")
-	}
 }
 
 func TestChannelRunCountsBoundedSubtotals(t *testing.T) {

@@ -9,22 +9,6 @@ import (
 
 const externalHostedSource = "github-hosted-observer"
 
-// ExternalHostedSchemaSQL is the schema-eleven automatic-discovery boundary.
-// Frontiers survive current membership removal and never advance automatically.
-func ExternalHostedSchemaSQL() []string {
-	return []string{
-		`CREATE TABLE review_hosted_discovery_state (
- project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
- repository_id INTEGER NOT NULL CHECK(repository_id>0),
- pull_number INTEGER NOT NULL CHECK(pull_number>0 AND pull_number<=2147483647),
- cutoff_at TEXT NOT NULL,
- initialized_at TEXT NOT NULL,
- PRIMARY KEY(project_id,pull_number)
-);`,
-		`CREATE INDEX review_run_versions_external_source ON review_run_versions(project_id,source_run_id);`,
-	}
-}
-
 func externalHostedVisible(ctx context.Context, tx *sql.Tx, project string, repositoryID, number int64) (bool, error) {
 	if !validText(project, 128, true) || repositoryID <= 0 || number < 1 || number > 2147483647 {
 		return false, validationError("Use a bound external hosted project, repository and pull.")
@@ -69,6 +53,15 @@ func readExternalHostedFrontier(ctx context.Context, q HistoryQuery, project str
 		return "", transferConflict("The retained hosted discovery frontier belongs to another repository.")
 	}
 	return cut, nil
+}
+
+// ExternalHostedFrontierReady checks a retained frontier in the reader pool.
+func ExternalHostedFrontierReady(ctx context.Context, tx *sql.Tx, project string, repositoryID, number int64) (bool, error) {
+	_, err := readExternalHostedFrontier(ctx, tx, project, repositoryID, number)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // InitializeExternalHostedFrontier must commit before provider collection. It

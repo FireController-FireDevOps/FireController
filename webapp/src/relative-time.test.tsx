@@ -1,6 +1,7 @@
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RelativeTime, relativeAge } from './relative-time';
+import { RelativeTime, UpcomingTime, exactTime, relativeAge, relativeMoment } from './relative-time';
 const now = Date.parse('2026-10-19T08:00:00Z');
 describe('relative review ages', () => {
   it('uses a valid HTML instant for retained spellings and no time element for invalid dates', () => {
@@ -20,6 +21,16 @@ describe('relative review ages', () => {
       /^<span title="Decided: [^"]+">[^<]+<\/span>$/u,
     );
   });
+  it('says how long until a coming time, with the exact time on hover', () => {
+    expect(relativeMoment(Date.parse('2026-10-19T08:15:30Z'), now)).toBe('in 16m');
+    expect(relativeMoment(Date.parse('2026-10-19T09:20:00Z'), now)).toBe('in 1h 20m');
+    expect(relativeMoment(Date.parse('2026-10-19T07:57:00Z'), now)).toBe('3m ago');
+    const value = '2099-01-01T00:00:00Z';
+    expect(renderToStaticMarkup(<UpcomingTime value={value} />)).toMatch(
+      /^<time dateTime="2099-01-01T00:00:00Z" title="[^"]+">in \d+d \d+h<\/time>$/u,
+    );
+    expect(exactTime(Date.parse(value))).toBe(new Date(value).toLocaleString());
+  });
   it('distinguishes unknown, future, recent and older dates', () => {
     expect(relativeAge('', now)).toBe('Date unknown');
     expect(relativeAge('2026-10-19T08:01:00Z', now)).toBe('Future date');
@@ -30,4 +41,29 @@ describe('relative review ages', () => {
     expect(relativeAge('2026-10-19T06:30:00Z', now)).toBe('1h 30m ago');
     expect(relativeAge('2026-10-17T07:00:00Z', now)).toBe('2d 1h ago');
   });
+});
+
+// Behaviour B05: pages show ages through this module. A new place that writes a
+// date or clock time itself fails here; show an age and put the exact time in `title`.
+it('keeps every other page from writing its own clock times', () => {
+  const folder = new URL('./', import.meta.url);
+  const writes = /toLocale(?:Date|Time)String|DateTimeFormat|new Date\([^)]*\)\.to(?:Locale|UTC)?String/gu;
+  const found = readdirSync(folder)
+    .filter((name) => /\.tsx?$/u.test(name) && !/\.test/u.test(name) && name !== 'relative-time.tsx')
+    .flatMap(
+      (name) =>
+        readFileSync(new URL(name, folder), 'utf8')
+          .match(writes)
+          ?.map(() => name) ?? [],
+    );
+  expect(found.sort()).toEqual([
+    'changes-page.tsx', // day headings, no clock time
+    'changes-page.tsx', // the day an undated change happened by, no clock time
+    'oauth.tsx', // hover text only, checked below
+    'project-landing.tsx', // the day a week on the chart starts, no clock time
+    'project-landing.tsx', // the month of the first merge
+    'public-reviews.tsx', // hover text and its spoken label
+  ]);
+  const oauth = readFileSync(new URL('oauth.tsx', folder), 'utf8');
+  expect(oauth.match(/\bwhen\(/gu)).toHaveLength(1 + (oauth.match(/title=\{when\(/gu)?.length ?? 0));
 });

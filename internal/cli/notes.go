@@ -11,8 +11,8 @@ import (
 )
 
 type noteInvocation struct {
-	argumentDiagnostic     *diagnostic
 	operation, id, key     string
+	argumentDiagnostic     *diagnostic
 	revision               int64
 	create                 client.CreateNoteRequest
 	update                 client.UpdateNoteRequest
@@ -208,9 +208,9 @@ func parseNotes(operation string, args []string) (*noteInvocation, bool) {
 		}
 	}
 	if file {
-		value, ok, failure := readPrivateTextFileArgument(values["--body-file"], 16<<10, "--body-file")
+		value, ok, diagnostic := readPrivateTextFileArgument(values["--body-file"], 16<<10, "--body-file")
 		if !ok {
-			n.argumentDiagnostic = failure
+			n.argumentDiagnostic = diagnostic
 			return n, false
 		}
 		if operation == "add" {

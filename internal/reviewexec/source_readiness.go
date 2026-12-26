@@ -34,6 +34,7 @@ type SourceReviewStateSummary struct {
 }
 
 type SourceReadinessAssessment struct {
+	UnassignedRoutesPending  int64                     `json:"unassigned_routes_pending,omitempty"`
 	SourceObligationsPending int64                     `json:"source_obligations_pending,omitempty"`
 	ProjectID                string                    `json:"project_id"`
 	RefreshID                string                    `json:"refresh_id"`
@@ -50,6 +51,9 @@ type SourceReadinessAssessment struct {
 	ReviewState              SourceReviewStateSummary  `json:"review_state"`
 	IncomingRoutesPending    int64                     `json:"incoming_routes_pending,omitempty"`
 	IncomingRoutesCapacity   bool                      `json:"incoming_routes_capacity,omitempty"`
+	// Why the required merge gate check has not passed. Opt-in: X-FC-Merge-Gate-Hold.
+	MergeGateHold string `json:"merge_gate_hold,omitempty"`
+	gateUnsettled bool
 }
 
 type sourceReviewReader interface {
@@ -217,6 +221,11 @@ func (e *Engine) ReadSourceReadiness(ctx context.Context, scope core.Scope, numb
 			return refreshStorageError()
 		}
 		out = SourceReadinessAssessment{ProjectID: scope.ProjectID, RefreshID: r.ID, Source: "observed_comparison", SourceObservedAt: r.Observation.ObservedAt, EvaluatedAt: stamp(), Target: *r.Observation, State: "held", Reasons: []string{}, Channels: []PolicyAssessmentChannel{}, CI: *r.CI, ReviewState: *r.ReviewState}
+		if r.ciObservation != nil {
+			out.gateUnsettled = slices.ContainsFunc(r.ciObservation.Assessment.Checks, func(c reviewprovider.RequiredCIAssessmentCheck) bool {
+				return gateUnsettled(c.Context, c.State)
+			})
+		}
 		revision, reason, err := e.assessmentSourceBinding(ctx, tx, r)
 		if err != nil {
 			return err
@@ -261,6 +270,15 @@ func (e *Engine) ReadSourceReadiness(ctx context.Context, scope core.Scope, numb
 			}
 			return nil
 		}
+		out.UnassignedRoutesPending, err = pendingUnassignedSourceRoutes(ctx, tx, scope.ProjectID, number)
+		if err != nil {
+			return err
+		}
+		carriedUnassigned, err := unassignedCarriedRouteCount(ctx, tx, scope.ProjectID, number)
+		if err != nil {
+			return err
+		}
+		out.UnassignedRoutesPending += carriedUnassigned
 		out.IncomingRoutesPending, out.IncomingRoutesCapacity, err = incomingRoutePolicyFacts(ctx, tx, scope.ProjectID, number)
 		if err != nil {
 			return err
@@ -270,10 +288,10 @@ func (e *Engine) ReadSourceReadiness(ctx context.Context, scope core.Scope, numb
 		} else if out.IncomingRoutesPending > 0 {
 			out.Reasons = append(out.Reasons, "routed_findings_pending")
 		}
-		missing, pending, roundsPending := false, false, false
 		if out.SourceObligationsPending > 0 {
 			out.Reasons = append(out.Reasons, "source_obligations_pending")
 		}
+		missing, pending, roundsPending := false, false, false
 		for _, channel := range policy.Policy.RequiredChannels {
 			state, err := channelProgress(ctx, tx, scope.ProjectID, r.repositoryID, number, channel)
 			if err != nil {
@@ -289,6 +307,13 @@ func (e *Engine) ReadSourceReadiness(ctx context.Context, scope core.Scope, numb
 		}
 		if pending {
 			out.Reasons = append(out.Reasons, "review_evidence_pending")
+		}
+		partly, err := hostedPartlyReadExists(ctx, tx, scope.ProjectID, number)
+		if err != nil {
+			return err
+		}
+		if partly {
+			out.Reasons = append(out.Reasons, HostedFindingsMissingReason)
 		}
 		if roundsPending {
 			out.Reasons = append(out.Reasons, "review_rounds_pending")

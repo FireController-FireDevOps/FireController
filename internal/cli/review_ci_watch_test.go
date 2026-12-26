@@ -36,7 +36,7 @@ func TestCIWatchCLIExactTargetsAndLocalHelp(t *testing.T) {
 func TestCIWatchHelpDocumentationAndBoundLauncher(t *testing.T) {
 	for _, operation := range []string{"ci-wait", "operations", "operation", "start", "run-read"} {
 		var out, diag bytes.Buffer
-		if emitOperationHelp(operation, &out, &diag) != ExitSuccess {
+		if RunContext(t.Context(), []string{"--profiles-file", "/unavailable", "reviews", operation, "--help"}, nil, &out, &diag) != ExitSuccess {
 			t.Fatal(diag.String())
 		}
 		var help struct{ Usage, Documentation string }
@@ -44,11 +44,60 @@ func TestCIWatchHelpDocumentationAndBoundLauncher(t *testing.T) {
 			t.Fatal(out.String())
 		}
 		want := "docs/review-operations.md"
-		if operation == "ci-wait" {
+		switch operation {
+		case "ci-wait":
 			want = "docs/ci-wait.md"
+		case "operation":
+			want = "docs/review-execution.md"
+		case "start", "run-read":
+			want = "docs/review-round-controls.md"
 		}
 		if help.Documentation != want || !strings.HasPrefix(help.Usage, "<bound launcher> reviews ") {
 			t.Fatal(help)
 		}
+	}
+}
+func TestCIWatchPRNumberSyntax(t *testing.T) {
+	for _, args := range [][]string{{"42"}, {"--pr", "42"}, {"--target", "42"}} {
+		call, ok := parseCIWatch(args)
+		if !ok || len(call.targets) != 1 || call.targets[0].PullNumber != 42 || call.targets[0].HeadSHA != "" {
+			t.Fatalf("%v: %#v %v", args, call, ok)
+		}
+	}
+	for _, args := range [][]string{{"42", "--after-observation", "42:" + strings.Repeat("a", 64)}, {"--target", "42:"}, {"--target", "42::" + strings.Repeat("a", 40)}, {"--pr", "42:" + strings.Repeat("a", 40)}} {
+		if _, ok := parseCIWatch(args); ok {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
+func TestCIWatchExactMainJobFlags(t *testing.T) {
+	got, ok := parseCIWatch([]string{"42", "--return-on-start", "42", "--main-job", "42:17:Build: smoke"})
+	if !ok || got.targets[0].MainJob == nil || got.targets[0].MainJob.Name != "Build: smoke" ||
+		got.targets[0].MainJob.WorkflowID != 17 || !got.targets[0].MainJob.ReturnOnStart {
+		t.Fatal(got, ok)
+	}
+	for _, args := range [][]string{
+		{"42", "--return-on-start", "42"},
+		{"42", "--main-job", "43:17:Build"},
+		{"42", "--main-job", "42:17:   "},
+		{"42", "--main-job", "42:17:Build", "--main-job", "42:18:Smoke"},
+	} {
+		if _, ok := parseCIWatch(args); ok {
+			t.Fatal(args)
+		}
+	}
+}
+
+func TestCIWatchSuccessNoticeOptOut(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	if got, ok := parseCIWatch([]string{"--target", "2:" + head}); !ok || got.noSuccessNotice {
+		t.Fatal("success notice must be on by default")
+	}
+	if got, ok := parseCIWatch([]string{"--no-success-notice", "--target", "2:" + head}); !ok || !got.noSuccessNotice {
+		t.Fatal("--no-success-notice not honored")
+	}
+	if _, ok := parseCIWatch([]string{"--no-success-notice", "--no-success-notice", "--target", "2:" + head}); ok {
+		t.Fatal("a repeated opt-out must be refused")
 	}
 }

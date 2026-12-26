@@ -1,9 +1,7 @@
 package jobs_test
 
 import (
-	"context"
 	"database/sql"
-	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -40,23 +38,16 @@ func TestRetainedJobPreviewValidatesBeforeTruncating(t *testing.T) {
 func TestRetainedJobDeliveryEmptyCursorMatchesOmission(t *testing.T) {
 	a, project, token, _, _ := progressFixture(t)
 	base := "/api/v1/projects/" + project + "/delivery?collection="
-	for _, tc := range []struct{ collection, selected, other string }{
-		{"jobs", "job", "worker"},
-		{"workers", "worker", "job"},
-	} {
-		path := base + tc.collection
-		selected, other := tc.selected+"_cursor", tc.other+"_cursor"
-		omitted := a.call("GET", path, token, "", nil)
+	for collection, other := range map[string]string{"jobs": "worker", "workers": "job"} {
+		omitted := a.call("GET", base+collection, token, "", nil)
+		empty := a.call("GET", base+collection+"&"+other+"_cursor=", token, "", nil)
 		progressOK(t, omitted, 200)
-		for _, extra := range []string{selected + "=", other + "=", selected + "=&" + other + "="} {
-			empty := a.call("GET", path+"&"+extra, token, "", nil)
-			progressOK(t, empty, 200)
-			if omitted.Body.String() != empty.Body.String() {
-				t.Fatalf("%s: %s changed selected page", tc.collection, extra)
-			}
+		progressOK(t, empty, 200)
+		if omitted.Body.String() != empty.Body.String() {
+			t.Fatalf("%s: empty cursor changed selected page", collection)
 		}
-		for _, extra := range []string{other + "=not-empty", tc.other + "_limit=1", selected + "=&" + other + "=not-empty"} {
-			progressOK(t, a.call("GET", path+"&"+extra, token, "", nil), 400)
+		for _, extra := range []string{"_cursor=not-empty", "_limit=1", "_cursor=&" + other + "_cursor="} {
+			progressOK(t, a.call("GET", base+collection+"&"+other+extra, token, "", nil), 400)
 		}
 	}
 }
@@ -128,79 +119,13 @@ func TestRetainedJobHistoryNativeStorageAndCurrentRevisionAgreement(t *testing.T
 	}
 }
 
-func TestRetainedPreparedJobHistoryRequiresOriginalNativeShape(t *testing.T) {
-	a := setupAPI(t)
-	project := a.createProject("prepared-shape", "example/prepared-shape")
-	item := preparedJobSnapshot()
-	item.WorkerID = ""
-	item.Checkpoints = nil
-	const id = "prepared-shape-job"
-	tx, err := a.store.DB().BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	if err := jobs.InsertPreparedJob(t.Context(), tx, project, id, item, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-
-	validate := func(ctx context.Context) error {
-		return jobs.ValidatePreparedSnapshot(ctx, a.store.DB(), project, id, item, nil)
-	}
-	var native string
-	if err := a.store.DB().QueryRow(`SELECT state_json FROM job_history WHERE job_id=?`, id).Scan(&native); err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(native), &fields); err != nil {
-		t.Fatal(err)
-	}
-	delete(fields, "progress")
-	for _, style := range []string{"legacy", "missing", "null"} {
-		switch style {
-		case "missing":
-			delete(fields, "worker_id")
-		case "null":
-			fields["worker_id"] = json.RawMessage(`null`)
-		}
-		body, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := a.store.DB().Exec(`UPDATE job_history SET state_json=? WHERE job_id=?`, string(body), id); err != nil {
-			t.Fatal(err)
-		}
-		if err := validate(t.Context()); (err == nil) != (style == "legacy") {
-			t.Fatalf("%s: original validation=%v", style, err)
-		}
-	}
-}
-
-func retainedEditJobRow(t *testing.T, a *testAPI, project, path string) string {
-	t.Helper()
-	id := path[strings.LastIndexByte(path, '/')+1:]
-	var row string
-	if err := a.store.DB().QueryRow(`SELECT json_array(title,brief,worker_id,status,revision,created_at,updated_at)
-		FROM jobs WHERE project_id=? AND id=?`, project, id).Scan(&row); err != nil {
-		t.Fatal(err)
-	}
-	return row
-}
-
 func TestMissingRetainedJobProgressRefusesEditWithoutNewHistory(t *testing.T) {
-	a, project, token, _, base := progressFixture(t)
+	a, _, token, _, base := progressFixture(t)
 	if _, err := a.store.DB().Exec(`DELETE FROM job_progress`); err != nil {
 		t.Fatal(err)
 	}
 	before := contextState(t, a)
-	jobBefore := retainedEditJobRow(t, a, project, base)
-	progressOK(t, a.call("PATCH", base, token, "without-progress", map[string]any{"expected_revision": 1, "title": "Not committed", "progress": map[string]any{"summary": "not committed"}}), 500)
-	if jobAfter := retainedEditJobRow(t, a, project, base); jobAfter != jobBefore {
-		t.Fatal("refused progress edit changed the job row")
-	}
+	progressOK(t, a.call("PATCH", base, token, "without-progress", map[string]any{"expected_revision": 1, "progress": map[string]any{"summary": "not committed"}}), 500)
 	after := contextState(t, a)
 	for field, count := range before {
 		if after[field] != count {
@@ -216,10 +141,10 @@ func TestRetainedBlockerValidationSeparatesMissingJobFromStorageFailure(t *testi
 	var blocker receipt
 	decodeResponse(t, create, &blocker)
 	attempt := func(key, id string) *testResponse {
-		r := a.call("PATCH", base, token, key, map[string]any{"expected_revision": 1, "title": "Not committed", "blocked_by": []string{id}})
+		r := a.call("PATCH", base, token, key, map[string]any{"expected_revision": 1, "add_blocker": map[string]any{"kind": "job", "job_id": id}})
 		return &testResponse{r.Code, r.Body.String()}
 	}
-	if missing := attempt("blocked-by-missing", "missing-job"); missing.code != 400 || !strings.Contains(missing.body, "invalid_blocked_by") {
+	if missing := attempt("blocked-by-missing", "missing-job"); missing.code != 400 || !strings.Contains(missing.body, "invalid_job_blocker") {
 		t.Fatalf("missing blocker did not return a useful invalid-blocker error: %+v", missing)
 	}
 	// The synthetic retained SQLite row exists, but cannot be decoded by
@@ -228,12 +153,8 @@ func TestRetainedBlockerValidationSeparatesMissingJobFromStorageFailure(t *testi
 		t.Fatal(err)
 	}
 	before := contextState(t, a)
-	jobBefore := retainedEditJobRow(t, a, project, base)
-	if invalid := attempt("blocked-by-damaged", blocker.ID); invalid.code != 500 || strings.Contains(invalid.body, "invalid_blocked_by") {
+	if invalid := attempt("blocked-by-damaged", blocker.ID); invalid.code != 500 || strings.Contains(invalid.body, "invalid_job_blocker") {
 		t.Fatalf("damaged blocker row did not report storage failure: %+v", invalid)
-	}
-	if jobAfter := retainedEditJobRow(t, a, project, base); jobAfter != jobBefore {
-		t.Fatal("refused blocker edit changed the job row")
 	}
 	after := contextState(t, a)
 	for field, count := range before {

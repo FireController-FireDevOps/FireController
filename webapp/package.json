@@ -6,26 +6,34 @@
     "node": ">=22.22.0"
   },
   "scripts": {
-    "check": "tsc --noEmit && vitest run",
-    "build": "vite build"
+    "dev": "vite",
+    "demo": "vite build --config vite.demo.config.ts && vite preview --config vite.demo.config.ts",
+    "demo:build": "vite build --config vite.demo.config.ts",
+    "demo:edit": "vite --config vite.demo.config.ts",
+    "check": "prettier --check \"{src,demo}/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\" && tsc --noEmit && vitest run",
+    "snapshot": "vitest run --config vitest.snapshot.config.ts",
+    "format": "prettier --write \"{src,demo}/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\"",
+    "build": "vite build && node scripts/finish-embed.mjs"
   },
   "dependencies": {
-    "@tanstack/react-query": "5.108.4",
+    "@tanstack/react-query": "5.108.10",
     "mdast-util-from-markdown": "2.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0",
-    "react-router": "8.5.3"
+    "react-router": "8.5.5"
   },
   "devDependencies": {
-    "@fontsource-variable/inter": "5.3.2",
-    "@playwright/test": "1.65.1",
+    "@fontsource-variable/inter": "6.0.0",
+    "@playwright/test": "1.66.1",
     "@types/mdast": "4.0.4",
-    "@types/react": "19.3.3",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react-swc": "4.3.3",
-    "typescript": "7.0.2",
-    "vite": "8.4.0",
+    "prettier": "3.10.3",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
     "vitest": "5.1.2"
   }
 }

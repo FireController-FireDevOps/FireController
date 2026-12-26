@@ -1,0 +1,259 @@
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('develop_contains_head', HERE / 'develop-contains-head.py')
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+check.RETRY_SECONDS = 0
+
+
+class DecideTest(unittest.TestCase):
+    def test_pr_into_develop_passes_without_compare(self):
+        self.assertEqual(check.decide('develop', None)[0], 'success')
+
+    def test_contained_head_passes_even_when_behind_develop(self):
+        self.assertEqual(check.decide('main', {'status': 'ahead', 'behind_by': 0, 'ahead_by': 40})[0], 'success')
+        self.assertEqual(check.decide('dot/stack', {'status': 'identical', 'behind_by': 0})[0], 'success')
+
+    def test_head_with_commits_develop_lacks_fails(self):
+        state, description = check.decide('main', {'status': 'diverged', 'behind_by': 3, 'ahead_by': 9})
+        self.assertEqual(state, 'failure')
+        self.assertIn('3 commit(s)', description)
+        self.assertEqual(check.decide('main', {'status': 'behind', 'behind_by': 1})[0], 'failure')
+
+    def test_unreadable_compare_fails(self):
+        self.assertEqual(check.decide('main', {})[0], 'failure')
+
+    def test_workflow_runs_this_checker(self):
+        workflow = (HERE.parents[1] / '.github/workflows/develop-contains-head.yml').read_text()
+        self.assertIn('ref: develop', workflow)
+        self.assertIn('tools/ci/develop-contains-head.py', workflow)
+        self.assertIn('statuses: write', workflow)
+        self.assertIn('types: [opened, synchronize, reopened, edited, closed]', workflow)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
+        self.assertIn('TRIGGER_HEAD: ${{ github.event.pull_request.head.sha }}', workflow)
+        self.assertIn('TRIGGER_PULL: ${{ github.event.pull_request.number || inputs.pull }}', workflow)
+        self.assertIn('--trigger-head "$TRIGGER_HEAD"', workflow)
+        self.assertIn('--trigger-pull "$TRIGGER_PULL"', workflow)
+        # Without this GitHub cancels a waiting run, which reads as failed CI.
+        self.assertIn('queue: max\n      cancel-in-progress: false', workflow)
+
+
+class SharedHeadStatusTest(unittest.TestCase):
+    HEAD = "a" * 40
+    DEVELOP = "c" * 40
+    REPO = "fixture/repo"
+
+    def setUp(self):
+        self.develop = {"number": 1, "state": "open",
+                        "head": {"sha": self.HEAD, "repo": {"full_name": self.REPO}},
+                        "base": {"ref": "develop"}}
+        self.main = {"number": 2, "state": "open",
+                     "head": {"sha": self.HEAD, "repo": {"full_name": self.REPO}},
+                     "base": {"ref": "main"}}
+        self.contains = {"status": "ahead", "behind_by": 0,
+                         "base_commit": {"sha": self.HEAD}, "merge_base_commit": {"sha": self.HEAD}}
+        self.lacks = {"status": "diverged", "behind_by": 1, "base_commit": {"sha": self.HEAD},
+                      "merge_base_commit": {"sha": "b" * 40}}
+
+    def evaluate(self, pages, compare, selected=None, confirmed=None, final_develop=None):
+        inventory_calls = 0
+        pin_calls = 0
+        def provider(*args):
+            nonlocal inventory_calls, pin_calls
+            if args[0] == "--paginate":
+                inventory_calls += 1
+                return pages if inventory_calls == 1 or confirmed is None else confirmed
+            if args[0].endswith("/git/ref/heads/develop"):
+                pin_calls += 1
+                pin = self.DEVELOP if pin_calls == 1 or final_develop is None else final_develop
+                return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": pin}}
+            if args[0].endswith("/pulls/1"):
+                return self.develop
+            if args[0].endswith("/pulls/2"):
+                return self.main
+            self.assertEqual(args, (f"repos/{self.REPO}/compare/{self.HEAD}...{self.DEVELOP}?per_page=1",))
+            if isinstance(compare, Exception):
+                raise compare
+            return compare
+
+        argv = ["--repository", self.REPO]
+        if selected is not None:
+            argv += ["--pull", str(selected)]
+        with patch.object(check, "gh", side_effect=provider) as read, patch.object(check, "post") as post:
+            code = check.main(argv)
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[:2], (self.REPO, self.HEAD))
+            return code, post.call_args.args[2], read.call_count
+
+    def test_mixed_requirements_post_once_independent_of_order_or_selection(self):
+        for pages in ([[self.main, self.develop]], [[self.develop], [self.main]]):
+            for selected in (None, 1, 2):
+                self.assertEqual(self.evaluate(pages, self.lacks, selected)[:2], (0, "failure"))
+                self.assertEqual(self.evaluate(pages, self.contains, selected)[:2], (0, "success"))
+
+    def test_only_develop_requires_no_compare(self):
+        self.assertEqual(self.evaluate([[self.develop]], None), (0, "success", 2))
+        self.assertEqual(self.evaluate([[self.develop]], None, 1), (0, "success", 3))
+
+    def test_unbound_or_unavailable_comparison_never_posts_success(self):
+        for compare in ({}, OSError("unavailable"), dict(self.contains, behind_by=False),
+                        dict(self.contains, base_commit={"sha": "b" * 40}),
+                        dict(self.contains, merge_base_commit={"sha": "b" * 40})):
+            self.assertEqual(self.evaluate([[self.develop, self.main]], compare)[:2], (0, "failure"))
+
+    def test_live_pull_requirements_and_develop_pin_are_rechecked_before_success(self):
+        self.assertEqual(self.evaluate([[self.develop]], None, confirmed=[[self.develop, self.main]])[:2],
+                         (0, "failure"))
+        self.assertEqual(self.evaluate([[self.develop, self.main]], self.contains,
+                                       confirmed=[[self.develop]])[:2], (0, "failure"))
+        self.assertEqual(self.evaluate([[self.develop, self.main]], self.contains,
+                                       final_develop="d" * 40)[:2], (0, "failure"))
+
+    def test_closed_explicit_pull_rescans_remaining_sibling(self):
+        self.main["state"] = "closed"
+        self.assertEqual(self.evaluate([[self.develop]], None, 2)[:2], (0, "success"))
+
+    def test_one_failed_status_post_does_not_leave_later_stale_green(self):
+        second_head = "b" * 40
+        second = {**self.main, "head": {"sha": second_head, "repo": {"full_name": self.REPO}}}
+        pages = [[second, self.develop]]  # scan order is by head, not inventory order
+        statuses = {self.HEAD: "failure", second_head: "success"}
+        posts = []
+
+        def provider(*args):
+            if args[0] == "--paginate":
+                return pages
+            if args[0].endswith("/git/ref/heads/develop"):
+                return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": self.DEVELOP}}
+            if args[0] == f"repos/{self.REPO}/compare/{second_head}...{self.DEVELOP}?per_page=1":
+                return {**self.lacks, "base_commit": {"sha": second_head}}
+            if args[:2] == ("-X", "POST"):
+                head = args[2].rsplit("/", 1)[-1]
+                state = args[4].removeprefix("state=")
+                posts.append((head, state))
+                if head == self.HEAD:
+                    raise OSError("uncertain POST")
+                statuses[head] = state
+                return {}
+            self.fail(f"unexpected provider call {args}")
+
+        with patch.object(check, "gh", side_effect=provider):
+            result = check.main(["--repository", self.REPO])
+        self.assertEqual(result, 1)
+        self.assertEqual(posts, [(self.HEAD, "success"), (second_head, "failure")])
+        self.assertEqual(statuses, {self.HEAD: "failure", second_head: "failure"})
+
+    def test_incomplete_or_ambiguous_selected_inventory_posts_failure(self):
+        for pages in ([], [[self.main]], [[self.develop, self.develop]]):
+            self.assertEqual(self.evaluate(pages, self.contains, 1)[:2], (1, "failure"))
+
+
+class TriggerCustodyTest(unittest.TestCase):
+    REPO = "fixture/repo"
+    HEAD = "a" * 40
+    NEW_HEAD = "b" * 40
+
+    def pull(self, number=2, head=None, state="open", base="main", owner=None):
+        return {"number": number, "state": state,
+                "head": {"sha": head or self.HEAD, "repo": {"full_name": owner or self.REPO}},
+                "base": {"ref": base}}
+
+    def run_scan(self, argv, live, pages):
+        def provider(*args):
+            if args[0] == "--paginate":
+                if isinstance(pages, Exception):
+                    raise pages
+                return pages
+            if args[0].endswith("/pulls/2"):
+                if isinstance(live, Exception):
+                    raise live
+                return live
+            self.fail(f"unexpected provider call {args}")
+
+        with patch.object(check, "gh", side_effect=provider), patch.object(check, "post") as post:
+            result = check.main(["--repository", self.REPO, *argv])
+            return result, [call.args[:3] for call in post.call_args_list]
+
+    def test_close_event_rechecks_open_sibling_on_same_head(self):
+        result, posts = self.run_scan(
+            ["--trigger-head", self.HEAD, "--trigger-pull", "2"],
+            self.pull(state="closed"), [[self.pull(number=1, base="develop")]],
+        )
+        self.assertEqual((result, posts), (0, [(self.REPO, self.HEAD, "success")]))
+        # Closing the last PR needs no status on a head with no open comparisons.
+        self.assertEqual(self.run_scan(["--trigger-head", self.HEAD, "--trigger-pull", "2"],
+                                       self.pull(state="closed"), []), (0, []))
+
+    def test_unreadable_inventory_invalidates_exact_event_and_current_heads(self):
+        result, posts = self.run_scan(
+            ["--trigger-head", self.HEAD, "--trigger-pull", "2"],
+            self.pull(head=self.NEW_HEAD), OSError("inventory unavailable"),
+        )
+        self.assertEqual(result, 1)
+        self.assertEqual(posts, [(self.REPO, self.HEAD, "failure"), (self.REPO, self.NEW_HEAD, "failure")])
+
+    def test_manual_selected_trigger_and_closed_pull_fail_closed_when_inventory_unreadable(self):
+        for argv in (["--trigger-pull", "2"], ["--pull", "2"]):
+            result, posts = self.run_scan(argv, self.pull(state="closed"), OSError("inventory unavailable"))
+            self.assertEqual((result, posts), (1, [(self.REPO, self.HEAD, "failure")]))
+
+    def test_one_failed_read_is_retried_once(self):
+        pages = [[self.pull(number=1, base="develop")]]
+        with patch.object(check, "gh", side_effect=[OSError("blip"), pages]) as gh:
+            self.assertEqual(list(check.open_groups(self.REPO)), [self.HEAD])
+            self.assertEqual(gh.call_count, 2)
+        with patch.object(check, "gh", side_effect=OSError("down")) as gh:
+            with self.assertRaises(OSError):
+                check.open_groups(self.REPO)
+            self.assertEqual(gh.call_count, 2)
+
+    def test_provider_calls_are_bounded_for_failure_fallback(self):
+        with patch.object(check.subprocess, "run") as command:
+            command.return_value.stdout = "{}"
+            self.assertEqual(check.gh("fixture"), {})
+            self.assertEqual(command.call_args.kwargs["timeout"], 45)
+
+    def test_successful_inventory_retargeted_to_another_head_invalidates_both(self):
+        result, posts = self.run_scan(
+            ["--trigger-head", self.HEAD, "--trigger-pull", "2"],
+            self.pull(), [[self.pull(head=self.NEW_HEAD, base="develop")]],
+        )
+        self.assertEqual((result, posts), (1, [(self.REPO, self.HEAD, "failure"),
+                                              (self.REPO, self.NEW_HEAD, "failure")]))
+
+    def test_successful_inventory_missing_live_selected_cannot_green_sibling(self):
+        result, posts = self.run_scan(
+            ["--trigger-head", self.HEAD, "--trigger-pull", "2"],
+            self.pull(), [[self.pull(number=1, base="develop")]],
+        )
+        self.assertEqual((result, posts), (1, [(self.REPO, self.HEAD, "failure")]))
+
+    def test_failed_trigger_lookup_still_invalidates_exact_event_head(self):
+        argv = ["--trigger-head", self.HEAD, "--trigger-pull", "2"]
+        for pages in (OSError("inventory unavailable"), [[self.pull(number=1, base="develop")]]):
+            result, posts = self.run_scan(argv, OSError("pull unavailable"), pages)
+            self.assertEqual((result, posts), (1, [(self.REPO, self.HEAD, "failure")]))
+
+    def test_global_inventory_failure_cannot_invent_unknown_heads_or_use_fork_head(self):
+        self.assertEqual(self.run_scan([], None, OSError("inventory unavailable")), (1, []))
+        self.assertEqual(self.run_scan(["--trigger-pull", "2"], self.pull(owner="fork/repo"),
+                                       OSError("inventory unavailable")), (1, []))
+
+    def test_trigger_commit_must_be_exact_and_first_failed_post_does_not_block_second(self):
+        with patch.object(check, "gh") as provider, patch.object(check, "post") as post:
+            with self.assertRaises(SystemExit):
+                check.main(["--repository", self.REPO, "--trigger-head", "not-a-sha"])
+            provider.assert_not_called()
+            post.assert_not_called()
+        with patch.object(check, "post", side_effect=[OSError("first failed"), None]) as post:
+            check.invalidate_heads(self.REPO, {self.HEAD, self.NEW_HEAD}, "fixture")
+            self.assertEqual([call.args[:3] for call in post.call_args_list],
+                             [(self.REPO, self.HEAD, "failure"), (self.REPO, self.NEW_HEAD, "failure")])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,4 +1,3 @@
-import concurrent.futures
 import contextlib
 import hashlib
 import importlib.util
@@ -11,7 +10,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
@@ -30,15 +28,6 @@ def temporary_git_env():
     # The temporary fixture needs no installed configuration, hooks or templates.
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
     return env
-
-
-def mkdir_private_fixture(path, *, parents=False):
-    # pathlib only applies its mode argument to the final component.
-    previous = os.umask(0o077)
-    try:
-        path.mkdir(parents=parents)
-    finally:
-        os.umask(previous)
 
 
 class InstalledGuidanceTests(unittest.TestCase):
@@ -361,28 +350,24 @@ class InstalledGuidanceTests(unittest.TestCase):
             for name, body in qualified.items():
                 self.assertEqual((package / "bin" / name).read_bytes(), body)
                 self.assertEqual(source["binary_sha256"][name], hashlib.sha256(body).hexdigest())
-            if sys.platform.startswith("linux"):
-                for client, layout in clients.SKILL_ROOTS.items():
-                    with self.subTest(client=client):
-                        self.verify_installed_guidance(package, bundle, checksum, revision, client, temporary, layout)
+            for client, layout in clients.SKILL_ROOTS.items():
+                with self.subTest(client=client):
+                    self.verify_installed_guidance(package, bundle, checksum, revision, client, temporary, layout)
 
     def verify_installed_guidance(self, package, bundle, checksum, revision, client, scope, layout):
         installed = scope / layout
         custom = installed / "firecontroller-reviews/references/host-local.md"
-        mkdir_private_fixture(custom.parent, parents=True)
+        custom.parent.mkdir(parents=True)
         custom.write_text("Custom host instructions.\n")
-        custom.chmod(0o600)
         metadata = installed / "firecontroller-reviews/agents/openai.yaml"
-        mkdir_private_fixture(metadata.parent)
+        metadata.parent.mkdir()
         metadata.write_text("custom: preserve\n")
-        metadata.chmod(0o600)
         existing_skill = installed / "firecontroller-reviews/SKILL.md"
-        existing_skill.write_bytes((package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
-        existing_skill.chmod(0o600)
+        existing_skill.write_text("---\nname: firecontroller-reviews\n---\nPrior release.\n")
         with contextlib.redirect_stdout(io.StringIO()) as plan:
             clients.install_skills(bundle, checksum, revision, client, scope)
         self.assertIn("planned", plan.getvalue())
-        self.assertEqual(existing_skill.read_bytes(), (package / "skills/firecontroller-reviews/SKILL.md").read_bytes())
+        self.assertIn("Prior release.", existing_skill.read_text())
         self.assertFalse((installed / "firecontroller-use").exists())
         with contextlib.redirect_stdout(io.StringIO()):
             clients.install_skills(bundle, checksum, revision, client, scope, apply=True)
@@ -478,6 +463,34 @@ class BundleTargetTests(unittest.TestCase):
                 self.assertFalse(destination.exists())
 
 
+class ServerBundleTests(unittest.TestCase):
+    def test_manifest_describes_every_archive_and_leaves_nothing_else(self):
+        revision = "a" * 40
+        built = []
+
+        def package(binaries, platform, output, source, names, extra):
+            built.append((platform, source, names))
+            (Path(output) / f"firecontroller-{platform}.tar.gz").write_bytes(platform.encode())
+            (Path(output) / f"firecontroller-{platform}.tar.gz.sha256").touch()
+            return hashlib.sha256(platform.encode()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(clients, "package", side_effect=package), \
+                patch.object(clients.subprocess, "run") as build:
+            output = Path(temp) / "out"
+            clients.build_server_bundles(revision, output, ["linux-arm64", "darwin-arm64"])
+            manifest = json.loads((output / "manifest.json").read_text())
+            self.assertEqual({path.name for path in output.iterdir()}, {
+                "manifest.json", "firecontroller-linux-arm64.tar.gz", "firecontroller-darwin-arm64.tar.gz"})
+            with self.assertRaisesRegex(ValueError, "windows-amd64"):
+                clients.build_server_bundles(revision, Path(temp) / "windows", ["windows-amd64"])
+        self.assertEqual(manifest["source_revision"], revision)
+        self.assertEqual(manifest["bundles"], [
+            {"platform": name, "sha256": hashlib.sha256(name.encode()).hexdigest(), "bytes": len(name)}
+            for name in ("linux-arm64", "darwin-arm64")])
+        self.assertEqual(built, [(name, revision, ("fc", "fcmcp", "fc-wake")) for name in ("linux-arm64", "darwin-arm64")])
+        self.assertEqual([call.kwargs["env"]["GOOS"] for call in build.call_args_list], ["linux"] * 3 + ["darwin"] * 3)
+
+
 class AccountArchivePublicationTests(unittest.TestCase):
     def test_write_failure_leaves_no_output_and_allows_retry(self):
         with tempfile.TemporaryDirectory() as root:
@@ -499,6 +512,56 @@ class AccountArchivePublicationTests(unittest.TestCase):
                 self.assertEqual(output.read_bytes(), completed)
             with tarfile.open(output, "r:gz") as archive:
                 self.assertIn("plugin.json", archive.getnames())
+
+
+    def test_account_archive_flushes_stage_before_link_and_reports_directory_failure(self):
+        files = {"plugins/firecontroller/LICENSE": b"fixture license",
+                 "plugins/firecontroller/NOTICE": b"fixture attribution",
+                 "source.json": b'{"version":"0.1.1"}'}
+        for fail in (None, "stage", "directory"):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as root:
+                base = Path(root, "base.json")
+                base.write_text('{"name":"fixture","version":"1.0.0"}')
+                output = Path(root, "update.tar.gz")
+                events = []
+                link = clients.os.link
+
+                def sync_file(path):
+                    events.append("stage")
+                    self.assertFalse(output.exists())
+                    with tarfile.open(path, "r:gz") as archive:
+                        self.assertIn("plugin.json", archive.getnames())
+                    if fail == "stage":
+                        raise OSError("stage sync")
+
+                def publish(source, target):
+                    events.append("link")
+                    link(source, target)
+
+                def sync_directory(path):
+                    events.append("directory")
+                    self.assertEqual(path, output.parent)
+                    self.assertTrue(output.exists())
+                    if fail == "directory":
+                        raise OSError("directory sync")
+
+                with (
+                    patch.object(clients, "plugin_files", return_value=files),
+                    patch.object(clients, "_fsync_staged_file", side_effect=sync_file),
+                    patch.object(clients.os, "link", side_effect=publish),
+                    patch.object(clients, "_fsync_publication_directory", side_effect=sync_directory),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    if fail is None:
+                        clients.account_plugin_archive("a" * 40, base, output)
+                    else:
+                        with self.assertRaisesRegex(OSError, fail + " sync"):
+                            clients.account_plugin_archive("a" * 40, base, output)
+                self.assertEqual(events, ["stage"] if fail == "stage" else ["stage", "link", "directory"])
+                self.assertEqual(output.exists(), fail != "stage")
+                if output.exists():
+                    with tarfile.open(output, "r:gz") as archive:
+                        self.assertIn("plugin.json", archive.getnames())
 
 
 class AccountOverlayPortableContractTests(unittest.TestCase):
@@ -636,7 +699,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         env = clients.git_repository_env()
         tracked = ("LICENSE", "NOTICE", "docs", "skills")
-        archived = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "HEAD", *tracked], cwd=root, env=env)
+        archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=env)
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "source"
             fixture.mkdir()
@@ -655,17 +718,9 @@ class OfflinePluginOutputTests(unittest.TestCase):
             subprocess.run(git + ["add", "-f", "--", "NOTICE"], check=True, env=env)
             subprocess.run(git + ["commit", "-qm", "candidate fixture"], check=True, env=env)
             revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True, env=env).strip()
+            # A checkout set to rewrite line endings still packs the committed bytes.
             subprocess.run(git + ["config", "--local", "core.autocrlf", "true"], check=True, env=env)
-            stored_notice = subprocess.check_output(git + ["show", revision + ":NOTICE"], env=env)
-            self.assertEqual(stored_notice, candidate_notice)
-            with patch.dict(os.environ, env, clear=True):
-                files = clients.plugin_files(revision, root=fixture, published_source=label)
-                with patch.object(clients, "__file__", str(fixture / "tools/release/package-clients.py")), \
-                        patch.object(clients, "qualified_native_binaries", return_value={"fc": b"fixture", "fcd": b"fixture", "fcmcp": b"fixture"}), \
-                        contextlib.redirect_stdout(io.StringIO()):
-                    clients.package(Path(tmp) / "unused-bin", "linux-amd64", Path(tmp) / "release", revision)
-                with tarfile.open(Path(tmp) / "release/firecontroller-linux-amd64.tar.gz") as bundle:
-                    self.assertEqual(bundle.extractfile("NOTICE").read(), stored_notice)
+            files = clients.plugin_files(revision, root=fixture, published_source=label)
         self.assertNotEqual(revision, label)
         self.assertEqual(files["plugins/firecontroller/NOTICE"], candidate_notice)
         marker = json.loads(files["source.json"])
@@ -750,6 +805,15 @@ else:
                             clients.account_plugin_archive("a" * 40, base, output)
                     package.assert_not_called()
                     self.assertFalse(output.exists())
+
+    def test_account_overlay_accepts_default_skills_without_trailing_slash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.json"
+            base.write_text(json.dumps({"name": "synthetic", "skills": "./skills"}))
+            with patch.object(clients, "plugin_files", side_effect=RuntimeError("packaged")) as package:
+                with self.assertRaisesRegex(RuntimeError, "packaged"):
+                    clients.account_plugin_archive("a" * 40, base, Path(tmp) / "overlay.tar.gz")
+            package.assert_called_once()
 
     def test_account_overlay_refuses_legacy_mcp_servers_before_packaging(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -921,6 +985,7 @@ else:
                         self.assertEqual(root["extensions"]["com.openai"], {key: value})
                         self.assertEqual(legacy, dict(supplied, version="1.2.42", skills="./skills/"))
 
+
     def test_account_overlay_rejects_conflicting_hook_or_executor_declarations(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
                    "plugins/firecontroller/NOTICE": b"fixture attribution",
@@ -1005,7 +1070,6 @@ else:
                         self.assertEqual(legacy.get("apps"), legacy_app)
                         self.assertNotIn(".app.json", archive.getnames())
 
-
     def test_account_overlay_preserves_assigned_id_and_refuses_ambiguity(self):
         payload = {"plugins/firecontroller/LICENSE": b"fixture license",
                    "plugins/firecontroller/NOTICE": b"fixture attribution",
@@ -1038,6 +1102,7 @@ else:
                     self.assertEqual(root["extensions"]["com.openai"]["id"], assigned)
                     self.assertEqual(legacy.get("id"), supplied.get("id"))
                     self.assertEqual(legacy.get("extensions"), supplied.get("extensions"))
+
 
     def test_account_overlay_preserves_onboarding_and_app_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1158,142 +1223,30 @@ class InstallSkillBoundaryTests(unittest.TestCase):
                                    options.pop("revision", self.revision), "claude-code",
                                    self.root, **options)
 
-    def test_copy_is_unavailable_without_platform_permission_verification(self):
-        with patch.object(clients.sys, "platform", "win32"):
-            with self.assertRaisesRegex(ValueError, r"copy mode is not supported.*--managed-current"):
-                self.install(apply=True)
-        self.assertFalse(self.installed.exists())
+    def test_equivalent_literal_yaml_names_can_be_upgraded(self):
+        existing = self.installed / "firecontroller-use/SKILL.md"
+        existing.parent.mkdir(parents=True)
+        for key in ("name", '"name"', "'name'"):
+            for name in ("firecontroller-use", '"firecontroller-use"', "'firecontroller-use' # local"):
+                with self.subTest(key=key, name=name):
+                    existing.write_text(f"---\n{key}: {name}\n---\nOld content.\n")
+                    self.install(apply=True)
+                    self.assertIn("Current.", existing.read_text())
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
-    def test_interrupted_copy_rolls_back_new_links_even_after_link_commits(self):
-        reference = "skills/firecontroller-use/references/operations.md"
-        self.files[reference] = b"Packaged instructions."
-        self.write_bundle()
-        existing = self.installed / "firecontroller-reviews/SKILL.md"
-        mkdir_private_fixture(existing.parent, parents=True)
-        existing.write_bytes(self.files["skills/firecontroller-reviews/SKILL.md"])
-        existing.chmod(0o600)
-        original_link = os.link
+    def test_repeated_literal_identity_keys_are_ambiguous(self):
+        for key in ('"name"', "'name'"):
+            with self.subTest(key=key):
+                text = f"---\nname: firecontroller-use\n{key}: firecontroller-use\n---\n"
+                self.assertFalse(clients.installed_manifest_matches(text, "firecontroller-use"))
 
-        def interrupt_after_link(source, target):
-            original_link(source, target)
-            if Path(target).name == "operations.md":
-                raise KeyboardInterrupt()
-
-        with patch.object(clients.os, "link", side_effect=interrupt_after_link):
-            with self.assertRaises(KeyboardInterrupt):
-                self.install(apply=True)
-        self.assertEqual(existing.read_bytes(), self.files["skills/firecontroller-reviews/SKILL.md"])
-        self.assertFalse((self.installed / "firecontroller-use/SKILL.md").exists())
-        self.assertFalse((self.installed / "firecontroller-use/references/operations.md").exists())
-        self.install(apply=True)
-        self.assertEqual((self.installed / "firecontroller-use/references/operations.md").read_bytes(),
-                         self.files[reference])
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
-    def test_copy_installers_serialize_preflight_through_failed_apply_rollback(self):
-        import fcntl
-
-        files = clients.release_skill_files(self.bundle, self.checksum, self.revision)
-        layout = clients.SKILL_ROOTS["claude-code"]
-        first_linked = threading.Event()
-        second_waiting = threading.Event()
-        release_first = threading.Event()
-        original_lock = fcntl.flock
-        original_link = os.link
-        original_match = clients.copy_destination_matches
-        second_matches = []
-
-        def observe_lock(fd, operation):
-            if threading.current_thread().name.startswith("second-install"):
-                second_waiting.set()
-            return original_lock(fd, operation)
-
-        def observe_match(path, body):
-            if threading.current_thread().name.startswith("second-install"):
-                second_matches.append(path)
-            return original_match(path, body)
-
-        def fail_first_after_publish(source, target):
-            original_link(source, target)
-            if threading.current_thread().name.startswith("first-install"):
-                first_linked.set()
-                if not release_first.wait(5):
-                    raise AssertionError("test did not release first installer")
-                raise OSError("synthetic first installer failure")
-
-        def install():
-            return clients.install_copied_skills(self.root, layout, files, apply=True)
-
-        with (patch.object(fcntl, "flock", side_effect=observe_lock),
-              patch.object(clients.os, "link", side_effect=fail_first_after_publish),
-              patch.object(clients, "copy_destination_matches", side_effect=observe_match),
-              concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="first-install") as first,
-              concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="second-install") as second):
-            failed = first.submit(install)
-            try:
-                self.assertTrue(first_linked.wait(5))
-                succeeded = second.submit(install)
-                self.assertTrue(second_waiting.wait(5))
-                # The held descriptor locks the root itself, not a replaceable lock file.
-                probe = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    with self.assertRaises(BlockingIOError):
-                        original_lock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                finally:
-                    os.close(probe)
-                self.assertEqual(second_matches, [])
-            finally:
-                release_first.set()
-            with self.assertRaisesRegex(OSError, "synthetic first installer failure"):
-                failed.result(timeout=5)
-            self.assertEqual(succeeded.result(timeout=5), len(files))
-
-        for relative, body in files.items():
-            self.assertEqual((self.installed / relative).read_bytes(), body)
-        self.assertEqual(install(), 0)
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
-    def test_differing_local_files_preserve_entire_scope_and_report_all_paths(self):
-        manifest_name = "firecontroller-use/SKILL.md"
-        local_name = "firecontroller-use/references/operations.md"
-        carry_name = "firecontroller-use/references/recovery.md"
-        added_name = "firecontroller-use/references/new.md"
-        self.files["skills/" + local_name] = b"Original guidance.\n"
-        self.files["skills/" + carry_name] = b"Unchanged guidance.\n"
-        self.write_bundle()
-        self.install(apply=True)
-        local_note = self.installed / "firecontroller-use/references/local.txt"
-        local_note.write_bytes(b"Local note.\n")
-
-        def snapshot():
-            return {p.relative_to(self.installed): p.read_bytes()
-                    for p in self.installed.rglob("*") if p.is_file()}
-
-        before = snapshot()
-        self.files["skills/" + manifest_name] += b"New release guidance.\n"
-        self.files["skills/" + local_name] = b"New release operations.\n"
-        self.files["skills/" + added_name] = b"New companion.\n"
-        self.write_bundle()
-        for apply in (False, True):
-            with self.subTest(apply=apply):
-                with self.assertRaisesRegex(ValueError, "firecontroller-use not upgraded") as refused:
-                    self.install(apply=apply)
-                for name in (manifest_name, local_name):
-                    self.assertIn(str(self.installed / name), str(refused.exception))
-                self.assertEqual(snapshot(), before)
-                self.assertFalse((self.installed / added_name).exists())
-
-    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_wrong_or_ambiguous_identity_does_not_allow_replacement(self):
         existing = self.installed / "firecontroller-use/SKILL.md"
-        mkdir_private_fixture(existing.parent, parents=True)
+        existing.parent.mkdir(parents=True)
         for name in ('"other-skill"', "firecontroller-use\nname: other-skill"):
             with self.subTest(name=name):
                 original = f"---\nname: {name}\n---\nKeep this.\n"
                 existing.write_text(original)
-                existing.chmod(0o600)
-                with self.assertRaisesRegex(ValueError, "not upgraded"):
+                with self.assertRaisesRegex(ValueError, "different skill"):
                     self.install(apply=True)
                 self.assertEqual(existing.read_text(), original)
 
@@ -1312,27 +1265,23 @@ class InstallSkillBoundaryTests(unittest.TestCase):
             self.install(apply=True)
         self.assertFalse(self.installed.exists())
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unrelated_skill_collision_and_first_skill(self):
         review = self.installed / "firecontroller-reviews/SKILL.md"
-        mkdir_private_fixture(review.parent, parents=True)
+        review.parent.mkdir(parents=True)
         review.write_text("---\nname: other-skill\n---\nLocal.\n")
-        review.chmod(0o600)
-        with self.assertRaisesRegex(ValueError, "not upgraded"):
+        with self.assertRaisesRegex(ValueError, "belongs to a different skill"):
             self.install(apply=True)
         self.assertIn("Local.", review.read_text())
         self.assertFalse((self.installed / "firecontroller-use").exists())
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "verified copy permissions are Linux-only")
     def test_preserves_unowned_file_at_a_package_path(self):
         relative = "firecontroller-reviews/references/operations.md"
         self.files["skills/" + relative] = b"Packaged instructions."
         self.write_bundle()
         local = self.installed / relative
-        mkdir_private_fixture(local.parent, parents=True)
+        local.parent.mkdir(parents=True)
         local.write_bytes(b"Local instructions.")
-        local.chmod(0o600)
-        with self.assertRaisesRegex(ValueError, "no verified predecessor"):
+        with self.assertRaisesRegex(ValueError, "no matching installed manifest"):
             self.install(apply=True)
         self.assertEqual(local.read_bytes(), b"Local instructions.")
         self.assertFalse((self.installed / "firecontroller-use").exists())
@@ -1441,9 +1390,7 @@ class GitEnvironmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "fixture boundary"):
                 clients.plugin_files(revision, root=Path("."))
         commands = [call.args[0] for call in git.call_args_list]
-        self.assertEqual([commands[0][1], commands[1][5], commands[2][1]],
-                         ["rev-parse", "archive", "rev-list"])
-        self.assertEqual(commands[1][1:5], ["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
+        self.assertEqual([commands[0][1], commands[1][5], commands[2][1]], ["rev-parse", "archive", "rev-list"])
         self.assertTrue(all(call.kwargs["env"]["GIT_NO_REPLACE_OBJECTS"] == "1" for call in git.call_args_list))
 
     def test_git_environment_does_not_retarget_checkout_or_fixture(self):

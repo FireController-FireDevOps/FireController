@@ -68,10 +68,16 @@ export interface ReviewRoundProgress {
   unread_reviews?: boolean;
   wait?: ReviewOperationWait;
   queue?: ReviewQueueDetails;
+  /** The lane's place among the PRs waiting for a review, requested or not. */
+  place?: number;
+  /** The waiting PR right before it. */
+  place_behind?: number;
   cancelled_wait?: ReviewCancelledWait;
   activity_evidence?: ReviewActivityEvidence;
   abandoned_hosted_activity?: ReviewActivityEvidence[];
   submission_evidence?: ReviewSubmissionEvidence;
+  /** The wait is for CodeRabbit’s chat limit, not its review limit. */
+  wait_chat_limit?: boolean;
   source_retry?: ReviewSourceRetry;
   reply_wait?: ReviewReplyWait;
   queued_since?: string;
@@ -81,18 +87,28 @@ export interface ReviewRoundProgress {
 export interface HostedLaneHold {
   pull_number: number;
   attempt: ReviewAttemptSummary;
+  /** CodeRabbit has started this review, so the next PR no longer waits for it. */
+  confirmed?: boolean;
 }
 export interface ReviewProgressItem {
   pull_number: number;
   channels: ReviewRoundProgress[];
   incoming_routes_pending?: number;
+  /** A saved review record of this PR can’t be read, so it has no channels. */
+  unreadable?: boolean;
   hostedLaneHold?: HostedLaneHold;
+  hostedCooldownUntil?: string;
+  hostedCooldownChatLimit?: boolean;
 }
 export interface ReviewProgress {
   project_id: string;
   evaluated_at: string;
   items: ReviewProgressItem[];
   hosted_lane_hold?: HostedLaneHold;
+  /** When the project's known CodeRabbit rate limit ends; no Hosted review starts before it. */
+  hosted_cooldown_until?: string;
+  /** That cooldown is CodeRabbit’s chat limit, not its review limit. */
+  hosted_cooldown_chat_limit?: boolean;
 }
 
 export function progressPulls(value: unknown): value is number[] {
@@ -293,6 +309,10 @@ export function validRoundProgress(value: unknown, channel: string): value is Re
     (!validQueueDetails(value.queue) || !natural(value.pending_execution) || value.pending_execution < 1)
   )
     return false;
+  if (Object.hasOwn(value, 'place') || Object.hasOwn(value, 'place_behind')) {
+    if (!natural(value.place) || value.place < 1) return false;
+    if (value.place === 1 ? value.place_behind !== undefined : !progressPulls([value.place_behind])) return false;
+  }
   if (
     Object.hasOwn(value, 'cancelled_wait') &&
     (!Object.hasOwn(value, 'pending_execution') || !validCancelledWait(value.cancelled_wait))
@@ -367,9 +387,11 @@ export function validReviewProgress(
       'evaluated_at',
       'items',
       ...(Object.hasOwn(value, 'hosted_lane_hold') ? ['hosted_lane_hold'] : []),
+      ...(Object.hasOwn(value, 'hosted_cooldown_until') ? ['hosted_cooldown_until'] : []),
     ]) ||
     value.project_id !== project ||
     !sessionExpiry(value.evaluated_at) ||
+    (Object.hasOwn(value, 'hosted_cooldown_until') && !sessionExpiry(value.hosted_cooldown_until)) ||
     !Array.isArray(value.items) ||
     value.items.length !== pulls.length
   )
@@ -382,6 +404,7 @@ export function validReviewProgress(
       !natural(hold.pull_number) ||
       hold.pull_number < 1 ||
       hold.pull_number > 2_147_483_647 ||
+      (Object.hasOwn(hold, 'confirmed') && hold.confirmed !== true) ||
       !validAttempt(hold.attempt) ||
       hold.attempt.channel !== 'hosted' ||
       !['active', 'uncertain'].includes(hold.attempt.state) ||
@@ -400,9 +423,12 @@ export function validReviewProgress(
       (!Object.hasOwn(item, 'incoming_routes_pending') || natural(item.incoming_routes_pending)) &&
       item.pull_number === pulls[index] &&
       Array.isArray(item.channels) &&
-      item.channels.length === 2 &&
-      validRoundProgress(item.channels[0], 'hosted') &&
-      validRoundProgress(item.channels[1], 'cli'),
+      (item.unreadable === true
+        ? item.channels.length === 0
+        : !Object.hasOwn(item, 'unreadable') &&
+          item.channels.length === 2 &&
+          validRoundProgress(item.channels[0], 'hosted') &&
+          validRoundProgress(item.channels[1], 'cli')),
   );
 }
 export function roundProgressState(c: ReviewRoundProgress): string {
@@ -416,6 +442,46 @@ export function roundProgressStop(c?: ReviewRoundProgress): 'tapered' | 'exhaust
   if (c.tapered) return 'tapered';
   if (!c.maximum_unbounded && c.used >= c.maximum) return 'exhausted';
   if (c.closed) return 'closed';
+}
+
+type HeldStage = Extract<keyof ReviewRoundProgress, `pending_${string}`>;
+/** A new pending_ count from the service doesn't compile until it has its words here. */
+const heldStageWords: Record<HeldStage, (c: ReviewRoundProgress, count: number) => string> = {
+  pending_adjudication: () => 'waiting for decisions',
+  // Queued and waiting for its turn, a limit or a retry, or taken by a run
+  // that is preparing, asking, running or unconfirmed.
+  pending_execution: (c, count) => {
+    const waiting =
+      c.wait || c.queue || c.place !== undefined || c.queued_since || c.source_retry || c.deployment_draining;
+    if (!waiting) return 'in progress';
+    return count > 1 ? 'queued or in progress' : 'queued';
+  },
+};
+
+/**
+ * Every review that takes up a round but isn't done, in words: "1 queued".
+ * What the service counts without saying its stage is named too, so the parts
+ * always add up to `pending`.
+ */
+export function heldReviews(c: ReviewRoundProgress): string[] {
+  const parts: string[] = [];
+  let unnamed = c.pending;
+  for (const stage of Object.keys(heldStageWords) as HeldStage[]) {
+    const count = c[stage] ?? 0;
+    if (count > 0) parts.push(`${count} ${heldStageWords[stage](c, count)}`);
+    unnamed -= count;
+  }
+  if (unnamed > 0) parts.push(`${unnamed} not finished`);
+  return parts;
+}
+
+/**
+ * A request that holds no round yet: it waits for CodeRabbit to say whether a
+ * review may start, and FireController files it again after that. The service
+ * stores it as held, outside `pending`, so its round is still among the ones left.
+ */
+export function waitsForCodeRabbit(c: ReviewRoundProgress): string | undefined {
+  return c.reply_wait?.state === 'waiting' ? '1 waiting for CodeRabbit’s answer' : undefined;
 }
 
 // Whether the lane can still take a review beyond those already pending.

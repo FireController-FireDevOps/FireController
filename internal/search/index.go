@@ -360,10 +360,6 @@ func progressVersion(title string) sourceVersion {
 	return sourceVersion{revision: 1, titleHash: hex.EncodeToString(sum[:])}
 }
 
-// Import events identify only their own project's new job mappings. The
-// project-prefixed primary key scopes the lookup, without reading item_json.
-const importedJobRefsSQL = `SELECT project_id,job_id,0 FROM coordination_import_records WHERE project_id=? AND import_revision=?`
-
 // A snapshot can start, replace or end a run's current membership.
 const observedRunRefsSQL = `SELECT project_id,id,0 FROM review_run_memberships INDEXED BY review_run_memberships_snapshot_start WHERE project_id=? AND start_revision=?
 UNION ALL SELECT project_id,id,0 FROM review_run_memberships INDEXED BY review_run_memberships_snapshot_end WHERE project_id=? AND end_revision=?`
@@ -538,7 +534,7 @@ func (x *Index) follow(ctx context.Context) error {
 					return err
 				}
 				read++
-				if strings.HasPrefix(e.kind, "job.") || strings.HasPrefix(e.kind, "note.") || e.kind == "review.observed" || e.kind == core.CoordinationImportedEvent {
+				if strings.HasPrefix(e.kind, "job.") || strings.HasPrefix(e.kind, "note.") || e.kind == "review.observed" {
 					events = append(events, e)
 				}
 			}
@@ -554,19 +550,6 @@ func (x *Index) follow(ctx context.Context) error {
 				case e.kind == "review.observed":
 					// Refresh both opened and ended memberships, including removals.
 					err = readRefs(ctx, tx, sourceRun, changed, observedRunRefsSQL, e.project, e.revision, e.project, e.revision)
-				case e.kind == core.CoordinationImportedEvent:
-					// Prepared imports write native jobs and progress without
-					// individual job events. The event revision identifies the
-					// exact batch in this project, not every historical import.
-					imported := map[ref]sourceVersion{}
-					if err = readRefs(ctx, tx, sourceJob, imported, importedJobRefsSQL, e.project, e.revision); err != nil {
-						return err
-					}
-					for job := range imported {
-						if err = readJobRefs(ctx, tx, changed, job); err != nil {
-							return err
-						}
-					}
 				default:
 					err = readJobRefs(ctx, tx, changed, ref{e.project, sourceJob, e.resource})
 				}

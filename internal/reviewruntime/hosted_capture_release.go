@@ -55,49 +55,57 @@ func PruneHostedCaptures(ctx context.Context, store *core.Store, captures *Hoste
 	if err := captureDirectories(captures.root, false); err != nil {
 		return 0, err
 	}
-	for range hostedReleaseBatches {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		batch, err := reviewexec.ReleaseHostedCaptures(ctx, store, now, hostedReleaseBatch)
-		if err != nil {
-			return 0, err
-		}
-		if len(batch) < hostedReleaseBatch {
-			break
-		}
+	if err := releaseHostedCaptureBatches(ctx, hostedReleaseBatch, hostedReleaseBatches, func(ctx context.Context, after *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error) {
+		return reviewexec.ReleaseHostedCapturesAfter(ctx, store, now, hostedReleaseBatch, after)
+	}); err != nil {
+		return 0, err
 	}
 	released, err := reviewexec.ReleasedHostedCaptures(ctx, store.DB())
 	if err != nil {
 		return 0, err
 	}
 	var removed int64
-	var itemErr, canceled error
 	for _, r := range released {
-		if canceled = ctx.Err(); canceled != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return removed, err
 		}
 		gone, err := captures.remove(r.AttemptID, r.CaptureSHA256)
 		if err != nil {
-			// Keep the first safe error without accumulating an unbounded
-			// error list. A partial sweep can never confirm file absence.
-			if itemErr == nil {
-				itemErr = err
-			}
-			continue
+			return removed, err
 		}
 		if gone {
 			removed++
 		}
 	}
-	// Settle successful unlinks even on a partial sweep. A complete pass
-	// also settles prior unlinks whose names are no longer visible.
-	canceled = ctx.Err()
-	var syncErr error
-	if removed > 0 || (canceled == nil && len(released) > 0) {
+	if removed > 0 {
 		if err := syncCaptureDirectory(captures.root); err != nil {
-			syncErr = captureError("capture_unavailable")
+			return removed, captureError("capture_unavailable")
 		}
 	}
-	return removed, errors.Join(itemErr, canceled, syncErr)
+	return removed, nil
+}
+
+func releaseHostedCaptureBatches(ctx context.Context, batchSize, maxBatches int, release func(context.Context, *reviewexec.ReleasedHostedCapture) ([]reviewexec.ReleasedHostedCapture, error)) error {
+	var after *reviewexec.ReleasedHostedCapture
+	for range maxBatches {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		batch, err := release(ctx, after)
+		if err != nil {
+			return err
+		}
+		if len(batch) < batchSize {
+			if after == nil {
+				break
+			}
+			// A transition could have made an earlier key eligible after
+			// we passed it. Check from the beginning before declaring done.
+			after = nil
+			continue
+		}
+		last := batch[len(batch)-1]
+		after = &last
+	}
+	return nil
 }

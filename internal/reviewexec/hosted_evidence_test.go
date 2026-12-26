@@ -248,7 +248,13 @@ func TestHostedSubmittedReviewMetadataIsDistinctAndPositive(t *testing.T) {
 	if err = json.Unmarshal(raw, &decoded); err != nil || !reflect.DeepEqual(h, &decoded) {
 		t.Fatal("submitted identities lost on retained read", err)
 	}
+	checked, _, _ := fixture()
+	checked.SubmittedReview.AcknowledgementCommentID, checked.SubmittedReview.CheckRunID = 0, 9
+	if err := validateHostedEvidenceMetadata(checked, a, r); err != nil {
+		t.Fatal("check-proven submitted review rejected", err)
+	}
 	cases := map[string]func(*HostedEvidenceMetadata, *reviewprovider.ParsedReview){
+		"ack and check": func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.SubmittedReview.CheckRunID = 9 },
 		"invented publication": func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) {
 			h.PublicationID = "11111111-1111-1111-1111-111111111111"
 		},
@@ -282,6 +288,23 @@ func TestHostedSubmittedReviewMetadataIsDistinctAndPositive(t *testing.T) {
 				t.Fatal("conflicting submitted identity accepted")
 			}
 		})
+	}
+}
+
+func TestHostedSubmittedSplitEvidenceRetainsBothReviewIdentities(t *testing.T) {
+	h, anchor, review := hostedEvidenceMetadataFixture()
+	h.PublicationID, h.ProviderAttemptID = "", ""
+	h.SubmittedReview = &HostedSubmittedReviewMetadata{ProviderRunID: "33333333-3333-4333-8333-333333333333", AcknowledgementCommentID: 102}
+	last := &h.Sources[2]
+	last.Kind, last.Side = "outside_diff", ""
+	last.SourceKey = fmt.Sprintf("hosted-review:%d:outside_diff:%s", last.ReviewID, last.Fingerprint)
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err != nil {
+		t.Fatal("positive split evidence rejected", err)
+	}
+	last.ReviewID = h.ReviewIDs[0]
+	last.SourceKey = fmt.Sprintf("hosted-review:%d:outside_diff:%s", last.ReviewID, last.Fingerprint)
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err == nil {
+		t.Fatal("empty revision identity accepted")
 	}
 }
 
@@ -321,33 +344,91 @@ func TestHostedStandingZeroRejectsSubmittedReviewVariant(t *testing.T) {
 	}
 }
 
-func TestHostedEvidenceArchitectureRemainsPathlessAndBound(t *testing.T) {
-	for _, change := range []string{"valid", "inline path", "line", "side", "comment", "foreign review", "source mismatch"} {
-		t.Run(change, func(t *testing.T) {
-			h, a, r := hostedEvidenceMetadataFixture()
-			s := &h.Sources[1]
-			s.Kind = "architecture"
-			s.SourceKey = fmt.Sprintf("hosted-review:%d:architecture:%s", s.ReviewID, s.Fingerprint)
-			r.Findings[1] = reviewprovider.ParsedFinding{Title: "Architecture: clearer settings"}
-			switch change {
-			case "inline path":
-				r.Findings[1].Path = "settings.go"
-			case "line":
-				r.Findings[1].StartLine = 1
-			case "side":
-				s.Side = "RIGHT"
+func TestHostedEvidenceMinorSourcesRemainStrict(t *testing.T) {
+	for _, bad := range []string{"", "comment", "review", "range", "key", "unknown"} {
+		t.Run(bad, func(t *testing.T) {
+			h, anchor, review := hostedEvidenceMetadataFixture()
+			source := &h.Sources[1]
+			source.Kind = "minor"
+			source.SourceKey = fmt.Sprintf("hosted-review:%d:minor:%s", source.ReviewID, source.Fingerprint)
+			switch bad {
 			case "comment":
-				s.CommentID = 12
-			case "foreign review":
-				s.ReviewID = 30
-				s.SourceKey = fmt.Sprintf("hosted-review:%d:architecture:%s", s.ReviewID, s.Fingerprint)
-			case "source mismatch":
-				s.SourceKey += "x"
+				source.CommentID = 42
+			case "review":
+				source.ReviewID = 999
+			case "range":
+				review.Findings[1].StartLine = 0
+			case "key":
+				source.SourceKey = strings.Replace(source.SourceKey, ":minor:", ":duplicate:", 1)
+			case "unknown":
+				source.Kind = "unknown"
 			}
-			err := validateHostedEvidenceMetadata(h, a, r)
-			if (err == nil) != (change == "valid") {
-				t.Fatalf("unexpected validation: %v", err)
+			err := validateHostedEvidenceMetadata(h, anchor, review)
+			if (err == nil) != (bad == "") {
+				t.Fatalf("bad=%q err=%v", bad, err)
 			}
 		})
+	}
+}
+
+// A review's PR-level architecture finding has no file or line; any location
+// or a key that is not its review's makes the evidence invalid (#170).
+func TestHostedEvidenceMetadataAcceptsReviewArchitectureFinding(t *testing.T) {
+	h, anchor, review := hostedEvidenceMetadataFixture()
+	fp := strings.Repeat("4", 24)
+	h.Sources = append(h.Sources, HostedFindingSource{Fingerprint: fp, Kind: "architecture", ReviewID: 202, SourceKey: "hosted-review:202:architecture:" + fp})
+	review.Findings = append(review.Findings, reviewprovider.ParsedFinding{Title: "Architecture: x", Severity: "high"})
+	review.ReportedFindings = 4
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err != nil {
+		t.Fatal("architecture finding rejected", err)
+	}
+	review.Findings[3].Path = "source.go"
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err == nil {
+		t.Fatal("architecture finding with a file accepted")
+	}
+	review.Findings[3].Path = ""
+	h.Sources[3].SourceKey = "hosted-review:201:architecture:" + fp
+	if err := validateHostedEvidenceMetadata(h, anchor, review); err == nil {
+		t.Fatal("architecture finding keyed to another review accepted")
+	}
+}
+
+// Raw text of a finding whose layout was not recognised keeps its comment's
+// identity, or needs no location when it comes from a review body.
+func TestHostedEvidenceAcceptsUnrecognisedFindings(t *testing.T) {
+	const kind = reviewprovider.HostedUnrecognisedKind
+	fixture := func(split bool) (*HostedEvidenceMetadata, Anchor, reviewprovider.ParsedReview) {
+		h, anchor, review := hostedEvidenceMetadataFixture()
+		h.Sources[0].Kind = kind
+		last := &h.Sources[2]
+		last.Kind, last.Side = kind, ""
+		last.SourceKey = fmt.Sprintf("hosted-review:%d:%s:%s", last.ReviewID, kind, last.Fingerprint)
+		review.Findings[2] = reviewprovider.ParsedFinding{Title: "Raw", Severity: "unknown"}
+		if split {
+			h.PublicationID, h.ProviderAttemptID = "", ""
+			h.SubmittedReview = &HostedSubmittedReviewMetadata{ProviderRunID: "33333333-3333-4333-8333-333333333333", AcknowledgementCommentID: 102}
+		}
+		return h, anchor, review
+	}
+	for _, split := range []bool{false, true} {
+		h, anchor, review := fixture(split)
+		if err := validateHostedEvidenceMetadata(h, anchor, review); err != nil {
+			t.Fatal("raw findings rejected", split, err)
+		}
+	}
+	for name, change := range map[string]func(*HostedEvidenceMetadata, *reviewprovider.ParsedReview){
+		"inline without a file":    func(_ *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[0].Path = "" },
+		"line without a file":      func(_ *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[2].StartLine = 3 },
+		"file without a line":      func(_ *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[2].Path = "a.go" },
+		"another comment's key":    func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.Sources[0].CommentID++ },
+		"another review's key":     func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.Sources[2].ReviewID = 201 },
+		"side without a comment":   func(h *HostedEvidenceMetadata, _ *reviewprovider.ParsedReview) { h.Sources[2].Side = "LEFT" },
+		"other kinds stay located": func(h *HostedEvidenceMetadata, r *reviewprovider.ParsedReview) { r.Findings[1].Path = "" },
+	} {
+		h, anchor, review := fixture(false)
+		change(h, &review)
+		if validateHostedEvidenceMetadata(h, anchor, review) == nil {
+			t.Error("accepted:", name)
+		}
 	}
 }

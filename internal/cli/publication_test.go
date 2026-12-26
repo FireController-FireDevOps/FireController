@@ -44,12 +44,10 @@ func publicationCLIFile(t *testing.T, body string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
-	if _, err := file.WriteString(body); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
+	_, err = io.WriteString(file, body)
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
 	}
 	return file.Name()
 }

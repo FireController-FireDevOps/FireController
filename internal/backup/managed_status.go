@@ -4,13 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"math"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
@@ -38,16 +37,15 @@ type RetentionStatus struct {
 // Status is stored operator history. A past success is not a present-byte
 // verification; ReadStatus never inventories or hashes the destination.
 type Status struct {
-	State              string           `json:"state"`
-	Destination        string           `json:"destination"`
-	Interval           string           `json:"interval"`
-	Timeout            string           `json:"timeout"`
-	Keep               int              `json:"keep"`
-	NextAttemptAt      string           `json:"next_attempt_at"`
-	LastAttempt        *AttemptStatus   `json:"last_attempt"`
-	LastSuccess        *Summary         `json:"last_success"`
-	UnregisteredBundle *Summary         `json:"unregistered_bundle,omitempty"`
-	Retention          *RetentionStatus `json:"retention"`
+	State         string           `json:"state"`
+	Destination   string           `json:"destination"`
+	Interval      string           `json:"interval"`
+	Timeout       string           `json:"timeout"`
+	Keep          int              `json:"keep"`
+	NextAttemptAt string           `json:"next_attempt_at"`
+	LastAttempt   *AttemptStatus   `json:"last_attempt"`
+	LastSuccess   *Summary         `json:"last_success"`
+	Retention     *RetentionStatus `json:"retention"`
 }
 
 // Configuration must remain reportable even when a prior maximal manual
@@ -70,9 +68,8 @@ func scheduleStatusFits(cfg ScheduleConfig) bool {
 		LastAttempt: &AttemptStatus{StartedAt: latest, FinishedAt: latest, State: "interrupted", Reason: "backup_retention_interrupted", SourceInstanceID: "instance_00000000000000000000000000000000"},
 		Retention:   &RetentionStatus{AttemptedAt: latest, State: "failed", Reason: "backup_retention_interrupted"}}
 	public, err := json.Marshal(status)
-	// Allow two maximal summaries: replacing LastSuccess's null and adding
-	// the optional unregistered publication, including its JSON field name.
-	const summaryGrowth = 2*(maxManualSummaryBytes-1) - len("null") + len(`,"unregistered_bundle":`)
+	// Allow a maximal summary to replace LastSuccess's null.
+	const summaryGrowth = maxManualSummaryBytes - 1 - len("null")
 	if err != nil || len(public)+summaryGrowth+1 > maxManagedStatusBytes {
 		return false
 	}
@@ -130,10 +127,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 		if s.State != "disabled" || s.Interval != "" || s.Timeout != "" || s.NextAttemptAt != "" {
 			return nil, invalid()
 		}
-	} else if (s.State != "scheduled" && s.State != "running" && s.State != "held") || s.Interval != c.Interval.String() || s.Timeout != c.Timeout.String() {
-		return nil, invalid()
-	}
-	if s.State == "held" && (s.UnregisteredBundle == nil || s.NextAttemptAt != "" || filepath.Dir(s.UnregisteredBundle.Path) != c.Destination || s.UnregisteredBundle.SourceInstanceID != r.SourceInstanceID) {
+	} else if (s.State != "scheduled" && s.State != "running") || s.Interval != c.Interval.String() || s.Timeout != c.Timeout.String() {
 		return nil, invalid()
 	}
 	if s.State == "running" && s.LastAttempt == nil || s.State == "scheduled" && s.NextAttemptAt == "" || s.State == "running" && s.NextAttemptAt != "" {
@@ -162,7 +156,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 				return nil, invalid()
 			}
 			switch a.State {
-			case "complete":
+			case "complete", backupphase.CancelledByDeploy:
 				if a.Reason != "" {
 					return nil, invalid()
 				}
@@ -175,10 +169,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 			}
 		}
 	}
-	for _, last := range []*Summary{s.LastSuccess, s.UnregisteredBundle} {
-		if last == nil {
-			continue
-		}
+	if last := s.LastSuccess; last != nil {
 		start, ok := canonicalTime(last.SnapshotStartedAt)
 		end, eok := canonicalTime(last.SnapshotFinishedAt)
 		if !backupID.MatchString(last.ID) || !instanceID.MatchString(last.SourceInstanceID) || last.State != "complete" || !filepath.IsAbs(last.Path) || filepath.Base(last.Path) != last.ID || !ok || !eok || end.Before(start) || last.EventSequence < 0 || last.DatabaseBytes <= 0 || last.ArtifactCount < 0 || last.ArtifactCount > maxArtifacts || last.ArtifactBytes < 0 {
@@ -189,7 +180,7 @@ func encodeManaged(r managedRecord) ([]byte, error) {
 		if _, ok := canonicalTime(v.AttemptedAt); !ok {
 			return nil, invalid()
 		}
-		if v.State == "complete" {
+		if v.State == "complete" || v.State == backupphase.CancelledByDeploy {
 			if v.Reason != "" {
 				return nil, invalid()
 			}
@@ -214,25 +205,6 @@ func storeManaged(ctx context.Context, tx *sql.Tx, r managedRecord) error {
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO managed_backup_state(singleton,body_json) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET body_json=excluded.body_json`, string(body))
 	return err
-}
-
-// Status reads only this v1 singleton, not the bundle ownership or publication
-// ledgers. Keep its exact shape aligned with EnsureManagedSchema; unrelated
-// coordination domains need not be understood by this read-only command.
-func managedStatusSchema(ctx context.Context, db sqlReader) (bool, error) {
-	var version sql.NullString
-	versionErr := db.QueryRowContext(ctx, `SELECT CASE WHEN length(CAST(value AS BLOB))<=16 THEN value ELSE NULL END FROM metadata WHERE key='schema:managed_backups'`).Scan(&version)
-	var kind string
-	var definition sql.NullString
-	objectErr := db.QueryRowContext(ctx, `SELECT type,CASE WHEN length(CAST(sql AS BLOB))<=1024 THEN sql ELSE NULL END FROM sqlite_schema WHERE name='managed_backup_state'`).Scan(&kind, &definition)
-	if errors.Is(versionErr, sql.ErrNoRows) && errors.Is(objectErr, sql.ErrNoRows) {
-		return false, nil
-	}
-	const canonical = `CREATE TABLE managed_backup_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),body_json TEXT NOT NULL)`
-	if versionErr != nil || !version.Valid || version.String != "1" || objectErr != nil || kind != "table" || !definition.Valid || strings.TrimSpace(definition.String) != canonical {
-		return false, invalid()
-	}
-	return true, nil
 }
 
 // ReadStatus reads one retained singleton in a read-only live SQLite snapshot.
@@ -281,10 +253,18 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 	if checkContext(ctx) != nil || tx == nil {
 		return backuphealth.LocalRecord{}, unavailable()
 	}
-	status, err := readStoredStatus(ctx, tx)
+	recovery, err := readRecoveryStatus(ctx, tx)
 	if err != nil {
 		return backuphealth.LocalRecord{}, err
 	}
+	status, err := readStoredStatusForRecovery(ctx, tx, recovery)
+	if err != nil {
+		return backuphealth.LocalRecord{}, err
+	}
+	return projectLocalHealth(status, recovery), nil
+}
+
+func projectLocalHealth(status Status, recovery RecoveryStatus) backuphealth.LocalRecord {
 	interval, _ := time.ParseDuration(status.Interval)
 	timeout, _ := time.ParseDuration(status.Timeout)
 	r := backuphealth.LocalRecord{Configured: status.State != "unconfigured" && status.State != "disabled", State: status.State, Interval: interval, Timeout: timeout, RetentionWarning: status.Retention != nil && status.Retention.State == "failed"}
@@ -294,6 +274,11 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 	if status.LastAttempt != nil {
 		a := status.LastAttempt
 		r.AttemptState, r.AttemptInstance, r.LastAttemptAt = a.State, a.SourceInstanceID, a.FinishedAt
+		// Match the scheduler's attribution of omitted legacy origins. A
+		// recovered generation must not claim its predecessor's attempt.
+		if r.AttemptInstance == "" && recovery.State == "ordinary" {
+			r.AttemptInstance = recovery.InstanceID
+		}
 		if a.State == "running" {
 			r.LastAttemptAt = a.StartedAt
 		} else if r.State == "running" {
@@ -303,7 +288,25 @@ func ReadHealthRecord(ctx context.Context, tx *sql.Tx) (backuphealth.LocalRecord
 			r.State = "scheduled"
 		}
 	}
-	return r, nil
+	return r
+}
+
+// Managed status is a read-only projection. Validate its owner without
+// requiring the entire backup catalog or reading publication/retention rows.
+func validateManagedStatusSchema(ctx context.Context, reader sqlReader) error {
+	const table = `CREATE TABLE managed_backup_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),body_json TEXT NOT NULL)`
+	var valid bool
+	err := reader.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM metadata WHERE key='schema:managed_backups' AND typeof(value)='text' AND value='1')
+		AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='managed_backup_state' AND type='table' AND tbl_name='managed_backup_state' AND sql=?)`,
+		table).Scan(&valid)
+	if err != nil || ctx.Err() != nil {
+		return unavailable()
+	}
+	if !valid {
+		return invalid()
+	}
+	return nil
 }
 
 func readStoredStatus(ctx context.Context, reader sqlReader) (Status, error) {
@@ -311,17 +314,16 @@ func readStoredStatus(ctx context.Context, reader sqlReader) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	return readStoredStatusForRecovery(ctx, reader, recovery)
+}
+
+func readStoredStatusForRecovery(ctx context.Context, reader sqlReader, recovery RecoveryStatus) (Status, error) {
 	if recovery.State == "inactive" {
 		return Status{}, core.Fail("restore_inactive", "The restored installation is inactive; use restore-activate after fencing its predecessor before reading managed backup status.", 409)
 	}
-	present, err := managedStatusSchema(ctx, reader)
-	if err != nil {
+	if err := validateManagedStatusSchema(ctx, reader); err != nil {
 		return Status{}, err
 	}
-	if !present {
-		return Status{State: "unconfigured"}, nil
-	}
-
 	r, err := loadManaged(ctx, reader)
 	if err != nil {
 		return Status{}, err

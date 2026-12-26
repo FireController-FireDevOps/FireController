@@ -12,6 +12,7 @@ export const SIZES = {
 // A Stop's message is safe to print. Never print another error: browser
 // messages can quote request headers.
 export class Stop extends Error {}
+export class NoPage extends Stop {}
 export const stop = (message) => {
   throw new Stop(message);
 };
@@ -103,8 +104,37 @@ async function settle(page, deadline, captureDeadline, evaluationBudget, refused
   return formSince || (authenticated && !signedIn) ? 'signed-out' : 'still-loading';
 }
 
-// Keep only bounded same-origin path labels. Never read a browser failure
-// message, which can contain request credentials or other private details.
+// Brings a pixel position, or the first place that shows the given words, to the
+// top. Headings win over other text, so a section's name finds the section.
+const scrollPage = (page, to, deadline) =>
+  evaluateBefore(page, deadline, (wanted) => {
+    const go = (top) => window.scrollTo({ top, behavior: 'instant' });
+    if (/^\d+$/u.test(wanted)) {
+      go(Number(wanted));
+      return true;
+    }
+    const plain = (value) => value.replace(/\s+/gu, ' ').trim().toLowerCase();
+    const words = plain(wanted);
+    const shown = (node) => {
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && plain(node.innerText ?? '').includes(words);
+    };
+    let found = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6, legend, summary')].find(shown);
+    if (!found) {
+      found = document.querySelector('main') ?? document.body;
+      if (!shown(found)) return false;
+      for (let next = found; next; next = [...found.children].find(shown)) found = next;
+    }
+    // The page's header stays at the top of the screen, so stop below it.
+    const header = document.querySelector('.mast')?.offsetHeight ?? 0;
+    go(found.getBoundingClientRect().top + window.scrollY - header - 24);
+    return true;
+  }, to);
+
+// Keep only bounded same-origin path labels. A browser failure message can
+// contain request credentials or other private details, so it is only compared
+// with Chromium's code for a request the page itself cancelled, such as the
+// event stream it reopens after the sign-in; that is no failure.
 export function observeFailures(page, origin) {
   const failed = new Set();
   let signInRefused = false;
@@ -125,11 +155,12 @@ export function observeFailures(page, origin) {
     if (response.status() < 400) return;
     const path = pathname(response.url());
     if (path === null) return;
-    if (path.endsWith('/browser-session')) signInRefused = true;
+    if (path.endsWith('/browser-session/adopt')) signInRefused = true;
     // Asked behind the sign-in form; 404 only means the project is unpublished.
     if (response.status() !== 404 || !path.startsWith('/api/v1/public/project-locations/')) record(response.status(), path);
   });
   page.on('requestfailed', (request) => {
+    if (request.failure()?.errorText === 'net::ERR_ABORTED') return;
     const path = pathname(request.url());
     if (path !== null) record('transport_failure', path);
   });
@@ -193,28 +224,10 @@ function evaluateBefore(page, deadline, fn, arg, message) {
   return beforeDeadline(deadline, () => page.evaluate(fn, arg), message);
 }
 
-// The hosted request names the canonical project ID. Compare decoded path
-// segments individually: Go PathEscape and browser encodeURIComponent may
-// spell legacy IDs differently, but an escaped separator is not another segment.
-function requireSettledTarget(origin, target, observed) {
-  let matches = false;
-  try {
-    const expected = new URL(origin + target);
-    const actual = new URL(observed);
-    const segments = (url) => url.pathname.split('/').map(segment => decodeURIComponent(segment));
-    matches = actual.origin === expected.origin &&
-      JSON.stringify(segments(actual)) === JSON.stringify(segments(expected)) &&
-      actual.search === expected.search && actual.hash === expected.hash;
-  } catch {
-    // Malformed or unparseable routes cannot prove the requested identity.
-  }
-  if (!matches) stop('The page opened a different route. No picture was taken.');
-}
-
 // Each picture gets its own browser context, so no cookie, storage or cache
 // carries over. Browser routing blocks direct foreign requests; redirects may
 // bypass that routing. The installed service also requires network isolation.
-export async function capture(browser, { origin, target, size, full = false, cookie, binding, scale, requireRequestedRoute = false, settleBudget = 25000, captureDeadline: requestDeadline }) {
+export async function capture(browser, { origin, target, size, full = false, cookie, scale, scrollTo = '', settleBudget = 25000, captureDeadline: requestDeadline }) {
   const captureDeadline = requestDeadline ?? Date.now() + settleBudget + 5000;
   let context;
   try {
@@ -234,10 +247,6 @@ export async function capture(browser, { origin, target, size, full = false, coo
       await beforeDeadline(captureDeadline, () => context.addCookies([
         { ...cookie, url: origin, secure: origin.startsWith('https:'), httpOnly: true, sameSite: 'Strict' },
       ]));
-    if (binding) await beforeDeadline(captureDeadline, () => context.addInitScript(({origin, binding}) => {
-      if (location.origin === origin && !sessionStorage.getItem('firecontroller.browser-session.v1'))
-        sessionStorage.setItem('firecontroller.browser-session.v1', JSON.stringify(binding));
-    }, {origin,binding}));
     await installFont(context, captureDeadline);
     const page = await beforeDeadline(captureDeadline, () => context.newPage());
     const failures = observeFailures(page, origin);
@@ -254,19 +263,18 @@ export async function capture(browser, { origin, target, size, full = false, coo
     const response = await page
       .goto(origin + target, { waitUntil: 'domcontentloaded', timeout: navigationBudget })
       .catch(() => null);
+    if (response) requireOrigin(response.url());
+    if (response?.status() === 404) throw new NoPage('There is no page at that address.');
     if (!response?.ok()) stop(`The page did not open (${response ? `HTTP ${response.status()}` : 'no answer'}).`);
-    requireOrigin(response.url());
+    const deadline = Math.min(settleCutoff, Date.now() + settleBudget);
     const { viewport } = SIZES[size];
-    let state = await settle(page, Math.min(settleCutoff, Date.now() + settleBudget), observationCutoff, settleBudget, failures.refused, full, viewport.width, Boolean(cookie || binding));
+    let state = await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, viewport.width, Boolean(cookie));
     requireOrigin();
     if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
     // A picture and its text must describe one settled main-frame identity.
     // Never retry into another route, even if it has the same height, or
     // accept a transient navigation that returned to the original URL.
     const settledURL = page.url();
-    // Authentication may navigate before settling. The final route must be
-    // the one the hosted daemon labels, not another same-origin page.
-    if (requireRequestedRoute) requireSettledTarget(origin, target, settledURL);
     let navigated = false;
     page.on('framenavigated', frame => {
       if (frame === page.mainFrame()) navigated = true;
@@ -277,11 +285,23 @@ export async function capture(browser, { origin, target, size, full = false, coo
         stop('The page changed during capture. No picture was taken.');
     };
     await evaluateBefore(page, Math.min(captureDeadline, Date.now() + Math.min(settleBudget, 5000)), () => document.fonts.ready.then(() => undefined), undefined, 'The page fonts did not become ready. No picture was taken.');
+    let sectionFound = true;
+    if (scrollTo) {
+      sectionFound = await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
+      // Parts further down can load once they are on screen and move the rest.
+      if (sectionFound && state === 'ready') {
+        const remaining = deadline - Date.now();
+        state = remaining > 0 ? await settle(page, deadline, observationCutoff, settleBudget, failures.refused, full, viewport.width, Boolean(cookie)) : 'still-loading';
+        if (state === 'signed-out') stop('The page asked for a sign-in. The view-only key may not cover this project.');
+        requireOrigin();
+        await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
+      }
+    }
     const readFrame = async () => {
       requireFrameIdentity();
       const frame = await evaluateBefore(page, Math.min(captureDeadline, Date.now() + settleBudget), captureLoadingState, { full, maxFullHeight: MAX_FULL_HEIGHT, maxFullWidth: viewport.width, frame: true });
       requireFrameIdentity();
-      if (frame.signInForm || (Boolean(cookie || binding) && !frame.signedIn))
+      if (frame.signInForm || (Boolean(cookie) && !frame.signedIn))
         stop('The page asked for a sign-in. The view-only key may not cover this project.');
       return frame;
     };
@@ -306,21 +326,24 @@ export async function capture(browser, { origin, target, size, full = false, coo
       if (before.waiting || after.waiting) state = 'still-loading';
       const layoutChanged = height !== after.height || (!full && (scrolled !== after.scrolled || scrolledX !== after.scrolledX));
       // Same-sized live updates can change the meaning of the picture without changing its geometry.
-      // Equality is a bounded sampling check, not an atomic renderer snapshot:
-      // a transient A-to-B-to-A update can be missed.
+      // Equality is a bounded sampling check, not an atomic renderer snapshot;
+      // transient changes that return to the original text or layout can be missed.
       if (layoutChanged || beforeText !== text) {
         if (attempt === 1) stop(layoutChanged
           ? 'The page layout changed during capture. No picture was taken.'
           : 'The page text changed during capture. No picture was taken.');
         state = 'still-loading';
+        if (scrollTo) sectionFound = await scrollPage(page, scrollTo, Math.min(captureDeadline, Date.now() + settleBudget));
         continue;
       }
       return {
         image,
         text,
-        page: new URL(page.url()).pathname,
+        address: page.url().slice(origin.length),
         state,
         page_height: height,
+        scrolled_to: full ? 0 : Math.round(scrolled),
+        section_found: sectionFound,
         cut_off: height > (full ? MAX_FULL_HEIGHT : scrolled + viewport.height),
         failed_requests: failures.requests(),
       };

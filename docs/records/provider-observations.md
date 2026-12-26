@@ -1,15 +1,13 @@
-# Provider observation boundary: historical diagnostic design
+# Provider observation boundary: diagnostic design record
 
-This record describes the historical diagnostic design associated with the [Provider observation boundary](../provider-observations.md) contract. It reports intended qualification constraints, not executed checks or results. Executed qualification results are not available in this record.
+This record keeps the diagnostic design that moved out of the [Provider observation boundary](../provider-observations.md) contract. It states the qualification constraints for that diagnostic, not executed checks or results, and is not part of the contract.
 
 ## Validation boundary
 
 ### Natural metadata compatibility qualification
 
-The later integrated `--lifecycle-metadata-qualification` diagnostic was designed to default off
-and to be mutually exclusive with metadata batching. This source revision does not register that
-daemon flag; the following describes the historical qualification boundary, not an activation
-instruction. The diagnostic samples at most one naturally due two-PR cohort per
+`--lifecycle-metadata-qualification` is a default-off diagnostic, mutually exclusive
+with metadata batching. It samples at most one naturally due two-PR cohort per
 account per process, retaining the existing project/account reservation. Event
 hints and existing CI subscribers do not initiate the sample. The actual bound
 provider credential, read admission and shared quota apply. The sample has a
