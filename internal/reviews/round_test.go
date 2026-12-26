@@ -59,13 +59,23 @@ func TestRunDetailNumbersCompletedRoundsLikeThePRPage(t *testing.T) {
 	if seen["early"] != 1 || seen["offset"] != 2 || seen["late"] != 3 || seen["hosted"] != 1 || seen["failed"] != 0 {
 		t.Fatal("rounds are not in the order the reviews finished", seen)
 	}
-	r := httptest.NewRequest(http.MethodGet, importBase(f)+"/runs/"+timeline.Items[0].ID+"?page=true", nil)
-	r.Header.Set("Authorization", "Bearer "+f.readToken)
-	r.Header.Set(displayStartHeader, "v2")
-	r.Header.Set("X-FC-Run-Round", "1")
-	w := httptest.NewRecorder()
-	f.mux.ServeHTTP(w, r)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"round":3`) {
-		t.Fatal("an agent that asked did not get the round", w.Code, w.Body.String())
+	for _, mode := range []string{"header", "display", "timing"} {
+		path := importBase(f) + "/runs/" + timeline.Items[0].ID + "?page=true"
+		if mode == "display" {
+			path += "&view=display"
+		}
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("Authorization", "Bearer "+f.readToken)
+		if mode == "timing" {
+			r.Header.Set(displayStartHeader, "v2")
+		}
+		if mode != "display" {
+			r.Header.Set("X-FC-Run-Round", "1")
+		}
+		w := httptest.NewRecorder()
+		f.mux.ServeHTTP(w, r)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"round":3`) {
+			t.Fatal("an agent that asked did not get the round", mode, w.Code, w.Body.String())
+		}
 	}
 }

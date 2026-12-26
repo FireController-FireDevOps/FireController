@@ -555,6 +555,9 @@ func runDetail(store *core.Store) http.HandlerFunc {
 				return notFound("The review snapshot is unavailable.")
 			}
 			response, err = readRunDetail(ctx, tx, meta, runID)
+			if err == nil && paged && (view == "display" || r.Header.Get("X-FC-Run-Round") == "1") {
+				response.Round, err = readRound(ctx, tx, scope.ProjectID, meta.SnapshotID, response.Run)
+			}
 			if err != nil || !displayTiming(r) {
 				return err
 			}
@@ -581,9 +584,6 @@ func runDetail(store *core.Store) http.HandlerFunc {
 				}
 			}
 			response.Run = runs[0]
-			if view == "display" || r.Header.Get("X-FC-Run-Round") == "1" {
-				response.Round, err = readRound(ctx, tx, scope.ProjectID, meta.SnapshotID, response.Run)
-			}
 			return err
 		})
 		if err != nil {
