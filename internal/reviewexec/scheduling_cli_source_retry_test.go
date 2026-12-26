@@ -383,7 +383,7 @@ func TestPreparationRetryWaitsForHostedChat(t *testing.T) {
 	chatLimitElsewhere(t, f, now.Add(time.Hour))
 	if err := readOnly(t.Context(), f.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
 		for _, after := range []time.Duration{20 * time.Minute, 61 * time.Minute} {
-			expected, err := PreparationRetryExpected(ctx, tx, attemptProject, "hosted", o.ID, now.Add(after))
+			expected, err := PreparationRetryExpected(ctx, tx, attemptProject, "hosted", o.ID, now.Add(after), now.Add(after-15*time.Minute))
 			if err != nil || expected != (after > time.Hour) {
 				t.Fatal("chat cooldown", after, expected, err)
 			}

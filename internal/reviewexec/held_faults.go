@@ -133,8 +133,9 @@ func retryOverdueSQL(o, ordinal string) string {
 }
 
 // PreparationRetryExpected checks live holds in the health read transaction
-// after the retry deadline. A superseded PR or a planned wait is not stuck.
-func PreparationRetryExpected(ctx context.Context, tx *sql.Tx, project, channel, id string, now time.Time) (bool, error) {
+// after the retry deadline. Only accept planner waits seen during the
+// grace period: an old busy lane does not prove a continuing wait.
+func PreparationRetryExpected(ctx context.Context, tx *sql.Tx, project, channel, id string, now, since time.Time) (bool, error) {
 	var provider, account string
 	err := tx.QueryRowContext(ctx, `SELECT a.provider,a.account FROM review_operations o
  JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id
@@ -144,8 +145,8 @@ func PreparationRetryExpected(ctx context.Context, tx *sql.Tx, project, channel,
  WHERE o.id=? AND o.project_id=? AND o.channel=? AND v.state='open' AND v.head_sha=o.head_sha
  AND NOT EXISTS(SELECT 1 FROM review_operation_waits WHERE operation_id=o.id)
  AND coalesce((SELECT json_extract(d.body,'$.reason') FROM review_selection_decision_history d
- WHERE d.project_id=o.project_id AND d.channel=o.channel AND d.phase='automatic_plan' AND julianday(d.last_seen_at)>=julianday(o.updated_at)
- ORDER BY sequence DESC LIMIT 1),'') NOT IN ('provider_restore_hold','source_credential_wait','provider_account_wait','provider_lane_busy','lane_busy')`, id, project, channel).Scan(&provider, &account)
+ WHERE d.project_id=o.project_id AND d.channel=o.channel AND d.phase='automatic_plan' AND julianday(d.last_seen_at)>=max(julianday(o.updated_at),julianday(?))
+ ORDER BY sequence DESC LIMIT 1),'') NOT IN ('provider_restore_hold','source_credential_wait','provider_account_wait','provider_lane_busy','lane_busy')`, id, project, channel, since.UTC().Format(time.RFC3339Nano)).Scan(&provider, &account)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

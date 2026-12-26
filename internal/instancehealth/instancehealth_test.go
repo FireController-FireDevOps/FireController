@@ -663,6 +663,12 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	exec(`UPDATE review_scheduling SET automatic_cli=0`)
 	expect(false)
 	exec(`UPDATE review_scheduling SET automatic_cli=1`)
+	exec(`INSERT INTO review_selection_decision_history(project_id,channel,phase,fingerprint,body,first_seen_at,last_seen_at,occurrences)
+ VALUES(?,'cli','automatic_plan','f','{"reason":"lane_busy"}',?,?,1)`, f.home, at(19*time.Minute), at(time.Minute))
+	expect(false)
+	exec(`UPDATE review_selection_decision_history SET last_seen_at=?`, at(19*time.Minute))
+	expect(true)
+
 	exec(`UPDATE review_execution_config SET body_json=json_set(body_json,'$.paused',1)`)
 	expect(false)
 	exec(`UPDATE review_execution_config SET body_json=json_set(body_json,'$.paused',0)`)
