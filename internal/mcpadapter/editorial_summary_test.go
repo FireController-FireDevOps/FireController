@@ -55,6 +55,9 @@ func TestProjectMapEditorialAndSummaryCLIAndSDKReadOnly(t *testing.T) {
 	if empty.JobID != job.ID || empty.Revision != 0 || empty.Title != "" || empty.Body != "" || reads.Load() != 1 {
 		t.Fatal(empty, reads.Load())
 	}
+	if after := mapSDKCounts(t, f); !reflect.DeepEqual(before, after) || writes.Load() != 0 {
+		t.Fatal("empty summary read changed durable state", before, after, writes.Load())
+	}
 	observe.Store(false)
 	apiRequest(t, f.handler, "PUT", base+"/jobs/"+job.ID+"/summary", f.admin, "summary-authored", f.sender, `{"expected_job_revision":1,"expected_revision":0,"title":"Public title","body":"Authored body"}`, 200)
 	before = mapSDKCounts(t, f)
