@@ -51,6 +51,95 @@ func TestConditionalGETRevalidatesAuthenticatedBodiesAndPageLinks(t *testing.T) 
 	}
 }
 
+// The 304 is an observation of this retained representation, not merely an
+// update to a future cache lookup. Its Date belongs to the returned headers.
+func TestConditionalGETReturnsRevalidationDateWithoutMutatingEarlierResponse(t *testing.T) {
+	var calls atomic.Int32
+	firstDate := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC).Format(http.TimeFormat)
+	laterDate := time.Date(2026, 12, 26, 12, 5, 0, 0, time.UTC).Format(http.TimeFormat)
+	const path = "/repos/owner/repo/issues/1/comments"
+	const body = "[{}]"
+	etag := `"stable"`
+	link := `<https://example.invalid/page2>; rel="next"`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			if r.Header.Get("If-None-Match") != "" {
+				t.Error("first read was conditional")
+			}
+			w.Header().Set("Date", firstDate)
+			w.Header().Set("ETag", etag)
+			w.Header().Set("Link", link)
+			_, _ = w.Write([]byte(body))
+		case 2:
+			if r.Header.Get("If-None-Match") != etag {
+				t.Error("cached response was not revalidated")
+			}
+			w.Header().Set("Date", laterDate)
+			// A 304 is not allowed to substitute a different page Link.
+			w.Header().Set("Link", "untrusted replacement")
+			w.WriteHeader(http.StatusNotModified)
+		case 3:
+			if r.Header.Get("If-None-Match") != etag {
+				t.Error("cache was mutated by returned headers")
+			}
+			w.Header().Set("Date", "invalid date")
+			w.WriteHeader(http.StatusNotModified)
+		default:
+			t.Error("unexpected provider call")
+		}
+	}))
+	defer server.Close()
+	g := testGitHub(server, "secret")
+	quota := NewGitHubQuota()
+	g.SetQuotaTelemetry(quota)
+	read := func() http.Header {
+		t.Helper()
+		data, headers, status, err := g.requestBytes(t.Context(), http.MethodGet, path, nil, nil)
+		if err != nil || status != http.StatusOK || string(data) != body || headers.Get("Link") != link || headers.Get("ETag") != etag {
+			t.Fatalf("unexpected revalidation response %q %+v %d %v", data, headers, status, err)
+		}
+		return headers
+	}
+	first := read()
+	later := read()
+	if first.Get("Date") != firstDate || later.Get("Date") != laterDate {
+		t.Fatalf("Date first=%q later=%q, want %q / %q", first.Get("Date"), later.Get("Date"), firstDate, laterDate)
+	}
+	later.Set("Date", "caller mutation")
+	later.Set("Link", "caller mutation")
+	fallback := read()
+	if fallback.Get("Date") != laterDate || first.Get("Date") != firstDate || first.Get("Link") != link {
+		t.Fatal("invalid date or caller mutation changed retained or earlier header")
+	}
+	if calls.Load() != 3 {
+		t.Fatal("unexpected provider calls", calls.Load())
+	}
+	actualSize := 0
+	for key, entry := range g.cache {
+		actualSize += len(key) + conditionalSize(entry)
+		if entry.headers.Get("Date") != laterDate {
+			t.Fatal("stored Date is stale")
+		}
+	}
+	if len(g.cache) != 1 || g.cacheBytes != actualSize || g.cacheBytes > conditionalMaxBytes {
+		t.Fatal("cache accounting changed", len(g.cache), g.cacheBytes, actualSize)
+	}
+	row := g.conditionalCounts["issue_comments"]
+	if row.Hits != 2 || row.Misses != 1 || row.Stored != 1 || row.Responses200 != 1 {
+		t.Fatalf("unexpected conditional counts %+v", row)
+	}
+	var requests, conditional, notModified int
+	for _, row := range quota.rows {
+		requests += row.requests
+		conditional += row.conditional
+		notModified += row.notModified
+	}
+	if requests != 3 || conditional != 2 || notModified != 2 {
+		t.Fatal("quota observation mismatch", requests, conditional, notModified)
+	}
+}
+
 func TestHostedObservationFindsAllowanceAfterFullCachedTerminalPage(t *testing.T) {
 	allowance, intent, posting, provider, earliest := allowanceFixture(t)
 	query, reply := allowance.IssueComments[0], allowance.IssueComments[1]
