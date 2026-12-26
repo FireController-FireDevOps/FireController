@@ -264,8 +264,14 @@ func TestFetchCancellationTerminatesOwnedBackgroundDescendants(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix process groups required")
 	}
-	for _, deadline := range []bool{true, false} {
-		t.Run(fmt.Sprint(deadline), func(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		deadline bool
+	}{
+		{"fetch-timeout", true}, {"fetch-exit", false}, {"repack-timeout", true}, {"repack-exit", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			deadline := test.deadline
 			dir := t.TempDir()
 			marker := filepath.Join(dir, "descendant-survived")
 			started := filepath.Join(dir, "descendant-started")
@@ -282,9 +288,19 @@ while [ ! -e %s ]; do sleep 0.01; done`, strconv.Quote(started), strconv.Quote(r
 				ctx, cancel = context.WithTimeout(ctx, time.Second)
 			}
 			defer cancel()
-			err := f.fetch(ctx, 88, "owner/repo", f.candidate, f.base, "")
+			var err error
+			repack := strings.HasPrefix(test.name, "repack")
+			if repack {
+				// Maintenance uses the local Git runner and releases the fetch gate on return.
+				if err := os.WriteFile(f.manager.git, []byte("#!/bin/sh\n"+behavior+"\n"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.manager.output(ctx, dir, "repack", "-d")
+			} else {
+				err = f.fetch(ctx, 88, "owner/repo", f.candidate, f.base, "")
+			}
 			if deadline {
-				if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, errMaterialize) {
+				if !errors.Is(err, context.DeadlineExceeded) || !repack && !errors.Is(err, errMaterialize) {
 					t.Fatalf("deadline not retained: %v", err)
 				}
 			} else if err != nil {

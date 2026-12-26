@@ -299,6 +299,10 @@ func (m *Manager) run(ctx context.Context, directory string, stdout io.Writer, l
 	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.autocrlf=false", "-c", "core.fsmonitor=false"}
 	command := exec.CommandContext(commandCtx, m.git, append(fixed, args...)...)
 	command.Dir, command.Env, command.WaitDelay = directory, m.env, time.Second
+	// Local Git commands such as repack also start children (pack-objects).
+	// Finish with the whole group before a caller releases the cache gate.
+	cleanup := configureFetchProcess(command)
+	defer cleanup()
 	command.Stdout = &boundedWriter{writer: stdout, remaining: limit, cancel: cancel}
 	command.Stderr = &boundedWriter{writer: io.Discard, remaining: 64 << 10, cancel: cancel}
 	err := command.Run()
