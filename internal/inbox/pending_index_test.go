@@ -12,7 +12,8 @@ import (
 func TestPendingInboxIndexUpgrade(t *testing.T) {
 	f := setup(t)
 	db := f.store.DB()
-	if _, err := db.Exec(`DROP INDEX inbox_recipient_pending;
+	if _, err := db.Exec(`DROP INDEX inbox_conversation_root_message;
+ DROP INDEX inbox_recipient_pending;
  CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2);
  UPDATE metadata SET value='16' WHERE key='schema:inbox'`); err != nil {
 		t.Fatal(err)
@@ -77,5 +78,42 @@ func TestPendingReadsSkipHandledReports(t *testing.T) {
 	}
 	if after := read(); before == 0 || after > before+40 {
 		t.Fatalf("pending reads visited %d pages before and %d after 2000 handled messages", before, after)
+	}
+}
+
+// Count the database work of linking the first message, including SQLite's
+// deferred foreign key check, on the connection observed by PagesRead.
+func TestConversationRootInsertSkipsOlderConversations(t *testing.T) {
+	f := setup(t)
+	db := f.store.DB()
+	db.SetMaxOpenConns(1)
+	insert := func(first, last int) {
+		t.Helper()
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec(`WITH RECURSIVE seq(i) AS (VALUES(?) UNION ALL SELECT i+1 FROM seq WHERE i<?)
+ INSERT INTO inbox_conversations(project_id,id,root_message_id)
+ SELECT ?,printf('conv_%032x',i),printf('msg_%032x',i) FROM seq`, first, last, f.a); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(`INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,body,created_at)
+ SELECT project_id,root_message_id,id,?,?,'Report','2026-01-01T00:00:00Z' FROM inbox_conversations
+ WHERE project_id=? AND id BETWEEN printf('conv_%032x',?) AND printf('conv_%032x',?)`,
+			f.sender, f.recipient, f.a, first, last); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := fixturestore.PagesRead(t, db, func() { insert(1, 1) })
+	insert(2, 2001)
+	after := fixturestore.PagesRead(t, db, func() { insert(2002, 2002) })
+	t.Logf("inserting one root visited %d pages before and %d after 2000 conversations", before, after)
+	if before == 0 || after > before+60 {
+		t.Fatal("root insert work grew with conversation history")
 	}
 }

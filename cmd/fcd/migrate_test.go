@@ -80,6 +80,7 @@ func TestMigrateKeepsPageMessages(t *testing.T) {
 		CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id);
 		DROP TABLE inbox_branch_notices; ` + oldNotices + `;
 		` + read(`SELECT sql FROM sqlite_schema WHERE name='inbox_branch_notices_red'`) + `;
+		DROP INDEX inbox_conversation_root_message;
 		DROP INDEX inbox_recipient_pending;
 		CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2);
 		UPDATE metadata SET value='14' WHERE key='schema:inbox';

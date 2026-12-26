@@ -18,8 +18,12 @@ func InboxWaitingSQL(prefix string) string {
 
 var inboxRecipientPendingIndexSQL = `CREATE INDEX inbox_recipient_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE ` + InboxWaitingSQL("")
 
-// InboxRecipientPendingStep upgrades inbox v16 to v17.
-var InboxRecipientPendingStep = []string{inboxRecipientPendingIndexSQL, `DROP INDEX inbox_wake_pending`}
+// A conversation is inserted before its first message. SQLite checks this
+// deferred foreign key when the message arrives, while the writer is held.
+const inboxConversationRootIndexSQL = `CREATE INDEX inbox_conversation_root_message ON inbox_conversations(project_id,root_message_id)`
+
+// InboxIndexStep upgrades inbox v16 to v17.
+var InboxIndexStep = []string{inboxRecipientPendingIndexSQL, inboxConversationRootIndexSQL, `DROP INDEX inbox_wake_pending`}
 
 const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  project_id TEXT NOT NULL,
@@ -1139,6 +1143,7 @@ var baselineSchema = []string{
 	`CREATE INDEX tracking_item_links_target ON tracking_item_links(project_id,target_type,target_ref,item_key)`,
 	`CREATE INDEX inbox_recipient_page ON inbox_messages(project_id,recipient_worker_id,sequence)`,
 	inboxRecipientPendingIndexSQL,
+	inboxConversationRootIndexSQL,
 	`CREATE INDEX inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`,
 	`CREATE INDEX inbox_sender_page ON inbox_messages(project_id,sender_worker_id,sequence)`,
 	`CREATE INDEX inbox_sender_unread_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE origin_kind='worker' AND outbox_state<2`,
