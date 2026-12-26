@@ -11,6 +11,22 @@ check.RETRY_SECONDS = 0
 
 
 class DecideTest(unittest.TestCase):
+    def test_skip_only_unchanged_latest_status(self):
+        head = 'a' * 40
+        current = dict(context=check.CONTEXT, state='success', description='PR into develop')
+        for status, writes in [(current, 0), (dict(current, state='failure'), 1),
+                               (dict(current, description='older'), 1), (dict(current, context='other'), 1)]:
+            pages = [{'statuses': []}, {'statuses': [status]}]
+            with self.subTest(status=status), patch.object(check, 'gh', return_value=pages) as api:
+                check.post('owner/repo', head, 'success', 'PR into develop')
+                self.assertEqual(api.call_args_list[0].args, ('--paginate', '--slurp', f'repos/owner/repo/commits/{head}/status?per_page=100'))
+                self.assertEqual(sum('POST' in call.args for call in api.call_args_list), writes)
+
+    def test_status_read_failure_does_not_prevent_a_correction(self):
+        with patch.object(check, 'gh', side_effect=[OSError(), None]) as api:
+            check.post('owner/repo', 'a' * 40, 'failure', 'could not verify')
+            self.assertIn('POST', api.call_args.args)
+
     def test_pr_into_develop_passes_without_compare(self):
         self.assertEqual(check.decide('develop', None)[0], 'success')
 
@@ -126,6 +142,8 @@ class SharedHeadStatusTest(unittest.TestCase):
 
         def provider(*args):
             if args[0] == "--paginate":
+                if args[-1].endswith("/status?per_page=100"):
+                    return [{"statuses": []}]
                 return pages
             if args[0].endswith("/git/ref/heads/develop"):
                 return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": self.DEVELOP}}

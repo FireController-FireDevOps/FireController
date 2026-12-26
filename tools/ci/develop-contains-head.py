@@ -116,7 +116,20 @@ def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]]
 
 
 def post(repository: str, sha: str, state: str, description: str) -> None:
-    gh('-X', 'POST', f'repos/{repository}/statuses/{sha}', '-f', f'state={state}', '-f', f'context={CONTEXT}', '-f', f'description={description[:140]}')
+    description = description[:140]
+    # The combined status gives the latest result per context. An older
+    # matching result in the history must never suppress a correction.
+    try:
+        pages = gh('--paginate', '--slurp', f'repos/{repository}/commits/{sha}/status?per_page=100')
+        for page in pages:
+            for status in page['statuses']:
+                if (status['context'] == CONTEXT and status['state'] == state
+                        and status['description'] == description):
+                    return
+    except READ_ERRORS:
+        # A failed comparison must still be able to turn a stale green red.
+        pass
+    gh('-X', 'POST', f'repos/{repository}/statuses/{sha}', '-f', f'state={state}', '-f', f'context={CONTEXT}', '-f', f'description={description}')
 
 
 def positive_pull(value: str) -> int:
