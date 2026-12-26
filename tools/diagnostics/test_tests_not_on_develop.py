@@ -59,6 +59,21 @@ class TestsNotOnDevelopTest(unittest.TestCase):
                          "  test_added\n  test_async_added\n"
                          "  test_method\n  test_tab_method\n")
 
+    def test_escaped_js_titles_remain_distinct_between_refs(self):
+        self.commit("shared.test.ts", 'it(\'one\\\'shared\', () => {})\ntest("two\\"shared", () => {})\nit(`three\\`shared`, () => {})\n')
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("new.test.tsx", 'it(\'one\\\'new\', () => {})\ntest("two\\"new", () => {})\nit(`three\\`new`, () => {})\nit(\'ordinary title\', () => {})\ntest(\'even\\\\\', () => {})\n')
+        result = self.run_script("lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'HEAD: 5 tests, 5 not on develop\n  even\\\\\n  one\\\'new\n  ordinary title\n  three\\`new\n  two\\"new\n')
+
+    def test_bare_go_names_and_existing_suffixes(self):
+        self.commit("bare_test.go", 'func Test(t *testing.T) {}\nfunc Fuzz(f *testing.F) {}\nfunc TestNamed(t *testing.T) {}\nfunc FuzzNamed(f *testing.F) {}\nfunc Other(t *testing.T) {}\n')
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, 'HEAD: 4 tests, 4 not on develop\n  Fuzz\n  FuzzNamed\n  Test\n  TestNamed\n')
+
     def test_unknown_ref_fails(self):
         self.assertNotEqual(self.run_script("no-such-ref").returncode, 0)
 
