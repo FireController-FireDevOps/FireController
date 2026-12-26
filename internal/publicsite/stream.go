@@ -51,6 +51,8 @@ func (s *Service) eventAfter(ctx context.Context, slug, gen string, after int64)
 }
 
 func (s *Service) eventsHTTP(w http.ResponseWriter, r *http.Request) {
+	// Public stream capacity refusals must not trigger private instance health alerts.
+	w = core.ForVisitor(w)
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
 		core.WriteError(w, core.Fail("method_not_allowed", "Use GET for public events.", 405))

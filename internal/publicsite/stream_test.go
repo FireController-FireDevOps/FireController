@@ -3,6 +3,7 @@ package publicsite
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -119,4 +120,59 @@ func TestPublicStreamsThroughOneProxyUseAggregateCapacityAndRelease(t *testing.T
 	if !reflectCounts(before, publicationCounts(t, f.store)) {
 		t.Fatal("anonymous streams changed private state")
 	}
+}
+
+// Both anonymous admission bounds return the same public refusal. Neither
+// can consume the private instance overload health counter/log budget.
+func TestPublicStreamCapacityRefusalsDoNotCountInstanceOverload(t *testing.T) {
+	f := newPublicationFixture(t)
+	if w := f.apply(t, Approved{0, true, testPublicManifest()}, "publish"); w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	first := f.public(t)
+	handler := core.CompressJSON(f.mux)
+	refuse := func(t *testing.T) {
+		t.Helper()
+		before := core.OverloadedResponses()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/public/projects/showcase/events?cursor="+first.Cursor, nil))
+		var body struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if w.Code != http.StatusServiceUnavailable || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Error.Code != "overloaded" {
+			t.Fatalf("public refusal changed: %d %s", w.Code, w.Body.String())
+		}
+		if got := core.OverloadedResponses() - before; got != 0 {
+			t.Fatalf("anonymous stream refusal counted as instance overload: %d", got)
+		}
+	}
+	t.Run("stream admission", func(t *testing.T) {
+		f.service.streams.Store(256)
+		defer f.service.streams.Store(0)
+		refuse(t)
+		if f.service.streams.Load() != 256 {
+			t.Fatal("refused transient stream changed active capacity")
+		}
+	})
+	t.Run("store subscription admission", func(t *testing.T) {
+		releases := make([]func(), 0, 1024)
+		defer func() {
+			for _, release := range releases {
+				release()
+			}
+		}()
+		for i := range 1024 {
+			_, release, err := f.store.SubscribePublicProjection(f.project, fmt.Sprintf("occupied_%d", i))
+			if err != nil {
+				t.Fatalf("cannot reproduce subscription capacity at %d: %v", i, err)
+			}
+			releases = append(releases, release)
+		}
+		refuse(t)
+		if f.service.streams.Load() != 0 {
+			t.Fatal("subscription refusal leaked stream capacity")
+		}
+	})
 }

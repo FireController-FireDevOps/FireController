@@ -50,34 +50,21 @@ type ActionsAttempt struct {
 	Jobs         []ActionsJob `json:"jobs"`
 }
 
-// JobsWithoutMachine names the jobs GitHub never gave a machine when they are
-// the only reason the attempt did not pass, so nothing in it was tested and
-// found wrong. One known CI summary job (validate or stack-validate) may
-// have failed as well if it started only after all other relevant jobs ended.
-// Timing alone does not identify a summary; any other failure returns nil.
+// JobsWithoutMachine names jobs GitHub never gave a machine when those are
+// the only observed reason the attempt did not pass. A failed job is not
+// evidence of runner admission failure, even if its name or timing resembles
+// an aggregate gate: this inventory cannot identify the actual workflow logic.
 func (a ActionsAttempt) JobsWithoutMachine() []string {
 	var names []string
-	var summary *ActionsJob
-	var ended time.Time
-	for i, job := range a.Jobs {
+	for _, job := range a.Jobs {
 		switch {
 		case job.NoRunner:
 			names = append(names, job.Name)
-		case job.Conclusion == "skipped":
-			continue
-		case job.Conclusion == "success" || job.Conclusion == "neutral":
-		case job.Conclusion == "failure" && summary == nil && (job.Name == "validate" || job.Name == "stack-validate"):
-			summary = &a.Jobs[i]
+		case job.Conclusion == "skipped", job.Conclusion == "success", job.Conclusion == "neutral":
 			continue
 		default:
 			return nil
 		}
-		if job.CompletedAt.After(ended) {
-			ended = job.CompletedAt
-		}
-	}
-	if summary != nil && (ended.IsZero() || summary.StartedAt.Before(ended)) {
-		return nil
 	}
 	return names
 }

@@ -161,7 +161,10 @@ func (g *GitHub) ScheduleSettled(ctx context.Context, repository string, reposit
 	}
 	switch workflow.State {
 	case "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually":
-		return true, nil
+		// Workflow metadata is selected by repository name, not immutable ID.
+		// Confirm the named repository has not been replaced before settling.
+		err := g.confirmScheduleRepository(ctx, repository, repositoryID)
+		return err == nil, err
 	case "active":
 		// A later completed manual success is still required.
 	default:
@@ -188,12 +191,8 @@ func (g *GitHub) ScheduleSettled(ctx context.Context, repository string, reposit
 // conceal inaccessible resources with 404; metadata access alone is not an
 // Actions permission. Keep both witnesses fresh and bounded.
 func (g *GitHub) confirmMissingWorkflow(ctx context.Context, repository string, repositoryID int64, file string) (bool, error) {
-	resolved, err := g.BranchRepository(ctx, repository)
-	if err != nil {
+	if err := g.confirmScheduleRepository(ctx, repository, repositoryID); err != nil {
 		return false, err
-	}
-	if resolved.ID != repositoryID {
-		return false, invalidResponse(false, http.StatusOK)
 	}
 	data, headers, status, err := g.requestBytesWithConditional(ctx, http.MethodGet, "/repos/"+repository+"/actions/workflows", url.Values{"per_page": {"1"}}, nil, false)
 	if err != nil {
@@ -227,4 +226,17 @@ func (g *GitHub) confirmMissingWorkflow(ctx context.Context, repository string, 
 		return false, providerTransportError(ctx, err, false)
 	}
 	return true, nil
+}
+
+// BranchRepository performs an uncached name-bound read; verify immutable ID
+// before relying on a workflow result without an embedded repository identity.
+func (g *GitHub) confirmScheduleRepository(ctx context.Context, repository string, repositoryID int64) error {
+	resolved, err := g.BranchRepository(ctx, repository)
+	if err != nil {
+		return err
+	}
+	if resolved.ID != repositoryID {
+		return invalidResponse(false, http.StatusOK)
+	}
+	return nil
 }

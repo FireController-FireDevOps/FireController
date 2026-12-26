@@ -752,35 +752,36 @@ func TestActionsJobNoRunnerRequiresExplicitEmptyArray(t *testing.T) {
 	}
 }
 
-func TestJobsWithoutMachineRequiresKnownLateSummary(t *testing.T) {
+func TestJobsWithoutMachineCannotInferAggregateFromNameOrTiming(t *testing.T) {
 	ended := time.Date(2026, 1, 1, 0, 5, 0, 0, time.UTC)
 	passed := ActionsJob{Name: "Build", Conclusion: "success", CompletedAt: ended}
-	lost := ActionsJob{Name: "Native smoke (macos-latest)", Conclusion: "cancelled", NoRunner: true,
-		CompletedAt: ended.Add(-time.Minute)}
+	lost := ActionsJob{Name: "Native smoke (macos-latest)", Conclusion: "cancelled", NoRunner: true, CompletedAt: ended.Add(-time.Minute)}
 	late := func(name string) ActionsJob {
 		return ActionsJob{Name: name, Conclusion: "failure", StartedAt: ended.Add(time.Minute)}
 	}
-	early := late("validate")
-	early.StartedAt = ended.Add(-time.Minute)
-	for _, tc := range []struct {
-		name  string
-		extra []ActionsJob
-		want  bool
-	}{
-		{"missing machine alone", nil, true},
-		{"validate summary", []ActionsJob{late("validate")}, true},
-		{"stack summary", []ActionsJob{late("stack-validate")}, true},
-		{"unrelated late test", []ActionsJob{late("End-to-end tests")}, false},
-		{"not exact summary name", []ActionsJob{late("Validate")}, false},
-		{"early summary", []ActionsJob{early}, false},
-		{"two failed summaries", []ActionsJob{late("validate"), late("stack-validate")}, false},
-		{"summary plus real failed test", []ActionsJob{late("validate"), late("End-to-end tests")}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a := ActionsAttempt{Jobs: append([]ActionsJob{passed, lost}, tc.extra...)}
-			got := a.JobsWithoutMachine()
-			if tc.want && (len(got) != 1 || got[0] != lost.Name) || !tc.want && got != nil {
-				t.Fatalf("missing machines = %v, want classified=%t", got, tc.want)
+	for _, repository := range []string{"owner/repo", "FireController-FireDevOps/FireController"} {
+		t.Run(repository, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				extra []ActionsJob
+				want  bool
+			}{
+				{"missing machine alone", nil, true},
+				{"skipped and neutral", []ActionsJob{{Name: "Skipped", Conclusion: "skipped"}, {Name: "Neutral", Conclusion: "neutral"}}, true},
+				{"late validate may be real test", []ActionsJob{late("validate")}, false},
+				{"late stack-validate may be real test", []ActionsJob{late("stack-validate")}, false},
+				{"unrelated late test", []ActionsJob{late("End-to-end tests")}, false},
+				{"not exact summary name", []ActionsJob{late("Validate")}, false},
+				{"two failed gates", []ActionsJob{late("validate"), late("stack-validate")}, false},
+				{"gate plus real failed test", []ActionsJob{late("validate"), late("End-to-end tests")}, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					a := ActionsAttempt{Repository: repository, RepositoryID: 20, WorkflowID: 30, Jobs: append([]ActionsJob{passed, lost}, tc.extra...)}
+					got := a.JobsWithoutMachine()
+					if tc.want && (len(got) != 1 || got[0] != lost.Name) || !tc.want && got != nil {
+						t.Fatalf("missing machines = %v, want classified=%t", got, tc.want)
+					}
+				})
 			}
 		})
 	}

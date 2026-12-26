@@ -171,21 +171,84 @@ func TestScheduledWorkflowSettlementUsesExactEscapedFilename(t *testing.T) {
 func TestScheduleSettledExplicitWorkflowLifecycle(t *testing.T) {
 	for _, state := range []string{"deleted", "disabled_fork", "disabled_inactivity", "disabled_manually", "", "unknown", "disabled", "Active"} {
 		t.Run(state, func(t *testing.T) {
-			var calls atomic.Int64
+			var workflows, repos atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				if r.URL.Path != "/repos/owner/repo/actions/workflows/nightly.yml" {
+				switch r.URL.Path {
+				case "/repos/owner/repo/actions/workflows/nightly.yml":
+					workflows.Add(1)
+					_ = json.NewEncoder(w).Encode(map[string]any{"state": state})
+				case "/repos/owner/repo":
+					repos.Add(1)
+					if r.Header.Get("If-None-Match") != "" {
+						t.Error("identity was conditional")
+					}
+					w.Header().Set("ETag", `"identity"`)
+					_, _ = w.Write([]byte(`{"id":20,"full_name":"owner/repo","default_branch":"develop"}`))
+				default:
 					t.Error("unexpected call", r.URL)
+					http.NotFound(w, r)
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"state": state})
 			}))
 			defer server.Close()
-			settled, err := testGitHub(server, "token").ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "nightly.yml", time.Now())
 			want := state == "deleted" || state == "disabled_fork" || state == "disabled_inactivity" || state == "disabled_manually"
-			if settled != want || (want && err != nil) || (!want && !hasCode(err, "provider_invalid_response")) || calls.Load() != 1 {
-				t.Fatalf("state %q: settled=%t err=%v calls=%d", state, settled, err, calls.Load())
+			g := testGitHub(server, "token")
+			for range 2 {
+				settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "nightly.yml", time.Now())
+				if settled != want || (want && err != nil) || (!want && !hasCode(err, "provider_invalid_response")) {
+					t.Fatalf("state %q: settled=%t err=%v", state, settled, err)
+				}
+			}
+			wantRepos := int64(0)
+			if want {
+				wantRepos = 2
+			}
+			if workflows.Load() != 2 || repos.Load() != wantRepos {
+				t.Fatalf("unexpected reads: workflows=%d repositories=%d", workflows.Load(), repos.Load())
 			}
 		})
+	}
+}
+
+func TestScheduleSettledDisabledWorkflowRejectsReplacementOrUnavailableRepository(t *testing.T) {
+	for _, state := range []string{"deleted", "disabled_manually"} {
+		for _, tc := range []struct {
+			name, body string
+			status     int
+		}{
+			{"recreated", `{"id":21,"full_name":"owner/repo","default_branch":"develop"}`, 200},
+			{"wrong-name", `{"id":20,"full_name":"owner/other","default_branch":"develop"}`, 200},
+			{"not-found", `{}`, 404},
+			{"unavailable", `{}`, 503},
+		} {
+			t.Run(state+"/"+tc.name, func(t *testing.T) {
+				var calls atomic.Int64
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					switch r.URL.Path {
+					case "/repos/owner/repo/actions/workflows/nightly.yml":
+						_ = json.NewEncoder(w).Encode(map[string]any{"state": state})
+					case "/repos/owner/repo":
+						w.WriteHeader(tc.status)
+						_, _ = w.Write([]byte(tc.body))
+					default:
+						t.Error("unexpected read", r.URL)
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				settled, err := testGitHub(server, "token").ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "nightly.yml", time.Now())
+				if settled || calls.Load() != 2 {
+					t.Fatalf("unbound terminal state accepted: settled=%t calls=%d err=%v", settled, calls.Load(), err)
+				}
+				if tc.status == 200 {
+					if !hasCode(err, "provider_invalid_response") {
+						t.Fatalf("identity mismatch error lost: %v", err)
+					}
+				} else if failure, ok := err.(*Error); !ok || failure.Status != tc.status {
+					t.Fatalf("provider error lost: %v", err)
+				}
+			})
+		}
 	}
 }
 
