@@ -367,3 +367,30 @@ func TestWorkerLaunchReportsStartedSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestExistingLaunchKeepsPreviousOutcome(t *testing.T) {
+	a, project, writer, _, worker, _, _ := primaryFixture(t)
+	base := "/api/v1/projects/" + project
+	var job receipt
+	decodeResponse(t, a.callWorker("POST", base+"/jobs", writer, worker, "manual-job",
+		map[string]any{"title": "Manual", "brief": "Assigned", "worker_id": worker, "status": "active"}), &job)
+	req := workerspawn.ExistingLaunch{Host: "devhost", Assignment: workerspawn.Assignment{WorkerID: worker, JobID: job.ID, Revision: job.Revision}}
+	path := base + "/wake/launches/worker_launch_1234567890123456/claim-existing"
+	progressOK(t, a.call("POST", path, a.admin, "original", req), 200)
+	for _, tc := range []struct{ state, want string }{
+		{"claimed", "Wait for its result"},
+		{"failed", "new worker"},
+		{"started", "Resume that chat"},
+		{"unknown", "Check the host"},
+	} {
+		if _, err := a.store.DB().Exec("UPDATE worker_launches SET state=? WHERE project_id=? AND worker_id=?", tc.state, project, worker); err != nil {
+			t.Fatal(err)
+		}
+		resp := a.call("POST", base+"/wake/launches/worker_launch_6543210987654321/claim-existing", a.admin, "duplicate-"+tc.state, req)
+		progressOK(t, resp, 409)
+		if !strings.Contains(resp.Body.String(), tc.want) {
+			t.Fatal(resp.Body.String())
+		}
+		progressOK(t, a.call("POST", path, a.admin, "original", req), 200)
+	}
+}

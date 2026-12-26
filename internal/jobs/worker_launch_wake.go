@@ -132,15 +132,26 @@ func claimExistingWorkerLaunch(store *core.Store) http.HandlerFunc {
 			if err := activePrimaryWorker(ctx, tx, scope.ProjectID, a.WorkerID); err != nil {
 				return nil, err
 			}
+			// The ledger keeps one launch per worker, including terminal
+			// outcomes and launches from before a restore.
+			var previous workerspawn.Receipt
+			err := tx.QueryRowContext(ctx, "SELECT id FROM worker_launches WHERE project_id=? AND worker_id=?", scope.ProjectID, a.WorkerID).Scan(&previous.LaunchID)
+			if err == nil {
+				if err := readWorkerLaunchResult(ctx, tx, scope.ProjectID, store.InstanceID(), &previous); err != nil {
+					return nil, err
+				}
+				return nil, core.Fail("launch_claim_unavailable", previousLaunchMessage(previous.State), http.StatusConflict)
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
 			now := time.Now()
 			var eligible bool
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=? AND j.id=? AND j.worker_id=?
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.project_id=? AND j.id=? AND j.worker_id=?
       AND j.status='active' AND j.revision=?
       AND NOT EXISTS(SELECT 1 FROM worker_pause_state p WHERE p.project_id=j.project_id AND p.worker_id=j.worker_id AND p.paused<>0)
       AND NOT EXISTS(SELECT 1 FROM worker_wake_locations w WHERE w.project_id=j.project_id AND w.worker_id=j.worker_id)
-      AND NOT EXISTS(SELECT 1 FROM worker_launches l WHERE l.project_id=j.project_id AND l.instance_id=? AND l.worker_id=j.worker_id AND (
-       (l.state='pending' AND l.created_unix>?) OR
-       (l.state='claimed' AND l.claimed_unix>?))))`, scope.ProjectID, a.JobID, a.WorkerID, a.Revision, store.InstanceID(), now.Add(-launchMaxPending).Unix(), now.Add(-launchResultGrace).Unix()).Scan(&eligible)
+      AND NOT EXISTS(SELECT 1 FROM worker_launches l WHERE l.project_id=j.project_id AND l.id=?))`, scope.ProjectID, a.JobID, a.WorkerID, a.Revision, id).Scan(&eligible)
 			if err != nil {
 				return nil, err
 			}
@@ -165,5 +176,19 @@ func claimExistingWorkerLaunch(store *core.Store) http.HandlerFunc {
 			return
 		}
 		core.WriteJSON(w, 200, json.RawMessage(raw))
+	}
+}
+
+func previousLaunchMessage(state string) string {
+	const once = "This worker already had its one launch attempt. "
+	switch state {
+	case "pending", "claimed":
+		return once + "It is still in progress. Wait for its result."
+	case "started":
+		return once + "Its chat started. Resume that chat or give the job to a new worker."
+	case "failed":
+		return once + "It failed. Check the launch result and give the job to a new worker."
+	default:
+		return once + "The outcome is unknown. Check the host for a running chat before reassigning the job."
 	}
 }

@@ -74,6 +74,8 @@ Use the existing absolute path of each project’s main checkout. The helper ope
 
 ## Start an approved Codex launch manually
 
+A worker can have one launch attempt. If it already has one, check the result, resume its chat if it started or assign the job to a new worker. If the outcome is unknown, check the host first to avoid running the work twice.
+
 Select the exact active assignment and use the existing host manager binding. The launcher never creates worker credentials, a worker, or a job; it never reassigns either. Configure the current verified Codex model IDs centrally in the host wake configuration:
 
 ```json
