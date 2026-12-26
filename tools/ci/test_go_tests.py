@@ -231,7 +231,7 @@ class PlanTests(unittest.TestCase):
                 self.assertIsNone(GO.TempPlacement(shm=shm, min_free=0).env())
             self.assertIsNone(GO.TempPlacement(enabled=False, shm=shm, min_free=0).env())
 
-    def test_stale_cleanup_removes_dead_runs_and_old_leftovers_only(self):
+    def test_stale_cleanup_removes_only_dead_runs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             dead = subprocess.Popen(["true"])
@@ -240,15 +240,34 @@ class PlanTests(unittest.TestCase):
                 (root / name).mkdir()
             GO.clean_stale_runs(root)
             self.assertEqual(sorted(p.name for p in root.iterdir()), sorted([f"{GO.SHM_PREFIX}{os.getpid()}-y", "other"]))
-        with tempfile.TemporaryDirectory() as directory:
+
+    @unittest.skipUnless(os.name == "posix", "local disk placement uses process IDs")
+    def test_disk_fallback_reclaims_only_runner_files_after_interruption(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(tempfile, "tempdir", directory), \
+                mock.patch.dict(os.environ, {"CI": "false"}):
             root = Path(directory)
-            for name in ("TestOld1", "go-build1", "TestNew2", "keep-old"):
+            for name in ("TestNotes", "go-build-notes"):
                 (root / name).mkdir()
-            old = time.time() - 2 * GO.STALE_SECONDS
-            for name in ("TestOld1", "go-build1", "keep-old"):
+                old = time.time() - 2 * 86400
                 os.utime(root / name, (old, old))
-            self.assertEqual(GO.clean_stale_temp(root), 2)
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ["TestNew2", "keep-old"])
+            dead = subprocess.Popen(["true"])
+            dead.wait()
+            leftover = root / f"{GO.SHM_PREFIX}{dead.pid}-interrupted"
+            leftover.mkdir()
+            (leftover / "log").touch()
+            (leftover / ".fc-go-tests").touch()
+            unrelated = root / f"{GO.SHM_PREFIX}{dead.pid}-notes"
+            unrelated.mkdir()
+            placement = GO.TempPlacement(enabled=False)
+            try:
+                placement.prepare_disk()
+                self.assertFalse(leftover.exists())
+                run = Path(placement.env()["TMPDIR"])
+                self.assertEqual(run.parent, root)
+                (run / "store.sqlite").touch()
+            finally:
+                placement.close()
+            self.assertEqual({p.name for p in root.iterdir()}, {"TestNotes", "go-build-notes", unrelated.name})
 
     def test_committed_durations_load(self):
         record = GO.load_durations()
@@ -305,7 +324,7 @@ class RunEndToEndTests(unittest.TestCase):
         env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI"}
         for patcher in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(GO, "ROOT", self.module),
                         mock.patch.object(GO, "PREFIX", "example.com/fixture/"), mock.patch.object(GO, "SHM", self.shm),
-                        mock.patch.object(GO, "SHM_MIN_FREE", 0), mock.patch.object(GO, "clean_stale_temp", lambda *a, **k: 0)):
+                        mock.patch.object(GO, "SHM_MIN_FREE", 0), mock.patch.object(tempfile, "tempdir", str(self.root))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -333,7 +352,12 @@ class RunEndToEndTests(unittest.TestCase):
         self.assertIn("FAIL fail", output)
         self.assertIn("fixture failure marker", output)
         self.assertIn("1 calls passed, 1 failed", output)
-        self.assertNotEqual(Path((self.out / "pass").read_text()).parent.parent, self.shm)
+        run = Path((self.out / "pass").read_text()).parent
+        self.assertNotEqual(run.parent, self.shm)
+        if os.name == "posix":
+            self.assertEqual(run.parent, self.root)
+            self.assertTrue(run.name.startswith(f"{GO.SHM_PREFIX}{os.getpid()}-"))
+            self.assertFalse(run.exists())
         self.assertEqual(list(self.shm.iterdir()), [])
 
     def test_plan_lists_calls_without_running(self):

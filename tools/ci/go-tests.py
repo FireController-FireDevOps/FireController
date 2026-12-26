@@ -34,7 +34,6 @@ SHM = Path("/dev/shm")
 SHM_PREFIX = "fc-go-tests-"
 SHM_MIN_FREE = 1536 << 20  # use RAM only while this much tmpfs stays free
 SHM_RUN_CAP = 1 << 30  # new calls fall back to disk once a run holds this much
-STALE_SECONDS = 24 * 3600
 
 
 def anchored(names):
@@ -224,10 +223,19 @@ class TempPlacement:
     def __init__(self, enabled=True, shm=SHM, min_free=SHM_MIN_FREE, cap=SHM_RUN_CAP):
         self.shm, self.min_free, self.cap = shm, min_free, cap
         self.dir = None
+        self.disk = None
         if enabled and os.environ.get("CI") != "true" and shm.is_dir() and os.access(shm, os.W_OK):
             clean_stale_runs(shm)
             if self.free() >= min_free:
                 self.dir = Path(tempfile.mkdtemp(prefix=f"{SHM_PREFIX}{os.getpid()}-", dir=shm))
+
+    def prepare_disk(self):
+        # Own the fallback files and logs as well, even on a disk-only run.
+        if os.environ.get("CI") != "true" and os.name == "posix":
+            root = Path(tempfile.gettempdir())
+            clean_stale_runs(root, require_marker=True)
+            self.disk = Path(tempfile.mkdtemp(prefix=f"{SHM_PREFIX}{os.getpid()}-", dir=root))
+            (self.disk / ".fc-go-tests").touch()
 
     def free(self):
         stats = os.statvfs(self.shm)
@@ -236,7 +244,7 @@ class TempPlacement:
     def env(self):
         """Environment for the next call, or None for the inherited one."""
         if self.dir is None or directory_bytes(self.dir) >= self.cap or self.free() < self.min_free:
-            return None
+            return self.disk_env()
         # go test gives the test binary GOTMPDIR as its TMPDIR when GOTMPDIR is
         # set, so the go command's short-lived link directory shares the run
         # directory (and its cap) with the test files.
@@ -244,7 +252,16 @@ class TempPlacement:
         env.pop("GOTMPDIR", None)
         return env
 
+    def disk_env(self):
+        if self.disk is not None:
+            env = {**os.environ, "TMPDIR": str(self.disk)}
+            env.pop("GOTMPDIR", None)
+            return env
+
     def close(self):
+        if self.disk is not None:
+            shutil.rmtree(self.disk, ignore_errors=True)
+            self.disk = None
         if self.dir is not None:
             shutil.rmtree(self.dir, ignore_errors=True)
             self.dir = None
@@ -271,29 +288,19 @@ def pid_alive(pid):
     return True
 
 
-def clean_stale_runs(shm=SHM):
-    """Remove tmpfs directories of runs that are no longer alive (a killed run cannot clean up)."""
+def clean_stale_runs(shm=SHM, *, require_marker=False):
+    """Remove private directories of runs that are no longer alive (a killed run cannot clean up)."""
     for entry in shm.glob(SHM_PREFIX + "*"):
-        match = re.fullmatch(re.escape(SHM_PREFIX) + r"(\d+)-.*", entry.name)
-        if match and entry.is_dir() and not entry.is_symlink() and entry.stat().st_uid == os.getuid() and not pid_alive(int(match[1])):
-            shutil.rmtree(entry, ignore_errors=True)
-
-
-def clean_stale_temp(root=None, now=None, age=STALE_SECONDS):
-    """Remove this user's Test* and go-build* temp leftovers older than a day."""
-    root = Path(root or tempfile.gettempdir())
-    now = time.time() if now is None else now
-    removed = 0
-    for pattern in ("Test*", "go-build*"):
-        for entry in root.glob(pattern):
-            try:
-                info = entry.lstat()
-            except OSError:
-                continue
-            if entry.is_dir() and not entry.is_symlink() and info.st_uid == os.getuid() and now - info.st_mtime > age:
+        match = re.fullmatch(re.escape(SHM_PREFIX) + r"([1-9]\d{0,8})-.+", entry.name)
+        if not match or entry.is_symlink() or not entry.is_dir():
+            continue
+        if require_marker and not (entry / ".fc-go-tests").is_file():
+            continue
+        try:
+            if entry.stat().st_uid == os.getuid() and not pid_alive(int(match[1])):
                 shutil.rmtree(entry, ignore_errors=True)
-                removed += 1
-    return removed
+        except FileNotFoundError:
+            pass  # another runner cleaned up first
 
 
 def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None):
@@ -536,10 +543,9 @@ def main():
     import machine_lock
     machine_lock.enter_runner([sys.executable, *sys.argv])
     with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])):
-        if os.environ.get("CI") != "true":
-            clean_stale_temp()
         placement = TempPlacement(enabled=not args.disk_temp, shm=SHM)
         try:
+            placement.prepare_disk()
             return run_workers(go, args, jobs, workers, skip, placement)
         finally:
             placement.close()
@@ -550,10 +556,11 @@ def run_workers(go, args, jobs, workers, skip, placement=None):
     all_packages = sorted({call["package"] for calls in workers for call in calls})
     print(f"Building {len(all_packages)} {mode} test packages", flush=True)
     build = [go, "test", "-count=1", "-run", "^$", f"-p={jobs}", *(["-race"] if args.race else []), *all_packages]
-    if subprocess.run(build, cwd=ROOT, stdout=subprocess.DEVNULL).returncode != 0:
-        subprocess.run(build, cwd=ROOT)
+    env = placement.disk_env() if placement else None
+    if subprocess.run(build, cwd=ROOT, stdout=subprocess.DEVNULL, env=env).returncode != 0:
+        subprocess.run(build, cwd=ROOT, env=env)
         return 1
-    temp_dir = None if args.keep_logs else Path(tempfile.mkdtemp(prefix="fc-go-tests-"))
+    temp_dir = None if args.keep_logs else Path(tempfile.mkdtemp(prefix="fc-go-tests-", dir=placement.disk if placement else None))
     log_dir = args.keep_logs or temp_dir
     try:
         return run_logged(go, args, jobs, workers, skip, mode, log_dir, placement)
