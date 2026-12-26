@@ -29,17 +29,39 @@ func writeOut(file *os.File) (stop func()) {
 			if err != nil {
 				return
 			}
-			// Leave the unfinished tail, which SQLite may still rewrite.
-			const step = 4 << 20
-			for end := info.Size() - step; end-sent >= step; sent += step {
-				if unix.SyncFileRange(int(file.Fd()), sent, step, unix.SYNC_FILE_RANGE_WAIT_BEFORE|unix.SYNC_FILE_RANGE_WRITE|unix.SYNC_FILE_RANGE_WAIT_AFTER) != nil {
-					return
+			var keepGoing bool
+			sent, keepGoing = writeOutChunks(done, sent, info.Size(), func(offset, length int64) error {
+				if err := unix.SyncFileRange(int(file.Fd()), offset, length, unix.SYNC_FILE_RANGE_WAIT_BEFORE|unix.SYNC_FILE_RANGE_WRITE|unix.SYNC_FILE_RANGE_WAIT_AFTER); err != nil {
+					return err
 				}
-				_ = unix.Fadvise(int(file.Fd()), sent, step, unix.FADV_DONTNEED)
+				_ = unix.Fadvise(int(file.Fd()), offset, length, unix.FADV_DONTNEED)
+				return nil
+			})
+			if !keepGoing {
+				return
 			}
 		}
 	}()
 	return func() { close(done); <-stopped }
+}
+
+const writeOutStep = 4 << 20
+
+// writeOutChunks leaves the unfinished tail, which SQLite may still rewrite.
+// Check for stop at every chunk boundary so the caller need only wait for an
+// in-flight flush, not all the chunks measured at the start of this poll.
+func writeOutChunks(done <-chan struct{}, sent, size int64, flush func(offset, length int64) error) (int64, bool) {
+	for end := size - writeOutStep; end-sent >= writeOutStep; sent += writeOutStep {
+		select {
+		case <-done:
+			return sent, false
+		default:
+		}
+		if err := flush(sent, writeOutStep); err != nil {
+			return sent, false
+		}
+	}
+	return sent, true
 }
 
 // DropCached gives back the memory that caches a file's written pages.
