@@ -278,7 +278,7 @@ func TestDeliveryQueryCursorFilterBinding(t *testing.T) {
 	if page.Workers.Cursor == "" {
 		t.Fatal("expected worker cursor")
 	}
-	for _, query := range []string{"worker_cursor=" + url.QueryEscape(page.Workers.Cursor) + "&job_limit=0"} {
+	for _, query := range []string{"job_cursor=" + url.QueryEscape(page.Workers.Cursor), "job_limit=0"} {
 		r := a.call(http.MethodGet, "/api/v1/projects/"+project+"/delivery?"+query, token, "", nil)
 		if r.Code != http.StatusBadRequest {
 			t.Fatalf("bad cursor/query accepted %s: %d %s", query, r.Code, r.Body.String())
