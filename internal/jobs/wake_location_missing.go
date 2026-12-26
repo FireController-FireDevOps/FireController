@@ -70,7 +70,7 @@ func reportMissingWakeChat(store *core.Store) http.HandlerFunc {
 				wakes = fmt.Sprintf("Until it claims again, its wakes go to the last chat that worked, %s.", req.LastTarget)
 			}
 			body := fmt.Sprintf("Worker %s (%s) claimed its wake-ups for %s chat %s on %s, but that chat does not exist there. The ID was probably mistyped. %s Ask it to claim again with worker_wake_location_claim, copying its real chat ID.", name, worker, current.Kind, current.Target, current.Host, wakes)
-			messageKey := fmt.Sprintf("wake-chat-missing:%s:%d", worker, current.Revision)
+			messageKey := fmt.Sprintf("wake-chat-missing:%s:%d:%s", worker, current.Revision, current.ClaimedAt)
 			coordinator, err := inbox.RoleHolder(ctx, tx, scope.ProjectID, inbox.RoleCoordinator)
 			if err != nil {
 				return nil, err

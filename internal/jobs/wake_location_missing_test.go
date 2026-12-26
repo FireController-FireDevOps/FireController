@@ -65,4 +65,12 @@ func TestMissingWakeChatTellsTheCoordinatorOncePerClaim(t *testing.T) {
 	if got := notices(); len(got) != 2 {
 		t.Fatalf("second bad claim: %q", got)
 	}
+	progressOK(t, a.call("DELETE", path, token, "clear", map[string]any{}), 200)
+	const third = "01a1fb81-dc7a-7f33-bdee-000000000003"
+	claim("after-clear", third)
+	report("third-claim", third, "reported")
+	report("third-replay", third, "reported")
+	if got := notices(); len(got) != 3 || !strings.Contains(strings.Join(got, " "), third) {
+		t.Fatalf("bad claim after clearing the old one got no distinct notice, count %d", len(got))
+	}
 }
