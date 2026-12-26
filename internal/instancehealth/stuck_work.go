@@ -77,7 +77,7 @@ func readStuckWork(ctx context.Context, tx *sql.Tx, project string) ([]StuckWork
 		}
 		found = append(found, w)
 	}
-	if err = rows.Close(); err != nil {
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
 	out := []StuckWork{}
