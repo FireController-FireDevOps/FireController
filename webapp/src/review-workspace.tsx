@@ -3012,7 +3012,7 @@ function ReviewLane({
     });
   }
   if (placeWait && !rateLimit) after.push(placeWait);
-  if (showReplyWait)
+  if (!historical && !paused && showReplyWait)
     after.push({
       text: 'Waiting for CodeRabbit',
       detail: 'FireController asked CodeRabbit whether a review may start and is waiting for the answer.',

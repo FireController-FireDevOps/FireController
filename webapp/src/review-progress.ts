@@ -489,7 +489,8 @@ export function laneObligations(
     owedFirst,
     hasObligation,
     showEarlierFixes: !hasObligation && work.fixes && work.executing,
-    showReplyWait: owedFirst && !!work.asking,
+    // The obligation or stop takes the first line, hiding the request.
+    showReplyWait: (hasObligation || !!work.stop) && !!work.asking,
   };
 }
 

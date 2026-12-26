@@ -1374,6 +1374,28 @@ describe('queue position, provider retry, and current decisions are independent'
     expect(markup([], [], decision)).not.toContain('Waiting for CodeRabbit');
   });
 
+  it('keeps a Hosted reply beside earlier fixes and every stop reason', () => {
+    const channel = 'hosted' as const;
+    const reply_wait = {
+      operation_id: `review_operation_${'c'.repeat(32)}`,
+      attempt_id: attempt.source_attempt_id,
+      state: 'waiting' as const,
+      checks: 1,
+      next_check_at: stamp,
+      deadline_at: stamp,
+    };
+    const old = { ...completed, channel, head_sha: 'b'.repeat(40), current_pending_fixes: 2 };
+    for (const given of [{ fixes_pending: true }, { closed: true }, { used: 7 }, { tapered: true, dry: 2 }]) {
+      const lane = { ...progress, channel, ...given, reply_wait };
+      const box = markup('fixes_pending' in given ? [old] : [], [], lane)
+        .split('aria-label="Current hosted round limits"')[1]
+        .split('review-pill')[0];
+      expect(box).toContain('Waiting for CodeRabbit');
+      expect(box).toMatch(/Fixes due|Closed manually|Rounds used up|Clean streak met/u);
+      expect(roundsStatusText(lane)).toContain('1 waiting for CodeRabbit’s answer');
+    }
+  });
+
   // FireMUD #3634, 25 Dec 2026: a push moved the head past a review that still
   // owed two fixes, and the closed lane's bar said only "Closed manually".
   it.each(
