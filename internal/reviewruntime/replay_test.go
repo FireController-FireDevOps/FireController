@@ -1,6 +1,7 @@
 package reviewruntime
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"slices"
@@ -147,6 +148,47 @@ func TestReplayPairsReserveFingerprintsBeforePositions(t *testing.T) {
 		pairs, lost := replayPairs(before, after)
 		if len(lost) != 0 || len(pairs) != 2 || replaySeverityLost(pairs) != 0 {
 			t.Fatalf("position consumed a fingerprint: pairs %v, lost %v", pairs, lost)
+		}
+	}
+}
+
+func TestReplayEndsUseInstantsAndObservationOrder(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE review_execution_evidence(project_id,attempt_id,body_json);
+	CREATE TABLE review_hosted_observations(project_id,attempt_id,capture_sha256,capture_bytes,body_json,position);`); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i, delta := range []time.Duration{0, time.Millisecond, time.Millisecond} {
+		_, err := db.Exec(`INSERT INTO review_hosted_observations VALUES('p','a',?,1,json_object('input',json_object('observed_at',?)),?)`,
+			strings.Repeat([]string{"c", "b", "a"}[i], 64), base.Add(delta).Format(time.RFC3339Nano), i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, delta := range []time.Duration{0, time.Millisecond} {
+		if _, err := db.Exec(`INSERT INTO review_execution_evidence VALUES('p',?,json_object('capture',json_object('finished_at',?)))`,
+			[]string{"early", "late"}[i], base.Add(delta).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cli, err := replayItems(t.Context(), db, base.Add(time.Nanosecond), false, true)
+	if err != nil || len(cli) != 1 || cli[0].attempt != "late" {
+		t.Fatalf("CLI cutoff: %v, err %v", cli, err)
+	}
+	for i, delta := range []time.Duration{0, time.Nanosecond} {
+		items, err := replayItems(t.Context(), db, base.Add(delta), true, false)
+		if err != nil || len(items) != 3-i {
+			t.Fatalf("at %s: %d items, err %v", delta, len(items), err)
+		}
+		for j, item := range items {
+			if item.poll != (j > 0) || item.ref.SHA256 != strings.Repeat([]string{"a", "b", "c"}[j], 64) {
+				t.Fatalf("item %d was %v", j, item)
+			}
 		}
 	}
 }

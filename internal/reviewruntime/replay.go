@@ -1,6 +1,7 @@
 package reviewruntime
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -209,24 +210,33 @@ func replayItems(ctx context.Context, db *sql.DB, since time.Time, hosted, cli b
 	}
 	type dated struct {
 		replayItem
-		at string
+		at       time.Time
+		position int64
 	}
 	var items []dated
-	floor := since.UTC().Format(time.RFC3339Nano)
 	if hosted {
-		rows, err := db.QueryContext(ctx, `SELECT project_id,attempt_id,capture_sha256,capture_bytes,coalesce(json_extract(body_json,'$.input.kind'),''),json_extract(body_json,'$.input.observed_at') FROM review_hosted_observations o WHERE json_extract(body_json,'$.input.observed_at')>=?
+		// Stored UTC stamps omit trailing fractional zeros. A whole
+		// second ends in Z, which sorts after every fraction of it.
+		// Narrow by whole seconds, then compare instants below.
+		floor := since.UTC().Format("2006-01-02T15:04:05")
+		rows, err := db.QueryContext(ctx, `SELECT project_id,attempt_id,capture_sha256,capture_bytes,coalesce(json_extract(body_json,'$.input.kind'),''),json_extract(body_json,'$.input.observed_at'),position FROM review_hosted_observations o WHERE json_extract(body_json,'$.input.observed_at')>=?
 			AND (coalesce(json_extract(body_json,'$.input.kind'),'')<>'allowance_query' OR position=(SELECT max(position) FROM review_hosted_observations l WHERE l.attempt_id=o.attempt_id AND json_extract(l.body_json,'$.input.kind')='allowance_query'))`, floor)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var item dated
-			var kind string
-			if err := rows.Scan(&item.project, &item.attempt, &item.ref.SHA256, &item.ref.Bytes, &kind, &item.at); err != nil {
+			var kind, observed string
+			if err := rows.Scan(&item.project, &item.attempt, &item.ref.SHA256, &item.ref.Bytes, &kind, &observed, &item.position); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			if len(item.ref.SHA256) != 64 {
+			item.at, err = time.Parse(time.RFC3339Nano, observed)
+			if err != nil {
+				rows.Close()
+				return nil, errors.New("invalid hosted observation time")
+			}
+			if item.at.Before(since) || len(item.ref.SHA256) != 64 {
 				continue
 			}
 			item.ref.ID = "review_capture_" + item.ref.SHA256[:32]
@@ -244,13 +254,20 @@ func replayItems(ctx context.Context, db *sql.DB, since time.Time, hosted, cli b
 	}
 	if cli {
 		for attempt, e := range evidence {
-			if e.channel == replayCLI && e.finished >= floor {
-				items = append(items, dated{replayItem{project: e.project, attempt: attempt, channel: replayCLI, ref: CaptureReference{SHA256: e.sha}, imported: e.sha, recorded: e.findings}, e.finished})
+			if e.channel != replayCLI {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339Nano, e.finished)
+			if err != nil {
+				return nil, errors.New("invalid CLI evidence time")
+			}
+			if !at.Before(since) {
+				items = append(items, dated{replayItem: replayItem{project: e.project, attempt: attempt, channel: replayCLI, ref: CaptureReference{SHA256: e.sha}, imported: e.sha, recorded: e.findings}, at: at})
 			}
 		}
 	}
 	slices.SortFunc(items, func(a, b dated) int {
-		return strings.Compare(b.at+b.ref.SHA256, a.at+a.ref.SHA256)
+		return cmp.Or(b.at.Compare(a.at), strings.Compare(a.attempt, b.attempt), cmp.Compare(b.position, a.position), strings.Compare(b.ref.SHA256, a.ref.SHA256))
 	})
 	ended := map[string]bool{}
 	var result, polls []replayItem
