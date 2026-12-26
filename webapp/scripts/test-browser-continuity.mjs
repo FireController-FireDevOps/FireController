@@ -24,7 +24,7 @@ const server = await createServer({
           "import { createElement as h } from 'react';",
           "import { createRoot } from 'react-dom/client';",
           "import { BrowserUpdate } from '/src/browser-update.tsx';",
-          "import { WorkerCoordinationView } from '/src/coordination.tsx';",
+          "import { WorkerDetails } from '/src/coordination.tsx';",
           "import { SearchPage } from '/src/search-page.tsx';",
           "import { WorkspaceContext } from '/src/workspace.tsx';",
           "import { BrowserActionMemory } from '/src/browser-actions.tsx';",
@@ -60,7 +60,7 @@ const server = await createServer({
           "    finishRefresh: () => { if (!pendingRead) throw new Error('Expected actual worker refresh'); pauseRead = false; pendingRead(target); pendingRead = undefined; },",
           "    writeCount: () => writes,",
           "  };",
-          "  mount(MemoryRouter, { initialEntries: ['/projects/project_one/workers/worker_one'] }, management, h(Routes, null, h(Route, { path: '/projects/:projectId/workers/:workerId', element: h(WorkerCoordinationView) })));",
+          "  mount(MemoryRouter, { initialEntries: ['/projects/project_one/workers/worker_one'] }, management, h(Routes, null, h(Route, { path: '/projects/:projectId/workers/:workerId', element: h(WorkerDetails, { workerId: target.id }) })));",
           "} else {",
           "  window.searchReads = 0;",
           "  const search = { key: ['fixture-search'], home: '/projects/project_one', fail: error => { throw error; },",
@@ -162,18 +162,20 @@ try {
   const management = await browser.newPage();
   management.setDefaultTimeout(8000);
   await management.goto(base + '?management');
+  await management.locator("summary").filter({ hasText: "Retire Exact Worker" }).click();
   const retire = management.getByRole('button', { name: 'Retire Exact Worker' });
   await retire.waitFor();
-  await management.getByRole('button', { name: 'Rename worker' }).click();
+  await management.getByRole('button', { name: 'Rename' }).click();
   const name = management.getByRole('textbox', { name: 'Display name' });
   const saveName = management.getByRole('button', { name: 'Save name' });
   await name.fill('Unsent rename');
-  await management.getByRole('button', { name: 'Edit role brief' }).click();
+  await management.getByRole('button', { name: 'Edit', exact: true }).click();
   const brief = management.getByRole('textbox', { name: 'Who this worker is and how it works' });
-  const saveBrief = management.getByRole('button', { name: 'Save role brief' });
+  const saveBrief = management.getByRole('button', { name: 'Save instructions' });
   await brief.fill('Unsent brief');
-  const role = management.getByRole('textbox', { name: 'Give this worker a role' });
-  const saveRole = management.getByRole('button', { name: 'Assign role' });
+  await management.locator(".project-role-others summary").click();
+  const role = management.getByRole('textbox', { name: 'New role' });
+  const saveRole = management.getByRole('button', { name: 'Add role' });
   await role.fill('review-lead');
   for (const button of [saveName, saveBrief, saveRole]) assert.equal(await button.isEnabled(), true);
   await management.evaluate(() => window.workerManagementFixture.beginRefresh());
