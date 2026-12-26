@@ -554,6 +554,7 @@ def is_fixed_ci_command(argv):
             command == "record" and "--run-id" in options or
             command == "plan" and "--shard" in options and
             ("--packages" not in options or options["--packages"].startswith(MODULE)) and
+            ("--packages" in options or options.get("--shards", str(SHARDS)) == str(SHARDS)) and
             not options.keys() & {"--jobs", "--race", "--no-race", "--run", "--skip", "--durations",
                                   "--changed-since", "--predeploy-base", "--slow-seconds"})
 
