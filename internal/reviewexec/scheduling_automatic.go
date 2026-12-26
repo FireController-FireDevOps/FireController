@@ -213,6 +213,10 @@ func automaticChannelBasisRevision(ctx context.Context, tx *sql.Tx, project, cha
 	if err != nil {
 		return 0, err
 	}
+	return channelBasisRevision(ctx, tx, s, channel)
+}
+
+func channelBasisRevision(ctx context.Context, tx *sql.Tx, s schedulingRecord, channel string) (int64, error) {
 	hostedRevision, cliRevision, err := schedulingBasisRevisions(ctx, tx, s)
 	if channel == "cli" {
 		return cliRevision, err

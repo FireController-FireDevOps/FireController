@@ -168,11 +168,12 @@ func (e *Engine) readLaneDiagnostic(ctx context.Context, scope core.Scope, chann
 			// Ready candidates share the validated source and parent index
 			// for this transaction, just as they do during automatic planning.
 			ctx = context.WithValue(ctx, automaticFrameKey{}, automaticFrameSnapshot{scope.ProjectID, channel, indexAutomaticFrame(frame), found, nil})
+			selection := reviewSelectionInSnapshot(ctx, tx, scope.ProjectID, channel)
 			for i := range out.Candidates {
 				if out.Candidates[i].LocalState != "locally_ready" {
 					continue
 				}
-				if out.Candidates[i].Selection, err = nextReviewSelection(ctx, tx, scope.ProjectID, channel, out.Candidates[i].PullNumber); err != nil {
+				if out.Candidates[i].Selection, err = selection(out.Candidates[i].PullNumber); err != nil {
 					return err
 				}
 			}
