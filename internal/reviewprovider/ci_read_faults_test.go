@@ -564,3 +564,63 @@ func TestCIReadFaultsInventoryPrefetchAccountFailureOriginRecordedOnce(t *testin
 		}
 	}
 }
+
+// The transport can finish receiving a classified provider response just
+// before cancellation becomes visible to the cohort. Return that response
+// after cancellation deterministically, rather than racing network delivery.
+func TestCIReadFaultsDirectResponseSurvivesLateCallerCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, stage string
+		failAt, origin      int
+	}{
+		{"initial-authority", "/protection", "authority", 1, 0},
+		{"body", "/check-runs", "merge_results", 2, 1},
+		{"final-authority", "/protection", "authority_recheck", 3, 1},
+		{"final-results", "/check-runs", "results_recheck", 3, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tracker := isolatedCIReadTracker(t)
+			g, targets, _ := fullCountCohortFixture(t, "")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			original := g.httpClient.Transport
+			if original == nil {
+				original = http.DefaultTransport
+			}
+			var calls, after atomic.Int32
+			var refused atomic.Bool
+			g.httpClient.Transport = ciRoundTripper(func(r *http.Request) (*http.Response, error) {
+				if refused.Load() {
+					after.Add(1)
+				}
+				if strings.HasSuffix(r.URL.Path, tc.suffix) {
+					if calls.Add(1) == int32(tc.failAt) {
+						refused.Store(true)
+						// The completed refusal is still returned, despite the outer
+						// collector's cancellation now being observable.
+						cancel()
+						return &http.Response{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+					}
+				}
+				return original.RoundTrip(r)
+			})
+			peer := targets[1-tc.origin]
+			tracker.record(peer, "candidate", invalidResponse(false, http.StatusOK), time.Now())
+			peerBefore, _ := trackedCIRead(t, tracker, peer)
+			rows, err := g.observeCIGateSourceCohort(ctx, targets, "main")
+			if err != nil || len(rows) != 2 || !refused.Load() || after.Load() != 0 {
+				t.Fatalf("direct refusal not settled: %v rows=%d calls=%d after=%d", err, len(rows), calls.Load(), after.Load())
+			}
+			if err := rows[tc.origin].Err; !hasCode(err, "provider_unauthorized") || CICollectionStage(err) != tc.stage {
+				t.Fatalf("original response lost: %v stage=%q want=%q", err, CICollectionStage(err), tc.stage)
+			}
+			streak, ok := trackedCIRead(t, tracker, targets[tc.origin])
+			if !ok || streak.count != 1 || streak.cause != "ci_provider_unauthorized" {
+				t.Fatalf("direct origin should be recorded once: %+v present=%v", streak, ok)
+			}
+			if after, ok := trackedCIRead(t, tracker, peer); !ok || after != peerBefore {
+				t.Fatalf("canceled peer's prior fault changed: %+v present=%v", after, ok)
+			}
+		})
+	}
+}

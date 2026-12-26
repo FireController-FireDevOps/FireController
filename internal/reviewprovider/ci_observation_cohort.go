@@ -41,6 +41,14 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 	caches := make([]map[string]githubCIMerge, len(targets))
 	active := make([]bool, len(targets))
 	faultsBeforeStop := make([]bool, len(targets))
+	// Direct reads may complete with a classified provider response even
+	// when the caller cancels before finish runs. Only the member that
+	// started the read while live owns that fault.
+	rememberDirectFault := func(i int, live bool, err error) {
+		if live && ciReadFaultCause(stages[i], err) != "" {
+			faultsBeforeStop[i] = true
+		}
+	}
 	// Raw inventory prefetch may stop the account before its retained
 	// reader is consumed. Capture only the newly recorded stop cause for
 	// that phase; the exact error is returned by the originating reader.
@@ -83,7 +91,11 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 		stages[i] = "authority"
 		caches[i] = make(map[string]githubCIMerge, 2)
 	}
+	authorityLive := ctx.Err() == nil
 	authority, authorityErr, reusedAuthority := g.initialRequiredCheckAuthorityWithReuse(ctx, targets[0].Repository, gateRef)
+	// The initial authority is a shared read, initiated by the first
+	// enrolled member. Do not attribute its late fault to canceled peers.
+	rememberDirectFault(0, authorityLive, authorityErr)
 	for i := range out {
 		out[i].Observation.Authority = authority
 		out[i].Observation.Authority.Checks = slices.Clone(authority.Checks)
@@ -153,13 +165,18 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 			continue
 		}
 		o := &out[i].Observation
+		bodyLive := ctx.Err() == nil
 		if err := g.collectCIBodyWithResults(ctx, *o.Candidate, o, &stages[i], readers[i]); err != nil {
+			rememberDirectFault(i, bodyLive, err)
 			finish(i, err)
 			continue
 		}
 		if o.State != "satisfied" && o.State != "not_required" {
 			if o.State == "failed" && (reusedAuthority || i > 0) {
-				finish(i, g.recheckFailedAuthority(ctx, gateRef, o, &stages[i]))
+				live := ctx.Err() == nil
+				err := g.recheckFailedAuthority(ctx, gateRef, o, &stages[i])
+				rememberDirectFault(i, live, err)
+				finish(i, err)
 			} else {
 				finish(i, nil)
 			}
@@ -177,7 +194,9 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 			continue
 		}
 		stages[i] = "authority_recheck"
+		live := ctx.Err() == nil
 		a, err := g.RequiredCheckAuthority(ctx, targets[i].Repository, gateRef)
+		rememberDirectFault(i, live, err)
 		if err != nil || !sameCIAuthority(out[i].Observation.Authority, a) {
 			finish(i, err)
 			continue
@@ -220,7 +239,10 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 					continue
 				}
 				o := &out[i].Observation
-				finish(i, g.finishCIResultsWithReader(ctx, *o.Candidate, o, &stages[i], readers[i]))
+				live := ctx.Err() == nil
+				err := g.finishCIResultsWithReader(ctx, *o.Candidate, o, &stages[i], readers[i])
+				rememberDirectFault(i, live, err)
+				finish(i, err)
 			}
 		}
 	}
