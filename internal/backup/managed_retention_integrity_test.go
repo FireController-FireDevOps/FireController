@@ -2,6 +2,7 @@ package backup
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -98,6 +99,82 @@ func TestManagedRetentionRequiresKeeperCurrentRestoreValidation(t *testing.T) {
 	}
 	if _, err := Restore(t.Context(), candidate, filepath.Join(t.TempDir(), "fallback")); err != nil {
 		t.Fatal("older fallback was not restorable", err)
+	}
+}
+
+// The first pass after an upgrade or rollback can find another release's copy
+// newest. It is a usable copy, not a corrupt one, and is pruned in its turn.
+func TestManagedRetentionKeepsThenPrunesAnotherReleasesCopy(t *testing.T) {
+	for _, layout := range []string{"1", "9999"} {
+		for _, damaged := range []bool{false, true} {
+			t.Run(fmt.Sprintf("jobs %s damaged %t", layout, damaged), func(t *testing.T) {
+				f, m := newManagedFixture(t, 2)
+				if reports := runManaged(t, m, 2); len(reports) != 0 {
+					t.Fatal(reports)
+				}
+				bundles := retainedIntegrityBundles(t, m)
+				path := filepath.Join(bundles[0].destination, bundles[0].id)
+				mutateBundleSQL(t, path, `UPDATE metadata SET value='`+layout+`' WHERE key='schema:jobs'`)
+				manifest, err := inspectBundleIntegrity(t.Context(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hash, err := manifestHash(manifest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := m.store.DB().Exec(`UPDATE managed_backup_bundles SET manifest_sha256=? WHERE id=?`, hash, bundles[0].id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Inspect(t.Context(), path); !errors.Is(err, ErrReleaseMismatch) {
+					t.Fatal("fixture is not another release's copy", err)
+				}
+				if damaged {
+					// Still readable, with the same layout versions, but not the registered bytes.
+					db, err := os.OpenFile(filepath.Join(path, "firecontroller.sqlite"), os.O_APPEND|os.O_WRONLY, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := db.Write([]byte{1}); err != nil {
+						t.Fatal(err)
+					}
+					if err := db.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				setAside := func() (n int) {
+					t.Helper()
+					if err := m.store.DB().QueryRow(`SELECT count(*) FROM managed_backup_unusable WHERE bundle_id=? AND reason='corrupt'`, bundles[0].id).Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					return n
+				}
+				cfg := m.config
+				cfg.Keep = 1
+				if m, err = NewManager(f.store, f.dir, cfg); err != nil {
+					t.Fatal(err)
+				}
+				err = m.retain(t.Context())
+				if damaged {
+					if !errors.Is(err, errManagedRetentionKeeperDropped) || setAside() != 1 || retentionBundleState(t, m, bundles[1]) != "retained" {
+						t.Fatal("damaged copy was not reported", err)
+					}
+					return
+				}
+				if err != nil || setAside() != 0 {
+					t.Fatal("intact copy was called corrupt", err)
+				}
+				if retentionBundleState(t, m, bundles[0]) != "retained" || retentionBundleState(t, m, bundles[1]) != "deleted" {
+					t.Fatal("did not keep the newest copy and prune the older one")
+				}
+				if reports := runManaged(t, m, 1); len(reports) != 0 {
+					t.Fatal(reports)
+				}
+				if retentionBundleState(t, m, bundles[0]) != "deleted" {
+					t.Fatal("the other release's copy was not pruned after a new one")
+				}
+			})
+		}
 	}
 }
 

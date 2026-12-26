@@ -363,7 +363,8 @@ func (m *Manager) retainPass(ctx context.Context) (result error) {
 }
 
 // verifyKeepersObserved checks the safety floor: the newest retained copy must
-// pass current restore validation before any older copy can be removed. Older
+// pass current restore validation before any older copy can be removed, or have
+// unchanged bytes when another release's database layout rules that out. Older
 // keepers are not rehashed: they protect nothing about this deletion, their
 // bytes were verified when created, and hashing every keeper each pass grows
 // with the byte budget until the pass outlives its phase budget and blocks
@@ -430,11 +431,16 @@ func (m *Manager) verifyOwnedBundleForRetention(ctx context.Context, b ownedBund
 	// Physical integrity and retained ownership suffice to identify a deletion
 	// candidate. A protected keeper must also pass current restore validation:
 	// a historical registry entry does not bind the validator's semantics.
+	// Another release's keeper can't pass that validation. It passed the one of
+	// the release that wrote it, and stays usable there while its bytes match.
 	inspect := inspectBundleIntegrity
 	if keeper {
 		inspect = inspectManifest
 	}
 	manifest, err := inspect(ctx, path)
+	if keeper && errors.Is(err, ErrReleaseMismatch) {
+		manifest, err = inspectBundleIntegrity(ctx, path)
+	}
 	if err != nil {
 		// Inspection cannot unlink. Cancellation can obscure a validation
 		// failure inside hashing; defer that judgment, never deletion checks.
