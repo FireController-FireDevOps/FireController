@@ -72,7 +72,7 @@ Archiving does not stop provider work that is already running. Pause review exec
 `DELETE /api/v1/projects/{project_id}` with `{"confirm_handle": HANDLE}` and an idempotency key:
 
 1. Writes a full database snapshot with SQLite `VACUUM INTO` to `<data dir>/project-deletions/<handle>-<UTC time>.sqlite` (owner-private, newest five kept).
-2. Deletes, in one transaction, every row in any table with a `project_id` column, plus child rows without one that reference those rows, then the project. Retention triggers that forbid deletes are dropped and recreated with their exact SQL inside the same transaction.
+2. Deletes, in one transaction, every row in any table with a `project_id` column, plus child rows without one that reference those rows, then the project. For a composite foreign key, every column must match the same parent row. Two projects can share a capture hash without sharing a release marker. Retention triggers that forbid deletes are dropped and recreated with their exact SQL inside the same transaction.
 3. Revokes affected non-administrator credentials only if no remaining project grant gives them read, write or manage access. A retained grant on an archived project still keeps the credential; archiving restricts project writes without removing the grant.
 
 The repository is free again afterwards. The receipt (`id`, `handle`, `rows_removed`, `snapshot`) is stored outside the deleted project, so an exact retry after success returns it. The deletion continues if the client stops waiting, and it may take minutes on a large database. Deleting the project that receives instance health alerts is refused with `project_is_operations_home`.
