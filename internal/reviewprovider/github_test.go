@@ -41,10 +41,10 @@ func TestGitHubReadsValidateEndpointShapesAndPreserveText(t *testing.T) {
 		case "/user":
 			_, _ = w.Write([]byte(`{"id":7,"login":"reviewer","type":"User","future":{"ignored":true}}`))
 		case "/repositories/1418705294":
-			_, _ = w.Write([]byte(`{"id":1418705294,"full_name":"benhook1013/FireController","default_branch":"main","future":null}`))
-		case "/repos/benhook1013/FireController/pulls/2":
-			_, _ = w.Write([]byte(`{"title":"Review \u0026 preserve <source>","number":2,"state":"closed","merged":true,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":null},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"main","repo":{"id":1418705294,"full_name":"benhook1013/FireController","default_branch":"main"}},"changed_files":4}`))
-		case "/repos/benhook1013/FireController/issues/2/comments":
+			_, _ = w.Write([]byte(`{"id":1418705294,"full_name":"FireController-FireDevOps/FireController","default_branch":"main","future":null}`))
+		case "/repos/FireController-FireDevOps/FireController/pulls/2":
+			_, _ = w.Write([]byte(`{"title":"Review \u0026 preserve <source>","number":2,"state":"closed","merged":true,"head":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":null},"base":{"sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","ref":"main","repo":{"id":1418705294,"full_name":"FireController-FireDevOps/FireController","default_branch":"main"}},"changed_files":4}`))
+		case "/repos/FireController-FireDevOps/FireController/issues/2/comments":
 			if r.Method == http.MethodPost {
 				var body struct {
 					Body string `json:"body"`
@@ -57,9 +57,9 @@ func TestGitHubReadsValidateEndpointShapesAndPreserveText(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte("[" + commentJSON("line one\nline two") + "]"))
-		case "/repos/benhook1013/FireController/pulls/2/reviews":
+		case "/repos/FireController-FireDevOps/FireController/pulls/2/reviews":
 			_, _ = w.Write([]byte(`[{"id":11,"body":"pending","state":"pending","commit_id":"cccccccccccccccccccccccccccccccccccccccc","user":{"id":7,"login":"reviewer","type":"User"},"submitted_at":null}]`))
-		case "/repos/benhook1013/FireController/pulls/2/comments":
+		case "/repos/FireController-FireDevOps/FireController/pulls/2/comments":
 			_, _ = w.Write([]byte(`[{"id":12,"pull_request_review_id":11,"body":"inline","user":{"id":7,"login":"reviewer","type":"User"},"path":"internal/a.go","line":null,"commit_id":"cccccccccccccccccccccccccccccccccccccccc","original_commit_id":"dddddddddddddddddddddddddddddddddddddddd","created_at":"2026-10-01T00:00:00Z","updated_at":"2026-10-01T00:00:00Z"}]`))
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
@@ -74,26 +74,26 @@ func TestGitHubReadsValidateEndpointShapesAndPreserveText(t *testing.T) {
 		t.Fatalf("CurrentActor() = %#v, %v", author, err)
 	}
 	repository, err := g.Repository(context.Background(), 1418705294)
-	if err != nil || repository.FullName != "benhook1013/FireController" || repository.DefaultBranch != "main" {
+	if err != nil || repository.FullName != "FireController-FireDevOps/FireController" || repository.DefaultBranch != "main" {
 		t.Fatalf("Repository() = %#v, %v", repository, err)
 	}
-	pull, err := g.Pull(context.Background(), "benhook1013/FireController", 2)
+	pull, err := g.Pull(context.Background(), "FireController-FireDevOps/FireController", 2)
 	if err != nil || !pull.Merged || pull.Title != "Review & preserve <source>" || pull.RepositoryID != 1418705294 || pull.HeadSHA[0] != 'a' {
 		t.Fatalf("Pull() = %#v, %v", pull, err)
 	}
-	comments, err := g.IssueComments(context.Background(), "benhook1013/FireController", 2)
+	comments, err := g.IssueComments(context.Background(), "FireController-FireDevOps/FireController", 2)
 	if err != nil || len(comments) != 1 || comments[0].Body != "line one\nline two" {
 		t.Fatalf("IssueComments() = %#v, %v", comments, err)
 	}
-	reviews, err := g.Reviews(context.Background(), "benhook1013/FireController", 2)
+	reviews, err := g.Reviews(context.Background(), "FireController-FireDevOps/FireController", 2)
 	if err != nil || len(reviews) != 1 || reviews[0].SubmittedAt != (time.Time{}) || reviews[0].State != "pending" {
 		t.Fatalf("Reviews() = %#v, %v", reviews, err)
 	}
-	reviewComments, err := g.ReviewComments(context.Background(), "benhook1013/FireController", 2)
+	reviewComments, err := g.ReviewComments(context.Background(), "FireController-FireDevOps/FireController", 2)
 	if err != nil || len(reviewComments) != 1 || reviewComments[0].Line != nil {
 		t.Fatalf("ReviewComments() = %#v, %v", reviewComments, err)
 	}
-	posted, err := g.PostIssueComment(context.Background(), "benhook1013/FireController", 2, "first line\n<script>plain</script>")
+	posted, err := g.PostIssueComment(context.Background(), "FireController-FireDevOps/FireController", 2, "first line\n<script>plain</script>")
 	if err != nil || posted.Body != "first line\n<script>plain</script>" || calls.Load() != 7 {
 		t.Fatalf("PostIssueComment() = %#v, %v; calls=%d", posted, err, calls.Load())
 	}
@@ -1146,9 +1146,13 @@ func TestGitHubTrustedReadGateDefersOrdinaryReadLanes(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":{}}`))
 	}))
 	defer server.Close()
-	g := testGitHub(server, "")
 	refusal := errors.New("retained read deadline")
-	g.readGate = func(context.Context) error { return refusal }
+	g, err := NewGitHubWithReadGate("", func(context.Context) error { return refusal })
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := testGitHub(server, "")
+	g.baseURL, g.httpClient = local.baseURL, local.httpClient
 	if _, err := g.CurrentActor(t.Context()); !errors.Is(err, refusal) {
 		t.Fatalf("ordinary read failed to preserve gate identity: %v", err)
 	}
@@ -1171,7 +1175,14 @@ func TestGitHubClosedPullKeepsOptionalCanonicalTimeSeparateFromIdentity(t *testi
 		want  string
 	}{
 		{"omitted", "", ""},
+		{"null", `,"closed_at":null`, ""},
+		{"invalid type", `,"closed_at":{}`, ""},
+		{"invalid timestamp", `,"closed_at":"not a timestamp"`, ""},
+		{"invalid offset", `,"closed_at":"2026-10-01T14:30:11+24:00"`, ""},
+		{"case alias", `,"Closed_at":"2026-10-01T14:30:11+05:30"`, ""},
 		{"offset", `,"closed_at":"2026-10-01T14:30:11+05:30"`, "2026-10-01T09:00:11Z"},
+		{"auto merge display not retained", `,"closed_at":"2026-10-01T14:30:11+05:30","auto_merge":{"enabled_by":{"login":"synthetic"},"merge_method":"merge"}`, "2026-10-01T09:00:11Z"},
+		{"irrelevant malformed auto merge display", `,"auto_merge":"not collected in this slice"`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1181,6 +1192,21 @@ func TestGitHubClosedPullKeepsOptionalCanonicalTimeSeparateFromIdentity(t *testi
 			pull, at, err := testGitHub(server, "local-fixture-token").PullWithTerminalTime(t.Context(), "benhook1013/FireController", 2)
 			if err != nil || at != tc.want || pull.Number != 2 || pull.State != "closed" {
 				t.Fatalf("ordinary closed pull = %#v, %q, %v", pull, at, err)
+			}
+			// The transient evidence must not alter main's exact retained Pull JSON.
+			wire, err := json.Marshal(pull)
+			const expected = `{"Title":"Closed ordinarily","Number":2,"RepositoryID":1418705294,"State":"closed","Merged":false,"HeadSHA":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","BaseSHA":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","BaseRef":"main","ChangedFiles":4,"Mergeability":"unknown","MergeStateStatus":"UNKNOWN"}`
+			if err != nil || string(wire) != expected {
+				t.Fatalf("retained Pull wire changed: %s %v", wire, err)
+			}
+			if ids, err := ValidateHistoryFacts("pull", wire); err != nil || len(ids) != 1 || ids[0] != "2" {
+				t.Fatalf("unchanged retained Pull refused: %v", err)
+			}
+			for _, extra := range []string{`,"ClosedAt":"2026-10-01T09:00:11Z"`, `,"AutoMerge":{"Method":"merge","EnabledBy":"synthetic"}`} {
+				forged := []byte(strings.TrimSuffix(expected, "}") + extra + "}")
+				if _, err := ValidateHistoryFacts("pull", forged); !hasCode(err, "provider_invalid_response") {
+					t.Fatalf("non-contract display fields accepted: %v", err)
+				}
 			}
 		})
 	}

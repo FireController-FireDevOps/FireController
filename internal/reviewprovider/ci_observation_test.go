@@ -62,7 +62,7 @@ func (f *ciObservationFixture) run(id int64, head string) map[string]any {
 	return r
 }
 func (f *ciObservationFixture) checks(head string, call int) []map[string]any {
-	if head == candidateMerge && (f.mode == "fallback" || f.mode == "move_empty_merge") && !(f.mode == "move_empty_merge" && call > 1) {
+	if head == candidateMerge && (f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge") && !(f.mode == "move_empty_merge" && call > 1) {
 		return []map[string]any{}
 	}
 	check := ciCheckFixture(1070)
@@ -174,6 +174,23 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "stale_merge_parent" {
 			body = candidateCommitFixture(strings.Repeat("d", 40), candidateHead)
 		}
+		if f.mode == "same_merge_content" {
+			body = candidateCommitFixture(sameContentParent, candidateHead)
+		}
+	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/compare/"):
+		// The content proof for a test merge on an earlier base: only
+		// same_merge_content gives that base the live base's tree.
+		base, head, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/compare/"), "...")
+		tree := base // every base its own tree
+		if f.mode == "same_merge_content" {
+			tree = strings.Repeat("1", 40)
+		}
+		if head != candidateHead {
+			f.t.Error("compare for another head", r.URL.Path)
+		}
+		body = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+			"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": tree}}},
+			"merge_base_commit": map[string]any{"sha": strings.Repeat("e", 40)}}
 	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/commits/"):
 		parts := strings.Split(r.URL.Path, "/")
 		head, kind := parts[5], parts[6]
@@ -191,7 +208,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			if f.mode == "workflow_capacity" {
 				n = 17
 			}
-			if head == candidateMerge && (f.mode == "fallback" || f.mode == "move_empty_merge") {
+			if head == candidateMerge && (f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge") {
 				n = 0
 				if f.mode == "move_empty_merge" && call > 2 {
 					n = 1
@@ -226,6 +243,12 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 				if call > 1 {
 					statuses[0], statuses[1] = statuses[1], statuses[0]
 				}
+			}
+			if f.mode == "gate_status_merge" && head == candidateMerge {
+				// Only the merge gate's own status: not CI, so the head is read.
+				gate := ciStatusFixture(95)
+				gate["context"], gate["state"] = MergeGateContext, "success"
+				statuses = append(statuses, gate)
 			}
 			body = statuses
 		default:
@@ -275,7 +298,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("fetched irrelevant/superseded workflow", r.URL.Path)
 		}
 		head := candidateMerge
-		if f.mode == "fallback" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
+		if f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
 			runsHead == candidateHead {
 			head = candidateHead
 		}
@@ -302,7 +325,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestObserveRequiredCISelectsMergeOrProvenEmptyHeadFallback(t *testing.T) {
-	for _, mode := range []string{"merge", "fallback", "conflicting"} {
+	for _, mode := range []string{"merge", "fallback", "gate_status_merge", "conflicting"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCIObservationFixture(t, mode)
 			start := time.Now()

@@ -75,7 +75,7 @@ func TestCISourceCohortFullFactsAndCalls(t *testing.T) {
 			}
 			after, ac := f.snapshot()
 			if mode == "" {
-				if len(before) != 56 || len(after) != 47 {
+				if len(before) != 52 || len(after) != 43 {
 					t.Fatal("full green counts", len(before), len(after))
 				}
 				for path, n := range bc {
@@ -92,7 +92,7 @@ func TestCISourceCohortFullFactsAndCalls(t *testing.T) {
 						t.Fatal("unexpected endpoint change", path, ac[path], want)
 					}
 				}
-				t.Log("2 full green targets: ordinary56,source-phase cohort47; same facts and all final witnesses")
+				t.Log("2 full green targets: ordinary52,source-phase cohort43; same facts and all final witnesses")
 			}
 		})
 	}

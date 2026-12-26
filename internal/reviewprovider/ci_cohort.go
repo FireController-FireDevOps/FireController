@@ -100,7 +100,7 @@ func (c *CIGateCohort) ObserveCIGate(ctx context.Context, target CITarget, gateR
 	}
 	if c.started.IsZero() {
 		started := time.Now().UTC()
-		authority, err := c.g.RequiredCheckAuthority(readCtx, target.Repository, gateRef)
+		authority, err := c.g.initialRequiredCheckAuthority(readCtx, target.Repository, gateRef)
 		if callerErr := ctx.Err(); callerErr != nil && c.ctx.Err() == nil && errors.Is(err, callerErr) {
 			// This member consumed its slot, but this failure is not shared authority.
 			return CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: started, ObservedAt: time.Now().UTC()}, &ciCollectionError{stage: "authority", cause: err}

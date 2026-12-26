@@ -29,6 +29,19 @@ func ciSuiteCountFixture(total int) map[string]any {
 	return map[string]any{"total_count": total, "check_suites": rows}
 }
 
+func TestCIStatusesRetainsStatusOnlyExactHeadContract(t *testing.T) {
+	row := ciStatusFixture(1)
+	row["creator"] = map[string]any{"login": "fixture-app[bot]", "type": "Bot"}
+	g, calls := ciFixtureServer(t, `{"total_count":0,"check_runs":[]}`, ciJSON([]map[string]any{row}))
+	got, err := g.CIStatuses(t.Context(), "owner/repo", ciHead)
+	if err != nil || got.HeadSHA != ciHead || got.Repository != "owner/repo" || got.ObservedAt.IsZero() || got.Checks != nil || len(got.Statuses) != 1 || got.Statuses[0].ID != 1 || got.Statuses[0].AppID != 0 || calls.Load() != 1 {
+		t.Fatal("status-only read changed", got, err, calls.Load())
+	}
+	if _, err := g.CIStatuses(t.Context(), "owner/repo", strings.ToUpper(ciHead)); err == nil || calls.Load() != 1 {
+		t.Fatal("invalid selector performed provider I/O", err, calls.Load())
+	}
+}
+
 func TestCIResultsSuiteTruncationBoundaryBeforeChecks(t *testing.T) {
 	for _, total := range []int{1000, 1001} {
 		for _, reportedChecks := range []int{0, 1000} {
@@ -567,6 +580,31 @@ func TestCIResultsProvenEmptyAndLifecycleFacts(t *testing.T) {
 	}
 }
 
+// Long check names are not exact required contexts. Keep authority strict;
+// diagnostic job display may shorten names without feeding required proof.
+func TestCIResultsRejectsLongCheckNameWithoutAuthorityAlias(t *testing.T) {
+	first, second, plain := ciCheckFixture(1), ciCheckFixture(2), ciCheckFixture(3)
+	long := strings.Repeat("é", 200)
+	first["name"], second["name"], plain["name"] = long+" && 'a'", long+" && 'b'", strings.Repeat("x", 255)
+	for _, row := range []map[string]any{first, second} {
+		g, _ := ciFixtureServer(t, ciJSON(ciEnvelope([]map[string]any{row, plain}, 2)), `[]`)
+		got, err := g.CIResults(t.Context(), "owner/repo", ciHead)
+		assertNoCIInventory(t, got, err)
+	}
+	g, _ := ciFixtureServer(t, ciJSON(ciEnvelope([]map[string]any{plain}, 1)), `[]`)
+	got, err := g.CIResults(t.Context(), "owner/repo", ciHead)
+	if err != nil || len(got.Checks) != 1 || got.Checks[0].IdentityName != plain["name"] || got.Checks[0].Name != plain["name"] {
+		t.Fatal("exact 255-byte identity was lost", got, err)
+	}
+	encoded, err := json.Marshal(got.Checks[0])
+	withoutIdentity := got.Checks[0]
+	withoutIdentity.IdentityName = ""
+	want, wantErr := json.Marshal(withoutIdentity)
+	if err != nil || wantErr != nil || string(encoded) != string(want) {
+		t.Fatal("transient identity changed persisted CI bytes", err, wantErr)
+	}
+}
+
 func TestCIResultsInvalidCheckFactsFailWholeInventory(t *testing.T) {
 	cases := map[string]func(map[string]any){
 		"wrong_head":                func(r map[string]any) { r["head_sha"] = strings.Repeat("a", 40) },
@@ -583,6 +621,8 @@ func TestCIResultsInvalidCheckFactsFailWholeInventory(t *testing.T) {
 		"name_empty":                func(r map[string]any) { r["name"] = " " },
 		"name_control":              func(r map[string]any) { r["name"] = "build\u0085" },
 		"name_long":                 func(r map[string]any) { r["name"] = strings.Repeat("x", 256) },
+		"name_long_control":         func(r map[string]any) { r["name"] = "\u0085" + strings.Repeat("x", 256) },
+		"long_name_control_suffix":  func(r map[string]any) { r["name"] = strings.Repeat("x", 256) + "\u0085" },
 		"unknown_status":            func(r map[string]any) { r["status"] = "future" },
 		"unknown_conclusion":        func(r map[string]any) { r["conclusion"] = "passed" },
 		"completed_null_conclusion": func(r map[string]any) { r["conclusion"] = nil },

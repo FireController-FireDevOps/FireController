@@ -12,6 +12,17 @@ import (
 	"time"
 )
 
+type githubCallerKey struct{}
+
+func WithGitHubCaller(ctx context.Context, caller string) context.Context {
+	switch caller {
+	case "review_selection", "cli_preparation", "hosted_preparation", "hosted_recovery", "lifecycle_metadata", "lifecycle_enrichment", "lifecycle_enrichment_hint", "lifecycle_enrichment_comparison", "lifecycle_enrichment_periodic", "ci_watch", "source_refresh", "history_import":
+		return context.WithValue(ctx, githubCallerKey{}, caller)
+	default:
+		return ctx
+	}
+}
+
 type githubQuotaKey struct{ caller, endpoint, resource string }
 
 type githubQuotaCount struct {
@@ -123,6 +134,7 @@ func quotaNumber(header http.Header, name string) int64 {
 }
 
 func (q *GitHubQuota) observe(ctx context.Context, now time.Time, path string, response *http.Response, conditional, gated bool) {
+	recordGitHubAnswer(now, path, response, gated)
 	if q == nil {
 		return
 	}
@@ -154,6 +166,7 @@ func (q *GitHubQuota) observe(ctx context.Context, now time.Time, path string, r
 		timing := sourceRetryTiming(header, now)
 		if timing.State == "proven" && timing.NotBefore.After(now) && timing.NotBefore.After(q.coreFloor.NotBefore) {
 			q.coreFloor = timing
+			recordCoreLimit(timing)
 		}
 	}
 	previousEnd := q.next
@@ -223,4 +236,34 @@ func (q *GitHubQuota) observe(ctx context.Context, now time.Time, path string, r
 		}
 		slog.InfoContext(ctx, "GitHub request totals", attrs...)
 	}
+}
+
+// coreLimit is the latest proven primary core limit any GitHub reader in this
+// process hit. Health reads it to say the controller is out of GitHub
+// requests; it changes no read or admission decision.
+var coreLimit struct {
+	sync.Mutex
+	since, until time.Time
+}
+
+func recordCoreLimit(timing RetryTimingEvidence) {
+	coreLimit.Lock()
+	defer coreLimit.Unlock()
+	if !coreLimit.until.After(timing.ObservedAt) {
+		coreLimit.since = timing.ObservedAt // A new episode.
+	}
+	if timing.NotBefore.After(coreLimit.until) {
+		coreLimit.until = timing.NotBefore
+	}
+}
+
+// GitHubCoreLimit reports a proven GitHub primary core limit still in force at
+// now: when this episode was first seen and when reads may resume.
+func GitHubCoreLimit(now time.Time) (since, until time.Time, ok bool) {
+	coreLimit.Lock()
+	defer coreLimit.Unlock()
+	if !now.Before(coreLimit.until) {
+		return time.Time{}, time.Time{}, false
+	}
+	return coreLimit.since, coreLimit.until, true
 }
