@@ -250,6 +250,19 @@ func (e *Engine) checkpointNext(ctx context.Context, providers map[string]Checkp
 			if current.View.Revision != r.View.Revision || current.View.State != "preparing" {
 				return conflict()
 			}
+			// A hold can arrive during the provider reads. Keep the summary
+			// queued without ever recording permission to post.
+			if opvars.Held(ctx, tx, project, settingsmodel.SummaryPosts) {
+				current.View.State = "queued"
+				current.View.Revision++
+				current.View.UpdatedAt = e.checkpointStamp(current.View.UpdatedAt)
+				if err := persistCheckpoint(ctx, tx, current, r.View.Revision); err != nil {
+					return err
+				}
+				posting = current
+				completed = true
+				return nil
+			}
 			allowed, err := actorAllowed(ctx, tx, project, r.ActorID, r.WorkerID)
 			if err != nil {
 				return err
@@ -324,6 +337,9 @@ func (e *Engine) checkpointNext(ctx context.Context, providers map[string]Checkp
 	}
 	r = posting
 	e.notifyCheckpoint(id)
+	if r.View.State == "queued" {
+		return true, nil
+	}
 	comment, err := provider.PostIssueComment(action, repo.FullName, r.Payload.PullNumber, r.Intent.Body)
 	if ctx.Err() != nil {
 		return true, nil

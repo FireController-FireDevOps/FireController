@@ -13,6 +13,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
 type checkpointFake struct {
@@ -702,5 +703,26 @@ func TestCheckpointWorkerRecoveryURLFollowsStableRepositoryRename(t *testing.T) 
 	raw, err := f.e.RecoverCheckpointPublication(t.Context(), f.scope(t, attemptProject, f.writer, false), "rename-observe", receipt.ID, CheckpointPublicationRecovery{ExpectedRevision: &v.Revision})
 	if err != nil || string(raw) != string(recoveryReceipt) || checkpointRead(t, f, receipt.ID).CommentURL != published.CommentURL {
 		t.Fatal("replay lost confirmed destination", err)
+	}
+}
+
+func TestCheckpointWorkerRechecksSummaryHoldBeforeIntent(t *testing.T) {
+	f, _, id := checkpointFixture(t, 0)
+	r, _ := checkpointRequest(t, f, id, "hold-during-prepare")
+	p := &checkpointFake{beforeActor: func() { putSetting(t, f, settingsmodel.SummaryPosts, "project", "hold", 0) }}
+	providers := map[string]CheckpointProvider{"test-capability": p}
+	if worked, err := f.e.checkpointNext(t.Context(), providers); err != nil || !worked {
+		t.Fatal(worked, err)
+	}
+	if posts, _ := p.counts(); posts != 0 || checkpointRead(t, f, r.ID).State != "queued" || attemptCount(t, f.store, "SELECT count(*) FROM review_checkpoint_intents WHERE publication_id=?", r.ID) != 0 {
+		t.Fatalf("hold did not prevent posting intent, posts=%d", posts)
+	}
+	p.beforeActor = nil
+	putSetting(t, f, settingsmodel.SummaryPosts, "project", "on", 1)
+	if worked, err := f.e.checkpointNext(t.Context(), providers); err != nil || !worked {
+		t.Fatal(worked, err)
+	}
+	if posts, _ := p.counts(); posts != 1 || checkpointRead(t, f, r.ID).State != "published" {
+		t.Fatalf("posts=%d", posts)
 	}
 }
