@@ -246,6 +246,39 @@ func TestUsageUnreadableWakesAsNormal(t *testing.T) {
 	}
 }
 
+func TestUsageReadFailureDuringHold(t *testing.T) {
+	for _, reset := range []bool{false, true} {
+		r, restart := newUsageRig(t)
+		until := r.now.Add(2 * time.Hour)
+		r.out(until)
+		r.admit(t, "a")
+		r.takeSent()
+		r.now = r.now.Add(usageHeldRecheck)
+		if reset {
+			restart()
+		}
+		r.readErr = errors.New("temporary read failure")
+		r.usage = codexUsage{}
+		wait := r.admit(t, "b")
+		if wait <= 0 || wait > 2*time.Minute || r.admit(t, "a") <= 0 || r.reads != 2 || r.takeSent() != "" {
+			t.Fatalf("after read failure, restart %t: wait %v, reads %d", reset, wait, r.reads)
+		}
+		if reset {
+			r.now = until
+			if r.admit(t, "a") != 0 || r.reads != 3 {
+				t.Fatal("still held after the expected reset with no new reading")
+			}
+		} else {
+			r.now = r.now.Add(wait)
+			r.readErr = nil
+			r.fine(90)
+			if r.admit(t, "a") != 0 || r.reads != 3 || r.takeSent() != "coord back" {
+				t.Fatal("missed the early reset after a failed read")
+			}
+		}
+	}
+}
+
 func TestUsageCreditsOnlyWhenAllowed(t *testing.T) {
 	r, _ := newUsageRig(t)
 	r.out(r.now.Add(time.Hour))

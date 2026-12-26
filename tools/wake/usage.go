@@ -250,7 +250,7 @@ func (g *usageGate) admit(ctx context.Context, chat string) time.Duration {
 	now := g.now()
 	u, ok := g.current(ctx, now)
 	if !ok {
-		return 0 // usage can't be read: wake as normal
+		return 0 // no reading and no known hold before its reset
 	}
 	if g.holding(u) {
 		g.hold(ctx, u, now)
@@ -281,38 +281,42 @@ func (g *usageGate) current(ctx context.Context, now time.Time) (codexUsage, boo
 		g.readAt = now
 		g.forced = false
 		if g.readErr != nil && g.readErr.Error() != g.errShown {
-			log.Printf("codex usage: not readable, Codex wakes go as normal: %v", g.readErr)
+			log.Printf("codex usage: read failed: %v", g.readErr)
 		}
 		g.errShown = ""
 		if g.readErr != nil {
 			g.errShown = g.readErr.Error()
 		}
 	}
+	// Keep a known hold through a temporary read failure, including on
+	// restart. A fresh successful read can still end the hold early.
+	if g.readErr != nil && !g.state.HeldSince.IsZero() && now.Before(g.state.ResetsAt) {
+		return codexUsage{out: true, resetsAt: g.state.ResetsAt}, true
+	}
 	return g.reading, g.readErr == nil || g.forced
 }
 
 func (g *usageGate) stale(now time.Time) bool {
-	if g.readAt.IsZero() {
+	if g.readAt.IsZero() || g.readAt.Before(g.state.ResetsAt) && !now.Before(g.state.ResetsAt) {
 		return true
 	}
-	age := now.Sub(g.readAt)
-	if g.state.HeldSince.IsZero() {
-		return age >= usageFresh
+	return now.Sub(g.readAt) >= g.readInterval(now)
+}
+
+func (g *usageGate) readInterval(now time.Time) time.Duration {
+	if g.state.HeldSince.IsZero() || g.readErr != nil {
+		return usageFresh
 	}
-	if resets := g.state.ResetsAt; !resets.IsZero() && !now.Before(resets) {
-		return g.readAt.Before(resets) || age >= usageAfterReset
+	if reset := g.state.ResetsAt; !reset.IsZero() && !now.Before(reset) {
+		return usageAfterReset
 	}
-	return age >= usageHeldRecheck
+	return usageHeldRecheck
 }
 
 func (g *usageGate) heldWait(now time.Time) time.Duration {
-	wait := usageHeldRecheck - now.Sub(g.readAt)
-	if resets := g.state.ResetsAt; !resets.IsZero() {
-		if until := resets.Sub(now); until <= 0 {
-			wait = usageAfterReset - now.Sub(g.readAt)
-		} else if until < wait {
-			wait = until + 5*time.Second
-		}
+	wait := g.readInterval(now) - now.Sub(g.readAt)
+	if until := g.state.ResetsAt.Sub(now); until > 0 && until < wait {
+		wait = until + 5*time.Second
 	}
 	return max(wait, time.Second)
 }
