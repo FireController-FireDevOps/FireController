@@ -2,7 +2,7 @@ import { RelativeTime, exactTime } from './relative-time';
 import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { JobTitle, WorkerName } from './record-names';
 import { DetailGap } from './detail-separator';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
+import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import {
   Link,
@@ -94,7 +94,7 @@ import { RestoringReadingPosition, useReadingPosition } from './reading-position
 import { createAppearanceAcceptor, refreshProjectView } from './appearance-refresh';
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
-import { ConnectedApps, OAuthConsent } from './oauth';
+import './oauth.css';
 import { ProjectTabs } from './project-tabs';
 import { bannerFolded, FoldedHero, ProjectIdentityHero } from './project-hero';
 import { PublicSite, useVisit, VisitorOpening, visitorPath, VisitorWorkspace } from './visitor';
@@ -204,16 +204,28 @@ export async function withBrowserSessionCleanupGuard(finish: () => Promise<void>
   }
 }
 
+// Opened on its own from an app's sign-in or the header, so no other page
+// downloads its code. Its styles stay above, in the shared order.
+const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPageUnavailable })));
+
+function OAuthPageUnavailable() {
+  return (
+    <div className="notice" role="alert">
+      This page could not be loaded. Check your connection and reload it.
+    </div>
+  );
+}
+
 export default function App() {
   const location = useLocation();
   const reviewFragment = useReviewFragmentNavigation();
   return (
     <ReviewFragmentNavigation.Provider value={reviewFragment}>
       <BrowserUpdate />
-      {location.pathname === '/oauth/authorize' ? (
-        <OAuthConsent />
-      ) : location.pathname === '/oauth/apps' ? (
-        <ConnectedApps />
+      {location.pathname === '/oauth/authorize' || location.pathname === '/oauth/apps' ? (
+        <Suspense>
+          <OAuthPage consent={location.pathname === '/oauth/authorize'} />
+        </Suspense>
       ) : location.pathname === '/public' || location.pathname.startsWith('/public/') ? (
         <PublicSite />
       ) : (

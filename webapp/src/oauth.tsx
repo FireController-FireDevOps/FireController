@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import flameEmber from './flame-ember.svg?no-inline';
-import './oauth.css';
 import { RelativeTime } from './relative-time';
 
 // These pages use only the browser-wide sign-in cookie: no tab selector, no
@@ -128,7 +127,11 @@ function SignInFirst({ retry }: { retry(): void }) {
   );
 }
 
-export function OAuthConsent() {
+export default function OAuthPage({ consent }: { consent: boolean }) {
+  return consent ? <OAuthConsent /> : <ConnectedApps />;
+}
+
+function OAuthConsent() {
   const [view, setView] = useState<ConsentView>();
   const [failure, setFailure] = useState<PageError>();
   const [choices, setChoices] = useState<Record<string, Choice>>({});
@@ -460,7 +463,7 @@ function AppProjectWorkers({
   );
 }
 
-export function ConnectedApps() {
+function ConnectedApps() {
   const [apps, setApps] = useState<ConnectedApp[]>();
   const [failure, setFailure] = useState<PageError>();
   const [busy, setBusy] = useState('');
