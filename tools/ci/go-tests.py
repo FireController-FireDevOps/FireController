@@ -163,28 +163,58 @@ def invocations(units, skip, package_skip=None):
     return sorted(calls, key=lambda call: (not call.get("remainder"), -call["seconds"], call["package"], call["run"]))
 
 
-def predeploy_split(packages, durations, changed, slow, race):
+def active_tests(go, packages, race=False):
+    """Test names in the Go build-selected internal and external test files."""
+    if not packages:
+        return {}
+    output = subprocess.run([go, "list", *(["-race"] if race else []), "-json", *packages],
+                            cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    decoder = json.JSONDecoder()
+    names = {}
+    position = 0
+    while (remaining := NONSPACE.search(output, position)) is not None:
+        record, position = decoder.raw_decode(output, remaining.start())
+        package = record["ImportPath"]
+        if package not in packages or package in names:
+            raise ValueError("invalid or duplicate Go test inventory")
+        directory = Path(record["Dir"])
+        active = set()
+        for filename in (record.get("TestGoFiles") or []) + (record.get("XTestGoFiles") or []):
+            active.update(DECLARED.findall((directory / filename).read_text(encoding="utf-8")))
+        active.discard("TestMain")
+        names[package] = active
+    if set(names) != set(packages):
+        raise ValueError("incomplete Go test inventory")
+    return names
+
+
+def predeploy_split(packages, durations, changed, slow, race, plain_tests, race_tests):
     """Split check-predeploy between a plain and a race run.
 
-    In changed packages, tests recorded at `slow` race seconds or more run
-    without race instrumentation and every other test runs with it.
-    Unchanged packages run whole in the plain run only. Returns this run's
-    packages, planning durations, per-package extra skips and extra
-    single-test units.
+    Shared tests recorded at `slow` seconds or more run plain; other shared
+    tests run with race. Mode-specific tests run in their available mode.
+    Unchanged packages run whole in the plain run only.
     """
     changed = set(changed)
-    slow_names = {p: sorted(n for n, s in durations.get(p, {}).get("tests", {}).items() if s >= slow) for p in changed}
+    plain_names = {}
+    for p in changed:
+        plain = plain_tests.get(p, set())
+        instrumented = race_tests.get(p, set())
+        recorded = durations.get(p, {}).get("tests", {})
+        plain_names[p] = (plain - instrumented) | {n for n in plain & instrumented if recorded.get(n, 0) >= slow and n in recorded}
     if race:
         selected = [p for p in packages if p in changed]
         adjusted = dict(durations)
         for p in selected:
-            if slow_names[p]:
+            if p in durations:
                 record = durations[p]
-                tests = {n: s for n, s in record["tests"].items() if n not in slow_names[p]}
-                adjusted[p] = {"seconds": max(0.0, record["seconds"] - sum(record["tests"][n] for n in slow_names[p])), "tests": tests}
-        return selected, adjusted, {p: names for p, names in slow_names.items() if names}, []
+                tests = {n: s for n, s in record["tests"].items() if n in race_tests[p] and n not in plain_names[p]}
+                adjusted[p] = {"seconds": max(0.0, record["seconds"] - sum(s for n, s in record["tests"].items() if n not in tests)), "tests": tests}
+        skips = {p: sorted(plain_names[p] & race_tests.get(p, set())) for p in changed}
+        return selected, adjusted, {p: names for p, names in skips.items() if names}, []
     selected = [p for p in packages if p not in changed]
-    units = [{"package": p, "test": n, "seconds": durations[p]["tests"][n]} for p in packages if p in changed for n in slow_names[p]]
+    units = [{"package": p, "test": n, "seconds": durations.get(p, {}).get("tests", {}).get(n, UNKNOWN_TESTS_SECONDS)}
+             for p in packages if p in changed for n in sorted(plain_names[p])]
     return selected, durations, {}, units
 
 
@@ -648,13 +678,20 @@ def main():
     if args.run != ".":
         durations = {p: {"seconds": r["seconds"], "tests": {}} for p, r in durations.items()}
     package_skip, extra_units = {}, []
+    declared = declared_tests
     if args.predeploy_base:
-        changed = changed_packages(go, packages, args.predeploy_base)
-        packages, durations, package_skip, extra_units = predeploy_split(packages, durations, changed, args.slow_seconds, args.race)
+        other_packages = go_packages(go, args.packages.split(), race=not args.race)
+        plain_packages, race_packages = (other_packages, packages) if args.race else (packages, other_packages)
+        changed = set(changed_packages(go, list(dict.fromkeys(plain_packages + race_packages)), args.predeploy_base))
+        plain_tests = active_tests(go, [p for p in plain_packages if p in changed])
+        race_tests = active_tests(go, [p for p in race_packages if p in changed], race=True)
+        packages, durations, package_skip, extra_units = predeploy_split(packages, durations, changed, args.slow_seconds, args.race, plain_tests, race_tests)
+        if args.race:
+            declared = race_tests.__getitem__
         if not packages and not extra_units:
             print("No Go tests for this half of check-predeploy")
             return 0
-    shard_units = pack(units_for(packages, durations, args.shards * jobs, package_skip=package_skip) + extra_units, args.shards)[args.shard]
+    shard_units = pack(units_for(packages, durations, args.shards * jobs, declared=declared, package_skip=package_skip) + extra_units, args.shards)[args.shard]
     workers = [invocations(units, skip, package_skip) for units in pack(shard_units, jobs)]
     if args.run != ".":
         workers = [[dict(call, run=args.run) for call in calls] for calls in workers]

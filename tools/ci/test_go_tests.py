@@ -251,7 +251,7 @@ class PlanTests(unittest.TestCase):
         for jobs in (1, 4, 8):
             seen = {}
             for race in (False, True):
-                packages, adjusted, package_skip, extra = GO.predeploy_split(self.packages, record, changed, slow, race)
+                packages, adjusted, package_skip, extra = GO.predeploy_split(self.packages, record, changed, slow, race, actual, actual)
                 for units in GO.pack(GO.units_for(packages, adjusted, jobs) + extra, jobs):
                     for call in GO.invocations(units, ["TestBudget"], package_skip):
                         for name in self.selected(call, actual[call["package"]]):
@@ -263,6 +263,27 @@ class PlanTests(unittest.TestCase):
                 recorded = record.get(package, {}).get("tests", {}).get(name)
                 want_race = package in changed and not (recorded is not None and recorded >= slow)
                 self.assertEqual(runs[0], want_race, (package, name))
+
+    def test_predeploy_split_preserves_mode_specific_tests_and_skips(self):
+        package = P + "internal/big"
+        record = {package: {"seconds": 35, "tests": {"TestSharedSlow": 10, "TestRaceSlow": 11,
+                   "TestPlainKnown": 9, "TestSharedFast": 1, "TestDeleted": 4}}}
+        plain = {package: {"TestSharedSlow", "TestSharedFast", "TestSharedUnknown",
+                           "TestPlainKnown", "TestPlainUnknown", "TestSkipped"}}
+        race = {package: {"TestSharedSlow", "TestSharedFast", "TestSharedUnknown",
+                          "TestRaceSlow", "TestRaceUnknown", "TestSkipped"}}
+        seen = {}
+        for mode, inventory in ((False, plain), (True, race)):
+            packages, adjusted, package_skip, extra = GO.predeploy_split(
+                [package], record, [package], 6, mode, plain, race)
+            units = GO.units_for(packages, adjusted, 4, declared=inventory.__getitem__, package_skip=package_skip) + extra
+            for bucket in GO.pack(units, 4):
+                for call in GO.invocations(bucket, ["TestSkipped"], package_skip):
+                    for name in self.selected(call, inventory[package]):
+                        seen.setdefault(name, []).append(mode)
+        self.assertEqual(seen, {"TestSharedSlow": [False], "TestPlainKnown": [False],
+            "TestPlainUnknown": [False], "TestSharedFast": [True], "TestSharedUnknown": [True],
+            "TestRaceSlow": [True], "TestRaceUnknown": [True]})
 
     def test_temp_placement_uses_tmpfs_until_the_cap_then_disk(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1154,6 +1175,34 @@ class RunEndToEndTests(unittest.TestCase):
         # (the changed one has no recorded slow tests).
         code, output = self.main("run", "--no-race", "--jobs", "1", "--predeploy-base", "HEAD", "--disk-temp")
         self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail", "user"]), output)
+
+    def test_predeploy_real_go_build_modes_preserve_plain_and_race_only(self):
+        self.git_fixture()
+        package = self.module / "pass"
+        def fixture(filename, tag, pkg, name):
+            (package / filename).write_text(
+                f"//go:build {tag}\n\npackage {pkg}\n\nimport \"testing\"\n"
+                f"func {name}(t *testing.T) {{}}\n")
+        fixture("plain_test.go", "!race", "pass", "TestPlainOnly")
+        fixture("race_test.go", "race", "pass_test", "TestRaceOnly")
+        fixture("plain_external_test.go", "!race", "pass_test", "TestPlainExternal")
+        durations = self.root / "mode-durations.json"
+        durations.write_text(json.dumps({"packages": {"pass": {"seconds": 20,
+            "tests": {"TestRaceOnly": 15, "TestPass": 1}}}}))
+        seen = {}
+        for mode in (False, True):
+            logs = self.root / ("race-logs" if mode else "plain-logs")
+            code, output = self.main("run", "--race" if mode else "--no-race",
+                "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
+                "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
+            self.assertEqual(code, 0, output)
+            for log in logs.glob("*.json"):
+                for line in log.read_text().splitlines():
+                    event = GO.read_event(line)
+                    if event and event.get("Action") == "run" and event.get("Test"):
+                        seen.setdefault(event["Test"], []).append(mode)
+        self.assertEqual(seen, {"TestPlainOnly": [False], "TestPlainExternal": [False],
+                                "TestPass": [True], "TestRaceOnly": [True]})
 
     def test_changed_since_race_includes_race_tag_only_test_importer(self):
         race_user = self.module / "raceuser"
