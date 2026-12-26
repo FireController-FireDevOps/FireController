@@ -1,3 +1,4 @@
+import { clearBrowserDrafts, hasBrowserDrafts } from './browser-drafts';
 import { RelativeTime, exactTime } from './relative-time';
 import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { JobTitle, WorkerName } from './record-names';
@@ -295,6 +296,7 @@ function PrivateApp() {
     () =>
       guardBrowserUpdate(() =>
         Boolean(
+          (!current.current && hasBrowserDrafts()) ||
           current.current?.actions.unresolved ||
           recovery.current?.actions.unresolved ||
           switching.current ||
@@ -359,7 +361,11 @@ function PrivateApp() {
       if (why === 'signed out') {
         signedOut.current = true;
         clearAllBrowserSessions();
-      } else if (why === 'refused') clearBrowserSession();
+        clearBrowserDrafts();
+      } else if (why === 'refused') {
+        clearBrowserSession();
+        setSignIn(true);
+      }
       saved.current = null;
       setResumable(null);
       pending.current?.controller.abort();

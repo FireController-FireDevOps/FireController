@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { clearBrowserDrafts, saveDraft } from './browser-drafts';
 import { BrowserActionMemory, MessageComposer } from './browser-actions';
 
 const fixture = vi.hoisted(() => ({ states: [] as unknown[], session: {} as Record<string, unknown> }));
@@ -17,6 +18,7 @@ vi.mock('./workspace', () => ({
 }));
 afterEach(() => {
   fixture.states = [];
+  clearBrowserDrafts();
 });
 it('retains the update guard when an unsent message composer is collapsed without storing its content', () => {
   fixture.session = {
@@ -51,4 +53,25 @@ it('does not treat a recipient retained after a confirmed send as another unsent
   expect(renderToStaticMarkup(<MessageComposer worker={{ worker_id: 'worker', name: 'Builder' }} />)).toContain(
     'data-browser-dirty="false"',
   );
+});
+
+it('restores the message and recipient after reconnecting only with the same login', () => {
+  const binding = { instanceID: 'service', projectID: 'project', login: 'writer' };
+  const slot = JSON.stringify(['worker', 'send', 'new']);
+  saveDraft(binding, slot, 'Unsent text');
+  saveDraft(binding, slot + '-recipient', 'other-worker');
+  const reconnect = (login: string) => {
+    fixture.session = {
+      binding: { ...binding, login },
+      api: { browserCapabilities: { allow_writes: true } },
+      actions: new BrowserActionMemory(),
+      controller: new AbortController(),
+    };
+    return renderToStaticMarkup(<MessageComposer expanded worker={{ worker_id: 'worker', name: 'Builder' }} />);
+  };
+  expect(reconnect('another')).not.toMatch(/Unsent text|other-worker/u);
+  expect(reconnect('writer')).toContain('Unsent text');
+  expect(reconnect('writer')).toContain('other-worker');
+  clearBrowserDrafts();
+  expect(reconnect('writer')).not.toMatch(/Unsent text|other-worker/u);
 });

@@ -1,3 +1,4 @@
+import { useBrowserDraft } from './browser-drafts';
 import { records } from './project-reads';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -106,7 +107,7 @@ function AnswerForm({
 }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
-  const [reply, setReply] = useState('');
+  const [reply, setReply] = useBrowserDraft(session.binding, answerSlot(question));
   const refresh = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: [...key, 'my-questions'] }),

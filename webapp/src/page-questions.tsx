@@ -1,3 +1,4 @@
+import { readDraft, useBrowserDraft } from './browser-drafts';
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,9 +23,6 @@ export type AskInput = QuestionPage & {
   projectId?: string;
 };
 export type ReadRepliesInput = { projectId: string; conversationId: string; replyIds: string[] };
-
-/** Messages being written, kept for this tab when the page is left before sending. */
-const drafts = new Map<string, string>();
 
 const visible = 'Visible to everyone who can read this project.';
 const noCoordinator = 'This project has no coordinator to answer. Set the coordinator role on a worker’s page first.';
@@ -94,13 +92,7 @@ function Compose({
   const { session } = useWorkspace();
   const refresh = useRefresh(target);
   const slot = askSlot(target, conversationId);
-  const draft = JSON.stringify([session.project.id, slot]);
-  const [text, setText] = useState(() => drafts.get(draft) ?? '');
-  const write = (value: string) => {
-    setText(value);
-    if (value) drafts.set(draft, value);
-    else drafts.delete(draft);
-  };
+  const [text, write] = useBrowserDraft(session.binding, slot);
   const action = useBrowserAction<AskInput, BrowserMessageReceipt>(
     slot,
     (input, actionKey, signal) => session.api.askPageQuestion(input, actionKey, signal),
@@ -227,7 +219,7 @@ export function AskAboutThis({
   // Kept here because the form can go away once its message is sent.
   const [notice, setNotice] = useState('');
   const { session, key } = useWorkspace();
-  const [open, setOpen] = useState(() => drafts.has(JSON.stringify([session.project.id, askSlot(target, '')])));
+  const [open, setOpen] = useState(() => Boolean(readDraft(session.binding, askSlot(target, ''))));
   const read = useQuery({
     queryKey: [...key, 'page-questions', target.page, target.pageId],
     queryFn: ({ signal }) => session.api.pageQuestions(target.page, target.pageId, signalFor(session, signal)),
@@ -310,8 +302,8 @@ function about(value: PersonReply): { kind: string; title: string } {
 /** A reply the person signed in has not read, in their inbox. */
 export function ReplyCard({ value, onSent }: { value: PersonReply; onSent: (notice: string) => void }) {
   const { session } = useWorkspace();
-  const [open, setOpen] = useState(false);
   const target = { page: value.page, pageId: value.page_id };
+  const [open, setOpen] = useState(() => Boolean(readDraft(session.binding, askSlot(target, value.conversation_id))));
   const refresh = useRefresh(target);
   const newest = newestReply(value.questions);
   const unread = unreadReplies(value.questions);

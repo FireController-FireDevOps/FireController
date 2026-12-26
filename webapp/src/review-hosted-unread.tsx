@@ -1,3 +1,4 @@
+import { useBrowserDraft } from './browser-drafts';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ActionNotice, useBrowserAction } from './browser-actions';
@@ -43,10 +44,11 @@ function location(comment: HostedUnreadComment): string {
 export function ReleaseUnread({ review }: { review: HostedUnreadComments }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
-  const [reason, setReason] = useState('');
+  const reasonSlot = JSON.stringify(['hosted-unread-release', review.attempt_id]);
+  const [reason, setReason] = useBrowserDraft(session.binding, reasonSlot);
   const worker = session.worker?.id ?? '';
   const action = useBrowserAction(
-    JSON.stringify(['hosted-unread-release', review.attempt_id]),
+    reasonSlot,
     (input: { worker: string; reason: string }, actionKey, signal) =>
       session.api.releaseHostedUnread(review, input.worker, input.reason, actionKey, signal),
     async () => {

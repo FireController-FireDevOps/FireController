@@ -1,3 +1,4 @@
+import { readDraft } from './browser-drafts';
 import { useState } from 'react';
 import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { retainedJobID, retainedPrimaryID } from './api';
@@ -182,7 +183,13 @@ export function WorkerDetails({ workerId }: { workerId: string }) {
             <PrimaryHistory workerId={workerId} />
           </Fold>
           {!retained.retired && session.api.browserCapabilities.allow_writes && (
-            <Fold title={`Send as ${retained.name}`} open={unresolved(workerId, 'send', 'new')}>
+            <Fold
+              title={`Send as ${retained.name}`}
+              open={
+                unresolved(workerId, 'send', 'new') ||
+                Boolean(readDraft(session.binding, JSON.stringify([workerId, 'send', 'new'])))
+              }
+            >
               <MessageComposer
                 expanded
                 worker={{ worker_id: workerId, name: retained.name, retired: retained.retired }}

@@ -1,3 +1,4 @@
+import { readDraft, saveDraft, useBrowserDraft } from './browser-drafts';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -332,19 +333,19 @@ export function MessageComposer({
 }) {
   const { session, key } = useWorkspace();
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [recipient, setRecipient] = useState('');
-  const [body, setBody] = useState('');
+  const worker = sender.worker_id;
+  const slot = JSON.stringify([worker, 'send', reply?.id ?? 'new']);
+  const [open, setOpen] = useState(() => Boolean(readDraft(session.binding, slot)));
+  const [recipient, setRecipient] = useBrowserDraft(session.binding, slot + '-recipient');
+  const [body, setBody] = useBrowserDraft(session.binding, slot);
   const [savedRecipient, setSavedRecipient] = useState('');
   const [workerNotice, setWorkerNotice] = useState('');
-  const worker = sender.worker_id;
   const replyRecipient =
     reply && reply.origin_kind !== 'controller'
       ? reply.sender_worker_id === worker
         ? reply.recipient_worker_id
         : reply.sender_worker_id
       : '';
-  const slot = JSON.stringify([worker, 'send', reply?.id ?? 'new']);
   const action = useBrowserAction<SendInput, Awaited<ReturnType<typeof session.api.sendMessage>>>(
     slot,
     (input, actionKey, signal) =>
@@ -352,6 +353,7 @@ export function MessageComposer({
     async (receipt) => {
       setOpen(true);
       setBody('');
+      saveDraft(session.binding, slot + '-recipient', '');
       setSavedRecipient(recipient);
       setWorkerNotice(receipt.worker_notice?.message ?? '');
       await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] });
@@ -402,7 +404,14 @@ export function MessageComposer({
             {reply ? 'Reply message' : 'Message'}
             <textarea
               value={input?.body ?? body}
-              onChange={(event) => setBody(event.target.value)}
+              onChange={(event) => {
+                setBody(event.target.value);
+                saveDraft(
+                  session.binding,
+                  slot + '-recipient',
+                  event.target.value || recipient !== savedRecipient ? recipient : '',
+                );
+              }}
               disabled={action.locked}
               required
               maxLength={16384}

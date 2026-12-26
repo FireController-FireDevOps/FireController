@@ -1,3 +1,4 @@
+import { useBrowserDraft } from './browser-drafts';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
@@ -44,12 +45,13 @@ function FixForm({ hold }: { hold: ReviewRecordHold }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const [picked, setPicked] = useState(hold.actions[0]?.action ?? '');
-  const [reason, setReason] = useState('');
+  const reasonSlot = JSON.stringify(['review-record-fix', hold.pull_number, hold.token]);
+  const [reason, setReason] = useBrowserDraft(session.binding, reasonSlot);
   const least = hold.record === 'result' ? 1 : 0;
   const [left, setLeft] = useState('1');
   const [check, setCheck] = useState<string[]>([]);
   const action = useBrowserAction(
-    JSON.stringify(['review-record-fix', hold.pull_number, hold.token]),
+    reasonSlot,
     (input: ReviewRecordFix, actionKey, signal) => session.api.fixReviewRecord(input, actionKey, signal),
     async (receipt) => {
       setCheck(receipt.check ?? []);

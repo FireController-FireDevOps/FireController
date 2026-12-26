@@ -1,3 +1,4 @@
+import { useBrowserDraft } from './browser-drafts';
 import {
   createContext,
   useContext,
@@ -406,14 +407,15 @@ function PullSchedulingEditor({
   changed(): Promise<void>;
 }) {
   const { session } = useWorkspace();
-  const [reason, setReason] = useState('');
+  const reasonSlot = `pull-scheduling-${number}`;
+  const [reason, setReason] = useBrowserDraft(session.binding, reasonSlot);
   const form = useRef<HTMLFormElement>(null);
   const [observed, setObserved] = useState(value);
   useEffect(() => {
     if (!observed && value) setObserved(value);
   }, [observed, value]);
   const action = useBrowserAction<{ paused: boolean; reason: string; revision: number }, SchedulingReceipt>(
-    `pull-scheduling-${number}`,
+    reasonSlot,
     (input, actionKey, signal) =>
       session.api.configurePullScheduling(number, input.paused, input.reason, input.revision, actionKey, signal),
     async () => {
