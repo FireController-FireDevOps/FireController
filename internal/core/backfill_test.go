@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -183,16 +184,18 @@ func TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect(t *testing.T) {
 				return
 			default:
 			}
+			// The writer increments writes only after commit, so every
+			// selected key must exist in the ensuing reader snapshot.
 			i := random.IntN(rows + int(writes.Load()))
 			err := store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				got, err := readSquare(ctx, tx, syntheticKey(i))
-				if errors.Is(err, sql.ErrNoRows) {
-					return nil // a new key not yet committed when picked
+				if err != nil {
+					return fmt.Errorf("read %s during backfill: %w", syntheticKey(i), err)
 				}
-				if err == nil && got != int64(i)*int64(i) {
-					err = fmt.Errorf("read %s = %d during backfill, want %d", syntheticKey(i), got, int64(i)*int64(i))
+				if got != int64(i)*int64(i) {
+					return fmt.Errorf("read %s = %d during backfill, want %d", syntheticKey(i), got, int64(i)*int64(i))
 				}
-				return err
+				return nil
 			})
 			if err != nil {
 				failures <- err
@@ -310,6 +313,80 @@ func TestBackfillShrinksBatchesThatOverrunAndGrowsBack(t *testing.T) {
 	if !slices.Contains(limits[4:], 16) {
 		t.Fatalf("batch sizes = %v; quick batches did not grow back", limits)
 	}
+}
+
+// The foreground failure allowance counts consecutive one-key failures,
+// not failures while shrinking larger batches, and resets on progress.
+func TestBackfillForegroundOneKeyFailureAllowance(t *testing.T) {
+	t.Run("recovers after shrinking and resets on progress", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			store := newSyntheticStore(t, 2)
+			synthetic := &syntheticBackfill{}
+			streak, successes := 0, 0
+			synthetic.hook = func(limit int) error {
+				if limit > 1 {
+					return errors.New("batch too large")
+				}
+				if streak < backfillMaxFailures-1 {
+					streak++
+					return errors.New("transient one-key failure")
+				}
+				streak = 0
+				successes++
+				return nil
+			}
+			if err := store.CompleteBackfills(t.Context(), []Backfill{synthetic.backfill(32)}, nil); err != nil {
+				t.Fatal(err)
+			}
+			// Two successful key batches and the final empty batch.
+			if successes != 3 {
+				t.Fatalf("successful one-key attempts = %d, want 3", successes)
+			}
+			if pending, _, err := BackfillPending(t.Context(), store.db, "synthetic_square"); pending || err != nil {
+				t.Fatalf("pending marker after recovery = %v, %v", pending, err)
+			}
+			var derived int
+			if err := store.db.QueryRowContext(t.Context(), `SELECT count(*) FROM synthetic_derived`).Scan(&derived); err != nil || derived != 2 {
+				t.Fatal(derived, err)
+			}
+		})
+	})
+	t.Run("exhausts only after five one-key failures and preserves progress", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			store := newSyntheticStore(t, 2)
+			synthetic := &syntheticBackfill{}
+			backfill := synthetic.backfill(32)
+			if err := store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+				_, _, err := backfillBatch(ctx, tx, backfill, 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			synthetic.limits = nil
+			terminal := errors.New("persistent one-key failure")
+			oneKeyAttempts := 0
+			synthetic.hook = func(limit int) error {
+				if limit > 1 {
+					return errors.New("batch too large")
+				}
+				oneKeyAttempts++
+				return terminal
+			}
+			if err := store.CompleteBackfills(t.Context(), []Backfill{backfill}, nil); !errors.Is(err, terminal) {
+				t.Fatalf("foreground returned %v; want %v", err, terminal)
+			}
+			if oneKeyAttempts != backfillMaxFailures {
+				t.Fatalf("one-key attempts = %d, want %d", oneKeyAttempts, backfillMaxFailures)
+			}
+			if !slices.Equal(synthetic.limits, []int{32, 16, 8, 4, 2, 1, 1, 1, 1, 1}) {
+				t.Fatalf("attempted limits = %v", synthetic.limits)
+			}
+			pending, state, err := BackfillPending(t.Context(), store.db, "synthetic_square")
+			if err != nil || !pending || state.Cursor != syntheticKey(0) || state.Rows != 1 || state.Batches != 1 {
+				t.Fatalf("progress after retry exhaustion = %v %+v %v", pending, state, err)
+			}
+		})
+	})
 }
 
 // Startup refuses a marker this binary does not know or cannot read, and a

@@ -122,7 +122,7 @@ var PeopleStep = []string{
 	jobRequestersTableSQL,
 	`INSERT INTO job_questions(project_id,id,job_id,worker_id,actor_id,user_id,taken_by,question,detail,options_json,recommended,held_step,blocker_id,state,withdraw_reason,revision,created_at,updated_at)
 	 SELECT q.project_id,q.id,q.job_id,q.worker_id,q.actor_id,CASE WHEN q.state IN ('open','replied') THEN NULL ELSE q.user_id END,
-	 (SELECT coalesce((SELECT l.user_id FROM user_logins l WHERE l.principal_id=r.actor_id),r.user_id) FROM old_replies r WHERE r.project_id=q.project_id AND r.question_id=q.id AND r.writer='user' ORDER BY r.sequence DESC LIMIT 1),
+	 (SELECT coalesce((SELECT l.user_id FROM user_logins l WHERE l.principal_id=r.actor_id),r.user_id) FROM old_replies r WHERE r.project_id=q.project_id AND r.question_id=q.id AND r.writer='user' ORDER BY r.sequence ASC LIMIT 1),
 	 q.question,q.detail,q.options_json,q.recommended,q.held_step,q.blocker_id,q.state,q.withdraw_reason,q.revision,q.created_at,q.updated_at FROM old_questions q`,
 	`INSERT INTO job_question_replies(sequence,project_id,question_id,writer,user_id,worker_id,actor_id,body,message_id,created_at)
 	 SELECT sequence,project_id,question_id,writer,CASE writer WHEN 'user' THEN coalesce((SELECT l.user_id FROM user_logins l WHERE l.principal_id=actor_id),user_id) ELSE '' END,worker_id,actor_id,body,message_id,created_at FROM old_replies`,

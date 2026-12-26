@@ -226,6 +226,7 @@ func (s *Store) runBackfill(ctx context.Context, b Backfill, report func(Backfil
 	limit := maximum
 	started := time.Now()
 	failures := 0
+	oneKeyFailures := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -246,8 +247,11 @@ func (s *Store) runBackfill(ctx context.Context, b Backfill, report func(Backfil
 			failures++
 			if limit > 1 {
 				limit /= 2
-			} else if !background && failures >= backfillMaxFailures {
-				return err
+			} else {
+				oneKeyFailures++
+				if !background && oneKeyFailures >= backfillMaxFailures {
+					return err
+				}
 			}
 			// Report the first failure, then at doubling counts, so a lasting
 			// fault stays visible without a log line every minute.
@@ -261,6 +265,7 @@ func (s *Store) runBackfill(ctx context.Context, b Backfill, report func(Backfil
 			continue
 		}
 		failures = 0
+		oneKeyFailures = 0
 		if finished {
 			if state.Batches > 0 {
 				report(BackfillEvent{Name: b.Name, State: "complete", Rows: state.Rows, Batches: state.Batches, Elapsed: time.Since(started)})
