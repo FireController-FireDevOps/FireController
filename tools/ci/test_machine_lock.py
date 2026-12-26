@@ -356,6 +356,84 @@ class MachineLockTest(unittest.TestCase):
         _, err = proc.communicate(timeout=8)
         self.assertEqual(proc.returncode, 75, err)
 
+    def test_runner_normal_close_settles_background_stderr_before_reaping(self):
+        root = Path(self.dir.name)
+        runner, marker = root / "runner", root / "helper-ready"
+        helper = (
+            "import signal, sys, time; from pathlib import Path; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "Path(sys.argv[1]).touch(); time.sleep(12)"
+        )
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        for status in (0, 75):
+            with self.subTest(status=status):
+                marker.unlink(missing_ok=True)
+                runner.write_text(
+                    f"#!{sys.executable}\n"
+                    "import subprocess, sys, time; from pathlib import Path\n"
+                    "print('ready', flush=True); sys.stdin.read()\n"
+                    f"subprocess.Popen({[sys.executable, '-c', helper, str(marker)]!r}, "
+                    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+                    f"deadline = time.monotonic() + 3\n"
+                    f"while not Path({str(marker)!r}).exists() and time.monotonic() < deadline:\n"
+                    "    time.sleep(0.02)\n"
+                    f"assert Path({str(marker)!r}).exists()\n"
+                    f"sys.exit({status})\n"
+                )
+                runner.chmod(0o755)
+                proc = self.run_tool("run", "--", "true")
+                # communicate needs EOF on the inherited stderr pipe. Waiting
+                # only on the holder would miss a live background helper.
+                _, err = proc.communicate(timeout=8)
+                self.assertTrue(marker.exists())
+                self.assertEqual(proc.returncode, status, err)
+                with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux holder watchdog")
+    def test_killed_holder_settles_forked_runner_before_queue_admission(self):
+        root = Path(self.dir.name)
+        runner, marker = root / "runner", root / "helper-ready"
+        helper = (
+            "import os, signal, sys, time; from pathlib import Path; "
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "p = Path(sys.argv[1]); tmp = p.with_suffix('.new'); "
+            "tmp.write_text(str(os.getpid())); tmp.replace(p); time.sleep(12)"
+        )
+        runner.write_text(
+            f"#!{sys.executable}\n"
+            "import subprocess, time\n"
+            f"subprocess.Popen({[sys.executable, '-c', helper, str(marker)]!r}, "
+            "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+            "time.sleep(12)\n"
+        )
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", "true")
+        deadline = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(marker.exists(), "forked helper never entered the queue")
+        helper_stat = Path("/proc") / marker.read_text() / "stat"
+        self.assertTrue(helper_stat.exists())
+        proc.kill()
+        # The helper holds inherited stderr and ignores SIGTERM. Its EOF
+        # requires the holder-death watcher to settle the group, not simply
+        # terminate the original runner or the already-dead holder.
+        proc.communicate(timeout=5)
+        self.assertEqual(proc.returncode, -signal.SIGKILL)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                if helper_stat.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
+                    break
+            except FileNotFoundError:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("forked queue helper remained alive after holder death")
+        self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux parent death signaling")
     def test_holder_dies_before_child_arms_parent_death_signal(self):
         root = Path(self.dir.name)
