@@ -323,8 +323,13 @@ func TestFullCIMissingRunKeepsLabelAndExplainsComparison(t *testing.T) {
 		t.Fatalf("warned before the existing deadline: %+v", got)
 	}
 	got := fullCIBlocked(time.Now().Add(3 * time.Hour))
-	if len(got) != 1 || got[0].Reason != "full_ci_not_started" || !strings.Contains(got[0].RestackConflict, "current head and base") {
+	if len(got) != 1 || got[0].Reason != "full_ci_not_started" {
 		t.Fatalf("missing comparison notice: %+v", got)
+	}
+	for _, phrase := range []string{"current head and base", "Push a new commit", "workflow runs on base changes", "retarget the PR to another branch and straight back"} {
+		if !strings.Contains(got[0].RestackConflict, phrase) {
+			t.Errorf("missing %q from %s", phrase, got[0].RestackConflict)
+		}
 	}
 	restacks.mu.Lock()
 	defer restacks.mu.Unlock()

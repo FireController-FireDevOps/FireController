@@ -405,7 +405,7 @@ func fullCIBlocked(now time.Time) []BlockedPull {
 			continue
 		case record.startedAt.IsZero() && !record.eligibleSince.IsZero() && now.Sub(record.eligibleSince) >= fullCIStartOverdue:
 			if record.outcome == "no_run" {
-				text = fmt.Sprintf("Full CI not started (%s). FireController could not match the pending status to a run on this PR's current head and base. It will keep checking. Push a new commit to start checks on this comparison.", status)
+				text = fmt.Sprintf("Full CI not started (%s). FireController could not match the pending status to a run on this PR's current head and base. It will keep checking. Push a new commit to start checks on this comparison. If the workflow runs on base changes, you can also retarget the PR to another branch and straight back.", status)
 				break
 			}
 			why := "the CI run on this head has not finished"
