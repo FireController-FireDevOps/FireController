@@ -41,7 +41,7 @@ import {
   type DetachedBrowserActionRecovery,
 } from './browser-actions';
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
-import { ProjectSettings } from './project-settings';
+import './work-style.css';
 import { JobVisitors, PublicTextNotice } from './publication-settings';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { NotesView, NoteView, NoteRevisionView } from './coordination';
@@ -64,7 +64,7 @@ import { Delivery, DeliveryHero } from './delivery';
 import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigation';
 import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
-import { HeaderUtilitiesSkeleton, WorkspaceSkeleton } from './loading';
+import { HeaderUtilitiesSkeleton, PageSkeleton, WorkspaceSkeleton } from './loading';
 import {
   clearAllBrowserSessions,
   clearBrowserSession,
@@ -208,12 +208,25 @@ export async function withBrowserSessionCleanupGuard(finish: () => Promise<void>
 // downloads its code. Its styles stay above, in the shared order.
 const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPageUnavailable })));
 
+// Keep the workspace mounted while the settings forms load on first use.
+const ProjectSettings = lazy(() =>
+  import('./project-settings')
+    .then((page) => ({ default: page.ProjectSettings }))
+    .catch(() => ({ default: PageUnavailable })),
+);
+
+function PageUnavailable() {
+  return (
+    <div className="notice" role="alert">
+      This page could not be loaded. Check your connection and reload it.
+    </div>
+  );
+}
+
 function OAuthPageUnavailable() {
   return (
     <main className="project-signin oauth-page">
-      <div className="notice" role="alert">
-        This page could not be loaded. Check your connection and reload it.
-      </div>
+      <PageUnavailable />
     </main>
   );
 }
@@ -1660,7 +1673,14 @@ export function Workspace({
                 <Route path="/projects/:projectId/changes" element={<ChangesPage />} />
                 <Route path="/projects/:projectId/search" element={<SearchPage />} />
                 <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
-                <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
+                <Route
+                  path="/projects/:projectId/settings"
+                  element={
+                    <Suspense fallback={<PageSkeleton />}>
+                      <ProjectSettings />
+                    </Suspense>
+                  }
+                />
                 <Route path="/projects/:projectId/workers" element={<Workers />} />
                 <Route path="/projects/:projectId/workers/:workerId" element={<WorkerPage />} />
                 <Route path="/projects/:projectId/notes" element={<NotesView />} />

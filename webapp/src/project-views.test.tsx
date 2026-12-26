@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { prerender } from 'react-dom/static';
 import { MemoryRouter, createMemoryRouter, RouterProvider } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App, { ProjectPage, Workspace } from './App';
@@ -84,6 +85,23 @@ function render(path: string, workspace = false) {
 }
 
 describe('one Project view with separate publication authority', () => {
+  it('opens a linked Settings section after its code loads', async () => {
+    const client = new QueryClient();
+    try {
+      const { prelude } = await prerender(
+        <MemoryRouter initialEntries={[`${home}/settings?section=queue-sorting`]}>
+          <QueryClientProvider client={client}>
+            <Workspace session={session} metadataStatus="live" reconnectProjectUpdates={() => {}} fail={() => {}} />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+      const html = await new Response(prelude).text();
+      expect(html).toContain('<h2>Settings</h2>');
+      expect(html).toContain('<h3>Queue sorting</h3>');
+    } finally {
+      client.clear();
+    }
+  });
   it('shows current entries without duplicating Delivery and Reviews', () => {
     const html = render(`${home}/project`);
     expect(html).toContain('PRIVATE_WORKING_CONTENT');
