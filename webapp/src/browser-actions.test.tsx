@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ApiError } from './api';
 import {
+  ActionRecoveryDetails,
   BrowserActionMemory,
   DetachedActionNotice,
   MessageComposer,
@@ -419,11 +420,14 @@ describe('actions kept after access ends', () => {
       login: 'login_one',
       actions,
     })!;
-    const html = render(<DetachedActionNotice recovery={recovery} discard={vi.fn()} />);
-    expect(html).toContain('Access ended');
+    const notice = render(<DetachedActionNotice recovery={recovery} discard={vi.fn()} />);
+    expect(notice).toContain('Access ended');
+    expect(notice).toContain('Nothing is sent automatically');
+    expect(notice).not.toMatch(/retained_key|Original|PRIVATE_OLD_TRANSPORT/);
+    const restored = recoverBrowserActions(recovery, 'project_one', 'instance_one', true)!;
+    const html = render(<ActionRecoveryDetails actions={restored} projectID="project_one" instanceID="instance_one" />);
     expect(html).toContain('retained_key');
     expect(html).toContain('Original &lt;script&gt;literal&lt;/script&gt;');
     expect(html).not.toMatch(/PRIVATE_OLD_TRANSPORT|<script>/);
-    expect(html).toContain('Nothing is sent automatically');
   });
 });

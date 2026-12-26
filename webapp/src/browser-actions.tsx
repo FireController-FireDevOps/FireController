@@ -130,8 +130,8 @@ export function keepActions(
 ): KeptBrowserActions {
   const all = unresolvedKept(kept);
   return {
-    shown: left ?? all.find((entry) => entry.login === login) ?? null,
-    others: all.filter((entry) => entry.login !== login),
+    shown: left ?? keptActionsOf(kept, login),
+    others: all.filter((entry) => !login || entry.login !== login),
   };
 }
 
@@ -139,12 +139,13 @@ export function keptActionsOf(
   kept: KeptBrowserActions,
   login: string | undefined,
 ): DetachedBrowserActionRecovery | null {
+  if (!login) return null;
   return unresolvedKept(kept).find((entry) => entry.login === login) ?? null;
 }
 
 /** A login signed in and took its own actions back. */
 export function takeKeptActions(kept: KeptBrowserActions, login: string | undefined): KeptBrowserActions {
-  return { shown: null, others: unresolvedKept(kept).filter((entry) => entry.login !== login) };
+  return { shown: null, others: unresolvedKept(kept).filter((entry) => !login || entry.login !== login) };
 }
 
 // When access ends, pending or uncertain actions stay in this tab so they can
@@ -238,7 +239,6 @@ export function DetachedActionNotice({
         {actions.unresolved === 1 ? ' has' : ' have'} an unknown result in this tab. Sign in to the same project with
         the same login and changes enabled, then retry from the original view. Nothing is sent automatically.
       </p>
-      <ActionRecoveryDetails actions={actions} projectID={recovery.project.id} instanceID={recovery.instanceId} />
       <button type="button" onClick={discard}>
         Discard these actions
       </button>
