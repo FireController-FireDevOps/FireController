@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -50,9 +51,18 @@ func TestProjectMapEditorialClientExactBoundPage(t *testing.T) {
 		t.Fatal(next, err, reads.Load())
 	}
 	for _, opts := range []client.PageOptions{{Limit: -1}, {Limit: 11}, {Cursor: " padded"}, {Cursor: "x\n"}} {
-		if _, err := c.ProjectMapEditorial(t.Context(), opts); err == nil {
-			t.Fatal("invalid options", opts)
+		_, err := c.ProjectMapEditorial(t.Context(), opts)
+		var failure *client.Error
+		if !errors.As(err, &failure) || failure.Code != "validation_failed" || failure.Status != http.StatusBadRequest ||
+			failure.Action != "Use a limit from 1 to 10 and only a valid editorial cursor." {
+			t.Fatal("invalid options guidance", opts, failure, err)
 		}
+	}
+	_, err = c.ProjectMapEntries(t.Context(), client.PageOptions{Limit: 101}, client.ProjectMapFilter{})
+	var failure *client.Error
+	if !errors.As(err, &failure) || failure.Code != "validation_failed" || failure.Status != http.StatusBadRequest ||
+		failure.Action != "Use explicit resource IDs and a limit from 1 to 100." {
+		t.Fatal("compact read guidance", failure, err)
 	}
 	if reads.Load() != 2 {
 		t.Fatal("invalid request reached server")
