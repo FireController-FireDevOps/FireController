@@ -282,3 +282,23 @@ func TestComputerRequestsRespectChangedClaims(t *testing.T) {
 		t.Errorf("wrong recovery recipients: %+v", r.Pending)
 	}
 }
+
+func TestNewEpisodeSupersedesPendingRecovery(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), true)
+	step(t, &r, 1, reading(0, 5000), true)
+	step(t, &r, 4, reading(0, 5000), true)
+	if r.Episode != nil || len(r.Pending) != len(team) {
+		t.Fatalf("expected a pending recovery, got %+v", r)
+	}
+	// The helper lost the recovery response, so the next reading has no answers.
+	step(t, &r, 5, reading(20, 2000), true)
+	if !r.Held() || len(r.Pending) != len(team) {
+		t.Fatalf("expected only the new hold, got %+v", r.Pending)
+	}
+	for _, ask := range r.Pending {
+		if strings.Contains(ask.Text, "recovered") {
+			t.Fatalf("stale recovery: %+v", ask)
+		}
+	}
+}

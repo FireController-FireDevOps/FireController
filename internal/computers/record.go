@@ -276,6 +276,9 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		if level == OK {
 			return notices
 		}
+		// A recovery reply may have been lost. Its carry-on requests would
+		// contradict this hold and consume slots in the new order.
+		r.Pending = nil
 		r.Episode = &episode{Started: now, Stepped: now, Acted: steps}
 		r.move(Tight, now)
 		did := r.hold(steps, chats, name)
