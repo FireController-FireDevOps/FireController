@@ -336,3 +336,23 @@ func TestAutoEnrollGrantRollsBackBothLanesOnFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoEnrollLongHistoryKeepsNewestCheck(t *testing.T) {
+	f, source, pass := enrolledClosedPR(t)
+	// Older receipts sort before the live PR in both storage and primary key order.
+	admissionSQL(t, f, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+ INSERT INTO receipts(rowid,instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json)
+ SELECT -i,'aaa','aaa',?,'reviews.queue.add','configuration','auto-enroll:'||(100+i)||':2','test','{}' FROM n`, attemptProject)
+	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		held, err := f.e.autoEnrollHold(ctx, tx, attemptProject, 7, enrollHead)
+		if err == nil && !held {
+			t.Error("history hid the unchecked head")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pass(); err != nil || source.reads != 1 {
+		t.Fatalf("expected exactly the current PR to be checked: reads=%d err=%v", source.reads, err)
+	}
+}

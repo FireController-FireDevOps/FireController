@@ -184,9 +184,11 @@ type autoEnrolled struct {
 
 const autoEnrollKeyPrefix = "auto-enroll:"
 
-// autoEnrolledPulls reads the PRs this feature added in the project.
-func autoEnrolledPulls(ctx context.Context, tx *sql.Tx, project string, rules []settingsmodel.AutoEnrollRule) (map[int64]autoEnrolled, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT key FROM receipts WHERE project_id=? AND operation='reviews.queue.add' AND key LIKE 'auto-enroll:%' LIMIT 10000`, project)
+// Restrict receipt history to the requested PRs before reading round state.
+// A limit on the entire project's receipts can hide a later addition.
+func autoEnrollAuthors(ctx context.Context, tx *sql.Tx, project string, pulls []int64) (map[int64]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT key FROM receipts WHERE project_id=? AND operation='reviews.queue.add'
+ AND key GLOB 'auto-enroll:*' AND CAST(substr(key,?) AS INTEGER) IN (SELECT value FROM json_each(?))`, project, len(autoEnrollKeyPrefix)+1, encoded(pulls))
 	if err != nil {
 		return nil, err
 	}
@@ -203,6 +205,14 @@ func autoEnrolledPulls(ctx context.Context, tx *sql.Tx, project string, rules []
 		}
 	}
 	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return numbers, nil
+}
+
+func autoEnrolledPulls(ctx context.Context, tx *sql.Tx, project string, rules []settingsmodel.AutoEnrollRule, queue []int64) (map[int64]autoEnrolled, error) {
+	numbers, err := autoEnrollAuthors(ctx, tx, project, queue)
+	if err != nil {
 		return nil, err
 	}
 	out := make(map[int64]autoEnrolled, len(numbers))
@@ -268,8 +278,8 @@ func parseAutoEnrollKey(key string) (number, author int64, ok bool) {
 // lane its rule closed is still closed: the PR is on the queue for its merge
 // check only, so it is not waiting for review and its owner owes nothing yet.
 func AutoEnrolledUnreviewed(ctx context.Context, tx *sql.Tx, project string, number int64) (bool, error) {
-	var added bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM receipts WHERE project_id=? AND operation='reviews.queue.add' AND key LIKE ?)`, project, autoEnrollKeyPrefix+strconv.FormatInt(number, 10)+":%").Scan(&added); err != nil || !added {
+	authors, err := autoEnrollAuthors(ctx, tx, project, []int64{number})
+	if err != nil || authors[number] == 0 {
 		return false, err
 	}
 	r, err := readAutoEnroll(ctx, tx, project)
@@ -277,12 +287,8 @@ func AutoEnrolledUnreviewed(ctx context.Context, tx *sql.Tx, project string, num
 		return false, err
 	}
 	rules, _ := settingsmodel.ParseAutoEnrollRules(r.Rules)
-	pulls, err := autoEnrolledPulls(ctx, tx, project, rules)
-	if err != nil {
-		return false, err
-	}
-	p, ok := pulls[number]
-	return ok && p.unreviewed, nil
+	p, err := autoEnrollStatus(ctx, tx, project, number, authors[number], rules)
+	return p.unreviewed, err
 }
 
 // autoEnrollHold reports whether an auto-enrolled PR that still passes
@@ -317,9 +323,6 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 			return err
 		}
 		rules, _ = settingsmodel.ParseAutoEnrollRules(record.Rules)
-		if added, err = autoEnrolledPulls(ctx, tx, project, rules); err != nil {
-			return err
-		}
 		if len(rules) > 0 {
 			scope, err = e.store.ProjectAutomationScope(ctx, tx, project, record.actor, record.worker, record.credential)
 			if err != nil && !isClientFailure(err) {
@@ -328,6 +331,9 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 			authorized = err == nil
 		}
 		if config, _, err = readConfiguration(ctx, tx, project); err != nil {
+			return err
+		}
+		if added, err = autoEnrolledPulls(ctx, tx, project, rules, config.Queue); err != nil {
 			return err
 		}
 		if err = tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repoID); err != nil {
