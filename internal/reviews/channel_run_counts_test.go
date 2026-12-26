@@ -76,6 +76,34 @@ func TestChannelRunCountsExactBeyondPreviewAndReusedPullVersion(t *testing.T) {
 	assertCurrentSummaryReduction(t, f, 1)
 }
 
+func TestChannelRunCountsPageKeepsEachPullAndRequiresEveryTotal(t *testing.T) {
+	f := newAPIFixture(t)
+	historyObservationPost(t, f, reviewRequest(0, []PullInput{nativePull(2), completedChannelPull(), nativePull(3)}), "counts-page")
+	for _, route := range []string{"/queue", "/queue?view=recent"} {
+		var page QueueResponse
+		nativeRead(t, f, route, &page)
+		if len(page.Items) != 3 {
+			t.Fatal(len(page.Items))
+		}
+		for _, pull := range page.Items {
+			var want ChannelRunCounts
+			if pull.Number == 1 {
+				want = ChannelRunCounts{Hosted: 6, CLI: 6, Subagent: 6, Manual: 6}
+			}
+			if pull.RunCounts != want {
+				t.Fatal(route, pull.Number, pull.RunCounts)
+			}
+		}
+	}
+	if _, err := f.store.DB().Exec("DELETE FROM review_current_totals WHERE pull_number=2"); err != nil {
+		t.Fatal(err)
+	}
+	response := f.call(http.MethodGet, "/api/v1/projects/"+f.project+"/reviews/queue", f.readToken, "", nil)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatal("missing totals accepted", response.Code)
+	}
+}
+
 func TestChannelRunCountsHistoricalQueryUsesPullMembershipIndex(t *testing.T) {
 	f := newAPIFixture(t)
 	rows, err := f.store.DB().Query(`EXPLAIN QUERY PLAN `+historicalChannelRunCountsSQL, f.project, 1, 1, 1)

@@ -332,9 +332,6 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 				item.StackWaits = stackWaitsFor(stackWaits, item.Number, item.HeadSHA)
 			}
 			item.QueuePosition, item.Complete = &position, complete != 0
-			if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, &item); err != nil {
-				return err
-			}
 			if err := strictStoredJSON(recentJSON, &item.RecentRuns); err != nil {
 				return err
 			}
@@ -347,6 +344,9 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 			response.Items = append(response.Items, item)
 		}
 		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, response.Items); err != nil {
 			return err
 		}
 		if displayPositions != nil {

@@ -182,9 +182,6 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 					item.StackWaits = stackWaitsFor(stackWaits, item.Number, item.HeadSHA)
 				}
 				item.Complete = complete != 0
-				if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, &item); err != nil {
-					return err
-				}
 				if err := strictStoredJSON(recentJSON, &item.RecentRuns); err != nil {
 					return err
 				}
@@ -198,6 +195,9 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 				lastPosition = rowPosition
 			}
 			if err := rows.Err(); err != nil {
+				return err
+			}
+			if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, response.Items); err != nil {
 				return err
 			}
 			attachReviewSizes(ctx, tx, scope.ProjectID, response.Items)
@@ -304,32 +304,32 @@ func pull(store *core.Store, lines ChangedLinesReader) http.HandlerFunc {
 				}
 				response.Pull.Priority, response.Pull.PriorityPromoted = priority.of(number)
 			}
+			one := []PullSummary{response.Pull}
 			if query.Get("include_merge_status") == "true" {
 				longLived, err := readLongLivedBranches(ctx, tx, scope.ProjectID)
 				if err != nil {
 					return err
 				}
-				response.Pull.ParentBaseMoved = parentBaseMovedFromParents(nodes, repository, stackParents(nodes, parents, longLived))[number]
-				if response.Pull.State == "open" {
+				one[0].ParentBaseMoved = parentBaseMovedFromParents(nodes, repository, stackParents(nodes, parents, longLived))[number]
+				if one[0].State == "open" {
 					waits, err := readStackWaits(ctx, tx, scope.ProjectID)
 					if err != nil {
 						return err
 					}
-					response.Pull.StackWaits = stackWaitsFor(waits, number, response.Pull.HeadSHA)
+					one[0].StackWaits = stackWaitsFor(waits, number, one[0].HeadSHA)
 				}
-				one := []PullSummary{response.Pull}
 				if err := attachMergeRecord(ctx, tx, scope.ProjectID, one); err != nil {
 					return err
 				}
-				response.Pull = one[0]
 				quiet, err = readLevelledOff(ctx, tx, scope.ProjectID, meta.SnapshotID, number)
 				if err != nil {
 					return err
 				}
 			}
-			if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, &response.Pull); err != nil {
+			if err := fillChannelRunCounts(ctx, tx, scope.ProjectID, meta, one); err != nil {
 				return err
 			}
+			response.Pull = one[0]
 			if err := strictStoredJSON(recentJSON, &response.Pull.RecentRuns); err != nil {
 				return err
 			}

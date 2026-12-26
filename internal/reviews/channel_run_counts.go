@@ -3,6 +3,7 @@ package reviews
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 )
 
 // ChannelRunCounts counts completed review outcomes in the selected snapshot,
@@ -66,35 +67,80 @@ func validateChannelRunCounts(ctx context.Context, q HistoryQuery) error {
 
 // The workspace check and both branches run inside the caller's captured read
 // transaction. Mutable current caches never label a pinned historical response.
-func fillChannelRunCounts(ctx context.Context, tx *sql.Tx, project string, meta snapshotMeta, pull *PullSummary) error {
+func fillChannelRunCounts(ctx context.Context, tx *sql.Tx, project string, meta snapshotMeta, pulls []PullSummary) error {
+	if len(pulls) == 0 {
+		return nil
+	}
 	var current bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_workspace WHERE project_id=? AND snapshot_id=? AND revision=?)`, project, meta.SnapshotID, meta.Revision).Scan(&current); err != nil {
 		return err
 	}
+	if !current {
+		for i := range pulls {
+			if err := fillHistoricalChannelRunCounts(ctx, tx, project, meta.Revision, &pulls[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	numbers := make([]int64, len(pulls))
+	for i := range pulls {
+		numbers[i] = pulls[i].Number
+	}
+	page, err := json.Marshal(numbers)
+	if err != nil {
+		return err
+	}
+	// Drive one indexed lookup per requested PR in page order. A missing
+	// totals row must fail the read, even if its expected run count is zero.
+	rows, err := tx.QueryContext(ctx, `SELECT p.key,`+channelRunCountColumns+`
+        FROM json_each(?) p CROSS JOIN review_current_totals t
+        ON t.project_id=? AND t.pull_number=p.value ORDER BY p.key`, string(page), project)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	seen := 0
+	for rows.Next() {
+		var i int
+		var c ChannelRunCounts
+		if err := rows.Scan(&i, &c.Hosted, &c.CLI, &c.Subagent, &c.Manual); err != nil {
+			return err
+		}
+		if i != seen || i >= len(pulls) || !c.Valid(pulls[i].RunCount) {
+			return historyInconsistent()
+		}
+		pulls[i].RunCounts = c
+		seen++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if seen != len(pulls) {
+		return historyInconsistent()
+	}
+	return nil
+}
+
+func fillHistoricalChannelRunCounts(ctx context.Context, tx *sql.Tx, project string, revision int64, pull *PullSummary) error {
 	var counts ChannelRunCounts
-	if current {
-		if err := tx.QueryRowContext(ctx, `SELECT `+channelRunCountColumns+` FROM review_current_totals WHERE project_id=? AND pull_number=?`, project, pull.Number).Scan(&counts.Hosted, &counts.CLI, &counts.Subagent, &counts.Manual); err != nil {
+	rows, err := tx.QueryContext(ctx, historicalChannelRunCountsSQL, project, pull.Number, revision, revision)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var channel string
+		var count int64
+		if err = rows.Scan(&channel, &count); err != nil {
 			return err
 		}
-	} else {
-		rows, err := tx.QueryContext(ctx, historicalChannelRunCountsSQL, project, pull.Number, meta.Revision, meta.Revision)
-		if err != nil {
+		if err = counts.add(channel, count); err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var channel string
-			var count int64
-			if err = rows.Scan(&channel, &count); err != nil {
-				return err
-			}
-			if err = counts.add(channel, count); err != nil {
-				return err
-			}
-		}
-		if err = rows.Err(); err != nil {
-			return err
-		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
 	}
 	if !counts.Valid(pull.RunCount) {
 		return historyInconsistent()
