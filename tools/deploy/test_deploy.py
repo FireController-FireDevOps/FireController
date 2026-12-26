@@ -532,6 +532,37 @@ class DropIns(unittest.TestCase):
         run.assert_called_with(["k3s", "ctr", "-n", "k8s.io", "images", "rm",
                                 "localhost/firecontroller:old"], capture_output=True, timeout=60)
 
+    def test_prune_removes_every_name_of_an_old_image_and_nothing_shared(self):
+        listing = Mock(stdout=("REF TYPE DIGEST\n"
+                               "localhost/firecontroller:old application sha256:old\n"
+                               "localhost/firecontroller@sha256:old application sha256:old\n"
+                               "sha256:id-old application sha256:old\n"
+                               "localhost/firecontroller:live application sha256:live\n"
+                               "sha256:id-live application sha256:live\n"
+                               "localhost/firecontroller:shared application sha256:shared\n"
+                               "example.test/other:1 application sha256:shared\n"
+                               "sha256:id-shared application sha256:shared\n"
+                               "sha256:id-stranger application sha256:stranger\n"))
+        with patch.object(h.subprocess, "run", return_value=listing) as run:
+            result = h.prune_after_deploy({"sha256:live"}, self.releases, [self.health, self.batch],
+                                          selector=self.selector, launcher=self.launcher)
+        self.assertEqual(result["images_removed"], 2)
+        self.assertEqual([c.args[0][-1] for c in run.call_args_list if "rm" in c.args[0]],
+                         ["localhost/firecontroller:old", "localhost/firecontroller@sha256:old", "sha256:id-old",
+                          "localhost/firecontroller:shared"])
+
+    def test_the_live_release_and_the_two_before_it_are_kept(self):
+        def release(revision, digest, owner=h.DEPLOYMENT):
+            return {"metadata": {"annotations": {"deployment.kubernetes.io/revision": str(revision)},
+                                 "ownerReferences": [{"kind": "Deployment", "name": owner}]},
+                    "spec": {"template": {"spec": {"containers": [
+                        {"name": "controller", "image": "localhost/firecontroller@sha256:" + digest}]}}}}
+        # 10 is newer than 9, a repeated image counts once, and another deployment's images don't count.
+        items = [release(9, "b"), release(10, "a"), release(8, "b"), release(7, "c"), release(6, "d"),
+                 release(11, "x", owner=h.DEPLOYMENT + "-page-pictures")]
+        with patch.object(h, "kubectl_json", return_value={"items": items}):
+            self.assertEqual(h.recent_release_images(), {"sha256:a", "sha256:b", "sha256:c"})
+
     def test_interrupted_selector_replacement_keeps_old_or_complete_new_record(self):
         with patch.object(h.subprocess, "run"):
             self._install(reload=True)

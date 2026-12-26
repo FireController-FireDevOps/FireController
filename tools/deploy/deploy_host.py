@@ -1237,24 +1237,45 @@ def verify_assets(binding_path, expected_source):
         raise DeployError("browser asset verification failed: " + str(error)) from error
 
 
+def recent_release_images(count=3):
+    """Image digests of the newest releases this deployment ran, the live one first."""
+    items = [r for r in kubectl_json("get", "replicasets")["items"]
+             if any(o["kind"] == "Deployment" and o["name"] == DEPLOYMENT for o in r["metadata"].get("ownerReferences", []))]
+    items.sort(key=lambda r: int(r["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", 0)), reverse=True)
+    digests = []
+    for item in items:
+        digest = controller_image(item).split("@", 1)[-1]
+        if digest not in digests:
+            digests.append(digest)
+    return set(digests[:count])
+
+
 def prune_after_deploy(keep_images, releases=HELPER_RELEASES, dropins=None, keep_recent=2,
                        selector=HELPER_SELECTOR, launcher=HELPER_LAUNCHER):
     """Remove FireController images and helper binaries no longer in use.
 
-    Keeps the given image digests (current and previous), helper releases named
+    Keeps the given image digests (see recent_release_images), helper releases named
     by any FireController systemd unit or drop-in, and the newest `keep_recent`.
     """
     generation = _record_or_none(Path(selector), releases)
     if generation is not None and generation["pending"] is not None:
         raise DeployError("cannot safely prune while a helper rollout is pending")
+    # Kubernetes also names each image "sha256:<its id>". An image, with all its
+    # files, stays on the disk until that last name goes too.
+    names = {}
+    for name, digest in image_references().items():
+        names.setdefault(digest, []).append(name)
+    ours = ("localhost/firecontroller:", "localhost/firecontroller@")
     removed_images = 0
-    listing = subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "ls"], check=True, capture_output=True, text=True, timeout=60).stdout
-    for line in listing.splitlines()[1:]:
-        cols = line.split()
-        if (len(cols) >= 3 and cols[0].startswith(("localhost/firecontroller:", "localhost/firecontroller@"))
-                and cols[2] not in keep_images):
-            subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "rm", cols[0]], capture_output=True, timeout=60)
-            removed_images += 1
+    for digest, refs in names.items():
+        mine = [name for name in refs if name.startswith(ours)]
+        if not mine or digest in keep_images:
+            continue
+        if all(name.startswith(ours + ("sha256:",)) for name in refs):
+            mine = refs
+        for name in mine:
+            subprocess.run(["k3s", "ctr", "-n", "k8s.io", "images", "rm", name], capture_output=True, timeout=60)
+        removed_images += 1
     referenced = set()
     units = list(Path("/etc/systemd/system").glob("firecontroller-*.service")) + list(Path("/etc/systemd/system").glob("firecontroller-*.service.d/*.conf"))
     for unit in (dropins if dropins is not None else units):
@@ -1702,10 +1723,11 @@ def main(argv=None):
         except OSError as e:
             log("replay_results_not_kept", error=str(e)[:200])
         try:
-            log("pruned", **prune_after_deploy({a.image.split("@", 1)[1], old_image.split("@", 1)[1]},
+            log("pruned", **prune_after_deploy({a.image.split("@", 1)[1], old_image.split("@", 1)[1]}
+                                              | recent_release_images(),
                                               releases=HELPER_RELEASES, selector=HELPER_SELECTOR,
                                               launcher=HELPER_LAUNCHER))
-        except (DeployError, OSError, subprocess.SubprocessError) as e:
+        except Exception as e:
             log("prune_skipped", error=str(e)[:200])  # the deploy itself already succeeded
         try:
             log("staging_pruned", **prune_staging(HERE if STAGING_NAME.fullmatch(HERE.name) else HERE.parent))
