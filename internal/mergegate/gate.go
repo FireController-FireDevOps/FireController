@@ -256,13 +256,12 @@ type mergeContentProver interface {
 
 // sameMergeContent reports whether GitHub's older test merge is provably the
 // same comparison as one on the live base (see reviewprovider.SameMergeContent).
-func sameMergeContent(ctx context.Context, source Source, candidate reviewprovider.CICandidate) bool {
+func sameMergeContent(ctx context.Context, source Source, candidate reviewprovider.CICandidate) (bool, error) {
 	prover, ok := source.(mergeContentProver)
 	if !ok {
-		return false
+		return false, nil
 	}
-	same, err := prover.SameMergeContent(ctx, candidate)
-	return err == nil && same
+	return prover.SameMergeContent(ctx, candidate)
 }
 
 // onEarlierBase reports GitHub's attributable test merge on a base the PR's
@@ -271,67 +270,95 @@ func onEarlierBase(candidate reviewprovider.CICandidate) bool {
 	return candidate.State == "unproven" && candidate.Reason == "ci_merge_base_mismatch" && candidate.MergeBaseMismatch != nil
 }
 
-func earlierBaseHold(pull reviewprovider.MergeGatePull) gateHold {
-	return gateHold{message: holdText(pull.Number, "GitHub last tested merging it into an older "+pull.BaseRef+"; a new push updates that")}
+// mergeRead is one read of the test merge the gate may judge a PR on.
+type mergeRead struct {
+	candidate reviewprovider.CICandidate
+	target    reviewprovider.CITarget
+	// matches: the PR is the one selected; unread: GitHub could not be read.
+	matches, unread bool
+	// previousBase: the merge is on an earlier base and stands in for one on
+	// the live base. sameContent: only because its content was proven the same
+	// for the live base of this read, not because the project accepts it.
+	previousBase, sameContent bool
 }
 
-// stillSameContent proves a sameContent decision again just before it is
-// published. The proof covers one live base, and the branch may have moved
-// while CI was read or could not be. The merge and its base parent must be the
-// ones judged; the live base may differ only if its content is proven as well.
-func stillSameContent(ctx context.Context, inv inventory, pull reviewprovider.MergeGatePull, d pullDecision) bool {
-	target := targetFor(inv.repo, pull)
-	candidate, err := inv.source.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
-	return err == nil && samePull(candidate, target) && candidate.BaseSHA == target.BaseSHA && onEarlierBase(candidate) &&
-		candidate.MergeBaseMismatch.MergeSHA == d.check.SHA && candidate.MergeBaseMismatch.MergeBaseParentSHA == d.base &&
-		sameMergeContent(ctx, inv.source, candidate)
+func readMerge(ctx context.Context, inv inventory, config Project, pull reviewprovider.MergeGatePull) mergeRead {
+	m := mergeRead{target: targetFor(inv.repo, pull)}
+	candidate, err := inv.source.PullCICandidate(ctx, m.target.Repository, m.target.RepositoryID, m.target.PullNumber, m.target.HeadSHA)
+	m.unread = err != nil
+	m.matches = err == nil && samePull(candidate, m.target) && candidate.BaseSHA == m.target.BaseSHA
+	if m.matches && onEarlierBase(candidate) {
+		if !config.AcceptPreviousBase {
+			m.sameContent, err = sameMergeContent(ctx, inv.source, candidate)
+			m.sameContent, m.unread = m.sameContent && err == nil, err != nil
+		}
+		if config.AcceptPreviousBase || m.sameContent {
+			// GitHub still offers its test merge on an earlier base and says the
+			// PR has no conflicts. Judge that exact merge instead of waiting for
+			// a regeneration that only a push reliably triggers. Without the
+			// project's switch, only when that merge provably has the content a
+			// merge on the live base would have.
+			candidate, m.previousBase = reviewprovider.PreviousBaseMerge(candidate), true
+		}
+	}
+	// GitHub can cache a PR's base SHA even after regenerating its test merge.
+	// The candidate verifies the real base with independent branch reads.
+	m.candidate, m.target.BaseSHA = candidate, candidate.MergeBaseParentSHA
+	return m
+}
+
+func (m mergeRead) usable() bool { return m.matches && !m.unread && exactMerge(m.candidate, m.target) }
+
+// hold says why the merge that was read can't be judged.
+func (m mergeRead) hold(pull reviewprovider.MergeGatePull) gateHold {
+	if m.matches && !m.unread && onEarlierBase(m.candidate) {
+		return gateHold{message: holdText(pull.Number, "GitHub last tested merging it into an older "+pull.BaseRef+"; a new push updates that")}
+	}
+	matches := m.matches && !m.unread
+	return gateHold{message: holdText(pull.Number, mergeText(m.candidate, matches, pull.BaseRef)), final: matches && m.candidate.MergeState == "conflicting"}
+}
+
+// recheckMerge reads the merge again just before an approval is published when
+// no CI read has confirmed it since it was judged: the branch may have moved.
+// The merge and its base parent must be the ones judged, on terms that hold
+// for the live base as it is now.
+func recheckMerge(ctx context.Context, inv inventory, config Project, pull reviewprovider.MergeGatePull, d pullDecision) gateHold {
+	m := readMerge(ctx, inv, config, pull)
+	switch {
+	case !m.usable():
+		return m.hold(pull)
+	case m.candidate.MergeSHA != d.check.SHA || m.candidate.MergeBaseParentSHA != d.base:
+		return gateHold{message: holdText(pull.Number, ciMoved)}
+	}
+	return gateHold{}
 }
 
 func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {
 	d := pullDecision{number: pull.Number, head: pull.HeadSHA, basis: inv.bases[pull.Number]}
-	target := targetFor(inv.repo, pull)
-	candidate, err := inv.source.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
-	matches := err == nil && samePull(candidate, target) && candidate.BaseSHA == target.BaseSHA
-	// GitHub can cache a PR's base SHA even after regenerating its test merge.
-	// The candidate verifies the real base with independent branch reads.
-	target.BaseSHA = candidate.MergeBaseParentSHA
-	previousBase := false
-	if matches && onEarlierBase(candidate) && !config.AcceptPreviousBase {
-		d.sameContent = sameMergeContent(ctx, inv.source, candidate)
-	}
-	if matches && onEarlierBase(candidate) && (config.AcceptPreviousBase || d.sameContent) {
-		// GitHub still offers its test merge on an earlier base and says the
-		// PR has no conflicts. Judge that exact merge instead of waiting for
-		// a regeneration that only a push reliably triggers. Without the
-		// project's switch, only when that merge provably has the content a
-		// merge on the live base would have.
-		candidate = reviewprovider.PreviousBaseMerge(candidate)
-		target.BaseSHA, previousBase = candidate.MergeBaseParentSHA, true
-	}
-	if !matches || !exactMerge(candidate, target) {
-		// Only the provider's stable PR and commit-object reads can attribute
-		// a previous-base test merge. They do not authorize CI credit.
-		if matches && onEarlierBase(candidate) {
-			d.check = comparisonCheck(inv.repo.ID, candidate.MergeBaseMismatch.MergeSHA)
-			d.hold = earlierBaseHold(pull)
-			return d
-		}
-		d.hold = gateHold{message: holdText(pull.Number, mergeText(candidate, matches, pull.BaseRef)), final: matches && candidate.MergeState == "conflicting"}
-		// A bare inventory hint can only revoke a status we already own.
-		if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
+	m := readMerge(ctx, inv, config, pull)
+	target := m.target
+	if !m.usable() {
+		d.hold = m.hold(pull)
+		if m.matches && onEarlierBase(m.candidate) {
+			// Only the provider's stable PR and commit-object reads can attribute
+			// a previous-base test merge. They do not authorize CI credit.
+			d.check = comparisonCheck(inv.repo.ID, m.candidate.MergeBaseMismatch.MergeSHA)
+		} else if pull.MergeHint != "" && pull.MergeHint != pull.HeadSHA {
+			// A bare inventory hint can only revoke a status we already own.
 			d.check = comparisonCheck(inv.repo.ID, pull.MergeHint)
 			d.check.OnlyExisting = true
 		}
 		return d
 	}
-	sha := candidate.MergeSHA
+	d.sameContent = m.sameContent
+	sha := m.candidate.MergeSHA
 	d.check, d.base = comparisonCheck(inv.repo.ID, sha), target.BaseSHA
 	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA)
 	d.review = &reviewedPull{d.head, d.hold.message}
 	if d.hold.message != "" {
 		return d
 	}
-	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName, previousBase)
+	proof, err := inv.source.ObserveMergeGateCI(ctx, target, config.Branch, config.NativeChecks, CheckName, m.previousBase)
 	d.ciFailed = proof.Target == target && failedCI(proof)
 	if err != nil || proof.Target != target || proof.Candidate == nil ||
 		!exactMerge(*proof.Candidate, target) || proof.Candidate.MergeSHA != sha {
@@ -439,8 +466,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head)
 			d.review = &reviewedPull{d.head, d.hold.message}
 		}
-		if d.hold.message == "" && d.sameContent && !stillSameContent(readCtx, inv, inv.fronts[i], *d) {
-			d.hold = earlierBaseHold(inv.fronts[i])
+		// A CI read that passed has read the merge again, but its proof of the
+		// same content is for the live base before it. A coordinator's pass
+		// stands in for a CI read that may have confirmed nothing.
+		if d.hold.message == "" && (d.sameContent || d.ciPassed) {
+			d.hold = recheckMerge(readCtx, inv, config, inv.fronts[i], *d)
 		}
 	}
 	if readCtx.Err() != nil {

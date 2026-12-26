@@ -29,7 +29,9 @@ old="${parents[0]}"
 
 # GitHub's compare names one merge base even when crossed merges leave several,
 # so Git answers from the full history. The checkout is shallow: fetch the
-# commits alone, without files, into a throwaway repository.
+# commits alone, without files, into a throwaway repository. The checkout keeps
+# no login, so this works only while the repository is public; in a private one
+# the fetch fails and the merge is refused.
 history="$(mktemp -d)" || fail
 trap 'rm -rf "$history"' EXIT
 origin="$(git remote get-url origin)" || fail
