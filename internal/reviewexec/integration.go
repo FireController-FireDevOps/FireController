@@ -81,6 +81,7 @@ func (e *Engine) SetIntegrator(capabilityID string, i Integrator) {
 
 type integrationRecord struct {
 	branch       string
+	reported     bool
 	outcome      IntegrationOutcome
 	projectName  string
 	at           time.Time
@@ -221,8 +222,7 @@ func integrationCandidates(ctx context.Context, tx *sql.Tx, project string, repo
 		record, tried := integrations.last[integrationKey(project, p.number, p.head)]
 		restacks.mu.Unlock()
 		tried = tried && record.branch == branch
-		if !tried || record.outcome.Outcome == "failed" || record.outcome.Outcome == "skipped" {
-			// Neither a failure nor a skipped candidate dispatches a report.
+		if !tried || !record.reported {
 			target.ReportWorkflow = report.Value
 		}
 		if tried {
@@ -300,6 +300,9 @@ func (e *Engine) recordIntegration(c integrationCandidate, outcome IntegrationOu
 	previous, had := integrations.last[key]
 	had = had && previous.branch == c.target.Branch
 	record := integrationRecord{branch: c.target.Branch, outcome: outcome, projectName: c.projectName, at: time.Now()}
+	// A failed or skipped check never dispatches a report, but an earlier
+	// check on this branch and head may already have started one.
+	record.reported = had && previous.reported || c.target.ReportWorkflow != "" && outcome.Outcome != "failed" && outcome.Outcome != "skipped"
 	switch {
 	case outcome.Outcome == "failed" && had && previous.outcome.Outcome == "conflict":
 		// Keep the owner's conflict notice; only a new result replaces it.

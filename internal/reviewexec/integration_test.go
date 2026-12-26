@@ -324,6 +324,19 @@ func TestIntegrationRechecksSkippedHead(t *testing.T) {
 			if delay == 0 && len(due) != 0 || delay > 0 && (len(due) != 1 || due[0].target.ReportWorkflow != "report.yml") {
 				t.Fatalf("after %v: %+v", delay, due)
 			}
+			if delay == 0 {
+				continue
+			}
+			for _, outcome := range []string{"ci_pending", "skipped", "ci_pending", "failed"} {
+				f.e.recordIntegration(due[0], IntegrationOutcome{Outcome: outcome})
+				due, err = integrationCandidates(ctx, tx, attemptProject, 1, "test-capability", []int64{2}, time.Now().Add(delay))
+				if err != nil {
+					return err
+				}
+				if len(due) != 1 || due[0].target.ReportWorkflow != "" {
+					t.Fatalf("after %s: %+v", outcome, due)
+				}
+			}
 		}
 		return nil
 	}); err != nil {
