@@ -397,8 +397,16 @@ func TestBrowserTabsShareOneSessionPerLoginAndProject(t *testing.T) {
 	for _, login := range []string{mine, theirs, "any"} {
 		send("POST", other+"/browser-session/adopt", "", login, "", fresh(), 401)
 	}
-	// A login that was taken away stays out, even beside another valid one.
+	// Saved copies of the cookies don't bring the sign-ins back.
 	jar.SetCookies(address, saved)
+	send("GET", project+"/browser-session", first, "", "", "", 401)
+	send("GET", other+"/browser-session", left, "", "", "", 401)
+	for _, login := range []string{mine, theirs, "any"} {
+		send("POST", other+"/browser-session/adopt", "", login, "", fresh(), 401)
+	}
+	// A login that was taken away stays out, even beside another valid one.
+	credential, _, mine = signIn("synthetic-third-login-token-1234567")
+	_, _, theirs = signIn("synthetic-fourth-login-token-123456")
 	if _, err := f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id=?`, credential); err != nil {
 		t.Fatal(err)
 	}
