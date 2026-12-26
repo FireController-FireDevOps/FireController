@@ -100,4 +100,23 @@ func TestConnectorAllWorkersFollowsTheProject(t *testing.T) {
 	if access := multiConnectorAccess(t, s); !slices.Equal(access.Bindings[0].Workers, []string{"later", "worker"}) {
 		t.Fatalf("all workers after changes = %+v", access.Bindings[0])
 	}
+
+	// New IDs sorting before an existing worker cannot revoke that worker.
+	multiConnectorExec(t, s, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+		INSERT INTO workers SELECT 'project-00',printf('early-%03d',i),printf('Early %d',i) FROM n`)
+	binding := multiConnectorAccess(t, s).Bindings[0]
+	if !slices.Contains(binding.Workers, "worker") {
+		t.Fatal("wildcard no longer lists the original worker")
+	}
+	binding.WorkerID = "worker"
+	if err := s.ReauthorizeConnector(t.Context(), multiConnectorToken, binding); err != nil {
+		t.Errorf("lost original worker during a call: %v", err)
+	}
+	scope, err := s.Scope(multiConnectorRequest(s, "project-00", "worker"), "write")
+	if err != nil {
+		t.Fatalf("listed worker refused: %v", err)
+	}
+	if err := RequireConnectorWorker(t.Context(), s.DB(), scope, "other-worker"); err == nil {
+		t.Fatal("retired secondary worker accepted")
+	}
 }

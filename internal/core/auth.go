@@ -267,7 +267,7 @@ func (s *Store) authorize(ctx context.Context, q rowsQuerier, scope Scope, permi
 		if !matches {
 			return Fail("forbidden", "The credential does not grant this project operation.", 403)
 		}
-		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID)
+		binding, err := currentConnectorAccess(ctx, q, credential, scope.ProjectID, scope.WorkerID)
 		if err != nil {
 			return err
 		}

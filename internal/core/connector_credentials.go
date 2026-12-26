@@ -92,17 +92,25 @@ func currentCredential(ctx context.Context, q querier, hash string) (bearerCrede
 	return c, nil
 }
 
-func currentConnectorAccess(ctx context.Context, q rowsQuerier, c bearerCredential, project string) (ConnectorBinding, error) {
+// Check an explicit worker by ID, independent of where it sorts in the
+// discovery list. Without a selection we only need to distinguish a single
+// active worker from several.
+func currentConnectorAccess(ctx context.Context, q rowsQuerier, c bearerCredential, project, worker string) (ConnectorBinding, error) {
 	if c.admin || !c.connector {
 		return ConnectorBinding{}, invalidBearer()
 	}
-	rows, err := q.QueryContext(ctx, `SELECT w.id,g.can_write,g.can_manage
+	query := `SELECT w.id,g.can_write,g.can_manage
 		FROM connector_credentials b JOIN grants g ON g.credential_id=b.credential_id AND g.project_id=b.project_id
 		JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
 		JOIN credentials c ON c.id=g.credential_id AND c.revoked=0 AND c.is_admin=0
 		WHERE b.credential_id=? AND b.project_id=? AND g.can_read=1
-		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
-		ORDER BY w.id LIMIT ?`, c.id, project, maxActingWorkers)
+		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)`
+	args := []any{c.id, project}
+	if worker != "" {
+		query += " AND w.id=?"
+		args = append(args, worker)
+	}
+	rows, err := q.QueryContext(ctx, query+" LIMIT 2", args...)
 	if err != nil {
 		return ConnectorBinding{}, storageError(err)
 	}
@@ -151,7 +159,7 @@ func (s *Store) ReauthorizeConnector(ctx context.Context, token string, binding 
 	if err != nil {
 		return err
 	}
-	current, err := currentConnectorAccess(ctx, s.db, c, binding.ProjectID)
+	current, err := currentConnectorAccess(ctx, s.db, c, binding.ProjectID, binding.WorkerID)
 	if err != nil {
 		return err
 	}
@@ -174,7 +182,7 @@ func (s *Store) connectorAccess(ctx context.Context, token string) (ConnectorAcc
 		JOIN workers w ON w.project_id=b.project_id AND (w.id=b.worker_id OR b.worker_id='*')
 		WHERE `+match+` AND c.revoked=0 AND c.is_admin=0 AND g.can_read=1
 		AND NOT EXISTS(SELECT 1 FROM worker_retirements r WHERE r.project_id=w.project_id AND r.worker_id=w.id)
-		ORDER BY b.project_id,w.id LIMIT ?`, append(args, MaxConnectorProjects*maxActingWorkers)...)
+		ORDER BY b.project_id,w.id LIMIT ?`, append(args, maxDiscoveredWorkers)...)
 	if err != nil {
 		return ConnectorAccess{}, storageError(err)
 	}

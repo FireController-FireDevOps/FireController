@@ -97,7 +97,7 @@ func (s *Store) loadStaticNamedCIWatchReceipt(ctx context.Context, tx *sql.Tx, i
 	// Use exactly the active-worker/read/write membership evaluated for a
 	// normal connector tool, without authenticating a synthetic request.
 	credential.id, credential.principal = watch.credential, watch.principal
-	binding, err := currentConnectorAccess(ctx, tx, credential, watch.project)
+	binding, err := currentConnectorAccess(ctx, tx, credential, watch.project, watch.worker)
 	if err != nil {
 		var denied *Error
 		if errors.As(err, &denied) && denied.Status == http.StatusUnauthorized {

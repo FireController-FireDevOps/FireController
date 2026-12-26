@@ -49,7 +49,7 @@ func (s *Store) ConnectorEventTarget(ctx context.Context, token, project, worker
 	if err != nil {
 		return ConnectorEventTarget{}, err
 	}
-	binding, err := currentConnectorAccess(ctx, s.db, credential, projectID)
+	binding, err := currentConnectorAccess(ctx, s.db, credential, projectID, worker)
 	if err != nil {
 		var failure *Error
 		if errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
@@ -226,7 +226,7 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 	if err != nil {
 		return nil, 0, false, storageError(err)
 	}
-	binding, err := currentConnectorAccess(ctx, tx, c, sub.ProjectID)
+	binding, err := currentConnectorAccess(ctx, tx, c, sub.ProjectID, sub.WorkerID)
 	if err != nil || !slices.Contains(binding.Workers, sub.WorkerID) {
 		var failure *Error
 		if err == nil || errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {

@@ -7,8 +7,8 @@ import "context"
 // worker on every call; see docs/remote-mcp.md#several-workers.
 const MaxConnectorWorkers = 16
 
-// maxActingWorkers bounds the expanded worker list of an AllWorkers binding.
-const maxActingWorkers = 200
+// Bound discovery responses only. A wildcard still covers every active worker.
+const maxDiscoveredWorkers = MaxConnectorProjects * 200
 
 // connectorMayActAs reports whether the credential may act as the worker in
 // the project.
@@ -40,5 +40,5 @@ func RequireConnectorWorker(ctx context.Context, q querier, scope Scope, worker 
 	if !ok {
 		return Fail("forbidden", "The credential does not grant this worker operation.", 403)
 	}
-	return nil
+	return checkWorkerNotRetired(ctx, q, scope.ProjectID, worker)
 }
