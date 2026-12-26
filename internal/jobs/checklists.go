@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -184,17 +185,13 @@ func replaceChecklist(store *core.Store) http.HandlerFunc {
 			if revision != req.ExpectedRevision {
 				return nil, &core.Error{Code: "checklist_revision_conflict", Message: "Reload the current checklist before replacing it.", Status: 409, Details: map[string]any{"current_revision": revision}}
 			}
+			receipt := checklistReceipt{ID: jobID, Revision: revision, JobRevision: current.Revision, Outcome: "unchanged"}
+			if slices.Equal(items, req.Items) {
+				return receipt, nil
+			}
 			body, err := json.Marshal(req.Items)
 			if err != nil {
 				return nil, err
-			}
-			old, err := json.Marshal(items)
-			if err != nil {
-				return nil, err
-			}
-			receipt := checklistReceipt{ID: jobID, Revision: revision, JobRevision: current.Revision, Outcome: "unchanged"}
-			if string(old) == string(body) {
-				return receipt, nil
 			}
 			revision++
 			at := timestamp()
