@@ -316,7 +316,7 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 	inStatus, statusSeen, statusClaim := false, false, false
 	starts, ends := 0, 0
 	risk := standingRiskParser{}
-	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	lines := strings.Split(body, "\n")
 	for index := 0; index < len(lines); index++ {
 		line := lines[index]
 		trimmed := strings.TrimLeft(line, " ")
@@ -625,6 +625,8 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 	if !validBody(body) {
 		return zero, false
 	}
+	// Interpret section boundaries and the status claims with the same line endings.
+	body = strings.ReplaceAll(body, "\r\n", "\n")
 	lines, sound := findingLines(body)
 	if !sound {
 		return zero, false

@@ -1142,3 +1142,14 @@ func TestHostedStandingRootRiskCoverage(t *testing.T) {
 		}
 	}
 }
+
+func TestHostedStandingZeroRequiresPromisedArchitectureFindings(t *testing.T) {
+	body := standingTestBody(strings.Repeat("a", 40), strings.Repeat("b", 40))
+	body = strings.Replace(body, "No actionable comments were generated in the recent review. 🎉", "", 1)
+	status := standingStatusStart + "\n" + standingArchitectureStatus + "\n" + standingStatusEnd + "\n"
+	for _, eol := range []string{"\n", "\r\n"} {
+		if _, ok := parseStandingZero(strings.ReplaceAll(status+body, "\n", eol)); ok {
+			t.Errorf("accepted missing architecture section with %q", eol)
+		}
+	}
+}
