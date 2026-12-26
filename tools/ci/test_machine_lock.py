@@ -1,4 +1,6 @@
 import json
+import contextlib
+import errno
 import os
 import select
 import shlex
@@ -9,6 +11,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import machine_lock
 
 TOOL = Path(__file__).with_name("machine_lock.py")
 
@@ -226,6 +231,57 @@ class MachineLockTest(unittest.TestCase):
         status = self.run_tool("status")
         out, _ = status.communicate(timeout=10)
         self.assertEqual(out.strip(), b"free")
+
+
+
+class OwnedGroupSignalTests(unittest.TestCase):
+    def test_darwin_eperm_requires_exact_unreaped_zombie_only_group(self):
+        child = mock.Mock(pid=1234, returncode=None)
+        eperm = PermissionError(errno.EPERM, "not permitted")
+        for name, listing, allowed in [
+            ("zombies", "1234 1234 Z+\n1235 1234 Z\n7777 7777 S\n", True),
+            ("live-member", "1234 1234 Z\n1235 1234 S\n", False),
+            ("live-leader", "1234 1234 R\n", False),
+            ("missing-leader", "1235 1234 Z\n", False),
+            ("wrong-group", "1234 9999 Z\n", False),
+            ("empty", "", False),
+            ("malformed", "1234 1234 Z\nunknown\n", False),
+            ("unreadable", OSError("ps failure"), False),
+            ("timeout", subprocess.TimeoutExpired("ps", 5), False),
+        ]:
+            with self.subTest(name=name), mock.patch.object(machine_lock.sys, "platform", "darwin"), mock.patch.object(machine_lock.os, "killpg", side_effect=eperm) as kill, mock.patch.object(machine_lock.subprocess, "check_output", side_effect=listing if isinstance(listing, Exception) else None, return_value=listing) as census:
+                if allowed:
+                    machine_lock._signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+                else:
+                    with self.assertRaises(PermissionError) as error:
+                        machine_lock._signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+                    self.assertIs(error.exception, eperm)
+                kill.assert_called_once_with(1234, signal.SIGKILL)
+                census.assert_called_once_with(["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+                child.wait.assert_not_called()
+
+    def test_live_or_unknown_leader_and_non_darwin_eperm_fail_closed(self):
+        child = mock.Mock(pid=1234, returncode=None)
+        eperm = PermissionError(errno.EPERM, "not permitted")
+        for platform, ended in [("darwin", False), ("linux", True)]:
+            with self.subTest(platform=platform), mock.patch.object(machine_lock.sys, "platform", platform), mock.patch.object(machine_lock.os, "killpg", side_effect=eperm), mock.patch.object(machine_lock, "_child_completion", return_value=contextlib.nullcontext(lambda: ended)), mock.patch.object(machine_lock.subprocess, "check_output") as census:
+                with self.assertRaises(PermissionError):
+                    machine_lock._signal_owned_group(child, signal.SIGKILL)
+                census.assert_not_called()
+        with mock.patch.object(machine_lock.os, "killpg", side_effect=ProcessLookupError):
+            machine_lock._signal_owned_group(child, signal.SIGKILL)
+        child.returncode = 0
+        with mock.patch.object(machine_lock.os, "killpg") as kill:
+            with self.assertRaises(RuntimeError):
+                machine_lock._signal_owned_group(child, signal.SIGKILL)
+            kill.assert_not_called()
+
+    def test_cancel_reaps_leader_after_final_zombie_eperm(self):
+        child = mock.Mock(pid=1234, returncode=None)
+        with mock.patch.object(machine_lock.sys, "platform", "darwin"), mock.patch.object(machine_lock.os, "killpg", side_effect=[None, PermissionError(errno.EPERM, "not permitted")]) as kill, mock.patch.object(machine_lock, "CANCEL_GRACE_SECONDS", 0), mock.patch.object(machine_lock, "_child_completion", return_value=contextlib.nullcontext(lambda: True)), mock.patch.object(machine_lock.subprocess, "check_output", return_value="1234 1234 Z\n"):
+            machine_lock._stop_owned(child, signal.SIGTERM)
+        self.assertEqual(kill.call_args_list, [mock.call(1234, signal.SIGTERM), mock.call(1234, signal.SIGKILL)])
+        child.wait.assert_called_once_with()
 
 
 if __name__ == "__main__":

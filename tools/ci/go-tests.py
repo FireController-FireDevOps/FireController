@@ -712,8 +712,7 @@ class LocalRunOwner:
         # The leader is still unreaped. A normal Go command waits for its
         # children, but do not let a leftover process in this exact owned
         # group survive completion or a signal racing the final reap.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
+        self.machine_lock._signal_owned_group(child, signal.SIGKILL, leader_exited=True)
         return child.wait()
 
 
