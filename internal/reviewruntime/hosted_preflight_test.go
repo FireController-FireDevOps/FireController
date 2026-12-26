@@ -126,6 +126,15 @@ func TestRetainHostedAllowanceActualCaptureThroughFinalActionGuard(t *testing.T)
 	}
 }
 
+func TestRetainHostedCooldownNamesMissingProof(t *testing.T) {
+	f, got, _ := hostedBridgeObserved(t)
+	err := RetainHostedCooldown(t.Context(), f.captures, f.f.engine, f.a, f.anchor, 2, got.Capture)
+	assertCoreErrorCode(t, err, "review_held")
+	if !strings.Contains(err.Error(), "cooldown") {
+		t.Fatalf("wrong missing proof: %v", err)
+	}
+}
+
 func TestRetainHostedAllowanceRejectsMismatchedAndUnprovenSources(t *testing.T) {
 	for name, change := range map[string]func(*HostedCaptureRecord){
 		"repository identity": func(r *HostedCaptureRecord) { r.RepositoryID++ },

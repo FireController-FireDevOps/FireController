@@ -68,6 +68,9 @@ func retainHostedAllowance(ctx context.Context, captures *HostedCaptureStore, en
 		want = "cooldown_observed"
 	}
 	if observation.State != want || query.Comment == nil || observation.QueryCommentID != query.Comment.ID {
+		if cooldown {
+			return core.Fail("review_held", "The retained query has no proven cooldown response for this attempt.", 409)
+		}
 		return core.Fail("review_held", "The retained query has no proven available response for this attempt.", 409)
 	}
 	input := reviewexec.HostedAllowanceInput{QueryID: query.ID, Anchor: anchor,
