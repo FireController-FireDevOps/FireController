@@ -100,6 +100,7 @@ it('accepts exact newest-first changes but refuses invalid dates, order, scope o
     { ...response, items: [{ ...newest, title: '\u0085' }] },
     { ...response, project_id: 'other' },
     { ...response, days: 30 },
+    { ...response, truncated: true },
     { ...response, items: [older, newest] },
     { ...response, items: [{ ...newest, at: 'unknown' }] },
   ])

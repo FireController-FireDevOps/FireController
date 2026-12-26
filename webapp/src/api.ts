@@ -3546,6 +3546,7 @@ export class Api {
       value.project_id !== this.projectId ||
       value.days !== 14 ||
       value.items.length > 300 ||
+      (value.truncated && value.items.length !== 300) ||
       !value.items.every(
         (item, index) =>
           retainedJobID(item.job_id) &&
