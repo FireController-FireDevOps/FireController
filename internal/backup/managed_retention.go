@@ -373,7 +373,7 @@ func (m *Manager) verifyKeepersObserved(ctx context.Context, keep int, verified 
 		return invalid()
 	}
 	var b ownedBundle
-	err := m.store.DB().QueryRowContext(ctx, `SELECT id,destination,source_instance_id,manifest_sha256,state FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained' AND NOT EXISTS(SELECT 1 FROM managed_backup_unusable u WHERE u.bundle_id=managed_backup_bundles.id AND u.destination=managed_backup_bundles.destination AND u.source_instance_id=managed_backup_bundles.source_instance_id AND u.manifest_sha256=managed_backup_bundles.manifest_sha256) ORDER BY sequence DESC LIMIT 1`, m.config.Destination, m.store.InstanceID()).Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state)
+	err := m.store.DB().QueryRowContext(ctx, `SELECT id,destination,source_instance_id,manifest_sha256,state `+managedUsableBundlesSQL+` ORDER BY sequence DESC LIMIT 1`, m.config.Destination, m.store.InstanceID()).Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state)
 	if errors.Is(err, sql.ErrNoRows) {
 		return invalid()
 	}

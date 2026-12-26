@@ -33,7 +33,7 @@ func (m *Manager) managedDestinationWitness(ctx context.Context, missingID strin
 	if err != nil || !before.IsDir() || privateDirectory(root, false) != nil || ctx.Err() != nil {
 		return nil, destinationUnverified()
 	}
-	rows, err := m.store.DB().QueryContext(ctx, `SELECT id,manifest_sha256 FROM managed_backup_bundles WHERE id<>? AND destination=? AND source_instance_id=? AND state='retained' AND NOT EXISTS(SELECT 1 FROM managed_backup_unusable u WHERE u.bundle_id=managed_backup_bundles.id AND u.destination=managed_backup_bundles.destination AND u.source_instance_id=managed_backup_bundles.source_instance_id AND u.manifest_sha256=managed_backup_bundles.manifest_sha256) ORDER BY sequence DESC LIMIT ?`, missingID, root, m.store.InstanceID(), managedWitnessLimit)
+	rows, err := m.store.DB().QueryContext(ctx, `SELECT id,manifest_sha256 `+managedUsableBundlesSQL+` AND id<>? ORDER BY sequence DESC LIMIT ?`, root, m.store.InstanceID(), missingID, managedWitnessLimit)
 	if err != nil {
 		return nil, unavailable()
 	}
@@ -120,7 +120,7 @@ func (m *Manager) stillWitnessedMissing(bad *managedKeeperUnusable) bool {
 // copy, or the old records would all be set aside against the wrong volume.
 func (m *Manager) newestRetainedRootMissing(ctx context.Context) error {
 	var id string
-	err := m.store.DB().QueryRowContext(ctx, `SELECT id FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained' AND NOT EXISTS(SELECT 1 FROM managed_backup_unusable u WHERE u.bundle_id=managed_backup_bundles.id AND u.destination=managed_backup_bundles.destination AND u.source_instance_id=managed_backup_bundles.source_instance_id AND u.manifest_sha256=managed_backup_bundles.manifest_sha256) ORDER BY sequence DESC LIMIT 1`, m.config.Destination, m.store.InstanceID()).Scan(&id)
+	err := m.store.DB().QueryRowContext(ctx, `SELECT id `+managedUsableBundlesSQL+` ORDER BY sequence DESC LIMIT 1`, m.config.Destination, m.store.InstanceID()).Scan(&id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return m.setAsideCopiesPresent(ctx)
