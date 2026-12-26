@@ -97,7 +97,6 @@ See the [historical proof records](records/agent-client.md) for the original tes
 
 The executable exposes selected local command discovery with `fc help` and group help such as `fc jobs help`. Operation `--help` describes accepted arguments without loading a profile, credential, file or service. Help does not confer authority. For job creation and updates, use `--brief-file PATH` instead of inline brief text; updates also support `--progress-file PATH` and `--next-file PATH`. Message sends support `--body-file PATH`. The inline and file forms are mutually exclusive. Owner-private regular UTF-8 input is bounded by the existing field and combined request budgets, with exact bytes preserved. Invalid file diagnostics name the argument and problem without echoing the path, content or mutation key.
 
-
 ### Retired operations
 
 Historical collection, coordination import, Project Map import, and milestones/tracked items are no longer supported. Previously stored records remain retained. Old calls return `feature_removed`; do not retry them. Use `review_runs` for existing selected review runs, the ordinary job and inbox tools for work, and `map_entry_list`, `map_entry_create`, or `map_entry_replace` for map editing. Prepared review import and transfer remain separate supported operations under their existing authority.
