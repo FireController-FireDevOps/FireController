@@ -234,6 +234,7 @@ type ConnectorAttention struct {
 // ConnectorWorkerAttention returns up to limit attention events after the
 // subscription's position, and the newest sequence examined. It rechecks the
 // credential's access in the same read and reports whether the worker is paused.
+// With a zero limit only these delivery checks run.
 func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEventSubscription, limit int) (items []ConnectorAttention, head int64, paused bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -263,6 +264,9 @@ func (s *Store) ConnectorWorkerAttention(ctx context.Context, sub ConnectorEvent
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return nil, 0, false, storageError(err)
+	}
+	if limit == 0 {
+		return nil, sub.After, pausedFlag == 1, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT sequence,event_type,resource_id,payload_json,created_at FROM events WHERE project_id=? AND sequence>? AND event_type IN ('message.sent','job.ready') AND json_extract(payload_json,'$.recipient_worker_id')=?`+WakeEventSQL("events")+` ORDER BY sequence LIMIT ?`, sub.ProjectID, sub.After, sub.WorkerID, limit)
 	if err != nil {

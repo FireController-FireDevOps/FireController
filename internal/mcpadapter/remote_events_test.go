@@ -241,3 +241,61 @@ func wakeFailures(t *testing.T, store *core.Store, subject string, want int) {
 	}
 	t.Fatalf("open wake failures = %d, want %d", got, want)
 }
+
+func TestEventRetryRechecksDelivery(t *testing.T) {
+	for _, change := range []string{"unchanged", "pause", "revocation", "expiry", "reload failure"} {
+		t.Run(change, func(t *testing.T) {
+			f := mutationFixture(t)
+			ctx := t.Context()
+			if err := f.store.EnsureConnectorEventsSchema(ctx); err != nil {
+				t.Fatal(err)
+			}
+			token := core.NewID("synthetic")
+			connectorGrant(t, f, token, f.recipient, "grant", []string{"read"}, 200)
+			target, err := f.store.ConnectorEventTarget(ctx, token, f.project, f.recipient)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub, err := f.store.SaveConnectorEventSubscription(ctx, core.ConnectorEventSubscription{
+				ID: "sub_retry", CredentialID: target.CredentialID, ProjectID: f.project, WorkerID: f.recipient,
+				Name: "worker.attention", Arguments: "{}", CallbackURL: "https://fixture.invalid/callback",
+				ExpiresAt: time.Now().Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var first string
+			calls := 0
+			delivered := mcpadapter.DeliverEventForTest(ctx, f.store, sub, func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				calls++
+				id := r.Header.Get("webhook-id")
+				if calls > 1 {
+					if id == "" || id != first {
+						t.Fatal("retry lost the event identity")
+					}
+					return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+				}
+				first = id
+				switch change {
+				case "pause":
+					_, err = f.store.DB().Exec(`INSERT INTO worker_pause_state VALUES(?,?,1,1,'waiting')`, f.project, f.recipient)
+				case "revocation":
+					_, err = f.store.DB().Exec(`UPDATE credentials SET revoked=1 WHERE id=?`, target.CredentialID)
+				case "expiry":
+					_, err = f.store.DB().Exec(`UPDATE connector_event_subscriptions SET expires_at='2000-01-01T00:00:00Z'`)
+				case "reload failure":
+					_, err = f.store.DB().Exec(`DROP TABLE connector_event_subscriptions`)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+			})
+			want := change == "unchanged"
+			if delivered != want || want && calls != 2 || !want && calls != 1 {
+				t.Fatalf("delivered %t after %d calls", delivered, calls)
+			}
+		})
+	}
+}

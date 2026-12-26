@@ -478,7 +478,7 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			}
 			continue
 		}
-		if !d.deliver(ctx, sub, page, digest) {
+		if !d.deliver(ctx, sub, page, digest, eventRetryDelays) {
 			return
 		}
 		first, lastDelivery = time.Time{}, d.now()
@@ -587,8 +587,8 @@ func (d *eventDispatcher) reportWake(sub core.ConnectorEventSubscription, detail
 }
 
 // deliver posts one event, retrying with the same eventId. It reports false
-// when the subscription is gone and the loop should stop.
-func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, page attentionDeliveryPage, digest inbox.WakeSummary) bool {
+// to stop without advancing the cursor. Stored subscriptions resume on the next scan.
+func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSubscription, page attentionDeliveryPage, digest inbox.WakeSummary, delays []time.Duration) bool {
 	items := page.items
 	eventID := "evt_" + strings.TrimPrefix(sub.ID, "sub_") + "_"
 	if len(items) > 0 {
@@ -611,19 +611,25 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 		case status == http.StatusGone:
 			logCallbackGoneDrop(slog.Default(), sub.ID, d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID))
 			return false
-		case status == http.StatusRequestEntityTooLarge || attempt >= len(eventRetryDelays):
+		case status == http.StatusRequestEntityTooLarge || attempt >= len(delays):
 			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "failure_class", callbackFailureClass(err))
 			d.reportWake(sub, fmt.Sprintf("The hosted chat's callback did not accept a wake (status %d, %s). Its messages wait unread until it is reached or subscribes again.", status, callbackFailureClass(err)))
 			return true
 		}
-		if !sleepCtx(ctx, eventRetryDelays[attempt]) {
+		if !sleepCtx(ctx, delays[attempt]) {
 			return false
 		}
-		if current, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, sub.ID); err == nil && !ok {
+		// A backoff can last fifteen minutes. Never reuse stale authority,
+		// a rotated secret or a page from an earlier subscription.
+		current, ok, err := d.store.ConnectorEventSubscriptionByID(ctx, sub.ID)
+		if err != nil || !ok || current.After != sub.After || !current.LastReminderAt.Equal(sub.LastReminderAt) ||
+			!current.ExpiresAt.IsZero() && !d.now().Before(current.ExpiresAt) {
 			return false
-		} else if err == nil {
-			sub = current
 		}
+		if _, _, paused, err := d.store.ConnectorWorkerAttention(ctx, current, 0); err != nil || paused {
+			return false
+		}
+		sub = current
 	}
 }
 
