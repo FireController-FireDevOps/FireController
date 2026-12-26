@@ -72,6 +72,9 @@ func (c *Client) inboxSnapshot(ctx context.Context, options PageOptions, filter 
 	if assignmentAfter != "" {
 		q.Set("assignment_after", assignmentAfter)
 	}
+	if filter.Newest {
+		q.Set("newest", "true")
+	}
 	if filter.Unread {
 		q.Set("unread", "true")
 	}
