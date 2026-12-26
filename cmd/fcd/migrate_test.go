@@ -80,6 +80,8 @@ func TestMigrateKeepsPageMessages(t *testing.T) {
 		CREATE INDEX page_questions_conversation ON page_questions(project_id,conversation_id);
 		DROP TABLE inbox_branch_notices; ` + oldNotices + `;
 		` + read(`SELECT sql FROM sqlite_schema WHERE name='inbox_branch_notices_red'`) + `;
+		DROP INDEX inbox_recipient_pending;
+		CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2);
 		UPDATE metadata SET value='14' WHERE key='schema:inbox';
 		INSERT INTO projects(id,name,github_repository_id,repository) VALUES('p','Fixture',1,'example/fixture');
 		INSERT INTO workers(project_id,id,name) VALUES('p','w','Agent'),('p','mail','Page questions');
@@ -97,7 +99,7 @@ func TestMigrateKeepsPageMessages(t *testing.T) {
 	kept := read(rows)
 	migrate()
 	migrate()
-	if version := read(`SELECT value FROM metadata WHERE key='schema:inbox'`); version != "16" || read(schema) != baseline {
+	if version := read(`SELECT value FROM metadata WHERE key='schema:inbox'`); version != "17" || read(schema) != baseline {
 		t.Fatalf("inbox v%s differs from the baseline: %s", version, read(schema))
 	}
 	if got := read(rows); got != kept {

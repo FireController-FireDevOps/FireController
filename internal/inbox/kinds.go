@@ -22,7 +22,10 @@ const (
 
 // Pending differs from the raw acknowledged flag for worker reports. The
 // Controller's attention notices retain their existing receipt lifecycle.
-const deliveryPending = `m.outbox_state IN (1,2) AND (m.outbox_state=1 OR m.kind='question' OR m.origin_kind='controller')`
+var waitingDelivery = core.InboxWaitingSQL("m.")
+
+// Wake counts require a receipt. Inbox pages must surface a missing one.
+var deliveryPending = waitingDelivery + " AND m.outbox_state<>0"
 
 // messageKindProjection pairs with scanFields. The last column marks a message
 // written by a coordination import, a tool since removed: its sender was

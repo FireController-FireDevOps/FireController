@@ -12,18 +12,12 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-// What still waits for its recipient. The pending inbox and the counts beside
-// every worker both use these two, so they can't disagree. currentNotice needs
-// latestForwardingJoin. Retirement also forwards the notices it leaves out.
-const (
-	waitingDelivery = `(` + deliveryPending + ` OR m.outbox_state=0)`
-	// currentNotice leaves out FireController's notices that something newer
-	// replaced, unless they were forwarded.
-	currentNotice = `((m.origin_kind='worker' OR f.sequence IS NOT NULL OR NOT EXISTS (
+// currentNotice leaves out FireController's notices that something newer
+// replaced, unless they were forwarded. Needs latestForwardingJoin.
+const currentNotice = `((m.origin_kind='worker' OR f.sequence IS NOT NULL OR NOT EXISTS (
  SELECT 1 FROM inbox_attention a WHERE a.project_id=m.project_id AND a.message_id=m.id AND a.inactive=1))
  AND (f.sequence IS NOT NULL OR NOT EXISTS (
  SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=m.project_id AND c.message_id=m.id AND c.inactive=1)))`
-)
 
 // inboxSelection narrows a worker's inbox to one kind of sender or message, or to
 // what the worker has dealt with.
@@ -166,7 +160,7 @@ func readWorkerInboxes(ctx context.Context, tx *sql.Tx, project string) (workerI
 		return out, err
 	}
 	waiting, err := tx.QueryContext(ctx, `SELECT m.recipient_worker_id,m.origin_kind,m.question_state='open',m.sequence,m.created_at
- FROM inbox_messages m INDEXED BY inbox_wake_pending`+latestForwardingJoin+` WHERE m.project_id=? AND `+deliveryPending+` AND `+currentNotice+` ORDER BY m.sequence`, project)
+ FROM inbox_messages m INDEXED BY inbox_recipient_pending`+latestForwardingJoin+` WHERE m.project_id=? AND `+deliveryPending+` AND `+currentNotice+` ORDER BY m.sequence`, project)
 	if err != nil {
 		return out, err
 	}

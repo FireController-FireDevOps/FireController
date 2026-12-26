@@ -13,11 +13,11 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 )
 
-const wakeInboxJoin = ` FROM inbox_messages m
+const wakeInboxJoin = ` FROM inbox_messages m INDEXED BY inbox_recipient_pending
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
  LEFT JOIN inbox_branch_notices c ON c.project_id=m.project_id AND c.message_id=m.id`
 
-const wakePendingRows = ` WHERE m.project_id=? AND m.recipient_worker_id=? AND ` + deliveryPending
+var wakePendingRows = ` WHERE m.project_id=? AND m.recipient_worker_id=? AND ` + deliveryPending
 
 // Forwarding returns a delivery to the active inbox even when the original
 // Controller attention has been superseded. Match the pending inbox view.

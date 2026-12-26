@@ -9,8 +9,17 @@ package core
 // inboxForwardingIndex only indexes redelivery events, which are sparse.
 // instanceHealthIssuesTable and jobCreatorEventIndex are the baseline SQL that
 // instance_health step 6 (job blockers, 3a8fdd6f9) brings a version 5 database to.
-// InboxWakePendingIndexSQL keeps periodic inbox summaries off acknowledged history.
-const InboxWakePendingIndexSQL = `CREATE INDEX inbox_wake_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE outbox_state IN (1,2)`
+
+// InboxWaitingSQL is shared with the partial index. Include missing receipts
+// (state 0) so inbox reads still detect them. Seen worker reports are done.
+func InboxWaitingSQL(prefix string) string {
+	return prefix + "outbox_state<3 AND (" + prefix + "outbox_state<2 OR " + prefix + "kind='question' OR " + prefix + "origin_kind='controller')"
+}
+
+var inboxRecipientPendingIndexSQL = `CREATE INDEX inbox_recipient_pending ON inbox_messages(project_id,recipient_worker_id,sequence) WHERE ` + InboxWaitingSQL("")
+
+// InboxRecipientPendingStep upgrades inbox v16 to v17.
+var InboxRecipientPendingStep = []string{inboxRecipientPendingIndexSQL, `DROP INDEX inbox_wake_pending`}
 
 const InboxBranchNoticeTableSQL = `CREATE TABLE inbox_branch_notices (
  project_id TEXT NOT NULL,
@@ -1129,7 +1138,7 @@ var baselineSchema = []string{
 	`CREATE INDEX tracking_items_parent ON tracking_items(project_id,parent_key,status)`,
 	`CREATE INDEX tracking_item_links_target ON tracking_item_links(project_id,target_type,target_ref,item_key)`,
 	`CREATE INDEX inbox_recipient_page ON inbox_messages(project_id,recipient_worker_id,sequence)`,
-	InboxWakePendingIndexSQL,
+	inboxRecipientPendingIndexSQL,
 	`CREATE INDEX inbox_conversation_page ON inbox_messages(project_id,conversation_id,sequence)`,
 	`CREATE INDEX inbox_sender_page ON inbox_messages(project_id,sender_worker_id,sequence)`,
 	`CREATE INDEX inbox_sender_unread_page ON inbox_messages(project_id,sender_worker_id,sequence) WHERE origin_kind='worker' AND outbox_state<2`,
@@ -1381,7 +1390,7 @@ var baselineDomainVersions = map[string]int{
 	"coordination_import":               3,
 	"credential_labels":                 1,
 	"history_collection":                1,
-	"inbox":                             16,
+	"inbox":                             17,
 	"inbox_attention":                   4,
 	"instance_health":                   14,
 	"job_progress_retention":            1,

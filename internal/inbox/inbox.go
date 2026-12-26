@@ -422,12 +422,17 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 	if direction == outgoingMessages {
 		workerColumn = "m.sender_worker_id"
 	}
+	pendingInbox := direction == incomingMessages && (unread || unacknowledged)
 	projected := direction == outgoingMessages && (unread || unacknowledged)
 	query := `SELECT m.sequence,m.id,m.conversation_id,COALESCE(m.sender_worker_id,''),m.recipient_worker_id,m.body,m.created_at,s.seen,s.acknowledged,m.origin_kind,` + forwardingProjection + `,` + messageKindProjection(imports)
 	if projected {
 		query += ",m.outbox_state"
 	}
-	query += ` FROM inbox_messages m LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id` + latestForwardingJoin + ` WHERE m.project_id=? AND ` + workerColumn + `=?`
+	query += ` FROM inbox_messages m`
+	if pendingInbox {
+		query += " INDEXED BY inbox_recipient_pending"
+	}
+	query += ` LEFT JOIN inbox_recipient_state s ON s.project_id=m.project_id AND s.message_id=m.id AND s.worker_id=m.recipient_worker_id` + latestForwardingJoin + ` WHERE m.project_id=? AND ` + workerColumn + `=?`
 	args := []any{projectID, workerID}
 	if projected {
 		// Sender-scoped pages cannot include Controller-origin messages, which
@@ -451,10 +456,10 @@ func messagePageSQL(ctx context.Context, projectID, workerID string, unread, una
 	if !projected && unread {
 		query += " AND COALESCE(s.seen,0)=0"
 	}
-	if !projected && unacknowledged {
+	if pendingInbox {
 		query += " AND " + waitingDelivery
 	}
-	if direction == incomingMessages && (unread || unacknowledged) && core.IncludesControllerInbox(ctx) {
+	if pendingInbox && core.IncludesControllerInbox(ctx) {
 		query += " AND " + currentNotice
 	}
 	if direction == incomingMessages {

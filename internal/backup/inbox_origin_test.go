@@ -104,6 +104,13 @@ func TestInboxBackupPreservesReceiptProjection(t *testing.T) {
 		}
 	})
 
+	t.Run("refuse missing pending inbox index", func(t *testing.T) {
+		modified := restoreModifiedBundle(t, bundle, `DROP INDEX inbox_recipient_pending`)
+		_, err := Inspect(t.Context(), modified)
+		backupCode(t, err, "backup_invalid")
+		_, err = Restore(t.Context(), modified, filepath.Join(t.TempDir(), "invalid"))
+		backupCode(t, err, "backup_invalid")
+	})
 	t.Run("refuse missing v5 root index", func(t *testing.T) {
 		modified := restoreModifiedBundle(t, bundle, `DROP INDEX inbox_conversation_roots`)
 		_, err := Inspect(t.Context(), modified)
