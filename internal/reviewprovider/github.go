@@ -392,13 +392,13 @@ func (g *GitHub) requestJSON(ctx context.Context, method, path string, query url
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, githubMaxBody+1))
 	if len(data) > githubMaxBody {
-		return invalidResponse(method == http.MethodPost, response.StatusCode)
+		return invalidResponse(method != http.MethodGet, response.StatusCode)
 	}
 	if err != nil {
 		return providerTransportError(requestCtx, err, method != http.MethodGet)
 	}
 	if err := decodeProviderJSON(data, dst); err != nil {
-		return invalidResponse(method == http.MethodPost, response.StatusCode)
+		return invalidResponse(method != http.MethodGet, response.StatusCode)
 	}
 	return nil
 }

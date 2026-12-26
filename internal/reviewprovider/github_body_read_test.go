@@ -227,7 +227,7 @@ func TestGitHubBodyReadTransportFailuresBeforeHeadersAndUnsentCancellation(t *te
 }
 
 func TestGitHubBodyReadCompleteMalformedAndOversizedResponsesStayInvalid(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPatch} {
 		for _, tc := range []struct{ name, body string }{
 			{"malformed-json", `{"value":`},
 			{"duplicate-json", `{"value":"PRIVATE_FIRST","value":"PRIVATE_SECOND"}`},
@@ -252,7 +252,7 @@ func TestGitHubBodyReadCompleteMalformedAndOversizedResponsesStayInvalid(t *test
 					Value string `json:"value"`
 				}{Value: "unchanged"}
 				err := g.requestJSON(t.Context(), method, "/PRIVATE_PATH", nil, nil, status, &dst)
-				assertGitHubBodyReadDiagnostic(t, err, "provider_invalid_response", status, method == http.MethodPost, server.URL)
+				assertGitHubBodyReadDiagnostic(t, err, "provider_invalid_response", status, method != http.MethodGet, server.URL)
 				if calls.Load() != 1 || len(g.cache) != 0 || dst.Value != "unchanged" {
 					t.Fatal("invalid completed response was retried, cached or partially decoded")
 				}
