@@ -434,65 +434,66 @@ func listJobs(store *core.Store) http.HandlerFunc {
 		default:
 			query += ` ORDER BY s.id`
 		}
-		rows, err := store.DB().QueryContext(r.Context(), query, args...)
-		if err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		defer rows.Close()
 		result := page{Items: make([]compactJob, 0, limit)}
 		lastID, lastStatus, lastMoment := "", "", ""
-		for rows.Next() {
-			var item compactJob
-			var summary, blocker sql.NullString
-			var progressRevision sql.NullInt64
-			var moment string
-			if err := rows.Scan(&item.ID, &item.Title, &item.WorkerID, &item.Status, &item.Revision, &summary, &blocker, &progressRevision, &moment); err != nil {
-				core.WriteError(w, err)
-				return
+		// Keep the page and its work and closing details on the same revision.
+		err = store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return err
 			}
-			if len(result.Items) == limit {
-				result.HasMore = true
-				break
+			defer rows.Close()
+			for rows.Next() {
+				var item compactJob
+				var summary, blocker sql.NullString
+				var progressRevision sql.NullInt64
+				var moment string
+				if err := rows.Scan(&item.ID, &item.Title, &item.WorkerID, &item.Status, &item.Revision, &summary, &blocker, &progressRevision, &moment); err != nil {
+					return err
+				}
+				if len(result.Items) == limit {
+					result.HasMore = true
+					break
+				}
+				if !summary.Valid || !blocker.Valid || !progressRevision.Valid || progressRevision.Int64 < 1 || progressRevision.Int64 > item.Revision || !validCheckpointText(summary.String, 8<<10, false) || !validCheckpointText(blocker.String, 4<<10, false) {
+					return progressUnavailable()
+				}
+				item.ProgressSummary, item.ProgressTruncated = deliveryPreview(summary.String)
+				item.Blocker, item.BlockerTruncated = deliveryPreview(blocker.String)
+				lastID, lastStatus, lastMoment = item.ID, item.Status, moment
+				result.Items = append(result.Items, item)
 			}
-			if !summary.Valid || !blocker.Valid || !progressRevision.Valid || progressRevision.Int64 < 1 || progressRevision.Int64 > item.Revision || !validCheckpointText(summary.String, 8<<10, false) || !validCheckpointText(blocker.String, 4<<10, false) {
-				core.WriteError(w, progressUnavailable())
-				return
+			if err := rows.Err(); err != nil {
+				return err
 			}
-			item.ProgressSummary, item.ProgressTruncated = deliveryPreview(summary.String)
-			item.Blocker, item.BlockerTruncated = deliveryPreview(blocker.String)
-			lastID, lastStatus, lastMoment = item.ID, item.Status, moment
-			result.Items = append(result.Items, item)
-		}
-		if err := rows.Err(); err != nil {
-			core.WriteError(w, err)
-			return
-		}
-		rows.Close()
-		if wantsJobFinish(r) && len(result.Items) > 0 {
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if !wantsJobFinish(r) || len(result.Items) == 0 {
+				return nil
+			}
 			ids := make([]string, len(result.Items))
 			for i, item := range result.Items {
 				ids[i] = item.ID
 			}
-			err := store.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
-				work, err := readJobWork(ctx, tx, scope.ProjectID, ids, time.Now())
-				for i := range result.Items {
-					result.Items[i].Work = work[result.Items[i].ID]
-				}
-				if err != nil || !wantsJobClosing(r) {
-					return err
-				}
-				closings, err := readClosings(ctx, tx, scope.ProjectID, ids)
-				for i := range result.Items {
-					closing := closings[result.Items[i].ID]
-					result.Items[i].ClosedAs, result.Items[i].DropReason = closing.closedAs, closing.reason
-				}
-				return err
-			})
-			if err != nil {
-				core.WriteError(w, err)
-				return
+
+			work, err := readJobWork(ctx, tx, scope.ProjectID, ids, time.Now())
+			for i := range result.Items {
+				result.Items[i].Work = work[result.Items[i].ID]
 			}
+			if err != nil || !wantsJobClosing(r) {
+				return err
+			}
+			closings, err := readClosings(ctx, tx, scope.ProjectID, ids)
+			for i := range result.Items {
+				closing := closings[result.Items[i].ID]
+				result.Items[i].ClosedAs, result.Items[i].DropReason = closing.closedAs, closing.reason
+			}
+			return err
+		})
+		if err != nil {
+			core.WriteError(w, err)
+			return
 		}
 		if result.HasMore && lastID != "" {
 			after := lastID

@@ -246,3 +246,54 @@ func TestClosingUpgradeLeavesClosedJobsAlone(t *testing.T) {
 		t.Fatalf("older entries: %+v", items)
 	}
 }
+
+func TestJobListReadsStatusAndWorkTogether(t *testing.T) {
+	f := newQuestionFixture(t)
+	id := f.job(f.builder, "active")
+	// Repeatedly close and reopen this job while the browser reads its list.
+	// Only an unfinished job can have a current work state.
+	done := make(chan error, 1)
+	stop := make(chan struct{})
+	started := make(chan struct{})
+	go func() {
+		for n := 0; ; n++ {
+			_, err := f.store.DB().ExecContext(t.Context(), `UPDATE jobs SET status=CASE status WHEN 'active' THEN 'completed' ELSE 'active' END,revision=revision+1 WHERE id=?`, id)
+			if n == 0 {
+				close(started)
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	<-started
+	for range 30 {
+		var page struct {
+			Items []struct {
+				ID, Status string
+				Work       *struct{ State string }
+			}
+		}
+		f.closingRead("/jobs", &page)
+		if len(page.Items) != 1 || page.Items[0].ID != id {
+			t.Fatalf("missing job: %+v", page.Items)
+		}
+		job := page.Items[0]
+		if (job.Status == "completed") != (job.Work == nil) {
+			t.Fatalf("mixed snapshots: status %s, work %+v", job.Status, job.Work)
+		}
+	}
+}
