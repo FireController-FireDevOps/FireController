@@ -930,6 +930,13 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	for _, s := range stops {
 		detail := fmt.Sprintf("%s PR #%d: the %s review stopped %s (%s %s) and nothing newer has run. This is not a normal wait; check the operation, fix the cause and request the review again.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.state, s.reason)
 		if s.missedRetry {
+			expected, err := reviewexec.PreparationRetryExpected(ctx, tx, s.projectID, s.channel, s.id, now)
+			if err != nil {
+				return f, err
+			}
+			if !expected {
+				continue
+			}
 			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: s.id, severity: "warning", coordinatorOf: s.projectID,
 				detail: fmt.Sprintf("%s PR #%d: automatic %s preparation stopped %s (%s). Its retry is overdue. Check the queue before requesting another review.", s.project, s.pull, channelName(s.channel), ago(now, s.updated), s.reason)})
 			continue

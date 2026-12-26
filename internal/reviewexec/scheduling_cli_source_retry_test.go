@@ -373,3 +373,23 @@ func automaticStopIsNotRetried(t *testing.T, reason string, alerts bool) {
 		t.Fatal("wrong alert for a stop that is not retried", reason, faulty, err)
 	}
 }
+
+func TestPreparationRetryWaitsForHostedChat(t *testing.T) {
+	f := schedulingFixtureWithQueue(t, []int64{2})
+	o := f.enqueue(t, attemptProject, "missed", "hosted", 2, 1)
+	holdAutomaticCLISource(t, f, cliWaitRead(t, f, o.ID), transientCLISourceHold)
+	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("a", 40), "main")
+	now := time.Now().UTC()
+	chatLimitElsewhere(t, f, now.Add(time.Hour))
+	if err := readOnly(t.Context(), f.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, after := range []time.Duration{20 * time.Minute, 61 * time.Minute} {
+			expected, err := PreparationRetryExpected(ctx, tx, attemptProject, "hosted", o.ID, now.Add(after))
+			if err != nil || expected != (after > time.Hour) {
+				t.Fatal("chat cooldown", after, expected, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

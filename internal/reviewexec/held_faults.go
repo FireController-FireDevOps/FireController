@@ -1,8 +1,12 @@
 package reviewexec
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // normalStopReasons are held or failed review stops that are ordinary waits
@@ -126,4 +130,36 @@ func retryOverdueSQL(o, ordinal string) string {
 		delays.WriteString(" WHEN " + strconv.Itoa(i+1) + " THEN " + strconv.FormatFloat(delay.Seconds(), 'f', -1, 64))
 	}
 	return `coalesce(julianday(` + o + `.updated_at)+(CASE ` + ordinal + delays.String() + ` END)/86400.0<julianday(?),0)`
+}
+
+// PreparationRetryExpected checks live holds in the health read transaction
+// after the retry deadline. A superseded PR or a planned wait is not stuck.
+func PreparationRetryExpected(ctx context.Context, tx *sql.Tx, project, channel, id string, now time.Time) (bool, error) {
+	var provider, account string
+	err := tx.QueryRowContext(ctx, `SELECT a.provider,a.account FROM review_operations o
+ JOIN review_execution_attempts a ON a.id=o.attempt_id AND a.operation_id=o.id
+ JOIN review_current_pulls c ON c.project_id=o.project_id AND c.number=o.pull_number
+ JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
+ JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ WHERE o.id=? AND o.project_id=? AND o.channel=? AND v.state='open' AND v.head_sha=o.head_sha
+ AND NOT EXISTS(SELECT 1 FROM review_operation_waits WHERE operation_id=o.id)
+ AND coalesce((SELECT json_extract(d.body,'$.reason') FROM review_selection_decision_history d
+ WHERE d.project_id=o.project_id AND d.channel=o.channel AND d.phase='automatic_plan' AND julianday(d.last_seen_at)>=julianday(o.updated_at)
+ ORDER BY sequence DESC LIMIT 1),'') NOT IN ('provider_restore_hold','source_credential_wait','provider_account_wait','provider_lane_busy','lane_busy')`, id, project, channel).Scan(&provider, &account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := requireReviewDispatch(ctx, tx, project, channel); dispatchHeld(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if channel == "hosted" {
+		until, _, err := hostedCooldownUntil(ctx, tx, project, provider, account, now)
+		return until.IsZero(), err
+	}
+	return true, nil
 }

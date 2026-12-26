@@ -615,6 +615,29 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	exec(`UPDATE review_execution_config SET body_json=json_set(body_json,'$.paused',0) WHERE project_id=?`, f.home)
 	exec(`INSERT INTO review_policy_config VALUES(?,1,'{}','',?)`, f.home, at(time.Hour))
 	exec(`INSERT INTO review_scheduling VALUES(?,1,0,'','','',?,1)`, f.home, at(time.Hour))
+	exec(`INSERT INTO review_execution_attempts(id,operation_id,project_id,provider,account,state,revision,anchor_json,intent,external_id)
+ VALUES('quota-attempt','op-quota',?,'coderabbit','test-account','held',2,'null','','')`, f.home)
+	exec(`UPDATE review_operations SET attempt_id='quota-attempt' WHERE id='op-quota'`)
+	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		scope := core.Scope{ProjectID: f.home, PrincipalID: "service-lifecycle-sync"}
+		var repo int64
+		if err := tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, f.home).Scan(&repo); err != nil {
+			return err
+		}
+		if _, err := reviews.PublishExecutionQueue(ctx, tx, scope, nil, []int64{6}, 0); err != nil {
+			return err
+		}
+		pins, err := reviews.PinSourceMetadata(ctx, tx, f.home, []int64{6})
+		if err != nil {
+			return err
+		}
+		_, err = reviews.PublishSourceStatus(ctx, tx, scope, repo, pins, []reviews.SourceStatus{
+			{Pull: reviews.PullInput{Number: 6, Title: "Retry", State: "open", HeadSHA: strings.Repeat("a", 40), BaseSHA: strings.Repeat("b", 40), BaseRef: "main"}, CIState: "success"},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	exec(`INSERT INTO review_selections VALUES('sel',?,'','','cli',1,1,'',6,'selected','',1,'op-quota',?,?)`, f.home, at(time.Hour), at(time.Hour))
 	expect := func(want bool) {
 		t.Helper()
@@ -634,6 +657,9 @@ func TestFaultStopAlertsOnlyForRealFaults(t *testing.T) {
 	if messages := strings.Join(pending(t, f.store, worker), "\n"); strings.Count(messages, "retry is overdue") != 1 {
 		t.Fatal("expected one coordinator warning", messages)
 	}
+	exec(`UPDATE review_operations SET head_sha=? WHERE id='op-quota'`, strings.Repeat("c", 40))
+	expect(false)
+	exec(`UPDATE review_operations SET head_sha=? WHERE id='op-quota'`, strings.Repeat("a", 40))
 	exec(`UPDATE review_scheduling SET automatic_cli=0`)
 	expect(false)
 	exec(`UPDATE review_scheduling SET automatic_cli=1`)
