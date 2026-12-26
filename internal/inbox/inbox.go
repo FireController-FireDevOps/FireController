@@ -749,9 +749,13 @@ func missing(err error) error {
 }
 
 func preview(body string) (string, bool) {
-	runes := []rune(body)
-	if len(runes) > PreviewRunes {
-		return string(runes[:PreviewRunes]), true
+	// Stop at the first omitted rune and keep only the visible bytes alive.
+	count := 0
+	for offset := range body {
+		if count == PreviewRunes {
+			return strings.Clone(body[:offset]), true
+		}
+		count++
 	}
 	return body, false
 }
