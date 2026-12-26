@@ -21,6 +21,7 @@ class BatchGateTest(unittest.TestCase):
         self.repo.mkdir()
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "MAKEFLAGS": ""}
         self.env.pop("MAKE", None)
+        self.env.pop("GNUMAKEFLAGS", None)
         self.git("init", "-q")
         self.commit("first")
         self.addCleanup(os.chdir, os.getcwd())
@@ -100,6 +101,42 @@ class BatchGateTest(unittest.TestCase):
         self.commit("check-predeploy browser-smoke:\n\t@true\nbuild:\n\t@git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m moved\n", "Makefile")
         with self.assertRaises(SystemExit):
             self.gate(None, "--local")
+        self.assertEqual(self.passed(), [good])
+
+    def test_local_gate_refuses_inherited_make_ignore_errors(self):
+        self.commit("check-predeploy build:\n\t@true\nbrowser-smoke:\n\t@false\n", "Makefile")
+        for name in ("MAKEFLAGS", "GNUMAKEFLAGS"):
+            for flags in ("i", "-i", "ki", "-ki", "-k -i", "--ignore-errors",
+                          "--ign", "--ignore-e", "i -- VAR=ignored",
+                          "--jobserver-auth=3,4 -i"):
+                with self.subTest(name=name, flags=flags):
+                    self.env[name] = flags
+                    # Confirm the actual inherited Make mode would make a
+                    # failing recipe look successful, not just parse a string.
+                    self.assertEqual(subprocess.run(
+                        ["make", "browser-smoke"], env=self.env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
+                    with patch.object(batch_gate.subprocess, "run", wraps=subprocess.run) as run:
+                        code, errors = self.gate(None, "--local")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("ignore-errors mode in " + name, errors)
+                    self.assertFalse(any(call.args[0][0] == "make" for call in run.call_args_list))
+                    self.assertEqual(self.passed(), [])
+                    self.assertFalse((self.home / ".local/state/firecontroller/batch-gate.json").exists())
+            self.env.pop(name, None)
+
+    def test_make_flag_detection_preserves_arguments_and_jobserver(self):
+        for flags in ("k -j2", "--jobserver-auth=3,4", "--jobserver-auth=fifo:/tmp/i",
+                      "-I/tmp/i", "-I -i", "--include-dir=/tmp/i",
+                      "--include-dir -i", "k -- X=i", r"k X=ignore\ -i",
+                      "--eval=x=i", "X=i"):
+            with self.subTest(flags=flags):
+                self.assertFalse(batch_gate.make_ignores_errors(flags))
+
+        good = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
+        self.env["MAKEFLAGS"] = "k -j2 -- X=i"
+        self.env["GNUMAKEFLAGS"] = "--no-print-directory"
+        self.assertEqual(self.gate(None, "--local")[0], 0)
         self.assertEqual(self.passed(), [good])
 
     def test_independent_worktrees_cannot_lose_simultaneous_receipts(self):
