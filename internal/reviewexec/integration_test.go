@@ -252,3 +252,28 @@ func TestIntegrationQueueMembershipAtSelectionAndPush(t *testing.T) {
 		t.Fatalf("tried %v, pushed %v", tried, pushed)
 	}
 }
+
+func TestIntegrationQueueRotatesPastTwoHundredOpenPulls(t *testing.T) {
+	f := queueEnrollmentFixture(t)
+	var queue []int64
+	for n := int64(1); n <= 201; n++ {
+		queue = append(queue, n)
+	}
+	configureQueue(t, f, 0, queue...)
+	admissionSQL(t, f, `UPDATE review_pull_versions SET state='open',base_ref='main',head_sha=printf('%040d',number) WHERE project_id=?`, attemptProject)
+	t.Cleanup(func() { restacks.mu.Lock(); defer restacks.mu.Unlock(); delete(integrations.next, attemptProject) })
+	for i, want := range []int{200, 1, 200} {
+		if err := readOnly(t.Context(), f.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
+			got, err := integrationPulls(ctx, tx, attemptProject, "develop", queue)
+			if err != nil {
+				return err
+			}
+			if len(got) != want || i == 1 && got[0].number != 201 || i == 2 && got[0].number != 1 {
+				t.Fatalf("page %d: %d rows, want %d in queue order", i, len(got), want)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

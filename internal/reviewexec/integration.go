@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -88,7 +89,8 @@ type integrationRecord struct {
 // integrations remembers the latest attempt per PR head, like restacks.
 var integrations = struct {
 	last map[string]integrationRecord
-}{last: map[string]integrationRecord{}}
+	next map[string]int64 // first unvisited position per project
+}{last: map[string]integrationRecord{}, next: map[string]int64{}}
 
 const (
 	integrationRetryAfter = 15 * time.Minute
@@ -136,8 +138,8 @@ func integrationBranch(ctx context.Context, tx *sql.Tx, project string) (string,
 }
 
 type integrationPull struct {
-	number     int64
-	head, base string
+	number int64
+	head   string
 }
 
 // The current snapshot also holds observations retained after unenrollment.
@@ -148,22 +150,43 @@ const integrationEligible = ` FROM review_current_pulls c
  AND c.number IN (SELECT value FROM json_each(?))`
 
 func integrationPulls(ctx context.Context, tx *sql.Tx, project, branch string, queue []int64) ([]integrationPull, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha,v.base_ref`+integrationEligible+` ORDER BY c.position,c.number LIMIT 200`, project, branch, encoded(queue))
+	const limit = 200
+	restacks.mu.Lock()
+	start := integrations.next[project]
+	restacks.mu.Unlock()
+	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha,c.position`+integrationEligible+` AND c.position>=? ORDER BY c.position LIMIT ?`, project, branch, encoded(queue), start, limit+1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []integrationPull
-	for rows.Next() {
+	var next int64
+	for i := 0; rows.Next(); i++ {
 		var p integrationPull
-		if err = rows.Scan(&p.number, &p.head, &p.base); err != nil {
+		var position int64
+		if err = rows.Scan(&p.number, &p.head, &position); err != nil {
 			return nil, err
+		}
+		if i == limit {
+			next = position
+			break
 		}
 		if sha.MatchString(p.head) {
 			out = append(out, p)
 		}
 	}
-	return out, rows.Err()
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	// Move even when every earlier PR is already contained or still busy.
+	restacks.mu.Lock()
+	if next > 0 {
+		integrations.next[project] = next
+	} else {
+		delete(integrations.next, project)
+	}
+	restacks.mu.Unlock()
+	return out, nil
 }
 
 type integrationCandidate struct {
