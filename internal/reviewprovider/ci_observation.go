@@ -82,15 +82,20 @@ func (g *GitHub) observeCIWithAuthorityReuse(ctx context.Context, target CITarge
 		out.StartedAt = started
 	}
 	stage := "authority"
+	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
+	defer cancel()
 	defer func() {
 		out.ObservedAt = time.Now().UTC()
-		recordCIRead(target, stage, err, out.ObservedAt)
+		// The observation may return an explanatory nil-error result after
+		// cancellation. Only a completed read clears a fault streak. Check
+		// before our own deferred cancel; preserve classified provider faults.
+		if err != nil || ctx.Err() == nil {
+			recordCIRead(target, stage, err, out.ObservedAt)
+		}
 		if err != nil {
 			err = &ciCollectionError{stage: stage, cause: err}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
-	defer cancel()
 	if initial == nil {
 		out.Authority, err, reusedAuthority = g.initialRequiredCheckAuthorityWithReuse(ctx, target.Repository, gateRef)
 	} else {

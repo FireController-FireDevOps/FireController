@@ -375,3 +375,83 @@ func TestCIReadFaultsCanceledPreparationDoesNotInventMemberCompletion(t *testing
 		}
 	}
 }
+
+// An account-level refusal stops the whole preparation; only the member whose
+// actual provider reply caused the stop contributes to the reader fault streak.
+func TestCIReadFaultsPreparedAccountFailureOriginRecordedOnce(t *testing.T) {
+	for _, origin := range []int{0, 1} {
+		t.Run(fmt.Sprint(origin), func(t *testing.T) {
+			tracker := isolatedCIReadTracker(t)
+			g, targets, _ := fullCountCohortFixtureHook(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.HasSuffix(r.URL.Path, fmt.Sprintf("/pulls/%d", 7+origin)) {
+					w.WriteHeader(http.StatusForbidden)
+					return true
+				}
+				return false
+			})
+			peer := targets[1-origin]
+			tracker.record(peer, "candidate", invalidResponse(false, http.StatusOK), time.Now())
+			peerBefore, _ := trackedCIRead(t, tracker, peer)
+			for round := 1; round <= CIReadFaultStreak; round++ {
+				c, err := g.NewCIGateCohort(t.Context(), targets, "main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = c.PrepareBatched(t.Context())
+				c.Close()
+				if _, ok := err.(*CIBatchAccountFailure); !ok || c.batched != nil {
+					t.Fatalf("account refusal did not discard preparation: %v", err)
+				}
+				streak, ok := trackedCIRead(t, tracker, targets[origin])
+				if !ok || streak.count != round || streak.cause != "ci_provider_unauthorized" {
+					t.Fatalf("origin should be recorded once per preparation: %+v present=%v", streak, ok)
+				}
+				if after, ok := trackedCIRead(t, tracker, peer); !ok || after != peerBefore {
+					t.Fatalf("untouched peer's fault changed: %+v present=%v", after, ok)
+				}
+			}
+			faults, _ := tracker.faults(time.Now())
+			if len(faults) != 1 || faults[0].Cause != "ci_provider_unauthorized" || faults[0].Pulls != 1 {
+				t.Fatalf("wrong aggregated reader fault: %+v", faults)
+			}
+		})
+	}
+}
+
+// A caller can cancel after the authority read but before the collector
+// returns its capacity explanation. Inject the already selected authority at
+// this boundary to make that cancellation ordering deterministic.
+func TestCIReadFaultsOrdinaryCanceledCapacityKeepsStreak(t *testing.T) {
+	tracker := isolatedCIReadTracker(t)
+	target := ciObservationTarget()
+	authority := RequiredCheckAuthority{Repository: target.Repository, Branch: target.BaseRef, State: "complete", ObservedAt: time.Now(), Checks: make([]RequiredCheck, 129)}
+	for i := range authority.Checks {
+		authority.Checks[i] = RequiredCheck{Context: fmt.Sprintf("check-%03d", i), AppID: 10}
+	}
+	g := malformedAuthorityForFaultTest(t)
+	for range CIReadFaultStreak {
+		if _, err := g.ObserveCIGate(t.Context(), target, target.BaseRef); err == nil {
+			t.Fatal("expected genuine ordinary authority fault")
+		}
+	}
+	before, ok := trackedCIRead(t, tracker, target)
+	if !ok || before.count != CIReadFaultStreak {
+		t.Fatalf("ordinary fault streak missing: %+v present=%v", before, ok)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out, err := g.observeCIWithInitialAuthority(ctx, target, target.BaseRef, &authority, authority.ObservedAt)
+	if err != nil || out.State != "unproven" || out.Reason != "ci_required_context_capacity" {
+		t.Fatalf("unexpected canceled capacity result: %+v error=%v", out, err)
+	}
+	if after, ok := trackedCIRead(t, tracker, target); !ok || after != before {
+		t.Fatalf("canceled capacity result erased genuine fault: %+v present=%v", after, ok)
+	}
+	out, err = g.observeCIWithInitialAuthority(t.Context(), target, target.BaseRef, &authority, authority.ObservedAt)
+	if err != nil || out.Reason != "ci_required_context_capacity" {
+		t.Fatalf("unexpected completed capacity result: %+v error=%v", out, err)
+	}
+	if after, ok := trackedCIRead(t, tracker, target); ok {
+		t.Fatalf("completed nil-error result did not clear fault: %+v", after)
+	}
+}
