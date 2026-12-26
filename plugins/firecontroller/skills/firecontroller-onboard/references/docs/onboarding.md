@@ -6,7 +6,7 @@
 
 The project must be a repository that already exists on GitHub, because FireController checks it there. A public one needs no GitHub login. For a private one, start `fcd` with `--github-token-file PATH`, a private file holding a GitHub token that can read it.
 
-With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/425ada3d987163484e8fb0f45aee68a242893564/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
+With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/2cabaa953a57549e58c07173ceb1f65634fb68a1/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
 
 ```sh
 umask 077
@@ -100,7 +100,7 @@ These steps are optional and separate from registration. Each owner document has
 
   Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
 
-- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/425ada3d987163484e8fb0f45aee68a242893564/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
+- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/2cabaa953a57549e58c07173ceb1f65634fb68a1/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
 
@@ -166,7 +166,7 @@ Ask whether the project needs a shareable anonymous view. Private is the default
 
 ### MCP wait configuration
 
-The packaged MCP tools run message and result waits for at most 180 seconds (longer requests are shortened and say so in `wait_capped`); the CLI supports up to 900. Configure each selected Codex MCP server with `tool_timeout_sec = 210` to accommodate that range, including identity and response headroom. Reconnect the affected host connection after installing a new client or changing its configuration; changing the launcher alone does not replace an existing process. See [agent transport and host proof](records/agent-client.md#installed-codex-host-long-wait-proof) and [message waiting](message-wait.md) for the verified boundaries.
+The packaged MCP tools run message and result waits for at most 90 seconds (longer requests are shortened and say so in `wait_capped`); the CLI supports up to 900. Configure each selected Codex MCP server with `tool_timeout_sec = 120`: a tool call ends within 110 seconds, including its identity check and response. Reconnect the affected host connection after installing a new client or changing its configuration; changing the launcher alone does not replace an existing process. See [agent transport and host proof](records/agent-client.md#installed-codex-host-long-wait-proof) and [message waiting](message-wait.md) for the verified boundaries.
 
 ## Proof records
 
