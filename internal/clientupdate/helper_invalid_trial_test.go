@@ -37,7 +37,7 @@ func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 			if err := i.ConfirmHelper(revisionB); err == nil {
 				t.Fatal("confirmed malformed trial")
 			}
-			if err := i.installHelper(release, revisionC); err == nil {
+			if _, err := i.installHelper(release, revisionC, false); err == nil {
 				t.Fatal("replaced helper with uncertain trial")
 			}
 			if i.HelperRevision() != revisionB || binaryRevision(i.previousHelper()) != revisionA {

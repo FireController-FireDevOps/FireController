@@ -76,7 +76,7 @@ func TestHelperRetryAfterInterruptedTransitionKeepsSettledRollback(t *testing.T)
 	if err := writeFile(filepath.Join(release, "bin", "fc-wake"), []byte(newRelease(revisionC).programs["fc-wake"]), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := i.installHelper(release, revisionC); err != nil {
+	if _, err := i.installHelper(release, revisionC, false); err != nil {
 		t.Fatal(err)
 	}
 	if i.HelperRevision() != revisionC || binaryRevision(i.previousHelper()) != revisionA {
@@ -108,7 +108,7 @@ func TestHelperConfirmationAfterInterruptedTransitionSettlesInstalledRevision(t 
 	if err := writeFile(filepath.Join(release, "bin", "fc-wake"), []byte(newRelease(revisionC).programs["fc-wake"]), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := i.installHelper(release, revisionC); err != nil {
+	if _, err := i.installHelper(release, revisionC, false); err != nil {
 		t.Fatal(err)
 	}
 	if binaryRevision(i.previousHelper()) != revisionB {

@@ -67,7 +67,7 @@ Running programs keep the files they opened. An open chat uses its old `fcmcp` u
 
 The running `fc-wake` notices its new file and continues as that program in the same process. It first waits until it is not delivering a wake, starting or archiving a chat, or sending a report. Waiting wakes keep their saved position in the event stream, so the new helper picks them up.
 
-The new helper stays on trial until it has run for two minutes and connected to the service. If it starts more than three times without getting there, the previous helper is put back and the failure is reported. `fc` and `fcmcp` stay on the new release.
+The new helper stays on trial until it has run for two minutes and connected to the service. If it starts more than three times without getting there, the helper records the failed starts before putting the previous helper back. The next update check reports the failure. A rollback can proceed while an updater contacts the service. The updater preserves any newer rollback failure and checks again before automatically installing a helper. `fc` and `fcmcp` stay on the new release.
 
 ## When an update fails
 

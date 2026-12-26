@@ -55,6 +55,7 @@ type State struct {
 	CheckedAt time.Time `json:"checked_at"`
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 	Failure   *Failure  `json:"failure,omitempty"`
+	Rollbacks uint64    `json:"helper_rollbacks,omitempty"`
 }
 
 func (i Installation) bindingPath() string { return filepath.Join(i.Root, "auto-update.json") }
@@ -70,7 +71,25 @@ func (i Installation) readState() State {
 	return state
 }
 
-func (i Installation) writeState(state State) error { return writeJSON(i.statePath(), state) }
+// Only the updater writes the check and update times. While it holds
+// .update.lock across service calls, a starting helper may still roll back.
+// Merge that newer failure under the short helper lock, even if it is a
+// repeat of the same revision and reason.
+func (i Installation) writeState(state State) error {
+	unlock, err := i.lockHelper()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if current := i.readState(); current.Rollbacks != state.Rollbacks {
+		state.Rollbacks, state.Failure = current.Rollbacks, current.Failure
+	}
+	return writeJSON(i.statePath(), state)
+}
+
+func (s State) exhausted(revision string) bool {
+	return s.Failure != nil && s.Failure.Revision == revision && s.Failure.Attempts >= maxAttempts
+}
 
 // AutoUpdate returns the followed profile, or nil when updates are off.
 func (i Installation) AutoUpdate() (*Binding, error) {
@@ -160,7 +179,8 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 		if err != nil {
 			return Result{}, err
 		}
-		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, func(_ context.Context, path string) error {
+		state := i.readState()
+		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, false, func(_ context.Context, path string) error {
 			if digest, err := fileDigest(bundle.Archive); err != nil {
 				return err
 			} else if digest != bundle.SHA256 {
@@ -169,7 +189,6 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 			return copyProgram(bundle.Archive, path)
 		})
 		if err == nil {
-			state := i.readState()
 			state.UpdatedAt = time.Now()
 			// A manual install remedies failure of this revision, not a
 			// different revision the service may still offer.
@@ -274,10 +293,10 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if !ok {
 		return Result{State: "none_offered", SourceRevision: i.Current()}, nil
 	}
-	if automatic && state.Failure != nil && state.Failure.Revision == manifest.SourceRevision && state.Failure.Attempts >= maxAttempts {
+	if automatic && i.readState().exhausted(manifest.SourceRevision) {
 		return Result{State: "unchanged", SourceRevision: i.Current()}, nil
 	}
-	result, err := i.move(ctx, manifest.SourceRevision, &binding, false, func(ctx context.Context, path string) error {
+	result, err := i.move(ctx, manifest.SourceRevision, &binding, false, automatic, func(ctx context.Context, path string) error {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
@@ -320,7 +339,7 @@ func outage(ctx context.Context, err error) bool {
 }
 
 // move makes revision the selected release. fetch writes its archive.
-func (i Installation) move(ctx context.Context, revision string, binding *Binding, deferPrune bool, fetch func(context.Context, string) error) (Result, error) {
+func (i Installation) move(ctx context.Context, revision string, binding *Binding, deferPrune, automatic bool, fetch func(context.Context, string) error) (Result, error) {
 	previous := i.Current()
 	helper := i.HelperRevision()
 	if previous == revision && (helper == "" || helper == revision) {
@@ -378,10 +397,13 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 	}
 	result := Result{State: "updated", SourceRevision: revision, PreviousRevision: previous}
 	if helper != "" && helper != revision {
-		if err := i.installHelper(release, revision); err != nil {
+		installed, err := i.installHelper(release, revision, automatic)
+		if err != nil {
 			return result, fmt.Errorf("fc and fcmcp moved, fc-wake did not: %w", err)
 		}
-		result.WakeHelper = "restarting"
+		if installed {
+			result.WakeHelper = "restarting"
+		}
 	}
 	if err := i.linkFctl(); err != nil {
 		log.Printf("client update: fctl not linked: %v", err)

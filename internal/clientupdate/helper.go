@@ -81,25 +81,29 @@ func (i Installation) activeHelperTrial() (helperTrial, bool, error) {
 // installHelper puts the release's fc-wake where the running helper started
 // from. The running one keeps its own open file, sees the change and moves over
 // when it has no wake or launch in hand.
-func (i Installation) installHelper(release, revision string) error {
+func (i Installation) installHelper(release, revision string, automatic bool) (bool, error) {
 	unlock, err := i.lockHelper()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
+	// A rollback may have happened during the download or trial.
+	if automatic && i.readState().exhausted(revision) {
+		return false, nil
+	}
 	open, unproven, err := i.activeHelperTrial()
 	if err != nil {
-		return err // Unknown trial status cannot authorize replacing the settled rollback.
+		return false, err // Unknown trial status cannot authorize replacing the settled rollback.
 	}
 	if !unproven {
 		// Only a helper that settled is worth going back to.
 		if err := copyProgram(i.helper(), i.previousHelper()); err != nil {
-			return err
+			return false, err
 		}
 	}
 	next := i.helper() + ".new"
 	if err := copyProgram(filepath.Join(release, "bin", "fc-wake"), next); err != nil {
-		return err
+		return false, err
 	}
 	// Publish both possible active trials before replacing the binary.
 	// A crash on either side of the rename leaves recoverable bookkeeping.
@@ -108,9 +112,10 @@ func (i Installation) installHelper(release, revision string) error {
 		trial.BeforeRevision, trial.BeforeStarts = open.Revision, open.Starts
 	}
 	if err := writeJSON(i.helperTrialPath(), trial); err != nil {
-		return err
+		return false, err
 	}
-	return os.Rename(next, i.helper())
+	err = os.Rename(next, i.helper())
+	return err == nil, err
 }
 
 func copyProgram(from, to string) error {
@@ -144,6 +149,10 @@ func copyProgram(from, to string) error {
 // It returns true after putting the previous helper back because this one kept
 // stopping; the caller then runs the installed file instead.
 func (i Installation) StartHelper(revision string) (restored bool, err error) {
+	return i.startHelper(revision, os.Rename)
+}
+
+func (i Installation) startHelper(revision string, rename func(string, string) error) (bool, error) {
 	unlock, err := i.lockHelper()
 	if err != nil {
 		return false, err
@@ -163,12 +172,18 @@ func (i Installation) StartHelper(revision string) (restored bool, err error) {
 	if trial.Starts <= helperStarts {
 		return false, writeJSON(i.helperTrialPath(), trial)
 	}
-	if err := os.Rename(i.previousHelper(), i.helper()); err != nil {
-		return false, fmt.Errorf("the previous fc-wake could not be put back: %w", err)
-	}
+	// Record the failed starts before the old helper takes over. It cannot
+	// infer the failure from a trial for another revision. We already hold
+	// .helper.lock and never wait for an updater's service requests.
 	state := i.readState()
-	state.Failure = &Failure{Revision: revision, Attempts: maxAttempts, Reason: fmt.Sprintf("the new fc-wake stopped %d times without settling; the previous one is back", helperStarts)}
-	return true, errors.Join(i.writeState(state), os.Remove(i.helperTrialPath()))
+	state.Rollbacks++
+	state.Failure = &Failure{Revision: revision, Attempts: maxAttempts, Reason: fmt.Sprintf("the new fc-wake stopped %d times without settling", helperStarts)}
+	recordErr := writeJSON(i.statePath(), state)
+	// A bookkeeping error must not strand the broken helper.
+	if err := rename(i.previousHelper(), i.helper()); err != nil {
+		return false, errors.Join(recordErr, fmt.Errorf("the previous fc-wake could not be put back: %w", err))
+	}
+	return true, errors.Join(recordErr, os.Remove(i.helperTrialPath()))
 }
 
 // ConfirmHelper ends the trial of a helper that runs and reaches the service.
