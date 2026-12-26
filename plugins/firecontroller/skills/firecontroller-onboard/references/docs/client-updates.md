@@ -43,7 +43,7 @@ Each machine has its own installation, choice and state, so repeat this on each 
    ~/.local/bin/fctl --profile NAME clients auto-update on
    ```
 
-3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/2cabaa953a57549e58c07173ceb1f65634fb68a1/tools/wake/README.md) then updates with the rest.
+3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/ad18752aef0f198c3b3dde1cafd0815af217dddc/tools/wake/README.md) then updates with the rest.
 
 Automatic updates are off until a machine's user switches them on. Switching them on lets the followed service replace these programs, so follow only a service you trust. `fctl clients auto-update off` stops them.
 
@@ -67,7 +67,7 @@ Running programs keep the files they opened. An open chat uses its old `fcmcp` u
 
 The running `fc-wake` notices its new file and continues as that program in the same process. It first waits until it is not delivering a wake, starting or archiving a chat, or sending a report. Waiting wakes keep their saved position in the event stream, so the new helper picks them up.
 
-The new helper stays on trial until it has run for two minutes and connected to the service. If it starts more than three times without getting there, the previous helper is put back and the failure is reported. `fc` and `fcmcp` stay on the new release.
+The new helper stays on trial until it has run for two minutes and connected to the service. If it starts more than three times without getting there, the helper records the failed starts before putting the previous helper back. The next update check reports the failure. A rollback can proceed while an updater contacts the service. The updater preserves any newer rollback failure and checks again before automatically installing a helper. `fc` and `fcmcp` stay on the new release.
 
 ## When an update fails
 

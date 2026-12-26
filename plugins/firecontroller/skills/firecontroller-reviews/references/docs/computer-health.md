@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/2cabaa953a57549e58c07173ceb1f65634fb68a1/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/ad18752aef0f198c3b3dde1cafd0815af217dddc/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
 
 Stall counts:
 
