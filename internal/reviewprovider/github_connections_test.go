@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -110,11 +111,15 @@ func TestGitHubReusedConnectionDoesNotRetryUncertainMutation(t *testing.T) {
 	if _, err = g.Repository(t.Context(), 1); err != nil {
 		t.Fatal(err)
 	}
+	var reused atomic.Bool
+	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { reused.Store(info.Reused) },
+	})
 	var output any
-	err = g.requestJSON(t.Context(), http.MethodPost, "/mutation", nil, []byte(`{"body":"test"}`), http.StatusCreated, &output)
+	err = g.requestJSON(ctx, http.MethodPost, "/mutation", nil, []byte(`{"body":"test"}`), http.StatusCreated, &output)
 	var failure *Error
-	if !errors.As(err, &failure) || !failure.OutcomeUnknown || mutations.Load() != 1 {
-		t.Fatal("reused connection retried mutation or lost uncertainty", mutations.Load(), err)
+	if !reused.Load() || !errors.As(err, &failure) || !failure.OutcomeUnknown || mutations.Load() != 1 {
+		t.Fatal("mutation did not use warmed connection, retried, or lost uncertainty", reused.Load(), mutations.Load(), err)
 	}
 }
 
