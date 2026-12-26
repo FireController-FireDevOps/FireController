@@ -840,6 +840,13 @@ func (c *Client) serviceWaitError(data []byte, status int, historyRead, historyP
 			}
 		}
 	}
+	// The caller still distinguishes mutations: a 5xx write response retains
+	// uncertain-outcome recovery with the exact original key. Read overload
+	// is temporary, not an access refusal, and never starts another read.
+	if status == http.StatusServiceUnavailable && result.Code == "overloaded" {
+		result.Message = "The controller temporarily could not complete this request."
+		result.Action = "Retry this same read after a short delay, retaining its resource ID. Report persistent failures with request_id."
+	}
 	if result.Code == "overloaded" || result.Code == "storage_unavailable" {
 		if details, ok := result.Details.(map[string]any); ok {
 			switch details["reason"] {

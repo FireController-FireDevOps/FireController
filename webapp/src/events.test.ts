@@ -402,4 +402,61 @@ describe('replacement of only the retired cookie transport', () => {
     owner.abort(); third.abort();
     await watch;
   });
+  it('does not deliver a page when validation retires its transport', async () => {
+    const owner = new AbortController(), first = new AbortController();
+    const cursors: string[] = [];
+    const events = vi.fn();
+    const source = makeSource({
+      openStream: async (_worker, cursor, _limit, signal) => {
+        cursors.push(cursor);
+        return cursors.length === 1
+          ? {...controlledStream(frame, first.signal, false), signal: first.signal}
+          : controlledStream('', signal, false);
+      },
+      validatePage: (value): value is MessageEventPage => {
+        first.abort(new ApiError('stream_retired', 'old transport'));
+        return typeof value === 'object' && value !== null && 'items' in value && 'cursor' in value;
+      },
+    });
+    const watch = runMessageWatch(source, workerId, {}, callbacks({events}), owner.signal);
+    try {
+      await flushMicrotasks();
+      expect(events).not.toHaveBeenCalled();
+      expect(cursors).toEqual(['snapshot_cursor', 'snapshot_cursor']);
+    } finally {
+      owner.abort();
+      await watch;
+    }
+  });
+
+  it('keeps a successful callback cursor when retirement happens during delivery', async () => {
+    const owner = new AbortController(), first = new AbortController();
+    let complete!: () => void;
+    const delivery = new Promise<void>(resolve => { complete = resolve; });
+    const cursors: string[] = [];
+    const source = makeSource({
+      openStream: async (_worker, cursor, _limit, signal) => {
+        cursors.push(cursor);
+        return cursors.length === 1
+          ? {...controlledStream(frame + frame, first.signal, false), signal: first.signal}
+          : controlledStream('', signal, false);
+      },
+    });
+    const events = vi.fn(() => delivery);
+    const watch = runMessageWatch(source, workerId, {}, callbacks({events}), owner.signal);
+    try {
+      await flushMicrotasks();
+      expect(events).toHaveBeenCalledTimes(1);
+      first.abort(new ApiError('stream_retired', 'old transport'));
+      complete();
+      await flushMicrotasks();
+      expect(events).toHaveBeenCalledTimes(1);
+      expect(cursors).toEqual(['snapshot_cursor', 'processed_cursor']);
+    } finally {
+      owner.abort();
+      complete();
+      await watch;
+    }
+  });
+
 });

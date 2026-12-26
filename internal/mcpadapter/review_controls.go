@@ -2,6 +2,7 @@ package mcpadapter
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
@@ -113,7 +114,14 @@ func reviewControlArguments(name string, data json.RawMessage) (arguments, error
 		var in struct {
 			ID string `json:"refresh_id"`
 		}
-		if strictjson.Decode(data, &in) != nil || client.ValidateReviewSourceRefreshID(in.ID) != nil {
+		if strictjson.Decode(data, &in) != nil {
+			return args, invalidArguments()
+		}
+		if err := client.ValidateReviewSourceRefreshID(in.ID); err != nil {
+			var field *client.Error
+			if errors.As(err, &field) {
+				return args, &Diagnostic{Code: "invalid_arguments", Message: field.Message, Action: field.Action, Details: field.Details}
+			}
 			return args, invalidArguments()
 		}
 		args.id = in.ID

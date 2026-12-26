@@ -189,5 +189,8 @@ it('does not dispatch an activity that becomes hidden before the request starts'
   visible = false;
   await pending;
   expect(renew).not.toHaveBeenCalled();
+  visible = true;
+  await owner.activity();
+  expect(renew).toHaveBeenCalledTimes(1);
   owner.stop();
 });

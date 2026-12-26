@@ -47,6 +47,7 @@ type options struct {
 }
 
 type invocation struct {
+	argumentDiagnostic     *diagnostic
 	roles                  *rolesInvocation
 	roleRead               *string
 	search                 *client.SearchOptions
@@ -119,6 +120,9 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
 	call, ok := parseInvocation(args)
 	if !ok {
+		if call.argumentDiagnostic != nil {
+			return reportDetails(stderr, ExitUsage, *call.argumentDiagnostic)
+		}
 		if call.mutation != nil && call.mutation.argumentDiagnostic != nil {
 			return reportDetails(stderr, ExitUsage, *call.mutation.argumentDiagnostic)
 		}
