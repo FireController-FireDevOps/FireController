@@ -10,10 +10,10 @@ import (
 )
 
 // Required-CI reads that fail because of FireController's own reader (a reply
-// it refuses) or its access are faults an operator must fix. Every reader in
-// this process records its outcome here, and instance health groups the PRs
-// still failing by cause, so one broken reader is one alert however many PRs
-// it hits. Normal waits, deadlines and GitHub's own refusals are not recorded.
+// it refuses) or its access are faults an operator must fix. The required-CI
+// and merge-gate observers record their outcomes here. This slice retains
+// grouped diagnostics for later instance-health integration; it does not yet
+// publish alerts. Normal waits, deadlines and GitHub's own refusals are not recorded.
 const (
 	// CIReadFaultStreak is how many reads of one PR in a row must fail with
 	// the same cause. A single failed read that recovers stays quiet.

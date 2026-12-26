@@ -218,6 +218,29 @@ class MachineLockTest(unittest.TestCase):
                 self.assertNotIn(b"must not enter", out)
                 self.assertFalse(Path(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]).with_suffix(".lock.json").exists())
 
+    def test_killed_holder_gets_a_separate_termination_deadline(self):
+        runner = Path(self.dir.name) / 'runner'
+        waiting = Path(self.dir.name) / 'waiting'
+        waiting.write_text('1234')
+        holder = mock.Mock(returncode=-9)
+        states = iter(('S', 'S', 'Z', 'Z'))
+        original_read = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path == Path('/proc/1234/stat'):
+                return '1234 (fixture) ' + next(states)
+            return original_read(path, *args, **kwargs)
+
+        # Readiness used the first ten seconds. Its deadline must not limit
+        # the newly killed holder's runner termination check.
+        with mock.patch.object(subprocess, 'Popen', return_value=holder), \
+             mock.patch.object(Path, 'read_text', read), \
+             mock.patch.object(time, 'monotonic', side_effect=[0, 10.1, 10.2, 10.3]), \
+             mock.patch.object(time, 'sleep'):
+            self.check_killed_holder_releases_turn(runner, 'inert fixture')
+        holder.kill.assert_called_once()
+        holder.wait.assert_called_once_with(timeout=5)
+
     def check_killed_holder_releases_turn(self, runner, held):
         waiting = Path(self.dir.name) / "waiting"
         runner.write_text(f'#!/bin/sh\necho $$ > "{waiting}.new"\nmv "{waiting}.new" "{waiting}"\nexec sleep 20\n')
@@ -229,7 +252,9 @@ class MachineLockTest(unittest.TestCase):
         self.assertTrue(waiting.exists(), "runner did not report its PID")
         queued = Path("/proc") / waiting.read_text().strip()
         holder.kill()
-        holder.wait()
+        holder.wait(timeout=5)
+        deadline = time.monotonic() + 10
+
         def still_running():
             try:
                 return (queued / "stat").read_text().split(") ", 1)[1].split()[0] != "Z"

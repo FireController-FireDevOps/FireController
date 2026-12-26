@@ -114,7 +114,10 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 	if readErr != nil {
 		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 	}
-	final = g.provenPreviousBase(ctx, final)
+	final, readErr = g.provenPreviousBase(ctx, final)
+	if readErr != nil {
+		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
+	}
 	if sameCICandidate(*o.Candidate, final) && mainJobCandidateAllowed(o, final, target) {
 		exactComparison := matchesCITarget(final, target)
 		for i := range rows {

@@ -168,12 +168,13 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 			result.State, result.Reason = entry.State, "ci_required_checks_"+entry.State
 		}
 	}
-	if !retainedCrossRun && result.State == "satisfied" {
-		// Preserve definite failures or pending checks. Only an otherwise
-		// positive assessment can mistake overlapping evidence for proof.
+	if !retainedCrossRun {
+		// Preserve definite failures or pending checks individually. A separate
+		// pending or failed requirement must not leave another check's
+		// overlapping rerun evidence classified as satisfied.
 		for i := range result.Checks {
 			entry := &result.Checks[i]
-			if entry.CheckRunID == 0 {
+			if entry.State != "satisfied" || entry.CheckRunID == 0 {
 				continue
 			}
 			// Bind the witness to the proven app and workflow of this exact
@@ -181,7 +182,9 @@ func assessRequiredCIWithPolicy(authority RequiredCheckAuthority, inventory CIRe
 			for _, check := range facts.checks[entry.Context] {
 				if check.ID == entry.CheckRunID && facts.lateRerunWorkflows[facts.suites[check.SuiteID].WorkflowID] {
 					entry.State, entry.Reason = "unproven", "ci_later_rerun_unproven"
-					result.State, result.Reason = "unproven", "ci_required_checks_unproven"
+					if ciAssessmentRank(entry.State) > ciAssessmentRank(result.State) {
+						result.State, result.Reason = entry.State, "ci_required_checks_"+entry.State
+					}
 					break
 				}
 			}
@@ -403,7 +406,7 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 	if hasStatus {
 		out.StatusID = status.ID
 		statusState, reason := "unproven", "ci_status_origin_unproven"
-		if !retainedStatusOrigin || required.AppID == 0 || appStatus {
+		if !retainedStatusOrigin || required.AppID == 0 {
 			// A same-name status is a separate barrier, never App identity.
 			switch status.State {
 			case "success":

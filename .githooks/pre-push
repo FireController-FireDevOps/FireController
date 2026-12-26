@@ -8,9 +8,9 @@ export GIT_NO_REPLACE_OBJECTS=1
 zero=0000000000000000000000000000000000000000
 status=0
 
-# Multi-ref stack publication cannot have every pinned source at HEAD.
-# Materialize each other commit privately and run the same checker on its
-# exact files; do not change the caller's checkout or skip any ref.
+# Materialize each pinned commit privately and run the same checker on its
+# exact files and formatter configuration, including ordinary HEAD pushes.
+# Do not change the caller's checkout or skip any ref.
 check_isolated_commit() (
     commit=$1
     base=$2
@@ -48,14 +48,14 @@ check_isolated_commit() (
                 ln -s "$source_root/$dep" "$dep" || exit 1
             fi
         done
-        PRE_PUSH_COMMITTED=1 "$source_root/tools/ci/pre-push-check.sh" "$base"
+        PRE_PUSH_COMMITTED=1 PRE_PUSH_CHECKOUT_ONLY= "$source_root/tools/ci/pre-push-check.sh" "$base"
     )
 )
 
 while read -r local_ref local_sha remote_ref remote_sha; do
     [[ "$local_sha" == "$zero" ]] && continue # a delete pushes no files
-    # Checks must read the exact pinned commit's files. A normal source at
-    # HEAD uses the caller's checkout; stack heads can use a private one.
+    # Checks must read the exact pinned commit's files and configuration.
+    # Stack heads use private checkouts and HEAD keeps its cleanliness guard.
     # Git gives the tag object ID for annotated tags, not the commit ID.
     # Peel both endpoints to commits; non-commit objects cannot be vouched for.
     if ! local_commit=$(git rev-parse --verify "$local_sha^{commit}" 2>/dev/null); then
@@ -86,10 +86,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
             continue
         fi
     fi
-    if [[ "$checked_out" == "$local_commit" ]]; then
-        PRE_PUSH_COMMITTED=1 tools/ci/pre-push-check.sh "$base" || status=1
-    else
-        check_isolated_commit "$local_commit" "$base" || status=1
+    if [[ "$checked_out" == "$local_commit" ]] &&
+        ! PRE_PUSH_COMMITTED=1 PRE_PUSH_CHECKOUT_ONLY=1 tools/ci/pre-push-check.sh "$base"; then
+        status=1
+        continue
     fi
+    check_isolated_commit "$local_commit" "$base" || status=1
 done
 exit $status

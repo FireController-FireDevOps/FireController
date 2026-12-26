@@ -1,8 +1,10 @@
 package reviewprovider
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -118,8 +120,8 @@ func TestPreviousBaseProofRejectsEqualTreesWithDifferentThreeWayInputs(t *testin
 	if err != nil || same {
 		t.Fatalf("unexpected comparison result %v, %v; facts=%+v", same, err, facts)
 	}
-	got := g.provenPreviousBase(t.Context(), c)
-	if got.State != "unproven" || got.Reason != "ci_merge_base_mismatch" || got.MergeBaseMismatch == nil || got.MergeSHA != "" || reads.Load() != 2 {
+	got, err := g.provenPreviousBase(t.Context(), c)
+	if err != nil || got.State != "unproven" || got.Reason != "ci_merge_base_mismatch" || got.MergeBaseMismatch == nil || got.MergeSHA != "" || reads.Load() != 2 {
 		t.Fatalf("old test merge was credited: %+v reads=%d", got, reads.Load())
 	}
 }
@@ -151,5 +153,137 @@ func TestPreparedPreviousBaseProofPreservesAccountBackoff(t *testing.T) {
 	var original *Error
 	if !errors.As(err, &stopped) || !errors.As(err, &original) || original.Status != http.StatusTooManyRequests || original.RetryAfterSeconds != 120 || !refused.Load() || after.Load() != 0 || batch.batched != nil {
 		t.Fatal("lost original provider refusal or continued reads", err, original, refused.Load(), after.Load(), batch.batched)
+	}
+}
+
+func TestPreviousBaseProofReportsCancellationInCollectors(t *testing.T) {
+	for _, collector := range []string{"ordinary", "cohort", "batched"} {
+		for _, final := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s_final_%t", collector, final), func(t *testing.T) {
+				sameMergeContents.Lock()
+				clear(sameMergeContents.known)
+				sameMergeContents.Unlock()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var branches, compares atomic.Int32
+				var cancelled atomic.Bool
+				var after atomic.Int32
+				newLive := strings.Repeat("7", 40)
+				g, targets, _ := fullCountCohortFixtureHook(t, "same_merge_content", func(w http.ResponseWriter, r *http.Request) bool {
+					if cancelled.Load() {
+						after.Add(1)
+					}
+					if r.URL.Path == candidateBranchPath && final && branches.Add(1) > 2 {
+						_ = json.NewEncoder(w).Encode(map[string]any{"name": "main", "commit": map[string]any{"sha": newLive}})
+						return true
+					}
+					if path, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/repo/compare/"); ok {
+						n := compares.Add(1)
+						if !final || n > 2 {
+							cancelled.Store(true)
+							cancel()
+							<-r.Context().Done()
+							return true
+						}
+						base, _, _ := strings.Cut(path, "...")
+						_ = json.NewEncoder(w).Encode(map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+							"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
+							"merge_base_commit": map[string]any{"sha": base}})
+						return true
+					}
+					return false
+				})
+				var o CIObservation
+				var err error
+				if collector == "ordinary" {
+					o, err = g.ObserveRequiredCI(ctx, targets[0])
+				} else {
+					var rows []ciObservationCohortResult
+					if collector == "cohort" {
+						rows, err = g.observeCIGateSourceCohort(ctx, targets[:1], "main")
+					} else {
+						rows, err = g.observeCIGateBatchedCohort(ctx, targets[:1], "main")
+					}
+					if err == nil && len(rows) == 1 {
+						o, err = rows[0].Observation, rows[0].Err
+					}
+				}
+				stage := "candidate"
+				if final {
+					stage = "candidate_recheck"
+				}
+				if !cancelled.Load() || !errors.Is(err, context.Canceled) || CICollectionStage(err) != stage ||
+					o.State != "unproven" || after.Load() != 0 {
+					t.Fatalf("cancellation lost or further requests: state=%s reason=%s err=%v stage=%q compares=%d branches=%d after=%d", o.State, o.Reason, err, CICollectionStage(err), compares.Load(), branches.Load(), after.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestPreviousBaseProofCancelledContextCannotUseWarmCache(t *testing.T) {
+	c := CICandidate{State: "unproven", Reason: "ci_merge_base_mismatch", Repository: "owner/repo", HeadSHA: candidateHead,
+		MergeBaseMismatch: &CIMergeBaseMismatch{LiveBaseSHA: candidateBase, MergeSHA: candidateMerge, MergeBaseParentSHA: sameContentParent}}
+	key := c.Repository + "\x00" + sameContentParent + "\x00" + candidateBase + "\x00" + candidateHead
+	sameMergeContents.Lock()
+	sameMergeContents.known[key] = true
+	sameMergeContents.Unlock()
+	t.Cleanup(func() {
+		sameMergeContents.Lock()
+		delete(sameMergeContents.known, key)
+		sameMergeContents.Unlock()
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	g := &GitHub{}
+	if same, err := g.SameMergeContent(ctx, c); same || !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled compare used warm cache", same, err)
+	}
+	if got, err := g.provenPreviousBase(ctx, c); got.State != "unproven" || !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled candidate became verified", got, err)
+	}
+}
+
+func TestPreviousBaseCountProofCancellationIsNotCached(t *testing.T) {
+	sameMergeContents.Lock()
+	clear(sameMergeContents.known)
+	sameMergeContents.Unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	var stop atomic.Bool
+	stop.Store(true)
+	g, targets, _ := fullCountCohortFixtureHook(t, "same_merge_content", func(w http.ResponseWriter, r *http.Request) bool {
+		path, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/repo/compare/")
+		if !ok {
+			return false
+		}
+		calls.Add(1)
+		base, head, _ := strings.Cut(path, "...")
+		status, ahead, behind := "ahead", 9, 0
+		if base == candidateBase && head == candidateHead {
+			status, behind = "diverged", 1
+		}
+		if base == sameContentParent && head == candidateBase {
+			if stop.Load() {
+				cancel()
+				<-r.Context().Done()
+				return true
+			}
+			ahead = 1
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "ahead_by": ahead, "behind_by": behind,
+			"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": strings.Repeat("1", 40)}}},
+			"merge_base_commit": map[string]any{"sha": sameContentParent}})
+		return true
+	})
+	c := CICandidate{State: "unproven", Reason: "ci_merge_base_mismatch", MergeState: "unproven", Repository: targets[0].Repository, RepositoryID: targets[0].RepositoryID,
+		PullNumber: targets[0].PullNumber, HeadSHA: candidateHead, BaseSHA: candidateBase, MergeBaseMismatch: &CIMergeBaseMismatch{PRBaseSHA: candidateBase, LiveBaseSHA: candidateBase, MergeSHA: candidateMerge, MergeBaseParentSHA: sameContentParent}}
+	if got, err := g.provenPreviousBase(ctx, c); got.State != "unproven" || !errors.Is(err, context.Canceled) || calls.Load() != 3 {
+		t.Fatal("count proof swallowed cancellation", got, err, calls.Load())
+	}
+	stop.Store(false)
+	if got, err := g.provenPreviousBase(t.Context(), c); got.State != "complete" || err != nil || calls.Load() != 6 {
+		t.Fatal("cancelled proof polluted immutable cache", got, err, calls.Load())
 	}
 }

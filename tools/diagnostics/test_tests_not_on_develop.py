@@ -24,14 +24,16 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         subprocess.run(["git", *identity, *args], cwd=self.root, env=self.env, check=True)
 
     def commit(self, name, body):
-        (self.root / name).write_text(body)
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
         self.git("add", name)
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", name)
 
-    def run_script(self, *args):
+    def run_script(self, *args, cwd=None):
         return subprocess.run(
             [sys.executable, str(SCRIPT), *args],
-            cwd=self.root, env=self.env, capture_output=True, text=True,
+            cwd=self.root if cwd is None else cwd, env=self.env, capture_output=True, text=True,
         )
 
     def test_lists_only_what_each_slice_adds(self):
@@ -119,6 +121,30 @@ class TestsNotOnDevelopTest(unittest.TestCase):
                          "HEAD: 2 tests, 2 not on develop\n"
                          "  exact JS title\n"
                          "  test_exact_python_name\n")
+
+    def test_git_grep_position_configuration_cannot_change_test_names(self):
+        self.git("config", "grep.lineNumber", "true")
+        self.git("config", "grep.column", "true")
+        self.commit("position_test.go", "func TestExactPosition(t *testing.T) {}\n")
+        self.commit("test_position.py", "def test_exact_position(): pass\n")
+        self.commit("position.test.ts", "it('exact position title', () => {})\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n"
+                         "  TestExactPosition\n  exact position title\n  test_exact_position\n")
+
+    def test_invocation_from_nested_directory_still_scans_entire_ref(self):
+        self.commit("root_test.go", "func TestRoot(t *testing.T) {}\n")
+        self.commit("internal/feature/deep_test.go", "func TestNested(t *testing.T) {}\n")
+        self.commit("webapp/src/feature.test.tsx", "it('outside tools tree', () => {})\n")
+        self.commit("tools/other/test_feature.py", "def test_other_tool(): pass\n")
+        self.commit("tools/diagnostics/test_local.py", "def test_here(): pass\n")
+        expected = "HEAD: 5 tests, 5 not on develop\n  TestNested\n  TestRoot\n  outside tools tree\n  test_here\n  test_other_tool\n"
+        for cwd in (self.root, self.root / "tools/diagnostics"):
+            with self.subTest(cwd=cwd):
+                result = self.run_script("origin/main", "HEAD", cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
 
     def test_unknown_ref_fails(self):
         self.assertNotEqual(self.run_script("no-such-ref").returncode, 0)

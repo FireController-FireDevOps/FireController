@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,8 +12,8 @@ import (
 
 // 23 Dec 2026, #228: GitHub kept a test merge on the stack parent after the PR
 // moved onto main, whose merge commit had the same tree. The API can prove
-// content equivalence only when its best merge bases are unambiguous endpoints;
-// returning the same interior merge base cannot exclude criss-cross history.
+// content equivalence from same-direction unique endpoints or a bounded
+// count proof; the reported interior merge base alone cannot exclude criss-cross history.
 func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 	head, old, live, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	tree, mergeBase := strings.Repeat("e", 40), strings.Repeat("f", 40)
@@ -80,6 +81,89 @@ func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 	verified.State, verified.Reason, verified.MergeSHA = "complete", "", merge
 	if got, err := g.SameMergeContent(t.Context(), verified); err != nil || got {
 		t.Fatal(got, err)
+	}
+}
+
+func TestSameMergeContentProvesUniqueCommonAncestorWithCounts(t *testing.T) {
+	head, old, live, common := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	tree := strings.Repeat("e", 40)
+	merge := strings.Repeat("f", 40)
+	compare := func(base, mb, status string, ahead, behind int64) map[string]any {
+		return map[string]any{"status": status, "ahead_by": ahead, "behind_by": behind,
+			"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": tree}}},
+			"merge_base_commit": map[string]any{"sha": mb}}
+	}
+	for _, tc := range []struct {
+		name          string
+		retarget      bool
+		mutate        func(map[string]map[string]any)
+		want, wantErr bool
+		reads         int
+	}{
+		{"exact #228 retarget", true, nil, true, false, 3},
+		{"both bases beyond fork", false, nil, true, false, 4},
+		{"second common ancestor", false, func(f map[string]map[string]any) { f[common+"..."+old]["ahead_by"] = int64(3) }, false, false, 3},
+		{"other base has extra common ancestor", false, func(f map[string]map[string]any) { f[common+"..."+live]["ahead_by"] = int64(5) }, false, false, 4},
+		{"different head-only counts", false, func(f map[string]map[string]any) { f[live+"..."+head]["ahead_by"] = int64(8) }, false, false, 2},
+		{"different reported merge base", false, func(f map[string]map[string]any) {
+			f[live+"..."+head]["merge_base_commit"] = map[string]any{"sha": old}
+		}, false, false, 2},
+		{"different trees", false, func(f map[string]map[string]any) {
+			f[live+"..."+head]["base_commit"] = map[string]any{"sha": live, "commit": map[string]any{"tree": map[string]any{"sha": live}}}
+		}, false, false, 2},
+		{"not an ancestor", false, func(f map[string]map[string]any) { f[common+"..."+old]["behind_by"] = int64(1) }, false, false, 3},
+		{"wrong proof base SHA", false, func(f map[string]map[string]any) {
+			f[common+"..."+old]["base_commit"] = map[string]any{"sha": old, "commit": map[string]any{"tree": map[string]any{"sha": tree}}}
+		}, false, true, 3},
+		{"missing count", false, func(f map[string]map[string]any) { delete(f[common+"..."+old], "ahead_by") }, false, true, 3},
+		{"malformed count", false, func(f map[string]map[string]any) { f[common+"..."+old]["ahead_by"] = "2" }, false, true, 3},
+		{"negative count", false, func(f map[string]map[string]any) { f[common+"..."+old]["ahead_by"] = int64(-1) }, false, true, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sameMergeContents.Lock()
+			clear(sameMergeContents.known)
+			sameMergeContents.Unlock()
+			facts := map[string]map[string]any{
+				old + "..." + head:    compare(old, common, "diverged", 9, 2),
+				live + "..." + head:   compare(live, common, "diverged", 9, 4),
+				common + "..." + old:  compare(common, common, "ahead", 2, 0),
+				common + "..." + live: compare(common, common, "ahead", 4, 0),
+			}
+			if tc.retarget {
+				// Actual #228 facts: old parent equals M, new main adds
+				// only its merge commit, neither contributes new shared history.
+				facts[old+"..."+head] = compare(old, old, "ahead", 9, 0)
+				facts[live+"..."+head] = compare(live, old, "diverged", 9, 1)
+				facts[old+"..."+live] = compare(old, old, "ahead", 1, 0)
+			}
+			if tc.mutate != nil {
+				tc.mutate(facts)
+			}
+			reads := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reads++
+				key := strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/compare/")
+				if facts[key] == nil || r.URL.Query().Get("per_page") != "1" {
+					t.Error("unexpected proof request", r.URL.RequestURI())
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(facts[key])
+			}))
+			defer s.Close()
+			g := testGitHub(s, "synthetic-secret")
+			c := CICandidate{State: "unproven", Reason: "ci_merge_base_mismatch", MergeState: "unproven", Repository: "owner/repo", RepositoryID: 5, PullNumber: 228, HeadSHA: head, BaseSHA: live, BaseRef: "main",
+				MergeBaseMismatch: &CIMergeBaseMismatch{PRBaseSHA: live, LiveBaseSHA: live, MergeSHA: merge, MergeBaseParentSHA: old}}
+			got, err := g.SameMergeContent(t.Context(), c)
+			if got != tc.want || (err != nil) != tc.wantErr || reads != tc.reads {
+				t.Fatalf("same=%v err=%v reads=%d want %v/%v/%d", got, err, reads, tc.want, tc.wantErr, tc.reads)
+			}
+			if !tc.wantErr {
+				if got, err := g.SameMergeContent(t.Context(), c); got != tc.want || err != nil || reads != tc.reads {
+					t.Fatalf("exact proof did not use stable comparison cache: %v %v %d", got, err, reads)
+				}
+			}
+		})
 	}
 }
 

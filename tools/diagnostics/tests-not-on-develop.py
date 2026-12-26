@@ -85,7 +85,8 @@ def js_name(line):
     return title[1:end] if end is not None and end > 1 else None
 
 
-FILES = ("*_test.go", "*.py", "*.test.ts", "*.test.tsx")
+# Pathspecs are rooted at the selected repository, not the caller's cwd.
+FILES = tuple(":(top,glob)**/" + pattern for pattern in ("*_test.go", "*.py", "*.test.ts", "*.test.tsx"))
 
 
 def git(*args, allowed=(0,)):
@@ -98,7 +99,7 @@ def git(*args, allowed=(0,)):
 def names(ref):
     git("rev-parse", "--verify", "--quiet", ref + "^{commit}")
     # git grep exits 1 when nothing matches.
-    output = git("grep", "--no-color", "-hE", PATTERN, ref, "--", *FILES, allowed=(0, 1))
+    output = git("grep", "--no-color", "--no-line-number", "--no-column", "-hE", PATTERN, ref, "--", *FILES, allowed=(0, 1))
     found = set()
     for line in output.splitlines():
         match = NAME.search(line)

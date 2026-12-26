@@ -250,9 +250,15 @@ class TempPlacement:
         self.shm, self.min_free, self.cap = shm, min_free, cap
         self.dir = None
         if enabled and os.environ.get("CI") != "true" and shm.is_dir() and os.access(shm, os.W_OK):
-            clean_stale_runs(shm)
-            if not (os.statvfs(shm).f_flag & os.ST_NOEXEC) and self.free() >= min_free:
-                self.dir = Path(tempfile.mkdtemp(prefix=f"{SHM_PREFIX}{os.getpid()}-", dir=shm))
+            try:
+                clean_stale_runs(shm)
+                if not (os.statvfs(shm).f_flag & os.ST_NOEXEC) and self.free() >= min_free:
+                    self.dir = Path(tempfile.mkdtemp(prefix=f"{SHM_PREFIX}{os.getpid()}-", dir=shm))
+            except OSError:
+                # Optional tmpfs placement can fail despite the byte check
+                # (inode/quota exhaustion, mount or permission changes).
+                # Keep the inherited disk temp environment in that case.
+                self.dir = None
 
     def free(self):
         stats = os.statvfs(self.shm)
