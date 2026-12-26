@@ -138,6 +138,58 @@ func TestObserveMergeGateCIDiscardsOwnContextOnBothReads(t *testing.T) {
 	}
 }
 
+// Only the configured marker is self-generated. A distinct gate may
+// legitimately require the ordinary gate context as an independent status.
+func TestObserveMergeGateCICustomMarkerKeepsOrdinaryGateStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, final, want string
+		reads                    int64
+	}{
+		{"merge failure cannot fall back to head success", "failure", "failure", "failed", 1},
+		{"stable merge success is rechecked", "success", "success", "satisfied", 2},
+		{"merge status changes before publication", "success", "failure", "unproven", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCIObservationFixture(t, "fallback")
+			var mergeReads, headReads atomic.Int64
+			mergePath := "/repos/owner/repo/commits/" + candidateMerge + "/statuses"
+			headPath := "/repos/owner/repo/commits/" + candidateHead + "/statuses"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case mergePath:
+					call := mergeReads.Add(1)
+					required := ciStatusFixture(91)
+					required["context"], required["state"] = MergeGateContext, tc.first
+					if call > 1 {
+						required["state"] = tc.final
+					}
+					own := ciStatusFixture(100 + call)
+					own["context"], own["state"] = strings.ToUpper(testMergeGateContext), "failure"
+					// Moving configured self markers must not affect the
+					// independent required status, even during recheck.
+					_ = json.NewEncoder(w).Encode([]map[string]any{own, required})
+				case headPath:
+					headReads.Add(1)
+					status := ciStatusFixture(90)
+					status["context"], status["state"] = MergeGateContext, "success"
+					_ = json.NewEncoder(w).Encode([]map[string]any{status})
+				default:
+					f.serve(w, r)
+				}
+			}))
+			defer server.Close()
+			g := testGitHub(server, "synthetic-ci-observation-token")
+			got, err := g.ObserveMergeGateCI(t.Context(), ciObservationTarget(), "main", []RequiredCheck{{Context: MergeGateContext, AppID: 0}}, testMergeGateContext, false)
+			if err != nil || got.State != tc.want || got.Selection != "test_merge" || got.SelectedCommitSHA != candidateMerge || headReads.Load() != 0 || mergeReads.Load() != tc.reads {
+				t.Fatalf("state=%s reason=%s selection=%s head reads=%d merge reads=%d err=%v", got.State, got.Reason, got.Selection, headReads.Load(), mergeReads.Load(), err)
+			}
+			if got.Results == nil || len(got.Results.Statuses) != 1 || got.Results.Statuses[0].Context != MergeGateContext {
+				t.Fatal("distinct configured native status was erased", got.Results)
+			}
+		})
+	}
+}
+
 func TestObserveMergeGateCIRejectsEmptyOrRecursiveRequirementsBeforeHTTP(t *testing.T) {
 	f := newCIObservationFixture(t, "merge")
 	for _, checks := range [][]RequiredCheck{

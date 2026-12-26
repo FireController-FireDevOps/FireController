@@ -15,6 +15,17 @@ import (
 )
 
 func TestPreviousBaseProofRejectsEqualTreesWithDifferentThreeWayInputs(t *testing.T) {
+	// The process-wide comparison cache intentionally survives adapter
+	// instances. Identical fixture commits recur with -count and must not
+	// inherit an earlier test's comparison rather than exercise both reads.
+	resetComparisonCache := func() {
+		sameMergeContents.Lock()
+		clear(sameMergeContents.known)
+		sameMergeContents.Unlock()
+	}
+	resetComparisonCache()
+	t.Cleanup(resetComparisonCache)
+
 	dir := t.TempDir()
 	git := func(args ...string) string {
 		t.Helper()
@@ -25,7 +36,10 @@ func TestPreviousBaseProofRejectsEqualTreesWithDifferentThreeWayInputs(t *testin
 				cmd.Env = append(cmd.Env, env)
 			}
 		}
-		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		// Force identical object IDs across repeats independently of wall
+		// clock timing, so -count=2 always exercises cache isolation.
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v: %s", args, err, out)
