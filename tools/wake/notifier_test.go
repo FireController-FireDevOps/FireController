@@ -433,3 +433,48 @@ func TestInboxReminderCoalescesAndStopsOnAcknowledgment(t *testing.T) {
 		t.Fatalf("acknowledgment did not cancel reminder: wait=%v sends=%d", wait, sends)
 	}
 }
+
+func TestLocalWakeWaitsForPauseState(t *testing.T) {
+	id := "worker_" + strings.Repeat("b", 32)
+	workerPath := "/api/v1/projects/project/workers/" + id
+	var checks atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/instance":
+			_ = json.NewEncoder(w).Encode(map[string]string{"instance_id": "instance"})
+		case workerPath + "/pause":
+			if checks.Add(1) == 1 {
+				http.Error(w, "temporarily unavailable", http.StatusBadGateway)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(client.WorkerPause{WorkerID: id, Paused: true, Revision: 1})
+		default:
+			t.Errorf("continued delivery without a confirmed unpaused worker: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("synthetic-wake-test-credential"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := client.New(t.Context(), profile.Binding{
+		Context:        profile.Context{Profile: "test", ServerURL: server.URL, InstanceID: "instance", ProjectID: "project", WorkerID: id},
+		CredentialFile: token,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	worker := &Worker{Name: "local", key: "instance/project/" + id}
+	worker.client.Store(c)
+	n := newNotifier(&Config{}, worker, nil)
+	n.signal(1, 0)
+	if n.fire(t.Context()) <= 0 || !n.outstanding() {
+		t.Fatal("unreadable pause lost the pending wake")
+	}
+	if n.fire(t.Context()) != 0 || n.outstanding() {
+		t.Fatal("confirmed pause did not suppress the wake")
+	}
+}

@@ -238,7 +238,11 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 		readCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		pause, pauseErr := c.WorkerPause(readCtx)
-		if pauseErr == nil && pause.Paused {
+		if pauseErr != nil {
+			log.Printf("worker %s: pause state unreadable, wake held: %v", w.name(), describe(pauseErr))
+			return routineWakeRecheck
+		}
+		if pause.Paused {
 			log.Printf("worker %s: paused, wake skipped", w.name())
 			n.finish(n.take(), false)
 			return 0
@@ -261,10 +265,6 @@ func (n *notifier) fire(ctx context.Context) time.Duration {
 			}
 		}
 		if location.Kind == "routine" {
-			if pauseErr != nil {
-				log.Printf("worker %s: pause state unreadable, routine wake held: %v", w.name(), describe(pauseErr))
-				return routineWakeRecheck
-			}
 			setting, err := c.Setting(readCtx, settingsmodel.RoutineWakeIntervalPrefix+c.Identity().WorkerID)
 			if err != nil {
 				log.Printf("worker %s: routine wake interval unreadable, wake held: %v", w.name(), describe(err))
