@@ -231,10 +231,10 @@ def with_dependents(selected, graphs):
     return selected
 
 
-def import_graph(go, packages):
-    """Each package's imports, including its test imports."""
+def import_graph(go, packages, race=False):
+    """Each package's imports, including test imports in the selected build mode."""
     template = "{{.ImportPath}}{{range .Imports}} {{.}}{{end}}{{range .TestImports}} {{.}}{{end}}{{range .XTestImports}} {{.}}{{end}}"
-    output = subprocess.run([go, "list", "-f", template, *packages],
+    output = subprocess.run([go, "list", *(["-race"] if race else []), "-f", template, *packages],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     return {fields[0]: set(fields[1:]) for fields in map(str.split, output.splitlines()) if fields}
 
@@ -620,7 +620,7 @@ def main():
     packages = go_packages(go, args.packages.split(), race=args.race)
     if args.changed_since:
         changed = changed_packages(go, packages, args.changed_since)
-        selected = with_dependents(changed, (import_graph(go, packages),)) if changed else set()
+        selected = with_dependents(changed, (import_graph(go, packages, race=args.race),)) if changed else set()
         packages = [p for p in packages if p in selected]
         if not packages:
             print("No Go packages changed since " + args.changed_since)
