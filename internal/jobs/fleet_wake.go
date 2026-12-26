@@ -90,11 +90,26 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				return core.Fail("not_found", "The worker was not found in this project.", 404)
 			}
 		}
-		// Select only safe metadata, never messages, callback addresses or secrets.
-		rows, err := tx.QueryContext(ctx, `WITH recent AS MATERIALIZED (
+		// Count the same bounded suffix in the project/sequence index. Only
+		// managers see the total. Readers count just the ready rows below.
+		if manager {
+			var n int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM (
+ SELECT sequence FROM events WHERE project_id=? ORDER BY sequence DESC LIMIT ?)`, scope.ProjectID, fleetWakeScanLimit+1).Scan(&n); err != nil {
+				return err
+			}
+			result.EventsScanned = min(n, fleetWakeScanLimit)
+			result.ScanLimited = n > fleetWakeScanLimit
+		}
+		// Apply visibility after the suffix limit, before parsing recipients
+		// and joining worker state. A quiet worker cannot extend the scan.
+		rows, err := tx.QueryContext(ctx, `WITH recent AS (
+ SELECT sequence,event_type,resource_id,created_at,revision,payload_json
+ FROM events WHERE project_id=? ORDER BY sequence DESC LIMIT ?),
+ attention AS MATERIALIZED (
  SELECT sequence,event_type,resource_id,created_at,revision,
  json_extract(payload_json,'$.recipient_worker_id') AS recipient,json_extract(payload_json,'$.sender_worker_id') AS sender
- FROM events WHERE project_id=? ORDER BY sequence DESC LIMIT ?)
+ FROM recent WHERE event_type='job.ready' OR (? AND event_type='message.sent'))
  SELECT e.event_type,e.resource_id,e.created_at,
  coalesce(e.recipient,''),coalesce(e.sender,''),
  coalesce(w.name,''),coalesce(l.kind,''),coalesce(l.host,''),coalesce(l.target,''),coalesce(p.paused,0),r.worker_id IS NOT NULL,
@@ -103,7 +118,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  coalesce(j.status,''),coalesce(j.worker_id,''),
  coalesce(m.origin_kind,''),coalesce(a.kind,''),coalesce(a.operation_id,''),coalesce(a.evidence_id,''),coalesce(a.pull_number,0),coalesce(cf.kind,''),coalesce(cf.branch,''),coalesce(cf.pull_number,0),
  (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
- FROM recent e
+ FROM attention e
  LEFT JOIN workers w ON w.project_id=? AND w.id=e.recipient
  LEFT JOIN worker_wake_locations l ON l.project_id=w.project_id AND l.worker_id=w.id
  LEFT JOIN worker_pause_state p ON p.project_id=w.project_id AND p.worker_id=w.id
@@ -112,14 +127,13 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  LEFT JOIN inbox_messages m ON m.project_id=w.project_id AND m.id=e.resource_id AND e.event_type='message.sent'
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
  LEFT JOIN inbox_branch_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
- ORDER BY e.sequence DESC`, scope.ProjectID, fleetWakeScanLimit+1, scope.ProjectID, scope.ProjectID)
+ ORDER BY e.sequence DESC`, scope.ProjectID, fleetWakeScanLimit, manager, scope.ProjectID, scope.ProjectID)
 		if err != nil {
 			return err
 		}
 		type groupKey struct{ worker, cause, source, sourceWorker, relatedKind, related string }
 		groups := map[groupKey]*fleetWakeItem{}
 		hasEvents := map[string]bool{}
-		scanned := 0
 		for rows.Next() {
 			var item fleetWakeItem
 			var jobStatus, jobWorker, noticeKind, operation, evidence string
@@ -130,21 +144,15 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				rows.Close()
 				return err
 			}
-			if scanned == fleetWakeScanLimit {
-				result.ScanLimited = manager
-				break
+			if !manager {
+				result.EventsScanned++
 			}
-			scanned++
-			if !manager && item.Cause != "job.ready" {
-				continue
-			}
-			result.EventsScanned++
 			at, err := time.Parse(time.RFC3339Nano, item.FirstAt)
 			if err != nil {
 				rows.Close()
 				return core.Fail("storage_unavailable", "Stored event time is unavailable.", 500)
 			}
-			if at.Before(since) || at.After(now) || !audible || item.WorkerID == "" || item.WorkerName == "" || worker != "" && item.WorkerID != worker || item.Cause != "message.sent" && item.Cause != "job.ready" {
+			if at.Before(since) || at.After(now) || !audible || item.WorkerID == "" || item.WorkerName == "" || worker != "" && item.WorkerID != worker {
 				continue
 			}
 			item.Flags = []string{}
