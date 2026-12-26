@@ -14,6 +14,13 @@ func (g *GitHub) collectCIBody(ctx context.Context, candidate CICandidate, out *
 }
 
 func (g *GitHub) collectCIBodyWithResults(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string, read ciInventoryReader) error {
+	return g.collectCIBodyWithGateContext(ctx, candidate, out, stage, read, MergeGateContext)
+}
+
+// The ordinary observer excludes its fixed self status when deciding whether
+// the merge has native results. A configured merge gate instead excludes only
+// its own marker, already filtered from the supplied inventories.
+func (g *GitHub) collectCIBodyWithGateContext(ctx context.Context, candidate CICandidate, out *CIObservation, stage *string, read ciInventoryReader, gateContext string) error {
 	target := out.Target
 	if len(out.Authority.Checks) == 0 {
 		// Absence is proven by complete authority, not fabricated result facts.
@@ -34,7 +41,9 @@ func (g *GitHub) collectCIBodyWithResults(ctx context.Context, candidate CICandi
 			out.TestMergeResults = &merge
 			// The merge gate posts its own status on the test merge; that is not
 			// CI, and alone it must not move the read off the head's results.
-			if len(merge.Checks) != 0 || slices.ContainsFunc(merge.Statuses, notMergeGateStatus) {
+			if len(merge.Checks) != 0 || slices.ContainsFunc(merge.Statuses, func(status CICommitStatus) bool {
+				return !strings.EqualFold(status.Context, gateContext)
+			}) {
 				out.SelectedCommitSHA, out.Selection, out.Results = candidate.MergeSHA, "test_merge", &merge
 			}
 		}
@@ -101,6 +110,9 @@ func (g *GitHub) finishCIProof(ctx context.Context, gateRef string, candidate CI
 	}
 	*stage = "candidate_recheck"
 	finalCandidate, err := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, commits)
+	if err == nil {
+		finalCandidate, err = g.provenPreviousBase(ctx, finalCandidate)
+	}
 	if err != nil || !sameCICandidate(candidate, finalCandidate) || !matchesCITarget(finalCandidate, target) && !NonstrictHeadCICandidate(finalCandidate, target, out.Authority) {
 		return err
 	}
@@ -167,6 +179,17 @@ func (g *GitHub) collectRelevantAttempts(ctx context.Context, repository, sha st
 	for i, run := range runs {
 		// Only seed an exact attempt from this complete fresh head inventory.
 		// The mandatory final direct run read rejects stale or moved identity.
+		var discovered *ActionsHeadRun
+		matches := 0
+		for j := range actions.Runs {
+			if actions.Runs[j].CheckSuiteID == run.CheckSuiteID {
+				matches++
+				discovered = &actions.Runs[j]
+			}
+		}
+		if matches != 1 {
+			discovered = nil
+		}
 		slots <- struct{}{}
 		if ctx.Err() != nil {
 			<-slots
@@ -177,7 +200,7 @@ func (g *GitHub) collectRelevantAttempts(ctx context.Context, repository, sha st
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			attempt, err := g.CurrentActionsAttempt(ctx, repository, sha, run.CheckSuiteID)
+			attempt, err := g.collectActionsAttempt(ctx, repository, sha, run.CheckSuiteID, discovered, true)
 			attempts[i] = attempt
 			if err != nil {
 				failMu.Lock()

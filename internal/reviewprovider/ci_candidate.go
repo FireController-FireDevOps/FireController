@@ -3,9 +3,6 @@ package reviewprovider
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -95,121 +92,14 @@ func sameCIBool(a, b *bool) bool { return a == nil && b == nil || a != nil && b 
 // assumed; both parents must bind to the head and a stable live branch tip.
 // https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request
 // https://docs.github.com/en/rest/git/commits#get-a-commit-object
-func (g *GitHub) PullCICandidate(ctx context.Context, repository string, repositoryID, number int64, expectedHead string) (result CICandidate, err error) {
-	if ctx == nil || !validRepositorySelector(repository) || repositoryID <= 0 || !validPullNumber(number) || !lowerCISHA(expectedHead) {
-		return CICandidate{}, invalidSelector()
-	}
-	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
-		return CICandidate{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	defer func() { result.ObservedAt = time.Now().UTC() }()
-	result = CICandidate{State: "unproven", Reason: "ci_target_changed", Repository: repository, RepositoryID: repositoryID, PullNumber: number, HeadSHA: expectedHead}
-	budget := &actionsBudget{}
-	path := "/repos/" + repository + "/pulls/" + strconv.FormatInt(number, 10)
-	var first githubCIPull
-	if _, err = g.actionsRead(ctx, path, nil, budget, &first); err != nil {
-		return result, err
-	}
-	if !validCIPull(first, number) {
-		return result, invalidResponse(false, http.StatusOK)
-	}
-	if first.Pull.Base.Repo.ID != repositoryID || !strings.EqualFold(first.Pull.Base.Repo.FullName, repository) || first.Pull.State != "open" || first.Pull.Merged || first.Pull.Head.SHA != expectedHead {
-		return result, nil
-	}
-	result.Repository = first.Pull.Base.Repo.FullName
-	result.BaseSHA, result.BaseRef = first.Pull.Base.SHA, first.Pull.Base.Ref
-	result.Reason, result.MergeState = "ci_merge_pending", "pending"
-	mergeVerified := false
-	mergeBaseParent := ""
-	var mismatch *CIMergeBaseMismatch
-	if first.Mergeable != nil {
-		if !*first.Mergeable {
-			result.MergeState, result.Reason = "conflicting", ""
-		} else {
-			if first.MergeCommitSHA == nil || *first.MergeCommitSHA == first.Pull.Head.SHA || *first.MergeCommitSHA == first.Pull.Base.SHA {
-				return result, invalidResponse(false, http.StatusOK)
-			}
-			result.MergeState, result.Reason = "unproven", "ci_merge_identity_unproven"
-			branchPath := "/repos/" + repository + "/branches/" + url.PathEscape(first.Pull.Base.Ref)
-			readBranch := func() (githubCIBranch, bool, error) {
-				var branch githubCIBranch
-				if _, readErr := g.actionsRead(ctx, branchPath, nil, budget, &branch); readErr != nil {
-					var missing *Error
-					if errors.As(readErr, &missing) && missing.Code == "provider_not_found" && missing.Status == http.StatusNotFound {
-						return branch, false, nil
-					}
-					return branch, false, readErr
-				}
-				if !lowerCISHA(branch.Commit.SHA) {
-					return branch, false, invalidResponse(false, http.StatusOK)
-				}
-				return branch, branch.Name == first.Pull.Base.Ref, nil
-			}
-			before, branchMatches, branchErr := readBranch()
-			if branchErr != nil {
-				return result, branchErr
-			}
-			if !branchMatches {
-				return result, nil
-			}
-			var merge githubCIMerge
-			if _, err = g.actionsRead(ctx, "/repos/"+repository+"/git/commits/"+*first.MergeCommitSHA, nil, budget, &merge); err != nil {
-				return result, err
-			}
-			if !lowerCISHA(merge.SHA) {
-				return result, invalidResponse(false, http.StatusOK)
-			}
-			for _, parent := range merge.Parents {
-				if !lowerCISHA(parent.SHA) {
-					return result, invalidResponse(false, http.StatusOK)
-				}
-			}
-			after, branchMatches, branchErr := readBranch()
-			if branchErr != nil {
-				return result, branchErr
-			}
-			mergeBaseParent = before.Commit.SHA
-			mergeVerified = branchMatches && after.Commit.SHA == before.Commit.SHA && merge.SHA == *first.MergeCommitSHA && len(merge.Parents) == 2 && merge.Parents[0].SHA != merge.Parents[1].SHA && ((merge.Parents[0].SHA == mergeBaseParent && merge.Parents[1].SHA == first.Pull.Head.SHA) || (merge.Parents[1].SHA == mergeBaseParent && merge.Parents[0].SHA == first.Pull.Head.SHA))
-			result.MergeState, result.Reason = "unproven", "ci_merge_identity_unproven"
-			if !mergeVerified && branchMatches && after.Commit.SHA == before.Commit.SHA && merge.SHA == *first.MergeCommitSHA && len(merge.Parents) == 2 && merge.Parents[0].SHA != merge.Parents[1].SHA && (merge.Parents[0].SHA == first.Pull.Head.SHA || merge.Parents[1].SHA == first.Pull.Head.SHA) {
-				// The head and merge object are attributable, but their other
-				// parent differs from the independently observed live base tip.
-				// Matching the cached PR base.sha is not sufficient proof.
-				result.Reason = "ci_merge_base_mismatch"
-				parent := merge.Parents[0].SHA
-				if parent == first.Pull.Head.SHA {
-					parent = merge.Parents[1].SHA
-				}
-				mismatch = &CIMergeBaseMismatch{PRBaseSHA: first.Pull.Base.SHA, LiveBaseSHA: before.Commit.SHA, MergeSHA: merge.SHA, MergeBaseParentSHA: parent}
-			}
-		}
-	}
-	var final githubCIPull
-	if _, err = g.actionsRead(ctx, path, nil, budget, &final); err != nil {
-		return result, err
-	}
-	if !validCIPull(final, number) {
-		return result, invalidResponse(false, http.StatusOK)
-	}
-	if !sameCIPull(first, final) {
-		result.Reason = "ci_candidate_changed"
-		return result, nil
-	}
-	if ctx.Err() != nil {
-		return result, providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)
-	}
-	if mergeVerified {
-		result.State, result.Reason, result.MergeState, result.MergeSHA, result.MergeBaseParentSHA = "complete", "", "verified", *first.MergeCommitSHA, mergeBaseParent
-	} else if result.MergeState == "conflicting" {
-		result.State = "complete"
-	} else if result.Reason == "ci_merge_base_mismatch" {
-		result.MergeBaseMismatch = mismatch
-	}
-	return result, nil
+func (g *GitHub) PullCICandidate(ctx context.Context, repository string, repositoryID, number int64, expectedHead string) (CICandidate, error) {
+	return g.pullCICandidate(ctx, repository, repositoryID, number, expectedHead, nil)
 }
 
+// commits opts a collection into exact immutable object reuse. It is confined
+// to one observation and repository. A nil map preserves the ordinary fresh
+// comparison contract, including when an opt-in cohort warmed mergeObjects.
+// PR and live-base brackets remain fresh in both paths.
 func (g *GitHub) pullCICandidate(ctx context.Context, repository string, repositoryID, number int64, expectedHead string, commits map[string]githubCIMerge) (result CICandidate, err error) {
 	if ctx == nil || !validRepositorySelector(repository) || repositoryID <= 0 || !validPullNumber(number) || !lowerCISHA(expectedHead) {
 		return CICandidate{}, invalidSelector()
@@ -224,7 +114,22 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 	budget := &actionsBudget{}
 	path := "/repos/" + repository + "/pulls/" + strconv.FormatInt(number, 10)
 	var first githubCIPull
-	_, readErr := g.actionsRead(ctx, path, nil, budget, &first)
+	var readErr error
+	if ctx.Err() != nil {
+		// Shared reads must not turn an already-canceled request into an
+		// ordinary identity mismatch or consume another caller's one-use proof.
+		readErr = providerTransportError(ctx, nil, false)
+	} else if data, ok := g.takePullRead(ctx, path); ok {
+		budget.bytes += len(data)
+		if budget.bytes > githubMaxAggregate || decodeProviderJSON(data, &first) != nil {
+			readErr = invalidResponse(false, 200)
+		}
+		if ctx.Err() != nil {
+			readErr = providerTransportError(ctx, nil, false)
+		}
+	} else {
+		_, readErr = g.actionsRead(ctx, path, nil, budget, &first)
+	}
 	p.acceptFirst(first, readErr)
 	if p.phase == ciCandidateBefore {
 		branch, matches, readErr := g.readCICandidateBranch(ctx, repository, p.first.Pull.Base.Ref, budget)
@@ -232,7 +137,7 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 	}
 	if p.phase == ciCandidateObject {
 		merge, reused := commits[*p.first.MergeCommitSHA]
-		if !reused {
+		if !reused && commits != nil {
 			merge, reused = g.mergeObjects.get(repository, *p.first.MergeCommitSHA)
 		}
 		fetched := !reused
@@ -241,7 +146,7 @@ func (g *GitHub) pullCICandidate(ctx context.Context, repository string, reposit
 			_, readErr = g.actionsRead(ctx, "/repos/"+repository+"/git/commits/"+*p.first.MergeCommitSHA, nil, budget, &merge)
 		}
 		p.acceptObject(merge, readErr, commits)
-		if fetched && readErr == nil && p.phase == ciCandidateAfter && merge.SHA == *p.first.MergeCommitSHA {
+		if commits != nil && fetched && readErr == nil && p.phase == ciCandidateAfter && merge.SHA == *p.first.MergeCommitSHA {
 			g.mergeObjects.put(repository, merge)
 		}
 	}

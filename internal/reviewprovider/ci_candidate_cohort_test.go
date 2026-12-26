@@ -102,7 +102,7 @@ func TestCICandidateCohortSameFacts(t *testing.T) {
 				}
 				targets[i-1] = CITarget{Repository: "owner/repo", RepositoryID: 20, PullNumber: int64(i), HeadSHA: head(i), BaseSHA: candidateBase, BaseRef: ref}
 				v, err := g.PullCICandidate(t.Context(), "owner/repo", 20, int64(i), head(i))
-				expected[i-1] = ciCandidateCohortResult{v, err}
+				expected[i-1] = ciCandidateCohortResult{Candidate: v, Err: err}
 			}
 			mu.Lock()
 			baselineCalls := calls

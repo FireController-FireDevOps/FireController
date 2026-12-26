@@ -2,6 +2,7 @@ package reviewprovider
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 )
@@ -39,13 +40,50 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 	stages := make([]string, len(targets))
 	caches := make([]map[string]githubCIMerge, len(targets))
 	active := make([]bool, len(targets))
+	faultsBeforeStop := make([]bool, len(targets))
+	// Direct reads may complete with a classified provider response even
+	// when the caller cancels before finish runs. Only the member that
+	// started the read while live owns that fault.
+	rememberDirectFault := func(i int, live bool, err error) {
+		if live && ciReadFaultCause(stages[i], err) != "" {
+			faultsBeforeStop[i] = true
+		}
+	}
+	// Raw inventory prefetch may stop the account before its retained
+	// reader is consumed. Capture only the newly recorded stop cause for
+	// that phase; the exact error is returned by the originating reader.
+	// A shared provider failure may appear for both members, so consume
+	// its diagnostic once, never clear an untouched peer.
+	stop, _ := ctx.Value(ciBatchStopKey{}).(*ciBatchStop)
+	var prefetchFault error
+	prefetch := func(prepare func() []ciInventoryReader) []ciInventoryReader {
+		live := ctx.Err() == nil && stop != nil && stop.failure() == nil
+		readers := prepare()
+		if live {
+			if cause := stop.failure(); ciReadFaultCause("", cause) != "" {
+				prefetchFault = cause
+			}
+		}
+		return readers
+	}
 	finish := func(i int, err error) {
+		// Record actual member completion here, not when a prepared result
+		// is later consumed. A canceled cohort can settle untouched rows
+		// for its caller, but those aren't independent completed reads.
+		completed := ctx.Err() == nil || faultsBeforeStop[i]
+		if prefetchFault != nil && errors.Is(err, prefetchFault) {
+			completed = true
+			prefetchFault = nil
+		}
 		noteCIBatchFailure(ctx, err)
 		out[i].Err = err
 		if err != nil {
 			out[i].Err = &ciCollectionError{stage: stages[i], cause: err}
 		}
 		out[i].Observation.ObservedAt = time.Now().UTC()
+		if completed {
+			recordCIRead(targets[i], stages[i], err, out[i].Observation.ObservedAt)
+		}
 		active[i] = false
 	}
 	for i, t := range targets {
@@ -53,7 +91,11 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 		stages[i] = "authority"
 		caches[i] = make(map[string]githubCIMerge, 2)
 	}
-	authority, authorityErr := g.RequiredCheckAuthority(ctx, targets[0].Repository, gateRef)
+	authorityLive := ctx.Err() == nil
+	authority, authorityErr, reusedAuthority := g.initialRequiredCheckAuthorityWithReuse(ctx, targets[0].Repository, gateRef)
+	// The initial authority is a shared read, initiated by the first
+	// enrolled member. Do not attribute its late fault to canceled peers.
+	rememberDirectFault(0, authorityLive, authorityErr)
 	for i := range out {
 		out[i].Observation.Authority = authority
 		out[i].Observation.Authority.Checks = slices.Clone(authority.Checks)
@@ -85,10 +127,15 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 		o := &out[i].Observation
 		t := targets[i]
 		candidate := row.Candidate
+		if row.Err == nil {
+			row.Candidate, row.Err, row.faultBeforeStop = g.provenPreviousBaseCohort(ctx, candidate)
+			candidate = row.Candidate
+		}
 		o.Candidate = &candidate
 		o.MergeState = candidate.MergeState
 		stages[i] = "candidate"
 		if row.Err != nil {
+			faultsBeforeStop[i] = row.faultBeforeStop
 			o.Reason = "ci_source_unavailable"
 			finish(i, row.Err)
 			continue
@@ -111,19 +158,28 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 		readers[i] = g.CIResults
 	}
 	if batchCounts {
-		readers = g.prepareCIBodyInventories(ctx, out, eligible)
+		readers = prefetch(func() []ciInventoryReader { return g.prepareCIBodyInventories(ctx, out, eligible) })
 	}
 	for i := range out {
 		if !eligible[i] {
 			continue
 		}
 		o := &out[i].Observation
+		bodyLive := ctx.Err() == nil
 		if err := g.collectCIBodyWithResults(ctx, *o.Candidate, o, &stages[i], readers[i]); err != nil {
+			rememberDirectFault(i, bodyLive, err)
 			finish(i, err)
 			continue
 		}
 		if o.State != "satisfied" && o.State != "not_required" {
-			finish(i, nil)
+			if o.State == "failed" && (reusedAuthority || i > 0) {
+				live := ctx.Err() == nil
+				err := g.recheckFailedAuthority(ctx, gateRef, o, &stages[i])
+				rememberDirectFault(i, live, err)
+				finish(i, err)
+			} else {
+				finish(i, nil)
+			}
 			continue
 		}
 		// No provisional assessment is publishable while later members collect.
@@ -138,7 +194,9 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 			continue
 		}
 		stages[i] = "authority_recheck"
+		live := ctx.Err() == nil
 		a, err := g.RequiredCheckAuthority(ctx, targets[i].Repository, gateRef)
+		rememberDirectFault(i, live, err)
 		if err != nil || !sameCIAuthority(out[i].Observation.Authority, a) {
 			finish(i, err)
 			continue
@@ -160,7 +218,11 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 				o := &out[i].Observation
 				t := targets[i]
 				stages[i] = "candidate_recheck"
+				if row.Err == nil {
+					row.Candidate, row.Err, row.faultBeforeStop = g.provenPreviousBaseCohort(ctx, row.Candidate)
+				}
 				if row.Err != nil || !sameCICandidate(*o.Candidate, row.Candidate) || !matchesCITarget(row.Candidate, t) && !NonstrictHeadCICandidate(row.Candidate, t, o.Authority) {
+					faultsBeforeStop[i] = row.faultBeforeStop
 					finish(i, row.Err)
 					continue
 				}
@@ -170,16 +232,29 @@ func (g *GitHub) observeCIGateSourceCohortMode(ctx context.Context, targets []CI
 				readers[i] = g.CIResults
 			}
 			if batchCounts {
-				readers = g.prepareCIFinalInventories(ctx, out, active)
+				readers = prefetch(func() []ciInventoryReader { return g.prepareCIFinalInventories(ctx, out, active) })
 			}
 			for _, i := range indexes {
 				if !active[i] {
 					continue
 				}
 				o := &out[i].Observation
-				finish(i, g.finishCIResultsWithReader(ctx, *o.Candidate, o, &stages[i], readers[i]))
+				live := ctx.Err() == nil
+				err := g.finishCIResultsWithReader(ctx, *o.Candidate, o, &stages[i], readers[i])
+				rememberDirectFault(i, live, err)
+				finish(i, err)
 			}
 		}
 	}
 	return out, nil
+}
+
+// Previous-base comparisons are sequential per member after candidate collection.
+// The comparison itself can stop the prepared cohort before returning its actual
+// provider refusal. Retain that originating read, but never count a comparison
+// invoked after a peer canceled the cohort.
+func (g *GitHub) provenPreviousBaseCohort(ctx context.Context, candidate CICandidate) (CICandidate, error, bool) {
+	live := ctx.Err() == nil
+	candidate, err := g.provenPreviousBase(ctx, candidate)
+	return candidate, err, live && ciReadFaultCause("candidate", err) != ""
 }

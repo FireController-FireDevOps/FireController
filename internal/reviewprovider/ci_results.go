@@ -2,12 +2,15 @@ package reviewprovider
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // CIResultInventory retains all selected check runs and commit statuses. It
@@ -28,7 +31,12 @@ type CICheckRun struct {
 }
 
 type CICommitStatus struct {
-	ID                   int64
+	ID int64
+	// AppID is a separately established App identity, 0 when unproven.
+	// The REST status creator account and an App's mutable slug do not prove
+	// that identity, so fresh REST observations leave it unset. Preserve the
+	// optional wire field for already-retained typed history.
+	AppID                int64 `json:",omitempty"`
 	Context, State       string
 	CreatedAt, UpdatedAt time.Time
 }
@@ -99,6 +107,8 @@ func (g *GitHub) CIStatuses(ctx context.Context, repository, head string) (CIRes
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	// Branch-health callers need only status facts, not required-check
+	// App attribution. Preserve the existing endpoint and permission scope.
 	statuses, err := g.ciStatuses(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{})
 	if err != nil {
 		return CIResultInventory{}, err
@@ -149,13 +159,7 @@ func ciInventoryIncomplete() error {
 	return providerError("provider_inventory_incomplete", "The complete CI result inventory could not be established.", http.StatusOK, 0, false)
 }
 
-type ciCohortSingletonReadKey struct{}
-
 func (g *GitHub) ciSuiteCount(ctx context.Context, path, head string, budget *actionsBudget) (int64, error) {
-	// Only the cohort's single-member REST witness uses the isolated deadline.
-	if stop, _ := ctx.Value(ciBatchStopKey{}).(*ciBatchStop); stop != nil {
-		ctx = context.WithValue(ctx, ciCohortSingletonReadKey{}, true)
-	}
 	budget.pages++
 	if budget.pages > githubMaxPages {
 		return 0, invalidResponse(false, http.StatusOK)
@@ -285,6 +289,9 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 	}
 }
 
+// Commit statuses expose a creator account, not an immutable creator-to-App
+// association. Looking up a current /apps/{slug} cannot prove who posted an
+// historical status, even when the creator login currently resembles its bot.
 func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
 	rows := make([]CICommitStatus, 0)
 	seen := map[int64]bool{}
@@ -326,12 +333,31 @@ func normalizeCICheck(raw githubCICheck, head string) (CICheckRun, bool) {
 	return row, ok
 }
 
+// boundedCheckName shortens a diagnostic job label over 255 bytes. GitHub
+// may return a skipped job's unevaluated name expression. The hash keeps two
+// long names that start alike apart. Never use it for required CI evidence:
+// the shortened label is not proof of an exact required context.
+func boundedCheckName(name string) string {
+	const limit = 255
+	if len(name) <= limit || !utf8.ValidString(name) {
+		return name
+	}
+	suffix := fmt.Sprintf("… %x", sha256.Sum256([]byte(name)))[:len("… ")+8]
+	cut := limit - len(suffix)
+	for !utf8.RuneStart(name[cut]) {
+		cut--
+	}
+	return name[:cut] + suffix
+}
+
 func normalizeCICheckWithIssue(raw githubCICheck, head string) (CICheckRun, bool, string) {
+	// Preserve the original strict required-context contract. A shortened
+	// display label could alias a genuine required context after persistence.
 	conclusion, ok := actionsState(raw.Status, raw.Conclusion)
 	if !ok || raw.ID <= 0 || raw.Suite.ID <= 0 || raw.App.ID <= 0 || raw.HeadSHA != head || !validRequiredContext(raw.Name) {
 		return CICheckRun{}, false, ""
 	}
-	row := CICheckRun{ID: raw.ID, SuiteID: raw.Suite.ID, AppID: raw.App.ID, Name: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status, Conclusion: conclusion}
+	row := CICheckRun{ID: raw.ID, SuiteID: raw.Suite.ID, AppID: raw.App.ID, Name: raw.Name, IdentityName: raw.Name, HeadSHA: raw.HeadSHA, Status: raw.Status, Conclusion: conclusion}
 	if raw.StartedAt != nil {
 		row.StartedAt, ok = actionsTime(*raw.StartedAt)
 		if !ok {

@@ -62,7 +62,7 @@ func (f *ciObservationFixture) run(id int64, head string) map[string]any {
 	return r
 }
 func (f *ciObservationFixture) checks(head string, call int) []map[string]any {
-	if head == candidateMerge && (f.mode == "fallback" || f.mode == "move_empty_merge") && !(f.mode == "move_empty_merge" && call > 1) {
+	if head == candidateMerge && (f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge") && !(f.mode == "move_empty_merge" && call > 1) {
 		return []map[string]any{}
 	}
 	check := ciCheckFixture(1070)
@@ -174,6 +174,23 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "stale_merge_parent" {
 			body = candidateCommitFixture(strings.Repeat("d", 40), candidateHead)
 		}
+		if f.mode == "same_merge_content" {
+			body = candidateCommitFixture(sameContentParent, candidateHead)
+		}
+	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/compare/"):
+		// The content proof for a test merge on an earlier base: only
+		// same_merge_content gives that base the live base's tree.
+		base, head, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/compare/"), "...")
+		tree := base // every base its own tree
+		if f.mode == "same_merge_content" {
+			tree = strings.Repeat("1", 40)
+		}
+		if head != candidateHead {
+			f.t.Error("compare for another head", r.URL.Path)
+		}
+		body = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+			"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": tree}}},
+			"merge_base_commit": map[string]any{"sha": strings.Repeat("e", 40)}}
 	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/commits/"):
 		parts := strings.Split(r.URL.Path, "/")
 		head, kind := parts[5], parts[6]
@@ -191,7 +208,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			if f.mode == "workflow_capacity" {
 				n = 17
 			}
-			if head == candidateMerge && (f.mode == "fallback" || f.mode == "move_empty_merge") {
+			if head == candidateMerge && (f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge") {
 				n = 0
 				if f.mode == "move_empty_merge" && call > 2 {
 					n = 1
@@ -227,6 +244,12 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 					statuses[0], statuses[1] = statuses[1], statuses[0]
 				}
 			}
+			if f.mode == "gate_status_merge" && head == candidateMerge {
+				// Only the merge gate's own status: not CI, so the head is read.
+				gate := ciStatusFixture(95)
+				gate["context"], gate["state"] = MergeGateContext, "success"
+				statuses = append(statuses, gate)
+			}
 			body = statuses
 		default:
 			f.t.Error("unrelated commit endpoint", r.URL.Path)
@@ -239,6 +262,12 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("unscoped Actions query", r.URL.String())
 		}
 		rows := []map[string]any{f.run(50, head), f.run(60, head)}
+		if f.mode == "rerun_before_numbered_jobs" || f.mode == "rerun_after_direct_witness" {
+			rows[0]["run_attempt"] = 1
+			if headWalk > 1 {
+				rows[0]["run_attempt"], rows[0]["status"], rows[0]["conclusion"] = 2, "in_progress", nil
+			}
+		}
 		if f.mode == "newer_pending" {
 			rows = append(rows, f.run(51, head))
 		}
@@ -275,14 +304,25 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("fetched irrelevant/superseded workflow", r.URL.Path)
 		}
 		head := candidateMerge
-		if f.mode == "fallback" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
+		if f.mode == "fallback" || f.mode == "gate_status_merge" || f.mode == "move_empty_merge" || f.mode == "conflicting" ||
 			runsHead == candidateHead {
 			head = candidateHead
 		}
 		if len(parts) == 1 {
 			body = f.run(id, head)
+			if f.mode == "rerun_before_numbered_jobs" {
+				body.(map[string]any)["run_attempt"], body.(map[string]any)["status"], body.(map[string]any)["conclusion"] = 2, "in_progress", nil
+			} else if f.mode == "rerun_after_direct_witness" {
+				body.(map[string]any)["run_attempt"] = 1
+			}
 		} else if len(parts) == 4 && parts[1] == "attempts" && parts[3] == "jobs" {
 			job := actionsJobFixture(70)
+			if f.mode == "rerun_before_numbered_jobs" || f.mode == "rerun_after_direct_witness" {
+				if parts[2] != "1" {
+					f.t.Error("old discovery did not select exact numbered attempt", r.URL.Path)
+				}
+				job["run_attempt"] = 1
+			}
 			job["head_sha"] = head
 			if id == 51 {
 				job["id"], job["run_id"], job["check_run_url"], job["status"], job["conclusion"], job["started_at"], job["completed_at"] = 72, 51, "https://api.github.com/repos/owner/repo/check-runs/1072", "queued", nil, nil, nil
@@ -302,7 +342,7 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestObserveRequiredCISelectsMergeOrProvenEmptyHeadFallback(t *testing.T) {
-	for _, mode := range []string{"merge", "fallback", "conflicting"} {
+	for _, mode := range []string{"merge", "fallback", "gate_status_merge", "conflicting"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newCIObservationFixture(t, mode)
 			start := time.Now()
@@ -407,6 +447,45 @@ func TestObserveRequiredCIIncompleteAndMovingFactsNeverReturnStaleGreen(t *testi
 			}
 			if err != nil && strings.Contains(err.Error(), "PRIVATE_") {
 				t.Fatal("unsafe provider error", err)
+			}
+		})
+	}
+}
+
+func TestObserveRequiredCIDiscoveredAttemptCannotCreditOldJobsAfterRerun(t *testing.T) {
+	for _, mode := range []string{"rerun_before_numbered_jobs", "rerun_after_direct_witness"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newCIObservationFixture(t, mode)
+			got, err := f.g.ObserveRequiredCI(t.Context(), ciObservationTarget())
+			if err != nil || got.State != "unproven" || len(got.Attempts) != 1 {
+				t.Fatalf("rerun gained stale CI credit: %+v %v", got, err)
+			}
+			attempt := got.Attempts[0]
+			paths, counts := f.snapshot()
+			oldJobs := actionsCurrentPath + "/attempts/1/jobs"
+			if counts[oldJobs] != 1 || counts[actionsCurrentPath] != 1 {
+				t.Fatalf("did not exercise inventory-initial optimization and final direct read: %v", paths)
+			}
+			var jobsIdx, directIdx int = -1, -1
+			for i, path := range paths {
+				if strings.HasPrefix(path, oldJobs+"?") {
+					jobsIdx = i
+				}
+				if strings.TrimSuffix(path, "?") == actionsCurrentPath {
+					directIdx = i
+				}
+			}
+			if jobsIdx < 0 || directIdx <= jobsIdx {
+				t.Fatalf("unexpected witness order: %v", paths)
+			}
+			if mode == "rerun_before_numbered_jobs" {
+				if attempt.State != "unproven" || attempt.Reason != "ci_attempt_changed" || len(attempt.Jobs) != 0 || got.Assessment.State != "unproven" {
+					t.Fatalf("changed direct witness accepted old jobs: %+v %+v", attempt, got.Assessment)
+				}
+			} else {
+				if attempt.State != "complete" || attempt.RunAttempt != 1 || got.Assessment.State != "satisfied" || got.Reason != "ci_observation_changed" || counts[actionsRunsPath] < 2 {
+					t.Fatalf("final Actions inventory did not downgrade provisional old attempt: %+v", got)
+				}
 			}
 		})
 	}

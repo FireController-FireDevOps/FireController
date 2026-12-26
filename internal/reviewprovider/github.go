@@ -36,16 +36,24 @@ const (
 // never discovers repositories or chooses review targets. CI inventory movement
 // permits one bounded recollection of the same immutable commit.
 type GitHub struct {
-	quota        *GitHubQuota
-	mergeObjects immutableMergeCache
-	token        string
-	baseURL      string
-	httpClient   *http.Client
-	readGate     func(context.Context) error
-	cacheMu      sync.Mutex
-	cache        map[string]conditionalEntry
-	cacheBytes   int
-	cacheClock   uint64
+	mergeObjects      immutableMergeCache
+	readGate          func(context.Context) error
+	quota             *GitHubQuota
+	token             string
+	baseURL           string
+	httpClient        *http.Client
+	cacheMu           sync.Mutex
+	cache             map[string]conditionalEntry
+	cacheBytes        int
+	cacheClock        uint64
+	cachePath         string
+	conditionalNext   time.Time
+	conditionalCounts map[string]conditionalCount
+	authorityMu       sync.Mutex
+	authority         map[string]RequiredCheckAuthority
+	// authorityReuse is initialAuthorityReuse for production adapters; zero
+	// (every initial authority read live) for adapters built directly.
+	authorityReuse time.Duration
 }
 
 // NewGitHub creates the production GitHub API adapter. An empty token permits
@@ -54,36 +62,32 @@ func NewGitHub(token string) (*GitHub, error) {
 	if !validToken(token) {
 		return nil, &Error{Code: "provider_unavailable", Message: "The provider credential is invalid."}
 	}
+	// Each adapter owns its bounded idle pool. Fresh metadata windows should
+	// not pay connection setup for every PR; reads and deadlines stay fresh.
 	client := &http.Client{
 		Timeout: githubRequestLimit,
 		Transport: &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			DisableKeepAlives:     true,
-			TLSHandshakeTimeout:   githubRequestLimit,
-			ResponseHeaderTimeout: githubRequestLimit,
+			Proxy:               http.ProxyFromEnvironment,
+			MaxIdleConns:        8,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     30 * time.Second,
+			TLSHandshakeTimeout: githubRequestLimit,
 		},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	return &GitHub{token: token, baseURL: githubAPIURL, httpClient: client}, nil
+	return &GitHub{token: token, baseURL: githubAPIURL, httpClient: client, authorityReuse: initialAuthorityReuse}, nil
 }
 
-// NewGitHubWithReadGate adds a trusted credential-scoped admission check
-// before every provider read, including pagination and conditional requests.
+// NewGitHubWithReadGate preserves the trusted credential-scoped admission
+// constructor used by the daemon. The gate applies to all provider reads.
 func NewGitHubWithReadGate(token string, gate func(context.Context) error) (*GitHub, error) {
 	g, err := NewGitHub(token)
 	if err == nil {
-		g.readGate = gate
+		g.SetReadGate(gate)
 	}
 	return g, err
-}
-
-func (g *GitHub) admitRead(ctx context.Context) error {
-	if g.readGate != nil {
-		return g.readGate(ctx)
-	}
-	return nil
 }
 
 func validToken(token string) bool {
@@ -173,6 +177,20 @@ func (g *GitHub) PullWithTerminalTime(ctx context.Context, repository string, nu
 	return pull, "", nil
 }
 
+// PullWithRepository returns the validated base repository identity from the
+// same GitHub response as the PR metadata.
+func (g *GitHub) PullWithRepository(ctx context.Context, repository string, number int64) (Pull, Repository, error) {
+	pull, raw, err := g.pullWithIdentity(ctx, repository, number)
+	if err != nil {
+		return Pull{}, Repository{}, err
+	}
+	repo, err := normalizeRepository(raw.Base.Repo, pull.RepositoryID)
+	if err != nil {
+		return Pull{}, Repository{}, invalidResponse(false, http.StatusOK)
+	}
+	return pull, repo, nil
+}
+
 // Keep the ordinary Pull read/normalization identical while letting a bounded
 // parent lookup verify the fresh wire repository identity before discarding it.
 func (g *GitHub) pullWithIdentity(ctx context.Context, repository string, number int64) (Pull, githubPull, error) {
@@ -181,10 +199,26 @@ func (g *GitHub) pullWithIdentity(ctx context.Context, repository string, number
 	}
 	path := "/repos/" + repository + "/pulls/" + strconv.FormatInt(number, 10)
 	var raw githubPull
-	if err := g.getJSON(ctx, path, nil, &raw); err != nil {
+	if ctx == nil || ctx.Err() != nil {
+		return Pull{}, githubPull{}, providerTransportError(ctx, nil, false)
+	}
+	if g == nil || g.httpClient == nil || !validBaseURL(g.baseURL) {
+		return Pull{}, githubPull{}, providerError("provider_unavailable", "The provider adapter is unavailable.", 0, 0, false)
+	}
+	data, headers, status, err := g.requestBytes(ctx, http.MethodGet, path, nil, nil)
+	if err != nil {
 		return Pull{}, githubPull{}, err
 	}
+	if status != http.StatusOK {
+		return Pull{}, githubPull{}, statusError(&http.Response{StatusCode: status, Header: headers}, false)
+	}
+	if decodeProviderJSON(data, &raw) != nil {
+		return Pull{}, githubPull{}, invalidResponse(false, status)
+	}
 	pull, err := normalizePull(raw, number)
+	if err == nil {
+		g.rememberPullRead(ctx, path, data)
+	}
 	if err != nil {
 		return Pull{}, githubPull{}, invalidResponse(false, 200)
 	}
@@ -430,22 +464,30 @@ func (g *GitHub) requestBytes(ctx context.Context, method, path string, query ur
 	return g.requestBytesWithConditional(ctx, method, path, query, body, true)
 }
 
+// requestBytesWithConditional permits history and branch readers to bypass
+// both ETag lookup and retention so every page is a fresh observation.
 func (g *GitHub) requestBytesWithConditional(ctx context.Context, method, path string, query url.Values, body []byte, allowConditional bool) ([]byte, http.Header, int, error) {
 	return g.requestBytesClientConditional(ctx, g.httpClient, method, path, query, body, allowConditional)
 }
 
 func (g *GitHub) requestBytesWithClient(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte) ([]byte, http.Header, int, error) {
-	return g.requestBytesClientConditional(ctx, client, method, path, query, body, false)
+	return g.requestBytesClientConditional(ctx, client, method, path, query, body, true)
 }
 
 func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http.Client, method, path string, query url.Values, body []byte, allowConditional bool) (_ []byte, _ http.Header, _ int, resultErr error) {
-	if ctx == nil || ctx.Err() != nil {
+	if ctx == nil {
 		return nil, nil, 0, providerTransportError(ctx, nil, false)
 	}
-	if method == http.MethodGet {
-		if err := g.admitRead(ctx); err != nil {
-			return nil, nil, 0, err
-		}
+	if ctx.Err() != nil {
+		_, _, err := beginGitHubRead(ctx, path, time.Now(), client.Timeout)
+		return nil, nil, 0, err
+	}
+	if err := g.checkSourceReadGate(ctx, path); err != nil {
+		return nil, nil, 0, err
+	}
+	if err := g.quota.primaryReadGate(time.Now(), method, path); err != nil {
+		g.quota.observe(ctx, time.Now(), path, nil, false, true)
+		return nil, nil, 0, err
 	}
 	requestURL := strings.TrimRight(g.baseURL, "/") + path + "?" + query.Encode()
 	request, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewReader(body))
@@ -463,25 +505,23 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 	if allowConditional {
 		cached, conditional = g.conditionalRequest(request)
 	}
-	started := time.Now()
-	requestCtx := ctx
-	if singleton, _ := ctx.Value(ciCohortSingletonReadKey{}).(bool); singleton && method == http.MethodGet && client.Timeout > 0 {
-		var finish func(error)
-		requestCtx, finish, err = beginGitHubRead(ctx, path, started, client.Timeout)
-		if err != nil {
-			return nil, nil, 0, err
-		}
-		defer func() { finish(resultErr) }()
-		// Keep one timer for this request so its deadline has a single cause.
-		// Preserve transport, cookies and redirect policy without mutating the shared client.
-		bounded := *client
-		bounded.Timeout = 0
-		client = &bounded
-		request = request.WithContext(requestCtx)
+	if conditional && cached.terminalPageRequiresFresh(query) {
+		// An unchanged body cannot prove the list still ends here. A new
+		// page can appear after a full terminal page without changing its ETag.
+		request.Header.Del("If-None-Match")
+		conditional = false
+		g.recordConditional(path, "terminal_page_bypass")
 	}
+	started := time.Now()
+	defer func() { g.reportConditional(ctx, time.Now()) }()
 	phase := "headers"
+	requestCtx, finish, err := beginGitHubRead(ctx, path, started, client.Timeout)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer func() { finish(resultErr) }()
 	defer func() { g.quota.observeReadCompletion(ctx, time.Now(), path, started, phase, resultErr) }()
-	response, err := client.Do(request)
+	response, err := doGitHubRead(client, request, requestCtx)
 	g.quota.observe(ctx, time.Now(), path, response, conditional, false)
 	if err != nil {
 		return nil, nil, 0, providerTransportError(requestCtx, err, false)
@@ -491,7 +531,20 @@ func (g *GitHub) requestBytesClientConditional(ctx context.Context, client *http
 		if !conditional {
 			return nil, nil, 0, invalidResponse(false, response.StatusCode)
 		}
-		return cached.body, cached.headers.Clone(), http.StatusOK, nil
+		data, err := cached.decodedBody()
+		if err != nil {
+			return nil, nil, 0, invalidResponse(false, response.StatusCode)
+		}
+		// The returned representation belongs to this in-flight validation,
+		// even if a concurrent cache update or eviction replaced its entry.
+		// Preserve the retained body and links, refreshing only valid Date.
+		headers := cached.headers.Clone()
+		date := response.Header.Get("Date")
+		if _, err := http.ParseTime(date); err == nil {
+			headers.Set("Date", date)
+		}
+		g.revalidatedConditional(request, cached, response.Header)
+		return data, headers, http.StatusOK, nil
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, response.Header.Clone(), response.StatusCode, nil
@@ -516,8 +569,9 @@ func providerTransportError(ctx context.Context, err error, unknown bool) *Error
 	failure := providerError("provider_unavailable", "The provider request failed.", 0, 0, unknown)
 	if ctx != nil {
 		failure.cause = ctx.Err()
-		failure.requestDeadline = errors.Is(context.Cause(ctx), githubCohortRequestDeadline)
+		failure.requestDeadline = errors.Is(context.Cause(ctx), githubDispatchDeadline)
 	}
+	failure.transport = ctx != nil && failure.cause == nil && err != nil
 	switch {
 	case ctx == nil || errors.Is(failure.cause, context.Canceled):
 		failure.Message = "The provider request was canceled."
@@ -525,7 +579,6 @@ func providerTransportError(ctx context.Context, err error, unknown bool) *Error
 		failure.Status = http.StatusRequestTimeout
 		failure.Message = "The provider request timed out."
 	}
-	failure.transport = true
 	return failure
 }
 
@@ -547,12 +600,12 @@ func statusError(response *http.Response, mutation bool) error {
 	failure := func(code, message string, status int, retry int64, unknown bool) *Error {
 		result := providerError(code, message, status, retry, unknown)
 		result.RetryTiming = retryTiming(response.Header, now)
+		if code == "provider_rate_limited" && !mutation {
+			result.RetryTiming = sourceRetryTiming(response.Header, now)
+		}
 		result.retryDirected = len(response.Header.Values("Retry-After")) > 0
 		for _, remaining := range response.Header.Values("X-RateLimit-Remaining") {
 			result.retryDirected = result.retryDirected || strings.TrimSpace(remaining) == "0"
-		}
-		if code == "provider_rate_limited" && !mutation {
-			result.RetryTiming = sourceRetryTiming(response.Header, now)
 		}
 		return result
 	}
@@ -979,8 +1032,7 @@ func decodeProviderJSON(data []byte, dst any) error {
 		return err
 	}
 	if pull, ok := dst.(*githubPull); ok {
-		// Strict validation already proved the whole object. Read only the
-		// exact spelling, never a case-insensitive alias, for optional proof.
+		// Read only the exact spelling, never a case-insensitive alias, for optional proof.
 		fields, _ := jsonObject(data)
 		return pull.ClosedAt.UnmarshalJSON(fields["closed_at"])
 	}
@@ -1308,3 +1360,7 @@ func parseTimestamp(value string) (time.Time, error) {
 	}
 	return parsed, nil
 }
+
+// SetReadGate installs a local pre-read throttle before this adapter is shared.
+// It must never be changed while requests are in flight. Mutations do not retry.
+func (g *GitHub) SetReadGate(gate func(context.Context) error) { g.readGate = gate }

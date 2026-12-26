@@ -110,7 +110,11 @@ func (g *GitHub) ObserveCIGateWithMainJobs(ctx context.Context, target CITarget,
 		}
 		recordMainJobPRAttribution(bound, before, after, target)
 	}
-	final, readErr := g.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
+	final, readErr := g.pullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA, make(map[string]githubCIMerge, 2))
+	if readErr != nil {
+		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
+	}
+	final, readErr = g.provenPreviousBase(ctx, final)
 	if readErr != nil {
 		return o, failures, &CIWorkflowAttentionError{Cause: readErr}
 	}
