@@ -159,6 +159,7 @@ func TestCINoticeSaysWhenGitHubHadNoMachine(t *testing.T) {
 		// A wait that was open meanwhile gets the same message when it ends.
 		rememberWait(t, f, "uninvolved", p.HeadSHA, started)
 		settleCI(t, f, p, CIResult{State: after.state})
+		settleCI(t, f, p, CIResult{State: after.state})
 		got := sentCINotices(t, f)
 		if len(got) != 3 {
 			t.Fatalf("sent %d notices, want 3: %+v", len(got), got)

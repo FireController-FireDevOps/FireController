@@ -54,29 +54,37 @@ type ciNotice struct {
 // "". A failure without a code change counts as one only against a pass
 // announced for the same head and base; otherwise it is a real failure.
 func dueCINotice(ctx context.Context, tx *sql.Tx, project string, number int64, head, base string, result CIResult) (string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT result,base_sha FROM review_ci_results WHERE project_id=? AND pull_number=? AND head_sha=?`, project, number, head)
+	rows, err := tx.QueryContext(ctx, `SELECT result,base_sha,sent_at FROM review_ci_results WHERE project_id=? AND pull_number=? AND head_sha=?`, project, number, head)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
-	announced := map[string]string{}
+	announced := map[string]time.Time{}
+	var passedBase string
 	for rows.Next() {
-		var kind, at string
-		if err := rows.Scan(&kind, &at); err != nil {
+		var kind, sha, sent string
+		if err := rows.Scan(&kind, &sha, &sent); err != nil {
+			return "", err
+		}
+		at, err := time.Parse(time.RFC3339Nano, sent)
+		if err != nil {
 			return "", err
 		}
 		announced[kind] = at
+		if kind == ciPassed {
+			passedBase = sha
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
 	kind := ""
-	passedBase, passed := announced[ciPassed]
-	_, failedUnchanged := announced[ciFailedUnchanged]
+	passedAt, passed := announced[ciPassed]
 	switch {
 	case result.State == ciFailed && len(result.NoMachine) > 0:
 		kind = ciFailedUnchanged
-	case result.State == ciPassed && passed && failedUnchanged:
+	// A missing machine before the first pass is not a subsequent failure.
+	case result.State == ciPassed && passed && announced[ciFailedUnchanged].After(passedAt):
 		kind = ciPassedAgain
 	case result.State == ciPassed:
 		kind = ciPassed
