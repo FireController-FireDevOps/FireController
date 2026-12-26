@@ -117,6 +117,8 @@ export function Popup({
       className="review-scheduling-menu"
       ref={ref}
       onToggle={(event) => {
+        // A folded section inside the dialog reports its own opening here too.
+        if (event.target !== event.currentTarget) return;
         const editor = editorRef.current;
         if (event.currentTarget.open) {
           if (editor?.showPopover && !editor.matches(':popover-open')) editor.showPopover();

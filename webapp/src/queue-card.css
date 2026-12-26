@@ -875,36 +875,34 @@
   right: auto;
   left: 0;
 }
-.review-rounds-editor {
+.review-rounds-editor,
+.review-rounds-editor > form,
+.review-rounds-editor > form > .fold > div {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
-.review-rounds-editor > p {
-  margin: 0;
-  font-size: 0.78rem;
+.review-rounds-editor > div > p {
+  margin-top: 4px;
 }
-.review-rounds-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
-  align-items: end;
-  gap: 6px;
-  margin: 0;
+/* A setting's name, then its number, as on phones. */
+.review-rounds-editor label:has(> input) {
+  grid-template-columns: minmax(0, 1fr) 84px;
+  align-items: center;
+  gap: 12px;
 }
-.review-rounds-form-title {
-  grid-column: 1/-1;
-  font-size: 0.76rem;
-  font-weight: 700;
+.review-rounds-editor > form > .fold > div {
+  padding: 4px 14px 14px;
 }
-.review-rounds-form label {
-  display: grid;
-  gap: 3px;
-  font-size: 0.72rem;
+.review-rounds-editor > form > .fold > summary {
+  font-weight: 400;
+  font-size: inherit;
+  white-space: normal;
 }
-.review-rounds-form label:only-of-type {
-  grid-column: 1/3;
-}
-.review-rounds-close {
-  justify-self: start;
+.review-rounds-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
 }
 .review-rounds-status {
   display: flex;

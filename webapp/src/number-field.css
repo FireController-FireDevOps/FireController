@@ -48,15 +48,6 @@
   outline: 3px solid var(--fc-focus, #e68151);
   outline-offset: -3px;
 }
-/* The number needs the dialog's width, so its button goes underneath. */
-.review-rounds-form:has(.number-field) {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-}
-.review-rounds-form .number-field > label:first-child {
-  grid-column: auto;
-  font-size: 0.85rem;
-}
 .recipient-actions > .number-field {
   flex: 1 1 100%;
 }

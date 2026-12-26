@@ -13,7 +13,7 @@ import {
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AuthorizingWorker } from './authorizing-worker';
-import { ActionNotice, useBrowserAction } from './browser-actions';
+import { ActionNotice, actionEndsAccess, useBrowserAction } from './browser-actions';
 import { signalFor, useWorkspace } from './workspace';
 import type { PullScheduling, ReviewScheduling, SchedulingReceipt, ReviewQueuePrioritySettings } from './types';
 import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRoundReceipt } from './api';
@@ -468,63 +468,80 @@ function PullSchedulingEditor({
 }
 
 type RoundChannel = 'hosted' | 'cli';
-type RoundInput = { revision: number; change: ReviewRoundChange };
+/** Everything one Save sends, in order: a limit and an early stop are separate changes to the service. */
+type RoundInput = { revision: number; changes: ReviewRoundChange[] };
+type RoundsSaved = { revision: number; sent: ReviewRoundChange['action'][]; refused?: unknown };
 
 /**
- * Rounds taken, as the scheduler counts them: decided rounds plus review work
- * still holding a slot (running, or complete and awaiting adjudication).
+ * Sends the changes one after the other, each on the revision the last one
+ * made. A retry sends them all again under their own keys, so none counts
+ * twice. A later refusal still reports what was saved before it.
  */
-function roundsTakenText(progress: ReviewRoundProgress, stop: unknown) {
+export async function sendRoundChanges(
+  { revision, changes }: RoundInput,
+  actionKey: string,
+  send: (revision: number, change: ReviewRoundChange, key: string) => Promise<ReviewRoundReceipt>,
+): Promise<RoundsSaved> {
+  const saved: RoundsSaved = { revision, sent: [] };
+  for (const change of changes) {
+    try {
+      const key = saved.sent.length ? `${actionKey}_${change.action}` : actionKey;
+      saved.revision = (await send(saved.revision, change, key)).revision;
+      saved.sent.push(change.action);
+    } catch (error) {
+      if (!saved.sent.length || !(error instanceof ApiError) || error.outcomeUnknown || actionEndsAccess(error))
+        throw error;
+      return { ...saved, refused: error };
+    }
+  }
+  return saved;
+}
+
+const reviewCount = (count: number) => (count === 1 ? '1 review' : `${count} reviews`);
+
+/** Where the lane stands, without the limit: the boxes below show that. */
+export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
   // Execution counts every request holding a round, including one still
   // queued behind a retry or rate-limit wait, so it is not always running.
   const requested = progress.pending_execution ?? 0;
   const awaiting = progress.pending_adjudication ?? progress.pending - requested;
-  const taken = progress.used + requested + awaiting;
-  const limit = progress.maximum_unbounded ? '' : ` of ${progress.maximum}`;
-  const parts = [`${progress.used} decided`, `${awaiting} awaiting adjudication`];
+  // Runs that hold no round, such as reviews from before the limit was set.
+  const uncounted = runs === undefined ? 0 : runs - progress.used - awaiting;
+  const parts = [`${progress.used} done`];
+  if (awaiting > 0) parts.push(`${awaiting} waiting for decisions`);
   if (requested > 0) parts.push(`${requested} ${progress.wait ? 'queued' : 'queued or running'}`);
-  return `${taken}${limit} rounds taken: ${parts.join(', ')}${stop ? ` · ${roundProgressStopReason(progress)}` : ''}. Clean-streak target ${progress.taper}.`;
+  if (uncounted > 0) parts.push(`${uncounted} earlier not counted`);
+  if (progress.maximum_unbounded) parts.push('no limit');
+  const stop = progress.configured ? roundProgressStopReason(progress) : 'No limit set yet';
+  return `${stop ? `${stop}. ` : ''}${parts.join(', ')}.`;
 }
 
-/** The resulting limit, in the same terms as "rounds taken". */
-// "More" counts beyond every round already taken, done or pending, so spell
-// out the lifetime totals before saving:
-// "13 more beyond 19 done and 1 pending: cap 33 total, minimum 19 total (unchanged)".
-// A zero minimum requires nothing beyond the rounds done.
-export function grantPreviewText(used: number, held: number, max: number, min: number, previousMinimum: number) {
-  const minimum = min > 0 ? used + held + min : used;
-  const change = minimum === previousMinimum ? 'unchanged' : `was ${previousMinimum}`;
-  return `${max} more beyond ${takenText(used, held)}: cap ${used + held + max} total, minimum ${minimum} total (${change}).`;
+/** The early stop in one line, for its closed bar. */
+export function earlyStopText(streak: number, atLeast: number) {
+  const first = atLeast > 0 ? `, but not before ${atLeast} more` : '';
+  return streak === 1
+    ? `Stops early after 1 clean review${first}`
+    : `Stops early after ${streak} clean in a row${first}`;
 }
 
-function takenText(used: number, held: number) {
-  return held > 0 ? `${used} done and ${held} pending` : `${used} done`;
-}
-
-function newLimitText(limit: number, open: number, held: number) {
-  if (held === 0) {
-    const start = open === 0 ? 'no new review' : open === 1 ? '1 new review' : `${open} new reviews`;
-    return `New limit: ${limit} total, so ${start} can start.`;
+/** What saving would lead to. Only said when it isn't what already happens. */
+export function roundsOutcomeText(
+  progress: ReviewRoundProgress,
+  change: { maximum?: number; streak?: number },
+): string | undefined {
+  const taken = progress.used + progress.pending;
+  const stop = roundProgressStop(progress);
+  if (change.maximum !== undefined) {
+    const total = reviewCount(taken + change.maximum);
+    return stop ? `Reviews can start again, up to ${total} in total.` : `Up to ${total} in total.`;
   }
-  // Queued or unadjudicated reviews already hold rounds inside the limit.
-  const holding =
-    held === 1
-      ? 'the 1 review already holding a round keeps it'
-      : `the ${held} reviews already holding a round keep them`;
-  const more = open === 1 ? '1 more review' : `${open} more reviews`;
-  return `New limit: ${limit} total: ${holding}, and ${more} can start after ${held === 1 ? 'it' : 'them'}.`;
+  // A longer streak lets a lane that stopped early use the rest of its limit.
+  if (stop === 'tapered' && !progress.closed && (change.streak ?? 0) > progress.dry && progress.maximum > taken)
+    return `Reviews can start again, up to ${reviewCount(progress.maximum)} in total.`;
 }
 
 /** Double-click selects the whole number, wherever in the box it lands. */
 const selectNumber = (event: MouseEvent<HTMLInputElement>) => event.currentTarget.select();
-
-/** Lane runs that hold no round, such as reviews from before the limit was set. */
-function uncountedRunsText(progress: ReviewRoundProgress, runs?: number) {
-  if (runs === undefined) return undefined;
-  const awaiting = progress.pending_adjudication ?? progress.pending - (progress.pending_execution ?? 0);
-  const uncounted = runs - progress.used - awaiting;
-  return uncounted > 0 ? `${uncounted} ${uncounted === 1 ? 'run' : 'runs'} not counted` : undefined;
-}
 
 /** Closes the dialog holding `inside` once its change has succeeded; an error keeps it open. */
 function useCloseOnSuccess(inside: RefObject<HTMLElement | null>, succeeded: boolean) {
@@ -546,13 +563,11 @@ export function agreedGrant({ maximum, minimum, edited }: GrantDraft) {
   return edited === 'minimum' ? { maximum: minimum, minimum } : { maximum, minimum: maximum };
 }
 
-/**
- * What the lane still allows beyond the rounds done or pending: the numbers
- * the boxes open with. A lane that takes no more opens at the smallest grant.
- */
+/** What the lane still allows beyond the rounds done or pending: the numbers the boxes open with. */
 export function remainingGrant(progress?: ReviewRoundProgress) {
-  const smallest = { maximum: '1', minimum: '0' };
-  if (!progress?.configured || progress.maximum_unbounded || !roundProgressHasMore(progress)) return smallest;
+  if (progress?.configured && progress.maximum_unbounded && !roundProgressStop(progress))
+    return { maximum: '', minimum: '0' };
+  if (!progress?.configured || !roundProgressHasMore(progress)) return { maximum: '0', minimum: '0' };
   const taken = progress.used + progress.pending;
   const maximum = Math.min(progress.maximum - taken, 1000);
   return {
@@ -596,7 +611,7 @@ export function RoundSaveStatus({
   );
 }
 
-/** Hosted or CLI round controls for one PR: set the remaining rounds, close the lane or change the clean-streak target. */
+/** Hosted or CLI review limits for one PR: how many more may run, when to stop early, and closing the lane. */
 export function ReviewRoundsControl({
   number,
   channel,
@@ -617,24 +632,28 @@ export function ReviewRoundsControl({
   const [edit, setEdit] = useState<GrantDraft>();
   const grant: GrantDraft = edit ?? { ...current, edited: 'maximum' };
   const { maximum, minimum } = agreedGrant(grant);
-  const [taper, setTaper] = useState('');
+  const [taper, setTaper] = useState<string>();
+  const currentTaper = String(progress?.taper || 2);
+  const streakText = taper ?? currentTaper;
   const [editEpoch, setEditEpoch] = useState(0);
   const [savedRevision, setSavedRevision] = useState(0);
+  const [refused, setRefused] = useState<unknown>();
   const [open, setOpen] = useState(false);
-  const saving = useRef<ReviewRoundChange['action']>(undefined);
-  const unsaved =
-    (edit && (maximum !== current.maximum || minimum !== current.minimum)) ||
-    (taper !== '' && taper !== String(progress?.taper));
-  const action = useBrowserAction<RoundInput, ReviewRoundReceipt>(
+  const grantChanged = maximum !== current.maximum || minimum !== current.minimum;
+  const taperChanged = streakText !== currentTaper;
+  const action = useBrowserAction<RoundInput, RoundsSaved>(
     `review-rounds-${number}-${channel}`,
     (input, actionKey, signal) =>
-      session.api.configureReviewRounds(number, channel, input.revision, input.change, actionKey, signal),
-    async (receipt) => {
-      setSavedRevision(receipt.revision);
-      // What was saved follows the lane again. A number for the other button,
-      // or changed again while this was saving, stays.
-      if (saving.current !== 'taper') setEdit((latest) => (latest === edit ? undefined : latest));
-      if (saving.current !== 'grant') setTaper((latest) => (latest === taper ? '' : latest));
+      sendRoundChanges(input, actionKey, (revision, change, changeKey) =>
+        session.api.configureReviewRounds(number, channel, revision, change, changeKey, signal),
+      ),
+    async (saved) => {
+      setSavedRevision(saved.revision);
+      setRefused(saved.refused);
+      // What was saved follows the lane again. A number that wasn't sent, or
+      // was changed again while this was saving, stays.
+      if (saved.sent.some((sent) => sent !== 'taper')) setEdit((latest) => (latest === edit ? undefined : latest));
+      if (saved.sent.some((sent) => sent !== 'grant')) setTaper((latest) => (latest === taper ? undefined : latest));
       await client.invalidateQueries({ queryKey: [...key, 'reviews'] });
     },
     // A redrawn queue must not cancel a save that is on its way.
@@ -642,136 +661,127 @@ export function ReviewRoundsControl({
   );
   const retained = action.retained?.input;
   const revision = progress?.revision;
-  const stop = progress ? roundProgressStop(progress) : undefined;
-  const run = (change: ReviewRoundChange) => {
-    saving.current = change.action;
+  const run = (changes: ReviewRoundChange[]) => {
+    setRefused(undefined);
     if (retained) void action.run(retained);
-    else if (revision !== undefined) void action.run({ revision, change });
+    else if (revision !== undefined) void action.run({ revision, changes });
   };
   const max = Number(maximum),
     min = Number(minimum),
-    streak = Number(taper || progress?.taper || 2);
-  // Work queued, running or awaiting adjudication keeps its round, and the
-  // service counts a grant beyond it.
+    streak = Number(streakText);
   const held = progress?.pending ?? 0;
-  const grantValid =
-    Number.isSafeInteger(max) && max >= 1 && max <= 1000 && Number.isSafeInteger(min) && min >= 0 && min <= max;
-  const taperValid = Number.isSafeInteger(streak) && streak >= 1 && streak <= 1000;
+  const whole = (value: number, from: number, to: number) =>
+    Number.isSafeInteger(value) && value >= from && value <= to;
+  const grantValid = maximum !== '' && minimum !== '' && whole(max, 1, 1000) && whole(min, 0, max);
+  const taperValid = whole(streak, 1, 1000);
+  // Only a changed setting is sent: setting a limit also reopens a stopped lane.
+  const changes: ReviewRoundChange[] = [
+    ...(grantChanged ? [{ action: 'grant', minimum: min, maximum: max } as const] : []),
+    ...(taperChanged ? [{ action: 'taper', taper: streak } as const] : []),
+  ];
+  const valid = (!grantChanged || grantValid) && (!taperChanged || taperValid);
   const blocked = action.busy || revision === undefined;
+  // The service keeps an early stop only for a lane that has a limit.
+  const savable = !blocked && changes.length > 0 && valid && (progress?.configured || grantChanged);
+  const outcome =
+    progress && valid
+      ? roundsOutcomeText(progress, {
+          maximum: grantChanged ? max : undefined,
+          streak: taperChanged ? streak : undefined,
+        })
+      : undefined;
   const editor = useRef<HTMLDivElement>(null);
-  useCloseOnSuccess(editor, action.done);
+  useCloseOnSuccess(editor, action.done && !refused);
+  const error = action.error ?? refused;
   return (
     <>
       <SchedulingDetails
         label={name}
         accessibleLabel={`${name} rounds`}
-        help={`Manage ${name} round limits and the clean-streak target.`}
+        help={`Set how many more ${name} reviews this PR can get.`}
         onOpen={() => {
           setEditEpoch((epoch) => epoch + 1);
           setOpen(true);
+          setRefused(undefined);
           action.clearNotice();
         }}
         onClose={() => setOpen(false)}
       >
         <div className="review-rounds-editor" key={editEpoch} ref={editor}>
-          <strong>
-            {name} rounds for PR #{number}
-          </strong>
-          <p>{progress?.configured ? roundsTakenText(progress, stop) : 'No round limit is set for this lane yet.'}</p>
-          {progress?.configured && uncountedRunsText(progress, runs) && <p>{uncountedRunsText(progress, runs)}</p>}
-          <p>
-            Setting rounds replaces the current limit, counted beyond reviews already done or pending, so it can raise
-            or lower it.
-          </p>
-          {revision === undefined && <p role="alert">Current round limits are still loading.</p>}
+          <div>
+            <strong>{name} reviews</strong>
+            <p>{progress ? roundsStatusText(progress, runs) : 'Loading…'}</p>
+          </div>
           {retained ? (
             <button type="button" disabled={action.busy} onClick={() => void action.run(retained)}>
-              {action.busy ? 'Saving…' : 'Retry Exact Round Change'}
+              {action.busy ? 'Saving…' : 'Try Again'}
             </button>
           ) : (
-            <>
-              <form
-                className="review-rounds-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (grantValid) run({ action: 'grant', minimum: min, maximum: max });
-                }}
-              >
-                <span className="review-rounds-form-title">Set remaining rounds</span>
-                <NumberField
-                  label={`More rounds beyond the ${takenText(progress?.used ?? 0, held)}, up to`}
-                  inputMode="numeric"
-                  onDoubleClick={selectNumber}
-                  min={1}
-                  max={1000}
-                  value={maximum}
-                  onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
-                  shown={editEpoch > 0}
-                />
-                <NumberField
-                  label="At least this many more"
-                  inputMode="numeric"
-                  onDoubleClick={selectNumber}
-                  min={0}
-                  max={1000}
-                  value={minimum}
-                  onChange={(value) => setEdit({ maximum: grant.maximum, minimum: value, edited: 'minimum' })}
-                  shown={editEpoch > 0}
-                />
-                <button type="submit" disabled={blocked || !grantValid}>
-                  Set Rounds
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (savable) run(changes);
+              }}
+            >
+              <NumberField
+                label={held > 0 ? 'More reviews after that' : 'More reviews'}
+                inputMode="numeric"
+                onDoubleClick={selectNumber}
+                min={current.maximum === '0' ? 0 : 1}
+                max={1000}
+                value={maximum}
+                onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
+                shown={editEpoch > 0}
+              />
+              <details className="fold">
+                <summary>{taperValid ? earlyStopText(streak, min) : 'Stops early'}</summary>
+                <div>
+                  <NumberField
+                    label="Clean reviews in a row"
+                    inputMode="numeric"
+                    onDoubleClick={selectNumber}
+                    min={1}
+                    max={1000}
+                    value={streakText}
+                    onChange={setTaper}
+                    shown={editEpoch > 0}
+                  />
+                  <NumberField
+                    label="But first, at least this many more"
+                    inputMode="numeric"
+                    onDoubleClick={selectNumber}
+                    min={0}
+                    max={1000}
+                    value={minimum}
+                    onChange={(value) => setEdit({ maximum: grant.maximum, minimum: value, edited: 'minimum' })}
+                    shown={editEpoch > 0}
+                  />
+                </div>
+              </details>
+              {outcome && <p role="status">{outcome}</p>}
+              <div className="review-rounds-buttons">
+                <button className="primary" type="submit" disabled={!savable}>
+                  Save
                 </button>
-              </form>
-              {grantValid && progress && (
-                <p>
-                  {grantPreviewText(progress.used, held, max, min, progress.minimum)}{' '}
-                  {newLimitText(progress.used + held + max, max, held)}
-                </p>
-              )}
-              <form
-                className="review-rounds-form"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (taperValid) run({ action: 'taper', taper: streak });
-                }}
-              >
-                <span className="review-rounds-form-title">Clean-streak target</span>
-                <NumberField
-                  label="Clean reviews in a row"
-                  inputMode="numeric"
-                  onDoubleClick={selectNumber}
-                  min={1}
-                  max={1000}
-                  value={taper || String(progress?.taper ?? '')}
-                  onChange={setTaper}
-                  shown={editEpoch > 0}
-                />
-                <button type="submit" disabled={blocked || !taperValid || !progress?.configured}>
-                  Set Target
-                </button>
-              </form>
-              <button
-                type="button"
-                className="review-rounds-close"
-                disabled={blocked || progress?.closed === true}
-                onClick={() => run({ action: 'close' })}
-              >
-                {progress?.closed ? 'Lane Closed' : `Close ${name} Lane`}
-              </button>
-            </>
+                {!progress?.closed && (
+                  <button type="button" disabled={blocked} onClick={() => run([{ action: 'close' }])}>
+                    Close {name} Reviews
+                  </button>
+                )}
+              </div>
+            </form>
           )}
-          <ActionNotice error={action.error} done={action.done}>
-            Round change saved.
-          </ActionNotice>
+          {Boolean(refused) && <p>The number of reviews was saved. The early stop wasn’t.</p>}
+          <ActionNotice error={error} />
         </div>
       </SchedulingDetails>
       <RoundSaveStatus
         name={name}
         busy={action.busy}
-        error={action.error}
+        error={error}
         // The row still shows the old limit until its next read arrives.
         saved={revision !== undefined && revision < savedRevision}
-        dropped={!open && Boolean(unsaved)}
+        dropped={!open && ((Boolean(edit) && grantChanged) || (taper !== undefined && taperChanged))}
       />
     </>
   );
