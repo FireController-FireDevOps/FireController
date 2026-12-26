@@ -514,7 +514,7 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	c.setBearerHeaders(r)
 	r.Header.Set("X-FC-Instance", c.identity.InstanceID)
 	if method == http.MethodGet && scoped &&
-		(len(segments) == 6 && segments[4] == "conversations" ||
+		(len(segments) == 6 && (segments[4] == "conversations" || segments[4] == "messages") ||
 			len(segments) == 7 && segments[4] == "messages" && segments[6] == "delivery" && query.Get("include_workflow") == "true") {
 		r.Header.Set("X-FC-Inbox-Origin", "controller-v1")
 	}

@@ -44,11 +44,16 @@ type historyInput struct {
 	Limit    *int   `json:"limit,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
 }
+type messageReadInput struct {
+	MessageID string `json:"message_id"`
+}
+
 type inboxInput struct {
 	WorkerID        string `json:"worker_id,omitempty"`
 	Limit           *int   `json:"limit,omitempty"`
 	Cursor          string `json:"cursor,omitempty"`
 	Unread          bool   `json:"unread,omitempty"`
+	Newest          bool   `json:"newest,omitempty"`
 	Unacknowledged  bool   `json:"unacknowledged,omitempty"`
 	Attention       bool   `json:"attention,omitempty"`
 	AssignmentAfter string `json:"assignment_after,omitempty"`
@@ -186,9 +191,13 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		dst = new(assignedInput)
 	case "job_read":
 		dst = new(jobReadInput)
+	case "job_status_read":
+		dst = new(jobInput)
+	case "inbox_message_read", "inbox_delivery_read":
+		dst = new(messageReadInput)
 	case "job_history":
 		dst = new(historyInput)
-	case "inbox_list":
+	case "inbox_list", "outbox_list":
 		dst = new(inboxInput)
 	case "inbox_snapshot":
 		dst = new(inboxInput)
@@ -215,6 +224,8 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		args.id, args.includeBlockers = v.JobID, v.IncludeBlockers
 	case *jobInput:
 		args.id = v.JobID
+	case *messageReadInput:
+		args.id = v.MessageID
 	case *historyInput:
 		limit, args.cursor, args.id = v.Limit, v.Cursor, v.JobID
 		if v.Revision != nil {
@@ -230,10 +241,10 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 			}
 			args.assignmentAfter = v.AssignmentAfter
 		}
-		if name != "inbox_list" && (v.WorkerID != "" || fields["attention"] != nil) {
+		if name != "inbox_list" && (fields["worker_id"] != nil || fields["attention"] != nil) {
 			return args, invalidArguments()
 		}
-		args.worker, args.attention = v.WorkerID, v.Attention
+		args.worker, args.attention, args.newest = v.WorkerID, v.Attention, v.Newest
 		limit, args.cursor, args.unread, args.unack = v.Limit, v.Cursor, v.Unread, v.Unacknowledged
 	case *inboxEventsInput:
 		limit, args.cursor, waitMS = v.Limit, v.Cursor, v.WaitMS
@@ -269,7 +280,7 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if _, ok := fields["status"]; ok && !validStatus(args.status) {
 		return args, invalidArguments()
 	}
-	if name == "job_read" || name == "job_history" || name == "inbox_thread" {
+	if name == "job_read" || name == "job_status_read" || name == "job_history" || name == "inbox_thread" || name == "inbox_message_read" || name == "inbox_delivery_read" {
 		if !validID(args.id) {
 			return args, invalidArguments()
 		}
@@ -416,9 +427,13 @@ func toolDefinitions() []definition {
 		{"jobs_list", "Read one compact job page with explicit optional worker/status filters.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": status})},
 		{"jobs_assigned", "Read one compact job page assigned to the bound worker; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": status})},
 		{"job_read", "Read explicit full detail and brief for one job; optionally include typed live waits.", schema(map[string]any{"job_id": id, "include_blockers": map[string]any{"type": "boolean"}}, "job_id")},
+		{"job_status_read", "Read compact current job status and bounded progress/next/blocker previews, without loading the brief, checklist, notes or history.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_history", "Read one bounded history page or select an exact retained revision instead of limit/cursor.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor, "revision": map[string]any{"type": "integer", "minimum": 1, "description": "Exact positive signed 64-bit revision as a plain JSON integer (for example, 7; no decimal point or exponent)."}}, "job_id")},
-		{"inbox_list", "Read one compact preview page for the bound worker, or a recipient selected by worker_id, with project read permission and the acting identity unchanged; never mark seen or acknowledged. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "attention": map[string]any{"type": "boolean", "description": "Include recorded structured Controller attention subjects when available, not full Controller notice bodies."}, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
-		{"inbox_snapshot", "Read one bounded compact inbox page and its explicit scoped event cursor; no cursor is saved, no messages are marked seen or acknowledged, and no provider work occurs. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation. For assignment recovery use assignment_after only on the first page, save that event cursor and reconcile current assigned jobs.", schema(map[string]any{"limit": limit, "cursor": cursor, "assignment_after": cursor, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
+		{"inbox_message_read", "Read one selected full immutable message with project read permission; never mark seen or acknowledged.", schema(map[string]any{"message_id": id}, "message_id")},
+		{"inbox_delivery_read", "Read exact recipient receipt and retained workflow independently; no state change.", schema(map[string]any{"message_id": id}, "message_id")},
+		{"outbox_list", "Read one bounded page of messages sent by the bound worker. Read-only; newest changes ordering only, unacknowledged selects pending.", schema(map[string]any{"limit": limit, "cursor": cursor, "newest": map[string]any{"type": "boolean"}, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
+		{"inbox_list", "Read one compact preview page for the bound worker, or a recipient selected by worker_id, with project read permission and the acting identity unchanged; never mark seen or acknowledged. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation.", schema(map[string]any{"worker_id": id, "limit": limit, "cursor": cursor, "attention": map[string]any{"type": "boolean", "description": "Include recorded structured Controller attention subjects when available, not full Controller notice bodies."}, "newest": map[string]any{"type": "boolean"}, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
+		{"inbox_snapshot", "Read one bounded compact inbox page and its explicit scoped event cursor; no cursor is saved, no messages are marked seen or acknowledged, and no provider work occurs. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation. For assignment recovery use assignment_after only on the first page, save that event cursor and reconcile current assigned jobs.", schema(map[string]any{"limit": limit, "cursor": cursor, "assignment_after": cursor, "newest": map[string]any{"type": "boolean"}, "unread": map[string]any{"type": "boolean"}, "unacknowledged": map[string]any{"type": "boolean"}})},
 		{"inbox_events", "Read one bounded incoming-message event page after an explicit cursor, optionally waiting up to 4000 ms. Set include_assignments to also receive assignment and unassignment notices. On resync preserve the last processed assignment cursor and reconcile assigned jobs. No cursor is saved, no automatic polling or subscription occurs, messages are never marked seen or acknowledged, and no provider work occurs.", schema(map[string]any{"cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096, "description": "Required explicit cursor from a scoped snapshot or replay page."}, "limit": limit, "include_assignments": map[string]any{"type": "boolean"}, "wait_ms": map[string]any{"type": "integer", "minimum": 0, "maximum": 4000, "description": "One bounded wait; omission returns immediately."}}, "cursor")},
 		{"inbox_thread", "Read one explicit conversation page with full immutable bodies; no receipt-state change. historical_import:true marks a supplied historical sender, not native sender attestation; absence is not proof of attestation.", schema(map[string]any{"conversation_id": id, "limit": limit, "cursor": cursor}, "conversation_id")},
 		{"jobs_create", "Create a job in the bound project using an explicit key; return a compact receipt, without rereading brief/history.", schema(map[string]any{"idempotency_key": key, "title": title, "brief": brief, "worker_id": workerCreate, "status": status}, "idempotency_key", "title")},

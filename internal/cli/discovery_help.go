@@ -11,8 +11,11 @@ var selectedOperationHelp = map[string]string{
 	"jobs create":         "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
 	"jobs update":         "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL [--expect-summary-revision N]]",
 	"inbox send":          "--to WORKER_ID|role:NAME|job:JOB_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
-	"inbox list":          "[--worker ID] [--attention] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
-	"inbox snapshot":      "[--unread] [--unacknowledged] [--limit N] [--cursor CURSOR | --assignment-after EVENT_CURSOR]",
+	"jobs status":         "JOB_ID",
+	"inbox read":          "MESSAGE_ID",
+	"inbox outbox":        "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox list":          "[--worker ID] [--attention] [--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox snapshot":      "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR | --assignment-after EVENT_CURSOR]",
 	"inbox events":        "--cursor EVENT_CURSOR [--limit N] [--wait-ms N] [--include-assignments]",
 	"inbox wait":          "--cursor EVENT_CURSOR [--limit N] [--wait-seconds N] [--include-assignments]",
 	"inbox thread":        "CONVERSATION_ID [--limit N] [--cursor CURSOR]",
@@ -32,8 +35,8 @@ var selectedOperationHelp = map[string]string{
 
 var selectedHelpGroups = map[string][]string{
 	"roles":  {"list", "set", "history"},
-	"jobs":   {"create", "update", "read", "history", "checklist-item", "summary", "summary-set", "changes"},
-	"inbox":  {"send", "list", "snapshot", "events", "wait", "thread", "delivery"},
+	"jobs":   {"create", "update", "read", "status", "history", "checklist-item", "summary", "summary-set", "changes"},
+	"inbox":  {"send", "list", "outbox", "read", "snapshot", "events", "wait", "thread", "delivery"},
 	"notes":  {"list", "read", "add", "update"},
 	"import": {"state", "preview", "apply"},
 	"map":    {"import-preview", "import-apply", "import-read", "import-history", "import-revision"},
@@ -89,6 +92,15 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 		return operationHelpResponse{}, false
 	}
 	out := operationHelpResponse{Usage: strings.TrimSpace("<bound launcher> " + operation + " " + args), Required: []string{}, Semantics: []string{"Local syntax only; execution uses the selected bound project and worker."}, Documentation: "docs/agent-client.md"}
+	if operation == "jobs status" {
+		out.Semantics = append(out.Semantics, "Read only compact current state and bounded previews; no brief, full evidence, additional job read or provider work.")
+	}
+	if operation == "inbox read" {
+		out.Semantics = append(out.Semantics, "Read one exact immutable message; never mark seen or acknowledged.")
+	}
+	if operation == "inbox outbox" || operation == "inbox list" || operation == "inbox snapshot" {
+		out.Semantics = append(out.Semantics, "Read-only: never mark seen or acknowledged. --newest changes insertion ordering only; use --unacknowledged for pending messages. Keep the same filters on continuation.")
+	}
 	if operation == "inbox send" {
 		out.Semantics = append(out.Semantics, "--reply-to retains the parent and conversation, not an implied recipient. A fresh role:NAME or job:JOB_ID address chooses the current holder or assignee at commit, including on replies. To reply to the same counterpart, use its exact, unambiguous retained worker ID. An exact-key replay preserves the original resolved delivery.")
 		out.Documentation = "docs/local-api.md"

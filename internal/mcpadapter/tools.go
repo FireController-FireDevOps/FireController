@@ -63,6 +63,7 @@ type arguments struct {
 	messageWaitSeconds         int
 	cursor, worker, status, id string
 	unread, unack, attention   bool
+	newest                     bool
 	assignments                bool
 	assignmentAfter            string
 	snapshot                   string
@@ -465,6 +466,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.PrimaryJobHistory(ctx, options)
 			case "job_primary_replace":
 				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary)
+			case "job_status_read":
+				value, err = service.JobStatus(ctx, args.id)
 			case "job_read":
 				if args.includeBlockers {
 					value, err = service.JobWithBlockers(ctx, args.id)
@@ -491,13 +494,19 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.ReplaceJobChecklist(ctx, args.key, args.id, args.checklist)
 			case "job_checklist_history":
 				value, err = service.JobChecklistHistory(ctx, args.id, options)
+			case "inbox_message_read":
+				value, err = service.Message(ctx, args.id)
+			case "inbox_delivery_read":
+				value, err = service.MessageDelivery(ctx, args.id)
+			case "outbox_list":
+				value, err = service.Outbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest})
 			case "inbox_list":
-				value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Attention: args.attention}, args.worker)
+				value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Attention: args.attention, Newest: args.newest}, args.worker)
 			case "inbox_snapshot":
 				if args.assignmentAfter != "" {
-					value, err = service.InboxSnapshotWithAssignmentRecovery(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack}, args.assignmentAfter)
+					value, err = service.InboxSnapshotWithAssignmentRecovery(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest}, args.assignmentAfter)
 				} else {
-					value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack})
+					value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest})
 				}
 			case "inbox_events":
 				if args.assignments {
