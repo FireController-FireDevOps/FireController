@@ -28,21 +28,51 @@ func (g *GitHub) RerunFullCI(ctx context.Context, repository, workflow string, n
 	}
 	// Read the live comparison last. GitHub reruns the original merge,
 	// even when the PR has since moved to another parent.
-	pull, err := g.Pull(ctx, repository, number)
-	if err != nil {
+	var live githubCIPull
+	path := "/repos/" + repository + "/pulls/" + strconv.FormatInt(number, 10)
+	if err := g.requestJSON(ctx, http.MethodGet, path, nil, nil, http.StatusOK, &live); err != nil {
 		return false, err
 	}
-	if pull.State != "open" || pull.HeadSHA != head || !run.matches(number, head, pull.BaseSHA, pull.BaseRef) {
+	if !validCIPull(live, number) {
+		return false, invalidResponse(false, http.StatusOK)
+	}
+	pull := live.Pull
+	if pull.State != "open" || pull.Head.SHA != head || !run.matches(number, head, pull.Base.SHA, pull.Base.Ref) || !run.ranOnBase(live, status) {
 		return false, ErrNoFullCIRun
 	}
-	// Some workflows also record the event's base in their run name.
-	// It can disprove a match even if the PR association looks current.
+	return g.rerunPullRun(ctx, repository, run)
+}
+
+// GitHub can update the run's PR association after a retarget. The event
+// base in the run name stays tied to the original comparison.
+func (run pullCIRun) ranOnBase(live githubCIPull, status CommitStatus) bool {
+	marked := false
 	for field := range strings.FieldsSeq(run.DisplayTitle) {
-		if base, ok := strings.CutPrefix(field, "base-"); ok && lowerCISHA(base) && base != pull.BaseSHA {
-			return false, ErrNoFullCIRun
+		if base, ok := strings.CutPrefix(field, "base-"); ok && lowerCISHA(base) {
+			if base != live.Pull.Base.SHA {
+				return false
+			}
+			marked = true
 		}
 	}
-	return g.rerunPullRun(ctx, repository, run)
+	if marked {
+		return true
+	}
+
+	// Only a status linked to this run can vouch for its test merge.
+	// A timestamp match alone cannot identify which run used that merge.
+	return status.TargetURL != nil && *status.TargetURL != "" && live.Mergeable != nil && *live.Mergeable &&
+		live.MergeCommitSHA != nil && *live.MergeCommitSHA == status.TestMerge()
+}
+
+var statusMerge = regexp.MustCompile(`\bmerge ([0-9a-f]{40})\b`)
+
+// TestMerge returns the test merge named in a full-CI status, if any.
+func (s CommitStatus) TestMerge() string {
+	if named := statusMerge.FindStringSubmatch(s.Description); named != nil {
+		return named[1]
+	}
+	return ""
 }
 
 var fullCIRunLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/actions/runs/([1-9][0-9]{0,18})(?:/attempts/([1-9][0-9]{0,18}))?$`)

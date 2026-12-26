@@ -25,6 +25,14 @@ func TestRerunFullCIRequiresStatusProducerAndCurrentComparison(t *testing.T) {
 		{"old attempt", link + "/attempts/1", false, true, 1},
 		{"wrong workflow", link, false, true, 1},
 		{"event base changed", link, false, true, 2},
+		{"current association only", link, false, true, 2},
+		{"linked test merge", link, true, false, 2},
+		{"unlinked test merge", "", false, true, 2},
+		{"old test merge", link, false, true, 2},
+		{"merge not computed", link, false, true, 2},
+		{"merge conflicting", link, false, true, 2},
+		{"merge missing", link, false, true, 2},
+		{"conflicting evidence", link, false, true, 2},
 		{"newer edit", link, true, false, 2},
 		{"only edit", link, false, true, 1},
 		{"only edit without link", "", false, true, 1},
@@ -51,6 +59,8 @@ func TestRerunFullCIRequiresStatusProducerAndCurrentComparison(t *testing.T) {
 					"pull_requests": []any{map[string]any{"number": 7, "base": map[string]any{"sha": candidateBase, "ref": "main"}}}}
 			}
 			original := run(11, "2026-01-01T10:00:00Z", "2026-01-01T10:02:00Z")
+			original["display_title"] = "Build base-" + candidateBase
+			description := ""
 			edit := run(13, "2026-01-01T10:03:00Z", "2026-01-01T10:04:00Z")
 			runs := []any{edit, original}
 			pull := candidatePullFixture()
@@ -65,6 +75,23 @@ func TestRerunFullCIRequiresStatusProducerAndCurrentComparison(t *testing.T) {
 				original["path"] = ".github/workflows/another.yml"
 			case "event base changed":
 				original["display_title"] = "check base-" + candidateMerge + " head-" + candidateHead
+			case "current association only":
+				original["display_title"] = "Build"
+			case "linked test merge", "unlinked test merge", "old test merge", "merge not computed", "merge conflicting", "merge missing", "conflicting evidence":
+				original["display_title"] = "Build"
+				description = "Quick checks only on merge " + candidateMerge + " (#7 into main)"
+				switch tt.name {
+				case "old test merge":
+					pull["merge_commit_sha"] = "dddddddddddddddddddddddddddddddddddddddd"
+				case "merge not computed":
+					pull["mergeable"] = nil
+				case "merge conflicting":
+					pull["mergeable"] = false
+				case "merge missing":
+					pull["merge_commit_sha"] = nil
+				case "conflicting evidence":
+					original["display_title"] = "Build base-" + candidateHead
+				}
 			case "only edit", "only edit without link":
 				runs = runs[:1]
 			case "overlap":
@@ -127,7 +154,7 @@ func TestRerunFullCIRequiresStatusProducerAndCurrentComparison(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			status := CommitStatus{State: "pending", CreatedAt: when}
+			status := CommitStatus{State: "pending", CreatedAt: when, Description: description}
 			if tt.name == "rerun spans edit" || tt.name == "link settles overlap" {
 				status.CreatedAt = "2026-01-01T10:03:30Z"
 			}

@@ -3,7 +3,6 @@ package reviewruntime
 import (
 	"context"
 	"errors"
-	"regexp"
 
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
@@ -38,12 +37,12 @@ func NewFullCIRunner(provider fullCIProvider) reviewexec.FullCIRunner {
 			return reviewexec.FullCIOutcome{}, err
 		}
 		state := status.State
-		if named := statusMerge.FindStringSubmatch(status.Description); named != nil && state != "" && state != "pending" {
+		if named := status.TestMerge(); named != "" && state != "" && state != "pending" {
 			current, err := provider.PullTestMerge(ctx, repo.FullName, t.PullNumber)
 			if err != nil {
 				return reviewexec.FullCIOutcome{}, err
 			}
-			if current != "" && current != named[1] {
+			if current != "" && current != named {
 				if t.Labelled {
 					if err := provider.RemovePullLabel(ctx, repo.FullName, t.PullNumber, t.Label); err != nil {
 						return reviewexec.FullCIOutcome{}, err
@@ -85,6 +84,3 @@ func NewFullCIRunner(provider fullCIProvider) reviewexec.FullCIRunner {
 		return reviewexec.FullCIOutcome{Outcome: "not_pending", State: state}, nil
 	}
 }
-
-// statusMerge finds the test merge a full-CI status says it ran on.
-var statusMerge = regexp.MustCompile(`\bmerge ([0-9a-f]{40})\b`)
