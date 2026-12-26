@@ -320,6 +320,26 @@ func overlappingNonPassingPRRerun(older, latest ActionsHeadRun) bool {
 	return state == "pending" || state == "failed" && !older.UpdatedAt.Before(latest.CreatedAt)
 }
 
+// currentJobHold explains why a check cannot speak for its workflow's
+// current attempt. Only an exact match can supersede earlier checks or
+// supply the required result.
+func (facts *ciAssessmentFacts) currentJobHold(run ActionsHeadRun, check CICheckRun) string {
+	if run.Event == "workflow_dispatch" || run.Event == "workflow_run" {
+		return "ci_event_unsupported"
+	}
+	if facts.attempts[check.SuiteID].State != "complete" {
+		return "ci_attempt_unproven"
+	}
+	job, exists := facts.jobs[check.SuiteID][check.ID]
+	if !exists {
+		return "ci_current_job_missing"
+	}
+	if job.Status != check.Status || job.Conclusion != check.Conclusion {
+		return "ci_observation_changed"
+	}
+	return ""
+}
+
 func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retainedStatusOrigin, retainedSameSuite bool) RequiredCIAssessmentCheck {
 	out := RequiredCIAssessmentCheck{Context: required.Context, AppID: required.AppID, State: "satisfied"}
 	count := 0
@@ -334,9 +354,7 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			continue
 		}
 		run, known := facts.suites[check.SuiteID]
-		attempt, observed := facts.attempts[check.SuiteID]
-		job, exists := facts.jobs[check.SuiteID][check.ID]
-		if known && run.ID == facts.latest[run.WorkflowID].ID && run.RunAttempt > 1 && run.Event != "workflow_dispatch" && run.Event != "workflow_run" && observed && attempt.State == "complete" && exists && job.Status == check.Status && job.Conclusion == check.Conclusion {
+		if known && run.ID == facts.latest[run.WorkflowID].ID && run.RunAttempt > 1 && facts.currentJobHold(run, check) == "" {
 			currentAttemptScopes[[2]int64{check.SuiteID, check.AppID}] = true
 		}
 	}
@@ -359,10 +377,10 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 		// belong to a workflow whose latest run has not supplied its own check.
 		// Track every current positive job match even when duplicate contexts
 		// separately make the aggregate ambiguous.
-		if known && run.Event != "workflow_dispatch" && run.Event != "workflow_run" {
-			attempt, observed := facts.attempts[check.SuiteID]
-			job, exists := facts.jobs[check.SuiteID][check.ID]
-			if observed && attempt.State == "complete" && exists && job.Status == check.Status && job.Conclusion == check.Conclusion {
+		hold := "ci_check_origin_unproven"
+		if known {
+			hold = facts.currentJobHold(run, check)
+			if hold == "" {
 				currentChecks[run.WorkflowID] = true
 			}
 		}
@@ -373,30 +391,12 @@ func assessRequiredEntry(required RequiredCheck, facts ciAssessmentFacts, retain
 			continue
 		}
 		out.CheckRunID = check.ID
-		if !known {
-			out.State, out.Reason = "unproven", "ci_check_origin_unproven"
-			continue
-		}
 		out.RunID, out.RunAttempt = run.ID, run.RunAttempt
-		if run.Event == "workflow_dispatch" || run.Event == "workflow_run" {
-			out.State, out.Reason = "unproven", "ci_event_unsupported"
+		if hold != "" {
+			out.State, out.Reason = "unproven", hold
 			continue
 		}
-		attempt, exists := facts.attempts[check.SuiteID]
-		if !exists || attempt.State != "complete" {
-			out.State, out.Reason = "unproven", "ci_attempt_unproven"
-			continue
-		}
-		job, exists := facts.jobs[check.SuiteID][check.ID]
-		if !exists {
-			out.State, out.Reason = "unproven", "ci_current_job_missing"
-			continue
-		}
-		if job.Status != check.Status || job.Conclusion != check.Conclusion {
-			out.State, out.Reason = "unproven", "ci_observation_changed"
-			continue
-		}
-		out.State, out.Reason = ciCheckOutcome(job.Status, job.Conclusion)
+		out.State, out.Reason = ciCheckOutcome(check.Status, check.Conclusion)
 	}
 	for workflow := range supersededWorkflows {
 		if !currentChecks[workflow] {
