@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
@@ -22,14 +24,69 @@ import (
 func main() {
 	profileFile := flag.String("profile-file", "", "native FireController profiles file")
 	profileName := flag.String("profile", "", "project-manager profile name")
+	verify := flag.Bool("verify", false, "validate the local host and any supplied legacy profile, print this build's revision, then exit")
 	flag.Parse()
-	if *profileFile == "" || *profileName == "" || flag.NArg() != 0 {
+	if flag.NArg() != 0 || (*profileFile == "") != (*profileName == "") {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if *verify {
+		if err := verifyHostConfiguration(*profileFile, *profileName); err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(buildinfo.Current("")); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if *profileFile == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
 	if err := run(*profileFile, *profileName); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatal(err)
 	}
+}
+
+// A legacy helper's manager profile is supplied by its launcher, not stored
+// in a discoverable wake configuration. Verify any explicitly supplied profile
+// without contacting its service, and always check the local state path
+// without creating directories, acquiring a lock, or starting delivery.
+func verifyHostConfiguration(file, name string) error {
+	if host, err := os.Hostname(); err != nil {
+		return err
+	} else if host == "" {
+		return errors.New("host wake requires a hostname")
+	}
+	if (file == "") != (name == "") {
+		return errors.New("host wake verification requires both profile arguments or neither")
+	}
+	if file != "" {
+		cfg, err := profile.LoadBinding(file, name)
+		if err != nil {
+			return err
+		}
+		if cfg.Context.InstanceID == "" || cfg.Context.ProjectID == "" {
+			return errors.New("host wake requires a bound instance and a single project")
+		}
+	}
+	base, err := wakeStateBase()
+	if err != nil {
+		return err
+	}
+	return verifyPrivateWakeDirectory(base)
+}
+
+func wakeStateBase() (string, error) {
+	base := os.Getenv("XDG_STATE_HOME")
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		base = filepath.Join(home, ".local", "state")
+	}
+	return base, nil
 }
 
 func run(file, name string) error {
@@ -55,13 +112,9 @@ func run(file, name string) error {
 	if id.InstanceID == "" || id.ProjectID == "" {
 		return errors.New("host wake requires a bound instance and a single project")
 	}
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		base = filepath.Join(home, ".local", "state")
+	base, err := wakeStateBase()
+	if err != nil {
+		return err
 	}
 	dir, err := preparePrivateWakeDirectory(base)
 	if err != nil {
