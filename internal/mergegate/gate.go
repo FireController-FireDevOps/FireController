@@ -19,7 +19,7 @@ import (
 
 type ReviewStore interface {
 	MergeGateProject(context.Context, string) (reviewexec.MergeGateProject, error)
-	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, int64, string) ([]string, error)
+	MergeGateReviewReasons(context.Context, reviewexec.MergeGateProject, int64) ([]string, error)
 	// MergeGateCIPassed: the coordinator vouched for this head's CI.
 	MergeGateCIPassed(context.Context, string, int64, string) (bool, error)
 	// MergeGateCIFailed: this head's CI was read as failed, which ends that
@@ -81,7 +81,7 @@ type Reconciler struct {
 	recovered bool
 	// The review hold each front PR had in the last full pass, for ReviewChanged.
 	project reviewexec.MergeGateProject
-	reviews map[int64]reviewedPull
+	reviews map[int64]string
 	// failedCI holds the heads read as failed whose coordinator pass could not
 	// be ended yet. Until it is, the pass must not count.
 	failedCI map[string]bool
@@ -147,8 +147,6 @@ func (r *Reconciler) withdraw(ctx context.Context, publisher Publisher, inv inve
 	return lost, r.revoke(ctx, publisher, inv.repo.FullName, keep)
 }
 
-type reviewedPull struct{ head, hold string }
-
 const (
 	pendingEvidence = "Waiting for this PR's reviews to finish and its CI to pass."
 	unselected      = "FireController no longer has a current approval for this exact comparison."
@@ -192,7 +190,7 @@ type pullDecision struct {
 	hold   gateHold
 	basis  string
 	// review is the PR's review hold, nil when the pass never read it.
-	review *reviewedPull
+	review *string
 	// ciPassed: CI could not be read and the coordinator passed this head.
 	ciPassed bool
 	// ciFailed: this head's CI was read and a required check has failed.
@@ -232,8 +230,8 @@ func pullBasis(project reviewexec.MergeGateProject, cfg Project, pull reviewprov
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64, head string) gateHold {
-	reasons, err := store.MergeGateReviewReasons(ctx, project, number, head)
+func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.MergeGateProject, number int64) gateHold {
+	reasons, err := store.MergeGateReviewReasons(ctx, project, number)
 	if err != nil {
 		return gateHold{message: holdText(number, reviewsUnread)}
 	}
@@ -242,9 +240,9 @@ func reviewHold(ctx context.Context, store ReviewStore, project reviewexec.Merge
 	}
 
 	text, failed := reviewexec.MergeGateHoldText(reasons)
-	// These two clear by themselves on a later pass.
+	// A configuration change clears by itself on a later pass.
 	final := slices.ContainsFunc(reasons, func(reason string) bool {
-		return reason != "review_configuration_changed" && reason != "author_commits_unchecked"
+		return reason != "review_configuration_changed"
 	})
 	return gateHold{message: holdText(number, text), failed: failed, final: final}
 }
@@ -353,8 +351,8 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	d.sameContent = m.sameContent
 	sha := m.candidate.MergeSHA
 	d.check, d.base = comparisonCheck(inv.repo.ID, sha), target.BaseSHA
-	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA)
-	d.review = &reviewedPull{d.head, d.hold.message}
+	d.hold = reviewHold(ctx, store, inv.project, pull.Number)
+	d.review = new(d.hold.message)
 	if d.hold.message != "" {
 		return d
 	}
@@ -463,8 +461,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		d := &decisions[i]
 		r.endFailedPass(readCtx, store, inv.project.ProjectID, d)
 		if d.hold.message == "" {
-			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head)
-			d.review = &reviewedPull{d.head, d.hold.message}
+			d.hold = reviewHold(readCtx, store, inv.project, d.number)
+			d.review = new(d.hold.message)
 		}
 		// A CI read that passed has read the merge again, but its proof of the
 		// same content is for the live base before it. A coordinator's pass
@@ -476,7 +474,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 	if readCtx.Err() != nil {
 		return readCtx.Err()
 	}
-	r.project, r.reviews = inv.project, make(map[int64]reviewedPull, len(decisions))
+	r.project, r.reviews = inv.project, make(map[int64]string, len(decisions))
 	for _, d := range decisions {
 		if d.review != nil {
 			r.reviews[d.number] = *d.review
@@ -744,7 +742,7 @@ func (r *Reconciler) Sweep(ctx context.Context, store ReviewStore, sources func(
 // pass only when the published status would change.
 func (r *Reconciler) ReviewChanged(ctx context.Context, store ReviewStore) bool {
 	for number, last := range r.reviews {
-		if reviewHold(ctx, store, r.project, number, last.head).message != last.hold {
+		if reviewHold(ctx, store, r.project, number).message != last {
 			return true
 		}
 	}

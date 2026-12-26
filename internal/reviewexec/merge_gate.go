@@ -73,7 +73,7 @@ func (e *Engine) wakeMergeGate() {
 
 // MergeGateReviewReasons evaluates one queued PR's review lane state in a
 // local snapshot. The caller selects the front PR and verifies its native CI.
-func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, number int64, head string) ([]string, error) {
+func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGateProject, number int64) ([]string, error) {
 	if ctx == nil || e == nil || e.store == nil || !identifier.MatchString(project.ProjectID) || number <= 0 || number > 2147483647 {
 		return nil, invalid()
 	}
@@ -88,7 +88,7 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 			reasons = []string{"review_configuration_changed"}
 			return nil
 		}
-		reasons, err = e.mergeGateReasons(ctx, tx, current, policy, number, head)
+		reasons, err = e.mergeGateReasons(ctx, tx, current, policy, number)
 		return err
 	})
 	if err != nil {
@@ -99,7 +99,7 @@ func (e *Engine) MergeGateReviewReasons(ctx context.Context, project MergeGatePr
 
 // mergeGateReasons is the review half of the gate's decision for one queued
 // PR, against the project's current configuration and policy.
-func (e *Engine) mergeGateReasons(ctx context.Context, tx *sql.Tx, current MergeGateProject, policy Policy, number int64, head string) ([]string, error) {
+func (e *Engine) mergeGateReasons(ctx context.Context, tx *sql.Tx, current MergeGateProject, policy Policy, number int64) ([]string, error) {
 	capability := e.capabilities[current.Configuration.CapabilityID]
 	if current.PolicyRevision == 0 || !validPolicy(policy) || capability.Provider != "coderabbit" || e.validateConfiguration(current.Configuration) != nil {
 		return []string{"review_policy_unconfigured"}, nil
@@ -116,15 +116,6 @@ func (e *Engine) mergeGateReasons(ctx context.Context, tx *sql.Tx, current Merge
 	reasons := []string{}
 	if reason != "" {
 		reasons = append(reasons, reason)
-	}
-	// A PR added without reviews passes only once its head's commits are
-	// checked to be its author's own.
-	held, err := e.autoEnrollHold(ctx, tx, current.ProjectID, number, head)
-	if err != nil {
-		return nil, err
-	}
-	if held {
-		reasons = append(reasons, "author_commits_unchecked")
 	}
 	return reasons, nil
 }

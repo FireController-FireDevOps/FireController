@@ -3,7 +3,6 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -19,10 +18,7 @@ const (
 )
 
 type enrollSource struct {
-	pulls   []reviewprovider.MergeGatePull
-	commits map[int64][]reviewprovider.PullCommit
-	fail    bool
-	reads   int
+	pulls []reviewprovider.MergeGatePull
 }
 
 func (s *enrollSource) Repository(context.Context, int64) (reviewprovider.Repository, error) {
@@ -33,14 +29,6 @@ func (s *enrollSource) OpenMergeGatePulls(context.Context, reviewprovider.Reposi
 	return s.pulls, nil
 }
 
-func (s *enrollSource) PullCommits(_ context.Context, _ reviewprovider.Repository, number int64, _ string) ([]reviewprovider.PullCommit, error) {
-	s.reads++
-	if s.fail {
-		return nil, errors.New("commit list incomplete")
-	}
-	return s.commits[number], nil
-}
-
 func autoEnrollFixture(t *testing.T) *attemptFixture {
 	t.Helper()
 	f := queueEnrollmentFixture(t)
@@ -49,13 +37,7 @@ func autoEnrollFixture(t *testing.T) *attemptFixture {
 	return f
 }
 
-func botCommit(sha string) reviewprovider.PullCommit {
-	return reviewprovider.PullCommit{SHA: sha, AuthorID: enrollBot, CommitterID: githubWebFlowID, Verified: true}
-}
-
-// Automatic enrollment adds a matching PR once with its rules' rounds, never
-// re-adds one removed by hand, holds the gate until the head's commits are
-// checked, and turns on reviews when someone else commits.
+// A push leaves the lanes closed. A manual grant makes the PR waiting work again.
 func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
 	f := autoEnrollFixture(t)
 	scope := selectionScope(t, f, attemptProject, f.writer, "write")
@@ -70,7 +52,7 @@ func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
 		{Number: 7, AuthorID: enrollBot, HeadSHA: enrollHead},
 		{Number: 8, AuthorID: enrollHuman, HeadSHA: enrollHead},
 		{Number: 9, AuthorID: enrollBot, HeadSHA: enrollHead},
-	}, commits: map[int64][]reviewprovider.PullCommit{7: {botCommit(enrollHead)}, 9: {botCommit(enrollHead)}}}
+	}}
 	sources := func(string) AutoEnrollSource { return source }
 	pass := func() {
 		t.Helper()
@@ -109,61 +91,15 @@ func TestAutoEnrollAddsChecksAndReviewsForeignCommits(t *testing.T) {
 	if !unreviewed(7) || unreviewed(2) {
 		t.Fatal("only the auto-added PR with closed lanes is out of the work waits")
 	}
-	reasons := func(head string) []string {
-		t.Helper()
-		got, err := f.e.MergeGateReviewReasons(t.Context(), project, 7, head)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	if !slices.Contains(reasons(enrollHead), "author_commits_unchecked") {
-		t.Fatal("unchecked new PR was not held")
-	}
-	pass()
-	if slices.Contains(reasons(enrollHead), "author_commits_unchecked") || !slices.Contains(reasons(enrollHead2), "author_commits_unchecked") {
-		t.Fatal("checked head should pass and a new head should hold")
-	}
-	// CI waits explain the same hold, for the head they read.
-	hold := func(head string) string {
-		return f.e.readMergeGateHolds(t.Context(), f.scope(t, attemptProject, f.admin, true), map[int64]gateHoldPull{7: {head: head}})[7]
-	}
-	if got := hold(enrollHead); got != mergeGateHoldNextPass {
-		t.Fatalf("checked head: %q", got)
-	}
-	if got := hold(enrollHead2); got != "held: its commits are being checked to be only from the account that opened it" {
-		t.Fatalf("unchecked head: %q", got)
-	}
-
-	// A failed commit read holds the new head and changes nothing.
-	source.pulls[0].HeadSHA = enrollHead2
-	source.fail = true
-	if err := f.e.AutoEnrollPass(t.Context(), attemptProject, sources); err == nil {
-		t.Fatal("failed commit read was not reported")
-	}
-	if !slices.Contains(reasons(enrollHead2), "author_commits_unchecked") || !roundRead(t, f, 7, "cli").Closed {
-		t.Fatal("unknown commits must hold without starting reviews")
-	}
-
-	// Someone else's commit turns on the normal rounds; the hold gives way.
-	source.fail = false
-	source.commits[7] = []reviewprovider.PullCommit{botCommit(enrollHead), {SHA: enrollHead2, AuthorID: enrollHuman, CommitterID: githubWebFlowID, Verified: true}}
 	pass()
 	for _, channel := range []string{"cli", "hosted"} {
-		if c := roundRead(t, f, 7, channel); c.Closed {
-			t.Fatalf("%s lane still closed after a foreign commit: %+v", channel, c)
-		}
+		roundGrant(t, f, 7, channel, roundRead(t, f, 7, channel).Revision, 0, 2, "manual-grant-"+channel)
 	}
 	if unreviewed(7) {
 		t.Fatal("a PR under review must count as waiting work again")
 	}
-	if got := reasons(enrollHead2); slices.Contains(got, "author_commits_unchecked") || !slices.Contains(got, "review_rounds_pending") {
-		t.Fatalf("reviewed PR reasons %v", got)
-	}
-	reads := source.reads
-	pass()
-	if source.reads != reads {
-		t.Fatal("a reviewed PR's commits are read again")
+	if got, err := f.e.MergeGateReviewReasons(t.Context(), project, 7); err != nil || !slices.Contains(got, "review_rounds_pending") {
+		t.Fatalf("reviewed PR reasons %v, %v", got, err)
 	}
 }
 
@@ -199,26 +135,6 @@ func TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess(t *testing.T) {
 	project, err := f.e.MergeGateProject(t.Context(), attemptProject)
 	if err != nil || slices.Contains(project.Configuration.Queue, 7) || !strings.HasPrefix(notice, "Stopped") || noticed != 1 {
 		t.Fatalf("queue %v notice %q noticed %d: %v", project.Configuration.Queue, notice, noticed, err)
-	}
-}
-
-func TestForeignCommit(t *testing.T) {
-	bot := botCommit(enrollHead)
-	for _, test := range []struct {
-		name    string
-		commits []reviewprovider.PullCommit
-		foreign bool
-	}{
-		{"bot only", []reviewprovider.PullCommit{bot}, false},
-		{"bot as committer", []reviewprovider.PullCommit{{SHA: enrollHead, AuthorID: enrollBot, CommitterID: enrollBot, Verified: true}}, false},
-		{"empty list", nil, true},
-		{"unsigned", []reviewprovider.PullCommit{{SHA: enrollHead, AuthorID: enrollBot, CommitterID: githubWebFlowID}}, true},
-		{"other author", []reviewprovider.PullCommit{bot, {SHA: enrollHead2, AuthorID: enrollHuman, CommitterID: githubWebFlowID, Verified: true}}, true},
-		{"other committer", []reviewprovider.PullCommit{{SHA: enrollHead, AuthorID: enrollBot, CommitterID: enrollHuman, Verified: true}}, true},
-	} {
-		if got := foreignCommit(test.commits, enrollBot, enrollHead) != ""; got != test.foreign {
-			t.Errorf("%s: foreign=%v", test.name, got)
-		}
 	}
 }
 
@@ -275,7 +191,7 @@ func enrolledClosedPR(t *testing.T) (*attemptFixture, *enrollSource, func() erro
 	}); err != nil {
 		t.Fatal(err)
 	}
-	source := &enrollSource{pulls: []reviewprovider.MergeGatePull{{Number: 7, AuthorID: enrollBot, HeadSHA: enrollHead}}, commits: map[int64][]reviewprovider.PullCommit{7: {botCommit(enrollHead)}}}
+	source := &enrollSource{pulls: []reviewprovider.MergeGatePull{{Number: 7, AuthorID: enrollBot, HeadSHA: enrollHead}}}
 	pass := func() error {
 		return f.e.AutoEnrollPass(t.Context(), attemptProject, func(string) AutoEnrollSource { return source })
 	}
@@ -285,75 +201,40 @@ func enrolledClosedPR(t *testing.T) (*attemptFixture, *enrollSource, func() erro
 	return f, source, pass
 }
 
-func TestAutoEnrollRuleEditCannotReleaseClosedPR(t *testing.T) {
+func TestAutoEnrollKeepsReviewsClosedAcrossPushes(t *testing.T) {
 	f, source, pass := enrolledClosedPR(t)
-	scope := selectionScope(t, f, attemptProject, f.writer, "write")
-	rules := `[{"author_id":29139614,"rounds":{"cli":{"maximum":2},"hosted":{"maximum":1}}}]`
-	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := f.e.writeAutoEnrollSetting(ctx, tx, scope, "", &rules, 1)
-		return err
-	}); err != nil {
+	source.pulls[0].HeadSHA = enrollHead2
+	if err := pass(); err != nil {
 		t.Fatal(err)
+	}
+	for _, channel := range []string{"cli", "hosted"} {
+		if !roundRead(t, f, 7, channel).Closed {
+			t.Errorf("%s reopened on push", channel)
+		}
 	}
 	project, err := f.e.MergeGateProject(t.Context(), attemptProject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 7, enrollHead)
-	if err != nil || !slices.Contains(reasons, "author_commits_unchecked") {
-		t.Fatalf("rule edit lost the author check: %v %v", reasons, err)
-	}
-	source.commits[7][0].AuthorID = enrollHuman
-	if err := pass(); err != nil {
-		t.Fatal(err)
-	}
-	for _, channel := range []string{"cli", "hosted"} {
-		if roundRead(t, f, 7, channel).Closed {
-			t.Fatalf("still closed: %s", channel)
-		}
+	if reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 7); err != nil || len(reasons) != 0 {
+		t.Fatalf("closed PR held after push: %v, %v", reasons, err)
 	}
 }
 
-func TestAutoEnrollGrantRollsBackBothLanesOnFailure(t *testing.T) {
-	f, source, pass := enrolledClosedPR(t)
-	source.commits[7][0].AuthorID = enrollHuman
-	admissionSQL(t, f, `CREATE TRIGGER refuse_second_grant BEFORE INSERT ON review_round_changes WHEN NEW.channel='hosted' AND NEW.action='grant' BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END`)
-	if err := pass(); err == nil {
-		t.Fatal("expected grant failure")
-	}
-	for _, channel := range []string{"cli", "hosted"} {
-		if !roundRead(t, f, 7, channel).Closed {
-			t.Fatalf("partial grant committed: %s", channel)
-		}
-	}
-	admissionSQL(t, f, `DROP TRIGGER refuse_second_grant`)
-	if err := pass(); err != nil {
-		t.Fatal(err)
-	}
-	for _, channel := range []string{"cli", "hosted"} {
-		if roundRead(t, f, 7, channel).Closed {
-			t.Fatalf("grant did not recover: %s", channel)
-		}
-	}
-}
-
-func TestAutoEnrollLongHistoryKeepsNewestCheck(t *testing.T) {
-	f, source, pass := enrolledClosedPR(t)
+func TestAutoEnrollLongHistoryKeepsClosedPR(t *testing.T) {
+	f, _, _ := enrolledClosedPR(t)
 	// Older receipts sort before the live PR in both storage and primary key order.
 	admissionSQL(t, f, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
  INSERT INTO receipts(rowid,instance_id,principal_id,project_id,operation,target,key,fingerprint,response_json)
  SELECT -i,'aaa','aaa',?,'reviews.queue.add','configuration','auto-enroll:'||(100+i)||':2','test','{}' FROM n`, attemptProject)
 	if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		held, err := f.e.autoEnrollHold(ctx, tx, attemptProject, 7, enrollHead)
-		if err == nil && !held {
-			t.Error("history hid the unchecked head")
+		closed, err := AutoEnrolledUnreviewed(ctx, tx, attemptProject, 7)
+		if err == nil && !closed {
+			t.Error("history hid the closed PR")
 		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
-	}
-	if err := pass(); err != nil || source.reads != 1 {
-		t.Fatalf("expected exactly the current PR to be checked: reads=%d err=%v", source.reads, err)
 	}
 }
 

@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"sync"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
-	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 )
 
@@ -20,10 +18,6 @@ import (
 // the end of the review queue with the configured rounds, through the
 // ordinary queue add. It acts with the authorizer recorded when the rules
 // were written, rechecked like automatic review scheduling.
-
-// githubWebFlowID is GitHub's own account, the committer of commits GitHub
-// creates and signs for an App or the web interface.
-const githubWebFlowID = 19864447
 
 const autoEnrollService = "service-auto-enroll"
 
@@ -97,7 +91,6 @@ func (e *Engine) writeAutoEnrollSetting(ctx context.Context, tx *sql.Tx, scope c
 	if err = core.AppendEvent(ctx, tx, scope, "review.auto_enroll_updated", scope.ProjectID, next, map[string]any{"rules": rules}); err != nil {
 		return 0, err
 	}
-	e.autoEnroll.forget(scope.ProjectID)
 	return next, nil
 }
 
@@ -124,62 +117,20 @@ func isClientFailure(err error) bool {
 	return errors.As(err, &failure) && failure.Status >= 400 && failure.Status < 500
 }
 
-// autoEnrollState is process-local. After a restart every auto-enrolled PR
-// is unchecked until the next pass, so the merge gate holds it meanwhile.
-type autoEnrollState struct {
-	mu       sync.Mutex
-	verified map[string]map[int64]string
-	wake     chan struct{}
-}
-
-func newAutoEnrollState() autoEnrollState {
-	return autoEnrollState{verified: map[string]map[int64]string{}, wake: make(chan struct{}, 1)}
-}
-
 func (e *Engine) wakeAutoEnroll() {
 	select {
-	case e.autoEnroll.wake <- struct{}{}:
+	case e.autoEnrollWake <- struct{}{}:
 	default:
 	}
 }
 
 // AutoEnrollWake fires after the automatic enrollment rules change.
-func (e *Engine) AutoEnrollWake() <-chan struct{} { return e.autoEnroll.wake }
-
-func (s *autoEnrollState) forget(project string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.verified, project)
-}
-
-func (s *autoEnrollState) set(project string, number int64, head string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.verified[project] == nil {
-		s.verified[project] = map[int64]string{}
-	}
-	s.verified[project][number] = head
-}
-
-func (s *autoEnrollState) checked(project string, number int64, head string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return head != "" && s.verified[project][number] == head
-}
+func (e *Engine) AutoEnrollWake() <-chan struct{} { return e.autoEnrollWake }
 
 // AutoEnrollSource is the GitHub read side of one automatic enrollment pass.
 type AutoEnrollSource interface {
 	Repository(context.Context, int64) (reviewprovider.Repository, error)
 	OpenMergeGatePulls(context.Context, reviewprovider.Repository) ([]reviewprovider.MergeGatePull, error)
-	PullCommits(context.Context, reviewprovider.Repository, int64, string) ([]reviewprovider.PullCommit, error)
-}
-
-// autoEnrolled is a PR this feature added, read from its queue-add receipts.
-type autoEnrolled struct {
-	rule       settingsmodel.AutoEnrollRule
-	unreviewed bool // every channel the rule closed is still closed
-	closed     bool // GitHub closed it without merging
-	retired    bool
 }
 
 const autoEnrollKeyPrefix = "auto-enroll:"
@@ -210,54 +161,33 @@ func autoEnrollAuthors(ctx context.Context, tx *sql.Tx, project string, pulls []
 	return numbers, nil
 }
 
-func autoEnrolledPulls(ctx context.Context, tx *sql.Tx, project string, rules []settingsmodel.AutoEnrollRule, queue []int64) (map[int64]autoEnrolled, error) {
-	numbers, err := autoEnrollAuthors(ctx, tx, project, queue)
+// Only closed, unmerged PRs that this feature added can be retired.
+func autoEnrollClosed(ctx context.Context, tx *sql.Tx, project string, queue []int64) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT c.number FROM review_current_pulls c
+ JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
+ JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
+ WHERE c.project_id=? AND c.number IN (SELECT value FROM json_each(?)) AND v.state='closed'
+ AND NOT EXISTS(SELECT 1 FROM review_current_retired r WHERE r.project_id=c.project_id AND r.number=c.number)`, project, encoded(queue))
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64]autoEnrolled, len(numbers))
-	for number, author := range numbers {
-		p, err := autoEnrollStatus(ctx, tx, project, number, author, rules)
-		if err != nil {
+	var closed []int64
+	for rows.Next() {
+		var number int64
+		if err = rows.Scan(&number); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_current_retired WHERE project_id=? AND number=?)`, project, number).Scan(&p.retired); err != nil {
-			return nil, err
-		}
-		var state string
-		err = tx.QueryRowContext(ctx, `SELECT v.state FROM review_current_pulls c
- JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
- JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
- WHERE c.project_id=? AND c.number=?`, project, number).Scan(&state)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		p.closed = state == "closed"
-		out[number] = p
+		closed = append(closed, number)
 	}
-	return out, nil
-}
-
-// Rules govern new additions. Editing one cannot release an already
-// enrolled PR whose lanes are both still closed from the author check.
-func autoEnrollStatus(ctx context.Context, tx *sql.Tx, project string, number, author int64, rules []settingsmodel.AutoEnrollRule) (autoEnrolled, error) {
-	rule, found := settingsmodel.AutoEnrollRuleFor(rules, author)
-	cli, err := readRoundRecord(ctx, tx, project, number, "cli")
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil || len(closed) == 0 {
+		return nil, err
+	}
+	added, err := autoEnrollAuthors(ctx, tx, project, closed)
 	if err != nil {
-		return autoEnrolled{}, err
+		return nil, err
 	}
-	hosted, err := readRoundRecord(ctx, tx, project, number, "hosted")
-	if err != nil {
-		return autoEnrolled{}, err
-	}
-	if !found || cli.Closed && hosted.Closed {
-		closed := settingsmodel.AutoEnrollRound{Closed: true}
-		rule.AuthorID = author
-		rule.Rounds = map[string]settingsmodel.AutoEnrollRound{"cli": closed, "hosted": closed}
-	}
-	wantCLI, wantHosted := rule.Rounds["cli"].Closed, rule.Rounds["hosted"].Closed
-	unreviewed := (wantCLI || wantHosted) && (!wantCLI || cli.Closed) && (!wantHosted || hosted.Closed)
-	return autoEnrolled{rule: rule, unreviewed: unreviewed}, nil
+	return slices.DeleteFunc(closed, func(n int64) bool { return added[n] == 0 }), nil
 }
 
 // autoEnrollKey names the queue-add receipt: PR number and author id, so the
@@ -287,25 +217,25 @@ func AutoEnrolledUnreviewed(ctx context.Context, tx *sql.Tx, project string, num
 		return false, err
 	}
 	rules, _ := settingsmodel.ParseAutoEnrollRules(r.Rules)
-	p, err := autoEnrollStatus(ctx, tx, project, number, authors[number], rules)
-	return p.unreviewed, err
-}
-
-// autoEnrollHold reports whether an auto-enrolled PR that still passes
-// without review has a head whose commits are not yet checked. A failed read
-// holds: the gate never passes on an unknown.
-func (e *Engine) autoEnrollHold(ctx context.Context, tx *sql.Tx, project string, number int64, head string) (bool, error) {
-	unreviewed, err := AutoEnrolledUnreviewed(ctx, tx, project, number)
+	rule, found := settingsmodel.AutoEnrollRuleFor(rules, authors[number])
+	cli, err := readRoundRecord(ctx, tx, project, number, "cli")
 	if err != nil {
-		return true, err
+		return false, err
 	}
-	return unreviewed && !e.autoEnroll.checked(project, number, head), nil
+	hosted, err := readRoundRecord(ctx, tx, project, number, "hosted")
+	if err != nil {
+		return false, err
+	}
+	// Editing the rule does not open either lane of an already closed PR.
+	if !found || cli.Closed && hosted.Closed {
+		return cli.Closed && hosted.Closed, nil
+	}
+	wantCLI, wantHosted := rule.Rounds["cli"].Closed, rule.Rounds["hosted"].Closed
+	return (wantCLI || wantHosted) && (!wantCLI || cli.Closed) && (!wantHosted || hosted.Closed), nil
 }
 
-// AutoEnrollPass adds matching open PRs, checks the commits of PRs it added
-// that still pass without review, and retires those GitHub closed unmerged.
-// Checking continues after the rules are cleared or the authorizer loses
-// access; only the writes stop, so an added PR is never passed unchecked.
+// AutoEnrollPass adds matching open PRs and retires those closed unmerged.
+// A later push never changes the rounds chosen at enrollment.
 func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources func(string) AutoEnrollSource) error {
 	var (
 		record     autoEnrollRecord
@@ -313,7 +243,7 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 		config     Configuration
 		repoID     int64
 		known      map[int64]bool
-		added      map[int64]autoEnrolled
+		closed     []int64
 		scope      core.Scope
 		authorized bool
 	)
@@ -323,17 +253,21 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 			return err
 		}
 		rules, _ = settingsmodel.ParseAutoEnrollRules(record.Rules)
-		if len(rules) > 0 {
-			scope, err = e.store.ProjectAutomationScope(ctx, tx, project, record.actor, record.worker, record.credential)
-			if err != nil && !isClientFailure(err) {
-				return err
-			}
-			authorized = err == nil
+		if len(rules) == 0 {
+			return nil
 		}
+		scope, err = e.store.ProjectAutomationScope(ctx, tx, project, record.actor, record.worker, record.credential)
+		if err != nil {
+			if isClientFailure(err) {
+				return nil
+			}
+			return err
+		}
+		authorized = true
 		if config, _, err = readConfiguration(ctx, tx, project); err != nil {
 			return err
 		}
-		if added, err = autoEnrolledPulls(ctx, tx, project, rules, config.Queue); err != nil {
+		if closed, err = autoEnrollClosed(ctx, tx, project, config.Queue); err != nil {
 			return err
 		}
 		if err = tx.QueryRowContext(ctx, `SELECT github_repository_id FROM projects WHERE id=?`, project).Scan(&repoID); err != nil {
@@ -345,83 +279,38 @@ func (e *Engine) AutoEnrollPass(ctx context.Context, project string, sources fun
 	if err != nil {
 		return err
 	}
-	pending := false
-	for _, p := range added {
-		pending = pending || p.unreviewed && !p.closed && !p.retired
-	}
-	if len(rules) == 0 && !pending {
-		e.autoEnroll.forget(project)
+	if len(rules) == 0 {
 		return nil
 	}
-	var errs []error
-	if len(rules) > 0 && !authorized {
-		errs = append(errs, e.noticeAutoEnrollStopped(ctx, project, record.Revision))
+	if !authorized {
+		return e.noticeAutoEnrollStopped(ctx, project, record.Revision)
 	}
 	source := sources(config.CapabilityID)
 	if source == nil {
-		return errors.Join(append(errs, errors.New("automatic enrollment source reader is unavailable"))...)
+		return errors.New("automatic enrollment source reader is unavailable")
 	}
 	repo, err := source.Repository(ctx, repoID)
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
 	pulls, err := source.OpenMergeGatePulls(ctx, repo)
 	if err != nil {
-		return errors.Join(append(errs, err)...)
+		return err
 	}
-	for _, pull := range pulls {
-		if rule, ok := settingsmodel.AutoEnrollRuleFor(rules, pull.AuthorID); ok && !known[pull.Number] {
-			if authorized {
-				// The commits are checked next pass; the gate holds it meanwhile.
-				errs = append(errs, e.autoEnrollAdd(ctx, scope, record.Revision, pull.Number, rule))
-			}
-			continue
-		}
-		p, ours := added[pull.Number]
-		if !ours || !p.unreviewed || e.autoEnroll.checked(project, pull.Number, pull.HeadSHA) {
-			continue
-		}
-		commits, err := source.PullCommits(ctx, repo, pull.Number, pull.HeadSHA)
-		if err != nil {
-			// An unknown is never a pass: the gate keeps holding this head.
-			errs = append(errs, err)
-			continue
-		}
-		if pull.AuthorID != p.rule.AuthorID {
-			commits = nil
-		}
-		if foreign := foreignCommit(commits, p.rule.AuthorID, pull.HeadSHA); foreign != "" {
-			if authorized {
-				errs = append(errs, e.autoEnrollReview(ctx, scope, record.Revision, pull, p.rule, foreign))
-			}
-			continue
-		}
-		e.autoEnroll.set(project, pull.Number, pull.HeadSHA)
-	}
+	var errs []error
 	open := make(map[int64]bool, len(pulls))
 	for _, pull := range pulls {
 		open[pull.Number] = true
+		if rule, ok := settingsmodel.AutoEnrollRuleFor(rules, pull.AuthorID); ok && !known[pull.Number] {
+			errs = append(errs, e.autoEnrollAdd(ctx, scope, record.Revision, pull.Number, rule))
+		}
 	}
-	for number, p := range added {
-		if authorized && p.closed && !p.retired && !open[number] {
+	for _, number := range closed {
+		if !open[number] {
 			errs = append(errs, e.autoEnrollRetire(ctx, scope, record.Revision, number))
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// foreignCommit returns the first commit not made by the author: unsigned, or
-// authored by someone else, or committed by anyone but the author or GitHub.
-func foreignCommit(commits []reviewprovider.PullCommit, author int64, head string) string {
-	if len(commits) == 0 {
-		return head
-	}
-	for _, c := range commits {
-		if !c.Verified || c.AuthorID != author || c.CommitterID != author && c.CommitterID != githubWebFlowID {
-			return c.SHA
-		}
-	}
-	return ""
 }
 
 // knownQueuePulls lists every PR the queue has a record of, including
@@ -473,73 +362,6 @@ func (e *Engine) autoEnrollRetire(ctx context.Context, scope core.Scope, rulesRe
 		return err
 	}
 	_, err = e.ChangeQueue(ctx, scope, "auto-enroll-closed:"+strconv.FormatInt(number, 10), "remove", QueueChange{rulesRevision: rulesRevision, ExpectedConfigurationRevision: revision, PullNumber: number, Reason: "defunct"})
-	return err
-}
-
-// autoEnrollReview turns on the project's normal enrollment rounds for every
-// channel the rule closed, and tells the PR's follower why.
-// A partial grant would make the next pass consider the PR reviewed and
-// never finish the remaining lane or notify its follower.
-func (e *Engine) autoEnrollReview(ctx context.Context, scope core.Scope, revision int64, pull reviewprovider.MergeGatePull, rule settingsmodel.AutoEnrollRule, foreign string) error {
-	login := rule.Login
-	if login == "" {
-		login = "account " + strconv.FormatInt(rule.AuthorID, 10)
-	}
-	body := fmt.Sprintf("PR #%d is being reviewed because it now has a commit (%s) that %s did not make. It was opened by %s and added to the queue without reviews; a commit from anyone else, including an Update branch click, turns its normal reviews on.", pull.Number, foreign[:12], login, login)
-	key := fmt.Sprintf("auto-enroll-review:%d:%s", pull.Number, pull.HeadSHA)
-	_, err := e.store.Mutate(ctx, scope, core.Mutation{Operation: "reviews.auto_enroll.review", Target: strconv.FormatInt(pull.Number, 10), Key: key, Request: foreign}, func(ctx context.Context, tx *sql.Tx) (any, error) {
-		if err := checkAutoEnrollRevision(ctx, tx, scope.ProjectID, revision); err != nil {
-			return nil, err
-		}
-		config, _, err := readConfiguration(ctx, tx, scope.ProjectID)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(config.Queue, pull.Number) {
-			return nil, conflict()
-		}
-		effective, err := enrollmentRoundDefaults(ctx, tx, scope.ProjectID)
-		if err != nil {
-			return nil, err
-		}
-		defaults := applyEnrollmentTiers(effective.Fallback, effective.Tiers, enrollmentFileCount(ctx, tx, scope.ProjectID, pull.Number))
-		for _, channel := range []string{"cli", "hosted"} {
-			if !rule.Rounds[channel].Closed {
-				continue
-			}
-			before, err := readRoundRecord(ctx, tx, scope.ProjectID, pull.Number, channel)
-			if err != nil {
-				return nil, err
-			}
-			if !before.Closed {
-				return nil, conflict()
-			}
-			bounds := defaults.CLI
-			if channel == "hosted" {
-				bounds = defaults.Hosted
-			}
-			input, err := normalizeRoundControlRequest(RoundControlRequest{ExpectedRevision: &before.Revision, Action: "grant", Minimum: &bounds.Minimum, Maximum: &bounds.Maximum})
-			if err != nil {
-				return nil, err
-			}
-			if _, _, err = e.applyRoundControl(ctx, tx, scope, pull.Number, channel, input); err != nil {
-				return nil, err
-			}
-			after, err := readRoundRecord(ctx, tx, scope.ProjectID, pull.Number, channel)
-			if err != nil {
-				return nil, err
-			}
-			if err = notifyRoundChange(ctx, tx, scope, pull.Number, channel, before, after); err != nil {
-				return nil, err
-			}
-		}
-		notice := core.Scope{ProjectID: scope.ProjectID, PrincipalID: autoEnrollService}
-		err = reviews.PublishFollowerNotice(ctx, tx, notice, pull.Number, "auto-enroll-review:"+strconv.FormatInt(pull.Number, 10)+":"+foreign, body)
-		return Receipt{ID: scope.ProjectID, State: "granted", Revision: revision}, err
-	})
-	if err == nil {
-		e.wakeMergeGate()
-	}
 	return err
 }
 

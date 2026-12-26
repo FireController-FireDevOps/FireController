@@ -152,7 +152,7 @@ var errPullMergeReviewsOpen = core.Fail("github_merge_reviews_open", "Close revi
 // requirePullMergeEnable allows auto-merge once reviews close, or earlier while
 // the merge gate's own review records hold this PR. The caller must also know
 // that GitHub requires the gate on the base branch.
-func (e *Engine) requirePullMergeEnable(ctx context.Context, scope core.Scope, number int64, head string, channels []string) (early bool, err error) {
+func (e *Engine) requirePullMergeEnable(ctx context.Context, scope core.Scope, number int64, channels []string) (early bool, err error) {
 	err = e.requirePullMergeClosure(ctx, scope, number, channels)
 	if !errors.Is(err, errPullMergeReviewsOpen) {
 		return false, err
@@ -163,9 +163,8 @@ func (e *Engine) requirePullMergeEnable(ctx context.Context, scope core.Scope, n
 		if err != nil {
 			return err
 		}
-		reasons, err := e.mergeGateReasons(ctx, tx, current, policy, number, head)
-		// The commit check clears by itself, so it doesn't wait for reviews.
-		held = slices.ContainsFunc(reasons, func(reason string) bool { return reason != "author_commits_unchecked" })
+		reasons, err := e.mergeGateReasons(ctx, tx, current, policy, number)
+		held = len(reasons) != 0
 		return err
 	}); err != nil {
 		return false, err
@@ -226,7 +225,7 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 	case "merge":
 		err = e.requirePullMergeClosure(ctx, scope, number, binding.channels)
 	case "enable":
-		early, err = e.requirePullMergeEnable(ctx, scope, number, input.HeadSHA, binding.channels)
+		early, err = e.requirePullMergeEnable(ctx, scope, number, binding.channels)
 	}
 	if err != nil {
 		return "", err
@@ -347,7 +346,7 @@ func (e *Engine) changePullMerge(ctx context.Context, scope core.Scope, number i
 			err = e.requirePullMergeClosure(ctx, scope, number, check.channels)
 		case "enable":
 			var open bool
-			if open, err = e.requirePullMergeEnable(ctx, scope, number, input.HeadSHA, check.channels); err == nil && open && !early {
+			if open, err = e.requirePullMergeEnable(ctx, scope, number, check.channels); err == nil && open && !early {
 				err = errPullMergeReviewsOpen // Reviews reopened since the branch rule was read.
 			}
 		}

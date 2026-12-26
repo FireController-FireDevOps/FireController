@@ -217,7 +217,7 @@ type Engine struct {
 	managerSelectable          map[string]bool
 	workingShapes              map[string]workingShapeReader
 	wake                       chan struct{}
-	autoEnroll                 autoEnrollState
+	autoEnrollWake             chan struct{}
 	sourceWake                 chan struct{}
 	sourceRunning              atomic.Bool
 	lifecycleRunning           atomic.Bool
@@ -284,7 +284,7 @@ var hash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var repository = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
 
 func New(store *core.Store, capabilities []Capability, options ...EngineOption) (*Engine, error) {
-	e := &Engine{selection: defaultSelectionBudgets, runWake: make(chan struct{}, 1), checkpointWake: make(chan struct{}, 1), mergeGateWake: make(chan struct{}, 1), checkpointWaiters: make(map[string]map[*checkpointWaiter]struct{}), checkpointWaiterPrincipals: make(map[string]int), store: store, capabilities: map[string]Capability{}, wake: make(chan struct{}, 1), autoEnroll: newAutoEnrollState(), sourceWake: make(chan struct{}, 1), sourceWaiters: make(map[string]map[*sourceRefreshWaiter]struct{}), sourceWaiterPrincipals: make(map[string]int)}
+	e := &Engine{selection: defaultSelectionBudgets, runWake: make(chan struct{}, 1), checkpointWake: make(chan struct{}, 1), mergeGateWake: make(chan struct{}, 1), checkpointWaiters: make(map[string]map[*checkpointWaiter]struct{}), checkpointWaiterPrincipals: make(map[string]int), store: store, capabilities: map[string]Capability{}, wake: make(chan struct{}, 1), autoEnrollWake: make(chan struct{}, 1), sourceWake: make(chan struct{}, 1), sourceWaiters: make(map[string]map[*sourceRefreshWaiter]struct{}), sourceWaiterPrincipals: make(map[string]int)}
 	e.decisionHistory.inline = decisionHistoryInline
 	for _, input := range capabilities {
 		c, err := normalizedCapability(input)

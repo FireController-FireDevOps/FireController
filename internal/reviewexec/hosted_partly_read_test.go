@@ -56,7 +56,7 @@ func TestHostedPartlyReadHoldsMergeUntilSettled(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 2, head)
+				reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 2)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -149,7 +149,7 @@ func rawFindingHoldsMerge(t *testing.T, comparedFirst bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 2, pull.HeadSHA)
+		reasons, err := f.e.MergeGateReviewReasons(t.Context(), project, 2)
 		if err != nil {
 			t.Fatal(err)
 		}

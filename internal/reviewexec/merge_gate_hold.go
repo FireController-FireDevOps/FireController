@@ -44,12 +44,6 @@ func MergeGateHoldText(reasons []string) (text string, failed bool) {
 			message, failed = "review work carried over to this PR is unfinished", true
 		case "review_configuration_changed":
 			message, failed = "review settings changed during the check; it will check again", true
-		case "author_commits_unchecked":
-			message = "its commits are being checked to be only from the account that opened it"
-			if len(messages) > 0 {
-				// The only reason that can follow another. GitHub shows 140 characters.
-				message = "its commits are still being checked"
-			}
 		case "review_policy_unconfigured":
 			message, failed = "this project's review settings are missing or incomplete", true
 		default:
@@ -68,7 +62,7 @@ const (
 
 // gateHoldPull is the comparison a gate hold explains.
 type gateHoldPull struct {
-	head, base string
+	base string
 	// delivery is the repository's default branch, the only one the gate
 	// covers. Empty means the reader does not know it.
 	delivery string
@@ -91,7 +85,7 @@ func (e *Engine) mergeGateHold(ctx context.Context, tx *sql.Tx, project string, 
 	if !slices.Contains(current.Configuration.Queue, number) {
 		return mergeGateHoldUnqueued, nil
 	}
-	reasons, err := e.mergeGateReasons(ctx, tx, current, policy, number, pull.head)
+	reasons, err := e.mergeGateReasons(ctx, tx, current, policy, number)
 	if err != nil {
 		return "", err
 	}

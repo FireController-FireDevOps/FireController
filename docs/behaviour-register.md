@@ -312,13 +312,6 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin:** the user, 22 Dec 2026 (dependency-bot PRs on the queue).
 - **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits` (`AutoEnrolledUnreviewed` before and after reviews open).
 
-### B38 A PR queued by its author passes unreviewed only on the author's own commits
-
-- **Rule:** the merge gate holds an author-queued PR with closed lanes until every commit on its current head is confirmed verified, authored by that account and committed by it or GitHub's web-flow identity. A failed or incomplete read holds; any other commit opens the closed lanes with normal enrollment rounds and posts a note on the PR saying why. Saving the rules records an authorizer; if they lose access the work stops, the project coordinator (or operations, with no coordinator) hears once and the setting shows it.
-- **Why:** skipping review is safe only while the PR is exactly what the trusted account produced.
-- **Origin:** the user, 22 Dec 2026.
-- **Pinned by:** `internal/reviewexec/auto_enroll_test.go`: `TestAutoEnrollAddsChecksAndReviewsForeignCommits`, `TestAutoEnrollStopsVisiblyWhenAuthorizerLosesAccess`, `TestAutoEnrollStoppedAlertReachesOperationsWithoutCoordinator`, `TestForeignCommit`.
-
 ### B39 Alerts reach someone who can act, once
 
 - **Rule:** the [alert rules](alerts.md#rules-for-a-new-alert) decide who is told. When a problem needs both an operator and a PR's owner, both are told what to do. While FireController is still retrying a stopped review by itself nobody is told, and one alert follows when the retries run out or do not run. An alert never disappears because its role is empty: the coordinator hears, then operations. So the last operator cannot retire, a retired coordinator's empty roles go to operations, an operator or hosted chat that cannot be woken raises an alert (at once on the phone for an operator), an overload reaches the phone after an hour, a quiet job goes to its assignee before its creator, and a review request dropped by a new head sends one message.
