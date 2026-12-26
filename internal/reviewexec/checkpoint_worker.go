@@ -135,43 +135,37 @@ func (e *Engine) checkpointLoop(ctx context.Context, providers map[string]Checkp
 		}
 	}
 }
+
+// Automatic summaries have no admission cap. Skip a held project's entire
+// backlog before choosing the oldest available summary in this snapshot.
+func nextQueuedCheckpoint(ctx context.Context, tx *sql.Tx) (string, string, error) {
+	held := []string{}
+	for {
+		var project, id string
+		err := tx.QueryRowContext(ctx, `SELECT project_id,id FROM review_checkpoint_publications
+ WHERE state IN ('queued','recover_queued') AND project_id NOT IN (SELECT value FROM json_each(?))
+ ORDER BY created_at,id LIMIT 1`, encoded(held)).Scan(&project, &id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if !opvars.Held(ctx, tx, project, settingsmodel.SummaryPosts) {
+			return project, id, nil
+		}
+		held = append(held, project)
+	}
+}
+
 func (e *Engine) checkpointNext(ctx context.Context, providers map[string]CheckpointProvider) (bool, error) {
 	var project, id string
 	err := retrySourceRefreshLocal(ctx, func() error {
 		project, id = "", ""
 		return e.readAdmission(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			// A project whose summary posts are held keeps its queue; the
-			// oldest summary of any other project goes next.
-			rows, err := tx.QueryContext(ctx, `SELECT project_id,id FROM review_checkpoint_publications WHERE state IN ('queued','recover_queued') ORDER BY created_at,id LIMIT 256`)
-			if err != nil {
-				return err
-			}
-			type queued struct{ project, id string }
-			var candidates []queued
-			for rows.Next() {
-				var q queued
-				if err = rows.Scan(&q.project, &q.id); err != nil {
-					rows.Close()
-					return err
-				}
-				candidates = append(candidates, q)
-			}
-			if err = errors.Join(rows.Err(), rows.Close()); err != nil {
-				return err
-			}
-			held := map[string]bool{}
-			for _, q := range candidates {
-				h, known := held[q.project]
-				if !known {
-					h = opvars.Held(ctx, tx, q.project, settingsmodel.SummaryPosts)
-					held[q.project] = h
-				}
-				if !h {
-					project, id = q.project, q.id
-					return nil
-				}
-			}
-			return nil
+			var err error
+			project, id, err = nextQueuedCheckpoint(ctx, tx)
+			return err
 		})
 	})
 	if err != nil || id == "" {

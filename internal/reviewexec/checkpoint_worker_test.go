@@ -726,3 +726,26 @@ func TestCheckpointWorkerRechecksSummaryHoldBeforeIntent(t *testing.T) {
 		t.Fatalf("posts=%d", posts)
 	}
 }
+
+func TestCheckpointSelectionSkipsHeldBacklog(t *testing.T) {
+	f := newAttemptFixture(t)
+	putSetting(t, f, settingsmodel.SummaryPosts, "project", "hold", 0)
+	err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		// Stand in for the queue only. Selection needs no publication contents.
+		if _, err := tx.ExecContext(ctx, `CREATE TEMP TABLE review_checkpoint_publications AS
+ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<256)
+ SELECT ? AS project_id,'held-'||i AS id,'queued' AS state,i AS created_at FROM n
+ UNION ALL SELECT ?,'ready','recover_queued',257`, attemptProject, otherAttemptProject); err != nil {
+			return err
+		}
+		defer tx.ExecContext(ctx, "DROP TABLE temp.review_checkpoint_publications")
+		project, id, err := nextQueuedCheckpoint(ctx, tx)
+		if project != otherAttemptProject || id != "ready" {
+			t.Errorf("selected %q %q", project, id)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
