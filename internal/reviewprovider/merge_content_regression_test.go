@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -285,5 +286,69 @@ func TestPreviousBaseCountProofCancellationIsNotCached(t *testing.T) {
 	stop.Store(false)
 	if got, err := g.provenPreviousBase(t.Context(), c); got.State != "complete" || err != nil || calls.Load() != 6 {
 		t.Fatal("cancelled proof polluted immutable cache", got, err, calls.Load())
+	}
+}
+
+type previousBaseCloseCancelBody struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+func (b previousBaseCloseCancelBody) Close() error {
+	b.cancel()
+	return nil
+}
+
+func TestPreviousBaseProofPreservesProviderRefusalWhenCollectionEnds(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		backoff bool
+	}{
+		{http.StatusTooManyRequests, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusNotFound, false},
+		{http.StatusUnauthorized, false},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stop := &ciBatchStop{cancel: cancel}
+			ctx = context.WithValue(ctx, ciBatchStopKey{}, stop)
+			c := CICandidate{
+				State: "unproven", Reason: "ci_merge_base_mismatch", Repository: "owner/backoff-after-close",
+				HeadSHA: strings.Repeat("a", 40),
+				MergeBaseMismatch: &CIMergeBaseMismatch{
+					LiveBaseSHA: strings.Repeat("b", 40), MergeBaseParentSHA: strings.Repeat("c", 40),
+					MergeSHA: strings.Repeat("d", 40),
+				},
+			}
+			reads := 0
+			g := &GitHub{token: "synthetic", baseURL: githubAPIURL, httpClient: &http.Client{
+				Transport: actionsRoundTrip(func(r *http.Request) (*http.Response, error) {
+					reads++
+					return &http.Response{
+						StatusCode: tc.status,
+						Header:     http.Header{"Retry-After": {"120"}},
+						// The provider status and headers have already arrived before
+						// request cleanup ends the enclosing collection.
+						Body:    previousBaseCloseCancelBody{Reader: strings.NewReader(""), cancel: cancel},
+						Request: r,
+					}, nil
+				}),
+			}}
+			got, err := g.provenPreviousBase(ctx, c)
+			if got.State != c.State || got.MergeBaseMismatch != c.MergeBaseMismatch || reads != 1 || ctx.Err() == nil {
+				t.Fatal("optional proof changed candidate or continued reads", got, reads, ctx.Err())
+			}
+			if tc.backoff {
+				var failure *Error
+				if !errors.As(err, &failure) || failure.Status != tc.status || failure.RetryAfterSeconds != 120 ||
+					!GitHubBackoffEligible(err) || stop.failure() != err {
+					t.Fatal("original provider backoff evidence was lost", err, failure, stop.failure())
+				}
+			} else if !errors.Is(err, context.Canceled) || stop.failure() != nil {
+				t.Fatal("non-backoff failure changed cancellation semantics", err, stop.failure())
+			}
+		})
 	}
 }

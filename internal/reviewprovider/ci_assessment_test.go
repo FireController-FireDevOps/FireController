@@ -531,14 +531,14 @@ func TestRequiredCIWorkflowLifecycleMovementIsNotMalformedProviderData(t *testin
 	}
 }
 
-// A status with separately established App identity is App-bound evidence;
-// fresh REST creator slugs alone cannot establish it.
-func TestAssessRequiredCICreditsStatusFromRequiredAppBot(t *testing.T) {
+// A bare retained AppID is not an immutable origin witness. Old collectors
+// populated it from creator-login/slug lookup; fresh REST leaves it unset.
+func TestAssessRequiredCIRejectsUnverifiedStatusAppCredit(t *testing.T) {
 	for _, tc := range []struct {
 		state, want string
 		app         int64
 	}{
-		{"success", "satisfied", 400}, {"failure", "failed", 400}, {"pending", "pending", 400},
+		{"success", "unproven", 400}, {"failure", "unproven", 400}, {"pending", "unproven", 400},
 		{"success", "unproven", 0}, {"success", "unproven", 401},
 	} {
 		f := requiredCIFixture()
@@ -552,6 +552,33 @@ func TestAssessRequiredCICreditsStatusFromRequiredAppBot(t *testing.T) {
 	}
 }
 
+func TestAssessRequiredCIExactCheckAppIndependentOfRetainedStatusApp(t *testing.T) {
+	for _, app := range []int64{0, 400, 401} {
+		f := requiredCIFixture()
+		addCIStatus(&f, 7, "success")
+		f.Inventory.Statuses[0].AppID = app
+		before := string(fixtureJSON(t, f))
+		got, err := f.assess()
+		if err != nil || got.State != "satisfied" || len(got.Checks) != 1 || got.Checks[0].CheckRunID != 300 || got.Checks[0].StatusID != 7 {
+			t.Fatalf("matching check witness lost with status AppID %d: %+v %v", app, got, err)
+		}
+		if string(fixtureJSON(t, f)) != before {
+			t.Fatal("retained input rewritten")
+		}
+		for _, state := range []string{"pending", "failure"} {
+			f.Inventory.Statuses[0].State = state
+			want := state
+			if state == "failure" {
+				want = "failed"
+			}
+			got, err = f.assess()
+			if err != nil || got.State != want || got.Checks[0].StatusID != 7 {
+				t.Fatalf("status barrier lost: %+v %v", got, err)
+			}
+		}
+	}
+}
+
 func TestValidRetainedRequiredCIAssessmentPreservesLegacyAppStatusHold(t *testing.T) {
 	for _, tc := range []struct {
 		name                                     string
@@ -559,9 +586,9 @@ func TestValidRetainedRequiredCIAssessmentPreservesLegacyAppStatusHold(t *testin
 		statusState, currentState, currentReason string
 		legacyHold                               bool
 	}{
-		{"matching-app", 400, 400, "success", "satisfied", "", true},
-		{"matching-app-pending", 400, 400, "pending", "pending", "ci_status_pending", true},
-		{"matching-app-failure", 400, 400, "failure", "failed", "ci_status_failed", true},
+		{"matching-app", 400, 400, "success", "unproven", "ci_required_check_missing", true},
+		{"matching-app-pending", 400, 400, "pending", "unproven", "ci_required_check_missing", true},
+		{"matching-app-failure", 400, 400, "failure", "unproven", "ci_required_check_missing", true},
 		{"other-app", 400, 401, "success", "unproven", "ci_required_check_missing", true},
 		{"unknown-app", 400, 0, "success", "unproven", "ci_required_check_missing", true},
 		{"unrestricted-app", 0, 400, "success", "satisfied", "", false},
