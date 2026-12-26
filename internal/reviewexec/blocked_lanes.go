@@ -216,7 +216,10 @@ func unansweredHostedPulls(ctx context.Context, tx *sql.Tx, since time.Time) ([]
 	rows, err := tx.QueryContext(ctx, `SELECT o.project_id,p.name,o.pull_number,o.head_sha,w.outcome FROM review_operations o JOIN projects p ON p.id=o.project_id
  JOIN review_hosted_reply_waits w ON w.operation_id=o.id
  WHERE o.channel='hosted' AND o.state='held' AND o.reason=? AND w.state IN ('expired','replied') AND w.replacement_operation_id='' AND w.updated_at>=?
- AND NOT `+HostedPullClosedSQL("o")+`
+ AND NOT EXISTS(SELECT 1 FROM review_current_pulls cp
+ JOIN review_pull_memberships cm ON cm.project_id=cp.project_id AND cm.number=cp.number AND cm.start_revision=cp.start_revision
+ JOIN review_pull_versions cv ON cv.project_id=cm.project_id AND cv.number=cm.number AND cv.version_revision=cm.version_revision
+ WHERE cp.project_id=o.project_id AND cp.number=o.pull_number AND (cv.state IN ('closed','merged') OR cv.head_sha<>o.head_sha))
  AND NOT EXISTS(SELECT 1 FROM review_operations n WHERE n.project_id=o.project_id AND n.pull_number=o.pull_number AND n.channel='hosted' AND n.id<>o.id AND (n.created_at>o.created_at OR n.created_at=o.created_at AND n.id>o.id))
  ORDER BY o.project_id,o.pull_number LIMIT 200`, HostedReplyWaitReason, cutoff)
 	if err != nil {

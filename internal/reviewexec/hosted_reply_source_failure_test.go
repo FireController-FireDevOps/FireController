@@ -58,6 +58,23 @@ func TestHostedReplyReadFailureHoldDoesNotBlockOtherHeadsOrPulls(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	checkNotice := func(want int) {
+		t.Helper()
+		if err := f.e.readAdmission(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			notices, err := unansweredHostedPulls(ctx, tx, now)
+			if err == nil && len(notices) != want {
+				t.Fatalf("got %d unanswered notices, want %d", len(notices), want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkNotice(1)
+	seedOpenPull(t, f, attemptProject, 2, head, "main")
+	checkNotice(1)
+	seedOpenPull(t, f, attemptProject, 2, otherHead, "main")
+	checkNotice(0)
 	if err := f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		current, err := readOperationBase(ctx, tx, attemptProject, o.ID)
 		if err != nil {
