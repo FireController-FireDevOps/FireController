@@ -66,7 +66,7 @@
     "write_authority": {
       "project": "project_admin"
     },
-    "description": "Workflow file, for example ci.yml. When reviews close, FireController labels the PR and reruns the run that reported pending. Include base-<sha> in the run name or link the status to the run and name its test merge as merge <sha>. Use full commit IDs. Set the label and status too. Empty turns this off.",
+    "description": "Workflow file, for example ci.yml. When reviews close, FireController labels the PR and reruns the run that reported pending. Include base-\u003csha\u003e in the run name or link the status to the run and name its test merge as merge \u003csha\u003e. Use full commit IDs. Set the label and status too. Empty turns this off.",
     "default": "",
     "values": [],
     "scopes": [
