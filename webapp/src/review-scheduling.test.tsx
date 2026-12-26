@@ -366,6 +366,14 @@ describe('per-card Scheduling block', () => {
       'Reviews can start again, up to 4 reviews in total.',
     );
     expect(roundsOutcomeText(open, { streak: 3 })).toBeUndefined();
+    const clean = { ...open, used: 3, dry: 1, minimum: 1, taper: 2 };
+    expect(roundsOutcomeText(clean, { streak: 1 })).toBe('Saving stops new reviews: already 1 clean in a row.');
+    expect(roundsOutcomeText({ ...clean, minimum: 3 }, { streak: 1 })).toBe(
+      'Saving may stop new reviews: already 1 clean in a row.',
+    );
+    expect(roundsOutcomeText({ ...clean, minimum: 4 }, { streak: 1 })).toBeUndefined();
+    expect(roundsOutcomeText({ ...clean, dry: 0 }, { streak: 1 })).toBeUndefined();
+    expect(roundsOutcomeText({ ...clean, closed: true }, { streak: 1 })).toBeUndefined();
     // A longer streak restarts a lane that stopped early, but never a closed one.
     const early = { ...open, dry: 2, tapered: true };
     expect(roundsOutcomeText(early, { streak: 3 })).toBe('Reviews can start again, up to 5 reviews in total.');
