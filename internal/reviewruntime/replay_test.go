@@ -138,3 +138,15 @@ func TestReplayRetainedReadsWhatWasImported(t *testing.T) {
 		}
 	})
 }
+
+func TestReplayPairsReserveFingerprintsBeforePositions(t *testing.T) {
+	before := []ReplayFinding{{Key: "old", At: "here"}, {Key: "raw", Mark: "same", At: "elsewhere", Severity: "high"}}
+	moved := ReplayFinding{Key: "parsed", Mark: "same", At: "here", Severity: "high"}
+	reworded := ReplayFinding{Key: "new", At: "here"}
+	for _, after := range [][]ReplayFinding{{moved, reworded}, {reworded, moved}} {
+		pairs, lost := replayPairs(before, after)
+		if len(lost) != 0 || len(pairs) != 2 || replaySeverityLost(pairs) != 0 {
+			t.Fatalf("position consumed a fingerprint: pairs %v, lost %v", pairs, lost)
+		}
+	}
+}

@@ -401,12 +401,18 @@ func replayPairs(before, after []ReplayFinding) (pairs [][2]ReplayFinding, lost 
 			unmatched = append(unmatched, finding)
 		}
 	}
+	// Finish the strong matches for every finding before a shared
+	// file position can take a later finding's fingerprint.
+	var positions []ReplayFinding
 	for _, finding := range unmatched {
-		next, ok := take(func(f ReplayFinding) bool { return finding.Mark != "" && f.Mark == finding.Mark })
-		if !ok {
-			next, ok = take(func(f ReplayFinding) bool { return f.At == finding.At })
+		if next, ok := take(func(f ReplayFinding) bool { return finding.Mark != "" && f.Mark == finding.Mark }); ok {
+			pairs = append(pairs, [2]ReplayFinding{finding, next})
+		} else {
+			positions = append(positions, finding)
 		}
-		if ok {
+	}
+	for _, finding := range positions {
+		if next, ok := take(func(f ReplayFinding) bool { return f.At == finding.At }); ok {
 			pairs = append(pairs, [2]ReplayFinding{finding, next})
 		} else {
 			lost = append(lost, finding)
