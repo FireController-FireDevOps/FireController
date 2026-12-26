@@ -615,7 +615,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.operationHelp = path
 		return call, true
 	}
-	if len(remaining) == 2 && (remaining[1] == "help" || remaining[1] == "--help") && (call.command == "credentials" || call.command == "workers" || call.command == "reviews" || call.command == "health") {
+	if len(remaining) == 2 && (remaining[1] == "help" || remaining[1] == "--help") && (call.command == "credentials" || call.command == "projects" || call.command == "workers" || call.command == "reviews" || call.command == "health") {
 		call.operationHelp = call.command + " help"
 		return call, true
 	}
@@ -643,7 +643,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "roles" && call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "history" && call.command != "import" && call.command != "search" || len(remaining) < 2 {
+	if call.command != "roles" && call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "health" && call.command != "publication" && call.command != "credentials" && call.command != "projects" && call.command != "history" && call.command != "import" && call.command != "search" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
