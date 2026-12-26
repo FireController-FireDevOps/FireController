@@ -45,6 +45,7 @@ const (
 type triageOperation struct {
 	id, attempt, channel, state, reason, updated string
 	pull                                         int64
+	repository                                   reviewprovider.Repository
 }
 
 // buildTriage gathers the bundle for one controller_fault issue as of now.
@@ -72,7 +73,10 @@ func buildTriage(ctx context.Context, tx *sql.Tx, issue Issue, now time.Time) (*
 		if t.ReviewAnswers, err = triageReviewAnswers(ctx, tx, project, op.pull, since); err != nil {
 			return nil, err
 		}
-		for _, a := range reviewprovider.RecentGitHubAnswers(op.pull, since, 8) {
+		if err := tx.QueryRowContext(ctx, "SELECT github_repository_id,repository FROM projects WHERE id=?", project).Scan(&op.repository.ID, &op.repository.FullName); err != nil {
+			return nil, err
+		}
+		for _, a := range reviewprovider.RecentGitHubAnswers(op.repository, op.pull, since, first, 8) {
 			t.GitHubAnswers = append(t.GitHubAnswers, githubAnswerLine(a))
 		}
 	}
@@ -225,10 +229,11 @@ func triageEarlier(ctx context.Context, tx *sql.Tx, issue Issue, class string, f
 // likelyCause applies fixed rules, most specific first. It names a cause only
 // from the evidence above; otherwise it says so.
 func likelyCause(t *Triage, op *triageOperation, first, now time.Time) string {
-	for _, a := range reviewprovider.RecentGitHubAnswers(t.PullNumber, first.Add(-time.Hour), 50) {
-		if t.PullNumber == 0 {
-			break
-		}
+	var answers []reviewprovider.GitHubAnswer
+	if op != nil {
+		answers = reviewprovider.RecentGitHubAnswers(op.repository, op.pull, first.Add(-time.Hour), first, 50)
+	}
+	for _, a := range answers {
 		if a.Status >= 500 {
 			return fmt.Sprintf("GitHub was failing: HTTP %d on %s shortly before the report.", a.Status, a.Path)
 		}
