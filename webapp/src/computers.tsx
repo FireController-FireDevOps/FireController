@@ -147,11 +147,11 @@ export function ComputerCard({
         </div>
       )}
       {children}
+      <CodexReading computer={computer} />
       <div className={old ? 'computer-old' : undefined}>
         <Dials reading={reading} />
       </div>
       {!old && <Usage reading={reading} />}
-      <CodexReading computer={computer} />
       <p className="computer-line">
         {old ? 'These are from its last reading.' : computer.steps_on ? 'Acts when tight' : 'Report only'}
       </p>

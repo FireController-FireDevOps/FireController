@@ -61,7 +61,7 @@ The `computers` table of the `instance_health` domain keeps only the latest memo
 
 ## Codex usage
 
-Health shows each Codex window's percentage left and expected reset, the credit balance when known and whether wakes are waiting. Hover over a relative time for the exact time. The computer list in the CLI and MCP includes the same figures in `codex`. Times there are Unix seconds. `reached` is the plan limit. `held` takes the [credit setting](worker-wake.md#when-codex-is-out-of-usage) into account.
+Health shows each Codex window's percentage left and expected reset, the credit balance when known and whether wakes are waiting. The lowest percentage comes first. Tap a reset or hover over a relative time for the exact time in your time zone. The computer list in the CLI and MCP includes the same figures in `codex`. Times there are Unix seconds. `reached` is the plan limit. `held` takes the [credit setting](worker-wake.md#when-codex-is-out-of-usage) into account.
 
 The helper samples every 15 minutes even when no wake is due. Wake checks can refresh the reading sooner. It checks the login before and after each reading with `account/read`. The computer report carries a random series ID, never the email, account key or provider reply. A change of login starts a separate series. The server keeps at most 96 samples from the last day alongside the computer, one per quarter hour. It drops optional history first if the record is full. The computer list returns just the latest reading.
 

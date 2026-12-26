@@ -78,8 +78,8 @@ it('shows both Codex windows, credits and the actual hold', () => {
   const codex = {
     sampled: now - 60,
     windows: [
-      { minutes: 300, left: 0, reset: now + 3600 },
       { minutes: 10080, left: 62 },
+      { minutes: 300, left: 0, reset: now + 3600 },
     ],
     balance: '12.5',
     has_credits: true,
@@ -93,6 +93,10 @@ it('shows both Codex windows, credits and the actual hold', () => {
   const text = html(current);
   for (const part of ['5-hour', '0% left', 'Weekly', '62% left', '12.5', 'Out of usage', 'Resets'])
     expect(text).toContain(part);
+  expect(text.indexOf('0% left')).toBeLessThan(text.indexOf('Resets'));
+  expect(text.indexOf('Resets')).toBeLessThan(text.indexOf('62% left'));
+  expect(text.indexOf('62% left')).toBeLessThan(text.indexOf('Credits'));
+  expect(text).toContain(new Date((now + 3600) * 1000).toLocaleString());
   expect(html({ ...current, hold_until: now - 10 })).not.toContain('Out of usage');
   expect(html({ codex: { ...codex, held: false } })).toContain('Wakes use credits');
 });

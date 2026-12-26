@@ -423,6 +423,6 @@ it('shows a fresh Codex wait for the answering worker even in another project an
       }),
     );
   expect(page(now + 120)).toContain('Expected back');
-  expect(page(now + 120)).toContain('Messages wait in the inbox');
+  expect(page(now + 120)).toContain('Your message waits in the inbox');
   expect(page(now - 1)).not.toContain('out of usage');
 });

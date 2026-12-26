@@ -339,10 +339,23 @@
 
 .codex-reading {
   display: grid;
-  gap: 3px;
-  border-top: 1px solid var(--fc-surface_border, #cfccc7);
-  padding-top: 8px;
+  gap: 6px;
+  border-block: 1px solid var(--fc-surface_border, #cfccc7);
+  padding-block: 9px;
 }
-.codex-reading p {
-  margin: 0;
+.codex-heading,
+.codex-window {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+.codex-heading > span {
+  font-size: var(--text-s);
+}
+.codex-window strong {
+  margin-right: 4px;
+  font-size: var(--text-title);
+  font-variant-numeric: tabular-nums;
 }

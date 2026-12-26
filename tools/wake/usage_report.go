@@ -111,22 +111,25 @@ func (r *usageReporter) observe(now time.Time, u codexUsage, spend bool) {
 	r.latest.Store(&sample)
 }
 
-func (r *usageReporter) attach(report *computers.Report) {
-	if sample := r.latest.Load(); sample != nil && !report.Stopping {
+func (r *usageReporter) attach(report *computers.Report) *usageSample {
+	sample := r.latest.Load()
+	if sample != nil && !report.Stopping {
 		report.Codex = &sample.CodexUsage
 		report.Session = sample.Session
 	}
+	return sample
 }
 
 // One poll per machine, even when no chat needs a wake. Keep disk access
 // and computer health reports independent of the gate's network calls.
 func (g *usageGate) watchUsage(ctx context.Context, path string) {
-	ticker := time.NewTicker(usageHeldRecheck)
-	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
 		g.mu.Lock()
 		g.current(ctx, g.now())
 		sample := g.reporter.latest.Load()
+		// A wake may have refreshed the shared reading just before this poll.
+		// Schedule from its actual time, so it cannot age by two intervals.
+		next := g.readAt.Add(usageHeldRecheck)
 		g.mu.Unlock()
 		if sample != nil {
 			if err := saveUsage(path, *sample); err != nil {
@@ -136,7 +139,7 @@ func (g *usageGate) watchUsage(ctx context.Context, path string) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(max(time.Second, next.Sub(g.now()))):
 		}
 	}
 }

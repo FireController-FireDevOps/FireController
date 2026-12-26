@@ -37,3 +37,21 @@ func TestCodexHoldExpiresAndHistoryIsBounded(t *testing.T) {
 		t.Fatal("missing sample did not clear the warning")
 	}
 }
+
+func TestFirstRecoveryReadingClearsCodexWait(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	r := Record{State: OK, Seen: now}
+	held := Report{Session: "a", Codex: &CodexUsage{Sampled: now.Unix() - 900, Reached: true, Held: true, Expected: now.Unix() + 3600, Windows: []UsageWindow{}}}
+	r.applyUsage(now, held)
+	if r.HoldUntil(now) == 0 {
+		t.Fatal("missing fresh hold")
+	}
+	r.applyUsage(now, Report{Session: "a", Codex: &CodexUsage{Sampled: now.Unix(), Windows: []UsageWindow{{Left: 100, Minutes: 300}}}})
+	if r.HoldUntil(now) != 0 {
+		t.Fatal("early recovery ignored")
+	}
+	r.applyUsage(now, held)
+	if r.HoldUntil(now) != 0 {
+		t.Fatal("old reading revived a hold")
+	}
+}

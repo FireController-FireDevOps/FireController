@@ -48,6 +48,7 @@ type computerSource interface {
 func followComputer(root, ctx context.Context, config *Config, project string, service computerService, source computerSource) {
 	last := map[string]int64{}
 	answers := []computers.Answer{}
+	var sentUsage *usageSample
 	report := func(ctx context.Context, stopping bool) (computers.Order, error) {
 		taken, err := source.read()
 		if err != nil {
@@ -61,7 +62,7 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 		}
 		payload := computers.Report{Host: config.Host, Reading: taken.reading, Stopping: stopping, Answers: answers}
 		if codexUsageGate != nil {
-			codexUsageGate.reporter.attach(&payload)
+			sentUsage = codexUsageGate.reporter.attach(&payload)
 		}
 		order, err := service.ReportComputer(ctx, payload)
 		if err == nil {
@@ -97,7 +98,7 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 				wait = computerEveryTight
 			}
 		}
-		if !waitForReading(ctx, wait, source) {
+		if !waitForReading(ctx, wait, source, sentUsage, err == nil) {
 			break
 		}
 	}
@@ -110,11 +111,15 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 	}
 }
 
-// waitForReading waits until the next reading is due, or a stall is rising.
-func waitForReading(ctx context.Context, wait time.Duration, source computerSource) bool {
+// Bring a report forward on a fresh usage reading, including early recovery.
+// Leave failed reports on the normal retry schedule.
+func waitForReading(ctx context.Context, wait time.Duration, source computerSource, sentUsage *usageSample, reported bool) bool {
 	for waited := time.Duration(0); waited < wait; waited += computerPeek {
 		if !hostWakeWait(ctx, computerPeek) {
 			return false
+		}
+		if reported && codexUsageGate != nil && codexUsageGate.reporter.latest.Load() != sentUsage {
+			break
 		}
 		if wait == computerEvery && waited+computerPeek >= computerEveryTight && source.rising() {
 			break

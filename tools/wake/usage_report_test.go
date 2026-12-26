@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/computers"
@@ -69,4 +71,32 @@ func TestCodexHistoryKeepsSeparateAccountsAndExpires(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &got) != nil || len(got) != 2 || got[0].Sampled != 1800000001 || got[1].Account != "b" {
 		t.Fatal(err, got)
 	}
+}
+
+func TestComputerReportsEarlyCodexRecovery(t *testing.T) {
+	old := codexUsageGate
+	defer func() { codexUsageGate = old }()
+	synctest.Test(t, func(t *testing.T) {
+		gate := newUsageGate(&Config{}, nil)
+		codexUsageGate = gate
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		active := usageSample{Session: "test", CodexUsage: computers.CodexUsage{Sampled: time.Now().Unix(), Reached: true, Held: true, Expected: time.Now().Add(time.Hour).Unix()}}
+		gate.reporter.latest.Store(&active)
+		service := &fakeComputerService{answer: func(n int) (computers.Order, error) {
+			if n == 1 {
+				back := active
+				back.Sampled++
+				back.Reached, back.Held, back.Expected = false, false, 0
+				gate.reporter.latest.Store(&back)
+			} else {
+				cancel()
+			}
+			return computers.Order{State: computers.OK}, nil
+		}}
+		followComputer(t.Context(), ctx, &Config{}, "project", service, &fakeComputer{take: func() (computerSample, error) { return computerSample{}, nil }})
+		if len(service.reports) != 2 || !service.reports[0].Codex.Held || service.reports[1].Codex.Held || service.at[1].Sub(service.at[0]) != computerPeek {
+			t.Fatal("recovery did not reach the first health check", service.at)
+		}
+	})
 }
