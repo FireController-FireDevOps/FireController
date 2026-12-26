@@ -246,7 +246,8 @@ func (s *Service) visibleWorkers(ctx context.Context, a access) (map[string]bool
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	rows, err := s.store.DB().QueryContext(ctx, `SELECT worker_id,id FROM jobs WHERE project_id=?1 AND status IN ('active','blocked') AND worker_id IS NOT NULL
-UNION ALL SELECT worker_id,'' FROM project_roles WHERE project_id=?1 AND worker_id IS NOT NULL AND ?2`, a.ProjectID, a.Index.Workers)
+UNION ALL SELECT pr.worker_id,'' FROM project_roles pr WHERE pr.project_id=?1 AND pr.worker_id IS NOT NULL AND ?2
+ AND NOT EXISTS(SELECT 1 FROM worker_retirements wr WHERE wr.project_id=pr.project_id AND wr.worker_id=pr.worker_id)`, a.ProjectID, a.Index.Workers)
 	if err != nil {
 		return nil, unavailable()
 	}
