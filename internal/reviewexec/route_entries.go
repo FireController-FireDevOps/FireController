@@ -279,7 +279,7 @@ func (e *Engine) KnownRouteGaps(ctx context.Context, project string, pull int64,
 	if ctx == nil || e == nil || e.store == nil || !validRoutePull(pull) || limit < 1 || limit > 200 {
 		return nil, invalid()
 	}
-	var out []KnownRouteGap
+	var out, rejected []KnownRouteGap
 	err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT body_json FROM review_route_entries WHERE project_id=? AND (target_pull_number=? OR origin_pull_number=?) AND (pending=1 OR json_extract(body_json,'$.disposition') IN ('deferred','rejected')) ORDER BY json_extract(body_json,'$.disposition')='rejected',created_at DESC,id DESC LIMIT ?`, project, pull, pull, limit)
 		if err != nil {
@@ -295,7 +295,12 @@ func (e *Engine) KnownRouteGaps(ctx context.Context, project string, pull int64,
 				err = routeStorageError()
 				break
 			}
-			out = append(out, KnownRouteGap{Title: entry.Title, Status: routeEntryStatus(entry, pull)})
+			gap := KnownRouteGap{Title: entry.Title, Status: routeEntryStatus(entry, pull)}
+			if entry.Disposition == "rejected" {
+				rejected = append(rejected, gap)
+			} else {
+				out = append(out, gap)
+			}
 		}
 		if err == nil {
 			err = rows.Err()
@@ -328,13 +333,15 @@ func (e *Engine) KnownRouteGaps(ctx context.Context, project string, pull int64,
 			case "routed":
 				status = routedStatus(target)
 			case "rejected":
-				status = rejectedStatus
+				rejected = append(rejected, KnownRouteGap{Title: title, Status: rejectedStatus})
+				continue
 			}
 			out = append(out, KnownRouteGap{Title: title, Status: status})
 		}
 		return rows.Err()
 	})
-	return out, err
+	// Apply the limit across both sources before spending room on rejections.
+	return append(out, rejected[:min(len(rejected), limit-len(out))]...), err
 }
 
 const rejectedStatus = "decided not to fix"
