@@ -109,7 +109,7 @@ func TestReviewAttemptsValidateExactPageShapeAndProducerIdentity(t *testing.T) {
 		{"missing_has_more", strings.Replace(body, `,"has_more":false`, "", 1)},
 		{"more_without_cursor", strings.Replace(body, `"has_more":false`, `"has_more":true`, 1)},
 		{"cursor_without_more", strings.TrimSuffix(body, "}") + `,"cursor":"continuation"}`},
-		{"oversized_response", strings.Repeat(" ", (1<<20)+1)},
+		{"oversized_response", body + strings.Repeat(" ", (1<<20)+1-len(body))},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.body == body {
