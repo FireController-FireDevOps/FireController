@@ -23,10 +23,13 @@ import (
 
 const (
 	maxReviewListResponse = 1 << 20
-	maxReviewRunResponse  = 4 << 20
-	maxReviewPulls        = 100
-	maxReviewPageItems    = 100
-	maxReviewFindings     = 100
+	// Queue and run pages carry up to 16 KiB of coverage notes per run,
+	// before JSON escaping. Bound them by the server response limit.
+	maxReviewSummaryPage = 16 << 20
+	maxReviewRunResponse = 4 << 20
+	maxReviewPulls       = 100
+	maxReviewPageItems   = 100
+	maxReviewFindings    = 100
 )
 
 // ReviewRunOptions selects one bounded run-summary page from a retained snapshot.
@@ -279,7 +282,7 @@ func (c *Client) ReviewQueue(ctx context.Context, options PageOptions) (ReviewQu
 	query.Set("include_merge_status", "true")
 	query.Set("include_ci_counts", "true")
 	var value ReviewQueue
-	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "queue"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "queue"), query, true, "", nil, http.StatusOK, false, &value, maxReviewSummaryPage, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
 		return ReviewQueue{}, err
 	}
 	if !validObserverHealth(value.Observer) {
@@ -339,7 +342,7 @@ func (c *Client) ReviewRuns(ctx context.Context, number int64, options ReviewRun
 		query.Set("snapshot", options.Snapshot)
 	}
 	var value ReviewRuns
-	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "pulls", strconv.FormatInt(number, 10), "runs"), query, true, "", nil, http.StatusOK, false, &value, maxReviewListResponse, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
+	if err := c.requestBoundedOptions(ctx, http.MethodGet, c.projectPath("reviews", "pulls", strconv.FormatInt(number, 10), "runs"), query, true, "", nil, http.StatusOK, false, &value, maxReviewSummaryPage, decodeReviewResponse, &sourceWaitOptions{runDetails: true}); err != nil {
 		return ReviewRuns{}, err
 	}
 	if !c.validReviewMeta(value.ProjectID, value.Revision, value.SnapshotID, value.Source, value.ObservedAt, value.RecordedAt, true) || options.Snapshot != "" && value.SnapshotID != options.Snapshot || !validReviewPage(value.Items, value.Cursor, value.HasMore, options.PageOptions) || len(value.Items) > maxReviewPageItems {

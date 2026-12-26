@@ -274,9 +274,40 @@ func TestReviewClientRejectsMalformedNullableAndUnscopedResponses(t *testing.T) 
 	if _, err := validMock.client.ReviewPull(context.Background(), 1, "review_snapshot_"+strings.Repeat("c", 32)); err == nil {
 		t.Fatal("response snapshot mismatch accepted")
 	}
-	oversized := newReviewMock(t, strings.Repeat(" ", (1<<20)+1), "/api/v1/projects/project-one/reviews/queue")
+	valid := queueBody(validPull)
+	oversized := newReviewMock(t, valid+strings.Repeat(" ", core.MaxResponseBytes+1-len(valid)), "/api/v1/projects/project-one/reviews/queue")
 	_, err = oversized.client.ReviewQueue(context.Background(), client.PageOptions{})
 	checkError(t, err, "invalid_response")
+}
+
+func TestReviewSummaryPagesAllowEscapedCoverage(t *testing.T) {
+	const base = "/api/v1/projects/project-one/reviews"
+	var limits []string
+	for range 16 {
+		limits = append(limits, strings.Repeat(">", 1024))
+	}
+	queue := client.ReviewQueue{ProjectID: "project-one", Configured: true, Revision: 1, SnapshotID: "review_snapshot_" + strings.Repeat("b", 32), Source: "import", ObservedAt: "2026-10-15T12:00:00Z", RecordedAt: "2026-10-15T12:01:00Z"}
+	runs := client.ReviewRuns{ProjectID: queue.ProjectID, Revision: 1, SnapshotID: queue.SnapshotID, Source: queue.Source, ObservedAt: queue.ObservedAt, RecordedAt: queue.RecordedAt}
+	for i := int64(1); i <= 12; i++ {
+		run := client.ReviewRunSummary{ID: "review_run_" + strings.Repeat("a", 31) + strconv.FormatInt(i, 16), PullNumber: 1, Source: "import", SourceRunID: strconv.FormatInt(i, 10), Channel: "manual", HeadSHA: strings.Repeat("a", 40), Scope: "stored", Outcome: "unknown", CoverageLimits: limits}
+		runs.Items = append(runs.Items, run)
+		run.PullNumber = i
+		queue.Items = append(queue.Items, client.ReviewPullSummary{Number: i, Title: "PR", State: "open", HeadSHA: run.HeadSHA, BaseRef: "main", CIState: "unknown", Mergeability: "unknown", RunCount: 1, RecentRuns: []client.ReviewRunSummary{run}, LatestAttempts: []client.ReviewAttempt{}})
+	}
+	mock := func(value any, path string) *client.Client {
+		data, err := json.Marshal(value)
+		if err != nil || len(data) <= 1<<20 {
+			t.Fatal(len(data), err)
+		}
+		return newReviewMock(t, string(data), base+path).client
+	}
+	opts := client.PageOptions{Limit: 20}
+	if got, err := mock(queue, "/queue").ReviewQueue(t.Context(), opts); err != nil || len(got.Items) != len(queue.Items) {
+		t.Error("queue", len(got.Items), err)
+	}
+	if got, err := mock(runs, "/pulls/1/runs").ReviewRuns(t.Context(), 1, client.ReviewRunOptions{PageOptions: opts}); err != nil || len(got.Items) != len(runs.Items) {
+		t.Error("runs", len(got.Items), err)
+	}
 }
 
 type reviewMock struct {
