@@ -103,3 +103,40 @@ func TestCredentialUseDoesNotBlockAuthentication(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialUseBrowserAndConnector(t *testing.T) {
+	// Inspect the observations before the writer combines them by credential.
+	check := func(s *Store, want string) {
+		t.Helper()
+		select {
+		case use := <-s.credentialUses:
+			if use.id != want {
+				t.Fatalf("observed %q, want %q", use.id, want)
+			}
+		default:
+			t.Fatalf("no observation for %q", want)
+		}
+	}
+	browser, _, _ := streamFixture(t)
+	id, cookie := browserCoreSession(t, browser)
+	browser.credentialUses = make(chan credentialUse, 2)
+	if _, err := browser.Authenticate(browserCoreRequest(browser, id, cookie)); err != nil {
+		t.Fatal(err)
+	}
+	check(browser, "credential")
+
+	connector, _ := multiConnectorFixture(t, 2)
+	multiConnectorBind(t, connector, 0, 1)
+	connector.credentialUses = make(chan credentialUse, 2)
+	multiConnectorAccess(t, connector)
+	check(connector, "connector")
+	if _, err := connector.ConnectorEventTarget(t.Context(), multiConnectorToken, "project-00", "worker"); err != nil {
+		t.Fatal(err)
+	}
+	check(connector, "connector")
+	bad := httptest.NewRequest("GET", "/", nil)
+	bad.Header.Set("Authorization", "Bearer invalid")
+	if _, _, err := connector.AuthenticateConnector(bad); err == nil || len(connector.credentialUses) != 0 {
+		t.Fatal("invalid connector counted")
+	}
+}
