@@ -45,7 +45,10 @@ func readLoginUser(ctx context.Context, q queryer, principal string) (*questionU
 }
 
 type myQuestion struct {
+	assignee string
 	jobQuestion
+	HoldUntil     int64  `json:"hold_until,omitempty"`
+	Expected      int64  `json:"expected,omitempty"`
 	ProjectID     string `json:"project_id"`
 	ProjectHandle string `json:"project_handle"`
 	ProjectName   string `json:"project_name"`
@@ -223,7 +226,7 @@ func readMyQuestions(ctx context.Context, tx *sql.Tx, user string, projects []st
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+questionColumns+`,COALESCE(h.handle,p.id),p.name,j.title,j.status`+questionTables+`
+	rows, err := tx.QueryContext(ctx, `SELECT `+questionColumns+`,COALESCE(h.handle,p.id),p.name,j.title,j.status,coalesce(j.worker_id,'')`+questionTables+`
 		JOIN jobs j ON j.project_id=q.project_id AND j.id=q.job_id JOIN projects p ON p.id=q.project_id LEFT JOIN project_handles h ON h.project_id=p.id
 		WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND (?3='' OR q.id=?3) AND `+questionIsForSQL("q", "?1")+` AND `+where+` LIMIT ?4`, user, string(allowed), only, limit)
 	if err != nil {
@@ -232,7 +235,7 @@ func readMyQuestions(ctx context.Context, tx *sql.Tx, user string, projects []st
 	out := []myQuestion{}
 	for rows.Next() {
 		var item myQuestion
-		if item.jobQuestion, err = scanQuestion(rows, &item.ProjectHandle, &item.ProjectName, &item.JobTitle, &item.JobStatus); err != nil {
+		if item.jobQuestion, err = scanQuestion(rows, &item.ProjectHandle, &item.ProjectName, &item.JobTitle, &item.JobStatus, &item.assignee); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -242,7 +245,19 @@ func readMyQuestions(ctx context.Context, tx *sql.Tx, user string, projects []st
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
+	// The answer follows the assignee, even when someone else asked.
+	holds := map[[2]string][2]int64{}
 	for i := range out {
+		q := &out[i]
+		if !q.settled() && q.assignee != "" {
+			key := [2]string{q.ProjectID, q.assignee}
+			entry, ok := holds[key]
+			if !ok {
+				entry[0], entry[1] = core.CodexHold(ctx, tx, q.ProjectID, q.assignee)
+				holds[key] = entry
+			}
+			q.HoldUntil, q.Expected = entry[0], entry[1]
+		}
 		if err := out[i].loadReplies(ctx, tx, openRepliesShown); err != nil {
 			return nil, err
 		}

@@ -59,7 +59,11 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 				group.LimitHits = max(0, taken.hits[group.Name]-before)
 			}
 		}
-		order, err := service.ReportComputer(ctx, computers.Report{Host: config.Host, Reading: taken.reading, Stopping: stopping, Answers: answers})
+		payload := computers.Report{Host: config.Host, Reading: taken.reading, Stopping: stopping, Answers: answers}
+		if codexUsageGate != nil {
+			codexUsageGate.reporter.attach(&payload)
+		}
+		order, err := service.ReportComputer(ctx, payload)
 		if err == nil {
 			last, answers = taken.hits, []computers.Answer{}
 		}

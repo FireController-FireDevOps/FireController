@@ -336,3 +336,13 @@
     grid-column: 1 / -1;
   }
 }
+
+.codex-reading {
+  display: grid;
+  gap: 3px;
+  border-top: 1px solid var(--fc-surface_border, #cfccc7);
+  padding-top: 8px;
+}
+.codex-reading p {
+  margin: 0;
+}

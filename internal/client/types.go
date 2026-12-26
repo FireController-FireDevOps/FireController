@@ -80,7 +80,7 @@ type SendMessageRequest struct {
 }
 
 // WorkerNotice says the worker just given a job or message won't act on it
-// soon: State is "paused" or "no_wake_location".
+// soon: State is "paused", "no_wake_location" or "out_of_usage".
 type WorkerNotice struct {
 	WorkerID string `json:"worker_id"`
 	State    string `json:"state"`

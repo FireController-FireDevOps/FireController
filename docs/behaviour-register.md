@@ -704,3 +704,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Before a Codex wake the helper reads the account's usage. Once the plan's usage is used up, Codex wakes wait, even when credits are left, unless `codex_spend_credits` is on. Coordinators outside Codex are told once that Codex is out, when it is back and that messages wait, and once when it is back. When it is back, the three chats that waited longest are woken, then one more every two minutes. Coordinators are told once a week when 15% is left. Usage that can't be read changes nothing, and a wake whose turn fails for lack of usage counts as not delivered. See [worker wakes](worker-wake.md#when-codex-is-out-of-usage).
 - **Origin.** The coordinator for the user, 27 Dec 2026, after 691 credits went in a few minutes once the weekly allowance ran out and wakes kept failing; it agreed the plan and set its points. The minute between readings, 15 minutes while held and the order of release were our choices.
 - **Pinned by.** `tools/wake/usage_test.go`.
+
+### Show when a Codex worker is out of usage
+
+- **Rule.** Show the remaining usage, reset times and credits on the computer in Health. Tell the sender and anyone waiting for the worker only when a fresh reading confirms the worker is out of usage. Say when usage is expected back if known, and that messages wait and the worker wakes when usage returns. See [Codex usage](computer-health.md#codex-usage).
+- **Origin.** The user through the coordinator, 27 Dec 2026. The time limits and history size are implementation choices.
+- **Pinned by.** `internal/instancehealth/codex_usage_test.go`, `internal/computers/usage_test.go`, `tools/wake/usage_report_test.go` and `webapp/src/computers.test.tsx`.

@@ -214,6 +214,8 @@ var roots = []root{
 	{TS: "ReviewSize", Pkg: "internal/reviewsize", Go: "Assessment"},
 	{TS: "BackupHealthRow", Pkg: "internal/backuphealth", Go: "Row", Fields: map[string]string{"state": "import('../backup-health-model').BackupState"}},
 	{TS: "BackupHealth", Pkg: "internal/backuphealth", Go: "Snapshot"},
+	{TS: "UsageWindow", Pkg: "internal/computers", Go: "UsageWindow"},
+	{TS: "CodexUsage", Pkg: "internal/computers", Go: "CodexUsage"},
 	{TS: "ComputerUser", Pkg: "internal/computers", Go: "User"},
 	{TS: "ComputerGroup", Pkg: "internal/computers", Go: "Group"},
 	{TS: "ComputerReading", Pkg: "internal/computers", Go: "Reading"},

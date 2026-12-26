@@ -36,6 +36,8 @@ const usageStateKey = "codex-usage"
 
 // codexUsage is what the helper needs from one usage reading.
 type codexUsage struct {
+	account      string
+	limits       *rateLimitsReply
 	out          bool      // the plan's own usage is used up
 	credits      bool      // credits could pay instead
 	resetsAt     time.Time // when usage is back, zero when unknown
@@ -133,11 +135,7 @@ func readCodexUsage(ctx context.Context) (codexUsage, error) {
 		return codexUsage{}, err
 	}
 	defer rpc.Close()
-	var reply rateLimitsReply
-	if err := rpc.call("account/rateLimits/read", nil, &reply); err != nil {
-		return codexUsage{}, err
-	}
-	return reply.usage(), nil
+	return readAccountUsage(rpc.call)
 }
 
 // codexTurn is the last turn of a Codex chat.
@@ -196,15 +194,16 @@ type usageState struct {
 // usageGate is shared by every notifier on this machine: there is one Codex
 // account and one shared app-server.
 type usageGate struct {
-	config *Config
-	store  *cursorStore
-	now    func() time.Time
-	read   func(context.Context) (codexUsage, error)
-	lookup func(context.Context) ([]outageChat, error)
-	send   func(context.Context, *Config, client.WakeLocation, string) error
-	turn   func(context.Context, string) (codexTurn, error)
-	queued func(context.Context, string) (bool, error)
-	every  time.Duration // how often a delivered wake's turn is checked
+	reporter usageReporter
+	config   *Config
+	store    *cursorStore
+	now      func() time.Time
+	read     func(context.Context) (codexUsage, error)
+	lookup   func(context.Context) ([]outageChat, error)
+	send     func(context.Context, *Config, client.WakeLocation, string) error
+	turn     func(context.Context, string) (codexTurn, error)
+	queued   func(context.Context, string) (bool, error)
+	every    time.Duration // how often a delivered wake's turn is checked
 
 	mu       sync.Mutex
 	state    usageState
@@ -278,6 +277,11 @@ func (g *usageGate) holding(u codexUsage) bool {
 func (g *usageGate) current(ctx context.Context, now time.Time) (codexUsage, bool) {
 	if g.stale(now) {
 		g.reading, g.readErr = g.read(ctx)
+		if g.readErr == nil {
+			g.reporter.observe(now, g.reading, g.config.CodexSpendCredits)
+		} else {
+			g.reporter.latest.Store(nil)
+		}
 		g.readAt = now
 		g.forced = false
 		if g.readErr != nil && g.readErr.Error() != g.errShown {
@@ -431,6 +435,7 @@ func (g *usageGate) limitHit(chat string) {
 	now := g.now()
 	g.forced, g.readAt = true, now
 	g.reading.out = true
+	g.reporter.latest.Store(nil)
 	if g.state.HeldSince.IsZero() {
 		g.state.HeldSince = now
 		g.state.Told = nil

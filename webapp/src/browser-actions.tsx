@@ -1,4 +1,5 @@
 import { type DraftOwner, draftConfirmation, readDraft, saveDraft, useBrowserDraft } from './browser-drafts';
+import { CodexWait } from './computers';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -416,7 +417,7 @@ export function MessageComposer({
       setOpen(true);
       setBody('');
       setSavedRecipient(recipient);
-      setWorkerNotice(receipt.worker_notice?.message ?? '');
+      setWorkerNotice(receipt.worker_notice?.state === 'out_of_usage' ? '' : (receipt.worker_notice?.message ?? ''));
       await queryClient.invalidateQueries({ queryKey: [...key, 'inbox'] });
       if (reply) await queryClient.invalidateQueries({ queryKey: [...key, 'thread', reply.conversation_id] });
     },
@@ -446,6 +447,9 @@ export function MessageComposer({
       )}
       {(expanded || open || action.locked) && (
         <form className="browser-action-form" data-browser-draft onSubmit={submit}>
+          {(replyRecipient || input?.recipient || recipient) && (
+            <CodexWait worker={replyRecipient || input?.recipient || recipient} />
+          )}
           <p className="field-note">The worker who gets this sees it as {sender.name}’s own words.</p>
           {!reply && (
             <label>

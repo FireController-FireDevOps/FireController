@@ -320,11 +320,14 @@ func setCodexArchived(ctx context.Context, target string, archive bool) error {
 }
 
 func saveChatRetirements(path string, state chatRetirementState) error {
+	return savePrivateJSON(path, state)
+}
+func savePrivateJSON(path string, state any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".chat-retirements-*")
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}

@@ -100,6 +100,9 @@ func main() {
 	defer stop()
 	var wg sync.WaitGroup
 	go updates.run(ctx)
+	wg.Go(func() {
+		codexUsageGate.watchUsage(ctx, filepath.Join(home, ".local", "state", "fc-wake", "usage.json"))
+	})
 	for _, w := range config.Workers {
 		n := newNotifier(config, w, cursors)
 		wg.Add(2)

@@ -412,3 +412,17 @@ it('shows what an agent made with its question, and the rest on the job', () => 
   expect(rest).toContain('<div class="review-scheduling-editor job-file-popup" popover="manual" role="dialog"');
   expect(render(<JobFiles job={{ ...job, files: [] }} />, mine())).toBe('');
 });
+
+it('shows a fresh Codex wait for the answering worker even in another project and clears it on expiry', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const page = (until: number) =>
+    render(
+      <UserInbox />,
+      mine({
+        needs_answer: [question({ project_id: 'q', project_handle: 'other', hold_until: until, expected: now + 7200 })],
+      }),
+    );
+  expect(page(now + 120)).toContain('Expected back');
+  expect(page(now + 120)).toContain('Messages wait in the inbox');
+  expect(page(now - 1)).not.toContain('out of usage');
+});

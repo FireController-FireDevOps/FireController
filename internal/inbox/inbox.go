@@ -187,6 +187,7 @@ func (h *handler) send(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
+	result = h.store.WithUsageNotice(r, scope, request.RecipientWorkerID, result)
 	core.WriteNoticeReceipt(w, r, http.StatusCreated, result)
 }
 

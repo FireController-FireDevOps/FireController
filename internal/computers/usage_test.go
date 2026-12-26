@@ -1,0 +1,39 @@
+package computers
+
+import (
+	"testing"
+	"time"
+)
+
+func TestCodexHoldExpiresAndHistoryIsBounded(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	r := Record{State: OK}
+	for i := 0; i < 110; i++ {
+		now = now.Add(15 * time.Minute)
+		u := &CodexUsage{Sampled: now.Unix(), Reached: true, Held: true, Windows: []UsageWindow{}, Expected: now.Add(time.Hour).Unix()}
+		r.Seen = now
+		for range 2 {
+			r.applyUsage(now, Report{Codex: u, Session: "a"})
+		}
+	}
+	if len(r.History) != 96 || r.HoldUntil(now) == 0 || r.HoldUntil(now.Add(QuietAfter)) != 0 {
+		t.Fatal(len(r.History))
+	}
+	r.Seen = now.Add(20 * time.Minute)
+	if r.HoldUntil(r.Seen) != 0 {
+		t.Fatal("computer reports refreshed an old usage reading")
+	}
+	r.Seen = now
+	r.Codex.Expected = now.Unix()
+	if r.HoldUntil(now) != 0 {
+		t.Fatal("past reset")
+	}
+	r.applyUsage(now, Report{Session: "b", Codex: r.Codex})
+	if len(r.History) != 1 {
+		t.Fatal("mixed logins")
+	}
+	r.applyUsage(now, Report{})
+	if r.Codex != nil {
+		t.Fatal("missing sample did not clear the warning")
+	}
+}

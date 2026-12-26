@@ -57,11 +57,14 @@ type episode struct {
 
 // Record is the stored state of one computer in one project.
 type Record struct {
-	State   string    `json:"state"`
-	Since   time.Time `json:"since"`
-	Seen    time.Time `json:"seen"`
-	StepsOn bool      `json:"steps_on"`
-	Reading Reading   `json:"reading"`
+	Codex   *CodexUsage  `json:"codex,omitempty"`
+	Session string       `json:"codex_session,omitempty"`
+	History []CodexUsage `json:"codex_history,omitempty"`
+	State   string       `json:"state"`
+	Since   time.Time    `json:"since"`
+	Seen    time.Time    `json:"seen"`
+	StepsOn bool         `json:"steps_on"`
+	Reading Reading      `json:"reading"`
 	// Stalling is when the stall that is still going on was first seen.
 	Stalling time.Time `json:"stalling,omitzero"`
 	Episode  *episode  `json:"episode,omitempty"`
@@ -221,6 +224,7 @@ func (r *Record) Held() bool { return r.StepsOn && r.Episode != nil }
 // it says what it would have done and asks nobody anything.
 func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) []Notice {
 	var notices []Notice
+	r.applyUsage(now, report)
 	name := report.Reading.Name
 	tell := func(saw, did string) {
 		r.log(now, saw, did)
@@ -424,7 +428,7 @@ func (r *Record) GoQuiet(now time.Time) Notice {
 
 // View is the record as people and agents see it.
 func (r Record) View(host string) Computer {
-	view := Computer{
+	view := Computer{Codex: r.Codex,
 		Host: host, Name: r.Reading.Name, State: r.State, StepsOn: r.StepsOn, Reading: r.Reading, Events: r.Events,
 		Since: r.Since.UTC().Format(time.RFC3339), SeenAt: r.Seen.UTC().Format(time.RFC3339),
 	}

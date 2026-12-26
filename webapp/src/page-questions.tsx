@@ -1,4 +1,5 @@
 import { readDraft, useBrowserDraft } from './browser-drafts';
+import { CodexWait } from './computers';
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -244,6 +245,9 @@ export function AskAboutThis({
         >
           {name ? `Message ${name}` : page === 'job' ? 'Message the agent' : 'Ask about this'}
         </button>
+      )}
+      {page !== 'worker' && read.data?.to.worker_id && (own || composing) && (
+        <CodexWait worker={read.data.to.worker_id} />
       )}
       {notice && (
         <ActionNotice error={null} done>

@@ -72,3 +72,27 @@ describe('computers', () => {
     expect(html({ state: 'ok' })).not.toContain('<strong>WSL on DESK is getting tight.</strong>');
   });
 });
+
+it('shows both Codex windows, credits and the actual hold', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const codex = {
+    sampled: now - 60,
+    windows: [
+      { minutes: 300, left: 0, reset: now + 3600 },
+      { minutes: 10080, left: 62 },
+    ],
+    balance: '12.5',
+    has_credits: true,
+    unlimited: false,
+    reached: true,
+    held: true,
+    expected: now + 3600,
+  };
+  const current = { codex, hold_until: now + 240, waiting_workers: ['w'] };
+  expect(conforms({ ...computer, ...current }, 'Computer')).toBe(true);
+  const text = html(current);
+  for (const part of ['5-hour', '0% left', 'Weekly', '62% left', '12.5', 'Out of usage', 'Resets'])
+    expect(text).toContain(part);
+  expect(html({ ...current, hold_until: now - 10 })).not.toContain('Out of usage');
+  expect(html({ codex: { ...codex, held: false } })).toContain('Wakes use credits');
+});

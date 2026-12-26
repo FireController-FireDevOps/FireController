@@ -91,7 +91,7 @@ A job can [wait for a long command](job-state.md#sleeping-while-a-command-runs) 
 
 ### Computer health
 
-The helper of a manager login also sends a small [reading of its computer's memory and disk](computer-health.md) to each project it follows, and passes FireController's requests on to the chats that are working there. It needs no setting.
+The helper of a manager login also sends a small [reading of its computer's memory, disk and Codex usage](computer-health.md) to each project it follows, and passes FireController's requests on to the chats that are working there. It needs no setting.
 
 ### When FireController is down
 

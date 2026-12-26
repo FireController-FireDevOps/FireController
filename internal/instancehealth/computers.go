@@ -118,6 +118,15 @@ func readComputer(ctx context.Context, tx *sql.Tx, project, host string) (comput
 
 func saveComputer(ctx context.Context, tx *sql.Tx, project, host string, record computers.Record) error {
 	body, err := json.Marshal(record)
+	// Prioritise health and pending instructions over optional history.
+	if len(body) > 128<<10 {
+		record.History = nil
+		body, err = json.Marshal(record)
+		if len(body) > 128<<10 {
+			record.Codex, record.Session = nil, ""
+			body, err = json.Marshal(record)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -273,9 +282,23 @@ func listComputers(store *core.Store) http.HandlerFunc {
 				if err := json.Unmarshal([]byte(body), &record); err != nil {
 					return err
 				}
-				result.Items = append(result.Items, record.View(host))
+				view := record.View(host)
+				view.HoldUntil = record.HoldUntil(time.Now())
+				result.Items = append(result.Items, view)
 			}
-			return rows.Err()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for i := range result.Items {
+				item := &result.Items[i]
+				if item.HoldUntil != 0 {
+					item.WaitingWorkers, err = core.CodexWorkers(ctx, tx, scope.ProjectID, item.Host)
+					if err != nil {
+						return err
+					}
+				}
+			}
+			return nil
 		})
 		respond(w, result, err)
 	}

@@ -1,3 +1,4 @@
+import { CodexWait } from './computers';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { WorkerDetails } from './coordination';
@@ -112,6 +113,7 @@ function Page({ worker, wide }: { worker: WorkerInbox; wide: boolean }) {
         {roles && <p>{roles}</p>}
         <JobsLine worker={worker} home={home} />
       </div>
+      <CodexWait worker={worker.worker_id} />
       <nav className="worker-sections" aria-label={`${worker.name}’s page`}>
         {(Object.keys(sections) as Section[]).map((item) => (
           <Link key={item} to={own + sectionSearch(item)} aria-current={item === section ? 'page' : undefined}>

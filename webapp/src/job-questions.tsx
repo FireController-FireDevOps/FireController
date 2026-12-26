@@ -1,4 +1,6 @@
 import { useBrowserDraft } from './browser-drafts';
+import { CodexWaitText } from './codex-usage';
+import { CodexWait } from './computers';
 import { records } from './project-reads';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -193,6 +195,7 @@ function AnswerForm({
 
 /** One question, on the job page or in the user's inbox (which names its job). */
 export function QuestionCard({
+  usage,
   question,
   projectId,
   mine,
@@ -202,6 +205,7 @@ export function QuestionCard({
 }: {
   question: JobQuestion;
   projectId: string;
+  usage?: ReactNode;
   /** Undefined until it is known whose question this is. */
   mine: boolean | undefined;
   job?: { title: string; href: string; project: string };
@@ -241,6 +245,7 @@ export function QuestionCard({
         </span>
       </p>
       {job && <JobBar {...job} />}
+      {unsettled(question) && usage}
       {open ? (
         <div className="question-ask">
           <p className="question-text">{question.question}</p>
@@ -294,7 +299,7 @@ const anyUnconfirmed = ({ session }: Pick<WorkspaceValue, 'session'>, questions:
   questions.some((question) => session.actions.get(answerSlot(question)));
 
 /** A job's questions: the unsettled ones first, the settled ones folded away. */
-export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions' | 'files'> }) {
+export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions' | 'files'> & { worker_id?: string } }) {
   const workspace = useWorkspace();
   const mine = useQuery(myQuestionsQuery(workspace));
   const questions = job.questions ?? [];
@@ -309,6 +314,7 @@ export function JobQuestions({ job }: { job: Pick<Job, 'id' | 'questions' | 'fil
     <QuestionCard
       key={question.id}
       question={question}
+      usage={job.worker_id && <CodexWait worker={job.worker_id} />}
       projectId={workspace.session.project.id}
       mine={mine.data && own.has(question.id)}
       files={job.files}
@@ -463,6 +469,7 @@ function QuestionSection({
           <QuestionCard
             key={item.id}
             question={item}
+            usage={<CodexWaitText until={item.hold_until} expected={item.expected} />}
             projectId={item.project_id}
             mine
             job={job(item)}

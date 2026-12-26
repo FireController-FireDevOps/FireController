@@ -13,7 +13,7 @@ import (
 // message to will not act on it soon. The write itself is always accepted.
 type WorkerNotice struct {
 	WorkerID string `json:"worker_id"`
-	// State is "paused" or "no_wake_location".
+	// State is "paused", "no_wake_location" or "out_of_usage".
 	State   string `json:"state"`
 	Reason  string `json:"reason,omitempty"`
 	Message string `json:"message"`

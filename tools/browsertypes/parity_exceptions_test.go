@@ -137,6 +137,8 @@ var agentTypes = map[string]string{
 	"ReviewGroup":                   "internal/presentationmodel.ReviewGroup",
 	"PresentationModelConfig":       "internal/presentationmodel.Config",
 	"ReviewSize":                    "internal/reviewsize.Assessment",
+	"UsageWindow":                   "internal/computers.UsageWindow",
+	"CodexUsage":                    "internal/computers.CodexUsage",
 	"ComputerUser":                  "internal/computers.User",
 	"ComputerGroup":                 "internal/computers.Group",
 	"ComputerReading":               "internal/computers.Reading",

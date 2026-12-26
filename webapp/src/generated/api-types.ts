@@ -196,6 +196,8 @@ export interface MyQuestion {
   updated_at: string;
   replies: JobQuestionReply[];
   earlier_replies: number;
+  hold_until?: number;
+  expected?: number;
   project_id: string;
   project_handle: string;
   project_name: string;
@@ -1326,6 +1328,23 @@ export interface BackupHealth {
   restore?: BackupHealthRow;
 }
 
+export interface UsageWindow {
+  minutes: number;
+  left: number;
+  reset?: number;
+}
+
+export interface CodexUsage {
+  sampled: number;
+  windows: UsageWindow[];
+  balance?: string;
+  has_credits: boolean;
+  unlimited: boolean;
+  reached: boolean;
+  held: boolean;
+  expected?: number;
+}
+
 export interface ComputerUser {
   program: string;
   memory_mb: number;
@@ -1360,6 +1379,9 @@ export interface ComputerEvent {
 }
 
 export interface Computer {
+  codex?: CodexUsage;
+  hold_until?: number;
+  waiting_workers?: string[];
   host: string;
   name: string;
   state: 'ok'|'tight'|'worse'|'quiet'|'off';
@@ -1742,7 +1764,8 @@ export const apiShapes = {
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
   ChecklistItem: { id: 's', text: 's', done: 'b' },
   Checkpoint: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', done: 's', next: 's', blocker: 's', evidence: '[]s', created_at: 's' },
-  Computer: { host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
+  CodexUsage: { sampled: 'i', windows: '[]@UsageWindow', balance: '?s', has_credits: 'b', unlimited: 'b', reached: 'b', held: 'b', expected: '?i' },
+  Computer: { codex: '?@CodexUsage', hold_until: '?i', waiting_workers: '?[]s', host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
   ComputerEvent: { at: 's', state: 's', saw: 's', did: 's' },
   ComputerGroup: { name: 's', memory_mb: 'i', limit_mb: 'i', stall_percent: 'n', limit_hits: 'i' },
   ComputerReading: { name: 's', memory_total_mb: 'i', memory_free_mb: 'i', stall_percent: '?n', disk_total_mb: 'i', disk_free_mb: 'i', users: '[]@ComputerUser', groups: '[]@ComputerGroup' },
@@ -1788,7 +1811,7 @@ export const apiShapes = {
   Message: { kind: 's', question_state: '?s', close_reason: '?s', historical_import: '?b', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', reply_to_message_id: '?s', body: 's', created_at: 's', forwarded_on_retirement: '?@RetirementForward' },
   MessageEvent: { sequence: 'i', project_id: 's', type: 's', resource_id: 's', revision: 'i', actor_id: 's', payload: 'u', created_at: 's' },
   MessageEventPage: { items: '[]@MessageEvent', cursor: 's', has_more: 'b', timed_out: 'b' },
-  MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
+  MyQuestion: { id: 's', job_id: 's', worker_id: 's', worker_name: 's', user_name: 's', question: 's', detail: 's', options: '[]s', recommended: 's', held_step: 's', blocker_id: 's', state: 's', withdraw_reason: 's', revision: 'i', created_at: 's', updated_at: 's', replies: '[]@JobQuestionReply', earlier_replies: 'i', hold_until: '?i', expected: '?i', project_id: 's', project_handle: 's', project_name: 's', job_title: 's', job_status: 's' },
   MyQuestions: { user: '~@QuestionUser', needs_name: 'b', needs_answer: '[]@MyQuestion', waiting_for_agent: '[]@MyQuestion', closed: '[]@MyQuestion', files: '?[]@JobFile', agent_problems: '[]@AgentProblem', replies: '[]@PersonReply', replies_more: 'b', needs_answer_count: 'i' },
   NextReviewChannel: { file_limit_holds: '?[]@ReviewQueuePriority', queued_priority: '?@ReviewQueuePriority', source_progress: '?@NextReviewSourceProgress', review_size: '?@ReviewSize', channel: 's', state: 's', reason: '?s', pull_number: '?i', head_sha: '?s', base_sha: '?s', base_ref: '?s', source_observed_at: '?s', checked_at: '?s', selection: '?s', account_wait: '?s', account_retry_at: '?s', busy_pull_number: '?i' },
   NextReviewSourceProgress: { verified_pull_count: 'i', queue_pull_count: 'i', next_unverified_pull_number: '?i' },
@@ -1891,6 +1914,7 @@ export const apiShapes = {
   SearchCounts: { job: 'i', note: 'i', finding: 'i' },
   SearchItem: { kind: 's', id: 's', finding: '?i', source_finding_id: '?s', title: 's', snippet: 's', field: 's', status: 's', severity: '?s', pull_number: '?i', channel: '?s', job_id: '?s', worker_id: '?s', at: 's' },
   SearchResults: { project_id: 's', query: 's', kind: '?s', counts: '@SearchCounts', items: '[]@SearchItem', cursor: '?s', has_more: 'b', indexing: '?b' },
+  UsageWindow: { minutes: 'i', left: 'i', reset: '?i' },
   WorkStyleAmount: { id: 's', name: 's', text: 's', values: '{}s' },
   WorkStyleChange: { key: 's', before: 's', after: 's' },
   WorkStyleCurrent: { style: 's', amount: 's', values: '{}s' },
@@ -1921,6 +1945,7 @@ export interface ApiShapeTypes {
   ChecklistHistoryEntry: ChecklistHistoryEntry;
   ChecklistItem: ChecklistItem;
   Checkpoint: Checkpoint;
+  CodexUsage: CodexUsage;
   Computer: Computer;
   ComputerEvent: ComputerEvent;
   ComputerGroup: ComputerGroup;
@@ -2070,6 +2095,7 @@ export interface ApiShapeTypes {
   SearchCounts: SearchCounts;
   SearchItem: SearchItem;
   SearchResults: SearchResults;
+  UsageWindow: UsageWindow;
   WorkStyleAmount: WorkStyleAmount;
   WorkStyleChange: WorkStyleChange;
   WorkStyleCurrent: WorkStyleCurrent;
