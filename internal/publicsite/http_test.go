@@ -48,7 +48,7 @@ func TestPublicationStrictHTTPAndScopedPreview(t *testing.T) {
 	changed := input.Manifest
 	changed.Description = "Changed after preview"
 	body["manifest"] = changed
-	if w := f.call(t, "PUT", base, f.admin, "stale-preview", body); w.Code != 409 {
+	if w := f.call(t, "PUT", base, f.admin, "stale-preview", body); w.Code != 409 || !strings.Contains(w.Body.String(), "publication_preview_conflict") {
 		t.Fatal("changed preview", w.Code)
 	}
 	body["manifest"] = input.Manifest
@@ -84,7 +84,7 @@ func TestPublicationStrictHTTPAndScopedPreview(t *testing.T) {
 		t.Fatal("slug conflict disclosure", w.Code, w.Body.String())
 	}
 	body["preview_sha256"] = preview.SHA256
-	if w = f.call(t, "PUT", f.base()+"/publication", f.admin, "wrong-project-preview", body); w.Code != 409 {
+	if w = f.call(t, "PUT", f.base()+"/publication", f.admin, "wrong-project-preview", body); w.Code != 409 || !strings.Contains(w.Body.String(), "publication_preview_conflict") {
 		t.Fatal("cross-project preview binding", w.Code)
 	}
 	f.project, f.worker = oldProject, oldWorker
