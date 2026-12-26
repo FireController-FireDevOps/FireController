@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { EditorialMarkdown } from './editorial-markdown';
 import { dropReasons } from './job-finish';
@@ -35,37 +35,42 @@ export function JobList({ filters }: { filters: JobFilters }) {
   });
   const questions = useProjectQuestions();
   // Questions holding a whole job lead the default list, whichever page their job is on.
-  const leading = status === 'open' && !workerID ? questions.filter((question) => !question.held_step) : [];
-  const waiting = leading.filter(
-    (question, index) => leading.findIndex((other) => other.job_id === question.job_id) === index,
-  );
-  const jobs = query.data?.items.filter((job) => !leading.some((question) => question.job_id === job.id)) ?? [];
+  const grouped = new Map<string, typeof questions>();
+  const waiting = new Set<string>();
+  for (const question of questions) {
+    const group = grouped.get(question.job_id) ?? [];
+    group.push(question);
+    grouped.set(question.job_id, group);
+    if (status === 'open' && !workerID && !question.held_step) waiting.add(question.job_id);
+  }
+  const jobs = query.data?.items.filter((job) => !waiting.has(job.id)) ?? [];
   return (
     <>
       <ReadState
         error={query.error}
         loading={query.isPending}
-        empty={!jobs.length && !(waiting.length && !paging.cursor)}
+        empty={!jobs.length && !(waiting.size && !paging.cursor)}
       >
-        {waiting.length > 0 && !paging.cursor && (
+        {waiting.size > 0 && !paging.cursor && (
           <JobGroup title="Needs you" hot>
-            {waiting.map((question) => (
-              <li key={question.job_id}>
-                <JobLink className="job-title" id={question.job_id} search={search}>
-                  {question.job_title}
-                </JobLink>
-                {leading
-                  .filter((other) => other.job_id === question.job_id)
-                  .map((other) => (
-                    <p key={other.id} className="job-row-text">
-                      {other.question}
-                    </p>
+            {Array.from(waiting, (jobID) => {
+              const group = grouped.get(jobID)!;
+              return (
+                <li key={jobID}>
+                  <JobLink className="job-title" id={jobID} search={search}>
+                    {group[0].job_title}
+                  </JobLink>
+                  {group.map((question) => (
+                    <Fragment key={question.id}>
+                      <p className="job-row-text">{question.question}</p>
+                      <p className="question-meta">
+                        <WorkerLink id={question.worker_id} name={question.worker_name} />
+                      </p>
+                    </Fragment>
                   ))}
-                <p className="question-meta">
-                  <WorkerLink id={question.worker_id} name={question.worker_name} />
-                </p>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </JobGroup>
         )}
         {jobGroups(jobs).map((group) => (
@@ -73,12 +78,7 @@ export function JobList({ filters }: { filters: JobFilters }) {
             {jobs
               .filter((job) => jobStateLabel(job) === group)
               .map((job) => (
-                <JobRow
-                  key={job.id}
-                  job={job}
-                  search={search}
-                  questions={questions.filter((question) => question.job_id === job.id).length}
-                />
+                <JobRow key={job.id} job={job} search={search} questions={grouped.get(job.id)?.length ?? 0} />
               ))}
           </JobGroup>
         ))}

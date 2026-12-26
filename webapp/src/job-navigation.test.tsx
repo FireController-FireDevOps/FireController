@@ -110,7 +110,23 @@ describe('job list and return links', () => {
     const ask = { project_id: 'project_nav', worker_name: 'Scout', held_step: '' };
     const questions = [
       { ...ask, id: 'whole', job_id: 'job_two', job_title: 'Held job', question: 'Which way?' },
-      { ...ask, id: 'second', job_id: 'job_two', job_title: 'Held job', question: 'And how fast?' },
+      {
+        ...ask,
+        id: 'second',
+        job_id: 'job_two',
+        job_title: 'Held job',
+        question: 'And how fast?',
+        worker_name: 'Runner',
+        worker_id: 'worker_runner',
+      },
+      {
+        ...ask,
+        id: 'extra',
+        job_id: 'job_two',
+        job_title: 'Held job',
+        held_step: 'Publish',
+        question: 'May I publish?',
+      },
       { ...ask, id: 'step', job_id: 'job_one', job_title: 'Focused job', held_step: 'One step' },
       { ...ask, id: 'elsewhere', job_id: 'job_far', job_title: 'Far job', project_id: 'project_other' },
     ];
@@ -123,7 +139,7 @@ describe('job list and return links', () => {
     expect(html.match(/Held job/g)).toHaveLength(1);
     expect(html).not.toContain('>Blocked</h3>');
     expect(html).toContain('Which way?');
-    expect(html).toContain('And how fast?');
+    expect(html).toMatch(/And how fast\?.*?>Runner<.*?May I publish\?.*?>Scout</su);
     expect(html).toContain('1 question for you, the rest carries on');
     expect(html).not.toContain('Far job');
     // A chosen filter shows exactly what it says.
