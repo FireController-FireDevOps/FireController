@@ -24,6 +24,7 @@ type Scope struct {
 	readOnly         bool
 	expiresAt        time.Time
 	sessionProject   string
+	sessionFamily    string
 	sessionManage    bool
 	// picture marks a page picture session, which may belong to a connector.
 	picture       bool

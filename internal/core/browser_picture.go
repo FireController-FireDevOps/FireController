@@ -38,6 +38,7 @@ func (s *Store) CreatePictureSession(ctx context.Context, scope Scope, id string
 	}
 	claims := browserSessionClaims{SessionID: id, InstanceID: s.instanceID, ProjectID: scope.ProjectID, CredentialHash: scope.tokenHash,
 		ExpiresAt: time.Now().Add(PictureSessionLifetime).Unix(), Picture: true, WorkerID: scope.WorkerID}
+	claims.Family, claims.Deadline = NewID("family"), claims.ExpiresAt
 	value, err := s.browserSessionCodec().Encode(name, claims)
 	if err != nil {
 		return PictureSession{}, Fail("internal_error", "The page picture session could not be created.", 500)

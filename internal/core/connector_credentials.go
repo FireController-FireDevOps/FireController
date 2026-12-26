@@ -78,8 +78,16 @@ func bearerToken(r *http.Request) (string, error) {
 }
 
 func currentCredential(ctx context.Context, q querier, hash string) (bearerCredential, error) {
+	return currentSessionCredential(ctx, q, hash, "")
+}
+
+func currentSessionCredential(ctx context.Context, q querier, hash, family string) (bearerCredential, error) {
 	var c bearerCredential
 	match, args := credentialMatch(hash)
+	if family != "" {
+		match = "(" + match + ") AND NOT EXISTS (SELECT 1 FROM browser_revocations WHERE family=?)"
+		args = append(args, family)
+	}
 	err := q.QueryRowContext(ctx, `SELECT c.id,c.principal_id,c.is_admin,
 		EXISTS(SELECT 1 FROM connector_credentials b WHERE b.credential_id=c.id)
 		FROM credentials c WHERE `+match+` AND c.revoked=0`, args...).Scan(&c.id, &c.principal, &c.admin, &c.connector)

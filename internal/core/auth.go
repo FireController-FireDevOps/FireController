@@ -241,7 +241,7 @@ func (s *Store) authorize(ctx context.Context, q rowsQuerier, scope Scope, permi
 	if scope.instanceID != s.instanceID || scope.tokenHash == "" {
 		return invalidBearer()
 	}
-	credential, err := currentCredential(ctx, q, scope.tokenHash)
+	credential, err := currentSessionCredential(ctx, q, scope.tokenHash, scope.sessionFamily)
 	if err != nil {
 		return err
 	}

@@ -27,6 +27,8 @@ type browserSessionClaims struct {
 	ProjectID           string `json:"project_id"`
 	CredentialHash      string `json:"credential_hash"`
 	ExpiresAt           int64  `json:"expires_at"`
+	Family              string `json:"f,omitempty"`
+	Deadline            int64  `json:"d,omitempty"`
 	AllowWrites         bool   `json:"allow_writes"`
 	CanEditPresentation bool   `json:"can_edit_presentation"`
 	ProjectGrants       string `json:"ps,omitempty"`
@@ -50,12 +52,16 @@ type BrowserSession struct {
 }
 
 func (s *Store) browserSessionCodec() *securecookie.SecureCookie {
+	return s.browserCodec("v2")
+}
+
+func (s *Store) browserCodec(version string) *securecookie.SecureCookie {
 	derive := func(purpose string) []byte {
 		mac := hmac.New(sha256.New, s.signingKey)
 		_, _ = mac.Write([]byte(purpose))
 		return mac.Sum(nil)
 	}
-	codec := securecookie.New(derive("firecontroller/browser-session/signing/v1"), derive("firecontroller/browser-session/encryption/v1"))
+	codec := securecookie.New(derive("firecontroller/browser-session/signing/"+version), derive("firecontroller/browser-session/encryption/"+version))
 	codec.SetSerializer(securecookie.JSONEncoder{})
 	return codec.MaxAge(int(browserSessionLifetime.Seconds())).MaxLength(4096)
 }
@@ -118,8 +124,9 @@ func (s *Store) CreateBrowserSessionWithProjectSwitching(r *http.Request, id str
 	if scope.connector {
 		return BrowserSession{}, nil, Fail("forbidden", "A connector credential cannot create a browser session.", 403)
 	}
-	expires := time.Now().UTC().Truncate(time.Second).Add(browserSessionLifetime)
-	claims := browserSessionClaims{SessionID: id, InstanceID: s.instanceID, ProjectID: scope.ProjectID, CredentialHash: scope.tokenHash, ExpiresAt: expires.Unix()}
+	now := time.Now().UTC().Truncate(time.Second)
+	expires := now.Add(browserSessionLifetime)
+	claims := browserSessionClaims{Family: NewID("family"), Deadline: now.Add(browserMaximumAge).Unix(), SessionID: id, InstanceID: s.instanceID, ProjectID: scope.ProjectID, CredentialHash: scope.tokenHash, ExpiresAt: expires.Unix()}
 	var projects *[]BrowserSessionProject
 	err = s.Read(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
@@ -201,7 +208,7 @@ func (s *Store) RenewBrowserSession(r *http.Request) (BrowserSession, *http.Cook
 	if !browserSessionExpiryValid(claims.ExpiresAt, now) {
 		return BrowserSession{}, nil, Fail("unauthorized", "The browser session has expired; connect again.", 401)
 	}
-	expires := now.Truncate(time.Second).Add(browserSessionLifetime)
+	expires := time.Unix(min(now.Add(browserSessionLifetime).Unix(), claims.Deadline), 0).UTC()
 	if claims.Picture {
 		// The page still asks on opening; its answer never extends the session.
 		expires = time.Unix(claims.ExpiresAt, 0).UTC()
@@ -212,7 +219,7 @@ func (s *Store) RenewBrowserSession(r *http.Request) (BrowserSession, *http.Cook
 	if err != nil {
 		return BrowserSession{}, nil, Fail("internal_error", "The browser session could not be renewed.", 500)
 	}
-	cookie.MaxAge = int(browserSessionLifetime.Seconds())
+	cookie.MaxAge = int(expires.Unix() - now.Unix())
 	cookie.Expires = expires
 	return BrowserSession{SessionID: claims.SessionID, InstanceID: claims.InstanceID, ProjectID: claims.ProjectID, ExpiresAt: expires.Format(time.RFC3339), AllowWrites: writes, CanEditPresentation: presentation, Projects: projects, Login: s.browserLoginID(claims.CredentialHash)}, cookie, nil
 }
@@ -284,7 +291,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 		return Scope{}, browserSessionClaims{}, bad
 	}
 	var claims browserSessionClaims
-	if s.browserSessionCodec().Decode(cookie.Name, value, &claims) != nil || claims.SessionID != values[0] || claims.InstanceID != s.instanceID || !browserSessionIdentity.MatchString(claims.InstanceID) || !browserSessionIdentity.MatchString(claims.ProjectID) || !browserClaimsShape(claims, time.Now()) {
+	if !s.decodeBrowserCookie(s.browserSessionCodec(), cookie.Name, value, &claims) || claims.SessionID != values[0] || claims.InstanceID != s.instanceID || !browserSessionIdentity.MatchString(claims.InstanceID) || !browserSessionIdentity.MatchString(claims.ProjectID) || !browserClaimsShape(claims, time.Now()) {
 		return Scope{}, browserSessionClaims{}, bad
 	}
 	if !browserProjectGrantsValid(claims) {
@@ -337,7 +344,7 @@ func (s *Store) browserScope(r *http.Request) (Scope, browserSessionClaims, erro
 	if project != claims.ProjectID {
 		return Scope{}, browserSessionClaims{}, Fail("forbidden", "The browser session permits only its project reads.", 403)
 	}
-	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker, tokenHash: claims.CredentialHash, instanceID: s.instanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0), sessionProject: claims.ProjectID, sessionManage: claims.CanEditPresentation, picture: claims.Picture}
+	scope := Scope{PrincipalID: principal, ProjectID: project, WorkerID: worker, tokenHash: claims.CredentialHash, instanceID: s.instanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0), sessionFamily: claims.Family, sessionProject: claims.ProjectID, sessionManage: claims.CanEditPresentation, picture: claims.Picture}
 	// Every read remains attenuated, including /instance and administrator
 	// credentials. Only these explicit mutation routes can widen to write.
 	permission := "read"

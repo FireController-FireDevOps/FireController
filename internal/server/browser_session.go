@@ -75,7 +75,12 @@ func (a *api) deleteBrowserSession(w http.ResponseWriter, r *http.Request) {
 	// The sign-in is browser-wide: an explicit sign-out ends every tab's
 	// session, while a tab closing its own selector leaves the others.
 	if body.AllSessions {
-		for _, other := range a.store.ExpireBrowserSessions(r) {
+		expired, err := a.store.ExpireBrowserSessions(r)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		for _, other := range expired {
 			if other.Name != cookie.Name {
 				http.SetCookie(w, other)
 			}

@@ -91,14 +91,16 @@ func TestBrowserProjectSwitchOptInFrozenCredentialDiscoveryAndLegacyWire(t *test
 	if err := s.browserSessionCodec().Decode(legacyCookie.Name, legacyCookie.Value, &claimsWire); err != nil {
 		t.Fatal(err)
 	}
-	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "credential_hash", "expires_at", "instance_id", "project_id", "session_id"}) {
+	if got := slices.Sorted(maps.Keys(claimsWire)); !slices.Equal(got, []string{"allow_writes", "can_edit_presentation", "credential_hash", "d", "expires_at", "f", "instance_id", "project_id", "session_id"}) {
 		t.Fatalf("legacy encrypted keys changed: %v", got)
 	}
 	// Reproduce a pre-capability cookie, with all new fields absent.
+	delete(claimsWire, "f")
+	delete(claimsWire, "d")
 	delete(claimsWire, "allow_writes")
 	delete(claimsWire, "can_edit_presentation")
 	old := *legacyCookie
-	old.Value, err = s.browserSessionCodec().Encode(old.Name, claimsWire)
+	old.Value, err = oldBrowserCodec(s).Encode(old.Name, claimsWire)
 	if err != nil {
 		t.Fatal(err)
 	}

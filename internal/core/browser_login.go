@@ -59,7 +59,7 @@ func (s *Store) browserCookieCandidates(r *http.Request) []browserCookieCandidat
 		seen[cookie.Name] = true
 		id := strings.TrimPrefix(cookie.Name, prefix)
 		var claims browserSessionClaims
-		if !browserSessionID.MatchString(id) || codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID || !browserClaimsShape(claims, now) {
+		if !browserSessionID.MatchString(id) || !s.decodeBrowserCookie(codec, cookie.Name, cookie.Value, &claims) || claims.SessionID != id || claims.InstanceID != s.instanceID || !browserClaimsShape(claims, now) {
 			continue
 		}
 		out = append(out, browserCookieCandidate{id, claims})
@@ -118,9 +118,9 @@ func (s *Store) browserLogin(r *http.Request) (BrowserLogin, error) {
 // openBrowserSession finds the session this browser already has for the same
 // login, project and access, so that opening the project again shares it rather
 // than adding a cookie. Only a page that sends BrowserLoginHeader expects that.
-func (s *Store) openBrowserSession(r *http.Request, source browserSessionClaims, target browserProjectGrant) (*http.Cookie, int64) {
+func (s *Store) openBrowserSession(r *http.Request, source browserSessionClaims, target browserProjectGrant) (*http.Cookie, int64, error) {
 	if r.Header.Get(BrowserLoginHeader) == "" {
-		return nil, 0
+		return nil, 0, nil
 	}
 	for _, candidate := range s.browserCookieCandidates(r) {
 		claims := candidate.claims
@@ -128,13 +128,22 @@ func (s *Store) openBrowserSession(r *http.Request, source browserSessionClaims,
 			claims.AllowWrites != target.writes || claims.CanEditPresentation != target.presentation || !browserProjectGrantsValid(claims) {
 			continue
 		}
+		if claims.Family != source.Family {
+			revoked, err := s.browserFamilyRevoked(r, claims.Family)
+			if err != nil {
+				return nil, 0, err
+			}
+			if revoked {
+				continue
+			}
+		}
 		cookie := browserSessionCookie(r, candidate.id)
 		if sent, err := r.Cookie(cookie.Name); err == nil {
 			cookie.Value = sent.Value
-			return cookie, claims.ExpiresAt
+			return cookie, claims.ExpiresAt, nil
 		}
 	}
-	return nil, 0
+	return nil, 0, nil
 }
 
 // CurrentBrowserLogin verifies the browser-wide sign-in without a tab selector.
@@ -201,28 +210,36 @@ func (s *Store) AdoptBrowserSession(r *http.Request, projectReference, id string
 
 // ExpireBrowserSessions signs this browser out everywhere: it expires every
 // decodable session cookie of this instance, including expired ones.
-func (s *Store) ExpireBrowserSessions(r *http.Request) []*http.Cookie {
+func (s *Store) ExpireBrowserSessions(r *http.Request) ([]*http.Cookie, error) {
+	families := map[string]int64{}
 	prefix := "__Host-fc-browser-"
 	if BrowserSessionLocalHTTP(r) {
 		prefix = "fc-local-browser-"
 	}
-	codec := s.browserSessionCodec()
+	codec := s.browserSessionCodec().MaxAge(0)
 	seen := map[string]bool{}
 	var out []*http.Cookie
 	for _, cookie := range r.Cookies() {
-		if seen[cookie.Name] || !strings.HasPrefix(cookie.Name, prefix) || len(cookie.Value) > 4096 {
+		if !strings.HasPrefix(cookie.Name, prefix) || len(cookie.Value) > 4096 {
 			continue
 		}
-		seen[cookie.Name] = true
+
 		id := strings.TrimPrefix(cookie.Name, prefix)
 		var claims browserSessionClaims
 		// Signature validity, not expiry, proves ownership by this instance.
-		if !browserSessionID.MatchString(id) || codec.MaxAge(0).Decode(cookie.Name, cookie.Value, &claims) != nil || claims.InstanceID != s.instanceID {
+		if !browserSessionID.MatchString(id) || !s.decodeBrowserCookie(codec, cookie.Name, cookie.Value, &claims) || claims.SessionID != id || claims.InstanceID != s.instanceID {
 			continue
 		}
+		if claims.Family != "" && claims.Deadline > time.Now().Unix() {
+			families[claims.Family] = claims.Deadline
+		}
+		if seen[cookie.Name] {
+			continue
+		}
+		seen[cookie.Name] = true
 		expired := browserSessionCookie(r, id)
 		expired.MaxAge, expired.Expires = -1, time.Unix(1, 0).UTC()
 		out = append(out, expired)
 	}
-	return out
+	return out, s.revokeBrowserFamilies(r.Context(), families)
 }

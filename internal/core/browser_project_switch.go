@@ -172,7 +172,7 @@ func (s *Store) browserCurrentGrants(ctx context.Context, tx *sql.Tx, source Sco
 		saved[grant.id] = true
 	}
 	probe := Scope{PrincipalID: source.PrincipalID, ProjectID: claims.ProjectID, tokenHash: claims.CredentialHash,
-		instanceID: claims.InstanceID, expiresAt: time.Unix(claims.ExpiresAt, 0)}
+		sessionFamily: claims.Family, instanceID: claims.InstanceID, expiresAt: time.Unix(claims.ExpiresAt, 0)}
 	later, err := s.credentialBrowserProjectGrants(ctx, tx, probe, saved)
 	if err != nil {
 		return nil, err
@@ -188,7 +188,7 @@ func (s *Store) browserCurrentGrants(ctx context.Context, tx *sql.Tx, source Sco
 // intentionally never copies the source project's worker or management ceiling.
 func browserTargetScope(source Scope, claims browserSessionClaims, grant browserProjectGrant) Scope {
 	return Scope{PrincipalID: source.PrincipalID, ProjectID: grant.id, tokenHash: claims.CredentialHash,
-		instanceID: claims.InstanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0),
+		sessionFamily: claims.Family, instanceID: claims.InstanceID, readOnly: true, expiresAt: time.Unix(claims.ExpiresAt, 0),
 		sessionProject: grant.id, sessionManage: grant.presentation, picture: claims.Picture, WorkerID: claims.WorkerID}
 }
 
@@ -328,7 +328,11 @@ func (s *Store) mintBrowserProjectSession(r *http.Request, source Scope, claims 
 		return BrowserSession{}, nil, err
 	}
 	out.Login = s.browserLoginID(claims.CredentialHash)
-	if open, expires := s.openBrowserSession(r, claims, target); open != nil {
+	open, expires, err := s.openBrowserSession(r, claims, target)
+	if err != nil {
+		return BrowserSession{}, nil, err
+	}
+	if open != nil {
 		cookie, claims.ExpiresAt = open, expires
 		id = strings.TrimPrefix(open.Name, browserSessionCookie(r, "").Name)
 	} else {
@@ -398,7 +402,7 @@ func (s *Store) PruneBrowserSwitchSessions(r *http.Request, current *http.Cookie
 		id := strings.TrimPrefix(cookie.Name, prefix)
 		var claims browserSessionClaims
 		if !strings.HasPrefix(cookie.Name, prefix) || !browserSessionID.MatchString(id) ||
-			codec.Decode(cookie.Name, cookie.Value, &claims) != nil || claims.SessionID != id || claims.InstanceID != s.instanceID ||
+			!s.decodeBrowserCookie(codec, cookie.Name, cookie.Value, &claims) || claims.SessionID != id || claims.InstanceID != s.instanceID ||
 			!browserSessionIdentity.MatchString(claims.ProjectID) || !browserCredentialHash.MatchString(claims.CredentialHash) {
 			continue
 		}

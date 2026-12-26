@@ -97,7 +97,7 @@ func TestBrowserSessionOldCookieCannotGainWriteCapability(t *testing.T) {
 	old := map[string]any{"session_id": claims.SessionID, "instance_id": claims.InstanceID, "project_id": claims.ProjectID, "credential_hash": claims.CredentialHash, "expires_at": claims.ExpiresAt}
 	cookie := *original
 	var err error
-	cookie.Value, err = s.browserSessionCodec().Encode(cookie.Name, old)
+	cookie.Value, err = oldBrowserCodec(s).Encode(cookie.Name, old)
 	if err != nil {
 		t.Fatal("encode fixture")
 	}
