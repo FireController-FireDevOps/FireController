@@ -150,10 +150,14 @@ func (p *QuestionPusher) SendDue(ctx context.Context) (time.Time, error) {
 		var next sql.NullInt64
 		if err := p.store.BackgroundRead(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			var err error
-			if push, err = readDuePush(ctx, tx, p.now().Unix()); err != nil {
+			if push, err = readDuePush(ctx, tx, p.now().Unix()); err != nil || push != nil {
 				return err
 			}
-			return tx.QueryRowContext(ctx, `SELECT min(due_at) FROM (SELECT due_at FROM question_pushes UNION ALL SELECT due_at FROM reply_pushes)`).Scan(&next)
+			// Only an idle sender needs a wake time. Read the first entry
+			// of each due-date index, ignoring an empty queue.
+			return tx.QueryRowContext(ctx, `SELECT min(due_at) FROM (
+				SELECT min(due_at) AS due_at FROM question_pushes
+				UNION ALL SELECT min(due_at) FROM reply_pushes)`).Scan(&next)
 		}); err != nil {
 			return time.Time{}, err
 		}

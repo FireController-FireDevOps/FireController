@@ -69,6 +69,19 @@ func TestAgentsReplyNotifiesWhoeverWrote(t *testing.T) {
 	due()
 	send("the one that came meanwhile", 4)
 
+	// With both queues populated, either can set the next wake time.
+	f.ask(job, map[string]any{"question": "Which size?", "held_step": "Resize"})
+	exec(`UPDATE question_pushes SET due_at=unixepoch()+3600`)
+	f.reply(f.builder, asked.ID, "Quick update")
+	replyAt := send("reply is first", 4)
+	if replyAt.IsZero() || replyAt.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("a later question hid an earlier reply: %v", replyAt)
+	}
+	exec(`UPDATE question_pushes SET due_at=0`)
+	if next := send("question is due now", 5); !next.Equal(replyAt) {
+		t.Fatalf("reply time moved after sending a question: %v, want %v", next, replyAt)
+	}
+
 	// A reply that is read first is not news, and nor is anyone else's.
 	f.reply(f.builder, asked.ID, "Never mind")
 	var unread []string
@@ -83,13 +96,13 @@ func TestAgentsReplyNotifiesWhoeverWrote(t *testing.T) {
 	other := f.write(kim, job, "And for me?", "")
 	f.reply(f.builder, other.ID, "Yes")
 	due()
-	send("read already, or somebody else's", 4)
+	send("read already, or somebody else's", 5)
 
 	// Access counts when it leaves, not only when the reply came.
 	f.reply(f.builder, asked.ID, "Too late")
 	exec(`UPDATE grants SET can_write=0 WHERE credential_id IN (SELECT c.id FROM credentials c JOIN user_devices d ON d.principal_id=c.principal_id)`)
 	due()
-	if next := send("Sam lost access", 4); !next.IsZero() {
+	if next := send("Sam lost access", 5); !next.IsZero() {
 		t.Fatalf("something is left to send at %v", next)
 	}
 }
