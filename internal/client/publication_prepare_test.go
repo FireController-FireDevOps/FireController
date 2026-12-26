@@ -9,6 +9,9 @@ import (
 )
 
 func TestPublicationChangesRejectAmbiguousOrImplicitSelections(t *testing.T) {
+	if _, err := client.DecodePublicationChanges([]byte(`{"expected_revision":1,"description":"` + strings.Repeat("&", 1400) + `"}`)); err != nil {
+		t.Fatal("short JSON plan rejected after HTML escaping", err)
+	}
 	good := `{"expected_revision":1,"job_refs":{"upsert":[{"key":"release","job_id":"job_` + strings.Repeat("a", 32) + `","summary_revision":2}]}}`
 	if _, err := client.DecodePublicationChanges([]byte(good)); err != nil {
 		t.Fatal(err)

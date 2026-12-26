@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"math"
@@ -68,8 +69,11 @@ func validatePublicationChanges(in PublicationChanges) error {
 	if in.ExpectedRevision < 1 || in.ExpectedRevision == math.MaxInt64 {
 		return publicationChangesInvalid()
 	}
-	raw, err := json.Marshal(in)
-	if err != nil || len(raw) > MaxPublicationChangesBytes {
+	// The plan is JSON, so HTML escaping must not multiply its byte count.
+	var raw bytes.Buffer
+	encoder := json.NewEncoder(&raw)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(in); err != nil || raw.Len()-1 > MaxPublicationChangesBytes { // Encode appends a newline.
 		return publicationChangesInvalid()
 	}
 	selected := PublicationManifest{Slug: "preparation"}
@@ -110,7 +114,7 @@ func validatePublicationChanges(in PublicationChanges) error {
 	if !changed {
 		return publicationChangesInvalid()
 	}
-	if _, err = publicsitemodel.NormalizeManifest(selected); err != nil {
+	if _, err := publicsitemodel.NormalizeManifest(selected); err != nil {
 		return publicationChangesInvalid()
 	}
 	return nil
