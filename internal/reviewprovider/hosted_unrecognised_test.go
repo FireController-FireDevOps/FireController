@@ -400,3 +400,14 @@ func TestHostedFindingsMissingWarningIsNeverLeftOut(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkHostedRawTitle(b *testing.B) {
+	raw := rawFinding{text: strings.Repeat("The file was written twice.\n", 1000), review: 1, severity: "minor"}
+	b.ReportAllocs()
+	for b.Loop() {
+		d := findingDecoder{inventory: &HostedFindingInventory{Complete: true}, seen: map[string]bool{}}
+		if !d.recordRaw(raw) {
+			b.Fatal(d.inventory.Reason)
+		}
+	}
+}

@@ -472,7 +472,8 @@ func (d *findingDecoder) recordRaw(raw rawFinding) bool {
 		return false
 	}
 	lines, _ := findingLines(raw.text)
-	named, stated := summaryFallback{}, ""
+	named := summaryFallback{}
+	var stated strings.Builder
 	caveat := false
 	for _, l := range lines {
 		// CodeRabbit's caveat on an unverified finding is no title; it may run
@@ -484,12 +485,13 @@ func (d *findingDecoder) recordRaw(raw rawFinding) bool {
 		}
 		if !l.hidden && !rawFacts.MatchString(l.text) {
 			named.lines = append(named.lines, l)
-			stated += l.text + "\n"
+			stated.WriteString(l.text)
+			stated.WriteByte('\n')
 		}
 	}
 	title := strings.TrimSpace(named.title(0, len(named.lines)-1))
 	if title == "" {
-		title = fallbackSentence(rawPlain(stated))
+		title = fallbackSentence(rawPlain(stated.String()))
 	}
 	if title == "" {
 		title = fallbackSentence(plain)
