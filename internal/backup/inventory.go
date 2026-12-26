@@ -362,10 +362,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		OR EXISTS(SELECT 1 FROM connector_credentials GROUP BY credential_id,project_id HAVING count(*)>16)
 		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id<>'*' AND NOT EXISTS(SELECT 1 FROM workers w WHERE w.project_id=b.project_id AND w.id=b.worker_id))
 		OR EXISTS(SELECT 1 FROM connector_credentials b WHERE b.worker_id='*' AND EXISTS(SELECT 1 FROM connector_credentials o WHERE o.credential_id=b.credential_id AND o.project_id=b.project_id AND o.worker_id<>'*'))`).Scan(&invalidBindings); err != nil || invalidBindings {
-		if checkContext(ctx) != nil {
-			return nil, unavailable()
-		}
-		return nil, invalid()
+		return nil, classifySnapshotCheck(ctx)
 	}
 	if err = validatePublicSiteIdentity(ctx, db); err != nil {
 		return nil, err
@@ -374,10 +371,7 @@ func validateSchema(ctx context.Context, db sqlReader, allowInactive bool) (map[
 		return nil, err
 	}
 	if err = jobs.ValidateHistorySnapshot(ctx, db); err != nil {
-		if checkContext(ctx) != nil {
-			return nil, unavailable()
-		}
-		return nil, invalid()
+		return nil, classifySnapshotCheck(ctx)
 	}
 	if err = validateRetentionMetadata(ctx, db); err != nil {
 		return nil, err
@@ -514,31 +508,19 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	diagnostics.next(validationAdministration)
 	if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err := inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err := reviews.ValidateNotificationPreferences(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err := validateAdministrationContent(ctx, tx); err != nil {
 		return err
 	}
 	if err := coordimport.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	// Published source bundles must leave room to archive their active source.
 	// Live preflight/status/startup keep accepting a valid bounded history.
@@ -596,10 +578,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		{7, reviews.ValidatePullMetadataHistory},
 	} {
 		if err = check.validate(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return classifySnapshotCheck(ctx)
 		}
 	}
 	hasHostedDiscovery, err := hostedDiscoveryPresent(ctx, tx)
@@ -608,69 +587,39 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	if hasHostedDiscovery {
 		if err = reviews.ValidateExternalHostedFrontiers(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return classifySnapshotCheck(ctx)
 		}
 	}
 	diagnostics.next(validationProjectsJobs)
 	if err = validateSharedProjectRows(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = jobs.ValidateProgressSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = jobs.ValidateNotesSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = projectmap.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = presentation.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = opvars.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = publicsite.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = historycollect.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = reviews.ValidateActiveQueueProjectionBackup(ctx, tx); err != nil {
 		return classifySnapshotCheck(ctx)
 	}
 	if err = reviews.ValidateActivityIndex(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationArtifactReferences)
 	refs := map[string]Artifact{}
@@ -710,10 +659,7 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	diagnostics.next(validationExecutionControls)
 	if err := reviewexec.ValidateAllowanceSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err := validateHostedReplyCheckCounts(ctx, tx); err != nil {
 		return err
@@ -725,51 +671,30 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		return classifySnapshotCheck(ctx)
 	}
 	if err := reviewexec.ValidateOperationWaitsSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = reviewexec.ValidateSourceRefusalsSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationComparisonProofs)
 	if err = reviewexec.ValidateComparisonProofs(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationApplicability)
 	if err = reviewexec.ValidateReviewApplicability(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationRoutePolicy)
 	if err = reviewexec.ValidateRoutePolicyFacts(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationAdoptionObligations)
 	if err = adoptionholds.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationRounds)
 	if err = reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationIntentRebindings)
 	if err = reviewexec.ValidateIntentRebindingSnapshot(ctx, tx); err != nil {
@@ -785,50 +710,29 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 	}
 	diagnostics.next(validationNextReviews)
 	if err = reviewexec.ValidateStoredNextReviews(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationSelection)
 	if err = reviewexec.ValidateSelectionSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationScheduling)
 	if err = reviewexec.ValidateSchedulingSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err = reviews.ValidateQueuePrioritySnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationReviewOrder)
 	if err = validateReviewOrderRows(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	diagnostics.next(validationActivityEvidence)
 	if err := reviewexec.ValidateActivityEvidenceSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	if err := reviewexec.ValidateHostedSubmissionEvidenceSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
+		return classifySnapshotCheck(ctx)
 	}
 	return checkContext(ctx)
 }
