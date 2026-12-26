@@ -3,6 +3,7 @@ package computers
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -363,9 +364,14 @@ func (r *Record) finish(steps bool, chats []Chat, name string) string {
 	if !steps {
 		return reportOnly + "It would have asked worker " + chat.Name + " to finish up or stop what is using the most."
 	}
+	// A reading can go directly to Worse. Replace this chat's pending
+	// first step so the stronger request fits even with all 64 slots busy.
+	r.Pending = slices.DeleteFunc(r.Pending, func(ask Ask) bool {
+		return ask.ChatKind == chat.Kind && ask.ChatID == chat.Target
+	})
 	r.Episode.Finish = chat
 	program := r.Reading.Users[0].Program
-	r.ask(*chat, fmt.Sprintf("%s is very short of memory, and %s in your chat is using the most (%s). Please finish it soon or stop it safely yourself, and note on your job where you got to. You'll get a message when you can carry on.", name, program, size(r.Reading.Users[0].MemoryMB)))
+	r.ask(*chat, fmt.Sprintf("%s is very short of memory, and %s in your chat is using the most (%s). Please finish it soon or stop it safely yourself, and note on your job where you got to. Don't start anything heavy until you get the message to carry on.", name, program, size(r.Reading.Users[0].MemoryMB)))
 	return "Worker " + chat.Name + ", if working, will be asked to finish up or stop what is using the most."
 }
 

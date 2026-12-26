@@ -2,6 +2,7 @@ package computers
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,24 @@ func TestInvalidReports(t *testing.T) {
 		if report.Valid() {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+func TestFullComputerOrderIncludesFinishRequest(t *testing.T) {
+	chats := []Chat{team[0]}
+	for i := 1; i < maxAnswers; i++ {
+		chats = append(chats, Chat{WorkerID: fmt.Sprintf("worker_%d", i), Kind: "codex", Target: fmt.Sprintf("chat-%d", i)})
+	}
+	var r Record
+	r.Apply(start, reading(60, 300), true, chats)
+	if len(r.Pending) != len(chats) || !(Order{State: r.State, Asks: r.Pending}).Valid() {
+		t.Fatalf("invalid order for %d chats", len(chats))
+	}
+	seen := map[string]bool{}
+	for _, ask := range r.Pending {
+		if seen[ask.ChatID] || strings.Contains(ask.Text, "java in your chat") != (ask.ChatID == team[0].Target) {
+			t.Fatalf("duplicate or misdirected request: %+v", ask)
+		}
+		seen[ask.ChatID] = true
 	}
 }
