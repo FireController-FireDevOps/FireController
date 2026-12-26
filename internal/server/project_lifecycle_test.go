@@ -276,13 +276,23 @@ func TestProjectSaysWhenItIsPublished(t *testing.T) {
 	}
 	published := func(id string) bool {
 		t.Helper()
-		one := get("/api/v1/projects/" + id)["published"] == true
-		for _, item := range get("/api/v1/projects")["items"].([]any) {
-			if row := item.(map[string]any); row["id"] == id && (row["published"] == true) != one {
-				t.Fatalf("the list and the project disagree: %v", row)
-			}
+		detail := get("/api/v1/projects/" + id)
+		value, present := detail["published"]
+		if !asks && present {
+			t.Fatalf("unexpected published field in project: %v", detail)
 		}
-		return one
+		for _, item := range get("/api/v1/projects")["items"].([]any) {
+			row := item.(map[string]any)
+			if row["id"] != id {
+				continue
+			}
+			if listed, ok := row["published"]; ok != present || listed != value {
+				t.Fatalf("the list and the project disagree: %v, %v", row, detail)
+			}
+			return value == true
+		}
+		t.Fatalf("project %s missing from list", id)
+		return false
 	}
 	if published(project) {
 		t.Fatal("a project that was never published says it is")
