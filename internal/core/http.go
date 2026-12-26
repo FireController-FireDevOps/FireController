@@ -74,7 +74,7 @@ func (e requestBodyTimeout) Error() string   { return e.failure.Error() }
 func (e requestBodyTimeout) Unwrap() []error { return []error{e.failure, e.cause} }
 
 func readJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64, distinguishTimeout bool) error {
-	r.Body = http.MaxBytesReader(bodyLimitResponseWriter(w), r.Body, limit)
+	r.Body = http.MaxBytesReader(BodyLimitResponseWriter(w), r.Body, limit)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		var timeout net.Error
@@ -98,11 +98,17 @@ func readJSONLimit(w http.ResponseWriter, r *http.Request, dst any, limit int64,
 	return nil
 }
 
-// MaxBytesReader's server notification uses the writer itself, not Unwrap.
-// Forward our own compression wrapper only; response encoding still uses it.
-func bodyLimitResponseWriter(w http.ResponseWriter) http.ResponseWriter {
-	if compressed, ok := w.(*jsonGzipWriter); ok {
-		return compressed.Unwrap()
+// BodyLimitResponseWriter preserves MaxBytesReader's native server notification:
+// it checks the writer itself, not Unwrap. Only our compression wrapper and
+// explicitly opted-in response wrappers are traversed; output still uses the
+// original response writer.
+func BodyLimitResponseWriter(w http.ResponseWriter) http.ResponseWriter {
+	switch wrapped := w.(type) {
+	case *jsonGzipWriter:
+		return BodyLimitResponseWriter(wrapped.Unwrap())
+	case interface{ BodyLimitResponseWriter() http.ResponseWriter }:
+		return wrapped.BodyLimitResponseWriter()
+	default:
+		return w
 	}
-	return w
 }

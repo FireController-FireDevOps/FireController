@@ -14,9 +14,12 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 type ownerManagementInvocation struct {
+	spawn                                    workerspawn.Request
+	argumentDiagnostic                       *diagnostic
 	operation, key, id, file, credentialFile string
 	includeEffectiveDefaults                 bool
 	includeArchived                          bool
