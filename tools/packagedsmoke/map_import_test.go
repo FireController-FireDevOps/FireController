@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -22,8 +23,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
 
-// Exercise already built programs; trusted repository bootstrap stays separate
-// from prepared import, which must never collect provider history itself.
+// Exercise old calls using already built programs and an actual daemon.
 func TestPackagedMapImportSmoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
@@ -84,63 +84,37 @@ func TestPackagedMapImportSmoke(t *testing.T) {
 		return body
 	}
 	call("profile", "create", "--server", gateway.URL, "--instance", daemon.instance, "--project", project, "--worker", worker, "--credential-file", adminFile)
-	entry := client.ProjectMapEditable{Kind: "workstream", Title: "Approved first track", Description: "Synthetic private proposal <literal>", Phases: []client.ProjectMapPhase{{ID: "foundation", Name: "Foundation", State: "Pending"}}, Links: []client.ProjectMapLink{}}
-	provenance := client.MapImportProvenance{References: []string{"https://example.invalid/selected-source"}, Inferred: true, Confidence: "medium", Uncertainty: "Authored proposal from selected sources only"}
-	other := entry
-	other.Title = "Approved second track"
-	document := client.MapImportDocument{Version: 1, Source: client.MapImportSource{Key: "packaged-map", RepositoryID: 991, Kind: "prepared", Snapshot: "approved-one", CollectedAt: "2026-10-17T00:00:00Z", TransformationVersion: 1, Scope: "Two selected tracks"}, Entries: []client.MapImportItem{{SourceKey: "track-one", Entry: entry, Provenance: provenance}, {SourceKey: "track-two", Entry: other, Provenance: provenance}}}
-	writeFile := func(name string, value any) string {
-		t.Helper()
-		body, e := json.Marshal(value)
-		if e != nil {
-			t.Fatal("fixture encoding failed")
-		}
-		file := filepath.Join(private, name)
-		if e = os.WriteFile(file, body, 0600); e != nil {
-			t.Fatal("private approved file unavailable")
-		}
-		return file
-	}
-	originalFile := writeFile("approved-one.json", document)
-	// Every refusal below must happen before even the bound instance handshake.
-	badFile := filepath.Join(private, "invalid.json")
-	if err = os.WriteFile(badFile, []byte(`{"version":1,"version":1}`), 0600); err != nil {
-		t.Fatal("invalid fixture unavailable")
-	}
-	// Test file admission with the same valid document used in the successful
-	// preview below, independently of strict JSON validation.
-	validBody, err := os.ReadFile(originalFile)
+	entry := client.ProjectMapEditable{Kind: "workstream", Title: "Ordinary retained map", Description: "Approved ordinary map content"}
+	body, err := json.Marshal(entry)
 	if err != nil {
-		t.Fatal("approved fixture unavailable")
+		t.Fatal(err)
 	}
-	type refusal struct{ file, code string }
-	refused := []refusal{
-		{badFile, "validation_failed"},
-		{private, "invalid_import_file"},
-		{filepath.Join(private, "missing.json"), "invalid_import_file"},
+	file := filepath.Join(private, "map-entry.json")
+	if err = os.WriteFile(file, body, 0600); err != nil {
+		t.Fatal(err)
 	}
-	if runtime.GOOS != "windows" {
-		exposed := filepath.Join(private, "exposed.json")
-		if err = os.WriteFile(exposed, validBody, 0644); err != nil {
-			t.Fatal("exposed fixture unavailable")
-		}
-		// Ensure the test is independent of the current process umask.
-		if err = os.Chmod(exposed, 0644); err != nil {
-			t.Fatal("exposed fixture permissions unavailable")
-		}
-		refused = append(refused, refusal{exposed, "invalid_import_file"})
+	var created struct {
+		ID string `json:"id"`
 	}
-	link := filepath.Join(private, "linked.json")
-	if err = os.Symlink(originalFile, link); err == nil {
-		refused = append(refused, refusal{link, "invalid_import_file"})
-	} else if runtime.GOOS != "windows" {
-		t.Fatal("symlink fixture unavailable")
+	decode(t, call("map", "create", "--file", file, "--key", "ordinary-map"), &created)
+	if created.ID == "" {
+		t.Fatal("ordinary map edit unavailable")
 	}
+	mapBefore := call("map", "read", created.ID)
+	jobsBefore, inboxBefore, publicationBefore := call("jobs", "assigned"), call("inbox", "list"), call("publication", "read")
 	beforeRequests := requests.Load()
-	for _, test := range refused {
-		file := test.file
+	for _, args := range [][]string{
+		{"history", "collect", "--pulls", "47", "--key", "retired"},
+		{"history", "export-page", "missing", "missing", "--output", filepath.Join(private, "never-create")},
+		{"import", "state"}, {"import", "preview", "--file", file},
+		{"import", "apply", "--file", file, "--preview", strings.Repeat("a", 64), "--key", "retired"},
+		{"map", "import-preview", "--file", file},
+		{"map", "import-apply", "--file", file, "--preview-sha256", strings.Repeat("a", 64), "--key", "retired"},
+		{"map", "import-read", "old"}, {"map", "import-history", "old"}, {"map", "import-revision", "old", "1"},
+		{"items", "list"}, {"milestones", "--help"}, {"help", "map", "import-read"},
+	} {
 		bounded, stop := context.WithTimeout(ctx, stepTimeout)
-		command := exec.CommandContext(bounded, fc, "--profiles-file", filepath.Join(private, "absent-profiles.json"), "--profile", "admin", "map", "import-preview", "--file", file)
+		command := exec.CommandContext(bounded, fc, append([]string{"--profiles-file", profiles, "--profile", "admin"}, args...)...)
 		command.Env = env
 		command.WaitDelay = time.Second
 		stdout, stderr := &boundedOutput{}, &boundedOutput{}
@@ -148,7 +122,7 @@ func TestPackagedMapImportSmoke(t *testing.T) {
 		runErr := command.Run()
 		stop()
 		if runErr == nil || stdout.len() != 0 || stderr.len() > 4096 || !json.Valid(stderr.bytes()) {
-			t.Fatal("private file refusal failed")
+			t.Fatalf("retired CLI did not refuse: %v", args[:2])
 		}
 		var diagnostic struct {
 			Error struct {
@@ -156,135 +130,45 @@ func TestPackagedMapImportSmoke(t *testing.T) {
 			} `json:"error"`
 		}
 		decode(t, stderr.bytes(), &diagnostic)
-		if diagnostic.Error.Code != test.code {
-			t.Fatal("invalid file loaded profiles instead of local admission")
-		}
-		if bytes.Contains(stderr.bytes(), []byte(file)) || bytes.Contains(stderr.bytes(), bytes.TrimSpace(token)) {
-			t.Fatal("private file diagnostic disclosed input")
+		if diagnostic.Error.Code != "feature_removed" || !bytes.Contains(stderr.bytes(), []byte("Do not retry")) || bytes.Contains(stderr.bytes(), bytes.TrimSpace(token)) || bytes.Contains(stderr.bytes(), []byte(file)) {
+			t.Fatalf("retired CLI lacked bounded safe refusal: %v", args[:2])
 		}
 	}
 	if requests.Load() != beforeRequests {
-		t.Fatal("invalid private input contacted service")
+		t.Fatal("retired CLI contacted service")
 	}
-	preview := func(file string) client.MapImportPreview {
-		t.Helper()
-		var out client.MapImportPreview
-		raw := call("map", "import-preview", "--file", file)
-		if bytes.Contains(raw, []byte(`"document"`)) {
-			t.Fatal("compact preview echoed document")
+	if _, err = os.Stat(filepath.Join(private, "never-create")); !os.IsNotExist(err) {
+		t.Fatal("retired export created output")
+	}
+	for _, old := range []struct{ method, path string }{
+		{"POST", "history/collections"}, {"GET", "history/collections/old/pages"},
+		{"GET", "coordination/imports"}, {"POST", "coordination/imports/apply"},
+		{"POST", "map/import/preview"}, {"POST", "map/import"}, {"GET", "map/imports/old/history"},
+		{"GET", "tracking/items"}, {"POST", "tracking/batch"},
+	} {
+		req, err := http.NewRequestWithContext(ctx, old.method, gateway.URL+"/api/v1/projects/"+project+"/"+old.path, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		decode(t, raw, &out)
-		return out
-	}
-	applyArgs := func(file, hash, key string) []string {
-		return []string{"map", "import-apply", "--file", file, "--preview-sha256", hash, "--key", key}
-	}
-	readSource := func(revision string) client.MapImportRecord {
-		t.Helper()
-		var out client.MapImportRecord
-		if revision == "" {
-			decode(t, call("map", "import-read", "packaged-map"), &out)
-		} else {
-			decode(t, call("map", "import-revision", "packaged-map", revision), &out)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		req.Header.Set("X-FC-Instance", daemon.instance)
+		req.Header.Set("X-FC-Worker", worker)
+		req.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return out
+		raw, readErr := io.ReadAll(io.LimitReader(response.Body, 4097))
+		response.Body.Close()
+		if readErr != nil || len(raw) > 4096 || response.StatusCode != http.StatusGone || !bytes.Contains(raw, []byte("feature_removed")) || bytes.Contains(raw, bytes.TrimSpace(token)) {
+			t.Fatalf("retired HTTP route did not refuse: %s %s status=%d", old.method, old.path, response.StatusCode)
+		}
 	}
-	jobsBefore, inboxBefore, publicationBefore := call("jobs", "assigned"), call("inbox", "list"), call("publication", "read")
-	initial := preview(originalFile)
-	if !initial.Ready || len(initial.Plan) != 2 || initial.Plan[0].Action != "create" || initial.Plan[1].Action != "create" {
-		t.Fatal("initial packaged map plan")
-	}
-	originalArgs := applyArgs(originalFile, initial.PreviewSHA256, "packaged-map-original")
-	originalReceipt := call(originalArgs...)
-	if !bytes.Equal(originalReceipt, call(originalArgs...)) {
-		t.Fatal("exact import retry changed receipt")
-	}
-	var receipt client.MapImportReceipt
-	decode(t, originalReceipt, &receipt)
-	if receipt.Revision != 1 || receipt.Created != 2 || receipt.Updated != 0 || receipt.Outcome != "imported" {
-		t.Fatal("initial import receipt")
-	}
-	original := readSource("")
-	if len(original.Mappings) != 2 || original.WorkerID != worker || original.Document.Source.RepositoryID != 991 || !original.Document.Entries[0].Provenance.Inferred || original.Document.Entries[0].Provenance.Confidence != "medium" {
-		t.Fatal("initial source attribution missing")
-	}
-	firstID, secondID := original.Mappings[0].EntryID, original.Mappings[1].EntryID
-	// Preserve a manual edit to the item omitted from the next source document.
-	manualOther := other
-	manualOther.Title = "Manual edit survives additive omission"
-	manualOtherFile := writeFile("manual-other.json", manualOther)
-	call("map", "replace", secondID, "--file", manualOtherFile, "--expect-revision", "1", "--key", "manual-omitted")
-	document.Source.Snapshot = "approved-two"
-	document.Entries = append([]client.MapImportItem{}, document.Entries[:1]...)
-	document.Entries[0].ExpectedRevision = 1
-	document.Entries[0].Entry.Title = "Approved updated first track"
-	updateFile := writeFile("approved-two.json", document)
-	updatePreview := preview(updateFile)
-	if !updatePreview.Ready || len(updatePreview.Plan) != 1 || updatePreview.Plan[0].Action != "update" {
-		t.Fatal("positive update not admitted")
-	}
-	updateArgs := applyArgs(updateFile, updatePreview.PreviewSHA256, "packaged-map-update")
-	decode(t, call(updateArgs...), &receipt)
-	if receipt.Revision != 2 || receipt.Updated != 1 || receipt.Created != 0 {
-		t.Fatal("positive update receipt")
-	}
-	// This exercises the accepted independent finding: input still says expected
-	// revision1, while its successfully imported target and mapping are now2.
-	repeat := preview(updateFile)
-	if !repeat.Ready || repeat.Plan[0].Action != "unchanged" || repeat.Plan[0].CurrentRevision != 2 {
-		t.Fatal("retained positive update cannot be deliberately repeated")
-	}
-	decode(t, call(applyArgs(updateFile, repeat.PreviewSHA256, "packaged-map-update-new-key")...), &receipt)
-	if receipt.Revision != 2 || receipt.Outcome != "unchanged" || receipt.Unchanged != 1 || receipt.Updated != 0 {
-		t.Fatal("new key duplicated source revision")
-	}
-	latest := readSource("")
-	var history struct {
-		Items   []client.MapImportHistorySummary `json:"items"`
-		HasMore bool                             `json:"has_more"`
-	}
-	decode(t, call("map", "import-history", "packaged-map", "--limit", "100"), &history)
-	if len(history.Items) != 2 || history.HasMore || history.Items[0].Revision != 2 || history.Items[1].Revision != 1 || latest.Revision != 2 || len(latest.Mappings) != 1 || latest.Mappings[0].EntryID != firstID || latest.Mappings[0].EntryRevision != 2 {
-		t.Fatal("source history/mappings lost or duplicated")
-	}
-	historical := readSource("1")
-	a, _ := json.Marshal(original)
-	b, _ := json.Marshal(historical)
-	if !bytes.Equal(a, b) {
-		t.Fatal("original provenance was rewritten")
-	}
-	var retainedOther client.ProjectMapEntry
-	decode(t, call("map", "read", secondID), &retainedOther)
-	if retainedOther.Title != manualOther.Title || retainedOther.Revision != 2 {
-		t.Fatal("additive omission overwrote manual target")
-	}
-	manual := document.Entries[0].Entry
-	manual.Title = "Later manual edit must win"
-	manualFile := writeFile("manual-current.json", manual)
-	call("map", "replace", firstID, "--file", manualFile, "--expect-revision", "2", "--key", "manual-current")
-	stale := preview(updateFile)
-	if stale.Ready || stale.Conflicts != 1 || stale.PreviewSHA256 != "" {
-		t.Fatal("stale retained update hid later manual edit")
-	}
-	// A safe refusal leaves source history unchanged. Exact original key remains
-	// recoverable after all later source revisions and ordinary map edits.
-	if !bytes.Equal(originalReceipt, call(originalArgs...)) {
-		t.Fatal("historical exact retry no longer recoverable")
-	}
-	current := readSource("")
-	if current.Revision != 2 {
-		t.Fatal("reads/retry changed source history")
-	}
-	var manualCurrent client.ProjectMapEntry
-	decode(t, call("map", "read", firstID), &manualCurrent)
-	if manualCurrent.Title != manual.Title || manualCurrent.Revision != 3 {
-		t.Fatal("original-key recovery overwrote current map")
-	}
-	if !jsonEqual(jobsBefore, call("jobs", "assigned")) || !jsonEqual(inboxBefore, call("inbox", "list")) || !jsonEqual(publicationBefore, call("publication", "read")) {
-		t.Fatal("map import changed jobs, inbox or public publication")
+	if !jsonEqual(mapBefore, call("map", "read", created.ID)) || !jsonEqual(jobsBefore, call("jobs", "assigned")) || !jsonEqual(inboxBefore, call("inbox", "list")) || !jsonEqual(publicationBefore, call("publication", "read")) {
+		t.Fatal("retired calls changed ordinary retained state")
 	}
 	if providers.Load() != 0 {
-		t.Fatal("prepared import called an external provider")
+		t.Fatal("retired calls contacted an external provider")
 	}
-	t.Logf("packaged map import fc=%x fcd=%x; private refusal, preview/create/replay, positive-update new-key no-op, manual/omission provenance and history passed; HTTP=%d external=%d", fcHash, fcdHash, requests.Load(), providers.Load())
+	t.Logf("packaged retirement fc=%x fcd=%x; local CLI refusal, HTTP 410 and ordinary map/job/inbox/publication state passed; HTTP=%d external=%d", fcHash, fcdHash, requests.Load(), providers.Load())
 }

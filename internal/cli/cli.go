@@ -17,6 +17,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 const (
@@ -119,6 +120,20 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 // RunContext executes local commands without service I/O and service commands
 // under one five-second budget covering identity verification and the operation.
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
+	// Retired public operations refuse before credentials, file reads, or
+	// service access. The old parsing helpers remain for retained fixtures.
+	if _, words, valid := splitInvocationOptions(args); valid && len(words) != 0 {
+		if len(words) > 1 && (words[0] == "help" || words[0] == "--help" || words[0] == "-h") {
+			words = words[1:]
+		}
+		command, subcommand := words[0], ""
+		if len(words) > 1 {
+			subcommand = words[1]
+		}
+		if feature, gone := removed.Command(command, subcommand); gone {
+			return report(stderr, ExitUsage, removed.Code, feature.Message(), feature.Action())
+		}
+	}
 	call, ok := parseInvocation(args)
 	if !ok {
 		if call.argumentDiagnostic != nil {
