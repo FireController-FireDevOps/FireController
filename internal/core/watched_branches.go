@@ -96,10 +96,11 @@ type ProjectBranchWatch struct {
 }
 
 // WatchedBranchRoster isolates malformed known rows while preserving the existing
-// 100-project observation cap. SQL or roster completeness failures fail closed.
+// 100-project observation cap. Cleared lists retain a revision but cost no
+// observation slots. Exclude only the canonical empty list written above.
 func WatchedBranchRoster(ctx context.Context, q rowsQuerier) ([]ProjectBranchWatch, map[string]bool, error) {
 	rows, err := q.QueryContext(ctx, `SELECT w.project_id,p.name,p.repository,p.github_repository_id,w.revision,w.branches_json FROM project_watched_branches w JOIN projects p ON p.id=w.project_id
- WHERE NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id LIMIT 101`)
+ WHERE w.branches_json<>'[]' AND NOT EXISTS(SELECT 1 FROM project_archives a WHERE a.project_id=w.project_id) ORDER BY w.project_id LIMIT 101`)
 	if err != nil {
 		return nil, nil, storageError(err)
 	}
