@@ -46,7 +46,7 @@ class TestCoverage(unittest.TestCase):
         self.assertEqual(coverage.check(root), [])
 
     def test_list_form_inside_python_c_counts(self):
-        make = 'check:\n\tpython3 -c \'subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/a", "-p", "test_*.py"])\'\n'
+        make = 'check:\n\tpython3 -c \'import subprocess, sys; subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/a", "-p", "test_*.py"])\'\n'
         root = self.repo({'Makefile': make, '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
 
@@ -205,7 +205,7 @@ class TestCoverage(unittest.TestCase):
                         "recursive:\n\t$(MAKE) leaf\n"
                         "leaf:\n\tpython3 -m unittest discover -s tools/a -p 'test_c.py'\n"
                         "local:\n\tpython3 -m unittest discover -s tools/a -p 'test_local.py'\n",
-            '.github/workflows/w.yml': "steps:\n  - name: make local\n    run: |\n      echo 'make local'\n      # make local\n      python3 -I tools/ci/unless-source-failed.py -- make ci MODE=ci\n    env:\n      INERT: make local\n",
+            '.github/workflows/w.yml': "steps:\n  - name: make local\n    run: |\n      echo 'make local'\n      # make local\n      python3 -I tools/ci/unless-source-failed.py -- make ci\n    env:\n      INERT: make local\n",
             **{f'tools/a/{name}': '' for name in ('test_a.py', 'test_b.py', 'test_c.py', 'test_local.py')},
         })
         problems = coverage.check(root)
@@ -287,6 +287,84 @@ class TestCoverage(unittest.TestCase):
         workflow.write_text('run: make ci\n')
         (root / 'Makefile').write_text('ci:\n\tcd tools/other\n\t' + direct + '\n')
         self.assertEqual(len(coverage.check(root)), 1)
+
+    def test_workflow_working_directory_metadata_does_not_credit_root(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({
+            'Makefile': 'ci:\n\t' + direct + '\n',
+            '.github/workflows/w.yml': '',
+            'tools/a/test_x.py': '',
+            'webapp/tools/a/test_x.py': '',
+        })
+        workflow = root / '.github/workflows/w.yml'
+        nested = "python3 -m unittest discover -s webapp/tools/a -p 'test_*.py'"
+        for command in (direct, 'make ci'):
+            for step in (
+                '  - working-directory: webapp\n    run: ' + command,
+                '  - run: ' + command + '\n    working-directory: webapp',
+                '  - name: Nested\n    working-directory: "webapp"\n    run: |\n      ' + command,
+                '  - run: |\n      ' + command + "\n    working-directory: 'webapp'",
+                '  - run: ' + command + '\n    working-directory: ${{ matrix.cwd }}',
+            ):
+                with self.subTest(step=step):
+                    workflow.write_text('steps:\n' + step + '\n  - run: ' + nested + '\n')
+                    problems = coverage.check(root)
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn('tools/a/test_x.py is not run by CI', problems[0])
+            for default in (
+                'defaults:\n  run:\n    working-directory: webapp\nsteps:\n  - run: ' + command,
+                'jobs:\n  work:\n    defaults:\n      run:\n        working-directory: webapp\n    steps:\n      - run: ' + command,
+                'defaults: {run: {working-directory: webapp}}\nsteps:\n  - run: ' + command,
+            ):
+                with self.subTest(default=default):
+                    workflow.write_text(default + '\n')
+                    self.assertEqual(len(coverage.check(root)), 2)
+            workflow.write_text('steps:\n  - run: ' + command + '\n    working-directory: "."\n  - run: ' + nested + '\n')
+            self.assertEqual(coverage.check(root), [])
+
+    def test_make_invocation_overrides_do_not_credit_default_prerequisites(self):
+        recipe = "\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n"
+        make = "CHECKS = tests\nci: $(CHECKS)\ninert:\n\ttrue\ntests:\n" + recipe
+        root = self.repo({'Makefile': make, '.github/workflows/w.yml': '', 'tools/a/test_x.py': ''})
+        workflow = root / '.github/workflows/w.yml'
+        for invocation in ('make ci CHECKS=inert', 'make CHECKS=inert ci',
+                           'python3 -I tools/ci/unless-source-failed.py -- make ci CHECKS=inert',
+                           'CHECKS=inert make ci', 'env CHECKS=inert make ci'):
+            with self.subTest(invocation=invocation):
+                workflow.write_text('run: ' + invocation + '\n')
+                self.assertEqual(len(coverage.check(root)), 1)
+        workflow.write_text('run: make ci\n')
+        self.assertEqual(coverage.check(root), [])
+        (root / 'Makefile').write_text('ci:\n\t$(MAKE) inner CHECKS=inert\n' + make.replace('ci: $(CHECKS)', 'inner: $(CHECKS)'))
+        self.assertEqual(len(coverage.check(root)), 1)
+
+    def test_python_wrapper_rejects_early_exit_and_unsupported_paths(self):
+        call = 'subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/a", "-p", "test_*.py"])'
+        imports = 'import subprocess, sys; '
+        root = self.repo({'Makefile': '', '.github/workflows/w.yml': '', 'tools/a/test_x.py': ''})
+        workflow = root / '.github/workflows/w.yml'
+        for source in (
+            imports + 'sys.exit(0); ' + call,
+            imports + 'raise SystemExit(0); ' + call,
+            imports + 'exec("sys.exit(0)"); ' + call,
+            imports + 'subprocess = None; ' + call,
+            imports + 'sys.executable = "/bin/true"; ' + call,
+            imports + call[:-1] + ', cwd="webapp")',
+            call,
+        ):
+            with self.subTest(source=source):
+                workflow.write_text("run: python3 -c '" + source + "'\n")
+                self.assertEqual(len(coverage.check(root)), 1)
+        for source in (
+            imports + call,
+            imports + 'code = ' + call + '.returncode; sys.exit(code)',
+            'import os, subprocess, sys, tempfile; d = tempfile.TemporaryDirectory(); '
+            'link = os.path.join(d.name, "tmp"); os.symlink(d.name, link); code = ' +
+            call[:-1] + ', env={**os.environ, "TMPDIR": link}).returncode; d.cleanup(); sys.exit(code)',
+        ):
+            with self.subTest(source=source):
+                workflow.write_text("run: python3 -c '" + source + "'\n")
+                self.assertEqual(coverage.check(root), [])
 
     def test_this_repository_passes(self):
         self.assertEqual(coverage.check(HERE.parents[1]), [])

@@ -36,19 +36,67 @@ def tracked(root: Path) -> list[str]:
 GOAL = re.compile(r'^[A-Za-z0-9_.][A-Za-z0-9_.-]*$')
 ASSIGNMENT = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
 RUN = re.compile(r'^(\s*)(?:-\s+)?run:\s*(.*)$')
+WORKING_DIRECTORY = re.compile(r"""^(\s*)(-\s+)?(?:working-directory|'working-directory'|"working-directory"):\s*(.*)$""")
+STEP = re.compile(r'^\s*-\s+')
 MAKE_RULE = re.compile(r'^([A-Za-z0-9_. -]+):(?!=)(.*)$')
 MAKE_VAR = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(:::=|::=|:=|\+=|\?=|!=|=)\s*(.*)$')
 SIMPLE_VAR_VALUE = re.compile(r'^[A-Za-z0-9_. $()\t-]*$')
 VAR = re.compile(r'\$\(([A-Za-z_][A-Za-z0-9_]*)\)')
 
 
+def nonroot_workflow_steps(lines: list[str]) -> set[int]:
+    """Exclude steps with non-root cwd, and unsupported inherited cwd defaults.
+
+    This deliberately does not resolve YAML expressions or overrides. A
+    non-root working directory outside a simple step mapping (e.g. workflow
+    or job defaults) makes the whole workflow unsuitable as root-cwd proof.
+    """
+    excluded = set()
+
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    for i, line in enumerate(lines):
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        match = WORKING_DIRECTORY.match(line)
+        if not match:
+            # A flow-style/default mapping may also carry a working directory.
+            if re.search(r"""(?:working-directory|'working-directory'|"working-directory")\s*:""", line):
+                return set(range(len(lines)))
+            continue
+        try:
+            if shlex.split(match.group(3), comments=True) in (['.'], ['./']):
+                continue
+        except ValueError:
+            pass
+        start = i
+        if not match.group(2):
+            # A normal step key is a sibling of run/name/uses, two spaces
+            # inside its sequence marker. The key may follow the run block.
+            level = indent(line)
+            start -= 1
+            while start >= 0 and (not lines[start].strip() or lines[start].lstrip().startswith('#')
+                                  or indent(lines[start]) >= level):
+                start -= 1
+            if start < 0 or indent(lines[start]) != level - 2 or not STEP.match(lines[start]):
+                return set(range(len(lines)))
+        end = start + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end].lstrip().startswith('#')
+                                    or indent(lines[end]) > indent(lines[start])):
+            end += 1
+        excluded.update(range(start, end))
+    return excluded
+
+
 def workflow_commands(text: str) -> list[str]:
-    """Extract inline and indented run steps; names/comments are not commands."""
+    """Extract root-directory inline and indented run steps, not names/comments."""
     lines = text.splitlines()
+    excluded = nonroot_workflow_steps(lines)
     commands = []
     i = 0
     while i < len(lines):
-        match = RUN.match(lines[i])
+        match = RUN.match(lines[i]) if i not in excluded else None
         i += 1
         if not match:
             continue
@@ -80,8 +128,11 @@ def segment_make_goals(segment: str, recursive: bool) -> set[str]:
         words = shlex.split(segment)
     except ValueError:
         return set()
-    while words and (ASSIGNMENT.match(words[0]) or words[0] == 'env'):
-        words.pop(0)
+    # Make environment overrides can affect conditional variables, just as
+    # command-line assignments alter the prerequisites Make actually selects.
+    # Neither is interpreted by this narrow root-Makefile proof grammar.
+    if words and (ASSIGNMENT.match(words[0]) or words[0] == 'env'):
+        return set()
     if recursive and words and words[0] == '$(CHECK_MACHINE_LOCK)':
         words.pop(0)
     if words and words[0] in ('python', 'python3') and 'tools/ci/unless-source-failed.py' in words and '--' in words:
@@ -95,8 +146,6 @@ def segment_make_goals(segment: str, recursive: bool) -> set[str]:
         return set()
     goals = set()
     for word in args:
-        if ASSIGNMENT.match(word):
-            continue
         if not GOAL.fullmatch(word):
             return set()
         goals.add(word)
@@ -167,17 +216,33 @@ def discovery_args(words: list[str]) -> list[tuple[str, str]]:
 
 
 def python_list_discovery(source: str) -> list[tuple[str, str]]:
-    """Recognize direct subprocess.run([...]) statements in a Python command."""
+    """Recognize complete supported Python wrappers, not merely later calls.
+
+    The small AST grammar is intentionally fail closed: unknown statements,
+    control flow, rebinding, cwd/environment changes or early exit may mean a
+    visually present discovery never runs in the repository root.
+    """
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return []
+    # Imports may be grouped or ordered differently; no aliases or other
+    # modules can be interpreted safely by this coverage proof.
+    imports = set()
+    body = list(tree.body)
+    while body and isinstance(body[0], ast.Import):
+        for alias in body.pop(0).names:
+            if alias.asname is not None or alias.name not in ('os', 'subprocess', 'sys', 'tempfile'):
+                return []
+            imports.add(alias.name)
+    if not {'subprocess', 'sys'} <= imports:
+        return []
+
     found = []
-    for statement in tree.body:
+    for statement in body:
         if not isinstance(statement, (ast.Expr, ast.Assign)):
             continue
         value = statement.value
-        # The deploy fixture retains its subprocess return code explicitly.
         if isinstance(value, ast.Attribute) and value.attr == 'returncode':
             value = value.value
         if (not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute)
@@ -190,7 +255,23 @@ def python_list_discovery(source: str) -> list[tuple[str, str]]:
                 or not all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items[1:])):
             continue
         found.extend(discovery_args([item.value for item in items[1:]]))
-    return found
+        # Ignore only the validated discovery argv when comparing executable
+        # shape. Everything around it must still match the supported wrapper.
+        value.args[0] = ast.parse('[DISCOVERY]', mode='eval').body
+    if len(found) != 1:
+        return []
+    templates = [
+        'subprocess.run([DISCOVERY])',
+        'code = subprocess.run([DISCOVERY]).returncode; sys.exit(code)',
+    ]
+    if {'os', 'tempfile'} <= imports:
+        # Makefile's deploy fixtures deliberately create a symlinked TMPDIR;
+        # these exact setup/cleanup operations do not change the working dir.
+        templates.append('d = tempfile.TemporaryDirectory(); link = os.path.join(d.name, "tmp"); '
+                         'os.symlink(d.name, link); code = subprocess.run([DISCOVERY], '
+                         'env={**os.environ, "TMPDIR": link}).returncode; d.cleanup(); sys.exit(code)')
+    shape = ast.dump(ast.Module(body=body, type_ignores=[]))
+    return found if any(shape == ast.dump(ast.parse(template)) for template in templates) else []
 
 
 # We do not execute or interpret a shell program. Recognize only conventional

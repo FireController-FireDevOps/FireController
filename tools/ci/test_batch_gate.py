@@ -125,13 +125,44 @@ class BatchGateTest(unittest.TestCase):
                     self.assertFalse((self.home / ".local/state/firecontroller/batch-gate.json").exists())
             self.env.pop(name, None)
 
+    def test_local_gate_refuses_inherited_dry_run_and_touch(self):
+        self.commit(".PHONY: check-predeploy build browser-smoke\n"
+                    "check-predeploy build:\n\t@true\nbrowser-smoke:\n\t@false\n", "Makefile")
+        for name in ("MAKEFLAGS", "GNUMAKEFLAGS"):
+            for mode, flags_group in (
+                ("dry-run", ("n", "-n", "kn", "-kn", "-k -n", "--dry-run",
+                             "--dry", "--just-print", "--just-p", "--recon", "n -- VAR=ignored",
+                             "--jobserver-auth=3,4 -n")),
+                ("touch", ("t", "-t", "kt", "-kt", "-k -t", "--touch",
+                           "--tou", "t -- VAR=ignored", "--jobserver-auth=3,4 -t")),
+            ):
+                for flags in flags_group:
+                    with self.subTest(name=name, flags=flags):
+                        self.env[name] = flags
+                        # A real GNU Make invocation against this disposable
+                        # failing recipe falsely succeeds under these modes.
+                        self.assertEqual(subprocess.run(
+                            ["make", "browser-smoke"], env=self.env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
+                        with patch.object(batch_gate.subprocess, "run", wraps=subprocess.run) as run:
+                            code, errors = self.gate(None, "--local")
+                        self.assertNotEqual(code, 0)
+                        self.assertIn(mode + " mode in " + name, errors)
+                        self.assertFalse(any(call.args[0][0] == "make" for call in run.call_args_list))
+                        self.assertEqual(self.passed(), [])
+                        self.assertFalse((self.home / ".local/state/firecontroller/batch-gate.json").exists())
+                self.env.pop(name, None)
+
     def test_make_flag_detection_preserves_arguments_and_jobserver(self):
         for flags in ("k -j2", "--jobserver-auth=3,4", "--jobserver-auth=fifo:/tmp/i",
                       "-I/tmp/i", "-I -i", "--include-dir=/tmp/i",
                       "--include-dir -i", "k -- X=i", r"k X=ignore\ -i",
-                      "--eval=x=i", "X=i"):
+                      "--eval=x=i", "X=i", "--jobserver-auth=fifo:/tmp/n-t",
+                      "-I/tmp/n-t", "-I -n", "--include-dir=/tmp/t",
+                      "--include-dir -t", "k -- X=-n", r"k X=touch\ -t",
+                      "--eval=x=-t", "X=n", "X=t"):
             with self.subTest(flags=flags):
-                self.assertFalse(batch_gate.make_ignores_errors(flags))
+                self.assertFalse(batch_gate.make_disallowed_mode(flags))
 
         good = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
         self.env["MAKEFLAGS"] = "k -j2 -- X=i"
