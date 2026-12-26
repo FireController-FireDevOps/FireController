@@ -84,8 +84,12 @@ func Open(t testing.TB, dir, key string, ensures ...Ensure) *core.Store {
 	}
 	_, err = db.Exec(`UPDATE metadata SET value=CASE key WHEN 'instance_id' THEN ? ELSE ? END WHERE key IN ('instance_id','signing_key')`,
 		core.NewID("instance"), hex.EncodeToString(signingKey[:]))
+	// The template admin's date belongs to its identity. Reissue it so the
+	// creation trigger records the new fixture admin and no stale key remains.
 	if err == nil {
-		_, err = db.Exec(`UPDATE credentials SET id=?,principal_id=?,token_sha256=? WHERE is_admin=1`,
+		_, err = db.Exec(`DELETE FROM credential_dates WHERE credential_id IN (SELECT id FROM credentials WHERE is_admin=1);
+			DELETE FROM credentials WHERE is_admin=1;
+			INSERT INTO credentials(id,principal_id,token_sha256,is_admin,revoked) VALUES(?,?,?,1,0)`,
 			core.NewID("credential"), core.NewID("principal"), hex.EncodeToString(tokenHash[:]))
 	}
 	if err = errors.Join(err, db.Close()); err != nil {
