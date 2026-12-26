@@ -79,7 +79,7 @@ func buildTriage(ctx context.Context, tx *sql.Tx, issue Issue, now time.Time) (*
 	if t.FaultClass == "" {
 		t.FaultClass = triageCode.FindString(issue.Detail)
 	}
-	if t.Deploys, err = triageDeploys(ctx, tx, first, now); err != nil {
+	if t.Deploys, err = triageDeploys(ctx, tx, first); err != nil {
 		return nil, err
 	}
 	if t.EarlierThisWeek, err = triageEarlier(ctx, tx, issue, t.FaultClass, first); err != nil {
@@ -160,8 +160,8 @@ func githubAnswerLine(a reviewprovider.GitHubAnswer) string {
 
 // triageDeploys lists daemon starts (each deploy or restart) in the 24 hours
 // before the report.
-func triageDeploys(ctx context.Context, tx *sql.Tx, first, now time.Time) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT started_at,clean_shutdown,stopped_at FROM instance_boots WHERE started_at>=? AND started_at<=? ORDER BY started_at DESC LIMIT 20`, stamp(first.Add(-triageWindow)), stamp(now))
+func triageDeploys(ctx context.Context, tx *sql.Tx, first time.Time) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT started_at,clean_shutdown,stopped_at FROM instance_boots WHERE started_at>=? AND started_at<=? ORDER BY started_at DESC LIMIT 20`, stamp(first.Add(-triageWindow)), stamp(first))
 	if err != nil {
 		return nil, err
 	}
