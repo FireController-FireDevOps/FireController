@@ -3,6 +3,7 @@ package reviewruntime
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -24,10 +25,14 @@ func (d *HostedDriver) StartRecovery(ctx context.Context) (<-chan error, error) 
 		return nil, core.Fail("validation_failed", "Start one recovery worker for the configured hosted capability.", 400)
 	}
 	done := make(chan error, 1)
-	go d.replyWaitLoop(ctx)
-	go d.unreadableLoop(ctx)
 	go func() {
-		err := d.recoveryLoop(ctx)
+		run, cancel := context.WithCancel(ctx)
+		var helpers sync.WaitGroup
+		helpers.Go(func() { d.replyWaitLoop(run) })
+		helpers.Go(func() { d.unreadableLoop(run) })
+		err := d.recoveryLoop(run)
+		cancel()
+		helpers.Wait()
 		d.recovering.Store(false)
 		done <- err
 		close(done)

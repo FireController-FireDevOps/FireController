@@ -502,7 +502,11 @@ func TestHostedSchedulerCancellationDuringProviderAndValidation(t *testing.T) {
 func TestHostedSchedulerWaitFailureReachesOwner(t *testing.T) {
 	f := newHostedDriverFixture(t)
 	failure := errors.New("synthetic wait failure")
-	f.hosted.wait = func(context.Context, time.Duration) error { return failure }
+	var run context.Context
+	f.hosted.wait = func(ctx context.Context, _ time.Duration) error {
+		run = ctx
+		return failure
+	}
 	done, err := f.hosted.StartRecovery(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -511,6 +515,9 @@ func TestHostedSchedulerWaitFailureReachesOwner(t *testing.T) {
 	case err := <-done:
 		if !errors.Is(err, failure) {
 			t.Fatal("wait failure hidden", err)
+		}
+		if run == nil || run.Err() == nil || t.Context().Err() != nil || f.hosted.recovering.Load() {
+			t.Fatal("worker returned without stopping its recovery group")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("wait failure did not terminate worker")
