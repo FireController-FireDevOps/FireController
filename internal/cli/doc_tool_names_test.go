@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 // Skills and docs ship with the tree they describe, so every `fc` command and
@@ -35,10 +37,19 @@ var (
 
 // Identifiers shaped like tool names that are storage tables, not tools.
 var docToolNameExceptions = map[string]bool{
-	"inbox_messages":             true,
-	"tracking_item_history":      true,
-	"tracking_milestone_history": true,
-	"worker_retired":             true, // error code
+	"coordination_import_records":  true, // retained storage table
+	"coordination_import_messages": true,
+	"coordination_import_state":    true,
+	"coordination_import_batches":  true,
+	"tracking_items":               true,
+	"tracking_milestones":          true,
+	"tracking_item_links":          true,
+	"history_collection_seen":      true,
+	"inbox_messages":               true,
+	"tracking_item_history":        true,
+	"tracking_milestone_history":   true,
+	"worker_retired":               true, // error code
+	"feature_removed":              true, // error code
 }
 
 type docSpan struct {
@@ -199,7 +210,10 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 			}
 		}
 		if path != "" {
-			routes[path] = true
+			command, subcommand, _ := strings.Cut(path, " ")
+			if _, gone := removed.Command(command, subcommand); !gone {
+				routes[path] = true
+			}
 		}
 	}
 	for _, path := range paths {
@@ -447,6 +461,9 @@ func documentedToolName(span string) string {
 func unknownDocumentedMCPTool(span, name string, tools, prefixes, verbs map[string]bool) bool {
 	if docToolCall.MatchString(span) {
 		return !tools[name]
+	}
+	if _, gone := removed.Tool(name); gone && !docToolNameExceptions[name] {
+		return true
 	}
 	return unknownMCPTool(name, tools, prefixes, verbs)
 }

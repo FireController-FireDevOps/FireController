@@ -13,6 +13,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -534,6 +535,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
 			if method == "tools/call" {
 				if call, ok := request.(*mcp.CallToolRequest); ok && !known[call.Params.Name] {
+					if feature, gone := removed.Tool(call.Params.Name); gone {
+						return resultFailure(diagnostic(removed.Code, feature.Message(), feature.Action())), nil
+					}
 					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "The requested tool is unavailable."}
 				}
 			}

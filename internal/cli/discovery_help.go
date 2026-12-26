@@ -3,43 +3,42 @@ package cli
 import "strings"
 
 var selectedOperationHelp = map[string]string{
-	"workers role":        "[--worker ID]",
-	"workers role-set":    "--expect-revision N (--body TEXT | --body-file PATH) --key KEY [--worker ID]",
-	"roles list":          "",
-	"roles history":       "NAME [--limit N] [--cursor CURSOR]",
-	"roles set":           "NAME (WORKER_ID | --holder WORKER_ID | --vacate) --expect-revision N --key KEY",
-	"jobs create":         "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
-	"jobs update":         "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL [--expect-summary-revision N]]",
-	"inbox send":          "--to WORKER_ID|role:NAME|job:JOB_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
-	"jobs status":         "JOB_ID",
-	"inbox read":          "MESSAGE_ID",
-	"inbox outbox":        "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
-	"inbox list":          "[--worker ID] [--attention] [--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
-	"inbox snapshot":      "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR | --assignment-after EVENT_CURSOR]",
-	"inbox events":        "--cursor EVENT_CURSOR [--limit N] [--wait-ms N] [--include-assignments]",
-	"inbox wait":          "--cursor EVENT_CURSOR [--limit N] [--wait-seconds N] [--include-assignments]",
-	"inbox thread":        "CONVERSATION_ID [--limit N] [--cursor CURSOR]",
-	"notes list":          "[--worker ID | --all-workers] [--direct-only] [--job ID] [--phase TEXT] [--kind KIND] [--status STATUS] [--limit N] [--cursor CURSOR]",
-	"notes read":          "NOTE_ID",
-	"notes add":           "(--body TEXT | --body-file PATH) [--worker ID | --clear-worker] [--job ID] [--phase TEXT] [--kind KIND] --key KEY",
-	"notes update":        "NOTE_ID --expect-revision N --key KEY [--body TEXT | --body-file PATH] [--worker ID | --clear-worker] [--job ID | --clear-job] [--phase TEXT | --clear-phase] [--kind KIND] [--status STATUS] [--reason TEXT]",
-	"import state":        "",
-	"import preview":      "--file ABSOLUTE_PATH",
-	"import apply":        "--file ABSOLUTE_PATH --preview SHA256 --key KEY",
-	"map import-preview":  "--file ABSOLUTE_PATH",
-	"map import-apply":    "--file ABSOLUTE_PATH --preview-sha256 SHA256 --key KEY",
-	"map import-read":     "SOURCE_KEY",
-	"map import-history":  "SOURCE_KEY [--limit N] [--cursor CURSOR]",
-	"map import-revision": "SOURCE_KEY REVISION",
+	"map list":         "[--kind KIND] [--archived true|false] [--limit N] [--cursor CURSOR]",
+	"map read":         "ENTRY_ID",
+	"map create":       "--file ABSOLUTE_PATH --key KEY",
+	"map replace":      "ENTRY_ID --file ABSOLUTE_PATH --expect-revision N --key KEY",
+	"map update":       "ENTRY_ID --file ABSOLUTE_PATH --expect-revision N --key KEY",
+	"map history":      "ENTRY_ID [--limit N] [--cursor CURSOR]",
+	"map revision":     "ENTRY_ID REVISION",
+	"workers role":     "[--worker ID]",
+	"workers role-set": "--expect-revision N (--body TEXT | --body-file PATH) --key KEY [--worker ID]",
+	"roles list":       "",
+	"roles history":    "NAME [--limit N] [--cursor CURSOR]",
+	"roles set":        "NAME (WORKER_ID | --holder WORKER_ID | --vacate) --expect-revision N --key KEY",
+	"jobs create":      "--title TITLE [--brief TEXT | --brief-file PATH] [--worker ID] [--status active|parked|blocked|completed] --key KEY",
+	"jobs update":      "JOB_ID --expect-revision N --key KEY [--title TITLE] [--brief TEXT | --brief-file PATH] [--worker ID] [--status STATUS] [--progress TEXT | --progress-file PATH] [--next TEXT | --next-file PATH] [--blocker TEXT] [--evidence REF]... [--add-blocker JSON | --clear-blocker ID --clear-reason TEXT] [--what-changed TITLE --what-changed-detail DETAIL [--expect-summary-revision N]]",
+	"inbox send":       "--to WORKER_ID|role:NAME|job:JOB_ID (--body TEXT | --body-file PATH) [--reply-to MESSAGE_ID] --key KEY",
+	"jobs status":      "JOB_ID",
+	"inbox read":       "MESSAGE_ID",
+	"inbox outbox":     "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox list":       "[--worker ID] [--attention] [--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR]",
+	"inbox snapshot":   "[--newest] [--unread] [--unacknowledged] [--limit N] [--cursor CURSOR | --assignment-after EVENT_CURSOR]",
+	"inbox events":     "--cursor EVENT_CURSOR [--limit N] [--wait-ms N] [--include-assignments]",
+	"inbox wait":       "--cursor EVENT_CURSOR [--limit N] [--wait-seconds N] [--include-assignments]",
+	"inbox thread":     "CONVERSATION_ID [--limit N] [--cursor CURSOR]",
+	"notes list":       "[--worker ID | --all-workers] [--direct-only] [--job ID] [--phase TEXT] [--kind KIND] [--status STATUS] [--limit N] [--cursor CURSOR]",
+	"notes read":       "NOTE_ID",
+	"notes add":        "(--body TEXT | --body-file PATH) [--worker ID | --clear-worker] [--job ID] [--phase TEXT] [--kind KIND] --key KEY",
+	"notes update":     "NOTE_ID --expect-revision N --key KEY [--body TEXT | --body-file PATH] [--worker ID | --clear-worker] [--job ID | --clear-job] [--phase TEXT | --clear-phase] [--kind KIND] [--status STATUS] [--reason TEXT]",
 }
 
 var selectedHelpGroups = map[string][]string{
-	"roles":  {"list", "set", "history"},
-	"jobs":   {"create", "update", "read", "status", "history", "checklist-item", "summary", "summary-set", "changes"},
-	"inbox":  {"send", "list", "outbox", "read", "snapshot", "events", "wait", "thread", "delivery"},
-	"notes":  {"list", "read", "add", "update"},
-	"import": {"state", "preview", "apply"},
-	"map":    {"import-preview", "import-apply", "import-read", "import-history", "import-revision"},
+	"roles": {"list", "set", "history"},
+	"jobs":  {"create", "update", "read", "status", "history", "checklist-item", "summary", "summary-set", "changes"},
+	"inbox": {"send", "list", "outbox", "read", "snapshot", "events", "wait", "thread", "delivery"},
+	"notes": {"list", "read", "add", "update"},
+
+	"map":    {"list", "read", "create", "replace", "update", "history", "revision"},
 	"search": {"all", "jobs", "notes", "findings"},
 }
 
@@ -115,15 +114,8 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 	if strings.Contains(args, "-file PATH") {
 		out.Semantics = append(out.Semantics, "File and inline forms are mutually exclusive; bounded owner-private regular UTF-8 files preserve their exact bytes. No path or content is echoed on admission failure.")
 	}
-	if strings.HasPrefix(operation, "import ") || strings.HasPrefix(operation, "map import-") {
-		out.Documentation = "docs/legacy-adoption.md"
-		if strings.HasPrefix(operation, "map ") {
-			out.Documentation = "docs/map-import.md"
-		}
-		out.Semantics = append(out.Semantics, "Explicit importing administrator and bound worker required. Preview is non-mutating. Apply only the exact reviewed file, fingerprint and key; after uncertain response retain the original request and key.")
-	}
-	if operation == "import apply" {
-		out.Semantics = append(out.Semantics, "Import is not an automatic Remote MCP or Codex wake. Plan an explicit destination-worker handoff for non-completed assignments or unacknowledged messages; after the confirmed or recovered receipt, recipients read their current inbox and assigned jobs using their own bindings.")
+	if strings.HasPrefix(operation, "map ") {
+		out.Documentation = "docs/project-map.md"
 	}
 	return out, true
 }

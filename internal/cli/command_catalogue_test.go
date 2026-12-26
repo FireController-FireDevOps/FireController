@@ -11,7 +11,7 @@ import (
 
 func TestSelectedCommandCatalogueMatchesParentParser(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "not-read-by-parser.json")
-	hash := strings.Repeat("a", 64)
+
 	cases := []struct {
 		operation string
 		args      []string
@@ -21,14 +21,11 @@ func TestSelectedCommandCatalogueMatchesParentParser(t *testing.T) {
 		{"search notes", []string{"search", "notes", "backup"}},
 		{"search findings", []string{"search", "findings", "backup"}},
 		{"jobs changes", []string{"jobs", "changes", "--days", "7"}},
-		{"import state", []string{"import", "state"}},
-		{"import preview", []string{"import", "preview", "--file", file}},
-		{"import apply", []string{"import", "apply", "--file", file, "--preview", hash, "--key", "selected-key"}},
-		{"map import-preview", []string{"map", "import-preview", "--file", file}},
-		{"map import-apply", []string{"map", "import-apply", "--file", file, "--preview-sha256", hash, "--key", "selected-key"}},
-		{"map import-read", []string{"map", "import-read", "source"}},
-		{"map import-history", []string{"map", "import-history", "source", "--limit", "1"}},
-		{"map import-revision", []string{"map", "import-revision", "source", "1"}},
+		{"map list", []string{"map", "list"}},
+		{"map read", []string{"map", "read", "entry"}},
+		{"map create", []string{"map", "create", "--file", file, "--key", "chosen"}},
+		{"map history", []string{"map", "history", "entry", "--limit", "1"}},
+		{"map revision", []string{"map", "revision", "entry", "1"}},
 	}
 	paths := cliCommandPaths(t)
 	for _, test := range cases {
@@ -41,7 +38,7 @@ func TestSelectedCommandCatalogueMatchesParentParser(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, group := range []string{"jobs", "notes", "inbox", "map", "import", "search"} {
+	for _, group := range []string{"jobs", "notes", "inbox", "map", "search"} {
 		var out, diagnostic bytes.Buffer
 		if code := RunContext(ctx, []string{"--profiles-file", file, group, "help"}, nil, &out, &diagnostic); code != 0 || diagnostic.Len() != 0 || out.Len() > 4096 {
 			t.Fatalf("local group help unavailable: %s code=%d", group, code)
