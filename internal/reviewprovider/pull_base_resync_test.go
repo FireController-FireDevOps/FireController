@@ -158,6 +158,11 @@ func TestPullLabelsAndCommitStatusState(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`[]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/commits/"+sha+"/statuses":
+			if r.URL.Query().Get("page") == "1" {
+				w.Header().Set("Link", `<http://`+r.Host+r.URL.Path+`?per_page=100&page=2>; rel="next"`)
+				_, _ = w.Write([]byte("[" + strings.Repeat(`{"state":"success","context":"Other"},`, 99) + `{"state":"pending","context":"Other"}]`))
+				return
+			}
 			_, _ = w.Write([]byte(`[{"state":"success","context":"Other"},{"state":"pending","context":"Full CI","description":"Quick checks only on merge x."},{"state":"failure","context":"Full CI"}]`))
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/owner/repo/pulls/7":
 			_, _ = w.Write([]byte(`{"state":"open","mergeable":true,"merge_commit_sha":"` + strings.Repeat("c", 40) + `"}`))

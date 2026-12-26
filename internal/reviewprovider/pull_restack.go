@@ -223,8 +223,7 @@ func (g *GitHub) CommitStatusState(ctx context.Context, repository, sha, statusC
 		Context     string `json:"context"`
 		Description string `json:"description"`
 	}
-	query := url.Values{"per_page": {"100"}, "page": {"1"}}
-	if err := g.requestJSON(ctx, http.MethodGet, "/repos/"+repository+"/commits/"+sha+"/statuses", query, nil, http.StatusOK, &statuses); err != nil {
+	if err := g.getPages(ctx, "/repos/"+repository+"/commits/"+sha+"/statuses", &statuses); err != nil {
 		return "", "", err
 	}
 	// GitHub lists a commit's statuses newest first.
