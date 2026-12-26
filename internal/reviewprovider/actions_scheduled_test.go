@@ -34,6 +34,10 @@ func TestScheduledRunsAndSettledWorkflows(t *testing.T) {
 				row("schedule", ".github/workflows/scan.yml@refs/heads/develop", failed),
 				row("schedule", "dynamic/other", failed),
 			}, 4))
+		case "/repos/owner/repo":
+			answer(map[string]any{"id": 20, "full_name": "owner/repo", "default_branch": "develop"})
+		case base + "workflows":
+			answer(map[string]any{"total_count": 1, "workflows": []map[string]any{{"id": 11, "path": ".github/workflows/scan.yml", "state": "active"}}})
 		case base + "workflows/off.yml":
 			answer(map[string]any{"state": "disabled_manually"})
 		case base + "workflows/scan.yml", base + "workflows/fixed.yml", base + "workflows/failed.yml", base + "workflows/queued.yml":
@@ -161,5 +165,98 @@ func TestScheduledWorkflowSettlementUsesExactEscapedFilename(t *testing.T) {
 		if settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, branch, invalid, failed); settled || !hasCode(err, "provider_invalid_response") {
 			t.Fatalf("invalid filename %q accepted: %t %v", invalid, settled, err)
 		}
+	}
+}
+
+func TestScheduleSettledExplicitWorkflowLifecycle(t *testing.T) {
+	for _, state := range []string{"deleted", "disabled_fork", "disabled_inactivity", "disabled_manually", "", "unknown", "disabled", "Active"} {
+		t.Run(state, func(t *testing.T) {
+			var calls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/repos/owner/repo/actions/workflows/nightly.yml" {
+					t.Error("unexpected call", r.URL)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"state": state})
+			}))
+			defer server.Close()
+			settled, err := testGitHub(server, "token").ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "nightly.yml", time.Now())
+			want := state == "deleted" || state == "disabled_fork" || state == "disabled_inactivity" || state == "disabled_manually"
+			if settled != want || (want && err != nil) || (!want && !hasCode(err, "provider_invalid_response")) || calls.Load() != 1 {
+				t.Fatalf("state %q: settled=%t err=%v calls=%d", state, settled, err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestScheduleSettledMissingWorkflowRequiresLiveAccess(t *testing.T) {
+	const identity = `{"id":20,"full_name":"owner/repo","default_branch":"develop"}`
+	const other = `{"id":21,"full_name":"owner/repo","default_branch":"develop"}`
+	const list = `{"total_count":2,"workflows":[{"id":1,"path":".github/workflows/other.yml","state":"active"}]}`
+	for _, tc := range []struct {
+		name       string
+		repoStatus int
+		repoBody   string
+		listStatus int
+		listBody   string
+		want       bool
+		listCalls  int64
+	}{
+		{"accessible", 200, identity, 200, list, true, 2},
+		{"empty-accessible", 200, identity, 200, `{"total_count":0,"workflows":[]}`, true, 2},
+		{"repository-404", 404, `{}`, 200, list, false, 0},
+		{"wrong-repository", 200, other, 200, list, false, 0},
+		{"actions-404", 200, identity, 404, `{}`, false, 2},
+		{"actions-403", 200, identity, 403, `{}`, false, 2},
+		{"malformed-list", 200, identity, 200, `{"total_count":2,"workflows":[]}`, false, 2},
+		{"malformed-row", 200, identity, 200, `{"total_count":1,"workflows":[{"id":1,"path":".github/workflows/other.yml","state":"unknown"}]}`, false, 2},
+		{"contradictory-row", 200, identity, 200, `{"total_count":1,"workflows":[{"id":1,"path":".github/workflows/nightly.yml","state":"active"}]}`, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var repos, lists, workflows atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/owner/repo/actions/workflows/nightly.yml" {
+					workflows.Add(1)
+					http.NotFound(w, r)
+					return
+				}
+				if r.Header.Get("If-None-Match") != "" {
+					t.Error("cached permission witness", r.URL)
+				}
+				w.Header().Set("ETag", `"witness"`)
+				switch r.URL.Path {
+				case "/repos/owner/repo":
+					repos.Add(1)
+					w.WriteHeader(tc.repoStatus)
+					_, _ = w.Write([]byte(tc.repoBody))
+				case "/repos/owner/repo/actions/workflows":
+					lists.Add(1)
+					if r.URL.Query().Get("per_page") != "1" {
+						t.Error("unbounded permission witness", r.URL)
+					}
+					w.WriteHeader(tc.listStatus)
+					_, _ = w.Write([]byte(tc.listBody))
+				default:
+					t.Error("unexpected request", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			g := testGitHub(server, "token")
+			for range 2 {
+				settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "nightly.yml", time.Now())
+				if settled != tc.want || (err == nil) != tc.want {
+					t.Fatalf("settled=%t err=%v want %t", settled, err, tc.want)
+				}
+				if tc.repoStatus != 200 || tc.listStatus != 200 && tc.listCalls != 0 {
+					if failure, ok := err.(*Error); !ok || failure.Status != max(tc.repoStatus, tc.listStatus) {
+						t.Fatalf("witness error lost: %v", err)
+					}
+				}
+			}
+			if repos.Load() != 2 || workflows.Load() != 2 || lists.Load() != tc.listCalls {
+				t.Fatalf("wrong witness calls: repo %d workflow %d list %d", repos.Load(), workflows.Load(), lists.Load())
+			}
+		})
 	}
 }

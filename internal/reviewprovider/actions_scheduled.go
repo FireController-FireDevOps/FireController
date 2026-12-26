@@ -155,12 +155,17 @@ func (g *GitHub) ScheduleSettled(ctx context.Context, repository string, reposit
 	}
 	if err := g.getJSON(ctx, path, nil, &workflow); err != nil {
 		if failure, ok := err.(*Error); ok && failure.Status == http.StatusNotFound {
-			return true, nil
+			return g.confirmMissingWorkflow(ctx, repository, repositoryID, file)
 		}
 		return false, err
 	}
-	if workflow.State != "active" {
+	switch workflow.State {
+	case "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually":
 		return true, nil
+	case "active":
+		// A later completed manual success is still required.
+	default:
+		return false, invalidResponse(false, http.StatusOK)
 	}
 	page, err := g.workflowRuns(ctx, path+"/runs", repositoryID, branch, "workflow_dispatch", url.Values{"status": {"success"}, "per_page": {"1"}})
 	if err != nil || len(page.Runs) == 0 {
@@ -176,4 +181,50 @@ func (g *GitHub) ScheduleSettled(ctx context.Context, repository string, reposit
 	}
 	passed, _ := actionsTime(run.CreatedAt)
 	return passed.After(failedAt), nil
+}
+
+// A workflow-only 404 is removal evidence only while the same repository and
+// its Actions workflow collection are independently readable. GitHub may
+// conceal inaccessible resources with 404; metadata access alone is not an
+// Actions permission. Keep both witnesses fresh and bounded.
+func (g *GitHub) confirmMissingWorkflow(ctx context.Context, repository string, repositoryID int64, file string) (bool, error) {
+	resolved, err := g.BranchRepository(ctx, repository)
+	if err != nil {
+		return false, err
+	}
+	if resolved.ID != repositoryID {
+		return false, invalidResponse(false, http.StatusOK)
+	}
+	data, headers, status, err := g.requestBytesWithConditional(ctx, http.MethodGet, "/repos/"+repository+"/actions/workflows", url.Values{"per_page": {"1"}}, nil, false)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, statusError(&http.Response{StatusCode: status, Header: headers}, false)
+	}
+	var page struct {
+		Total     int64 `json:"total_count,required"`
+		Workflows []struct {
+			ID    int64  `json:"id,required"`
+			Path  string `json:"path,required"`
+			State string `json:"state,required"`
+		} `json:"workflows,required"`
+	}
+	if decodeProviderJSON(data, &page) != nil || page.Workflows == nil || page.Total < 0 || int64(len(page.Workflows)) != min(page.Total, 1) {
+		return false, invalidResponse(false, http.StatusOK)
+	}
+	for _, workflow := range page.Workflows {
+		if workflow.ID <= 0 || !validPlainText(workflow.Path, 4096) || strings.TrimSpace(workflow.Path) == "" || workflow.Path == workflowDirectory+file {
+			return false, invalidResponse(false, http.StatusOK)
+		}
+		switch workflow.State {
+		case "active", "deleted", "disabled_fork", "disabled_inactivity", "disabled_manually":
+		default:
+			return false, invalidResponse(false, http.StatusOK)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, providerTransportError(ctx, err, false)
+	}
+	return true, nil
 }
