@@ -22,6 +22,7 @@ func TestSelectedCommandCatalogueMatchesParentParser(t *testing.T) {
 		{"search findings", []string{"search", "findings", "backup"}},
 		{"jobs changes", []string{"jobs", "changes", "--days", "7"}},
 		{"map list", []string{"map", "list"}},
+		{"map editorial", []string{"map", "editorial", "--limit", "1"}},
 		{"map read", []string{"map", "read", "entry"}},
 		{"map create", []string{"map", "create", "--file", file, "--key", "chosen"}},
 		{"map history", []string{"map", "history", "entry", "--limit", "1"}},
