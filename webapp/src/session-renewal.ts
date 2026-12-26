@@ -21,11 +21,21 @@ export class BrowserSessionRenewal<T> {
   }
 
   activity(): Promise<void> | undefined {
-    if (this.controller.signal.aborted || !this.options.current() || !this.options.visible()) return;
+    if (
+      this.controller.signal.aborted ||
+      !this.options.current() ||
+      !this.options.visible()
+    )
+      return;
     if (this.inFlight) return this.inFlight;
     const now = this.options.now?.() ?? performance.now();
-    if (this.lastAttempt !== undefined && now - this.lastAttempt < renewalThrottleMilliseconds) return;
-    const current = () => !this.controller.signal.aborted && this.options.current();
+    if (
+      this.lastAttempt !== undefined &&
+      now - this.lastAttempt < renewalThrottleMilliseconds
+    )
+      return;
+    const current = () =>
+      !this.controller.signal.aborted && this.options.current();
     const pending = Promise.resolve()
       .then(() => {
         if (!current() || !this.options.visible()) return;
@@ -57,15 +67,15 @@ export function listenForSessionActivity<T>(
   const activity = () => {
     void renewal.activity();
   };
-  target.addEventListener('pointerdown', activity, { passive: true });
-  target.addEventListener('keydown', activity);
-  target.addEventListener('pageshow', activity);
-  visibility.addEventListener('visibilitychange', activity);
+  target.addEventListener("pointerdown", activity, { passive: true });
+  target.addEventListener("keydown", activity);
+  target.addEventListener("pageshow", activity);
+  visibility.addEventListener("visibilitychange", activity);
   return () => {
-    target.removeEventListener('pointerdown', activity);
-    target.removeEventListener('keydown', activity);
-    target.removeEventListener('pageshow', activity);
-    visibility.removeEventListener('visibilitychange', activity);
+    target.removeEventListener("pointerdown", activity);
+    target.removeEventListener("keydown", activity);
+    target.removeEventListener("pageshow", activity);
+    visibility.removeEventListener("visibilitychange", activity);
     renewal.stop();
   };
 }
