@@ -805,6 +805,8 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None, own
     # hidden. More than RETRY_MAX_TESTS failures in a call, or a failure with
     # no named test (build error, panic), are treated as real and not retried.
     flaky = []
+    flaky_calls = 0
+    retry_failures = []
     if args.retry_failed and failed:
         still = []
         for code, call, log in failed:
@@ -814,26 +816,41 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None, own
             if not names or len(names) > RETRY_MAX_TESTS:
                 still.append((code, call, log))
                 continue
-            retry = dict(call, run=anchored(names), skip=skip)
-            env = placement.env() if placement else None
-            code, seconds, retry_log = run_call(go, retry, args.race, args.timeout, log_dir, next(counter), False, env, owner)
-            if owner and owner.status() is not None:
-                return owner.status()
-            label = call["package"][len(PREFIX):]
-            print(f"{'flaky' if code == 0 else 'FAIL '} retry {label} {' '.join(names)} {seconds:.0f}s", flush=True)
-            if code == 0:
-                flaky.append((call, log, names))
+            recovered = []
+            unresolved = []
+            for name in names:
+                if owner and owner.status() is not None:
+                    return owner.status()
+                retry = dict(call, run=anchored([name]), skip=skip)
+                env = placement.env() if placement else None
+                retry_code, seconds, retry_log = run_call(go, retry, args.race, args.timeout, log_dir, next(counter), False, env, owner)
+                if owner and owner.status() is not None:
+                    return owner.status()
+                label = call["package"][len(PREFIX):]
+                print(f"{'flaky' if retry_code == 0 else 'FAIL '} retry {label} {name} {seconds:.0f}s", flush=True)
+                if retry_code == 0:
+                    recovered.append(name)
+                else:
+                    unresolved.append((retry_code, retry, retry_log))
+            if recovered:
+                flaky.append((call, log, recovered))
+            if unresolved:
+                # A retry is evidence for just its selected test. Retain
+                # the original failed call and each persistent retry log,
+                # but count that call only once in the summary.
+                still.append((code, call, log))
+                retry_failures.extend(unresolved)
             else:
-                still.append((code, call, retry_log))
+                flaky_calls += 1
         failed = still
     for call, log, names in flaky:
         print(f"\n--- flaky (failed, then passed on retry): {call['package']} {' '.join(names)}", flush=True)
         sys.stdout.write(failure_text(log))
-    for _, call, log in failed:
+    for _, call, log in failed + retry_failures:
         print(f"\n--- output of failed {call['package']} -run {call['run'][:200]}", flush=True)
         sys.stdout.write(failure_text(log))
-    flaky_note = f", {len(flaky)} flaky (passed on retry)" if flaky else ""
-    print(f"\n{mode} tests: {sum(map(len, workers)) - len(failed) - len(flaky)} calls passed{flaky_note}, {len(failed)} failed, {time.monotonic() - started:.0f}s on {jobs} workers")
+    flaky_note = f", {flaky_calls} flaky (passed on retry)" if flaky_calls else ""
+    print(f"\n{mode} tests: {sum(map(len, workers)) - len(failed) - flaky_calls} calls passed{flaky_note}, {len(failed)} failed, {time.monotonic() - started:.0f}s on {jobs} workers")
     if owner and owner.status() is not None:
         return owner.status()
     if args.record and not failed and not flaky:
