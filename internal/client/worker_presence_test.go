@@ -10,25 +10,29 @@ import (
 )
 
 func TestWorkerPresenceBoundedExactRead(t *testing.T) {
+	const seenAt = "2026-12-14T00:59:00Z"
 	const valid = `{"project_id":"project-one","evaluated_at":"2026-12-14T01:00:00Z","observed_since":"2026-12-14T00:00:00Z","complete":false,"items":[{"worker_id":"worker-other","attached":false,"last_seen_at":null}]}`
 	for _, tc := range []struct {
 		name, body string
 		ok         bool
+		attached   bool
+		lastSeenAt string
 	}{
-		{"unknown contact", valid, true},
-		{"attached", strings.ReplaceAll(strings.Replace(valid, `"attached":false`, `"attached":true`, 1), `null`, `"2026-12-14T00:59:00Z"`), true},
-		{"missing complete", strings.Replace(valid, `"complete":false,`, "", 1), false},
-		{"null complete", strings.Replace(valid, `"complete":false`, `"complete":null`, 1), false},
-		{"missing last seen", strings.Replace(valid, `,"last_seen_at":null`, "", 1), false},
-		{"missing attached", strings.Replace(valid, `"attached":false,`, "", 1), false},
-		{"null attached", strings.Replace(valid, `"attached":false`, `"attached":null`, 1), false},
-		{"attached without timestamp", strings.Replace(valid, `"attached":false`, `"attached":true`, 1), false},
-		{"invalid timestamp", strings.Replace(valid, `null`, `"not-a-time"`, 1), false},
-		{"wrong project", strings.Replace(valid, "project-one", "project-other", 1), false},
-		{"wrong worker", strings.Replace(valid, "worker-other", "worker-another", 1), false},
-		{"unknown field", strings.Replace(valid, `"attached":false,`, `"attached":false,"unknown":false,`, 1), false},
-		{"duplicate field", strings.Replace(valid, `"attached":false,`, `"attached":false,"attached":false,`, 1), false},
-		{"oversized", valid + strings.Repeat(" ", 4096), false},
+		{"unknown contact", valid, true, false, ""},
+		{"attached", strings.Replace(strings.Replace(valid, `"attached":false`, `"attached":true`, 1), `null`, `"`+seenAt+`"`, 1), true, true, seenAt},
+		{"detached with known contact", strings.Replace(valid, `null`, `"`+seenAt+`"`, 1), true, false, seenAt},
+		{"missing complete", strings.Replace(valid, `"complete":false,`, "", 1), false, false, ""},
+		{"null complete", strings.Replace(valid, `"complete":false`, `"complete":null`, 1), false, false, ""},
+		{"missing last seen", strings.Replace(valid, `,"last_seen_at":null`, "", 1), false, false, ""},
+		{"missing attached", strings.Replace(valid, `"attached":false,`, "", 1), false, false, ""},
+		{"null attached", strings.Replace(valid, `"attached":false`, `"attached":null`, 1), false, false, ""},
+		{"attached without timestamp", strings.Replace(valid, `"attached":false`, `"attached":true`, 1), false, false, ""},
+		{"invalid timestamp", strings.Replace(valid, `null`, `"not-a-time"`, 1), false, false, ""},
+		{"wrong project", strings.Replace(valid, "project-one", "project-other", 1), false, false, ""},
+		{"wrong worker", strings.Replace(valid, "worker-other", "worker-another", 1), false, false, ""},
+		{"unknown field", strings.Replace(valid, `"attached":false,`, `"attached":false,"unknown":false,`, 1), false, false, ""},
+		{"duplicate field", strings.Replace(valid, `"attached":false,`, `"attached":false,"attached":false,`, 1), false, false, ""},
+		{"oversized", valid + strings.Repeat(" ", 4096), false, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int64
@@ -52,6 +56,17 @@ func TestWorkerPresenceBoundedExactRead(t *testing.T) {
 			if tc.ok {
 				if err != nil || len(value.Items) != 1 || value.Items[0].WorkerID != "worker-other" || value.Complete {
 					t.Fatalf("presence = %+v, %v", value, err)
+				}
+				item := value.Items[0]
+				if item.Attached != tc.attached {
+					t.Fatalf("attached = %t, want %t", item.Attached, tc.attached)
+				}
+				if tc.lastSeenAt == "" {
+					if item.LastSeenAt != nil {
+						t.Fatalf("last seen = %q, want nil", *item.LastSeenAt)
+					}
+				} else if item.LastSeenAt == nil || *item.LastSeenAt != tc.lastSeenAt {
+					t.Fatalf("last seen = %v, want %q", item.LastSeenAt, tc.lastSeenAt)
 				}
 			} else if err == nil {
 				t.Fatalf("accepted invalid presence: %+v", value)
