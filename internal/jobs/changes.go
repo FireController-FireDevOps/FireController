@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"cmp"
 	"container/heap"
 	"context"
 	"database/sql"
@@ -60,31 +61,26 @@ ON CONFLICT(project_id,job_id,title) DO UPDATE SET body=excluded.body,last_revis
 
 // The two parts let SQLite seek job_change_entries_recent for each. Unreadable
 // dates come too, so that the reader refuses them.
-const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start,size FROM (
-SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at) IS NULL
+const changesSQL = `SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at) IS NULL
 UNION ALL
-SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at)>=unixepoch(?2)-1)
-ORDER BY job_id,first_revision`
+SELECT job_id,title,body,original_at,at_is_latest_possible_start,size,first_revision FROM job_change_entries WHERE project_id=?1 AND unixepoch(original_at)>=unixepoch(?2)-1`
 
-// datedChange retains the original row order to break exact-time ties the
-// same way as the former stable sort of job_id,first_revision.
+// Keep the job and revision tie breakers in the heap. Sorting full bodies
+// in SQLite would buffer every candidate before the bounded read.
 type datedChange struct {
 	Change
-	at      time.Time
-	ordinal int64
+	at            time.Time
+	firstRevision int64
 }
 
 func changeOrder(a, b datedChange) int {
 	if c := b.at.Compare(a.at); c != 0 {
 		return c
 	}
-	if a.ordinal < b.ordinal {
-		return -1
+	if c := cmp.Compare(a.JobID, b.JobID); c != 0 {
+		return c
 	}
-	if a.ordinal > b.ordinal {
-		return 1
-	}
-	return 0
+	return cmp.Compare(a.firstRevision, b.firstRevision)
 }
 
 // changeHeap has the least desirable retained row at its root.
@@ -133,15 +129,13 @@ func readChanges(ctx context.Context, tx *sql.Tx, project string, since time.Tim
 	}
 	defer rows.Close()
 	var found changeHeap
-	var ordinal int64
 	if limit > 0 {
 		found = make(changeHeap, 0, limit)
 	}
 	for rows.Next() {
-		ordinal++
-		item := datedChange{ordinal: ordinal}
+		var item datedChange
 		var uncertain int
-		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain, &item.Size); err != nil {
+		if err = rows.Scan(&item.JobID, &item.Title, &item.Body, &item.At, &uncertain, &item.Size, &item.firstRevision); err != nil {
 			return nil, err
 		}
 		if item.at, err = time.Parse(time.RFC3339Nano, item.At); err != nil || item.at.IsZero() ||

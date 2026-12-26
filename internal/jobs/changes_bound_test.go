@@ -18,8 +18,11 @@ func TestChangeHeapRetainsOnlyNewestWithExactStableOrder(t *testing.T) {
 		if i%2 == 0 {
 			at = at.In(time.FixedZone("fixture", 13*60*60))
 		}
-		row := datedChange{Change: Change{Title: "same", Body: "body", At: at.Format(time.RFC3339Nano), AtIsLatestPossibleStart: i%3 == 0}, at: at, ordinal: int64(i)}
+		row := datedChange{Change: Change{JobID: fmt.Sprintf("job_%03d", i/2000), Title: "same", Body: "body", At: at.Format(time.RFC3339Nano), AtIsLatestPossibleStart: i%3 == 0}, at: at, firstRevision: int64(i%2000 + 1)}
 		all = append(all, row)
+	}
+	// SQL may supply the candidates in any order, including reverse key order.
+	for _, row := range slices.Backward(all) {
 		got.retain(row, maxChanges+1)
 		if len(got) > maxChanges+1 || cap(got) > 2*(maxChanges+1) {
 			t.Fatalf("unbounded retained rows: length %d cap %d", len(got), cap(got))
