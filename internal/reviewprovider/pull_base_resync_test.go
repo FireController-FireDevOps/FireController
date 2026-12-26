@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -116,6 +117,21 @@ func TestRerunPullCIPicksTheExactCompletedRun(t *testing.T) {
 	}
 	if _, err := g.RerunPullCI(t.Context(), "owner/repo", "../ci.yml", 7, head, base); err == nil || len(reruns) != 1 {
 		t.Fatal("a path in the workflow name must be refused", err)
+	}
+}
+
+func TestRerunPullCINoMatchingBase(t *testing.T) {
+	head, base, old := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("reran an old comparison")
+		}
+		_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":1,"run_number":1,"display_title":"CI base-%s","status":"completed","event":"pull_request","head_sha":%q,"pull_requests":[{"number":7,"base":{"sha":%q}}]}]}`, old, head, base)
+	}))
+	defer s.Close()
+	started, err := testGitHub(s, "").RerunPullCI(t.Context(), "owner/repo", "ci.yml", 7, head, base)
+	if started || !errors.Is(err, ErrNoFullCIRun) {
+		t.Fatalf("no matching run: %v, %v", started, err)
 	}
 }
 

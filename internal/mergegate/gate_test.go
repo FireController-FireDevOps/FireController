@@ -44,6 +44,7 @@ type gateFixture struct {
 	ciEndErr     error
 	reruns       []string
 	rerunRunning bool
+	rerunMissing bool
 }
 
 func (f *gateFixture) SameMergeContent(_ context.Context, c reviewprovider.CICandidate) (bool, error) {
@@ -139,6 +140,9 @@ func (f *gateFixture) ObserveMergeGateCI(ctx context.Context, target reviewprovi
 }
 
 func (f *gateFixture) RerunPullCI(_ context.Context, _, workflow string, number int64, head, base string) (bool, error) {
+	if f.rerunMissing {
+		return false, reviewprovider.ErrNoFullCIRun
+	}
 	if f.rerunRunning {
 		return false, nil
 	}
@@ -810,6 +814,29 @@ func TestMergeGateReviewChangeRequestsPassOnlyForChangedHold(t *testing.T) {
 
 // The live gate reads through the GitHub adapter, so it must offer the proof.
 var _ mergeContentProver = (*reviewprovider.GitHub)(nil)
+
+func TestMergeGateExplainsMissingRaceRunWithoutSpendingRetries(t *testing.T) {
+	f := newGateFixture()
+	f.reviewRace, f.rerunMissing = true, true
+	f.changeCI = func(proof *reviewprovider.CIObservation) {
+		proof.State = "unproven"
+		proof.Assessment.Checks = []reviewprovider.RequiredCIAssessmentCheck{{Context: "Test", State: "unproven", Reason: "ci_required_check_missing"}}
+	}
+	gate := &Reconciler{}
+	for range maxReviewRaceReruns + 1 {
+		f.reconcile(t, gate)
+		if state := gate.States()[1]; state.Approved || !strings.Contains(state.Holding, "no CI run matches") {
+			t.Fatalf("missing run not explained: %+v", state)
+		}
+	}
+	f.rerunMissing = false
+	for range maxReviewRaceReruns {
+		f.reconcile(t, gate)
+	}
+	if len(f.reruns) != maxReviewRaceReruns || strings.Contains(gate.States()[1].Holding, "no CI run matches") {
+		t.Fatalf("miss spent retries or persisted after a match: %+v, %v", gate.States()[1], f.reruns)
+	}
+}
 
 // The full race runs once a PR's reviews close (17 Dec 2026): the gate says
 // so on the test merge, then reruns the PR's light CI run so it selects full.

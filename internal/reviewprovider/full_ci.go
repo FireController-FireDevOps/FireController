@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// ErrNoFullCIRun means no run for this comparison could be tied to the
-// pending status. Retrying a metadata-only run would leave it pending.
+// ErrNoFullCIRun means no run matched the comparison and, when required,
+// the pending status. A matching run still in progress is a normal wait.
 var ErrNoFullCIRun = errors.New("no matching full CI run")
 
 // RerunFullCI selects the workflow run that reported the pending status.

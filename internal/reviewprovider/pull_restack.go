@@ -152,6 +152,9 @@ func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, n
 			newest = run
 		}
 	}
+	if newest.ID == 0 {
+		return false, ErrNoFullCIRun
+	}
 	return g.rerunPullRun(ctx, repository, newest)
 }
 

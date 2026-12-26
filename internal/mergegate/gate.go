@@ -805,12 +805,22 @@ func (r *Reconciler) rerunReviewRace(ctx context.Context, inv inventory, config 
 	if r.reruns == nil {
 		r.reruns = map[string]int{}
 	}
-	for _, d := range decisions {
+	for i := range decisions {
+		d := &decisions[i]
 		status, ok := statuses[d.check.SHA]
 		if !d.raceMissing || !ok || status.unsettled || status.hold.failed || r.reruns[d.check.SHA] >= maxReviewRaceReruns {
 			continue
 		}
 		started, err := inv.source.RerunPullCI(ctx, inv.repo.FullName, config.ReviewRace.Workflow, d.number, d.head, d.base)
+		if errors.Is(err, reviewprovider.ErrNoFullCIRun) {
+			// The review-closed signal is already published. Tell the waiting
+			// worker what can start CI, without spending a rerun.
+			d.hold.message = holdText(d.number, "no CI run matches this head and base. Push a new commit to start CI")
+			if last := r.states[d.number]; last.Head != d.head || last.Holding == "" || holdText(d.number, last.Holding) != d.hold.message {
+				slog.WarnContext(ctx, "review-closed race has no matching CI run", "pull", d.number, "head", d.head, "base", d.base)
+			}
+			continue
+		}
 		if err != nil {
 			slog.WarnContext(ctx, "merge gate could not rerun CI for the review-closed race", "pull", d.number, "error", err)
 			continue
