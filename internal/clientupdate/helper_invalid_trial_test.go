@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,7 +38,7 @@ func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 			if err := i.ConfirmHelper(revisionB); err == nil {
 				t.Fatal("confirmed malformed trial")
 			}
-			if _, err := i.installHelper(release, revisionC, false); err == nil {
+			if _, err := i.installHelper(release, revisionC, true); err == nil {
 				t.Fatal("replaced helper with uncertain trial")
 			}
 			if i.HelperRevision() != revisionB || binaryRevision(i.previousHelper()) != revisionA {
@@ -47,5 +48,100 @@ func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 				t.Fatal("malformed trial evidence lost", err)
 			}
 		})
+	}
+}
+
+func TestManualUpdateRepairsUncertainTrial(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		target  string
+		unknown bool
+	}{
+		{"damaged journal", revisionC, false},
+		{"same release", revisionB, false},
+		{"unknown installed revision", revisionC, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.publish(newRelease(revisionB))
+			if _, err := f.checkNow(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.unknown {
+				if err := writeFile(f.helper(), []byte("unreadable revision"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := writeFile(f.helperTrialPath(), []byte("{"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.publish(newRelease(tc.target))
+			if tc.target != revisionB {
+				for range maxAttempts {
+					if _, err := f.checkNow(); err == nil {
+						t.Fatal("automatic update replaced uncertain trial")
+					}
+				}
+				failure := f.readState().Failure
+				if failure == nil || !strings.Contains(failure.Reason, "fctl clients update") || f.issues("open") != 1 {
+					t.Fatal("missing recovery advice", failure)
+				}
+			}
+			result, err := f.Update(t.Context(), f.binding, false)
+			if err != nil || result.WakeHelper != "restarting" || !f.HelperOnTrial() || f.HelperRevision() != tc.target || binaryRevision(f.previousHelper()) != revisionA {
+				t.Fatal(result, err, f.HelperRevision(), binaryRevision(f.previousHelper()))
+			}
+			if f.readState().Failure != nil || f.issues("open") != 0 {
+				t.Fatal("repair did not clear the failure")
+			}
+			for start := 1; start <= helperStarts+1; start++ {
+				if restored, err := f.StartHelper(tc.target); err != nil || restored != (start > helperStarts) {
+					t.Fatal(start, restored, err)
+				}
+			}
+			if f.HelperRevision() != revisionA || f.HelperOnTrial() {
+				t.Fatal("lost the settled rollback")
+			}
+		})
+	}
+}
+
+func TestManualTrialRepairKeepsFallbackAcrossInterruption(t *testing.T) {
+	i, _ := interruptedHelperTransition(t)
+	release := filepath.Join(i.Root, revisionC)
+	if err := writeFile(filepath.Join(release, "bin", "fc-wake"), []byte(newRelease(revisionC).programs["fc-wake"]), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(i.helperTrialPath(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := i.installHelper(release, revisionC, false); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a stop after publishing the repaired journal but before
+	// replacing B. Another update must still see B as unproven.
+	if err := writeFile(i.helper(), []byte(newRelease(revisionB).programs["fc-wake"]), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if !i.HelperOnTrial() {
+		t.Fatal("interruption promoted B to the settled helper")
+	}
+	if _, err := i.installHelper(release, revisionC, true); err != nil || binaryRevision(i.previousHelper()) != revisionA {
+		t.Fatal("lost the settled rollback", err)
+	}
+}
+
+func TestManualTrialRepairNeedsUsableRollback(t *testing.T) {
+	i, _ := interruptedHelperTransition(t)
+	if err := writeFile(i.helperTrialPath(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(i.previousHelper(), []byte("damaged"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := i.installHelper(t.TempDir(), revisionC, false); err == nil || !strings.Contains(err.Error(), "docs/client-updates.md") {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(i.helperTrialPath()); err != nil || string(data) != "{" || i.HelperRevision() != revisionB {
+		t.Fatal("lost the damaged journal or installed binary", err)
 	}
 }

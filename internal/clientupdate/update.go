@@ -342,7 +342,14 @@ func outage(ctx context.Context, err error) bool {
 func (i Installation) move(ctx context.Context, revision string, binding *Binding, deferPrune, automatic bool, fetch func(context.Context, string) error) (Result, error) {
 	previous := i.Current()
 	helper := i.HelperRevision()
-	if previous == revision && (helper == "" || helper == revision) {
+	replaceHelper := helper != "" && helper != revision
+	if !automatic && helper == revision {
+		// A manual retry may have to repair a damaged trial even when the
+		// version is unchanged. installHelper checks it again under lock.
+		_, _, err := i.activeHelperTrial()
+		replaceHelper = err != nil
+	}
+	if previous == revision && !replaceHelper {
 		return Result{State: "unchanged", SourceRevision: revision}, nil
 	}
 	release := filepath.Join(i.Root, revision)
@@ -396,7 +403,7 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		return Result{}, err
 	}
 	result := Result{State: "updated", SourceRevision: revision, PreviousRevision: previous}
-	if helper != "" && helper != revision {
+	if replaceHelper {
 		installed, err := i.installHelper(release, revision, automatic)
 		if err != nil {
 			return result, fmt.Errorf("fc and fcmcp moved, fc-wake did not: %w", err)

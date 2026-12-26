@@ -93,7 +93,21 @@ func (i Installation) installHelper(release, revision string, automatic bool) (b
 	}
 	open, unproven, err := i.activeHelperTrial()
 	if err != nil {
-		return false, err // Unknown trial status cannot authorize replacing the settled rollback.
+		// A manual update has checked the replacement with -verify. Treat
+		// the current binary as unproven, never as the next rollback.
+		info, statErr := os.Lstat(i.previousHelper())
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || !clientbundlemodel.ValidRevision(binaryRevision(i.previousHelper())) {
+			return false, fmt.Errorf("%w. No usable previous fc-wake. See helper recovery in docs/client-updates.md", err)
+		}
+		if automatic {
+			return false, fmt.Errorf("%w. Run fctl clients update on this machine to start a fresh trial", err)
+		}
+		unproven = true
+		// If interrupted before the rename, keep a readable old revision
+		// on trial. An unreadable one will still be refused at startup.
+		if current := i.HelperRevision(); clientbundlemodel.ValidRevision(current) {
+			open.Revision = current
+		}
 	}
 	if !unproven {
 		// Only a helper that settled is worth going back to.

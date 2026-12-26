@@ -75,6 +75,12 @@ An unreachable service does not count as a failure; the next check tries again. 
 
 To go back to one release, switch automatic updates off and install its bundle with `fctl clients update --bundle FILE --sha256 HEX --source REVISION`.
 
+### Helper recovery
+
+If the wake helper's trial file is damaged or its installed revision cannot be read during a trial, wakes can continue. Automatic updates leave the previous helper in place. Run `fctl clients update` on the affected machine. It verifies the offered release and starts a fresh trial, even for the same revision. It preserves `wake/fc-wake.previous` for rollback.
+
+If there is no usable previous helper, reinstall one from a release you know works. On Linux or WSL, turn off automatic updates and wait for any current update to finish. Stop `fc-wake.service` with `systemctl --user stop fc-wake.service`. Move the damaged `wake/fc-wake.trial` file aside if present. Run `sh ~/.local/lib/firecontroller/<revision>/tools/wake/install.sh` for the known working release. Check that the service is running and connected before turning automatic updates back on.
+
 ## What is trusted
 
 The machine trusts the service named in its profile: its TLS connection and instance ID identify it, and the digests come from that service. Bundles carry no separate signature, so someone who controls the service can also replace the clients of every machine that follows it.
