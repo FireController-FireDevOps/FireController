@@ -27,6 +27,7 @@ SOURCE_JOB = 'Source and browser checks'
 POLL_SECONDS = 30
 STOP_GRACE_SECONDS = 10
 STOP_KILL_WAIT_SECONDS = 5
+CANCEL_POLL_SECONDS = 0.2
 
 
 def watching(env: dict) -> bool:
@@ -90,31 +91,67 @@ def stop(process: subprocess.Popen) -> None:
     process.wait(timeout=STOP_KILL_WAIT_SECONDS)
 
 
+class _TerminationRequested(BaseException):
+    """Break a blocking provider read without treating it as a provider error."""
+
+
 def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
     # The token authorizes this wrapper's read of one run, not the build/test.
     child_env = dict(env)
     child_env.pop('GH_TOKEN', None)
-    process = subprocess.Popen(command, start_new_session=True, env=child_env)
+    interrupted = False
+    reading = False
+
+    def remember_termination(_signum, _frame):
+        nonlocal interrupted
+        if interrupted:
+            return
+        interrupted = True
+        # Do not raise while Popen is creating the group or wait() is reaping
+        # its leader. The bounded wait below observes the recorded signal.
+        if reading:
+            raise _TerminationRequested()
+
+    previous = signal.signal(signal.SIGTERM, remember_termination)
     try:
-        if not watching(env):
-            return process.wait()
-        while True:
-            try:
-                return process.wait(timeout=poll)
-            except subprocess.TimeoutExpired:
-                pass
-            try:
-                failed = source_failed(read(env), env)
-            except Exception:  # provider trouble never stops the command
-                failed = False
-            if failed:
-                print(f'{SOURCE_JOB} failed in this run; stopping this step early.', file=sys.stderr, flush=True)
-                break
-    except BaseException:
+        if interrupted:
+            return 128 + signal.SIGTERM
+        process = subprocess.Popen(command, start_new_session=True, env=child_env)
+        try:
+            watch = watching(env)
+            next_read = time.monotonic() + poll
+            while not interrupted:
+                delay = min(CANCEL_POLL_SECONDS, max(0, next_read - time.monotonic())) if watch else CANCEL_POLL_SECONDS
+                try:
+                    result = process.wait(timeout=delay)
+                    return 128 + signal.SIGTERM if interrupted else result
+                except subprocess.TimeoutExpired:
+                    pass
+                if interrupted:
+                    break
+                if watch and time.monotonic() >= next_read:
+                    try:
+                        reading = True
+                        if interrupted:
+                            raise _TerminationRequested()
+                        failed = source_failed(read(env), env)
+                    except Exception:  # provider trouble never stops the command
+                        failed = False
+                    finally:
+                        reading = False
+                    if failed:
+                        print(f'{SOURCE_JOB} failed in this run; stopping this step early.', file=sys.stderr, flush=True)
+                        break
+                    next_read = time.monotonic() + poll
+        except _TerminationRequested:
+            pass
+        except BaseException:
+            stop(process)
+            raise
         stop(process)
-        raise
-    stop(process)
-    return 1
+        return 128 + signal.SIGTERM if interrupted else 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def main(argv: list) -> int:
