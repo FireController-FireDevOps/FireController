@@ -15,7 +15,7 @@ func TestJobFinishRefusalsSayWhatToDoNext(t *testing.T) {
 		"done_when_required":        "Write done_when",
 		"check_not_needed":          "set needs_check first",
 		"job_checked":               "reopen the job",
-		"closing_incomplete":        "send only dropped with a reason",
+		"closing_incomplete":        "send the same job_update through the batch tool",
 		"change_size_required":      "Add size to what_changed",
 		"change_body_required":      "what_changed.body",
 		"change_listed":             "withdraw them first",
