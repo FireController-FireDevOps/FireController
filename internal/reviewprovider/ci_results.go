@@ -32,10 +32,10 @@ type CICheckRun struct {
 
 type CICommitStatus struct {
 	ID int64
-	// AppID is the GitHub App whose bot posted the status, proven from the
-	// creator login and the App's public slug; 0 when unproven. Zero is left
-	// out of stored records: those saved before this field existed must still
-	// encode to the exact bytes their readers check.
+	// AppID is a separately established App identity, 0 when unproven.
+	// The REST status creator account and an App's mutable slug do not prove
+	// that identity, so fresh REST observations leave it unset. Preserve the
+	// optional wire field for already-retained typed history.
 	AppID                int64 `json:",omitempty"`
 	Context, State       string
 	CreatedAt, UpdatedAt time.Time
@@ -58,17 +58,11 @@ type githubCICheck struct {
 }
 
 type githubCIStatus struct {
-	ID        int64             `json:"id,required"`
-	Context   string            `json:"context,required"`
-	State     string            `json:"state,required"`
-	CreatedAt string            `json:"created_at,required"`
-	UpdatedAt string            `json:"updated_at,required"`
-	Creator   *githubCIStatusBy `json:"creator"`
-}
-
-type githubCIStatusBy struct {
-	Login string `json:"login"`
-	Type  string `json:"type"`
+	ID        int64  `json:"id,required"`
+	Context   string `json:"context,required"`
+	State     string `json:"state,required"`
+	CreatedAt string `json:"created_at,required"`
+	UpdatedAt string `json:"updated_at,required"`
 }
 
 // CIResults reads only the exact immutable commit selectors. The check filter
@@ -115,7 +109,7 @@ func (g *GitHub) CIStatuses(ctx context.Context, repository, head string) (CIRes
 	defer cancel()
 	// Branch-health callers need only status facts, not required-check
 	// App attribution. Preserve the existing endpoint and permission scope.
-	statuses, err := g.ciStatusesWithAppIdentity(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{}, false)
+	statuses, err := g.ciStatuses(ctx, "/repos/"+repository+"/commits/"+head+"/statuses", &actionsBudget{})
 	if err != nil {
 		return CIResultInventory{}, err
 	}
@@ -295,13 +289,11 @@ func (g *GitHub) ciChecks(ctx context.Context, path, head string, budget *action
 	}
 }
 
+// Commit statuses expose a creator account, not an immutable creator-to-App
+// association. Looking up a current /apps/{slug} cannot prove who posted an
+// historical status, even when the creator login currently resembles its bot.
 func (g *GitHub) ciStatuses(ctx context.Context, path string, budget *actionsBudget) ([]CICommitStatus, error) {
-	return g.ciStatusesWithAppIdentity(ctx, path, budget, true)
-}
-
-func (g *GitHub) ciStatusesWithAppIdentity(ctx context.Context, path string, budget *actionsBudget, resolveApps bool) ([]CICommitStatus, error) {
 	rows := make([]CICommitStatus, 0)
-	slugs := make([]string, 0)
 	seen := map[int64]bool{}
 	for page := int64(1); ; page++ {
 		budget.pages++
@@ -325,112 +317,15 @@ func (g *GitHub) ciStatusesWithAppIdentity(ctx context.Context, path string, bud
 			}
 			seen[row.ID] = true
 			rows = append(rows, row)
-			if resolveApps {
-				slugs = append(slugs, statusAppSlug(value.Creator))
-			}
 		}
 		next, more, err := nextPageWithQuery(headers.Values("Link"), g.baseURL, path, page, nil)
 		if err != nil || more && (next != page+1 || len(raw) == 0) {
 			return nil, invalidResponse(false, http.StatusOK)
 		}
 		if !more {
-			for i, slug := range slugs {
-				if slug == "" {
-					continue
-				}
-				id, err := g.statusAppID(ctx, slug, budget)
-				if err != nil {
-					return nil, err
-				}
-				rows[i].AppID = id
-			}
 			return rows, nil
 		}
 	}
-}
-
-// statusAppSlug returns the App slug of a status posted by an App's bot
-// account, or "" for any other creator.
-func statusAppSlug(creator *githubCIStatusBy) string {
-	if creator == nil || creator.Type != "Bot" {
-		return ""
-	}
-	slug, found := strings.CutSuffix(creator.Login, "[bot]")
-	if !found || !validAppSlug(slug) {
-		return ""
-	}
-	return slug
-}
-
-func validAppSlug(slug string) bool {
-	if len(slug) == 0 || len(slug) > 100 || slug[0] == '-' || slug[len(slug)-1] == '-' {
-		return false
-	}
-	for _, r := range slug {
-		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
-			return false
-		}
-	}
-	return true
-}
-
-// Positive App identities are stable. A 404 may mean temporarily missing
-// access, so a negative result is reusable only for this bounded interval.
-const statusAppNegativeTTL = time.Minute
-
-type statusAppEntry struct {
-	id         int64
-	retryAfter time.Time
-}
-
-// statusAppID resolves an App slug to its ID. Never reuse expired negative
-// attribution as proof, and do not spend another provider read while it is
-// still within the negative cache interval.
-func (g *GitHub) statusAppID(ctx context.Context, slug string, budget *actionsBudget) (int64, error) {
-	g.cacheMu.Lock()
-	entry, known := g.statusApps[slug]
-	if known && (entry.id > 0 || time.Now().Before(entry.retryAfter)) {
-		g.cacheMu.Unlock()
-		return entry.id, nil
-	}
-	g.cacheMu.Unlock()
-	budget.pages++
-	if budget.pages > githubMaxPages {
-		return 0, invalidResponse(false, http.StatusOK)
-	}
-	var app struct {
-		ID   int64  `json:"id,required"`
-		Slug string `json:"slug,required"`
-	}
-	if _, err := g.actionsRead(ctx, "/apps/"+slug, nil, budget, &app); err != nil {
-		var pe *Error
-		if !errors.As(err, &pe) || pe.Status != http.StatusNotFound {
-			return 0, err
-		}
-		app.ID = 0
-	} else if app.ID <= 0 || app.Slug != slug {
-		return 0, invalidResponse(false, http.StatusOK)
-	}
-	g.cacheMu.Lock()
-	defer g.cacheMu.Unlock()
-	if g.statusApps == nil {
-		g.statusApps = map[string]statusAppEntry{}
-	}
-	// A delayed 404 must never overwrite a positive identity already
-	// established by another reader. Conflicting positive identities fail
-	// closed rather than silently changing the proof.
-	if prior := g.statusApps[slug]; prior.id > 0 {
-		if app.ID > 0 && prior.id != app.ID {
-			return 0, invalidResponse(false, http.StatusOK)
-		}
-		return prior.id, nil
-	}
-	entry = statusAppEntry{id: app.ID}
-	if app.ID == 0 {
-		entry.retryAfter = time.Now().Add(statusAppNegativeTTL)
-	}
-	g.statusApps[slug] = entry
-	return entry.id, nil
 }
 
 func normalizeCICheck(raw githubCICheck, head string) (CICheckRun, bool) {

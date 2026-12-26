@@ -51,7 +51,7 @@ type githubWorkflowRuns struct {
 	Runs  []githubWorkflowRun `json:"workflow_runs,required"`
 }
 
-func (g *GitHub) workflowRuns(ctx context.Context, path string, repositoryID int64, branch, event string, extra url.Values) (githubWorkflowRuns, error) {
+func (g *GitHub) workflowRuns(ctx context.Context, repository, path string, repositoryID int64, branch, event string, extra url.Values) (githubWorkflowRuns, error) {
 	query := url.Values{"branch": {branch}, "event": {event}}
 	for key, values := range extra {
 		query[key] = values
@@ -63,6 +63,14 @@ func (g *GitHub) workflowRuns(ctx context.Context, path string, repositoryID int
 	if page.Runs == nil || page.Total < int64(len(page.Runs)) || len(page.Runs) > githubPageSize {
 		return githubWorkflowRuns{}, invalidResponse(false, http.StatusOK)
 	}
+	// Nonempty rows carry their immutable repository ID. An empty result
+	// cannot establish that identity from its own payload, so verify the
+	// selected name independently before treating the answer as authoritative.
+	if len(page.Runs) == 0 {
+		if err := g.confirmScheduleRepository(ctx, repository, repositoryID); err != nil {
+			return githubWorkflowRuns{}, err
+		}
+	}
 	for _, run := range page.Runs {
 		_, stateOK := actionsState(run.Status, run.Conclusion)
 		_, createdOK := actionsTime(run.CreatedAt)
@@ -73,7 +81,8 @@ func (g *GitHub) workflowRuns(ctx context.Context, path string, repositoryID int
 	return page, nil
 }
 
-// ScheduledRuns reads the newest scheduled runs on one branch in one request.
+// ScheduledRuns reads the newest scheduled runs on one branch; empty results
+// require an additional independent immutable repository identity read.
 // GitHub starts schedules only on the default branch, so any other branch
 // answers an empty complete page.
 // https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository
@@ -81,7 +90,7 @@ func (g *GitHub) ScheduledRuns(ctx context.Context, repository string, repositor
 	if !validRepositorySelector(repository) || repositoryID <= 0 || !gitref.ValidBranchName(branch) {
 		return ScheduledRunPage{}, invalidSelector()
 	}
-	page, err := g.workflowRuns(ctx, "/repos/"+repository+"/actions/runs", repositoryID, branch, "schedule", url.Values{"per_page": {strconv.Itoa(githubPageSize)}})
+	page, err := g.workflowRuns(ctx, repository, "/repos/"+repository+"/actions/runs", repositoryID, branch, "schedule", url.Values{"per_page": {strconv.Itoa(githubPageSize)}})
 	if err != nil {
 		return ScheduledRunPage{}, err
 	}
@@ -170,7 +179,7 @@ func (g *GitHub) ScheduleSettled(ctx context.Context, repository string, reposit
 	default:
 		return false, invalidResponse(false, http.StatusOK)
 	}
-	page, err := g.workflowRuns(ctx, path+"/runs", repositoryID, branch, "workflow_dispatch", url.Values{"status": {"success"}, "per_page": {"1"}})
+	page, err := g.workflowRuns(ctx, repository, path+"/runs", repositoryID, branch, "workflow_dispatch", url.Values{"status": {"success"}, "per_page": {"1"}})
 	if err != nil || len(page.Runs) == 0 {
 		return false, err
 	}

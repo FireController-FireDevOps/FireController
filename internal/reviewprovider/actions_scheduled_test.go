@@ -323,3 +323,79 @@ func TestScheduleSettledMissingWorkflowRequiresLiveAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestScheduledEmptyRunsRequireFreshRepositoryIdentity(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, body string
+			status     int
+			ok         bool
+		}{
+			{"matching", `{"id":20,"full_name":"owner/repo","default_branch":"develop"}`, 200, true},
+			{"replacement", `{"id":21,"full_name":"owner/repo","default_branch":"develop"}`, 200, false},
+			{"wrong-name", `{"id":20,"full_name":"owner/other","default_branch":"develop"}`, 200, false},
+			{"inaccessible", `{}`, 404, false},
+		} {
+			t.Run(map[bool]string{false: "scheduled", true: "manual"}[manual]+"/"+tc.name, func(t *testing.T) {
+				var repos, runs, workflows atomic.Int64
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/repos/owner/repo":
+						repos.Add(1)
+						if r.Header.Get("If-None-Match") != "" {
+							t.Error("identity was conditional")
+						}
+						w.Header().Set("ETag", `"identity"`)
+						w.WriteHeader(tc.status)
+						_, _ = w.Write([]byte(tc.body))
+					case "/repos/owner/repo/actions/workflows/nightly.yml":
+						workflows.Add(1)
+						_, _ = w.Write([]byte(`{"state":"active"}`))
+					case "/repos/owner/repo/actions/runs", "/repos/owner/repo/actions/workflows/nightly.yml/runs":
+						runs.Add(1)
+						_, _ = w.Write([]byte(`{"total_count":0,"workflow_runs":[]}`))
+					default:
+						t.Error("unexpected read", r.URL)
+						http.NotFound(w, r)
+					}
+				}))
+				defer server.Close()
+				g := testGitHub(server, "token")
+				for range 2 {
+					var err error
+					if manual {
+						var settled bool
+						settled, err = g.ScheduleSettled(t.Context(), "owner/repo", 20, "develop", "nightly.yml", time.Now())
+						if settled {
+							t.Fatal("empty manual runs settled failure")
+						}
+					} else {
+						var page ScheduledRunPage
+						page, err = g.ScheduledRuns(t.Context(), "owner/repo", 20, "develop")
+						if page.Complete != tc.ok || len(page.Runs) != 0 {
+							t.Fatalf("empty page complete=%t want %t", page.Complete, tc.ok)
+						}
+					}
+					if (err == nil) != tc.ok {
+						t.Fatalf("identity mismatch not preserved: %v", err)
+					}
+					if !tc.ok && tc.status == 200 && !hasCode(err, "provider_invalid_response") {
+						t.Fatalf("identity error: %v", err)
+					}
+					if tc.status == 404 {
+						if failure, ok := err.(*Error); !ok || failure.Status != 404 {
+							t.Fatalf("provider error: %v", err)
+						}
+					}
+				}
+				wantWorkflows := int64(0)
+				if manual {
+					wantWorkflows = 2
+				}
+				if repos.Load() != 2 || runs.Load() != 2 || workflows.Load() != wantWorkflows {
+					t.Fatalf("reads repo=%d runs=%d workflows=%d", repos.Load(), runs.Load(), workflows.Load())
+				}
+			})
+		}
+	}
+}

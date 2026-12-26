@@ -3,6 +3,7 @@ package reviewprovider
 import (
 	"bufio"
 	"bytes"
+	"compress/zlib"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -200,6 +201,24 @@ func decodeConditionalSnapshotEntry(frame []byte, headerSlots *int) (conditional
 	return entry, reader.Len() == 0
 }
 
+// A checksum of the compressed bytes cannot authenticate ExpandedSize or
+// guarantee that the compressed stream is usable. Validate the exact bounded
+// expansion before admission, without allocating the expanded body at startup.
+func validCompressedSnapshotBody(entry conditionalEntry) bool {
+	input := bytes.NewReader(entry.body)
+	z, err := zlib.NewReader(input)
+	if err != nil {
+		return false
+	}
+	defer z.Close()
+	if _, err := io.CopyN(io.Discard, z, int64(entry.expandedSize)); err != nil {
+		return false
+	}
+	var extra [1]byte
+	n, err := z.Read(extra[:])
+	return n == 0 && err == io.EOF && input.Len() == 0
+}
+
 // LoadConditional restores a snapshot written by SaveConditional and remembers
 // path for later saves. A missing or unusable file is not an error.
 func (g *GitHub) LoadConditional(path string) int {
@@ -237,6 +256,9 @@ func (g *GitHub) LoadConditional(path string) int {
 		}
 		size := conditionalSize(entry) + len(s.Key)
 		if bytes+size > conditionalMaxBytes {
+			continue
+		}
+		if entry.compressed && !validCompressedSnapshotBody(entry) {
 			continue
 		}
 		cache[s.Key] = entry
