@@ -28,6 +28,8 @@ func TestPullMergeGraphQLPinsAndClassifiesActions(t *testing.T) {
 		{name: "merge refused", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", refusal: "Base branch was modified. Review and try the merge again.", code: "github_merge_refused"},
 		{name: "head moved", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "STALE_DATA", refusal: "Head sha didn't match expected oid", code: "github_merge_refused"},
 		{name: "no permission", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "FORBIDDEN", refusal: "Resource not accessible", code: "provider_unauthorized"},
+		{name: "missing check under another type", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "INTERNAL", refusal: `Required status check "` + MergeGateContext + `" is expected.`, code: "github_merge_refused"},
+		{name: "moved branch without a type", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "none", refusal: "Base branch was modified. Review and try the merge again.", code: "github_merge_refused"},
 		{name: "general error can follow a merge", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "none", refusal: "Something went wrong while executing your query.", code: "github_merge_refused", unknown: true},
 		{name: "unfamiliar error can follow a merge", action: "merge", mutation: "mergePullRequest", merge: true, method: "MERGE", errorType: "INTERNAL", refusal: "Timeout", code: "github_merge_refused", unknown: true},
 		{name: "no allowed method", action: "merge", code: "github_merge_no_method"},

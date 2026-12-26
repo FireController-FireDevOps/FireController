@@ -114,6 +114,13 @@ type githubGraphQLError struct {
 // clearRefusalTypes are GitHub's error types that say a mutation changed nothing.
 var clearRefusalTypes = []string{"UNPROCESSABLE", "FORBIDDEN", "UNAUTHORIZED", "INSUFFICIENT_SCOPES", "NOT_FOUND", "STALE_DATA", "RATE_LIMITED"}
 
+// RecheckRefusal reports the refusals that a finished gate recheck clears: the
+// gate's check is missing from a new test merge, or the branch just moved. It
+// goes by the wording, because GitHub doesn't document their type.
+func RecheckRefusal(message string) bool {
+	return strings.Contains(message, `"`+MergeGateContext+`" is expected`) || strings.Contains(message, "Base branch was modified")
+}
+
 func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables map[string]any, mutation bool, result any) error {
 	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
@@ -155,7 +162,7 @@ func (g *GitHub) pullMergeGraphQL(ctx context.Context, query string, variables m
 		// Any other error, such as "Something went wrong while executing your
 		// query", can follow a merge that went through.
 		unknown := mutation && slices.ContainsFunc(response.Errors, func(e githubGraphQLError) bool {
-			return !slices.Contains(clearRefusalTypes, e.Type)
+			return !slices.Contains(clearRefusalTypes, e.Type) && !RecheckRefusal(e.Message)
 		})
 		text := githubRefusalText(response.Errors)
 		if unknown {

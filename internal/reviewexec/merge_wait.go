@@ -576,12 +576,10 @@ func (e *Engine) publishMergeTarget(ctx context.Context, scope core.Scope, bindi
 	}
 }
 
-// mergeRefusedByRecheck reports GitHub refusals that a finished recheck clears:
-// the gate's check is missing from a new test merge, or the branch just moved.
+// mergeRefusedByRecheck reports GitHub refusals that a finished recheck clears.
 func mergeRefusedByRecheck(err error) bool {
 	var failure *reviewprovider.Error
-	return errors.As(err, &failure) && failure.Code == "github_merge_refused" && !failure.OutcomeUnknown &&
-		(strings.Contains(failure.Message, `"`+reviewprovider.MergeGateContext+`" is expected`) || strings.Contains(failure.Message, "Base branch was modified"))
+	return errors.As(err, &failure) && failure.Code == "github_merge_refused" && !failure.OutcomeUnknown && reviewprovider.RecheckRefusal(failure.Message)
 }
 
 // sentence makes the gate's status wording stand on its own.
