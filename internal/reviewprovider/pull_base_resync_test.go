@@ -79,7 +79,8 @@ func TestDispatchWorkflowAcceptsNoContent(t *testing.T) {
 }
 
 // The review-closed race reruns only the newest completed run of the exact
-// head and base for that PR.
+// head and base for that PR. GitHub shows run 15 with the PR's current base, but
+// its name keeps the base it really ran on.
 func TestRerunPullCIPicksTheExactCompletedRun(t *testing.T) {
 	head, base, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	status := "completed"
@@ -90,11 +91,12 @@ func TestRerunPullCIPicksTheExactCompletedRun(t *testing.T) {
 			if r.URL.Query().Get("head_sha") != head || r.URL.Query().Get("event") != "pull_request" {
 				t.Errorf("query %s", r.URL.RawQuery)
 			}
-			_, _ = fmt.Fprintf(w, `{"total_count":4,"workflow_runs":[
+			_, _ = fmt.Fprintf(w, `{"total_count":5,"workflow_runs":[
 {"id":11,"run_number":5,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]},
-{"id":12,"run_number":6,"status":%[4]q,"event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]},
+{"id":12,"run_number":6,"display_title":"CI pr-7 base-%[2]s head-%[1]s","status":%[4]q,"event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]},
 {"id":13,"run_number":9,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[3]q}}]},
-{"id":14,"run_number":8,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":8,"base":{"sha":%[2]q}}]}]}`, head, base, other, status)
+{"id":14,"run_number":8,"status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":8,"base":{"sha":%[2]q}}]},
+{"id":15,"run_number":10,"display_title":"CI pr-7 base-%[3]s head-%[1]s","status":"completed","event":"pull_request","head_sha":%[1]q,"pull_requests":[{"number":7,"base":{"sha":%[2]q}}]}]}`, head, base, other, status)
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/owner/repo/actions/runs/"):
 			reruns = append(reruns, r.URL.Path)
 			w.WriteHeader(http.StatusCreated)

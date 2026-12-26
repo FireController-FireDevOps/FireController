@@ -46,17 +46,8 @@ func (g *GitHub) RerunFullCI(ctx context.Context, repository, workflow string, n
 // GitHub can update the run's PR association after a retarget. The event
 // base in the run name stays tied to the original comparison.
 func (run pullCIRun) ranOnBase(live githubCIPull, status CommitStatus) bool {
-	marked := false
-	for field := range strings.FieldsSeq(run.DisplayTitle) {
-		if base, ok := strings.CutPrefix(field, "base-"); ok && lowerCISHA(base) {
-			if base != live.Pull.Base.SHA {
-				return false
-			}
-			marked = true
-		}
-	}
-	if marked {
-		return true
+	if same, named := run.namesBase(live.Pull.Base.SHA); named {
+		return same
 	}
 
 	// Only a status linked to this run can vouch for its test merge.

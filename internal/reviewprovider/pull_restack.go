@@ -129,8 +129,12 @@ func (g *GitHub) DispatchWorkflow(ctx context.Context, repository, workflow, bra
 	return g.requestJSON(ctx, http.MethodPost, "/repos/"+repository+"/actions/workflows/"+url.PathEscape(workflow)+"/dispatches", nil, body, http.StatusNoContent, nil)
 }
 
-// RerunPullCI is the merge gate's exact-comparison rerun. The full-CI
-// runner additionally needs evidence of the run that reported its status.
+// RerunPullCI is the merge gate's exact-comparison rerun. A run whose name
+// states another base validated an older merge, whatever its PR association
+// says now. A run that states none still counts, because workflows on older
+// branches do not name it and the gate proves the merge itself afterwards. The
+// full-CI runner additionally needs evidence of the run that reported its
+// status.
 func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, number int64, head, base string) (bool, error) {
 	if !validPullCI(repository, workflow, number, head) || !lowerCISHA(base) {
 		return false, invalidSelector()
@@ -141,6 +145,9 @@ func (g *GitHub) RerunPullCI(ctx context.Context, repository, workflow string, n
 	}
 	var newest pullCIRun
 	for _, run := range page.Runs {
+		if same, named := run.namesBase(base); named && !same {
+			continue
+		}
 		if run.matches(number, head, base, "") && run.RunNumber > newest.RunNumber {
 			newest = run
 		}
@@ -178,6 +185,19 @@ func (r pullCIRun) matches(number int64, head, base, ref string) bool {
 		}
 	}
 	return false
+}
+
+// namesBase reads the event's base from the run name's base-<sha> words. It
+// stays with the original comparison, unlike the run's PR association, which
+// GitHub can update when the base moves.
+func (r pullCIRun) namesBase(base string) (same, named bool) {
+	same = true
+	for field := range strings.FieldsSeq(r.DisplayTitle) {
+		if sha, ok := strings.CutPrefix(field, "base-"); ok && lowerCISHA(sha) {
+			same, named = same && sha == base, true
+		}
+	}
+	return same && named, named
 }
 
 type pullCIRunPage struct {
