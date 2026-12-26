@@ -233,7 +233,7 @@ func TestExternalHostedNativeWindowRejectsUnrelatedEditsAndEqualCommands(t *test
 			command := IssueComment{ID: 301, Author: f.poster, Body: body, CreatedAt: f.earliest, UpdatedAt: f.earliest}
 			other := IssueComment{ID: 302, Author: f.poster, Body: "Unrelated discussion", CreatedAt: command.CreatedAt.Add(-time.Second), UpdatedAt: f.snapshot.Reviews[0].SubmittedAt}
 			if mode == "competing command with a comment" {
-				other.Body = "@coderabbitai review <!-- please -->"
+				other.Body = "Use `<!--` for a comment.\n\n@coderabbitai review <!-- please -->"
 				other.CreatedAt = command.CreatedAt
 				other.UpdatedAt = command.CreatedAt
 			}

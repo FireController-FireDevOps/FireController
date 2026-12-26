@@ -86,6 +86,17 @@ func publicationLines(body string, commands bool) []string {
 	fenceLength := 0
 	pre, quote := 0, 0
 	hiddenComment := false
+	opensFence := func(trimmed string) bool {
+		if !strings.HasPrefix(trimmed, "```") && !strings.HasPrefix(trimmed, "~~~") {
+			return false
+		}
+		fence = trimmed[0]
+		fenceLength = 3
+		for fenceLength < len(trimmed) && trimmed[fenceLength] == fence {
+			fenceLength++
+		}
+		return true
+	}
 	updateDepth := func(text string) bool {
 		tags := publicationHTMLBlockTag.FindAllStringSubmatch(text, -1)
 		for _, tag := range tags {
@@ -127,13 +138,25 @@ func publicationLines(body string, commands bool) []string {
 		if !hiddenComment && (indent > 3 || strings.HasPrefix(trimmed, "\t")) {
 			continue
 		}
+		if commands {
+			// Markdown fences own the whole line, including any apparent
+			// comment in the info string.
+			if !hiddenComment && pre == 0 && quote == 0 && opensFence(trimmed) {
+				continue
+			}
+			line = maskInlineCode(line, &hiddenComment)
+			blocked := pre > 0 || quote > 0
+			if !updateDepth(line) && !blocked && !strings.HasPrefix(strings.TrimSpace(line), ">") {
+				lines = append(lines, line)
+			}
+			continue
+		}
 		if !hiddenComment && publicationMarker.MatchString(line) {
 			if pre == 0 && quote == 0 {
 				lines = append(lines, line)
 			}
 			continue
 		}
-		var visible strings.Builder
 		htmlBlock, sawComment, badMarker := pre > 0 || quote > 0, hiddenComment, false
 		for rest := line; rest != ""; {
 			if hiddenComment {
@@ -150,13 +173,7 @@ func publicationLines(body string, commands bool) []string {
 			if start >= 0 {
 				outside = rest[:start]
 			}
-			if commands && (sawComment || start >= 0) {
-				visible.WriteString(outside)
-				if start >= 0 {
-					visible.WriteByte(' ')
-				}
-			}
-			if !commands && (sawComment || start >= 0) && pre == 0 && quote == 0 && !publicationHTMLBlockTag.MatchString(outside) && strings.Contains(strings.ToLower(outside), "coderabbit-review-publication") {
+			if (sawComment || start >= 0) && pre == 0 && quote == 0 && !publicationHTMLBlockTag.MatchString(outside) && strings.Contains(strings.ToLower(outside), "coderabbit-review-publication") {
 				badMarker = true
 			}
 			// Tags before/after comments still update quote depth. Tags inside
@@ -174,32 +191,18 @@ func publicationLines(body string, commands bool) []string {
 			}
 			// A visible malformed protocol comment is conflicting evidence;
 			// ordinary comments cannot expose their nested content as markers.
-			badMarker = badMarker || !commands && pre == 0 && quote == 0 && strings.Contains(strings.ToLower(comment), "coderabbit-review-publication")
+			badMarker = badMarker || pre == 0 && quote == 0 && strings.Contains(strings.ToLower(comment), "coderabbit-review-publication")
 			hiddenComment, sawComment = true, true
 		}
 		if badMarker {
 			lines = append(lines, line)
 			continue
 		}
-		if commands && sawComment {
-			line = visible.String()
-			trimmed = strings.TrimLeft(line, " ")
-			if strings.HasPrefix(trimmed, ">") {
-				continue
-			}
-		}
-		if htmlBlock || sawComment && !commands {
+		if htmlBlock || sawComment {
 			continue
 		}
-		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
-			n := 0
-			for n < len(trimmed) && trimmed[n] == trimmed[0] {
-				n++
-			}
-			if n >= 3 {
-				fence, fenceLength = trimmed[0], n
-				continue
-			}
+		if opensFence(trimmed) {
+			continue
 		}
 		lines = append(lines, line)
 	}
@@ -293,9 +296,6 @@ func publicationIssueClockValid(c IssueComment, observedAt time.Time) bool {
 
 func publicationHasReviewCommand(body string) bool {
 	for _, line := range publicationLines(body, true) {
-		if strings.ContainsRune(line, '`') {
-			line = findingPreStructuralText(line)
-		}
 		if publicationCommand.MatchString(line) {
 			return true
 		}

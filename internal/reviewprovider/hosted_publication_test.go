@@ -245,7 +245,7 @@ func TestHostedPublicationConflictsCountsAndRootBindings(t *testing.T) {
 }
 
 func TestHostedPublicationCompetingCommandsCloseTriggerWindow(t *testing.T) {
-	for _, command := range []string{"@coderabbitai full review", "@coderabbitai review", "please @coderabbitai resume", "@coderabbitai review <!-- explanation -->", "<!-- example --> @coderabbitai full review"} {
+	for _, command := range []string{"@coderabbitai full review", "@coderabbitai review", "please @coderabbitai resume", "@coderabbitai review <!-- explanation -->", "<!-- example --> @coderabbitai full review", "Use `<!--` for a comment.\n\n@coderabbitai review"} {
 		for _, timing := range []string{"before trigger", "between", "after finish", "edited older"} {
 			t.Run(command+timing, func(t *testing.T) {
 				s, intent, poster, bot, earliest := publicationFixture(t)
@@ -500,12 +500,12 @@ func TestHostedPublicationEditedOwnTriggerStillCannotBeAdopted(t *testing.T) {
 }
 
 func TestHostedPublicationCommandExamples(t *testing.T) {
-	for _, body := range []string{"see `@coderabbitai review now` here", "``try `@coderabbitai review now` here``", "<!-- @coderabbitai review -->", "<!-- hidden\n@coderabbitai resume\n-->", "@coderabbit<!-- -->ai review", "> @coderabbitai review <!-- explanation -->", "<pre>@coderabbitai review <!-- explanation --></pre>"} {
+	for _, body := range []string{"@coderabbitai `help` review", "see `@coderabbitai review now` here", "``try `@coderabbitai review now` here``", "<!-- @coderabbitai review -->", "<!-- hidden\n@coderabbitai resume\n-->", "@coderabbit<!-- -->ai review", "> @coderabbitai review <!-- explanation -->", "<pre>@coderabbitai review <!-- explanation --></pre>"} {
 		if publicationHasReviewCommand(body) {
 			t.Errorf("example became a command: %q", body)
 		}
 	}
-	for _, body := range []string{"`open @coderabbitai review now", "<!-- invisible\n--> @coderabbitai resume", "try `example` @coderabbitai review"} {
+	for _, body := range []string{"`open @coderabbitai review now", "<!-- invisible\n--> @coderabbitai resume", "try `example` @coderabbitai review", "<!-- ` --> @coderabbitai review `", "```markdown <!--\ntext\n```\n@coderabbitai review"} {
 		if !publicationHasReviewCommand(body) {
 			t.Errorf("missed command: %q", body)
 		}

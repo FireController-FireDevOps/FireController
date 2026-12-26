@@ -1360,8 +1360,34 @@ var findingSizeLimitReason = map[string]bool{
 // tags, comments and fingerprint markers: original lines, finding offsets and count evidence stay intact.
 // Unmatched delimiters remain untouched rather than hiding unproven structure.
 func findingPreStructuralText(text string) string {
+	return maskInlineCode(text, nil)
+}
+
+// For commands, a comment can cross lines and delimiters inside a
+// comment are inert. A code span is opaque, not a word separator.
+func maskInlineCode(text string, comment *bool) string {
+	if comment == nil && !strings.ContainsRune(text, '`') {
+		return text
+	}
 	var out strings.Builder
 	for i := 0; i < len(text); {
+		if comment != nil {
+			if *comment {
+				end := strings.Index(text[i:], "-->")
+				if end < 0 {
+					break
+				}
+				*comment = false
+				i += end + 3
+				continue
+			}
+			if strings.HasPrefix(text[i:], "<!--") {
+				out.WriteByte(' ')
+				*comment = true
+				i += 4
+				continue
+			}
+		}
 		if text[i] != '`' {
 			out.WriteByte(text[i])
 			i++
@@ -1397,10 +1423,18 @@ func findingPreStructuralText(text string) string {
 			}
 		}
 		if end < 0 {
+			if comment != nil {
+				out.WriteString(text[start:i])
+				continue
+			}
 			out.WriteString(text[start:])
 			break
 		}
-		out.WriteByte(' ')
+		if comment != nil {
+			out.WriteByte('#')
+		} else {
+			out.WriteByte(' ')
+		}
 		i = end
 	}
 	return out.String()
