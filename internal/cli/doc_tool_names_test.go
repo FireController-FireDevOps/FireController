@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 // Skills and docs ship with the tree they describe, so every `fc` command and
@@ -35,10 +37,19 @@ var (
 
 // Identifiers shaped like tool names that are storage tables, not tools.
 var docToolNameExceptions = map[string]bool{
-	"inbox_messages":             true,
-	"tracking_item_history":      true,
-	"tracking_milestone_history": true,
-	"worker_retired":             true, // error code
+	"coordination_import_records":  true, // retained storage table
+	"coordination_import_messages": true,
+	"coordination_import_state":    true,
+	"coordination_import_batches":  true,
+	"tracking_items":               true,
+	"tracking_milestones":          true,
+	"tracking_item_links":          true,
+	"history_collection_seen":      true,
+	"inbox_messages":               true,
+	"tracking_item_history":        true,
+	"tracking_milestone_history":   true,
+	"worker_retired":               true, // error code
+	"feature_removed":              true, // error code
 }
 
 type docSpan struct {
@@ -199,7 +210,10 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 			}
 		}
 		if path != "" {
-			routes[path] = true
+			command, subcommand, _ := strings.Cut(path, " ")
+			if _, gone := removed.Command(command, subcommand); !gone {
+				routes[path] = true
+			}
 		}
 	}
 	for _, path := range paths {
@@ -350,6 +364,19 @@ func documentedCLIInvocation(args []string, routes map[string]bool) bool {
 	if !valid || len(remaining) == 0 {
 		return false
 	}
+	// RunContext refuses retired features before the compatibility parser;
+	// its retained fixtures may still parse complete old invocations.
+	words := remaining
+	if len(words) > 1 && (words[0] == "help" || words[0] == "--help" || words[0] == "-h") {
+		words = words[1:]
+	}
+	command, subcommand := words[0], ""
+	if len(words) > 1 {
+		subcommand = words[1]
+	}
+	if _, gone := removed.Command(command, subcommand); gone {
+		return false
+	}
 	// RunContext rejects profile options for the local version command even
 	// though parseInvocation recognizes that command's argument shape.
 	if remaining[0] == "version" && (options.hasProfile || options.hasProfilesFile) {
@@ -448,6 +475,9 @@ func unknownDocumentedMCPTool(span, name string, tools, prefixes, verbs map[stri
 	if docToolCall.MatchString(span) {
 		return !tools[name]
 	}
+	if _, gone := removed.Tool(name); gone && !docToolNameExceptions[name] {
+		return true
+	}
 	return unknownMCPTool(name, tools, prefixes, verbs)
 }
 
@@ -499,6 +529,36 @@ func oneToolWordTypo(left, right string) bool {
 	}
 	return left[i+1:] == right[i+1:] ||
 		(i+1 < len(left) && left[i] == right[i+1] && left[i+1] == right[i] && left[i+2:] == right[i+2:])
+}
+
+func TestDocumentedRetiredInvocationsAreUnavailable(t *testing.T) {
+	routes := cliCommandPaths(t)
+	for _, example := range []string{
+		"fc import state",
+		"fc --profile manager import state",
+		"fc import",
+		"fc import state --help",
+		"fc help import state",
+		"fc --help import state",
+		"fc -h import state",
+		"fc map import-preview --file /private/import.json",
+		"fc map import-apply --file FILE --key KEY",
+		"fc history collect --pull 4 --key k",
+		"fc items list",
+		"fc milestones --help",
+	} {
+		args, command, malformed := fcCommandArgs(example)
+		if !command || malformed {
+			t.Fatalf("bad test invocation %q", example)
+		}
+		var out, diag bytes.Buffer
+		if code := Run(args, nil, &out, &diag); code != ExitUsage || !strings.Contains(diag.String(), removed.Code) {
+			t.Fatalf("retired invocation %q: code=%d stdout=%q stderr=%q", example, code, out.String(), diag.String())
+		}
+		if documentedCLIInvocation(args, routes) {
+			t.Errorf("documented retired invocation %q was accepted", example)
+		}
+	}
 }
 
 func TestDocumentedCommandsAndToolsExist(t *testing.T) {

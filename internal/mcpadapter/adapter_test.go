@@ -223,6 +223,9 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected := map[string]bool{"context": true, "doctor": true, "workers_list": true, "jobs_list": true, "jobs_assigned": true, "job_read": true, "job_history": true, "inbox_list": true, "inbox_snapshot": true, "inbox_events": true, "inbox_thread": true, "jobs_create": true, "job_update": true, "inbox_send": true, "inbox_seen": true, "inbox_ack": true}
 			expected["wait_for_messages"] = true
 			expected["presentation_read"] = true
+			for _, name := range []string{"job_summary_read", "job_status_read", "map_editorial_read", "inbox_message_read", "inbox_delivery_read", "outbox_list"} {
+				expected[name] = true
+			}
 			for _, name := range []string{"map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history"} {
 				expected[name] = true
 			}
@@ -243,9 +246,6 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_queue_edit"] = true
 			for _, action := range []string{"add", "move", "remove", "restore", "reorder"} {
 				expected["review_queue_"+action] = true
-			}
-			for _, action := range []string{"enqueue", "read", "resume", "cancel", "pages", "capture_read"} {
-				expected["history_collection_"+action] = true
 			}
 			expected["review_hosted_unread_read"], expected["review_hosted_release"] = true, true
 			expected["review_operation_control"] = true
@@ -296,7 +296,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["worker_pause_replace"], writes["worker_role_replace"], writes["project_role_set"] = true, true, true
 			writes["worker_wake_location_claim"], writes["worker_wake_location_clear"] = true, true
 			writes["review_hosted_release"] = true
-			writes["history_collection_enqueue"], writes["history_collection_resume"], writes["history_collection_cancel"] = true, true, true
+
 			writes["note_create"], writes["note_update"] = true, true
 			writes["job_checklist_replace"] = true
 			writes["review_request"], writes["review_source_refresh"] = true, true
@@ -322,13 +322,13 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				if want := tool.Name != "health_test_push"; a.IdempotentHint != want {
 					t.Errorf("%s idempotentHint: want %v, got %v", tool.Name, want, a.IdempotentHint)
 				}
-				wantDestructive := tool.Name == "worker_wake_location_claim" || tool.Name == "worker_wake_location_clear" || tool.Name == "review_hosted_release" || tool.Name == "history_collection_cancel" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "worker_role_replace" || tool.Name == "project_role_set" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
+				wantDestructive := tool.Name == "worker_wake_location_claim" || tool.Name == "worker_wake_location_clear" || tool.Name == "review_hosted_release" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "worker_role_replace" || tool.Name == "project_role_set" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
 				if a.DestructiveHint == nil {
 					t.Errorf("%s destructiveHint: want %v, got nil", tool.Name, wantDestructive)
 				} else if *a.DestructiveHint != wantDestructive {
 					t.Errorf("%s destructiveHint: want %v, got %v", tool.Name, wantDestructive, *a.DestructiveHint)
 				}
-				wantOpen := tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "history_collection_enqueue" || tool.Name == "history_collection_resume" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
+				wantOpen := tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
 				if a.OpenWorldHint == nil {
 					t.Errorf("%s openWorldHint: want %v, got nil", tool.Name, wantOpen)
 				} else if *a.OpenWorldHint != wantOpen {
@@ -533,5 +533,30 @@ func TestRunUsesOnlySDKStdioProtocol(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("stdio session did not stop within bound")
+	}
+}
+
+func TestRetiredToolsRefuseLocallyAndAreNotAdvertised(t *testing.T) {
+	var calls atomic.Int64
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer s.Close()
+	c := localContext()
+	c.ServerURL = s.URL
+	path := profiles(t, map[string]profile.Context{"alpha": c}, "never-open-token")
+	cs := connect(t, adapter(t, path, "alpha"), "")
+	all, err := allDiscoveredTools(t, cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range all.Tools {
+		if strings.HasPrefix(tool.Name, "history_collection_") || strings.HasPrefix(tool.Name, "coordination_import_") || strings.HasPrefix(tool.Name, "map_import_") || strings.HasPrefix(tool.Name, "tracking_") || strings.HasPrefix(tool.Name, "item_") || strings.HasPrefix(tool.Name, "milestone_") {
+			t.Fatal("retired tool still advertised", tool.Name)
+		}
+	}
+	for _, name := range []string{"history_collection_enqueue", "history_collection_read", "history_collection_resume", "history_collection_cancel", "history_collection_pages", "history_collection_capture_read", "coordination_import_apply", "map_import_history", "tracking_batch", "item_list", "milestone_read"} {
+		errorResult(t, call(t, cs, name, json.RawMessage(`{"anything":1}`)), "feature_removed", path, "never-open-token")
+	}
+	if calls.Load() != 0 {
+		t.Fatal("retired tools called the service")
 	}
 }

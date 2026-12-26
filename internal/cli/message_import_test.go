@@ -10,9 +10,10 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
+	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
-func TestMessageImportCLIHistoricalPendingStateAndReplay(t *testing.T) {
+func TestRetainedImportedMessageCLIHistoricalPendingStateAndReplay(t *testing.T) {
 	f := setupServiceFixture(t)
 	project := f.project(t, "historical-messages")
 	sender := f.worker(t, project, "Sender")
@@ -33,29 +34,34 @@ func TestMessageImportCLIHistoricalPendingStateAndReplay(t *testing.T) {
 		{SourceKey: "root", SenderWorkerID: sender, RecipientWorkerID: recipient, Body: "  original pending message  ", CreatedAt: "2024-01-02T03:04:00+13:00"},
 	}}
 	raw, _ := json.Marshal(batch)
-	file := importCLIFile(t, raw)
+	binding, err := profile.LoadBinding(profiles, "sender")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, connectErr := client.New(t.Context(), binding)
+	if connectErr != nil {
+		t.Fatal(connectErr)
+	}
+	defer legacy.Close()
 	provider := f.resolverHit.Load()
 	var eventsBefore int
 	if e := f.store.DB().QueryRow(`SELECT count(*) FROM events`).Scan(&eventsBefore); e != nil {
 		t.Fatal(e)
 	}
-	code, out, stderr := mutationInvoke(t, profiles, "sender", "import", "preview", "--file", file)
-	var preview client.CoordinationImportPreview
-	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &preview) != nil || preview.Counts.Messages != 2 || preview.Counts.NewMessages != 2 || strings.Contains(out, batch.Messages[0].Body) {
-		t.Fatal("message-only preview failed", code, out, stderr)
+	preview, previewErr := legacy.PreviewCoordinationImport(t.Context(), raw)
+	if previewErr != nil || preview.Counts.Messages != 2 || preview.Counts.NewMessages != 2 {
+		t.Fatal("retained message-only fixture preview failed", previewErr)
 	}
-	args := []string{"import", "apply", "--file", file, "--preview", preview.PreviewSHA256, "--key", "historical-messages"}
-	code, out, stderr = mutationInvoke(t, profiles, "sender", args...)
-	var receipt client.CoordinationImportReceipt
-	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Counts.NewMessages != 2 || len(receipt.MessageMappings) != 2 || receipt.MessageMappings[0].SourceKey != "reply" || receipt.MessageMappings[0].ConversationID != receipt.MessageMappings[1].ConversationID {
-		t.Fatal("message import receipt lost graph", code, out, stderr)
+	receipt, applyErr := legacy.ApplyCoordinationImport(t.Context(), "historical-messages", preview.PreviewSHA256, raw)
+	if applyErr != nil || receipt.Counts.NewMessages != 2 || len(receipt.MessageMappings) != 2 || receipt.MessageMappings[0].SourceKey != "reply" || receipt.MessageMappings[0].ConversationID != receipt.MessageMappings[1].ConversationID {
+		t.Fatal("retained message fixture receipt lost graph", applyErr)
 	}
 	mapping := receipt.MessageMappings[1]
 	var seen, ack bool
 	if e := f.store.DB().QueryRow(`SELECT seen,acknowledged FROM inbox_recipient_state WHERE project_id=? AND message_id=?`, project, mapping.MessageID).Scan(&seen, &ack); e != nil || seen || ack {
 		t.Fatal("import silently handled pending message", e)
 	}
-	code, out, stderr = mutationInvoke(t, profiles, "recipient", "inbox", "list", "--unread", "--unacknowledged")
+	code, out, stderr := mutationInvoke(t, profiles, "recipient", "inbox", "list", "--unread", "--unacknowledged")
 	if code != 0 || stderr != "" || !strings.Contains(out, mapping.MessageID) || !strings.Contains(out, "original pending message") {
 		t.Fatal("imported pending message not discoverable", code, out, stderr)
 	}
@@ -73,9 +79,9 @@ func TestMessageImportCLIHistoricalPendingStateAndReplay(t *testing.T) {
 		t.Fatalf("unexpected import events: before=%d after=%d sends=%d imports=%d recipient resyncs=%d", eventsBefore, newEvents, sends, imports, resyncs)
 	}
 	mutationSuccess(t, profiles, "recipient", "inbox", "ack", mapping.MessageID, "--key", "handle-imported-pending")
-	code, out, stderr = mutationInvoke(t, profiles, "sender", args...)
-	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &receipt) != nil || receipt.Revision != 1 {
-		t.Fatal("exact replay failed", code, stderr)
+	replay, replayErr := legacy.ApplyCoordinationImport(t.Context(), "historical-messages", preview.PreviewSHA256, raw)
+	if replayErr != nil || replay.Revision != 1 {
+		t.Fatal("retained private fixture exact replay failed", replayErr)
 	}
 	if e := f.store.DB().QueryRow(`SELECT seen,acknowledged FROM inbox_recipient_state WHERE project_id=? AND message_id=?`, project, mapping.MessageID).Scan(&seen, &ack); e != nil || !seen || !ack {
 		t.Fatal("replay erased later handling", e)

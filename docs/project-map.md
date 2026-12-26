@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The API, typed client, CLI/MCP, read-only browser and backup integration are implemented. Focused checks, full validation at the recorded checkpoint and actual packaged CLI/MCP/browser checks passed. Earlier combined validation runs encountered review-engine setup deadlines and CI exposed a client timeout-classification defect. The timeout defect is fixed with direct regression proof; fixture failures now report their setup phase, without changed deadlines or assertions. A subsequent full check/build passed at the checkpoint below; the earlier failures remain recorded and their setup-time cause was not established. The inherited source/test inventory informs observable behavior; it does not require the old file layout or controller internals. Prepared historical map import remains a separate explicit preview/apply boundary under [onboarding](onboarding.md).
+The API, typed client, CLI/MCP, read-only browser and backup integration are implemented. Focused checks, full validation at the recorded checkpoint and actual packaged CLI/MCP/browser checks passed. Earlier combined validation runs encountered review-engine setup deadlines and CI exposed a client timeout-classification defect. The timeout defect is fixed with direct regression proof; fixture failures now report their setup phase, without changed deadlines or assertions. A subsequent full check/build passed at the checkpoint below; the earlier failures remain recorded and their setup-time cause was not established. The inherited source/test inventory informs observable behavior; it does not require the old file layout or controller internals. The [prepared historical map import](map-import.md) is retired; ordinary map entries and retained import provenance remain.
 
 The [historical proof record](records/project-map.md) is copied from broader develop documentation. It includes earlier checkpoints and work outside this slice, not proof of current installed behavior or complete feature coverage.
 
@@ -67,7 +67,7 @@ Prove scoped read/write authority and project isolation, strict bounded values, 
 
 ## Agent commands
 
-A bound profile supplies project/worker identity as usual. `fc map list` returns compact entries; select `read`, `history` or `revision` deliberately. `--kind workstream|return_point|section` and `--archived true|false` filter the list; explicit limit/cursor reads one page.
+A bound profile supplies project/worker identity as usual. `fc map list` returns compact entries; select `read`, `history` or `revision` deliberately. `--kind workstream|return_point|section` and `--archived true|false` filter the list; explicit limit/cursor reads one page. The distinct `fc map editorial [--limit N --cursor CURSOR]` and MCP `map_editorial_read` return complete active entries in position/ID order, default five and maximum ten, using only the editorial cursor; no automatic continuation, history, provider work or mutation.
 
 ```sh
 fc map create --file /private/workstream.json --key request-key

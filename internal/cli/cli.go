@@ -17,6 +17,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/buildinfo"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 )
 
 const (
@@ -47,6 +48,7 @@ type options struct {
 }
 
 type invocation struct {
+	argumentDiagnostic     *diagnostic
 	roles                  *rolesInvocation
 	roleRead               *string
 	search                 *client.SearchOptions
@@ -84,6 +86,7 @@ type invocation struct {
 	worker             string
 	status             string
 	unread             bool
+	newest             bool
 	unack              bool
 	attention          bool
 	assignments        bool
@@ -117,8 +120,25 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 // RunContext executes local commands without service I/O and service commands
 // under one five-second budget covering identity verification and the operation.
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
+	// Retired public operations refuse before credentials, file reads, or
+	// service access. The old parsing helpers remain for retained fixtures.
+	if _, words, valid := splitInvocationOptions(args); valid && len(words) != 0 {
+		if len(words) > 1 && (words[0] == "help" || words[0] == "--help" || words[0] == "-h") {
+			words = words[1:]
+		}
+		command, subcommand := words[0], ""
+		if len(words) > 1 {
+			subcommand = words[1]
+		}
+		if feature, gone := removed.Command(command, subcommand); gone {
+			return report(stderr, ExitUsage, removed.Code, feature.Message(), feature.Action())
+		}
+	}
 	call, ok := parseInvocation(args)
 	if !ok {
+		if call.argumentDiagnostic != nil {
+			return reportDetails(stderr, ExitUsage, *call.argumentDiagnostic)
+		}
 		if call.mutation != nil && call.mutation.argumentDiagnostic != nil {
 			return reportDetails(stderr, ExitUsage, *call.mutation.argumentDiagnostic)
 		}
@@ -381,6 +401,8 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		value, err = service.Jobs(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.JobFilter{WorkerID: binding.Context.WorkerID, Status: call.status})
 	case call.command == "jobs" && call.subcommand == "summary":
 		value, err = service.JobSummary(requestCtx, call.position[0])
+	case call.command == "jobs" && call.subcommand == "status":
+		value, err = service.JobStatus(requestCtx, call.position[0])
 	case call.command == "jobs" && call.subcommand == "read":
 		if call.includeBlockers {
 			value, err = service.JobWithBlockers(requestCtx, call.position[0])
@@ -403,13 +425,17 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		value, err = service.JobChecklist(requestCtx, call.position[0])
 	case call.command == "jobs" && call.subcommand == "checklist-history":
 		value, err = service.JobChecklistHistory(requestCtx, call.position[0], client.PageOptions{Limit: call.limit, Cursor: call.cursor})
+	case call.command == "inbox" && call.subcommand == "outbox":
+		value, err = service.Outbox(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack, Newest: call.newest})
+	case call.command == "inbox" && call.subcommand == "read":
+		value, err = service.Message(requestCtx, call.position[0])
 	case call.command == "inbox" && call.subcommand == "list":
-		value, err = service.Inbox(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack, Attention: call.attention}, call.worker)
+		value, err = service.Inbox(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack, Attention: call.attention, Newest: call.newest}, call.worker)
 	case call.command == "inbox" && call.subcommand == "snapshot":
 		if call.assignmentAfter != "" {
-			value, err = service.InboxSnapshotWithAssignmentRecovery(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack}, call.assignmentAfter)
+			value, err = service.InboxSnapshotWithAssignmentRecovery(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack, Newest: call.newest}, call.assignmentAfter)
 		} else {
-			value, err = service.InboxSnapshot(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack})
+			value, err = service.InboxSnapshot(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.InboxFilter{Unread: call.unread, Unacknowledged: call.unack, Newest: call.newest})
 		}
 	case call.command == "inbox" && call.subcommand == "wait":
 		if call.assignments {
@@ -795,10 +821,14 @@ func parseInvocation(args []string) (invocation, bool) {
 		allowed["--limit"], allowed["--cursor"], allowed["--worker"], allowed["--status"] = true, true, true, true
 	case "jobs assigned":
 		allowed["--limit"], allowed["--cursor"], allowed["--status"] = true, true, true
+	case "inbox outbox":
+		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"], allowed["--newest"] = true, true, true, true, true
 	case "inbox list":
+		allowed["--newest"] = true
 		allowed["--worker"], allowed["--attention"] = true, true
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
 	case "inbox snapshot":
+		allowed["--newest"] = true
 		allowed["--assignment-after"] = true
 		allowed["--limit"], allowed["--cursor"], allowed["--unread"], allowed["--unacknowledged"] = true, true, true, true
 	case "inbox events":
@@ -806,7 +836,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		allowed["--cursor"], allowed["--limit"], allowed["--wait-ms"] = true, true, true
 	case "jobs read":
 		allowed["--include-blockers"] = true
-	case "workers pause-state", "jobs primary", "jobs checklist", "jobs summary", "inbox delivery":
+	case "workers pause-state", "jobs primary", "jobs checklist", "jobs summary", "jobs status", "inbox read", "inbox delivery":
 	default:
 		return call, false
 	}
@@ -846,6 +876,11 @@ func parseInvocation(args []string) (invocation, bool) {
 				return call, false
 			}
 			call.attention = true
+		case "--newest":
+			if assigned {
+				return call, false
+			}
+			call.newest = true
 		case "--unread":
 			if assigned {
 				return call, false
@@ -919,7 +954,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		return call, false
 	}
 	expected := 0
-	if call.command == "jobs" && (call.subcommand == "read" || call.subcommand == "summary" || call.subcommand == "history" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "delivery") {
+	if call.command == "jobs" && (call.subcommand == "read" || call.subcommand == "status" || call.subcommand == "summary" || call.subcommand == "history" || call.subcommand == "progress-history" || call.subcommand == "checklist" || call.subcommand == "checklist-history") || call.command == "inbox" && (call.subcommand == "thread" || call.subcommand == "read" || call.subcommand == "delivery") {
 		expected = 1
 	}
 	if len(call.position) != expected {

@@ -83,6 +83,7 @@ func (f *fixture) mount() {
 	})))
 	jobs.Register(mux, f.store)
 	projectmap.Register(mux, f.store)
+	projectmap.RegisterRetainedImportFixture(mux, f.store)
 	f.mux = mux
 }
 func (f *fixture) call(method, path, token, key string, body any) *httptest.ResponseRecorder {

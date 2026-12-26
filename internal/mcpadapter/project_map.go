@@ -24,7 +24,7 @@ type projectMapToolCall struct {
 
 func projectMapTool(name string) bool {
 	switch name {
-	case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+	case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_editorial_read", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 		return true
 	}
 	return false
@@ -135,6 +135,8 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 	case "map_entry_history":
 		required = []string{"entry_id"}
 		allowed["limit"], allowed["cursor"] = true, true
+	case "map_editorial_read":
+		allowed["limit"], allowed["cursor"] = true, true
 	case "map_entry_list":
 		allowed["kind"], allowed["archived"], allowed["limit"], allowed["cursor"] = true, true, true, true
 	case "job_workstream_read":
@@ -176,6 +178,9 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 		return args, invalidArguments()
 	}
 	m := &projectMapToolCall{name: name, key: in.Key, page: client.PageOptions{Limit: 25}}
+	if name == "map_editorial_read" {
+		m.page.Limit = 5
+	}
 	args.projectMap = m
 	if _, ok := fields["entry_id"]; ok {
 		if !validID(in.EntryID) {
@@ -254,7 +259,7 @@ func projectMapArguments(name string, data json.RawMessage) (arguments, error) {
 	}
 	if in.Limit != nil {
 		limit, valid := exactProjectMapInteger(in.Limit, 100)
-		if !valid || limit < 1 {
+		if !valid || limit < 1 || name == "map_editorial_read" && limit > 10 {
 			return args, invalidArguments()
 		}
 		m.page.Limit = int(limit)
@@ -277,6 +282,8 @@ func executeProjectMapTool(ctx context.Context, c *client.Client, m *projectMapT
 		return c.ReplaceProjectMapEntry(ctx, m.key, m.id, client.ReplaceProjectMapEntryRequest{ExpectedRevision: m.revision, Entry: m.entry})
 	case "map_entry_read":
 		return c.ProjectMapEntry(ctx, m.id)
+	case "map_editorial_read":
+		return c.ProjectMapEditorial(ctx, m.page)
 	case "map_entry_list":
 		return c.ProjectMapEntries(ctx, m.page, m.filter)
 	case "map_entry_history":
@@ -317,6 +324,7 @@ func projectMapDefinitions() []definition {
 		{"map_entry_replace", "Replace the complete editable map entry using its expected revision; omitted optional fields clear/default. Carry the current position to preserve it. Keep every previously introduced phase ID, optionally archived. Does not change job status or provider state. Retain the exact key/request after uncertainty.", object(map[string]any{"idempotency_key": id, "entry_id": id, "expected_revision": revision, "entry": entry}, "idempotency_key", "entry_id", "expected_revision", "entry")},
 		{"map_entry_update", "Update only selected editable fields using the expected revision; omitted fields are preserved atomically. Explicit empty values clear where valid; kind is immutable, null is refused and phase arrays must retain every existing phase ID. No provider work or automatic publication. Retain exact key/request after uncertainty.", object(map[string]any{"idempotency_key": id, "entry_id": id, "expected_revision": revision, "changes": changes}, "idempotency_key", "entry_id", "expected_revision", "changes")},
 		{"map_entry_list", "Read one compact map-entry page, default 25 active entries. Optional exact kind/archived filters; no bodies, automatic pagination or provider reads.", object(pages(map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"workstream", "return_point", "section"}}, "archived": map[string]any{"type": "boolean"}}))},
+		{"map_editorial_read", "Read one complete active map entry page in position/ID order, default 5 maximum 10. Continue only its own cursor; no history, mutation or provider work.", object(map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 10}, "cursor": map[string]any{"type": "string", "minLength": 1, "maxLength": 4096}})},
 		{"map_entry_read", "Read one complete current map entry in the bound project.", object(map[string]any{"entry_id": id}, "entry_id")},
 		{"map_entry_history", "Read one newest-first compact map revision page, default 25; select full historical content explicitly.", object(pages(map[string]any{"entry_id": id}), "entry_id")},
 		{"map_entry_revision_read", "Read one full captured map revision with its actor and time.", object(map[string]any{"entry_id": id, "revision": map[string]any{"type": "integer", "minimum": 1}}, "entry_id", "revision")},

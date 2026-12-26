@@ -194,4 +194,4 @@ Use `workers retirement WORKER_ID` before `workers retire WORKER_ID --key KEY`. 
 
 ## Selected imports and local discovery checks
 
-Run `fc help` and `fc import help` before selecting an administrator's profile. These are local discovery operations. The [prepared coordination import](legacy-adoption.md) and [prepared map import](map-import.md) exercises use disposable local fixtures only. The focused tests cover guarded preview, exact-key recovery, wrong or stale requests, bounded source files and retained reads. Packaged smokes execute the already-built local binaries; they do not use a real provider or perform live imports.
+Run `fc help` and the selected operation’s local help before selecting an administrator’s profile. The [prepared review import](review-import.md) remains a guarded workflow. Prepared coordination and map imports and selected history collection are retired; retained records remain covered by backup validation.

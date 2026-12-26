@@ -36,9 +36,7 @@ func managementWireCases(t *testing.T) []managementWireCase {
 	apply := func(doc json.RawMessage) map[string]any {
 		return map[string]any{"document": doc, "preview_sha256": hash, "idempotency_key": "chosen"}
 	}
-	id := "history_collection_" + strings.Repeat("b", 32)
-	page := "history_page_" + strings.Repeat("c", 32)
-	change := map[string]any{"collection_id": id, "expected_revision": 2, "idempotency_key": "chosen"}
+
 	attempt := "review_attempt_" + strings.Repeat("d", 32)
 	operation := "review_operation_" + strings.Repeat("e", 32)
 	return []managementWireCase{
@@ -48,12 +46,7 @@ func managementWireCases(t *testing.T) []managementWireCase {
 		{"publication_preview", "POST", "publication/preview", preview(pub), false}, {"publication_apply", "PUT", "publication", apply(pub), true}, {"publication_unpublish", "POST", "publication/unpublish", map[string]any{"expected_revision": 0, "idempotency_key": "chosen"}, true},
 		{"review_import_preview", "POST", "reviews/import/preview", preview(imported), false}, {"review_import_apply", "POST", "reviews/import/apply", apply(imported), true},
 		{"review_transfer_preview", "POST", "reviews/transfer/preview", preview(transferred), false}, {"review_transfer_apply", "POST", "reviews/transfer/apply", apply(transferred), true},
-		{"history_collection_enqueue", "POST", "history/collections", map[string]any{"pull_numbers": []int{2}, "idempotency_key": "chosen"}, true},
-		{"history_collection_read", "GET", "history/collections/" + id, map[string]any{"collection_id": id}, false},
-		{"history_collection_resume", "POST", "history/collections/" + id + "/resume", change, true},
-		{"history_collection_cancel", "POST", "history/collections/" + id + "/cancel", change, true},
-		{"history_collection_pages", "GET", "history/collections/" + id + "/pages", map[string]any{"collection_id": id}, false},
-		{"history_collection_capture_read", "GET", "history/collections/" + id + "/pages/" + page, map[string]any{"collection_id": id, "page_id": page}, false},
+
 		{"review_hosted_unread_read", "GET", "reviews/attempts/" + attempt + "/unread-comments", map[string]any{"attempt_id": attempt}, false},
 		{"review_hosted_release", "POST", "reviews/attempts/" + attempt + "/unread-release", map[string]any{"attempt_id": attempt, "expected_revision": 3, "operation_id": operation, "reason": "Recorded findings in retained evidence", "idempotency_key": "chosen"}, true},
 	}
