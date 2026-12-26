@@ -46,4 +46,13 @@ func TestRetainedWorkerLanesUseSeparateSelectedOccurrences(t *testing.T) {
 	if retainedLaneTitlesFit(lanes, []Card{first, third}) {
 		t.Fatal("one selected occurrence cannot populate two worker lanes")
 	}
+	first.Status, second.Status = "active", "blocked"
+	lanes[0].Status, lanes[1].Status = "active", "active"
+	if retainedLaneTitlesFit(lanes, []Card{first, second, third}) {
+		t.Fatal("two active headlines claimed one active job")
+	}
+	lanes[1].Status = "blocked"
+	if !retainedLaneTitlesFit(lanes, []Card{first, second, third}) {
+		t.Fatal("separate active and blocked jobs should fit")
+	}
 }

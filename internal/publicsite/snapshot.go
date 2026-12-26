@@ -43,11 +43,21 @@ func orderedLaneSubsequence(lane WorkerLane, enrolled []Card) bool {
 // Historical snapshots omit the worker IDs of selected progress cards. Each
 // selected occurrence still belongs to at most one linked worker lane.
 func retainedLaneTitlesFit(lanes []WorkerLane, enrolled []Card) bool {
+	type headline struct{ title, status string }
 	remaining := make(map[string]int, len(enrolled))
+	heads := make(map[headline]int, len(enrolled))
 	for _, card := range enrolled {
 		remaining[card.Title]++
+		heads[headline{card.Title, card.Status}]++
 	}
 	for _, lane := range lanes {
+		if len(lane.Milestones) != 0 {
+			key := headline{lane.Milestones[0], lane.Status}
+			if heads[key] == 0 {
+				return false
+			}
+			heads[key]--
+		}
 		for _, title := range lane.Milestones {
 			if remaining[title] == 0 {
 				return false
