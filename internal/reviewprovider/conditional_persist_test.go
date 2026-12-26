@@ -78,7 +78,7 @@ func TestConditionalSnapshotRestoresOnlyForTheSameCredential(t *testing.T) {
 	}
 }
 
-func TestConditionalSnapshotV2ExactByteRoundTrip(t *testing.T) {
+func TestConditionalSnapshotV3ExactByteRoundTrip(t *testing.T) {
 	entry := conditionalSnapshotEntry{
 		Key:     "https://api.github.com/repos/owner/repo/issues/1/comments?",
 		ETag:    "\"opaque\xff\"",
@@ -105,20 +105,27 @@ func TestConditionalSnapshotRejectsForgedCountsAndLegacy(t *testing.T) {
 		out = binary.LittleEndian.AppendUint32(out, uint32(len(frame)))
 		return append(out, frame...)
 	}
-	hugeCount := append([]byte(nil), frame...)
+	payload := frame[:len(frame)-4]
+	checksum := func(data []byte) []byte {
+		return binary.LittleEndian.AppendUint32(data, crc32.ChecksumIEEE(data))
+	}
+	hugeCount := append([]byte(nil), payload...)
 	binary.LittleEndian.PutUint32(hugeCount[len(hugeCount)-4:], ^uint32(0))
 	// A single actual header name followed by a forged huge value count.
-	hugeValues := append([]byte(nil), frame...)
+	hugeValues := append([]byte(nil), payload...)
 	binary.LittleEndian.PutUint32(hugeValues[len(hugeValues)-4:], 1)
 	hugeValues = snapshotAppendBytes(hugeValues, []byte("X-Name"))
 	hugeValues = binary.LittleEndian.AppendUint32(hugeValues, ^uint32(0))
 	// A huge key length at the first variable-length field.
-	hugeField := append([]byte(nil), frame...)
+	hugeField := append([]byte(nil), payload...)
 	binary.LittleEndian.PutUint32(hugeField[17:], ^uint32(0))
 	legacy := new(bytes.Buffer)
 	if err := gob.NewEncoder(legacy).Encode(conditionalSnapshot{Version: 1, Credential: strings.Repeat("a", 64)}); err != nil {
 		t.Fatal(err)
 	}
+	old := []byte("FCCACHE\x02" + strings.Repeat("a", 64))
+	old = binary.LittleEndian.AppendUint32(old, uint32(len(payload)))
+	old = append(old, payload...)
 	tooMany := append([]byte(nil), header...)
 	for range conditionalMaxEntries + 1 {
 		tooMany = binary.LittleEndian.AppendUint32(tooMany, uint32(len(frame)))
@@ -128,15 +135,16 @@ func TestConditionalSnapshotRejectsForgedCountsAndLegacy(t *testing.T) {
 		name string
 		data []byte
 	}{
-		{"header_count", record(hugeCount)},
-		{"header_value_count", record(hugeValues)},
-		{"field_length", record(hugeField)},
+		{"header_count", record(checksum(hugeCount))},
+		{"header_value_count", record(checksum(hugeValues))},
+		{"field_length", record(checksum(hugeField))},
 		{"frame_size", binary.LittleEndian.AppendUint32(append([]byte(nil), header...), ^uint32(0))},
 		{"truncated_frame", binary.LittleEndian.AppendUint32(append([]byte(nil), header...), conditionalSnapshotMaxBytes/2)},
 		{"trailing_byte", append(record(frame), 1)},
-		{"trailing_inside_frame", record(append(append([]byte(nil), frame...), 1))},
+		{"trailing_inside_frame", record(checksum(append(append([]byte(nil), payload...), 1)))},
 		{"too_many_entries", tooMany},
 		{"legacy_gob", legacy.Bytes()},
+		{"legacy_v2_body_checksum", old},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, entries, err := readConditionalSnapshot(bytes.NewReader(tc.data))
@@ -243,6 +251,10 @@ func TestConditionalSnapshotCorruptedExpandedSizeForcesFreshRead(t *testing.T) {
 			// the serialized compressed body and its CRC stay untouched.
 			offset := len(conditionalSnapshotMagic) + 64 + 4 + 1 + 8
 			binary.LittleEndian.PutUint32(data[offset:], uint32(original.expandedSize+tc.delta))
+			// Independently exercise bounded expansion validation: the frame
+			// checksum is valid but ExpandedSize disagrees with the stream.
+			frameStart := len(conditionalSnapshotMagic) + 64 + 4
+			binary.LittleEndian.PutUint32(data[len(data)-4:], crc32.ChecksumIEEE(data[frameStart:len(data)-4]))
 			if err := os.WriteFile(path, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -259,6 +271,82 @@ func TestConditionalSnapshotCorruptedExpandedSizeForcesFreshRead(t *testing.T) {
 			read(g)
 			if full.Load() != int32(1-tc.wantLoaded) || conditional.Load() != int32(1+tc.wantLoaded) {
 				t.Fatal("healthy revalidation was not restored", full.Load(), conditional.Load())
+			}
+		})
+	}
+}
+
+func TestConditionalSnapshotCorruptMetadataForcesFreshRead(t *testing.T) {
+	var conditional, full atomic.Int32
+	body := []byte("[]")
+	link := "<https://api.github.com/user?page=2>; rel=\"next\""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") == "\"v1\"" {
+			conditional.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		full.Add(1)
+		w.Header().Set("ETag", "\"v1\"")
+		w.Header().Set("Link", link)
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "cache")
+	first := testGitHub(server, "secret")
+	first.LoadConditional(path)
+	read := func(g *GitHub) {
+		t.Helper()
+		data, headers, status, err := g.requestBytes(t.Context(), http.MethodGet, "/user", nil, nil)
+		if err != nil || status != http.StatusOK || !bytes.Equal(data, body) || headers.Get("Link") != link {
+			t.Fatal("provider read changed retained response", status, err, headers)
+		}
+	}
+	read(first)
+	if err := first.SaveConditional(); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frameStart := len(conditionalSnapshotMagic) + 64 + 4
+	replace := func(data []byte, from, to string) {
+		t.Helper()
+		i := bytes.Index(data[frameStart:], []byte(from))
+		if i < 0 || len(from) != len(to) {
+			t.Fatal("fixture metadata not present", from)
+		}
+		copy(data[frameStart+i:], to)
+	}
+	for _, tc := range []struct {
+		name       string
+		change     func([]byte)
+		wantLoaded int
+	}{
+		{"healthy", func([]byte) {}, 1},
+		{"terminal flag", func(data []byte) { data[frameStart] ^= 2 }, 0},
+		{"link", func(data []byte) { replace(data, "rel=\"next\"", "rel=\"last\"") }, 0},
+		{"etag", func(data []byte) { replace(data, "\"v1\"", "\"v2\"") }, 0},
+		{"key", func(data []byte) { replace(data, server.URL+"/user?", server.URL+"/vser?") }, 0},
+		{"used", func(data []byte) { data[frameStart+1] ^= 1 }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := append([]byte(nil), valid...)
+			tc.change(data)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			full.Store(0)
+			conditional.Store(0)
+			g := testGitHub(server, "secret")
+			if got := g.LoadConditional(path); got != tc.wantLoaded {
+				t.Fatal("restored damaged metadata", got)
+			}
+			read(g)
+			read(g)
+			if full.Load() != int32(1-tc.wantLoaded) || conditional.Load() != int32(1+tc.wantLoaded) {
+				t.Fatal("wrong provider path", full.Load(), conditional.Load())
 			}
 		})
 	}

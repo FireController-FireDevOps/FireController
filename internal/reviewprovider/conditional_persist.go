@@ -22,8 +22,8 @@ import (
 // snapshot only restores what a matching 304 may later confirm; it is never an
 // authority on its own and is not part of the backup inventory. Any doubt about
 // the file (version, credential, size, checksum) starts the cache empty.
-const conditionalSnapshotVersion = 2
-const conditionalSnapshotMagic = "FCCACHE\x02"
+const conditionalSnapshotVersion = 3
+const conditionalSnapshotMagic = "FCCACHE\x03"
 
 // Bounded above the in-memory byte cap plus per-entry framing.
 const conditionalSnapshotMaxBytes = conditionalMaxBytes + conditionalMaxEntries*4096
@@ -35,8 +35,9 @@ const conditionalSnapshotMaxBytes = conditionalMaxBytes + conditionalMaxEntries*
 const conditionalSnapshotMaxEntryHeaderSlots = 4096
 const conditionalSnapshotMaxHeaderSlots = conditionalMaxEntries * 128
 
-// v2 uses a fixed magic and a credential digest, followed by length-framed
-// entries. Lengths/counts are checked against actual frame bytes before
+// v3 uses a fixed magic and a credential digest, followed by length-framed
+// entries with a checksum covering the entire encoded entry, not just its body.
+// Lengths/counts are checked against actual frame bytes before
 // decoding: an untrusted gob map count could allocate before validation.
 // Old formats are derived cache misses, never passed to a legacy decoder.
 type conditionalSnapshot struct {
@@ -126,7 +127,7 @@ func encodeConditionalSnapshotEntry(entry conditionalSnapshotEntry) []byte {
 			frame = snapshotAppendBytes(frame, []byte(value))
 		}
 	}
-	return frame
+	return binary.LittleEndian.AppendUint32(frame, crc32.ChecksumIEEE(frame))
 }
 
 func snapshotReadBytes(reader *bytes.Reader, limit int) ([]byte, bool) {
@@ -141,7 +142,16 @@ func snapshotReadBytes(reader *bytes.Reader, limit int) ([]byte, bool) {
 
 func decodeConditionalSnapshotEntry(frame []byte, headerSlots *int) (conditionalSnapshotEntry, bool) {
 	var entry conditionalSnapshotEntry
-	reader := bytes.NewReader(frame)
+	// The checksum detects accidental file corruption, including pagination
+	// metadata and validators, before any field can affect cache admission.
+	if len(frame) < 4 {
+		return entry, false
+	}
+	payload := frame[:len(frame)-4]
+	if crc32.ChecksumIEEE(payload) != binary.LittleEndian.Uint32(frame[len(payload):]) {
+		return entry, false
+	}
+	reader := bytes.NewReader(payload)
 	flags, err := reader.ReadByte()
 	var expanded uint32
 	if err != nil || flags&^3 != 0 || binary.Read(reader, binary.LittleEndian, &entry.Used) != nil ||

@@ -162,3 +162,64 @@ func TestInitialAuthorityReuseCannotMaskCanceledCapacityObservation(t *testing.T
 		t.Fatalf("live cache lost: %+v %v calls=%d", got, err, calls.Load())
 	}
 }
+
+// A second cohort can intentionally reuse the first cohort's recent initial
+// authority, but neither sequential nor prepared members may publish green
+// after a new security requirement appears. Both final live reads must refuse.
+func TestInitialAuthorityReuseAcrossCohortsRejectsNewSecurityRequirement(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		t.Run(map[bool]string{false: "sequential", true: "prepared"}[prepared], func(t *testing.T) {
+			var expanded atomic.Bool
+			var protection atomic.Int64
+			g, targets, _ := fullCountCohortFixtureHook(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/repos/owner/repo/branches/main/protection" {
+					return false
+				}
+				protection.Add(1)
+				checks := []map[string]any{{"context": "build", "app_id": 10}}
+				if expanded.Load() {
+					checks = append(checks, map[string]any{"context": "security", "app_id": 10})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"required_status_checks": map[string]any{"strict": true, "contexts": []string{}, "checks": checks}})
+				return true
+			})
+			g.authorityReuse = initialAuthorityReuse
+			first, err := g.NewCIGateCohort(t.Context(), targets, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer first.Close()
+			for _, target := range targets {
+				o, err := first.ObserveCIGate(t.Context(), target, "main")
+				if err != nil || o.State != "satisfied" {
+					t.Fatalf("first cohort green: %+v %v", o, err)
+				}
+			}
+			first.Close()
+			before := protection.Load()
+			if before != 3 {
+				t.Fatalf("first cohort protection reads=%d want 3", before)
+			}
+			expanded.Store(true)
+			second, err := g.NewCIGateCohort(t.Context(), targets, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer second.Close()
+			if prepared {
+				if err = second.PrepareBatched(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, target := range targets {
+				o, err := second.ObserveCIGate(t.Context(), target, "main")
+				if err != nil || o.State != "unproven" || o.Reason != "ci_observation_changed" || o.Assessment.State != "satisfied" || !slices.Equal(o.Authority.Checks, []RequiredCheck{{Context: "build", AppID: 10}}) {
+					t.Fatalf("cached provisional build credited: %+v %v", o, err)
+				}
+			}
+			if got := protection.Load() - before; got != 2 {
+				t.Fatalf("second cohort live protection reads=%d want 2, initial read must be reused", got)
+			}
+		})
+	}
+}
