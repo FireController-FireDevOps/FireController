@@ -223,3 +223,179 @@ func TestInitialAuthorityReuseAcrossCohortsRejectsNewSecurityRequirement(t *test
 		})
 	}
 }
+
+func TestAssessRequiredCICachedAuthorityRechecksOnlyTerminalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, authorityChange, want, reason string
+		warm                                        bool
+		wantReads                                   int
+	}{
+		{"removed", "failure", "removed", "unproven", "ci_observation_changed", true, 1},
+		{"unchanged", "failure", "", "failed", "ci_required_checks_failed", true, 1},
+		{"unavailable", "failure", "unavailable", "unproven", "ci_observation_changed", true, 1},
+		{"canceled", "failure", "canceled", "unproven", "ci_observation_changed", true, 1},
+		{"fresh-failed", "failure", "", "failed", "ci_required_checks_failed", false, 1},
+		{"cached-pending", "pending", "", "pending", "ci_required_checks_pending", true, 0},
+		{"cached-unproven", "success", "", "unproven", "ci_required_checks_unproven", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const protection = "/repos/owner/repo/branches/main/protection"
+			const statuses = "/repos/owner/repo/commits/" + candidateMerge + "/statuses"
+			f := &ciObservationFixture{t: t, counts: map[string]int{}}
+			if tc.name == "cached-unproven" {
+				// A valid status and wrong-app check cannot establish required App origin.
+				f.mode = "wrong_app"
+			}
+			var change atomic.Bool
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == protection && change.Load() && tc.authorityChange != "" {
+					rec := httptest.NewRecorder()
+					f.serve(rec, r)
+					if rec.Code != http.StatusOK {
+						t.Error("unexpected fixture response", rec.Code)
+					}
+					switch tc.authorityChange {
+					case "removed":
+						_, _ = w.Write([]byte(`{"required_status_checks":null}`))
+					case "unavailable":
+						http.Error(w, "private provider failure", 503)
+					case "canceled":
+						cancel()
+						<-r.Context().Done()
+					}
+					return
+				}
+				if r.URL.Path == statuses {
+					rec := httptest.NewRecorder()
+					f.serve(rec, r)
+					if rec.Code != http.StatusOK {
+						t.Error("unexpected fixture status", rec.Code)
+					}
+					status := ciStatusFixture(61)
+					status["context"], status["state"] = "build", tc.status
+					_ = json.NewEncoder(w).Encode([]map[string]any{status})
+					return
+				}
+				f.serve(w, r)
+			}))
+			defer server.Close()
+			g := testGitHub(server, "synthetic-ci-observation-token")
+			f.g = g
+			g.authorityReuse = initialAuthorityReuse
+			if tc.warm {
+				a, err := g.RequiredCheckAuthority(t.Context(), "owner/repo", "main")
+				if err != nil || a.State != "complete" || len(a.Checks) != 1 {
+					t.Fatalf("warming authority: %+v %v", a, err)
+				}
+			}
+			_, before := f.snapshot()
+			change.Store(true)
+			o, err := g.ObserveCIGate(ctx, ciObservationTarget(), "main")
+			if o.State != tc.want || o.Reason != tc.reason {
+				t.Fatalf("observation %+v error %v", o, err)
+			}
+			switch tc.authorityChange {
+			case "unavailable":
+				if !hasCode(err, "provider_unavailable") {
+					t.Fatalf("authority read failure lost: %v", err)
+				}
+			case "canceled":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("authority cancellation lost: %v", err)
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, after := f.snapshot()
+			if got := after[protection] - before[protection]; got != tc.wantReads {
+				t.Fatalf("protection reads=%d want %d", got, tc.wantReads)
+			}
+			if tc.warm && tc.status == "failure" && o.Assessment.State != "failed" {
+				t.Fatal("original failed evidence was overwritten")
+			}
+			if tc.authorityChange == "removed" {
+				// The successful live bracket updated the cache. The next
+				// observation recognizes no requirements without fake CI facts.
+				o, err = g.ObserveCIGate(t.Context(), ciObservationTarget(), "main")
+				if err != nil || o.State != "not_required" || o.Results != nil || len(o.Authority.Checks) != 0 {
+					t.Fatalf("removed checks not reflected: %+v %v", o, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAssessRequiredCICohortRechecksEarlierAuthorityOnFailure(t *testing.T) {
+	for _, prepared := range []bool{false, true} {
+		for _, warm := range []bool{false, true} {
+			for _, removed := range []bool{false, true} {
+				t.Run(fmt.Sprintf("prepared=%t/warm=%t/removed=%t", prepared, warm, removed), func(t *testing.T) {
+					var protection atomic.Int64
+					g, targets, _ := fullCountCohortFixtureHook(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+						switch r.URL.Path {
+						case "/repos/owner/repo/branches/main/protection":
+							// The first live authority is genuine and the sole
+							// requirement can be removed while readers share it.
+							if protection.Add(1) > 1 && removed {
+								_, _ = w.Write([]byte(`{"required_status_checks":null}`))
+							} else {
+								_, _ = w.Write([]byte(`{"required_status_checks":{"strict":true,"contexts":[],"checks":[{"context":"build","app_id":10}]}}`))
+							}
+							return true
+						case "/repos/owner/repo/commits/" + candidateMerge + "/statuses":
+							status := ciStatusFixture(61)
+							status["context"], status["state"] = "build", "failure"
+							_ = json.NewEncoder(w).Encode([]map[string]any{status})
+							return true
+						}
+						return false
+					})
+					g.authorityReuse = initialAuthorityReuse
+					if warm {
+						a, err := g.RequiredCheckAuthority(t.Context(), targets[0].Repository, "main")
+						if err != nil || a.State != "complete" || len(a.Checks) != 1 {
+							t.Fatal("failed to warm exact initial authority", a, err)
+						}
+					}
+					before := protection.Load()
+					c, err := g.NewCIGateCohort(t.Context(), targets, "main")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer c.Close()
+					if prepared {
+						if err = c.PrepareBatched(t.Context()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					for i, target := range targets {
+						reads := protection.Load()
+						o, err := c.ObserveCIGate(t.Context(), target, "main")
+						want := "failed"
+						if removed && (warm || i > 0) {
+							want = "unproven"
+						}
+						if err != nil || o.State != want || o.Assessment.State != "failed" || want == "unproven" && o.Reason != "ci_observation_changed" {
+							t.Fatalf("member %d: wanted %s from failed facts, got %+v %v", i, want, o, err)
+						}
+						if prepared && protection.Load() != reads {
+							t.Fatal("prepared result consumption repeated the authority read")
+						}
+						if !prepared && protection.Load()-reads != 1 {
+							t.Fatal("sequential member must perform exactly one initial or recheck read", protection.Load()-reads)
+						}
+					}
+					// Cold first member reads live once; later shared member
+					// rechecks once. Warm cache needs each member's recheck.
+					if got := protection.Load() - before; got != 2 {
+						t.Fatalf("authority reads=%d want 2", got)
+					}
+				})
+			}
+		}
+	}
+}

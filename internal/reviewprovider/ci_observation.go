@@ -67,7 +67,13 @@ func (g *GitHub) observeCI(ctx context.Context, target CITarget, gateRef string)
 	return g.observeCIWithInitialAuthority(ctx, target, gateRef, nil, time.Time{})
 }
 
-func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITarget, gateRef string, initial *RequiredCheckAuthority, started time.Time) (out CIObservation, err error) {
+func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITarget, gateRef string, initial *RequiredCheckAuthority, started time.Time) (CIObservation, error) {
+	return g.observeCIWithAuthorityReuse(ctx, target, gateRef, initial, started, false)
+}
+
+// An explicit earlier cohort authority must carry its own reuse flag. Named
+// watches supply a fresh initial read and retain their independent brackets.
+func (g *GitHub) observeCIWithAuthorityReuse(ctx context.Context, target CITarget, gateRef string, initial *RequiredCheckAuthority, started time.Time, reusedAuthority bool) (out CIObservation, err error) {
 	if ctx == nil || !validRepositorySelector(target.Repository) || target.RepositoryID <= 0 || !validPullNumber(target.PullNumber) || !lowerCISHA(target.HeadSHA) || !lowerCISHA(target.BaseSHA) || !validRequiredBranch(target.BaseRef) || !validRequiredBranch(gateRef) {
 		return CIObservation{}, invalidSelector()
 	}
@@ -76,17 +82,22 @@ func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITar
 		out.StartedAt = started
 	}
 	stage := "authority"
+	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
+	defer cancel()
 	defer func() {
 		out.ObservedAt = time.Now().UTC()
-		recordCIRead(target, stage, err, out.ObservedAt)
+		// The observation may return an explanatory nil-error result after
+		// cancellation. Only a completed read clears a fault streak. Check
+		// before our own deferred cancel; preserve classified provider faults.
+		if err != nil || ctx.Err() == nil {
+			recordCIRead(target, stage, err, out.ObservedAt)
+		}
 		if err != nil {
 			err = &ciCollectionError{stage: stage, cause: err}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
-	defer cancel()
 	if initial == nil {
-		out.Authority, err = g.initialRequiredCheckAuthority(ctx, target.Repository, gateRef)
+		out.Authority, err, reusedAuthority = g.initialRequiredCheckAuthorityWithReuse(ctx, target.Repository, gateRef)
 	} else {
 		out.Authority = *initial
 		out.Authority.Checks = slices.Clone(initial.Checks)
@@ -125,8 +136,30 @@ func (g *GitHub) observeCIWithInitialAuthority(ctx context.Context, target CITar
 	if err = g.collectCIBody(ctx, candidate, &out, &stage); err != nil {
 		return out, err
 	}
+	if reusedAuthority && out.State == "failed" {
+		err = g.recheckFailedAuthority(ctx, gateRef, &out, &stage)
+		return out, err
+	}
 	err = g.finishCIProof(ctx, gateRef, candidate, nil, &out, &stage)
 	return out, err
+}
+
+// A cached or earlier shared requirement could have been removed since it
+// was read. Retain the provisional assessment but do not emit a terminal
+// failure until the branch's independent authority read still matches.
+func (g *GitHub) recheckFailedAuthority(ctx context.Context, gateRef string, out *CIObservation, stage *string) error {
+	failedReason := out.Reason
+	out.State, out.Reason = "unproven", "ci_observation_changed"
+	*stage = "authority_recheck"
+	authority, err := g.RequiredCheckAuthority(ctx, out.Target.Repository, gateRef)
+	if err != nil || !sameCIAuthority(out.Authority, authority) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return providerTransportError(ctx, nil, false)
+	}
+	out.State, out.Reason = "failed", failedReason
+	return nil
 }
 
 // NonstrictHeadCICandidate permits only head CI under complete non-strict

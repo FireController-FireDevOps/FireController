@@ -13,6 +13,8 @@ import (
 type ciCandidateCohortResult struct {
 	Candidate CICandidate
 	Err       error
+	// The member produced a reader fault before account-stop cancellation.
+	faultBeforeStop bool
 }
 
 func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, commits []map[string]githubCIMerge) ([]ciCandidateCohortResult, error) {
@@ -37,7 +39,13 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 	for i, t := range targets {
 		states[i] = newCICandidatePhases(t.Repository, t.RepositoryID, t.PullNumber, t.HeadSHA)
 	}
+	faultsBeforeStop := make(map[*ciCandidatePhases]bool)
 	stampDone := func(s *ciCandidatePhases) {
+		// Preserve the originating member's completed reader fault before
+		// account-stop cancellation. Never attribute cancellation to a peer.
+		if ctx.Err() == nil && GitHubBackoffEligible(s.err) && ciReadFaultCause("candidate", s.err) != "" {
+			faultsBeforeStop[s] = true
+		}
 		noteCIBatchFailure(ctx, s.err)
 		if s.phase == ciCandidateDone && s.result.ObservedAt.IsZero() {
 			s.result.ObservedAt = time.Now().UTC()
@@ -140,7 +148,7 @@ func (g *GitHub) pullCICandidateCohort(ctx context.Context, targets []CITarget, 
 	}
 	out := make([]ciCandidateCohortResult, len(states))
 	for i, s := range states {
-		out[i] = ciCandidateCohortResult{Candidate: s.result, Err: s.err}
+		out[i] = ciCandidateCohortResult{Candidate: s.result, Err: s.err, faultBeforeStop: faultsBeforeStop[s]}
 	}
 	return out, nil
 }

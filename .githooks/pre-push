@@ -37,7 +37,9 @@ check_isolated_commit() (
         unset $git_env
         export GIT_NO_REPLACE_OBJECTS=1
         cd "$checkout" || exit 1
-        git read-tree --reset -u "$commit" || exit 1
+        # Worktree creation can inherit sparse checkout settings. Format the
+        # complete committed tree, without changing any caller configuration.
+        git read-tree --reset -u --no-sparse-checkout "$commit" || exit 1
         [[ "$(git rev-parse HEAD)" == "$commit" ]] || exit 1
         # The committed formatting configuration stays in the private tree.
         # Reuse already installed local formatter executables, as the normal

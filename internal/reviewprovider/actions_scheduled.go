@@ -87,8 +87,8 @@ func (g *GitHub) workflowRuns(ctx context.Context, repository, path string, repo
 
 // ScheduledRuns reads the newest scheduled runs on one branch; empty results
 // require an additional independent immutable repository identity read.
-// GitHub starts schedules only on the default branch, so any other branch
-// answers an empty complete page.
+// GitHub starts schedules only on the default branch at the time of the run.
+// A former default branch may still have historical scheduled runs.
 // https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository
 func (g *GitHub) ScheduledRuns(ctx context.Context, repository string, repositoryID int64, branch string) (ScheduledRunPage, error) {
 	if !validRepositorySelector(repository) || repositoryID <= 0 || !gitref.ValidBranchName(branch) {

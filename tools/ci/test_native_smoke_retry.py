@@ -13,8 +13,8 @@ spec.loader.exec_module(retry)
 RUN = {'event': 'pull_request', 'status': 'completed', 'conclusion': 'failure', 'run_attempt': 1}
 
 
-def job(name, conclusion='success', runner='GitHub Actions 1', steps=True):
-    return {'name': name, 'status': 'completed', 'conclusion': conclusion, 'runner_name': runner,
+def job(name, conclusion='success', runner='GitHub Actions 1', steps=True, *, status='completed'):
+    return {'name': name, 'status': status, 'conclusion': conclusion, 'runner_name': runner,
             'runner_id': 7 if runner else None, 'steps': [{'name': 'Set up job'}] if steps else []}
 
 
@@ -33,7 +33,7 @@ def current():
 
 class OnlyMacosLostTest(unittest.TestCase):
     def test_lost_mac_with_green_windows_holds_nothing_up(self):
-        self.assertTrue(retry.only_macos_lost(jobs(no_runner(), job('validate', 'in_progress'))))
+        self.assertTrue(retry.only_macos_lost(jobs(no_runner(), job('validate', None, status='in_progress'))))
 
     def test_nothing_lost_is_not_a_lost_mac(self):
         self.assertFalse(retry.only_macos_lost(jobs(job('Native smoke (macos-latest)'))))
@@ -149,6 +149,18 @@ class CurrentAttemptTest(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     retry.is_current(self.REPO, run)
 
+    def test_push_branch_ref_preserves_slashes_and_encodes_reserved_characters(self):
+        for branch, endpoint in (
+            ("claude/batch-test-build#1", "claude/batch-test-build%231"),
+            ("claude/batch-test-build%23", "claude/batch-test-build%2523"),
+            ("claude/batch-test-build+1", "claude/batch-test-build%2B1"),
+        ):
+            with self.subTest(branch=branch):
+                run = dict(self.run, event="push", head_branch=branch)
+                with patch.object(retry, "gh", return_value={"object": {"sha": self.HEAD}}) as provider:
+                    self.assertTrue(retry.is_current(self.REPO, run))
+                    provider.assert_called_once_with(f"repos/fixture/repo/git/ref/heads/{endpoint}")
+
     def test_same_head_retarget_or_changed_base_is_not_current(self):
         with patch.object(retry, "gh", return_value=self.pull) as provider:
             self.assertTrue(retry.is_current(self.REPO, self.run))
@@ -262,7 +274,7 @@ class CurrentAttemptTest(unittest.TestCase):
         prior = [dict(j, id=i, run_id=70, run_attempt=1, head_sha=self.HEAD)
                  for i, j in enumerate(jobs(no_runner(), job("validate", "failure")), 1)]
         current_jobs = [dict(j, id=i, run_id=70, run_attempt=2, head_sha=self.HEAD)
-                        for i, j in enumerate([no_runner(), job("validate", "in_progress")], 10)]
+                        for i, j in enumerate([no_runner(), job("validate", None, status="in_progress")], 10)]
         history = prior + current_jobs
         args = ["--repository", self.REPO, "--run", "70", "--attempt", "2", "--macos-lost"]
         with patch.object(retry, "gh", side_effect=[run, {"total_count": len(current_jobs), "jobs": current_jobs},
@@ -270,6 +282,13 @@ class CurrentAttemptTest(unittest.TestCase):
             with patch("builtins.print") as printed:
                 self.assertEqual(retry.main(args), 0)
                 printed.assert_called_once_with("macos_lost=false")
+        with patch.object(retry, "gh", side_effect=[run, {"total_count": len(current_jobs), "jobs": current_jobs},
+                          {"total_count": len(history), "jobs": history}, run]) as provider:
+            with patch("builtins.print") as printed:
+                self.assertEqual(retry.main(args), 0)
+                printed.assert_called_once_with("macos_lost=true")
+            self.assertEqual(provider.call_count, 4)
+            self.assertFalse(any(call.args[0] == "-X" for call in provider.call_args_list))
 
     def test_changed_run_attempt_after_job_read_never_posts(self):
         exact_jobs = [dict(j, id=i, run_id=70, run_attempt=1, head_sha=self.HEAD)
