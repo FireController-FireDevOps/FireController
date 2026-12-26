@@ -253,12 +253,22 @@ def _runner_turn(path):
     else:
         phase = "cleanup"
         close_input()
+        deadline = time.monotonic() + CANCEL_GRACE_SECONDS
         try:
-            status = turn.wait(timeout=CANCEL_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
+            with _child_completion(turn.pid) as ended:
+                while not (completed := ended()):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(CHILD_POLL_SECONDS, remaining))
+        except OSError:
             _stop_owned(turn, signal.SIGTERM)
-            raise runner_failure()
-        if status != 0:
+            raise
+        # EOF can complete the runner while background members still hold
+        # inherited stderr or other resources. Settle the owned group before
+        # reaping even a successful leader, preserving its original status.
+        _stop_owned(turn, signal.SIGTERM)
+        if not completed or turn.returncode != 0:
             raise runner_failure()
         if interrupted is not None:
             raise_interrupt(interrupted)
