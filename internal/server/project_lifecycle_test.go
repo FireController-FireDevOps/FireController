@@ -93,10 +93,14 @@ func TestManagerProjectLifecycle(t *testing.T) {
 	require(t, request(f.handler, "PUT", labelPath, writer, "l0", "", `{"label":"Generic"}`), 403)
 	require(t, request(f.handler, "PUT", labelPath, manager, "l1", "", `{"label":" padded "}`), 400)
 	require(t, request(f.handler, "PUT", labelPath, manager, "l2", "", `{"label":"Generic ChatGPT"}`), 200)
+	foundLabel := false
 	for _, item := range require(t, request(f.handler, "GET", "/api/v1/projects/"+base+"/credentials", manager, "", "", ""), 200)["items"].([]any) {
-		if row := item.(map[string]any); row["id"] == connectorID && row["label"] != "Generic ChatGPT" {
-			t.Fatalf("label not shown in another project: %v", row)
+		if row := item.(map[string]any); row["id"] == connectorID {
+			foundLabel = row["label"] == "Generic ChatGPT"
 		}
+	}
+	if !foundLabel {
+		t.Fatal("label not shown in another project")
 	}
 	require(t, request(f.handler, "PUT", "/api/v1/projects/"+project+"/credentials/credential_missing/label", manager, "l3", "", `{"label":"x"}`), 404)
 
