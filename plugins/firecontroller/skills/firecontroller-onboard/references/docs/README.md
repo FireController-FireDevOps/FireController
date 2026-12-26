@@ -1,6 +1,6 @@
 # Design and Delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/834ca91ef46808e1070ccba557b7a024baa538d7/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/6711609029a3d1308db2f0f24b2b6c38a6931cbb/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
 
 ## Implementation status
 
@@ -18,7 +18,7 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 
 - [Delivery and Project website](browser-experience.md): default worker lanes and review queue, merge-head hero and flexible editorial project presentation.
 
-- [Legacy adoption](legacy-adoption.md): optional source-specific tooling, selected retention and guarded native historical coordination imports, with explicit implementation gaps.
+- [Legacy adoption](legacy-adoption.md): what earlier imports stored and marked, and selected review history, with explicit implementation gaps.
 - [Unfinished adoption obligations](adoption-obligations.md): native source-bound finding, route and unsettled-result holds, explicit resolution and minimum-only policy; source-owner export and installed cutover proof remain separate.
 - [Next reviews](next-reviews.md): bounded verified source frames, current local channel assessment and the lane positions the browser shows.
 - [Automatic GitHub observation](github-observation.md): service-owned PR/CI updates and pickup of Hosted reviews started directly on GitHub, independent of review requests.
@@ -30,7 +30,6 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Operator settings](settings.md): every live project and instance setting, scoped overrides and guarded audit history. [Which settings can an operator change?](design/operations/settings.md) lists every setting, where it lives and why.
 - [Ways of working](work-styles.md): "How do you want to work?", the presets that fill in a project's settings, and the suggestion from its repository.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
-- [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.
 - [Browser guide](browser-guide.md): embedded UI, connection privacy and build/proof limits.
 - [Demo website](demo.md): the real website on made-up data that never moves, with one example of every state, and how a view-only public copy is hosted.
@@ -96,8 +95,6 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Architecture](architecture.md) owns service boundaries, project isolation, storage, and provider observation rules.
 - [Agent and client contract](agent-client.md) owns profiles, tool calls, subscriptions, cancellation and reconnect semantics.
 - [AI usability](ai-usability.md) owns output budgets, agent interaction patterns, and attention-cost proof.
-- [Prepared map import](map-import.md): additive map preview/application, stable source mappings and private provenance/history.
-- [Selected history collection](history-collection.md): bounded GitHub acquisition, durable source captures and explicit resume; implementation and proof status are recorded at the owner.
 - [Prepared review import](review-import.md): scoped project-management preview/apply of complete exports or bounded additive mixed-producer batches, with explicit implementation and proof status.
 - [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](../../SKILL.md) guides the supported setup.
 - [Review orchestration](reviews.md) owns reusable review invariants and configurable policy.

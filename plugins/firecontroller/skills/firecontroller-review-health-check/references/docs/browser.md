@@ -46,7 +46,7 @@ The [presentation and project-metadata contract](project-presentation.md) owns t
 
 ## Legacy disk inputs
 
-The inspected current private website documents `status.json` as runtime configuration and `progress.json` as editorial structure, while mutable jobs and map state are already stored in controller SQLite. However, the retained map importer also reads legacy lanes, tasks, next steps, blockers, and brief provenance from a status input. Do not classify all historical status files as configuration-only. The site generates HTML, reads external tracker Markdown, and can synchronize completed hosted-review captures during refresh. This establishes a classification starting point, not a complete inventory of every private file.
+The inspected current private website documents `status.json` as runtime configuration and `progress.json` as editorial structure, while mutable jobs and map state are already stored in controller SQLite. Do not classify all historical status files as configuration-only. The site generates HTML, reads external tracker Markdown, and can synchronize completed hosted-review captures during refresh. This establishes a classification starting point, not a complete inventory of every private file.
 
 Move application-owned map names, phases, descriptions, headings, links, and appearance into revisioned service records. Keep deployment selectors and credentials as protected operator configuration. Treat generated pages as disposable outputs. External tracker integration remains an adapter; a private filesystem path is not portable public project metadata.
 

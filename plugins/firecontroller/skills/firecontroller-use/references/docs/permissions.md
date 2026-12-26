@@ -1,6 +1,6 @@
 # Permission reference
 
-Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/834ca91ef46808e1070ccba557b7a024baa538d7/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
+Generated from [the permission table](https://github.com/FireController-FireDevOps/FireController/blob/6711609029a3d1308db2f0f24b2b6c38a6931cbb/internal/permissions/table.go). Regenerate with `go generate ./internal/permissions`.
 
 The base level is the admission requirement. Any additional rule in the last column also applies in the circumstances it describes. An authenticated request may still require a bound worker, a valid resource selector or a supported transport. The [local API](local-api.md) and [remote MCP](remote-mcp.md) describe those contracts.
 
@@ -41,7 +41,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/browser-session` | private | read | Requires the selected current browser session. |
 | `GET /api/v1/projects/{project_id}/changes` | client | read | |
 | `GET /api/v1/projects/{project_id}/conversations/{conversation_id}` | client | read | |
-| `GET /api/v1/projects/{project_id}/coordination/imports` | private | manager | |
 | `GET /api/v1/projects/{project_id}/credentials` | private | manager | |
 | `GET /api/v1/projects/{project_id}/delivery` | client | read | |
 | `GET /api/v1/projects/{project_id}/health/computers` | client | read | |
@@ -49,9 +48,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/health/issues/{issue_id}` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/phone-alerts` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `GET /api/v1/projects/{project_id}/health/settings` | client | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
-| `GET /api/v1/projects/{project_id}/history/collections/{collection_id}` | private | write | |
-| `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages` | private | write | |
-| `GET /api/v1/projects/{project_id}/history/collections/{collection_id}/pages/{page_id}` | private | write | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/snapshot` | client | read | |
 | `GET /api/v1/projects/{project_id}/inbox/{worker_id}/wake-digest` | client | read | |
@@ -79,9 +75,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | read | |
 | `GET /api/v1/projects/{project_id}/map/entries/{entry_id}/history` | client | read | |
 | `GET /api/v1/projects/{project_id}/map/entries/{entry_id}/history/{revision}` | client | read | |
-| `GET /api/v1/projects/{project_id}/map/imports/{source_key}` | private | manager | |
-| `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history` | private | manager | |
-| `GET /api/v1/projects/{project_id}/map/imports/{source_key}/history/{revision}` | private | manager | |
 | `GET /api/v1/projects/{project_id}/map/overview` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events` | client | read | |
 | `GET /api/v1/projects/{project_id}/message-events/stream` | client | read | A host query parameter requires a native project-management bearer. |
@@ -150,14 +143,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/settings` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}/history` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items/{key}` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items/{key}/history` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items/{key}/history/{revision}` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones/{key}/history` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones/{key}/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/wake/attention` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
@@ -199,8 +184,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/notes/{note_id}` | client | write | |
-| `PATCH /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
-| `PATCH /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `POST /api/v1/browser-session/adopt` | private | read | Requires a browser-wide sign-in and read access to the selected project. |
 | `POST /api/v1/hooks/github` | private | public | Requires the configured GitHub webhook signature. |
 | `POST /api/v1/oauth/authorization` | private | read | A current browser sign-in can decline. Approval also requires management for each selected project. OAuth error redirects may be returned without a sign-in. |
@@ -213,21 +196,14 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/browser-session/adopt` | private | read | Requires a browser-wide sign-in and read access to the selected project. |
 | `POST /api/v1/projects/{project_id}/browser-session/renew` | private | read | Requires the selected current browser session and same-origin request. |
 | `POST /api/v1/projects/{project_id}/browser-session/switch` | private | read | Requires the current browser session, same-origin request and access to the selected project. |
-| `POST /api/v1/projects/{project_id}/coordination/imports/apply` | private | manager | |
-| `POST /api/v1/projects/{project_id}/coordination/imports/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/credentials` | private | manager | |
 | `POST /api/v1/projects/{project_id}/credentials/{credential_id}` | private | manager | |
 | `POST /api/v1/projects/{project_id}/health/issues/{issue_id}/resolve` | client | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `POST /api/v1/projects/{project_id}/health/test-push` | private | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
-| `POST /api/v1/projects/{project_id}/history/collections` | private | write | |
-| `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/cancel` | private | write | |
-| `POST /api/v1/projects/{project_id}/history/collections/{collection_id}/resume` | private | write | |
 | `POST /api/v1/projects/{project_id}/jobs` | client | write | |
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/files` | client | write | |
 | `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` | client | write | |
 | `POST /api/v1/projects/{project_id}/map/entries` | client | write | |
-| `POST /api/v1/projects/{project_id}/map/import` | private | manager | |
-| `POST /api/v1/projects/{project_id}/map/import/preview` | private | manager | |
 | `POST /api/v1/projects/{project_id}/messages` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/ack` | client | write | |
 | `POST /api/v1/projects/{project_id}/messages/seen` | client | write | |
@@ -296,8 +272,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/subagent-reports/{run_id}/updates` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/transfer/apply` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/transfer/preview` | client | write | |
-| `POST /api/v1/projects/{project_id}/tracking/batch` | client | write | |
-| `POST /api/v1/projects/{project_id}/tracking/items/{key}/links` | client | write | |
 | `POST /api/v1/projects/{project_id}/wake/commands/{blocker_id}/ended` | client | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/computer` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
@@ -326,8 +300,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | write | |
 | `PUT /api/v1/projects/{project_id}/roles/{role}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
-| `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
-| `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/work-style` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/pause` | client | write | |
@@ -348,9 +320,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `batch` | public | Each selected tool enforces its own requirement, including argument-dependent checks. |
 | `connector_projects` | read | Only available on remote connectors with multiple project or worker choices. Lists current bindings. |
 | `context` | public | Stdio inspects local configuration. Remote transport requires an active connector. |
-| `coordination_import_apply` | manager | |
-| `coordination_import_preview` | manager | |
-| `coordination_import_read` | manager | |
 | `doctor` | read | |
 | `fleet_wake_report` | read | |
 | `health_computers_list` | read | |
@@ -362,12 +331,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `health_settings_read` | read | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
 | `health_stuck_work_list` | read | |
 | `health_test_push` | write | Requires instance administration or management of the operations home project (from any project), or a configured operator worker in the operations home project. |
-| `history_collection_cancel` | write | |
-| `history_collection_capture_read` | write | |
-| `history_collection_enqueue` | write | |
-| `history_collection_pages` | write | |
-| `history_collection_read` | write | |
-| `history_collection_resume` | write | |
 | `inbox_ack` | write | |
 | `inbox_ack_batch` | write | |
 | `inbox_delivery_read` | read | |
@@ -379,11 +342,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `inbox_send` | write | |
 | `inbox_snapshot` | read | |
 | `inbox_thread` | read | |
-| `item_links_change` | write | |
-| `item_list` | read | |
-| `item_read` | read | |
-| `item_update` | write | |
-| `item_upsert` | write | |
 | `job_changes_list` | read | |
 | `job_checklist_history` | read | |
 | `job_checklist_item_update` | write | |
@@ -419,16 +377,7 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `map_entry_replace` | write | |
 | `map_entry_revision_read` | read | |
 | `map_entry_update` | write | |
-| `map_import_apply` | manager | |
-| `map_import_history` | manager | |
-| `map_import_preview` | manager | |
-| `map_import_read` | manager | |
-| `map_import_revision_read` | manager | |
 | `map_overview_read` | read | |
-| `milestone_list` | read | |
-| `milestone_read` | read | |
-| `milestone_update` | write | |
-| `milestone_upsert` | write | |
 | `note_create` | write | |
 | `note_history` | read | |
 | `note_list` | read | |
@@ -551,9 +500,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `setting_read` | read | |
 | `setting_reset` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
 | `setting_set` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
-| `tracking_batch` | write | |
-| `tracking_history` | read | |
-| `tracking_revision_read` | read | |
 | `wait_for_ci` | read | |
 | `wait_for_messages` | read | |
 | `wait_for_reviews` | read | |

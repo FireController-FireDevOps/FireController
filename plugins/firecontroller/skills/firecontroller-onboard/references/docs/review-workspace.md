@@ -165,9 +165,9 @@ The service sorts compact metadata from the pinned snapshot before selecting a b
 
 After a merge moves the base branch, the [merge gate](github-merge-gate.md) withdraws the other PRs' approvals and proves them again, usually within a minute. Meanwhile an unaffected row says **Merge: Rechecking**, and **Merge** still works: FireController keeps the press and merges the PR itself once the gate passes. The row then says **Merge: Waiting** and the button becomes **Cancel Merge**.
 
-- Several PRs can wait at once. They merge in the order they were pressed, one per gate pass, because each merge makes the others need a new pass.
+- Several PRs can wait at once. They merge in the order they were pressed, one per gate pass, because each merge makes the others need a new pass. That includes a PR somebody merges directly while a pass is running: the waiting ones then sit that pass out.
 - The merge is for the exact head commit and target branch shown when Merge was pressed. FireController drops it, and the row says why, when either changes, a required check fails, reviews reopen, conflicts appear, the PR becomes a draft or is closed, auto-merge is turned on, or the person who pressed loses access. It also gives up after 30 minutes, or when the gate has passed for three minutes and GitHub still blocks the merge. A reason stays on the row for a day unless a new press replaces it.
-- An answer FireController couldn't read never merges or drops anything; the next pass tries again.
+- An answer FireController couldn't read never merges or drops anything; the next pass tries again. The same goes for a general error from GitHub, such as "Something went wrong", because the merge can still have gone through.
 - A waiting merge survives a restart. It is kept per project in the `metadata` table (`reviews:merge_requests:PROJECT`) with the ID of the credential that asked, which must still be able to change the project when the merge happens. A record that can't be read merges nothing.
 - A press waits only on a branch the project's merge gate covers. Elsewhere the refusal says that GitHub is blocking the merge or hasn't decided yet.
 

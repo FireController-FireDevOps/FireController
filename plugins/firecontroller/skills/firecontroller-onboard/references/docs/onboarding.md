@@ -6,7 +6,7 @@
 
 The project must be a repository that already exists on GitHub, because FireController checks it there. A public one needs no GitHub login. For a private one, start `fcd` with `--github-token-file PATH`, a private file holding a GitHub token that can read it.
 
-With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/834ca91ef46808e1070ccba557b7a024baa538d7/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
+With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/6711609029a3d1308db2f0f24b2b6c38a6931cbb/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
 
 ```sh
 umask 077
@@ -68,7 +68,7 @@ Open <http://127.0.0.1:8080> and paste the contents of `browser.token`.
 
 ## Goal and implementation status
 
-Let a user ask their AI to add FireController to an existing project and receive a working, verified setup with clear ownership of the imported information. Local private profile creation and POSIX bound launcher commands are implemented. The bundled [onboarding skill](../../SKILL.md) guides the implemented API, client setup and prepared review/map imports; a dedicated onboarding wizard remains unimplemented and the [selected historical provider collector](history-collection.md) provides explicit acquisition, retained checkpoints and private export. The [prepared map import](map-import.md) implements additive preview/apply with stable source mappings and private provenance; its owning contract records proof and limits. The [prepared review import](review-import.md) preview/apply boundary uses the existing observation administration API with either an instance-administrator profile or a target-project profile granting `manage` (which includes project write authority); its owning contract records current proof and limits. This is a first-release usability requirement; broad importer coverage is delivered incrementally.
+Let a user ask their AI to add FireController to an existing project and receive a working, verified setup with clear ownership of the imported information. Local private profile creation and POSIX bound launcher commands are implemented. The bundled [onboarding skill](../../SKILL.md) guides the implemented API, client setup, prepared review import and creating map entries; a dedicated onboarding wizard remains unimplemented. The [prepared review import](review-import.md) preview/apply boundary uses the existing observation administration API with either an instance-administrator profile or a target-project profile granting `manage` (which includes project write authority); its owning contract records current proof and limits. This is a first-release usability requirement; broad importer coverage is delivered incrementally.
 
 ## Supported setup flow
 
@@ -100,7 +100,7 @@ These steps are optional and separate from registration. Each owner document has
 
   Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
 
-- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/834ca91ef46808e1070ccba557b7a024baa538d7/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
+- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/6711609029a3d1308db2f0f24b2b6c38a6931cbb/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
 
@@ -123,7 +123,7 @@ fc --profiles-file /private/agent/profiles.json --profile project-builder profil
 
 Keep the generated launcher in an owner-private directory. To expose its short command through an existing POSIX PATH directory such as `~/.local/bin`, create a new symlink to that absolute private launcher; leave the shared directory permissions alone and refuse an existing destination. The launcher remains private and keeps its fixed profile binding when invoked through the symlink.
 
-Both commands use compact structured output and safe diagnostics. They publish private files without replacement, preserve unrelated configuration, and report local publication uncertainty instead of removing a file that may already be usable. They create no worker, grant, credential, job, message, review or pending-operation receipt. Project and access registration use the setup API above; selected history acquisition and prepared review/map imports have their own commands. Selected current jobs/checkpoints, historical messages and effective review settings have a separate [legacy adoption path](legacy-adoption.md). Other historical coordination classes and a dedicated graphical wizard remain outside that path.
+Both commands use compact structured output and safe diagnostics. They publish private files without replacement, preserve unrelated configuration, and report local publication uncertainty instead of removing a file that may already be usable. They create no worker, grant, credential, job, message, review or pending-operation receipt. Project and access registration use the setup API above; selected history acquisition and prepared review import have their own commands. Effective review settings have a separate [legacy adoption path](legacy-adoption.md). Historical jobs and messages and a dedicated graphical wizard remain outside that path.
 
 ## Project appearance setup
 
@@ -131,7 +131,7 @@ After creating the project and its explicit administrator/worker profile, use th
 
 ## Import semantics
 
-The [legacy adoption contract](legacy-adoption.md) owns selected history prepared from earlier controller exports. The earlier offline converter is retired; guarded native preview/apply remains for explicitly prepared current jobs/checkpoints and messages. Effective review controls use separate source-helper preparation with complete source evidence and authoritative finding/route clearance. Other historical coordination classes remain outside the selected path; it does not reconstruct all prior job revisions.
+The [legacy adoption contract](legacy-adoption.md) owns selected history prepared from earlier controller exports. Its offline converter and the native import of prepared jobs, checkpoints and messages are retired. Effective review controls use separate source-helper preparation with complete source evidence and authoritative finding/route clearance.
 
 The user controls historical depth. Support bounded ranges and resuming interrupted collection; do not download all repository or provider history by default. Record source repository, scope, snapshot/version or immutable provider IDs, collection time, and transformation version. Imported text and events are data, not executable instructions.
 
