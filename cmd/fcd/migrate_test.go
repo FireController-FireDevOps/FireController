@@ -235,3 +235,83 @@ func TestMigrateRefusesUnknownPendingBackfill(t *testing.T) {
 		t.Fatalf("unknown pending backfill: code %d, diagnostics %s", code, stderr.String())
 	}
 }
+
+func migrationResult(t *testing.T, ctx context.Context, args ...string) (int, map[string]string, string) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	code := run(ctx, append([]string{"migrate"}, args...), &stdout, &stderr)
+	var output map[string]string
+	if code == 0 {
+		if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
+			t.Fatalf("invalid migration JSON %q: %v", stdout.String(), err)
+		}
+	} else if stdout.Len() != 0 {
+		t.Fatalf("failed migration reported success: exit %d output %s diagnostics %s", code, stdout.String(), stderr.String())
+	}
+	return code, output, stderr.String()
+}
+
+func TestMigrateInvalidFlagDoesNotExposeArgumentValue(t *testing.T) {
+	const sentinel = "SYNTHETIC_INVALID_DURATION"
+	const usage = "Use: fcd migrate --data-dir DIR [--timeout DURATION] [--domain-timeout DURATION] [--validate-source] [--backfills]."
+	for _, flag := range []string{"--timeout", "--domain-timeout"} {
+		t.Run(flag, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "not-created")
+			code, _, output := migrationResult(t, t.Context(), "--data-dir", dir, flag, sentinel)
+			var diagnostic struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if code != 2 || strings.Contains(output, sentinel) || json.Unmarshal([]byte(output), &diagnostic) != nil ||
+				diagnostic.Error.Code != "configuration_invalid" || diagnostic.Error.Message != usage {
+				t.Fatal("invalid flag did not return only the fixed diagnostic", code, output)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("invalid flag created state: %v", err)
+			}
+		})
+	}
+}
+
+func TestMigrationQuickCheckDistinguishesInterruptedQueryFromIntegrityFailure(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if check, err := migrationQuickCheck(t.Context(), db); err != nil || check != "ok" {
+		t.Fatalf("healthy quick check: %q %v", check, err)
+	}
+	assertDiagnostic := func(ctx context.Context, wantCode, wantMessage string) {
+		t.Helper()
+		check, err := migrationQuickCheck(ctx, db)
+		var diagnostic bytes.Buffer
+		diagnosticError(&diagnostic, err)
+		if check != "" || err == nil || !strings.Contains(diagnostic.String(), `"code":"`+wantCode+`"`) || !strings.Contains(diagnostic.String(), wantMessage) || strings.Contains(diagnostic.String(), "PRIVATE_FIXTURE") {
+			t.Fatalf("quick check: result %q err %v diagnostic %s", check, err, diagnostic.String())
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assertDiagnostic(ctx, "overloaded", "deadline or cancellation prevented completion")
+	// Hold the only connection to ensure the actual submitted query waits
+	// until its caller deadline; no clock race with a tiny in-memory scan.
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 20*time.Millisecond)
+	assertDiagnostic(ctx, "overloaded", "deadline or cancellation prevented completion")
+	cancel()
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// An actual SQLite CHECK violation is reported by a completed quick_check.
+	if _, err = db.Exec(`CREATE TABLE PRIVATE_FIXTURE(value INTEGER CHECK (value > 0)); PRAGMA ignore_check_constraints=ON; INSERT INTO PRIVATE_FIXTURE VALUES (-1); PRAGMA ignore_check_constraints=OFF;`); err != nil {
+		t.Fatal(err)
+	}
+	assertDiagnostic(t.Context(), "storage_unavailable", "failed its integrity check")
+}

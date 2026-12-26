@@ -1,4 +1,5 @@
 import contextlib
+from functools import partial
 import importlib.util
 import inspect
 import io
@@ -14,9 +15,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = Path(__file__).with_name("go-tests.py")
 SPEC = importlib.util.spec_from_file_location("go_tests", SCRIPT)
 GO = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = GO
 SPEC.loader.exec_module(GO)
 P = GO.PREFIX
 
@@ -176,8 +179,55 @@ class PlanTests(unittest.TestCase):
 
     def test_refresh_expects_ci_shard_count(self):
         workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
+        suffix = "-${{ needs.changes.outputs.comparison }}-attempt-${{ github.run_attempt }}"
+        self.assertIn("name: go-test-durations-${{ matrix.shard }}" + suffix, workflow)
+        self.assertIn("pattern: go-test-durations-*" + suffix, workflow)
         shards = inspect.signature(GO.refresh).parameters["shards"].default
         self.assertIn("shard: [" + ", ".join(map(str, range(shards))) + "]", workflow)
+
+    def test_refresh_accepts_only_complete_exact_attempt_evidence(self):
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "durations.json"
+            runs = [{"id": 1, "run_attempt": 2, "head_sha": sha},
+                    {"id": 2, "run_attempt": 3, "head_sha": sha}]
+            event = {"Action": "pass", "Package": P + "internal/core", "Elapsed": 10}
+            def fake(command, **kwargs):
+                if command[:2] == ["gh", "api"]:
+                    return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"workflow_runs": runs}))
+                run_id = int(command[3])
+                attempt = runs[run_id - 1]["run_attempt"]
+                self.assertEqual(command[command.index("-p") + 1], f"go-test-durations-*-{sha}-attempt-{attempt}")
+                target = Path(command[command.index("-D") + 1])
+                for shard in range(2):
+                    artifact_attempt = 1 if run_id == 1 and shard == 1 else attempt
+                    folder = target / f"go-test-durations-{shard}-{sha}-attempt-{artifact_attempt}"
+                    folder.mkdir(parents=True)
+                    (folder / f"shard-{shard}.json").write_text(json.dumps(event) + "\n")
+                return subprocess.CompletedProcess(command, 0)
+            with mock.patch.object(GO.subprocess, "run", side_effect=fake), contextlib.redirect_stdout(io.StringIO()) as message:
+                GO.refresh(output, runs=1, shards=2)
+            self.assertIn("develop runs: 2", message.getvalue())
+            self.assertEqual(GO.load_durations(output)[P + "internal/core"]["seconds"], 20)
+            source = json.loads(output.read_text())["source"]
+            self.assertIn(f"2 attempt 3 ({sha})", source)
+            self.assertNotIn("1 attempt 2", source)
+
+    def test_complete_timing_files_require_each_shard_terminal_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = {"Action": "pass", "Package": P + "internal/core", "Test": "TestOne", "Elapsed": 1}
+            package = {"Action": "pass", "Package": P + "internal/core", "Elapsed": 2}
+            (root / "shard-0.json").write_text(json.dumps(package) + "\n")
+            (root / "shard-1.json").write_text(json.dumps(case) + "\n")
+            with self.assertRaisesRegex(ValueError, "missing terminal package"):
+                GO.complete_timing_files(root, 2)
+            (root / "shard-1.json").write_text(json.dumps(package) + "\n")
+            nested = root / "unrelated"
+            nested.mkdir()
+            (nested / "shard-1.json").write_text(json.dumps(package) + "\n")
+            with self.assertRaisesRegex(ValueError, "complete, unique"):
+                GO.complete_timing_files(root, 2)
 
     def test_remainder_calls_run_first_in_their_worker(self):
         for workers in plan(self.packages, durations(), 1, 4):
@@ -195,7 +245,7 @@ class PlanTests(unittest.TestCase):
         for jobs in (1, 4, 8):
             seen = {}
             for race in (False, True):
-                packages, adjusted, package_skip, extra = GO.predeploy_split(self.packages, record, changed, slow, race)
+                packages, adjusted, package_skip, extra = GO.predeploy_split(self.packages, record, changed, slow, race, actual, actual)
                 for units in GO.pack(GO.units_for(packages, adjusted, jobs) + extra, jobs):
                     for call in GO.invocations(units, ["TestBudget"], package_skip):
                         for name in self.selected(call, actual[call["package"]]):
@@ -207,6 +257,27 @@ class PlanTests(unittest.TestCase):
                 recorded = record.get(package, {}).get("tests", {}).get(name)
                 want_race = package in changed and not (recorded is not None and recorded >= slow)
                 self.assertEqual(runs[0], want_race, (package, name))
+
+    def test_predeploy_split_preserves_mode_specific_tests_and_skips(self):
+        package = P + "internal/big"
+        record = {package: {"seconds": 35, "tests": {"TestSharedSlow": 10, "TestRaceSlow": 11,
+                   "TestPlainKnown": 9, "TestSharedFast": 1, "TestDeleted": 4}}}
+        plain = {package: {"TestSharedSlow", "TestSharedFast", "TestSharedUnknown",
+                           "TestPlainKnown", "TestPlainUnknown", "TestSkipped"}}
+        race = {package: {"TestSharedSlow", "TestSharedFast", "TestSharedUnknown",
+                          "TestRaceSlow", "TestRaceUnknown", "TestSkipped"}}
+        seen = {}
+        for mode, inventory in ((False, plain), (True, race)):
+            packages, adjusted, package_skip, extra = GO.predeploy_split(
+                [package], record, [package], 6, mode, plain, race)
+            units = GO.units_for(packages, adjusted, 4, declared=inventory.__getitem__, package_skip=package_skip) + extra
+            for bucket in GO.pack(units, 4):
+                for call in GO.invocations(bucket, ["TestSkipped"], package_skip):
+                    for name in self.selected(call, inventory[package]):
+                        seen.setdefault(name, []).append(mode)
+        self.assertEqual(seen, {"TestSharedSlow": [False], "TestPlainKnown": [False],
+            "TestPlainUnknown": [False], "TestSharedFast": [True], "TestSharedUnknown": [True],
+            "TestRaceSlow": [True], "TestRaceUnknown": [True]})
 
     def test_temp_placement_uses_tmpfs_until_the_cap_then_disk(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -230,6 +301,23 @@ class PlanTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {**env, "CI": "true"}, clear=True):
                 self.assertIsNone(GO.TempPlacement(shm=shm, min_free=0).env())
             self.assertIsNone(GO.TempPlacement(enabled=False, shm=shm, min_free=0).env())
+
+    def test_temp_placement_falls_back_if_tmpfs_directory_creation_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shm = Path(directory)
+            unrelated = shm / 'unrelated'
+            unrelated.mkdir()
+            env = {**os.environ, 'CI': 'false', 'TMPDIR': '/ordinary-disk', 'GOTMPDIR': '/ordinary-go-temp'}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                 mock.patch.object(GO.tempfile, 'mkdtemp', side_effect=OSError('tmpfs quota exhausted')) as create:
+                placement = GO.TempPlacement(shm=shm, min_free=0)
+                create.assert_called_once()
+                self.assertIsNone(placement.dir)
+                self.assertIsNone(placement.env())
+                self.assertEqual(os.environ['TMPDIR'], '/ordinary-disk')
+                self.assertEqual(os.environ['GOTMPDIR'], '/ordinary-go-temp')
+                placement.close()
+                self.assertEqual(list(shm.iterdir()), [unrelated])
 
     def test_stale_cleanup_removes_only_dead_runs(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -275,8 +363,269 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(all(r["seconds"] >= 0 for r in record.values()))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class LocalRunnerSafetyTests(unittest.TestCase):
+    def test_retry_requires_complete_normal_failed_package(self):
+        package = P + "internal/fixture"
+        def event(action, test=None, **fields):
+            return {"Action": action, "Package": package, **({"Test": test} if test else {}), **fields}
+        named = [event("start"), event("run", "TestFlaky"), event("fail", "TestFlaky", Elapsed=0.1)]
+        terminal = event("fail", Elapsed=0.2)
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "call.json"
+            cases = [
+                (named + [terminal], 1, ["TestFlaky"]),
+                (named, 1, []),
+                (named + [event("run", "TestExited"), terminal], 1, []),
+                (named + [event("output", Output="panic: fixture"), terminal], 1, []),
+                (named + [event("output", Output="WARNING: DATA RACE"), terminal], 1, []),
+                (named + [event("output", Output="signal: killed\n"), terminal], 1, []),
+                (named + [event("output", Output="signal: terminated\n"), terminal], 1, []),
+                (named + [terminal], 2, []),
+                (named + [terminal, event("output", Output="late")], 1, []),
+                (named + [{**terminal, "Package": P + "other"}], 1, []),
+                (named + [event("run", "TestSkipped"), event("skip", "TestSkipped", Elapsed=0), terminal], 1, ["TestFlaky"]),
+            ]
+            for events, code, expected in cases:
+                with self.subTest(events=events, code=code):
+                    log.write_text("\n".join(map(json.dumps, events)) + "\n")
+                    self.assertEqual(GO.retryable_failed_tests(log, package, code), expected)
+            log.write_text("\n".join(map(json.dumps, named)) + "\nnot json\n")
+            self.assertEqual(GO.retryable_failed_tests(log, package, 1), [])
+
+    def test_failed_tests_retry_in_separate_invocations_and_count_each_call_once(self):
+        from types import SimpleNamespace
+
+        package = P + "internal/fixture"
+        for scenario, names, persistent, cancelled in [
+            ("all flaky", ["TestAlpha", "TestBeta"], set(), False),
+            ("partial recovery", ["TestAlpha", "TestBeta"], {"TestBeta"}, False),
+            ("all persistent", ["TestAlpha", "TestBeta"], {"TestAlpha", "TestBeta"}, False),
+            ("over cap", [f"TestFailure{i}" for i in range(GO.RETRY_MAX_TESTS + 1)], set(), False),
+            ("cancel between retries", ["TestAlpha", "TestBeta"], set(), True),
+        ]:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as d:
+                args = SimpleNamespace(race=False, timeout="1m", cache=True, retry_failed=True, record=False)
+                call = {"package": package, "run": ".", "skip": ["TestBudget"]}
+                logs = Path(d) / "logs"
+                invocations = []
+                interrupted = None
+
+                def event(action, test=None, **fields):
+                    return {"Action": action, "Package": package, **({"Test": test} if test else {}), **fields}
+
+                def run_call(go, selected, race, timeout, log_dir, index, cache=False, env=None, owner=None):
+                    nonlocal interrupted
+                    invocations.append((selected["run"], tuple(selected["skip"]), cache, index))
+                    log = Path(log_dir) / f"{index:04}.json"
+                    if len(invocations) == 1:
+                        rows = [event("start")]
+                        for name in names:
+                            rows.extend([event("run", name), event("output", name, Output=f"initial {name} failed\n"), event("fail", name)])
+                        rows.append(event("fail"))
+                        code = 1
+                    else:
+                        name, = [name for name in names if re.fullmatch(selected["run"], name)]
+                        code = int(name in persistent)
+                        state = "fail" if code else "pass"
+                        rows = [event("start"), event("run", name), event("output", name, Output=f"retry {name} {state}\n"),
+                                event(state, name), event(state)]
+                        if cancelled:
+                            interrupted = 143
+                    log.write_text("\n".join(map(json.dumps, rows)) + "\n")
+                    return code, 0.1, log
+
+                owner = SimpleNamespace(status=lambda: interrupted)
+                output = io.StringIO()
+                with mock.patch.object(GO, "run_call", side_effect=run_call), contextlib.redirect_stdout(output):
+                    result = GO.run_logged("fixture-go", args, 1, [[call]], ["TestBudget"], "fixture", logs, owner=owner)
+                text = output.getvalue()
+                expected_names = [] if len(names) > GO.RETRY_MAX_TESTS else names[:1] if cancelled else names
+                self.assertEqual(invocations, [(".", ("TestBudget",), True, 0)] +
+                                 [(GO.anchored([name]), ("TestBudget",), False, i + 1) for i, name in enumerate(expected_names)])
+                if cancelled:
+                    self.assertEqual(result, 143)
+                    self.assertNotIn("calls passed", text)
+                    continue
+                self.assertEqual(result, int(bool(persistent) or len(names) > GO.RETRY_MAX_TESTS))
+                self.assertNotIn("-1 calls passed", text)
+                for name in expected_names:
+                    self.assertIn(f"{'FAIL ' if name in persistent else 'flaky'} retry internal/fixture {name}", text)
+                if persistent or not expected_names:
+                    self.assertIn("0 calls passed, 1 failed", text)
+                    self.assertIn("initial Test", text)
+                    for name in persistent:
+                        self.assertIn(f"-run {GO.anchored([name])}", text)
+                        self.assertIn(f"retry {name} fail", text)
+                else:
+                    self.assertIn("0 calls passed, 1 flaky (passed on retry), 0 failed", text)
+
+    def test_direct_runner_restores_signal_handlers_on_success_and_exception(self):
+        import signal
+        before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                try:
+                    with GO.LocalRunOwner(None, False):
+                        self.assertNotEqual(signal.getsignal(signal.SIGTERM), before[signal.SIGTERM])
+                        if fail:
+                            raise RuntimeError("fixture refusal")
+                except RuntimeError:
+                    self.assertTrue(fail)
+                self.assertEqual({sig: signal.getsignal(sig) for sig in before}, before)
+
+    def test_nonempty_log_directory_is_preserved_and_refused_before_build(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d)
+            old = logs / "0001.json"
+            old.write_text("old run evidence")
+            args = SimpleNamespace(race=False, keep_logs=logs)
+            with mock.patch.object(GO.subprocess, "run") as build, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(GO.run_workers("unused", args, 1, [], []), 1)
+                build.assert_not_called()
+            self.assertEqual(old.read_text(), "old run evidence")
+            with self.assertRaisesRegex(ValueError, "must be empty"):
+                GO.fresh_log_dir(logs)
+            self.assertEqual(old.read_text(), "old run evidence")
+
+    def test_direct_owned_completion_reaps_darwin_zombie_group(self):
+        import errno
+        import machine_lock
+        import signal
+        child = mock.Mock(pid=1234, returncode=None)
+        child.wait.return_value = 7
+        owner = GO.LocalRunOwner(machine_lock, inherited=False)
+        with mock.patch.object(machine_lock.sys, "platform", "darwin"), mock.patch.object(GO.subprocess, "Popen", return_value=child) as spawn, mock.patch.object(machine_lock, "_child_completion", return_value=contextlib.nullcontext(lambda: True)), mock.patch.object(machine_lock.os, "killpg", side_effect=PermissionError(errno.EPERM, "not permitted")) as kill, mock.patch.object(machine_lock.subprocess, "check_output", return_value="1234 1234 Z\n"):
+            self.assertEqual(owner.run(["fixture"]), 7)
+        spawn.assert_called_once_with(["fixture"], cwd=ROOT, start_new_session=True)
+        kill.assert_called_once_with(1234, signal.SIGKILL)
+        child.wait.assert_called_once_with()
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux process-group and lock observation")
+class LocalRunnerCancellationTests(unittest.TestCase):
+    def test_direct_build_cancellation_holds_lock_through_owned_group_cleanup(self):
+        self.exercise("build", inherited=False)
+
+    def test_direct_active_worker_cancellation_stops_queued_calls(self):
+        self.exercise("worker", inherited=False)
+
+    def test_inherited_wrapper_cancellation_keeps_child_in_owned_group(self):
+        self.exercise("worker", inherited=True)
+
+    def exercise(self, mode, inherited):
+        import fcntl
+        import signal
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            fake = root / "go"
+            ready, calls = root / "ready", root / "calls"
+            lock = root / "machine.lock"
+            grandchild = root / "grandchild-ready"
+            cleanup_started, cleanup_release = root / "cleanup-started", root / "cleanup-release"
+            probe = root / "cleanup-probe.py"
+            # Instrument only the test process. Pause after the real TERM
+            # signal in _stop_owned, then let the real bounded group cleanup
+            # continue. A slow test scheduler cannot race the 2s grace.
+            probe.write_text(f"""
+import runpy, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(SCRIPT.parent)!r})
+import machine_lock
+real_stop = machine_lock._stop_owned
+def gated_stop(child, signum):
+    real_signal = machine_lock._signal_owned_group
+    def gated_signal(owned, sig, **kwargs):
+        real_signal(owned, sig, **kwargs)
+        if owned is child and sig == signum:
+            Path({str(cleanup_started)!r}).touch()
+            deadline = time.monotonic() + 30
+            while not Path({str(cleanup_release)!r}).exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+    machine_lock._signal_owned_group = gated_signal
+    try:
+        real_stop(child, signum)
+    finally:
+        machine_lock._signal_owned_group = real_signal
+mode, args = sys.argv[1], sys.argv[2:]
+machine_lock._stop_owned = gated_stop
+if mode == "inherited":
+    sys.exit(machine_lock.main(args))
+sys.argv = args
+runpy.run_path(args[0], run_name="__main__")
+""")
+            # Only this synthetic workload owns the child. It ignores TERM
+            # to force the actual group cleanup rather than the happy path.
+            packages = P + "fixture/a\n" + P + "fixture/b"
+            fake.write_text("#!" + sys.executable + "\n" + rf"""
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if args[0] == "list":
+    print({packages!r})
+    sys.exit(0)
+build = "^$" in args
+with open({str(calls)!r}, "a") as log:
+    log.write(("build" if build else "worker") + "\n")
+if build != {mode == "build"!r}:
+    sys.exit(0)
+p = subprocess.Popen([sys.executable, "-c", "import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready=Path({str(grandchild)!r}); pending=ready.with_suffix('.tmp'); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(60)"])
+while not Path({str(grandchild)!r}).exists():
+    time.sleep(.01)
+ready = Path({str(ready)!r})
+ready_temp = ready.with_suffix(".tmp")
+ready_temp.write_text(json.dumps([os.getpid(), os.getpgid(0), p.pid]))
+ready_temp.replace(ready)
+time.sleep(60)
+""")
+            fake.chmod(0o700)
+            env = {k: v for k, v in os.environ.items() if k not in {
+                "CI", "FIRECONTROLLER_MACHINE_LOCK", "FIRECONTROLLER_MACHINE_LOCK_HOLDER",
+                "HEAVY_JOB_RUNNER"}}
+            env.update(GO=str(fake), FIRECONTROLLER_MACHINE_LOCK_PATH=str(lock))
+            args = [str(SCRIPT), "run", "--no-race", "--jobs=1", "--disk-temp"]
+            if inherited:
+                command = [sys.executable, str(probe), "inherited", "run", "--", sys.executable, *args]
+            else:
+                command = [sys.executable, str(probe), "direct", *args]
+            child = subprocess.Popen(command, env=env, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(ready.exists(), "fake workload never reached the cancellation gate")
+                leader, pgid, descendant = json.loads(ready.read_text())
+                self.assertNotEqual(pgid, os.getpgrp(), "fixture joined the invoking test's group")
+                self.assertEqual(leader == pgid, not inherited, "nested workload escaped its wrapper group")
+                child.send_signal(signal.SIGTERM)
+                deadline = time.monotonic() + 10
+                while not cleanup_started.exists() and child.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(cleanup_started.exists(), "actual owned cleanup never reached its synchronized TERM gate")
+                descendant_state = Path(f"/proc/{descendant}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                self.assertNotEqual(descendant_state, "Z", "cleanup gate did not retain the live TERM-resistant descendant")
+                with lock.open("a+") as handle:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    cleanup_release.touch()
+                    stdout, stderr = child.communicate(timeout=8)
+                    self.assertEqual(child.returncode, 128 + signal.SIGTERM, (stdout, stderr))
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                proc = Path(f"/proc/{descendant}/stat")
+                if proc.exists():
+                    self.assertEqual(proc.read_text().rsplit(")", 1)[1].split()[0], "Z",
+                                     "owned descendant still alive after the lock released")
+                self.assertEqual(calls.read_text().splitlines(), ["build"] if mode == "build" else ["build", "worker"])
+            finally:
+                cleanup_release.touch()
+                if child.poll() is None:
+                    child.send_signal(signal.SIGTERM)
+                    try:
+                        child.communicate(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        # Only the spawned runner, and fixture children have
+                        # their own short natural bound even on test failure.
+                        child.kill()
+                        child.communicate(timeout=65)
 
 
 GO_BIN = shutil.which(os.environ.get("GO", "go"))
@@ -321,10 +670,12 @@ class RunEndToEndTests(unittest.TestCase):
         self.out = self.root / "out"
         self.out.mkdir()
         env = {"FIRECONTROLLER_MACHINE_LOCK": "off", "FC_FIXTURE_TMP_OUT": str(self.out), "GO": GO_BIN, "GOFLAGS": "-mod=mod"}
-        env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI"}
+        env = {k: v for k, v in {**os.environ, **env}.items() if k != "CI" and not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         for patcher in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(GO, "ROOT", self.module),
                         mock.patch.object(GO, "PREFIX", "example.com/fixture/"), mock.patch.object(GO, "SHM", self.shm),
-                        mock.patch.object(GO, "SHM_MIN_FREE", 0), mock.patch.object(tempfile, "tempdir", str(self.root))):
+                        mock.patch.object(GO, "TempPlacement", partial(GO.TempPlacement, min_free=0)),
+                        mock.patch.object(tempfile, "tempdir", str(self.root))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -336,10 +687,11 @@ class RunEndToEndTests(unittest.TestCase):
 
     def test_passing_run_uses_tmpfs_records_and_cleans_up(self):
         durations, logs = self.root / "durations.json", self.root / "logs"
-        code, output = self.main("run", "--no-race", "--jobs", "2", "--packages", "./pass/...",
+        shutil.rmtree(self.module / "fail")
+        code, output = self.main("run", "--race", "--jobs", "2",
                                  "--durations", str(durations), "--record", "--keep-logs", str(logs))
         self.assertEqual(code, 0, output)
-        self.assertIn("plain tests: 1 calls passed, 0 failed", output)
+        self.assertIn("race tests: 1 calls passed, 0 failed", output)
         used = Path((self.out / "pass").read_text())
         self.assertEqual(used.parent.parent, self.shm, "test temp files were not placed on the tmpfs directory")
         self.assertEqual(list(self.shm.iterdir()), [], "the run's tmpfs directory was not removed")
@@ -359,6 +711,14 @@ class RunEndToEndTests(unittest.TestCase):
             self.assertTrue(run.name.startswith(f"{GO.SHM_PREFIX}{os.getpid()}-"))
             self.assertFalse(run.exists())
         self.assertEqual(list(self.shm.iterdir()), [])
+
+    def test_explicit_nonfixed_shard_count_reaches_local_planner(self):
+        # No local-only option may accidentally make this test pass dispatch.
+        code, output = self.main("plan", "--shards", "2", "--shard", "0")
+        self.assertEqual(code, 0, output)
+        self.assertIn("worker 0:", output)
+        self.assertRegex(output, r"(?:pass|fail) run=\.")
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_plan_lists_calls_without_running(self):
         code, output = self.main("plan", "--no-race", "--jobs", "1", "--packages", "./...")
@@ -394,16 +754,130 @@ class RunEndToEndTests(unittest.TestCase):
         code, output = self.main("run", "--no-race", "--jobs", "1", "--predeploy-base", "HEAD", "--disk-temp")
         self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail", "user"]), output)
 
+    def test_predeploy_real_go_build_modes_preserve_plain_and_race_only(self):
+        self.git_fixture()
+        package = self.module / "pass"
+        def fixture(filename, tag, pkg, name):
+            (package / filename).write_text(
+                f"//go:build {tag}\n\npackage {pkg}\n\nimport \"testing\"\n"
+                f"func {name}(t *testing.T) {{}}\n")
+        fixture("plain_test.go", "!race", "pass", "TestPlainOnly")
+        fixture("race_test.go", "race", "pass_test", "TestRaceOnly")
+        fixture("plain_external_test.go", "!race", "pass_test", "TestPlainExternal")
+        durations = self.root / "mode-durations.json"
+        durations.write_text(json.dumps({"packages": {"pass": {"seconds": 20,
+            "tests": {"TestRaceOnly": 15, "TestPass": 1}}}}))
+        seen = {}
+        for mode in (False, True):
+            logs = self.root / ("race-logs" if mode else "plain-logs")
+            code, output = self.main("run", "--race" if mode else "--no-race",
+                "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
+                "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
+            self.assertEqual(code, 0, output)
+            for log in logs.glob("*.json"):
+                for line in log.read_text().splitlines():
+                    event = GO.read_event(line)
+                    if event and event.get("Action") == "run" and event.get("Test"):
+                        seen.setdefault(event["Test"], []).append(mode)
+        self.assertEqual(seen, {"TestPlainOnly": [False], "TestPlainExternal": [False],
+                                "TestPass": [True], "TestRaceOnly": [True]})
+
+    def test_changed_since_race_includes_race_tag_only_test_importer(self):
+        race_user = self.module / "raceuser"
+        race_user.mkdir()
+        (race_user / "fixture_test.go").write_text(FIXTURE_TEST.format(name="raceuser", title="RaceUser"))
+        (race_user / "race_import_test.go").write_text(
+            '//go:build race\n\npackage raceuser_test\n\nimport _ "example.com/fixture/pass"\n')
+        self.git_fixture()
+        common = ("--jobs", "1", "--changed-since", "HEAD")
+        code, plain = self.main("plan", "--no-race", *common)
+        self.assertEqual(code, 0, plain)
+        self.assertIn("pass run=.", plain)
+        self.assertIn("user run=.", plain)
+        self.assertNotIn("raceuser run=.", plain)
+        code, race = self.main("plan", "--race", *common)
+        self.assertEqual(code, 0, race)
+        self.assertIn("raceuser run=.", race)
+        self.assertNotIn("fail run=.", race)
+        code, output = self.main("run", "--race", *common, "--disk-temp")
+        self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (0, ["pass", "raceuser", "user"]), output)
+
     def test_record_command_merges_kept_logs(self):
         logs, durations = self.root / "logs", self.root / "durations.json"
         self.assertEqual(self.main("run", "--no-race", "--jobs", "1", "--packages", "./pass/...", "--keep-logs", str(logs), "--disk-temp")[0], 0)
         self.assertEqual(self.main("record", str(logs), "--durations", str(durations))[0], 0)
         self.assertIn("TestPass", GO.load_durations(durations)["example.com/fixture/pass"]["tests"])
 
+    def test_named_failure_followed_by_abnormal_exit_cannot_retry_to_green(self):
+        broken = self.module / "broken"
+        broken.mkdir()
+        marker = self.root / "named-failed"
+        (broken / "fixture_test.go").write_text(f"""package broken
+
+import (
+    "os"
+    "testing"
+)
+
+func TestNamedFailure(t *testing.T) {{
+    if _, err := os.Stat({json.dumps(str(marker))}); err != nil {{
+        if err := os.WriteFile({json.dumps(str(marker))}, nil, 0o600); err != nil {{
+            t.Fatal(err)
+        }}
+        t.Fatal("named failure")
+    }}
+}}
+func TestAbnormalExit(t *testing.T) {{ os.Exit(1) }}
+""")
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./broken/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertTrue(marker.exists(), output)
+        self.assertIn("named failure", output)
+        self.assertNotIn("flaky retry", output)
+        self.assertNotIn("FAIL  retry", output)
+
+    def test_named_failure_followed_by_signal_cannot_retry_to_green(self):
+        broken = self.module / "killed"
+        broken.mkdir()
+        marker = self.root / "named-failed"
+        (broken / "fixture_test.go").write_text(f"""package killed
+
+import (
+    "os"
+    "testing"
+)
+
+func TestNamedFailure(t *testing.T) {{
+    if _, err := os.Stat({json.dumps(str(marker))}); err != nil {{
+        if err := os.WriteFile({json.dumps(str(marker))}, nil, 0o600); err != nil {{
+            t.Fatal(err)
+        }}
+        t.Fatal("named failure")
+    }}
+}}
+func TestMain(m *testing.M) {{
+    code := m.Run()
+    if code != 0 {{
+        // Only terminate this disposable test binary, never another process.
+        self, err := os.FindProcess(os.Getpid())
+        if err != nil {{ panic(err) }}
+        if err := self.Signal(os.Kill); err != nil {{ panic(err) }}
+    }}
+    os.Exit(code)
+}}
+""")
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./killed/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertTrue(marker.exists(), output)
+        self.assertIn("named failure", output)
+        self.assertIn("signal: killed", output)
+        self.assertNotIn("flaky retry", output)
+        self.assertNotIn("FAIL  retry", output)
+
     def test_retry_failed_reports_a_flaky_test_and_keeps_real_failures(self):
         flaky = self.module / "flaky"
         flaky.mkdir()
-        marker = self.root / "flaky-marker"
+        marker = self.root / "flaky's-marker"
         (flaky / "fixture_test.go").write_text(f"""package flaky
 
 import (
@@ -412,12 +886,14 @@ import (
 )
 
 func TestFlakyOnce(t *testing.T) {{
-	if _, err := os.Stat({str(marker)!r}); err != nil {{
-		_ = os.WriteFile({str(marker)!r}, nil, 0o600)
+	if _, err := os.Stat({json.dumps(str(marker))}); err != nil {{
+		if err := os.WriteFile({json.dumps(str(marker))}, nil, 0o600); err != nil {{
+			t.Fatal(err)
+		}}
 		t.Fatal("first run fails")
 	}}
 }}
-""".replace("'", '"'))
+""")
         code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--retry-failed", "--disk-temp")
         self.assertEqual(code, 0, output)
         self.assertIn("flaky retry flaky TestFlakyOnce", output)
@@ -428,7 +904,12 @@ func TestFlakyOnce(t *testing.T) {{
         self.assertEqual(code, 1, output)
         self.assertIn("FAIL  retry fail TestFail", output)
         self.assertIn("0 calls passed, 1 failed", output)
+        self.assertTrue(marker.exists(), "Go used a different marker path")
         marker.unlink()
         code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--disk-temp")
         self.assertEqual(code, 1, output)
         self.assertNotIn("retry", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

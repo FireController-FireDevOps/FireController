@@ -4,9 +4,10 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import batch_gate
@@ -18,8 +19,9 @@ class BatchGateTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.home, self.repo = Path(work.name) / "home", Path(work.name) / "repo"
         self.repo.mkdir()
-        self.env = {**os.environ, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "MAKEFLAGS": ""}
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "MAKEFLAGS": ""}
         self.env.pop("MAKE", None)
+        self.env.pop("GNUMAKEFLAGS", None)
         self.git("init", "-q")
         self.commit("first")
         self.addCleanup(os.chdir, os.getcwd())
@@ -36,7 +38,7 @@ class BatchGateTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def gate(self, hosted=None, *argv):
-        with patch.object(Path, "home", return_value=self.home), patch.dict(os.environ, self.env), \
+        with patch.object(Path, "home", return_value=self.home), patch.dict(os.environ, self.env, clear=True), \
                 patch.object(batch_gate, "hosted_run", hosted), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as errors:
             return batch_gate.main(list(argv)), errors.getvalue()
@@ -64,6 +66,29 @@ class BatchGateTest(unittest.TestCase):
         self.assertEqual(self.gate(lambda _: (True, ""))[0], 0)
         self.assertEqual(self.passed(), [second, first])
 
+    def test_untracked_files_refuse_hosted_and_local_receipts(self):
+        self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
+        (self.repo / "new-source.go").write_text("package fixture")
+        hosted = unittest.mock.Mock(return_value=(True, "green"))
+        with self.assertRaisesRegex(SystemExit, "untracked files"):
+            self.gate(hosted)
+        hosted.assert_not_called()
+        with self.assertRaisesRegex(SystemExit, "untracked files"):
+            self.gate(None, "--local")
+        self.assertEqual(self.passed(), [])
+
+    def test_untracked_files_created_during_local_gate_refuse_receipt(self):
+        self.commit("check-predeploy build:\n\t@true\nbrowser-smoke:\n\t@touch new-source.go\n", "Makefile")
+        with self.assertRaisesRegex(SystemExit, "untracked files"):
+            self.gate(None, "--local")
+        self.assertEqual(self.passed(), [])
+
+    def test_fixture_git_index_is_not_redirected_by_outer_environment(self):
+        outside = self.home / "outside-index"
+        with patch.dict(os.environ, {"GIT_INDEX_FILE": str(outside)}):
+            self.assertEqual(self.gate(lambda _: (True, ""))[0], 0)
+        self.assertFalse(outside.exists())
+
     def test_unreadable_github_is_not_a_pass(self):
         with patch.object(batch_gate.subprocess, "run", side_effect=OSError("GitHub is down")):
             self.assertEqual(batch_gate.hosted_run("a" * 40), (False, "GitHub could not be read: GitHub is down"))
@@ -77,6 +102,150 @@ class BatchGateTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.gate(None, "--local")
         self.assertEqual(self.passed(), [good])
+
+    def test_local_gate_refuses_inherited_make_ignore_errors(self):
+        self.commit("check-predeploy build:\n\t@true\nbrowser-smoke:\n\t@false\n", "Makefile")
+        for name in ("MAKEFLAGS", "GNUMAKEFLAGS"):
+            for flags in ("i", "-i", "ki", "-ki", "-k -i", "--ignore-errors",
+                          "--ign", "--ignore-e", "i -- VAR=ignored",
+                          "--jobserver-auth=3,4 -i"):
+                with self.subTest(name=name, flags=flags):
+                    self.env[name] = flags
+                    # Confirm the actual inherited Make mode would make a
+                    # failing recipe look successful, not just parse a string.
+                    self.assertEqual(subprocess.run(
+                        ["make", "browser-smoke"], env=self.env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
+                    with patch.object(batch_gate.subprocess, "run", wraps=subprocess.run) as run:
+                        code, errors = self.gate(None, "--local")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("ignore-errors mode in " + name, errors)
+                    self.assertFalse(any(call.args[0][0] == "make" for call in run.call_args_list))
+                    self.assertEqual(self.passed(), [])
+                    self.assertFalse((self.home / ".local/state/firecontroller/batch-gate.json").exists())
+            self.env.pop(name, None)
+
+    def test_local_gate_refuses_inherited_dry_run_and_touch(self):
+        self.commit(".PHONY: check-predeploy build browser-smoke\n"
+                    "check-predeploy build:\n\t@true\nbrowser-smoke:\n\t@false\n", "Makefile")
+        for name in ("MAKEFLAGS", "GNUMAKEFLAGS"):
+            for mode, flags_group in (
+                ("dry-run", ("n", "-n", "kn", "-kn", "-k -n", "--dry-run",
+                             "--dry", "--just-print", "--just-p", "--recon", "n -- VAR=ignored",
+                             "--jobserver-auth=3,4 -n")),
+                ("touch", ("t", "-t", "kt", "-kt", "-k -t", "--touch",
+                           "--tou", "t -- VAR=ignored", "--jobserver-auth=3,4 -t")),
+            ):
+                for flags in flags_group:
+                    with self.subTest(name=name, flags=flags):
+                        self.env[name] = flags
+                        # A real GNU Make invocation against this disposable
+                        # failing recipe falsely succeeds under these modes.
+                        self.assertEqual(subprocess.run(
+                            ["make", "browser-smoke"], env=self.env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode, 0)
+                        with patch.object(batch_gate.subprocess, "run", wraps=subprocess.run) as run:
+                            code, errors = self.gate(None, "--local")
+                        self.assertNotEqual(code, 0)
+                        self.assertIn(mode + " mode in " + name, errors)
+                        self.assertFalse(any(call.args[0][0] == "make" for call in run.call_args_list))
+                        self.assertEqual(self.passed(), [])
+                        self.assertFalse((self.home / ".local/state/firecontroller/batch-gate.json").exists())
+                self.env.pop(name, None)
+
+    def test_make_flag_detection_preserves_arguments_and_jobserver(self):
+        for flags in ("k -j2", "--jobserver-auth=3,4", "--jobserver-auth=fifo:/tmp/i",
+                      "-I/tmp/i", "-I -i", "--include-dir=/tmp/i",
+                      "--include-dir -i", "k -- X=i", r"k X=ignore\ -i",
+                      "--eval=x=i", "X=i", "--jobserver-auth=fifo:/tmp/n-t",
+                      "-I/tmp/n-t", "-I -n", "--include-dir=/tmp/t",
+                      "--include-dir -t", "k -- X=-n", r"k X=touch\ -t",
+                      "--eval=x=-t", "X=n", "X=t"):
+            with self.subTest(flags=flags):
+                self.assertFalse(batch_gate.make_disallowed_mode(flags))
+
+        good = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
+        self.env["MAKEFLAGS"] = "k -j2 -- X=i"
+        self.env["GNUMAKEFLAGS"] = "--no-print-directory"
+        self.assertEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [good])
+
+    def test_independent_worktrees_cannot_lose_simultaneous_receipts(self):
+        # All children share HOME but use independent checkout directories.
+        # Hold the post-read window open so an unlocked implementation reads
+        # the same predecessor list before any child replaces it.
+        commits = ["%040x" % n for n in range(1, 5)]
+        barrier = self.repo.parent / "barrier"
+        barrier.mkdir()
+        self.home.mkdir()
+        script = r"""
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+import batch_gate
+
+barrier, commit, count = Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])
+original = batch_gate.passed
+def gated_read():
+    result = original()
+    (barrier / ("read-" + commit)).touch()
+    deadline = time.monotonic() + 0.4
+    while len(list(barrier.glob("read-*"))) < count and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return result
+batch_gate.passed = gated_read
+(barrier / ("ready-" + commit)).touch()
+deadline = time.monotonic() + 10
+while not (barrier / "start").exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit("start barrier was never released")
+    time.sleep(0.005)
+batch_gate.record(commit)
+"""
+        children = []
+        # The receipt lock is correctness, not the optional heavy-work lock.
+        env = {**self.env, "CI": "true", "FIRECONTROLLER_MACHINE_LOCK": "off"}
+        try:
+            for commit in commits:
+                worktree = self.repo.parent / ("worktree-" + commit)
+                worktree.mkdir()
+                children.append(subprocess.Popen(
+                    [sys.executable, "-c", script, str(Path(batch_gate.__file__).resolve().parent),
+                     str(barrier), commit, str(len(commits))],
+                    cwd=worktree, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                ))
+            deadline = time.monotonic() + 5
+            while len(list(barrier.glob("ready-*"))) < len(commits):
+                if time.monotonic() >= deadline:
+                    self.fail("receipt writers did not reach the start barrier")
+                time.sleep(0.005)
+            (barrier / "start").touch()
+            for child in children:
+                output, errors = child.communicate(timeout=10)
+                self.assertEqual(child.returncode, 0, output + errors)
+            self.assertCountEqual(self.passed(), commits)
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate()
+
+    def test_windows_receipt_lock_uses_same_byte_and_releases_on_failure(self):
+        # Native Windows is not the host of this Python suite; exercise the
+        # stdlib byte-lock protocol without pretending to run its kernel API.
+        lock = self.repo.parent / "windows-receipt.lock"
+        fake = Mock(LK_LOCK=1, LK_UNLCK=0)
+        with patch.dict(sys.modules, {"msvcrt": fake}), patch.object(batch_gate.os, "name", "nt"):
+            with self.assertRaisesRegex(RuntimeError, "fixture"):
+                with batch_gate.receipt_lock(lock):
+                    self.assertEqual(fake.locking.call_count, 1)
+                    raise RuntimeError("fixture")
+        self.assertEqual(fake.locking.call_count, 2)
+        acquired, released = [entry.args for entry in fake.locking.call_args_list]
+        self.assertEqual(acquired[1:], (fake.LK_LOCK, 1))
+        self.assertEqual(released, (acquired[0], fake.LK_UNLCK, 1))
 
     def test_unreadable_record_counts_as_no_gate_and_history_is_bounded(self):
         with patch.object(Path, "home", return_value=self.home):

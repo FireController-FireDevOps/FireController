@@ -25,6 +25,10 @@ func runCatalogCheckCommand(_ context.Context, args []string, stdout, stderr io.
 		_, _ = io.WriteString(stderr, "review catalog rejected: "+err.Error()+"\n")
 		return 1
 	}
-	_, _ = io.WriteString(stdout, "{\"catalog\":\"valid\"}\n")
+	const result = "{\"catalog\":\"valid\"}\n"
+	if n, err := io.WriteString(stdout, result); err != nil || n != len(result) {
+		diagnostic(stderr, "output_failed", "The catalog-check result could not be reported.")
+		return 3
+	}
 	return 0
 }

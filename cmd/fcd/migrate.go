@@ -123,12 +123,29 @@ func backfillReporter(stderr io.Writer) func(core.BackfillEvent) {
 	}
 }
 
+// migrationQuickCheck distinguishes an interrupted query from an integrity
+// check that actually completed with a non-ok result. Keep driver diagnostics
+// and database values out of the operator-facing response.
+func migrationQuickCheck(ctx context.Context, db *sql.DB) (string, error) {
+	var check string
+	if err := db.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&check); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return "", core.NormalizeStorageError(err)
+	}
+	if check != "ok" {
+		return "", core.Fail("storage_unavailable", "The migrated database failed its integrity check.", 500)
+	}
+	return check, nil
+}
+
 // runMigrateCommand migrates a data directory and exits without starting any
 // worker, listener or provider client. Deploys run it on a copy of the
 // pre-deploy snapshot before replacing the daemon.
 func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fcd migrate", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard) // Invalid arguments may contain private values.
 	dataDir := flags.String("data-dir", "", "private data directory to migrate (required)")
 	timeout := flags.Duration("timeout", 10*time.Minute, "maximum migration time")
 	domainTimeout := flags.Duration("domain-timeout", 0, "per-domain schema deadline, as at daemon startup; defaults to --timeout")
@@ -184,9 +201,9 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 			return 3
 		}
 	}
-	var check string
-	if err = store.DB().QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&check); err != nil || check != "ok" {
-		diagnostic(stderr, "storage_unavailable", "The migrated database failed its integrity check.")
+	check, err := migrationQuickCheck(ctx, store.DB())
+	if err != nil {
+		diagnosticError(stderr, err)
 		return 3
 	}
 	result := map[string]string{"state": "migrated", "quick_check": check,
