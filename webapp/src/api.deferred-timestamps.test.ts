@@ -58,6 +58,13 @@ it('accepts retained Go timestamp spellings without rewriting deferred findings'
       vi.fn(async () => json(body)),
     );
     await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(body);
+    const route = 'review_route_' + 'a'.repeat(32);
+    const entry = { ...items[0], source: 'route_entry', route_id: route, run_id: route };
+    const withEntry = { ...body, items: [entry, ...items], total: items.length + 1 };
+    vi.stubGlobal('fetch', vi.fn(async () => json(withEntry)));
+    await expect(api.reviewDeferredFindings({ pullNumber: 27 })).resolves.toEqual(withEntry);
+    entry.route_id = 'review_route_' + 'b'.repeat(32);
+    await expect(api.reviewDeferredFindings({ pullNumber: 27 })).rejects.toMatchObject({ code: 'invalid_response' });
     for (const decided_at of [
       '2026-11-01T1:00:00,' + '1'.repeat(45) + 'Z',
       '2026-02-30T1:00:00,1Z',

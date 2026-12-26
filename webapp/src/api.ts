@@ -3623,7 +3623,9 @@ export class Api {
           typeof item.title === 'string' &&
           typeof item.reason === 'string' &&
           typeof item.run_id === 'string' &&
-          /^review_run_[a-f0-9]{32}$/u.test(item.run_id) &&
+          (item.source === 'route_entry'
+            ? /^review_route_[a-f0-9]{32}$/u.test(item.run_id) && item.route_id === item.run_id
+            : /^review_run_[a-f0-9]{32}$/u.test(item.run_id)) &&
           pullNumber(item.pull_number) &&
           nonnegative(item.finding) &&
           typeof item.actor === 'string' &&
