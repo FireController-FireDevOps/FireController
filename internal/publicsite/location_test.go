@@ -252,7 +252,10 @@ func TestLinkedPublicationSnapshotValidationAndStaleDynamicAllowlist(t *testing.
 		job, _ := installLinkedSourceFixture(t, f)
 		manifest := testPublicManifest()
 		manifest.JobRefs = []JobRef{{Key: "selected-job", JobID: job, SummaryRevision: 1}}
-		manifest.WorkerRefs = []WorkerRef{{Key: "selected-worker", WorkerID: f.worker, Label: "Public worker"}}
+		manifest.WorkerRefs = []WorkerRef{
+			{Key: "selected-worker", WorkerID: f.worker, Label: "Public worker"},
+			{Key: "also-selected", WorkerID: f.worker, Label: "Same worker"},
+		}
 		if w := f.apply(t, Approved{0, true, manifest}, "linked-stale"); w.Code != http.StatusOK {
 			t.Fatal(w.Code, w.Body.String())
 		}

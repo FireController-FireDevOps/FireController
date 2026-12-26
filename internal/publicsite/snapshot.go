@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
@@ -98,6 +99,7 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 			lanes[expected.WorkerLanes[i].Key] = i
 		}
 		linkedLanes := make([]WorkerLane, 0, len(stored.WorkerRefs))
+		byWorker := make(map[string]*WorkerLane, len(stored.WorkerRefs))
 		for _, ref := range stored.WorkerRefs {
 			i, found := lanes[ref.Key]
 			if !found {
@@ -120,7 +122,14 @@ func validateCurrentEditorial(ctx context.Context, tx *sql.Tx, r record, stored 
 			} else if lane.Headline != lane.Milestones[0] || !canonicalJobStatus(lane.Status) {
 				return unavailable()
 			}
-			linkedLanes = append(linkedLanes, *lane)
+			// Multiple labelled references to one worker project the same
+			// selected jobs. Count that worker once and require identical facts.
+			if prior := byWorker[ref.WorkerID]; prior == nil {
+				byWorker[ref.WorkerID] = lane
+				linkedLanes = append(linkedLanes, *lane)
+			} else if prior.Status != lane.Status || !slices.Equal(prior.Milestones, lane.Milestones) {
+				return unavailable()
+			}
 			expected.WorkerLanes[i].Headline = lane.Headline
 			expected.WorkerLanes[i].Status = lane.Status
 			expected.WorkerLanes[i].Milestones = append([]string{}, lane.Milestones...)
