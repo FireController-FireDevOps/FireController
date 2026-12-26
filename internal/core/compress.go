@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 )
 
 var gzipWriters = sync.Pool{New: func() any {
@@ -19,7 +20,7 @@ var gzipWriters = sync.Pool{New: func() any {
 // responses vary by Accept-Encoding even when sent without compression.
 func CompressJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writer := &jsonGzipWriter{ResponseWriter: w, head: r.Method == http.MethodHead, wantsGzip: AcceptsGzip(r.Header.Values("Accept-Encoding"))}
+		writer := &jsonGzipWriter{ResponseWriter: w, request: r, started: time.Now(), head: r.Method == http.MethodHead, wantsGzip: AcceptsGzip(r.Header.Values("Accept-Encoding"))}
 		defer writer.close()
 		next.ServeHTTP(writer, r)
 		if !writer.decided {
@@ -30,6 +31,8 @@ func CompressJSON(next http.Handler) http.Handler {
 
 type jsonGzipWriter struct {
 	http.ResponseWriter
+	request   *http.Request // for overload refusals (observeOverloadedResponse)
+	started   time.Time
 	decided   bool
 	wantsGzip bool
 	head      bool
