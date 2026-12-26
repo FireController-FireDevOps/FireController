@@ -57,7 +57,12 @@ function SmallerChanges({ items }: { items: JobChange[] }) {
       <ul>
         {items.map((item) => (
           <li key={`${item.job_id}:${item.title}`}>
-            <JobLink id={item.job_id}>{item.title}</JobLink>
+            <DetailJoin
+              parts={[
+                <JobLink id={item.job_id}>{item.title}</JobLink>,
+                item.at_is_latest_possible_start && <ChangeAge item={item} />,
+              ]}
+            />
           </li>
         ))}
       </ul>

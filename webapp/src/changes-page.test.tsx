@@ -64,6 +64,7 @@ it('folds the small changes of a day away', () => {
   expect(html.match(/<h4>/gu)).toHaveLength(1);
   // A day with only small ones says so without an empty list.
   expect(page([small])).not.toContain('class="job-list"');
+  expect(page([{ ...small, at_is_latest_possible_start: true }])).toContain('by ');
   expect(page([change('job_one', new Date())])).not.toContain('Smaller changes');
 });
 
