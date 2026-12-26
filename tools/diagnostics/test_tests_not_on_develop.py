@@ -74,6 +74,17 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'HEAD: 4 tests, 4 not on develop\n  Fuzz\n  FuzzNamed\n  Test\n  TestNamed\n')
 
+    def test_git_grep_color_configuration_cannot_change_test_names(self):
+        self.git("config", "color.grep", "always")
+        self.commit("test_color.py", "def test_exact_python_name(): pass\n")
+        self.commit("color.test.ts", "it('exact JS title', () => {})\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout,
+                         "HEAD: 2 tests, 2 not on develop\n"
+                         "  exact JS title\n"
+                         "  test_exact_python_name\n")
+
     def test_unknown_ref_fails(self):
         self.assertNotEqual(self.run_script("no-such-ref").returncode, 0)
 
