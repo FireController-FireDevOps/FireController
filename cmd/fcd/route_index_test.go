@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -8,13 +9,14 @@ import (
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewexec"
 	"github.com/FireController-FireDevOps/FireController/internal/search"
 )
 
-// The selected import boundary is installed but deliberately not advertised
-// to ordinary project-scoped route discovery. Both properties matter.
-func TestDaemonPrivateSelectedImportRoutes(t *testing.T) {
+// The four retired feature families are unmounted, return static 410 metadata
+// to old clients, and are not advertised in either route inventory.
+func TestDaemonRetiredFeatureRoutes(t *testing.T) {
 	store, err := core.Open(t.Context(), filepath.Join(t.TempDir(), "private"))
 	if err != nil {
 		t.Fatal(err)
@@ -25,12 +27,22 @@ func TestDaemonPrivateSelectedImportRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := newDaemonRoutes(t.Context(), store, execution, nil)
+	for _, route := range mux.ClassifiedRoutes() {
+		_, path, _ := strings.Cut(route.Pattern, " ")
+		if _, ok := removed.Path(path); ok {
+			t.Fatalf("retired route still mounted: %v", route)
+		}
+	}
 	for _, route := range mux.Index().Routes {
-		if strings.Contains(route.Path, "/coordination/imports") || strings.Contains(route.Path, "/map/import") {
-			t.Fatalf("private import route included in discovery: %v", route)
+		if _, ok := removed.Path(route.Path); ok {
+			t.Fatalf("retired route advertised: %v", route)
 		}
 	}
 	for _, route := range []struct{ method, path string }{
+		{"POST", "history/collections"},
+		{"GET", "history/collections/history_collection_old/pages"},
+		{"GET", "tracking/items"},
+		{"POST", "tracking/batch"},
 		{"GET", "coordination/imports"},
 		{"POST", "coordination/imports/preview"},
 		{"POST", "coordination/imports/apply"},
@@ -43,8 +55,14 @@ func TestDaemonPrivateSelectedImportRoutes(t *testing.T) {
 		req := httptest.NewRequest(route.method, "/api/v1/projects/private-project/"+route.path, nil)
 		out := httptest.NewRecorder()
 		mux.ServeHTTP(out, req)
-		if out.Code != http.StatusUnauthorized && out.Code != http.StatusForbidden {
-			t.Fatalf("private route not installed or not authenticated: %s %s status=%d", route.method, route.path, out.Code)
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if out.Code != http.StatusGone || json.Unmarshal(out.Body.Bytes(), &body) != nil || body.Error.Code != removed.Code || !strings.Contains(body.Error.Message, "Stored records are kept") || !strings.Contains(body.Error.Message, "Do not retry") {
+			t.Fatalf("retired route response: %s %s status=%d body=%s", route.method, route.path, out.Code, out.Body.String())
 		}
 	}
 }
@@ -113,7 +131,6 @@ func TestMountedRouteInventory(t *testing.T) {
 		"GET /api/v1/projects/{project_id}/wake/attention/stream":        "private",
 		"PUT /api/v1/projects/{project_id}/wake/approvals/{worker_id}":   "private",
 		"GET /api/v1/projects/{project_id}/workers/{worker_id}/delivery": "client",
-		"POST /api/v1/projects/{project_id}/coordination/imports/apply":  "private",
 		"GET /api/v1/projects/{project_id}/search":                       "client",
 		"GET /api/v1/projects/{project_id}/changes":                      "client",
 	} {
