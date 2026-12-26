@@ -403,7 +403,7 @@ func TestTerminalHostedRecoveryFinalizesOriginalRoundOnce(t *testing.T) {
 }
 
 func TestTerminalHostedRecoveryCurrentRoundFence(t *testing.T) {
-	for _, kind := range []string{"exhausted", "missing binding"} {
+	for _, kind := range []string{"exhausted", "missing binding", "changed epoch", "changed original grant"} {
 		t.Run(kind, func(t *testing.T) {
 			f := terminalHostedFixture(t)
 			grantTerminalFixture(t, f)
@@ -422,10 +422,10 @@ func TestTerminalHostedRecoveryCurrentRoundFence(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := f.call(t, f.f.f.admin, "fenced-repair")
-			if kind == "exhausted" {
-				// A review that already ran is read even when the rounds are
-				// full; it earns no credit at recovery.
-				if w.Code != 200 || recoveryRuntimeCount(t, f.f.f, "review_execution_evidence") != 1 {
+			if kind != "missing binding" {
+				// Changes to a bound round never hide a review that ran.
+				// Recovering evidence cannot spend the new grant.
+				if w.Code != 200 || recoveryRuntimeCount(t, f.f.f, "review_execution_evidence") != 1 || recoveryRuntimeCount(t, f.f.f, "review_round_completions") != 0 {
 					t.Fatal(w.Code, w.Body)
 				}
 				return
