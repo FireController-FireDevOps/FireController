@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/reviewmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
@@ -25,29 +26,7 @@ type ReviewFindingRoute struct {
 	FixedAt          string `json:"fixed_at"`
 }
 
-type ReviewRoute struct {
-	ID               string `json:"id"`
-	ProjectID        string `json:"project_id"`
-	RepositoryID     int64  `json:"repository_id"`
-	SourceEvidenceID string `json:"source_evidence_id"`
-	Finding          int64  `json:"finding"`
-	SourcePullNumber int64  `json:"source_pull_number"`
-	SourceHeadSHA    string `json:"source_head_sha"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	State            string `json:"state"`
-	Revision         int64  `json:"revision"`
-	Disposition      string `json:"disposition"`
-	RoutingReason    string `json:"routing_reason"`
-	RoutingActorID   string `json:"routing_actor_id"`
-	Reason           string `json:"reason"`
-	ActorID          string `json:"actor_id"`
-	DecidedAt        string `json:"decided_at"`
-	FixSHA           string `json:"fix_sha"`
-	ProofNote        string `json:"proof_note"`
-	FixedAt          string `json:"fixed_at"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
-}
+type ReviewRoute = reviewmodel.ReviewRoute
 
 // ReviewRouteDetail is a routed finding (Route, SourceAnchor, SourceFinding)
 // or, when Entry is set, a route entry with no finding behind it. The service
@@ -62,26 +41,7 @@ type ReviewRouteDetail struct {
 
 // ReviewRouteEntry is a known gap or outstanding item recorded on a PR, or
 // unassigned with target 0. It takes the same receiving decisions and fixes.
-type ReviewRouteEntry struct {
-	ID               string `json:"id"`
-	ProjectID        string `json:"project_id"`
-	Title            string `json:"title"`
-	Detail           string `json:"detail"`
-	OriginPullNumber int64  `json:"origin_pull_number"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	Revision         int64  `json:"revision"`
-	Disposition      string `json:"disposition"`
-	RoutingReason    string `json:"routing_reason"`
-	RoutingActorID   string `json:"routing_actor_id"`
-	Reason           string `json:"reason"`
-	ActorID          string `json:"actor_id"`
-	DecidedAt        string `json:"decided_at"`
-	FixSHA           string `json:"fix_sha"`
-	ProofNote        string `json:"proof_note"`
-	FixedAt          string `json:"fixed_at"`
-	CreatedAt        string `json:"created_at"`
-	UpdatedAt        string `json:"updated_at"`
-}
+type ReviewRouteEntry = reviewmodel.ReviewRouteEntry
 
 // ReviewRouteEntryRequest creates an entry, or with RouteID and
 // ExpectedRevision moves an existing unfixed entry to another target.
@@ -137,28 +97,9 @@ func validRouteEntry(e ReviewRouteEntry, id, project string) bool {
 	return e.ID == id && e.ProjectID == project && controlText(e.Title, maxRouteEntryTitleBytes, true) && controlText(e.Detail, maxRouteEntryDetailBytes, false) && e.OriginPullNumber >= 0 && (e.OriginPullNumber == 0 || validPullNumber(e.OriginPullNumber)) && controlText(e.RoutingReason, 2048, true) && validID(e.RoutingActorID) && controlTime(e.CreatedAt) && controlTime(e.UpdatedAt) && validFindingRoute(ReviewFindingRoute{ID: e.ID, TargetPullNumber: e.TargetPullNumber, Revision: e.Revision, State: "active", Disposition: e.Disposition, Reason: e.Reason, Actor: e.ActorID, DecidedAt: e.DecidedAt, FixSHA: e.FixSHA, ProofNote: e.ProofNote, FixedAt: e.FixedAt})
 }
 
-type ReviewFindingRouteSummary struct {
-	ID               string `json:"id"`
-	Revision         int64  `json:"revision"`
-	SourceEvidenceID string `json:"source_evidence_id"`
-	Finding          int64  `json:"finding"`
-	SourcePullNumber int64  `json:"source_pull_number"`
-	TargetPullNumber int64  `json:"target_pull_number"`
-	Disposition      string `json:"disposition"`
-	HasFix           bool   `json:"has_fix"`
-	CreatedAt        string `json:"created_at"`
-	// Entry marks a route entry: it has a title and no source finding.
-	Entry bool   `json:"entry,omitempty"`
-	Title string `json:"title,omitempty"`
-}
+type ReviewFindingRouteSummary = reviewmodel.ReviewFindingRouteSummary
 
-type ReviewRoutePage struct {
-	ProjectID  string                      `json:"project_id"`
-	PullNumber int64                       `json:"pull_number"`
-	Items      []ReviewFindingRouteSummary `json:"items"`
-	Cursor     string                      `json:"cursor,omitempty"`
-	HasMore    bool                        `json:"has_more"`
-}
+type ReviewRoutePage = reviewmodel.ReviewRoutePage
 
 type ReviewRouteRequest struct {
 	Unassigned            bool   `json:"-"`
@@ -169,12 +110,7 @@ type ReviewRouteRequest struct {
 	ExpectedRouteRevision int64  `json:"expected_route_revision,omitempty"`
 }
 
-type ReviewRouteReceipt struct {
-	ID             string `json:"id"`
-	State          string `json:"state"`
-	Revision       int64  `json:"revision"`
-	SourceRevision int64  `json:"source_revision"`
-}
+type ReviewRouteReceipt = reviewmodel.ReviewRouteReceipt
 
 type ReviewRouteDecisionRequest struct {
 	ExpectedRevision int64  `json:"expected_revision"`
