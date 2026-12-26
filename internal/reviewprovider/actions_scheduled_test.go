@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -397,5 +398,58 @@ func TestScheduledEmptyRunsRequireFreshRepositoryIdentity(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestScheduledRunsLongWorkflowAndUnknownRows(t *testing.T) {
+	const base = "/repos/owner/repo/actions/"
+	const branch = "develop"
+	longFile := strings.Repeat("a", 97) + ".yml"   // 101 bytes, beyond the old cap.
+	maxFile := strings.Repeat("é", 125) + "a.yaml" // 256 bytes, over the bound.
+	maxValid := strings.Repeat("é", 125) + ".yaml" // 255 UTF-8 bytes.
+	failed := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	row := func(path, event, conclusion string, at time.Time) map[string]any {
+		return map[string]any{"run_number": 7, "path": path, "head_branch": branch, "event": event, "status": "completed", "conclusion": conclusion, "created_at": at.Format(time.RFC3339), "html_url": "https://github.example/run", "repository": map[string]any{"id": 20}}
+	}
+	for _, tc := range []struct {
+		name, extra string
+		complete    bool
+	}{
+		{"all-supported", "", true},
+		{"too-long", workflowDirectory + maxFile, false},
+		{"ambiguous-or-malformed", workflowDirectory + "sub/unsafe.yml", false},
+		{"non-file", "dynamic/other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case base + "runs":
+					rows := []map[string]any{row(workflowDirectory+longFile+"@refs/heads/"+branch, "schedule", "failure", failed), row(workflowDirectory+maxValid, "schedule", "failure", failed)}
+					if tc.extra != "" {
+						rows = append(rows, row(tc.extra, "schedule", "failure", failed))
+					}
+					_ = json.NewEncoder(w).Encode(headRunEnvelope(rows, len(rows)))
+				case base + "workflows/" + longFile:
+					_ = json.NewEncoder(w).Encode(map[string]any{"state": "active"})
+				case base + "workflows/" + longFile + "/runs":
+					_ = json.NewEncoder(w).Encode(headRunEnvelope([]map[string]any{row(workflowDirectory+longFile, "workflow_dispatch", "success", failed.Add(time.Hour))}, 1))
+				default:
+					t.Error("unexpected path", r.URL)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			g := testGitHub(server, "token")
+			page, err := g.ScheduledRuns(t.Context(), "owner/repo", 20, branch)
+			if err != nil || page.Complete != tc.complete || len(page.Runs) != 2 || page.Runs[0].File != longFile || page.Runs[1].File != maxValid {
+				t.Fatalf("page=%+v err=%v", page, err)
+			}
+			if settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, branch, longFile, failed); err != nil || !settled {
+				t.Fatalf("long workflow settlement=%t err=%v", settled, err)
+			}
+			if settled, err := g.ScheduleSettled(t.Context(), "owner/repo", 20, branch, maxFile, failed); settled || !hasCode(err, "provider_invalid_response") {
+				t.Fatalf("unsupported selector=%t err=%v", settled, err)
+			}
+		})
 	}
 }

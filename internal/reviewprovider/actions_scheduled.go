@@ -31,6 +31,10 @@ type ScheduledRunPage struct {
 
 const workflowDirectory = ".github/workflows/"
 
+// A workflow file occupies one checkout path component. Bound its UTF-8
+// filename to the ordinary 255-byte component limit, not a display label.
+const maxWorkflowFilenameBytes = 255
+
 type githubWorkflowRun struct {
 	RunNumber  int64   `json:"run_number,required"`
 	Name       *string `json:"name"`
@@ -98,6 +102,9 @@ func (g *GitHub) ScheduledRuns(ctx context.Context, repository string, repositor
 	for _, raw := range page.Runs {
 		file, found := scheduledWorkflowFile(raw.Path, branch)
 		if !found {
+			// Keep attributable sibling failures visible, but an unknown or
+			// unsupported workflow row is not proof of a complete inventory.
+			out.Complete = false
 			continue
 		}
 		run := ScheduledRun{RunNumber: raw.RunNumber, Name: file, File: file, Status: raw.Status, Link: raw.HTMLURL}
@@ -137,7 +144,7 @@ func scheduledWorkflowFile(path, branch string) (string, bool) {
 }
 
 func validWorkflowFile(file string) bool {
-	if file == "" || len(file) > 100 || !utf8.ValidString(file) || strings.ContainsAny(file, "/?#%\\") ||
+	if file == "" || len(file) > maxWorkflowFilenameBytes || !utf8.ValidString(file) || strings.ContainsAny(file, "/?#%\\") ||
 		!(strings.HasSuffix(file, ".yml") || strings.HasSuffix(file, ".yaml")) {
 		return false
 	}

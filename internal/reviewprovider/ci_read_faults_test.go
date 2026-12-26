@@ -63,7 +63,12 @@ func TestCIReadFaultsStayQuietForShortOrNormalFailures(t *testing.T) {
 	}
 
 	// Waits and GitHub's own trouble are not the reader's fault and neither
-	// count nor clear a streak.
+	// count nor clear a streak, nor extend its last-read timestamp.
+	key := ciReadKey{target.RepositoryID, target.PullNumber}
+	prior, ok := tracker.pulls[key]
+	if !ok || prior.count != 1 {
+		t.Fatalf("expected one existing failure: %+v", prior)
+	}
 	for _, err := range []error{
 		providerError("provider_rate_limited", "limited", 403, 60, false),
 		providerError("provider_unavailable", "down", 502, 0, false),
@@ -74,7 +79,10 @@ func TestCIReadFaultsStayQuietForShortOrNormalFailures(t *testing.T) {
 		fmt.Errorf("wrapped: %w", context.Canceled),
 	} {
 		for i := 0; i < CIReadFaultStreak; i++ {
-			tracker.record(target, "actions", err, now)
+			tracker.record(target, "actions", err, now.Add(time.Minute))
+			if got, ok := tracker.pulls[key]; !ok || got != prior {
+				t.Fatalf("ignored error %v changed retained streak: %+v want %+v", err, got, prior)
+			}
 		}
 	}
 	if faults, _ := tracker.faults(now); len(faults) != 0 {
