@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
@@ -141,9 +140,9 @@ LIMIT ?`, encoded(c.Queue), project, repository, repository, reviewIdleStackLimi
 	// branch SHAs (the actual merge base may differ). Read only each lane's
 	// newest selection, tied to this head and no older than its CI episode.
 	rows, err = tx.QueryContext(ctx, `SELECT h.body FROM review_selection_decision_history h
-WHERE h.project_id=? AND h.phase='selection' AND h.last_seen_at>=?
+WHERE h.project_id=? AND h.phase='selection' AND `+decisionTimeKey+`>=(?,?)
 AND h.sequence=(SELECT MAX(latest.sequence) FROM review_selection_decision_history latest
- WHERE latest.project_id=h.project_id AND latest.channel=h.channel AND latest.phase='selection')`, project, d.CIFailureSince.UTC().Format(time.RFC3339Nano))
+ WHERE latest.project_id=h.project_id AND latest.channel=h.channel AND latest.phase='selection')`, project, d.CIFailureSince.Unix(), d.CIFailureSince.Nanosecond())
 	if err != nil {
 		return false, err
 	}

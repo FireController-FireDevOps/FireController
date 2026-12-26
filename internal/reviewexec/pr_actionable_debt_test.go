@@ -225,6 +225,16 @@ func TestPRActionableDebtSuppressesOnlyParkedStackCI(t *testing.T) {
 	publish(4, b, d, "child", "root", "success")
 	assertCI(6, true) // Verified alignment restores the still-failing obligation.
 
+	// RFC3339Nano drops trailing zeros, so .1Z sorts after .12Z as text.
+	admissionSQL(t, f, `UPDATE review_snapshots SET recorded_at='2026-12-11T10:00:00.12Z' WHERE project_id=? AND revision IN
+ (SELECT version_revision FROM review_pull_versions WHERE project_id=? AND number=6)`, attemptProject, attemptProject)
+	body := `{"candidates":[{"pull_number":6,"head_sha":"` + c + `","outcome":"held","reason":"parent_moved"}]}`
+	admissionSQL(t, f, `INSERT INTO review_selection_decision_history(project_id,channel,phase,fingerprint,body,first_seen_at,last_seen_at,occurrences)
+ VALUES(?,'cli','selection','f',?,'2026-12-11T10:00:00.1Z','2026-12-11T10:00:00.1Z',1)`, attemptProject, body)
+	assertCI(6, true)
+	admissionSQL(t, f, `UPDATE review_selection_decision_history SET last_seen_at='2026-12-11T10:00:00.121Z' WHERE project_id=?`, attemptProject)
+	assertCI(6, false)
+
 	// Review execution can be independent without changing merge ancestry.
 	if _, err := f.e.Configure(t.Context(), admin, "independent-idle-queue", Configuration{
 		ExpectedRevision: adjudicationRevision(2), CapabilityID: "test-capability",
