@@ -191,7 +191,7 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		dst = new(assignedInput)
 	case "job_read":
 		dst = new(jobReadInput)
-	case "job_status_read":
+	case "job_status_read", "job_summary_read":
 		dst = new(jobInput)
 	case "inbox_message_read", "inbox_delivery_read":
 		dst = new(messageReadInput)
@@ -280,7 +280,7 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 	if _, ok := fields["status"]; ok && !validStatus(args.status) {
 		return args, invalidArguments()
 	}
-	if name == "job_read" || name == "job_status_read" || name == "job_history" || name == "inbox_thread" || name == "inbox_message_read" || name == "inbox_delivery_read" {
+	if name == "job_read" || name == "job_status_read" || name == "job_summary_read" || name == "job_history" || name == "inbox_thread" || name == "inbox_message_read" || name == "inbox_delivery_read" {
 		if !validID(args.id) {
 			return args, invalidArguments()
 		}
@@ -427,6 +427,7 @@ func toolDefinitions() []definition {
 		{"jobs_list", "Read one compact job page with explicit optional worker/status filters.", schema(map[string]any{"limit": limit, "cursor": cursor, "worker_id": id, "status": status})},
 		{"jobs_assigned", "Read one compact job page assigned to the bound worker; no primary/resume-context claim.", schema(map[string]any{"limit": limit, "cursor": cursor, "status": status})},
 		{"job_read", "Read explicit full detail and brief for one job; optionally include typed live waits.", schema(map[string]any{"job_id": id, "include_blockers": map[string]any{"type": "boolean"}}, "job_id")},
+		{"job_summary_read", "Read one deliberately authored shareable job summary, private until selected for publication. Missing summary returns revision zero and empty prose; never copies the private brief.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_status_read", "Read compact current job status and bounded progress/next/blocker previews, without loading the brief, checklist, notes or history.", schema(map[string]any{"job_id": id}, "job_id")},
 		{"job_history", "Read one bounded history page or select an exact retained revision instead of limit/cursor.", schema(map[string]any{"job_id": id, "limit": limit, "cursor": cursor, "revision": map[string]any{"type": "integer", "minimum": 1, "description": "Exact positive signed 64-bit revision as a plain JSON integer (for example, 7; no decimal point or exponent)."}}, "job_id")},
 		{"inbox_message_read", "Read one selected full immutable message with project read permission; never mark seen or acknowledged.", schema(map[string]any{"message_id": id}, "message_id")},

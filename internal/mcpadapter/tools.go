@@ -332,7 +332,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.EditReviewQueue(ctx, args.key, args.queueEdit)
 			case "review_queue_add", "review_queue_move", "review_queue_remove", "review_queue_restore", "review_queue_reorder":
 				value, err = service.ChangeReviewQueue(ctx, strings.TrimPrefix(tool.name, "review_queue_"), args.key, args.queueChange)
-			case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+			case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_editorial_read", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 				value, err = executeProjectMapTool(ctx, service, args.projectMap)
 			case "wait_for_messages":
 				if args.assignments {
@@ -466,6 +466,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.PrimaryJobHistory(ctx, options)
 			case "job_primary_replace":
 				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary)
+			case "job_summary_read":
+				value, err = service.JobSummary(ctx, args.id)
 			case "job_status_read":
 				value, err = service.JobStatus(ctx, args.id)
 			case "job_read":

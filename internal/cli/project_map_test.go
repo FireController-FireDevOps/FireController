@@ -239,3 +239,17 @@ func TestProjectMapCommandsSectionAndPosition(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectMapEditorialCLIInvalidAndHelpBeforeCredentials(t *testing.T) {
+	base := []string{"--profiles-file", "/missing/editorial-profiles", "--profile", "absent", "map", "editorial"}
+	for _, flags := range [][]string{{"--limit", "11"}, {"--limit", "0"}, {"--kind", "section"}, {"--worker", "other"}, {"--cursor", " padded"}, {"--cursor", ""}} {
+		code, out, err := run(append(append([]string{}, base...), flags...), nil)
+		if code != cli.ExitUsage || out != "" || !strings.Contains(err, "invalid_arguments") {
+			t.Fatal(flags, code, out, err)
+		}
+	}
+	code, out, err := run(append(base, "--help"), nil)
+	if code != cli.ExitSuccess || err != "" || !strings.Contains(out, "maximum 10") || !strings.Contains(out, "--cursor") {
+		t.Fatal(code, out, err)
+	}
+}

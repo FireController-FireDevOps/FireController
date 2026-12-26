@@ -67,7 +67,7 @@ Prove scoped read/write authority and project isolation, strict bounded values, 
 
 ## Agent commands
 
-A bound profile supplies project/worker identity as usual. `fc map list` returns compact entries; select `read`, `history` or `revision` deliberately. `--kind workstream|return_point|section` and `--archived true|false` filter the list; explicit limit/cursor reads one page.
+A bound profile supplies project/worker identity as usual. `fc map list` returns compact entries; select `read`, `history` or `revision` deliberately. `--kind workstream|return_point|section` and `--archived true|false` filter the list; explicit limit/cursor reads one page. The distinct `fc map editorial [--limit N --cursor CURSOR]` and MCP `map_editorial_read` return complete active entries in position/ID order, default five and maximum ten, using only the editorial cursor; no automatic continuation, history, provider work or mutation.
 
 ```sh
 fc map create --file /private/workstream.json --key request-key

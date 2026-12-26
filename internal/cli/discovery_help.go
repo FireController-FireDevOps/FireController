@@ -26,6 +26,7 @@ var selectedOperationHelp = map[string]string{
 	"import state":        "",
 	"import preview":      "--file ABSOLUTE_PATH",
 	"import apply":        "--file ABSOLUTE_PATH --preview SHA256 --key KEY",
+	"map editorial":       "[--limit N] [--cursor CURSOR]",
 	"map import-preview":  "--file ABSOLUTE_PATH",
 	"map import-apply":    "--file ABSOLUTE_PATH --preview-sha256 SHA256 --key KEY",
 	"map import-read":     "SOURCE_KEY",
@@ -39,7 +40,7 @@ var selectedHelpGroups = map[string][]string{
 	"inbox":  {"send", "list", "outbox", "read", "snapshot", "events", "wait", "thread", "delivery"},
 	"notes":  {"list", "read", "add", "update"},
 	"import": {"state", "preview", "apply"},
-	"map":    {"import-preview", "import-apply", "import-read", "import-history", "import-revision"},
+	"map":    {"editorial", "import-preview", "import-apply", "import-read", "import-history", "import-revision"},
 	"search": {"all", "jobs", "notes", "findings"},
 }
 
@@ -92,6 +93,10 @@ func selectedDiscoveryHelp(operation string) (operationHelpResponse, bool) {
 		return operationHelpResponse{}, false
 	}
 	out := operationHelpResponse{Usage: strings.TrimSpace("<bound launcher> " + operation + " " + args), Required: []string{}, Semantics: []string{"Local syntax only; execution uses the selected bound project and worker."}, Documentation: "docs/agent-client.md"}
+	if operation == "map editorial" {
+		out.Semantics = append(out.Semantics, "Read one complete active-entry page, ordered by position then ID. Default 5, maximum 10; keep the exact editorial cursor. No provider work, history or mutation.")
+		out.Documentation = "docs/project-map.md"
+	}
 	if operation == "jobs status" {
 		out.Semantics = append(out.Semantics, "Read only compact current state and bounded previews; no brief, full evidence, additional job read or provider work.")
 	}
