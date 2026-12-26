@@ -127,7 +127,14 @@ func currentConnectorAccess(ctx context.Context, q rowsQuerier, c bearerCredenti
 		return ConnectorBinding{}, storageError(err)
 	}
 	if len(binding.Workers) == 0 {
-		return ConnectorBinding{}, invalidBearer()
+		if worker == "" {
+			return ConnectorBinding{}, invalidBearer()
+		}
+		// Distinguish a denied selection from an unusable credential.
+		// With access to another worker, callers see an empty selection
+		// and return their worker-specific denial instead of a challenge.
+		_, err := currentConnectorAccess(ctx, q, c, project, "")
+		return binding, err
 	}
 	if len(binding.Workers) == 1 {
 		binding.WorkerID = binding.Workers[0]

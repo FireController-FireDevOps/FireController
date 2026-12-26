@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"slices"
 	"testing"
 )
@@ -51,12 +52,17 @@ func TestConnectorActsAsGrantedWorkersOnly(t *testing.T) {
 		}
 	}
 
+	var failure *Error
+	if _, err := s.ConnectorEventTarget(t.Context(), multiConnectorToken, "project-00", "third"); !errors.As(err, &failure) || failure.Status != 403 || failure.Message != "The connector does not grant that worker." {
+		t.Fatalf("unbound event worker: %v", err)
+	}
+
 	// A retired additional worker can no longer be acted as.
 	if _, err := s.DB().Exec(`INSERT INTO worker_retirements VALUES('project-00','other-worker','2026-12-04T00:00:00Z','admin')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Scope(multiConnectorRequest(s, "project-00", "other-worker"), "read"); err == nil {
-		t.Fatal("retired additional worker still accepted")
+	if _, err := s.Scope(multiConnectorRequest(s, "project-00", "other-worker"), "read"); !errors.As(err, &failure) || failure.Status != 403 {
+		t.Fatalf("retired selection with other bindings: %v", err)
 	}
 	if access := multiConnectorAccess(t, s); access.MultiWorker {
 		t.Fatalf("retired worker still listed: %+v", access)
