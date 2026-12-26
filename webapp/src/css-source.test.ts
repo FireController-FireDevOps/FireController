@@ -23,3 +23,10 @@ it('gives the queue side panel the background of the row it joins, in every stat
   const shared = css.split(`${panel}{`)[1]!.split('}')[0];
   expect(shared).toContain(`background:${background('.review-queue>li.review-row-open')}`);
 });
+
+it('shares the closed PR rail colours with the Closed pill', () => {
+  const css = compactCss(readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
+  const rail = '.review-row-closed .review-queue-position';
+  const pill = '.review-row-closed .review-pull-facts>.badge.review-state-closed:first-child';
+  expect(css).toContain(`${rail},${pill}{background:var(--fc-canvas_text,`);
+});

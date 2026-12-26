@@ -120,7 +120,8 @@
   background: var(--fc-merged_rail, #7042a0);
   color: var(--fc-merged_rail_text, #fff);
 }
-.review-row-closed .review-queue-position {
+.review-row-closed .review-queue-position,
+.review-row-closed .review-pull-facts > .badge.review-state-closed:first-child {
   background: var(--fc-canvas_text, #252833);
   color: var(--fc-canvas_background, #e8e7e4);
 }
@@ -128,7 +129,6 @@
   background: var(--fc-active_background, #f3dcd4);
   color: var(--fc-active_text, #a3382c);
 }
-.review-state-closed,
 .review-state-unknown {
   background: var(--fc-canvas_background, #e8e7e4);
   color: var(--fc-canvas_text, #252833);
