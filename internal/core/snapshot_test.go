@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSnapshotSelfContainedDuringTransactionalWrites(t *testing.T) {
@@ -188,6 +190,65 @@ func TestSnapshotRefusesExistingUnsafeAndCanceledDestinations(t *testing.T) {
 		t.Fatal("closed source accepted", err)
 	}
 	if _, err = os.Lstat(failed); !os.IsNotExist(err) {
+		t.Fatal("failed snapshot retained its partial destination", err)
+	}
+}
+
+func TestWriteOutLeavesAGrowingFileUnchanged(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	stop := writeOut(file)
+	want := make([]byte, 20<<20)
+	for i := range want {
+		want[i] = byte(i >> 12)
+	}
+	for at := 0; at < len(want); at += 1 << 20 {
+		if _, err := file.WriteAt(want[at:at+1<<20], int64(at)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(file.Name())
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("write-out changed the file: %v", err)
+	}
+}
+
+func TestSnapshotRejectsObservedWritebackFailure(t *testing.T) {
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	parent := filepath.Join(t.TempDir(), "staging")
+	if err = os.Mkdir(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(parent, "failed.sqlite")
+	stopCalled := false
+	err = snapshotDatabase(t.Context(), store.db, destination, func(file *os.File) func() error {
+		return func() error {
+			stopCalled = true
+			if info, err := file.Stat(); err != nil || info.Size() == 0 {
+				t.Fatalf("VACUUM did not produce a snapshot: %v", err)
+			}
+			if err := file.Sync(); err != nil {
+				t.Fatalf("fixture final sync did not succeed: %v", err)
+			}
+			return errors.New("previous writeback error")
+		}
+	})
+	var failure *Error
+	if !stopCalled || !errors.As(err, &failure) || failure.Code != "backup_unavailable" {
+		t.Fatalf("snapshot accepted observed writeback failure: stopCalled=%t err=%v", stopCalled, err)
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
 		t.Fatal("failed snapshot retained its partial destination", err)
 	}
 }
