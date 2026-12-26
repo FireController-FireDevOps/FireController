@@ -201,6 +201,10 @@ type pullDecision struct {
 	// and the review-race check has never reported on it.
 	raceMissing bool
 	base        string
+	// sameContent: check's merge is on an earlier base and counts only because
+	// its content was proven the same as a merge on the live base read then.
+	// It is never set when the project accepts an earlier base as such.
+	sameContent bool
 }
 
 type gateHold struct {
@@ -261,6 +265,28 @@ func sameMergeContent(ctx context.Context, source Source, candidate reviewprovid
 	return err == nil && same
 }
 
+// onEarlierBase reports GitHub's attributable test merge on a base the PR's
+// branch has since left.
+func onEarlierBase(candidate reviewprovider.CICandidate) bool {
+	return candidate.State == "unproven" && candidate.Reason == "ci_merge_base_mismatch" && candidate.MergeBaseMismatch != nil
+}
+
+func earlierBaseHold(pull reviewprovider.MergeGatePull) gateHold {
+	return gateHold{message: holdText(pull.Number, "GitHub last tested merging it into an older "+pull.BaseRef+"; a new push updates that")}
+}
+
+// stillSameContent proves a sameContent decision again just before it is
+// published. The proof covers one live base, and the branch may have moved
+// while CI was read or could not be. The merge and its base parent must be the
+// ones judged; the live base may differ only if its content is proven as well.
+func stillSameContent(ctx context.Context, inv inventory, pull reviewprovider.MergeGatePull, d pullDecision) bool {
+	target := targetFor(inv.repo, pull)
+	candidate, err := inv.source.PullCICandidate(ctx, target.Repository, target.RepositoryID, target.PullNumber, target.HeadSHA)
+	return err == nil && samePull(candidate, target) && candidate.BaseSHA == target.BaseSHA && onEarlierBase(candidate) &&
+		candidate.MergeBaseMismatch.MergeSHA == d.check.SHA && candidate.MergeBaseMismatch.MergeBaseParentSHA == d.base &&
+		sameMergeContent(ctx, inv.source, candidate)
+}
+
 func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Project, pull reviewprovider.MergeGatePull) pullDecision {
 	d := pullDecision{number: pull.Number, head: pull.HeadSHA, basis: inv.bases[pull.Number]}
 	target := targetFor(inv.repo, pull)
@@ -270,8 +296,10 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	// The candidate verifies the real base with independent branch reads.
 	target.BaseSHA = candidate.MergeBaseParentSHA
 	previousBase := false
-	if mismatch := candidate.MergeBaseMismatch; matches && candidate.State == "unproven" &&
-		candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil && (config.AcceptPreviousBase || sameMergeContent(ctx, inv.source, candidate)) {
+	if matches && onEarlierBase(candidate) && !config.AcceptPreviousBase {
+		d.sameContent = sameMergeContent(ctx, inv.source, candidate)
+	}
+	if matches && onEarlierBase(candidate) && (config.AcceptPreviousBase || d.sameContent) {
 		// GitHub still offers its test merge on an earlier base and says the
 		// PR has no conflicts. Judge that exact merge instead of waiting for
 		// a regeneration that only a push reliably triggers. Without the
@@ -283,10 +311,9 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 	if !matches || !exactMerge(candidate, target) {
 		// Only the provider's stable PR and commit-object reads can attribute
 		// a previous-base test merge. They do not authorize CI credit.
-		if mismatch := candidate.MergeBaseMismatch; matches && candidate.State == "unproven" &&
-			candidate.Reason == "ci_merge_base_mismatch" && mismatch != nil {
-			d.check = comparisonCheck(inv.repo.ID, mismatch.MergeSHA)
-			d.hold = gateHold{message: holdText(pull.Number, "GitHub last tested merging it into an older "+pull.BaseRef+"; a new push updates that")}
+		if matches && onEarlierBase(candidate) {
+			d.check = comparisonCheck(inv.repo.ID, candidate.MergeBaseMismatch.MergeSHA)
+			d.hold = earlierBaseHold(pull)
 			return d
 		}
 		d.hold = gateHold{message: holdText(pull.Number, mergeText(candidate, matches, pull.BaseRef)), final: matches && candidate.MergeState == "conflicting"}
@@ -298,7 +325,7 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 		return d
 	}
 	sha := candidate.MergeSHA
-	d.check = comparisonCheck(inv.repo.ID, sha)
+	d.check, d.base = comparisonCheck(inv.repo.ID, sha), target.BaseSHA
 	d.hold = reviewHold(ctx, store, inv.project, pull.Number, pull.HeadSHA)
 	d.review = &reviewedPull{d.head, d.hold.message}
 	if d.hold.message != "" {
@@ -330,7 +357,6 @@ func evaluate(ctx context.Context, store ReviewStore, inv inventory, config Proj
 		d.raceMissing = config.ReviewRace.Workflow != "" && slices.ContainsFunc(proof.Assessment.Checks, func(check reviewprovider.RequiredCIAssessmentCheck) bool {
 			return check.Context == config.ReviewRace.Check && check.Reason == "ci_required_check_missing"
 		})
-		d.base = target.BaseSHA
 	}
 	d.hold.settled = true
 	return d
@@ -412,6 +438,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, store ReviewStore, sources f
 		if d.hold.message == "" {
 			d.hold = reviewHold(readCtx, store, inv.project, d.number, d.head)
 			d.review = &reviewedPull{d.head, d.hold.message}
+		}
+		if d.hold.message == "" && d.sameContent && !stillSameContent(readCtx, inv, inv.fronts[i], *d) {
+			d.hold = earlierBaseHold(inv.fronts[i])
 		}
 	}
 	if readCtx.Err() != nil {

@@ -29,8 +29,10 @@ type gateFixture struct {
 	statuses        map[string]Check
 	previousBase    bool
 	previousCIReads []bool
-	// sameContent answers SameMergeContent; contentReads counts the asks.
+	// sameContent answers SameMergeContent for every live base except
+	// otherContent; contentReads counts the asks.
 	sameContent  bool
+	otherContent string
 	contentErr   error
 	contentReads int
 	reviewRace   bool
@@ -42,9 +44,9 @@ type gateFixture struct {
 	rerunRunning bool
 }
 
-func (f *gateFixture) SameMergeContent(context.Context, reviewprovider.CICandidate) (bool, error) {
+func (f *gateFixture) SameMergeContent(_ context.Context, c reviewprovider.CICandidate) (bool, error) {
 	f.contentReads++
-	return f.sameContent, f.contentErr
+	return f.sameContent && c.MergeBaseMismatch.LiveBaseSHA != f.otherContent, f.contentErr
 }
 
 func newGateFixture() *gateFixture {
@@ -376,6 +378,73 @@ func TestMergeGateAcceptsProvablyIdenticalPreviousBase(t *testing.T) {
 				t.Fatalf("an unproven older test merge was accepted: %+v, CI reads %v", p, f.ciReads)
 			}
 		})
+	}
+}
+
+// The content proof holds for one live base only. When the branch moves after
+// it, the gate proves the merge again just before publishing, or holds the PR,
+// also when CI could not be read and the coordinator passed it.
+func TestMergeGateProvesIdenticalContentAgainWhenTheBaseMoves(t *testing.T) {
+	staleMerge, staleBase, sameBase, otherBase := gateSHA("6"), gateSHA("c"), gateSHA("7"), gateSHA("8")
+	for name, tc := range map[string]struct {
+		move   func(*reviewprovider.CICandidate)
+		unread bool
+		passes bool
+	}{
+		"unmoved":            {func(*reviewprovider.CICandidate) {}, false, true},
+		"to the same tree":   {func(c *reviewprovider.CICandidate) { c.MergeBaseMismatch.LiveBaseSHA = gateSHA("9") }, false, true},
+		"to other content":   {func(c *reviewprovider.CICandidate) { c.MergeBaseMismatch.LiveBaseSHA = otherBase }, false, false},
+		"another test merge": {func(c *reviewprovider.CICandidate) { c.MergeBaseMismatch.MergeSHA = gateSHA("5") }, false, false},
+		"another old base":   {func(c *reviewprovider.CICandidate) { c.MergeBaseMismatch.MergeBaseParentSHA = gateSHA("5") }, false, false},
+		"passed, unmoved":    {func(*reviewprovider.CICandidate) {}, true, true},
+		"passed, moved":      {func(c *reviewprovider.CICandidate) { c.MergeBaseMismatch.LiveBaseSHA = otherBase }, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newGateFixture()
+			f.pulls[0].MergeHint = staleMerge
+			f.sameContent, f.otherContent = true, otherBase
+			moved := false
+			f.changeCandidate = func(c *reviewprovider.CICandidate) {
+				c.State, c.MergeState, c.Reason = "unproven", "unproven", "ci_merge_base_mismatch"
+				c.MergeSHA, c.MergeBaseParentSHA = "", ""
+				c.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{
+					PRBaseSHA: c.BaseSHA, LiveBaseSHA: sameBase, MergeSHA: staleMerge, MergeBaseParentSHA: staleBase,
+				}
+				if moved {
+					tc.move(c)
+				}
+			}
+			// The CI read is the last thing evaluate does.
+			f.changeCI = func(*reviewprovider.CIObservation) { moved = true }
+			if tc.unread {
+				f.ciErr, f.ciPasses = errors.New("unreadable"), map[int64]string{1: gateSHA("a")}
+			}
+			gate := &Reconciler{}
+			f.reconcile(t, gate)
+			if len(f.ciReads) != 1 {
+				t.Fatalf("CI reads = %v, want one", f.ciReads)
+			}
+			if got := f.statuses[staleMerge].Conclusion == "success" && f.statuses[gateSHA("a")].Conclusion == "success"; got != tc.passes {
+				t.Fatalf("approved = %t, want %t: %+v", got, tc.passes, f.statuses)
+			}
+			if p := githubStatusPayload(f.repo.FullName, f.statuses[staleMerge]); !tc.passes &&
+				(p.State != "pending" || !strings.Contains(p.Description, "an older main") || len(gate.ledger) != 0) {
+				t.Fatalf("a moved base left more than a hold: %+v, ledger %v", p, gate.ledger)
+			}
+		})
+	}
+
+	// A project that accepts an earlier base needs no proof, so none is asked.
+	f := newGateFixture()
+	f.pulls[0].MergeHint, f.previousBase = staleMerge, true
+	f.changeCandidate = func(c *reviewprovider.CICandidate) {
+		c.State, c.MergeState, c.Reason = "unproven", "unproven", "ci_merge_base_mismatch"
+		c.MergeSHA, c.MergeBaseParentSHA = "", ""
+		c.MergeBaseMismatch = &reviewprovider.CIMergeBaseMismatch{LiveBaseSHA: otherBase, MergeSHA: staleMerge, MergeBaseParentSHA: staleBase}
+	}
+	f.reconcile(t, &Reconciler{})
+	if f.statuses[staleMerge].Conclusion != "success" || f.contentReads != 0 {
+		t.Fatalf("accepting an earlier base asked for a proof: %+v, asks %d", f.statuses, f.contentReads)
 	}
 }
 
