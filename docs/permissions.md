@@ -143,14 +143,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `GET /api/v1/projects/{project_id}/settings` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}` | client | read | |
 | `GET /api/v1/projects/{project_id}/settings/{key}/history` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items/{key}` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items/{key}/history` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/items/{key}/history/{revision}` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones/{key}/history` | client | read | |
-| `GET /api/v1/projects/{project_id}/tracking/milestones/{key}/history/{revision}` | client | read | |
 | `GET /api/v1/projects/{project_id}/wake/attention` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/backlog` | client | manager | Native bearer only. |
 | `GET /api/v1/projects/{project_id}/wake/claims/{worker_id}` | client | manager | Native bearer only. |
@@ -192,8 +184,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/map/entries/{entry_id}` | client | write | |
 | `PATCH /api/v1/projects/{project_id}/notes/{note_id}` | client | write | |
-| `PATCH /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
-| `PATCH /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `POST /api/v1/browser-session/adopt` | private | read | Requires a browser-wide sign-in and read access to the selected project. |
 | `POST /api/v1/hooks/github` | private | public | Requires the configured GitHub webhook signature. |
 | `POST /api/v1/oauth/authorization` | private | read | A current browser sign-in can decline. Approval also requires management for each selected project. OAuth error redirects may be returned without a sign-in. |
@@ -282,8 +272,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `POST /api/v1/projects/{project_id}/reviews/subagent-reports/{run_id}/updates` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/transfer/apply` | client | write | |
 | `POST /api/v1/projects/{project_id}/reviews/transfer/preview` | client | write | |
-| `POST /api/v1/projects/{project_id}/tracking/batch` | client | write | |
-| `POST /api/v1/projects/{project_id}/tracking/items/{key}/links` | client | write | |
 | `POST /api/v1/projects/{project_id}/wake/commands/{blocker_id}/ended` | client | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/computer` | private | manager | Native bearer only. |
 | `POST /api/v1/projects/{project_id}/wake/launches/{launch_id}/claim` | private | manager | Native bearer only. |
@@ -312,8 +300,6 @@ These rows cover classified Client, Private and Public registrations, including 
 | `PUT /api/v1/projects/{project_id}/reviews/pulls/{pull_number}/following` | client | write | |
 | `PUT /api/v1/projects/{project_id}/roles/{role}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/settings/{key}` | private | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
-| `PUT /api/v1/projects/{project_id}/tracking/items/{key}` | client | write | |
-| `PUT /api/v1/projects/{project_id}/tracking/milestones/{key}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/work-style` | private | manager | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/health-issues/{kind}` | client | write | |
 | `PUT /api/v1/projects/{project_id}/workers/{worker_id}/pause` | client | write | |
@@ -356,11 +342,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `inbox_send` | write | |
 | `inbox_snapshot` | read | |
 | `inbox_thread` | read | |
-| `item_links_change` | write | |
-| `item_list` | read | |
-| `item_read` | read | |
-| `item_update` | write | |
-| `item_upsert` | write | |
 | `job_changes_list` | read | |
 | `job_checklist_history` | read | |
 | `job_checklist_item_update` | write | |
@@ -397,10 +378,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `map_entry_revision_read` | read | |
 | `map_entry_update` | write | |
 | `map_overview_read` | read | |
-| `milestone_list` | read | |
-| `milestone_read` | read | |
-| `milestone_update` | write | |
-| `milestone_upsert` | write | |
 | `note_create` | write | |
 | `note_history` | read | |
 | `note_list` | read | |
@@ -523,9 +500,6 @@ Tools that call the service inherit native authorization. The MCP read-only anno
 | `setting_read` | read | |
 | `setting_reset` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
 | `setting_set` | write | An instance-scope write requires instance administration, or management of the operations home project when acting in it, in the mutation and during receipt replay. Only an instance administrator can change the operations home itself. |
-| `tracking_batch` | write | |
-| `tracking_history` | read | |
-| `tracking_revision_read` | read | |
 | `wait_for_ci` | read | |
 | `wait_for_messages` | read | |
 | `wait_for_reviews` | read | |

@@ -76,7 +76,6 @@ type invocation struct {
 	setup                 *profileSetupInvocation
 	notes                 *noteInvocation
 	projectMap            *projectMapInvocation
-	tracking              *trackingInvocation
 	presentation          *presentationInvocation
 	settings              *settingsInvocation
 	roles                 *rolesInvocation
@@ -156,11 +155,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	}
 	if call.projectMap != nil {
 		if err := prepareProjectMap(ctx, call.projectMap); err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-	}
-	if call.tracking != nil {
-		if err := prepareTracking(ctx, call.tracking); err != nil {
 			return reportClientError(stderr, err, ctx)
 		}
 	}
@@ -363,19 +357,6 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 			}
 			if err != nil {
 				return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The map mutation receipt could not be written.", Action: "Retry the exact same key, request and bound instance; do not use a replacement key.", OutcomeUnknown: true})
-			}
-			return ExitSuccess
-		}
-		return emit(stdout, stderr, value)
-	}
-	if call.tracking != nil {
-		value, err := executeTracking(requestCtx, service, call.tracking)
-		if err != nil {
-			return reportClientError(stderr, err, ctx)
-		}
-		if call.tracking.write() {
-			if err = json.NewEncoder(stdout).Encode(value); err != nil {
-				return reportDetails(stderr, ExitConfig, diagnostic{Code: "output_failed", Message: "The tracking receipt could not be written.", Action: "Read the record to see its current state; tracking writes are keyed upserts, so repeating the change is safe.", OutcomeUnknown: true})
 			}
 			return ExitSuccess
 		}
@@ -657,7 +638,7 @@ func parseInvocation(args []string) (invocation, bool) {
 		call.setup, ok = parseProfileSetup(call.subcommand, remaining[2:])
 		return call, ok && (!call.hasProfile || validSetupText(call.profile)) && (!call.hasProfilesFile || validSetupText(call.profilesFile))
 	}
-	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "credentials" && call.command != "projects" && !trackingCommand(call.command) || len(remaining) < 2 {
+	if call.command != "workers" && call.command != "jobs" && call.command != "inbox" && call.command != "reviews" && call.command != "notes" && call.command != "map" && call.command != "presentation" && call.command != "settings" && call.command != "roles" && call.command != "health" && call.command != "clients" && call.command != "search" && call.command != "publication" && call.command != "credentials" && call.command != "projects" || len(remaining) < 2 {
 		return call, false
 	}
 	call.subcommand = remaining[1]
@@ -767,11 +748,6 @@ func parseInvocation(args []string) (invocation, bool) {
 	if call.command == "notes" {
 		var ok bool
 		call.notes, ok = parseNotes(call.subcommand, operationArgs)
-		return call, ok
-	}
-	if trackingCommand(call.command) {
-		var ok bool
-		call.tracking, ok = parseTracking(call.command, call.subcommand, operationArgs)
 		return call, ok
 	}
 	if call.command == "jobs" && call.subcommand == "file-read" {

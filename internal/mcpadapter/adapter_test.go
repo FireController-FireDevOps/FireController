@@ -207,9 +207,6 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["presentation_read"] = true
 			expected["setting_read"], expected["setting_set"] = true, true
 			expected["setting_list"], expected["setting_history"], expected["setting_reset"] = true, true, true
-			for _, name := range []string{"milestone_list", "milestone_read", "milestone_upsert", "milestone_update", "item_list", "item_read", "item_upsert", "item_update", "item_links_change", "tracking_batch", "tracking_history", "tracking_revision_read"} {
-				expected[name] = true
-			}
 			for _, name := range []string{"map_overview_read", "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history"} {
 				expected[name] = true
 			}
@@ -274,9 +271,6 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["job_file_add"], writes["job_file_remove"] = true, true
 			writes["note_create"], writes["note_update"] = true, true
 			writes["job_summary_set"], writes["worker_startup_receipt"] = true, true
-			for _, name := range []string{"item_upsert", "item_update", "item_links_change", "tracking_batch", "milestone_upsert", "milestone_update"} {
-				writes[name] = true
-			}
 			writes["job_update"], writes["job_checklist_replace"] = true, true
 			writes["review_request"], writes["review_source_refresh"] = true, true
 			writes["review_findings_decide"], writes["review_findings_fix"] = true, true
@@ -295,7 +289,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				}
 				delete(expected, tool.Name)
 				a := tool.Annotations
-				if a == nil || a.ReadOnlyHint == writes[tool.Name] || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint != (managementDiscoveryContract[tool.Name].destructive || tool.Name == "review_pull_scheduling_update" || tool.Name == "review_queue_move" || tool.Name == "review_queue_remove" || tool.Name == "review_queue_reorder" || tool.Name == "review_queue_priority_set" || tool.Name == "review_subagent_update" || tool.Name == "review_rounds_configure" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_question_update" || tool.Name == "job_file_remove" || tool.Name == "job_summary_set" || tool.Name == "job_checklist_replace" || tool.Name == "job_checklist_item_update" || tool.Name == "review_findings_decide" || tool.Name == "review_findings_fix" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_correct_fix" || tool.Name == "review_finding_operational_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_create" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix" || writes[tool.Name] && strings.HasPrefix(tool.Name, "item_") || writes[tool.Name] && strings.HasPrefix(tool.Name, "milestone_") || tool.Name == "tracking_batch" || tool.Name == "setting_set" || tool.Name == "setting_reset" || tool.Name == "work_style_set" || tool.Name == "batch") || a.OpenWorldHint == nil || *a.OpenWorldHint != (managementDiscoveryContract[tool.Name].external || tool.Name == "review_pull_scheduling_update" || tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover" || tool.Name == "health_test_push" || tool.Name == "batch") {
+				if a == nil || a.ReadOnlyHint == writes[tool.Name] || !a.IdempotentHint || a.DestructiveHint == nil || *a.DestructiveHint != (managementDiscoveryContract[tool.Name].destructive || tool.Name == "review_pull_scheduling_update" || tool.Name == "review_queue_move" || tool.Name == "review_queue_remove" || tool.Name == "review_queue_reorder" || tool.Name == "review_queue_priority_set" || tool.Name == "review_subagent_update" || tool.Name == "review_rounds_configure" || tool.Name == "worker_pause_replace" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_question_update" || tool.Name == "job_file_remove" || tool.Name == "job_summary_set" || tool.Name == "job_checklist_replace" || tool.Name == "job_checklist_item_update" || tool.Name == "review_findings_decide" || tool.Name == "review_findings_fix" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_correct_fix" || tool.Name == "review_finding_operational_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_create" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix" || tool.Name == "setting_set" || tool.Name == "setting_reset" || tool.Name == "work_style_set" || tool.Name == "batch") || a.OpenWorldHint == nil || *a.OpenWorldHint != (managementDiscoveryContract[tool.Name].external || tool.Name == "review_pull_scheduling_update" || tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover" || tool.Name == "health_test_push" || tool.Name == "batch") {
 					t.Fatal("untruthful operation annotation")
 				}
 				data, _ := json.Marshal(tool.InputSchema)
@@ -415,6 +409,8 @@ var removedToolNames = []string{
 	"history_collection_cancel", "history_collection_capture_read", "history_collection_enqueue", "history_collection_pages", "history_collection_read", "history_collection_resume",
 	"coordination_import_apply", "coordination_import_preview", "coordination_import_read",
 	"map_import_apply", "map_import_history", "map_import_preview", "map_import_read", "map_import_revision_read",
+	"item_links_change", "item_list", "item_read", "item_update", "item_upsert", "milestone_list", "milestone_read", "milestone_update", "milestone_upsert",
+	"tracking_batch", "tracking_history", "tracking_revision_read",
 }
 
 func TestStartupSelectionAndQuietErrors(t *testing.T) {

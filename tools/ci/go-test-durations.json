@@ -168,7 +168,7 @@
    }
   },
   "internal/backup": {
-   "seconds": 2768.32,
+   "seconds": 2762.68,
    "tests": {
     "TestActivationCanceledHistoricalLookupRemainsUnavailable": 10.15,
     "TestActivationCannotBootstrapOrActivateOrdinaryInstallation": 4.99,
@@ -473,7 +473,6 @@
     "TestSharedProjectLinkedPublicationBackupRefusesResealedPinnedSourceDamage": 11.46,
     "TestSnapshotClockUsesMonotonicElapsedForSelfContainedBundle": 13.43,
     "TestSourceRefusalBackupPreservesOriginalComparison": 18.93,
-    "TestTrackingBundleRejectsInconsistentRetainedState": 5.64,
     "TestTrackingIndexInventory": 1.69,
     "TestTransferInventoryMixedBatchesSurviveInactiveRestore": 16.34,
     "TestUnboundedRoundsCanonicalBackupRetainsExplicitNoMaximum": 8.44,
@@ -534,7 +533,7 @@
    }
   },
   "internal/cli": {
-   "seconds": 193.89,
+   "seconds": 191.98,
    "tests": {
     "TestActionsDiagnosticCLIReadSelectorsAndOfflineHelp": 0.0,
     "TestActionsJobLogCLIExactDecimalInvocation": 0.0,
@@ -573,7 +572,6 @@
     "TestCommandCatalogueRejectsLaterAdmissionSites": 0.4,
     "TestCommandCatalogueRootDrift": 0.1,
     "TestCommandCatalogueSupplementalSyntaxReachesParsers": 0.14,
-    "TestCommandCatalogueTrackingAdvertisedSyntax": 0.15,
     "TestCommittedMutationWithFailedOutputRemainsRecoverable": 1.56,
     "TestContextRejectsDirectoriesAsConfiguration": 0.0,
     "TestContextRejectsFIFOWithoutBlocking": 1.08,
@@ -790,7 +788,6 @@
     "TestStrictConfigurationFailures": 0.06,
     "TestSubagentCLIScopedWireCompactReceiptsAndUnknownOutput": 1.48,
     "TestSubagentCLIValidationAndLocalHelpBeforeCredentials": 0.01,
-    "TestTrackingCommandsActualAPI": 1.76,
     "TestUnicodeEscapesCannotRepairIdentityText": 0.12,
     "TestUnifiedJobArgumentsBeforeCredentials": 0.0,
     "TestUnifiedJobCommandsPartialClearReplayAndExplicitArchive": 1.88,
@@ -6229,27 +6226,6 @@
     "TestDecodeReadsEmbeddedFieldsAsStrictly": 0.0,
     "TestRawMessageRetainsStrictNestedJSON": 0.0
    }
-  },
-  "internal/tracking": {
-   "seconds": 23.68,
-   "tests": {
-    "TestBatchIsAtomicAndReapplyable": 1.52,
-    "TestItemContinuationSeeksAcrossEqualPositions": 1.52,
-    "TestLegacyPRLinkMutationsPreserveExistingSpellings": 1.6,
-    "TestLinksAreTypedIdempotentSets": 1.7,
-    "TestLongLinkFilterContinuation": 1.52,
-    "TestMilestoneListSignedContinuation": 2.1,
-    "TestMilestonesItemsAndCounts": 1.7,
-    "TestPatchStatusAndPRRepositoryIdentity": 1.54,
-    "TestReviewRegressions": 2.58,
-    "TestTrackingListIndexPlans": 1.54,
-    "TestTrackingSnapshotDepthAndEmbeddedRevision": 3.69,
-    "TestTrackingTypedDeclarationAndGuardedReplay": 1.59
-   }
-  },
-  "internal/trackingmodel": {
-   "seconds": 0.0,
-   "tests": {}
   },
   "internal/webui": {
    "seconds": 1.46,

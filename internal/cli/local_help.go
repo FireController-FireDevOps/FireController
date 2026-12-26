@@ -63,7 +63,7 @@ func localHelp() helpResponse {
 				{"reviews evidence | adjudication | decide | fix | decide-batch | fix-batch | finalize", "Native evidence/guarded proof: docs/review-controls.md. publish --help covers GitHub checkpoints."},
 			}},
 			{"project content and setup", []helpCommand{
-				{"projects | map | items | milestones | presentation | publication | profile | clients", "GROUP help lists each; setup requires authority."},
+				{"projects | map | presentation | publication | profile | clients", "GROUP help lists each; setup requires authority."},
 			}},
 		},
 	}

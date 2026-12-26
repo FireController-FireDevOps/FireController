@@ -46,7 +46,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/search"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
-	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 	"github.com/FireController-FireDevOps/FireController/internal/webui"
 	"github.com/FireController-FireDevOps/FireController/internal/workstyle"
 )
@@ -741,7 +740,6 @@ func newDaemonRoutes(ctx context.Context, store *core.Store, execution *reviewex
 	apiroutes.RegisterIndex(mux, store)
 	jobs.Register(mux, store, jobs.WithPublicProjection(refreshJobPublication), jobs.WithBlockerCondition(instancehealth.UpdateJobBlocker), jobs.WithQuestionPusher(questions))
 	projectmap.Register(mux, store, pulls)
-	tracking.Register(mux, store)
 	presentation.Register(mux, store)
 	settingStores := append(execution.SettingStores(), instancehealth.SettingStores()...)
 	opvars.Register(mux, store, settingStores...)

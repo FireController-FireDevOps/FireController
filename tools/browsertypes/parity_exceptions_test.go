@@ -227,7 +227,6 @@ var agentOnlyRoutes = map[string]string{
 	"GET jobs/{job_id}/progress/history":              "by design: the job's History shows the same updates",
 	"GET jobs/{job_id}/history":                       "by design: audit detail behind the job's History; the job shows who wrote its brief",
 	"GET jobs/{job_id}/history/{revision}":            "by design: audit detail behind the job's History; the job shows who wrote its brief",
-	"GET tracking/*":                                  "gap: milestones and tracked items wait for the new project page (docs/tracking.md)",
 	"GET wake/report":                                 "by design: a count of wake causes for tuning noisy wakes; the worker page shows whether it can be woken (docs/worker-wake.md)",
 	"GET reviews/lanes/*":                             "by design: diagnostics behind the queue's next review and its reason",
 	"GET reviews/activity":                            "gap: review counts per hour",
@@ -287,7 +286,6 @@ var dynamicAgentPaths = map[string][]string{
 	"reviewRouteControl":      {"POST reviews/routes/{}/decisions", "POST reviews/routes/{}/fixes"},
 	"RecordSubagentReview":    {"POST reviews/subagent-reports"},
 	"UpdateSubagentReview":    {"POST reviews/subagent-reports/{}/updates"},
-	"TrackingHistory":         {"GET tracking/items/{}/history", "GET tracking/milestones/{}/history"},
 	"claimWorkerLaunch":       {"POST wake/launches/{}/claim", "POST wake/launches/{}/claim-verified"},
 }
 

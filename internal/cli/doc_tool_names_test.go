@@ -35,11 +35,9 @@ var (
 
 // Identifiers shaped like tool names that are storage tables, not tools.
 var docToolNameExceptions = map[string]bool{
-	"inbox_messages":             true,
-	"project_archives":           true,
-	"tracking_item_history":      true,
-	"tracking_milestone_history": true,
-	"worker_retired":             true, // error code
+	"inbox_messages":   true,
+	"project_archives": true,
+	"worker_retired":   true, // error code
 }
 
 type docSpan struct {
@@ -173,7 +171,6 @@ func cliCommandPaths(t *testing.T) map[string]bool {
 		"parseInvocation":               {{"", `call.command + " " + call.subcommand`, token.ILLEGAL}},
 		"ownerManagementOperation":      {{"", "operation", token.ILLEGAL}},
 		"lifecycleOperation":            {{"", "operation", token.ILLEGAL}},
-		"parseTracking":                 {{"", `command + " " + operation`, token.ILLEGAL}},
 		"parseSettings":                 {{"settings", "operation", token.ILLEGAL}},
 		"parseRoles":                    {{"roles", "operation", token.ILLEGAL}},
 		"parseSearch":                   {{"search", "operation", token.ILLEGAL}},

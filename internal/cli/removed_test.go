@@ -9,7 +9,7 @@ import (
 )
 
 func TestRemovedCommandsSayTheyWereRemoved(t *testing.T) {
-	for _, line := range []string{"history", "history --help", "history collect --pull 4 --key k", "import state", "import --help", "map import-preview --file x"} {
+	for _, line := range []string{"history", "history --help", "history collect --pull 4 --key k", "import state", "import --help", "map import-preview --file x", "items list", "milestones --help"} {
 		var stdout, stderr bytes.Buffer
 		if code := RunContext(t.Context(), strings.Fields(line), nil, &stdout, &stderr); code != ExitUsage || stdout.Len() != 0 || !strings.Contains(stderr.String(), removed.Code) {
 			t.Errorf("fc %s: code=%d stdout=%s stderr=%s", line, code, &stdout, &stderr)

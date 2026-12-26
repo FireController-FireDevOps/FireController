@@ -28,11 +28,15 @@ var features = []Feature{
 		name: "Project Map import", instead: "Nothing replaces it. Create or change map entries with map_entry_create and map_entry_replace.",
 		tools: []string{"map_import_"}, commands: []string{"map import-"}, paths: []string{"map/import", "map/imports"},
 	},
+	{
+		name: "Milestones and tracked items", instead: "Use jobs for work (jobs_create, jobs_list) and Project Map entries for goals and direction (map_entry_list).",
+		tools: []string{"item_", "milestone_", "tracking_"}, commands: []string{"items ", "milestones "}, paths: []string{"tracking"},
+	},
 }
 
 // Message says what happened, in one sentence.
 func (f Feature) Message() string {
-	return f.name + " was removed from FireController. Its stored records are kept."
+	return f.name + ": removed from FireController. Stored records are kept."
 }
 
 // Action says what to do instead.

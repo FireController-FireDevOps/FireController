@@ -29,7 +29,6 @@ var commandDispatchSelectors = map[string]map[string]string{
 	"parseReview":                   {"call.subcommand": "reviews "},
 	"parseProfileSetup":             {"command": "profile "},
 	"parseProjectMap":               {`command + " " + operation`: ""},
-	"parseTracking":                 {`command + " " + operation`: ""},
 	"parseNotes":                    {"operation": "notes "},
 	"parsePresentation":             {"operation": "presentation "},
 	"parsePublication":              {"operation": "publication "},
@@ -250,35 +249,34 @@ func catalogueCondition(e ast.Expr, command, operation, root, word string) bool 
 	return true
 }
 
-// The root admission guard includes the trackingCommand predicate. Derive both
-// sides of root/group parity instead of assuming every metadata root is routed.
+// Derive both sides of root/group parity from the root admission guard instead
+// of assuming every metadata root is routed.
 func dispatchRootCatalogue(functions map[string]*ast.FuncDecl) map[string]bool {
 	roots := map[string]bool{}
-	for name, selector := range map[string]string{"parseInvocation": "call.command", "trackingCommand": "command"} {
-		ast.Inspect(functions[name].Body, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.BinaryExpr:
-				if n.Op == token.EQL || n.Op == token.NEQ {
-					for _, pair := range [][2]ast.Expr{{n.X, n.Y}, {n.Y, n.X}} {
-						if word, ok := catalogueLiteral(pair[1]); ok && catalogueExpr(pair[0]) == selector {
+	const selector = "call.command"
+	ast.Inspect(functions["parseInvocation"].Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BinaryExpr:
+			if n.Op == token.EQL || n.Op == token.NEQ {
+				for _, pair := range [][2]ast.Expr{{n.X, n.Y}, {n.Y, n.X}} {
+					if word, ok := catalogueLiteral(pair[1]); ok && catalogueExpr(pair[0]) == selector {
+						roots[word] = true
+					}
+				}
+			}
+		case *ast.SwitchStmt:
+			if catalogueExpr(n.Tag) == selector {
+				for _, clause := range n.Body.List {
+					for _, value := range clause.(*ast.CaseClause).List {
+						if word, ok := catalogueLiteral(value); ok {
 							roots[word] = true
 						}
 					}
 				}
-			case *ast.SwitchStmt:
-				if catalogueExpr(n.Tag) == selector {
-					for _, clause := range n.Body.List {
-						for _, value := range clause.(*ast.CaseClause).List {
-							if word, ok := catalogueLiteral(value); ok {
-								roots[word] = true
-							}
-						}
-					}
-				}
 			}
-			return true
-		})
-	}
+		}
+		return true
+	})
 	delete(roots, "--help")
 	delete(roots, "-h")
 	return roots
@@ -455,8 +453,8 @@ func checkCatalogueDispatchSources(t *testing.T, functions map[string]*ast.FuncD
 			}
 			if _, ok := commandDispatchSelectors[name][selector]; !ok && internalCatalogueParsers[name] == "" {
 				// parseInvocation's paired command/subcommand conditions and
-				// parseTracking/ProjectMap validation are handled separately.
-				if name != "parseInvocation" && name != "parseTracking" && name != "parseProjectMap" {
+				// parseProjectMap validation is handled separately.
+				if name != "parseInvocation" && name != "parseProjectMap" {
 					t.Errorf("unclassified dispatch selector %s in %s", selector, name)
 				}
 			}
@@ -582,83 +580,19 @@ func isMutation() bool {
 
 func TestCommandCatalogueRootDrift(t *testing.T) {
 	functions := cliCatalogueSources(t)
-	if roots := dispatchRootCatalogue(functions); !roots["items"] || !roots["milestones"] {
-		t.Fatal("tracking root predicate was not audited", roots)
+	if roots := dispatchRootCatalogue(functions); !roots["jobs"] || !roots["notes"] {
+		t.Fatal("root admission guard was not audited", roots)
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "injected.go", `package cli
-func trackingCommand(command string) bool { return command == "items" || command == "future" }
+func parseInvocation() bool { return call.command == "jobs" || call.command == "future" }
 `, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	functions["trackingCommand"] = file.Decls[0].(*ast.FuncDecl)
+	functions["parseInvocation"] = file.Decls[0].(*ast.FuncDecl)
 	roots := dispatchRootCatalogue(functions)
-	if roots["milestones"] || !roots["future"] {
+	if roots["notes"] || !roots["future"] {
 		t.Fatal("root addition/removal escaped parity inputs", roots)
-	}
-}
-
-func TestCommandCatalogueTrackingAdvertisedSyntax(t *testing.T) {
-	replace := strings.NewReplacer("ABSOLUTE_JSON_PATH", "/not-read/batch.json", "YYYY-MM-DD", "2027-01-31", "TYPE:REF", "pr:42", "REVISION", "1", "CURSOR", "fixture", "STATUS", "planned", "LABEL", "fixture", "TEXT", "fixture", "KEY", "fixture", "N", "1", "[", "", "]", "")
-	instantiate := func(s string) []string {
-		s, _, _ = strings.Cut(s, " (")
-		args := strings.Fields(replace.Replace(s))
-		for i := range args {
-			args[i], _, _ = strings.Cut(args[i], "|")
-		}
-		return args
-	}
-	for command := range dispatchCommandCatalogue(t, cliCatalogueSources(t)) {
-		if !strings.HasPrefix(command, "items ") && !strings.HasPrefix(command, "milestones ") {
-			continue
-		}
-		t.Run(command, func(t *testing.T) {
-			// Use the effective help, including the older selected reference and
-			// supplemental read help. Never prepare files or execute the command.
-			help, ok := operationHelp(command)
-			if !ok {
-				t.Fatal("missing tracking help")
-			}
-			parse := func(args []string) {
-				t.Helper()
-				call, ok := parseInvocation(args)
-				if !ok || call.tracking == nil || call.tracking.command+" "+call.tracking.operation != command {
-					t.Fatalf("advertised tracking syntax does not select %s: %v", command, args)
-				}
-			}
-			syntax, _, _ := strings.Cut(strings.TrimPrefix(help.Usage, "<bound launcher> "), "[")
-			args := instantiate(syntax)
-			if strings.HasSuffix(command, " set") {
-				if command == "items set" {
-					args = append(args, "--status", "done")
-				} else {
-					args = append(args, "--state", "closed")
-				}
-				args = append(args, "--expect-revision", "1")
-			}
-			parse(args)
-			parse(instantiate(strings.TrimPrefix(help.Example, "<bound launcher> ")))
-			for _, optional := range help.Optional {
-				flag := instantiate(optional)
-				// Replace an already supplied flag (notably --title on create
-				// and the set guard), rather than testing duplicate rejection.
-				withFlag := append([]string{}, args...)
-				if i := slices.Index(withFlag, flag[0]); i >= 0 {
-					withFlag = append(withFlag[:i], withFlag[i+2:]...)
-				}
-				parse(append(withFlag, flag...))
-			}
-			for _, required := range help.Required {
-				if required == "at least one change" {
-					continue // Supplied above; a set without a change is invalid.
-				}
-				for _, token := range instantiate(required) {
-					if !slices.Contains(args, token) {
-						t.Errorf("required field %q missing from usage %q", required, help.Usage)
-					}
-				}
-			}
-		})
 	}
 }
 

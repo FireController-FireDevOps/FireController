@@ -30,7 +30,6 @@ The service implements project-scoped jobs, durable messages and native CLI/host
 - [Operator settings](settings.md): every live project and instance setting, scoped overrides and guarded audit history. [Which settings can an operator change?](design/operations/settings.md) lists every setting, where it lives and why.
 - [Ways of working](work-styles.md): "How do you want to work?", the presets that fill in a project's settings, and the suggestion from its repository.
 - [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
-- [Project tracking](tracking.md): milestones, status-bearing items and typed links with cheap keyed writes and an optional revision guard.
 - [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.
 - [Browser guide](browser-guide.md): embedded UI, connection privacy and build/proof limits.
 - [Demo website](demo.md): the real website on made-up data that never moves, with one example of every state, and how a view-only public copy is hosted.

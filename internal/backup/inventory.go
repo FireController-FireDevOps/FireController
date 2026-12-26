@@ -31,7 +31,6 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
-	"github.com/FireController-FireDevOps/FireController/internal/tracking"
 )
 
 const maxCLIExhaustionArtifactBytes int64 = reviewruntime.MaxCLIExhaustionArtifactBytes
@@ -635,12 +634,6 @@ func validateSnapshotContent(ctx context.Context, dataDir string, m Manifest, al
 		return invalid()
 	}
 	if err = projectmap.ValidateSnapshot(ctx, tx); err != nil {
-		if checkContext(ctx) != nil {
-			return unavailable()
-		}
-		return invalid()
-	}
-	if err = tracking.ValidateSnapshot(ctx, tx); err != nil {
 		if checkContext(ctx) != nil {
 			return unavailable()
 		}

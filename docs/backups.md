@@ -140,7 +140,7 @@ Focused regression checks cover real creation, inspection and inactive restore t
 
 ## Retained acquisition captures
 
-Some features were removed but keep their stored records: history collection, the coordination import (jobs and messages) and the Project Map import. Their tables stay in the database, nothing can add or change the records, and backup, inspection and restore carry them unchanged. Inspection still checks them in full and refuses a damaged set (`internal/backup/removed_records_test.go`).
+Some features were removed but keep their stored records: history collection, the coordination import (jobs and messages) and the Project Map import. Their tables stay in the database, nothing can add or change the records, and backup, inspection and restore carry them unchanged. Inspection still checks them in full and refuses a damaged set (`internal/backup/removed_records_test.go`). Milestones and tracked items were removed as well: the five `tracking_*` tables stay and backups carry them unchanged, but nothing reads, writes or checks their rows.
 
 The inventory classifies capture names before accessing entry metadata. Unrecognized temporary names, directories and symlinks are excluded while still counting toward the bounded directory scan. Recognized capture names retain strict regular-file, privacy, size and digest checks. A failing-before/passing-after regression exercises actual bundle creation, inspection and inactive restore with both capture stores, conserving source rows/files and refusing recognized symlink/directory entries; focused normal and race checks pass.
 

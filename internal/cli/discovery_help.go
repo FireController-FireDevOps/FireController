@@ -14,8 +14,6 @@ var discoveryGroups = map[string]string{
 	"inbox":                     "list sent delivery snapshot events wait thread read send seen ack",
 	"notes":                     "list read revision history add update",
 	"map":                       "overview list read history revision create replace update",
-	"items":                     "list read history revision create set link unlink upsert",
-	"milestones":                "list read history revision create set",
 	"presentation":              "read history revision replace",
 	"publication":               "read preview prepare apply unpublish",
 	"settings":                  "list get set reset history",
@@ -185,24 +183,6 @@ func discoveryOperationHelp(operation string) (operationHelpResponse, bool) {
 			args = "JOB_ID [--limit N] [--cursor CURSOR]"
 		case "jobs workstream-set":
 			args = "JOB_ID (--workstream ENTRY_ID | --clear) --expect-revision N --key KEY"
-		}
-	case "items list", "milestones list", "items read", "milestones read", "items history", "milestones history", "items revision", "milestones revision":
-		out.Documentation = "docs/tracking.md"
-		semantics = "Read project tracking records using stable keys. Lists and history return one explicit page; no automatic pagination, provider work or writes."
-		parts := strings.Fields(operation)
-		switch parts[1] {
-		case "list":
-			if parts[0] == "items" {
-				args = "[--limit N] [--cursor CURSOR] [--status STATUS] [--milestone KEY] [--parent KEY] [--label LABEL] [--link TYPE:REF]"
-			} else {
-				args = "[--state open|closed]"
-			}
-		case "read":
-			args = "KEY"
-		case "history":
-			args = "KEY [--limit N] [--cursor CURSOR]"
-		case "revision":
-			args = "KEY REVISION"
 		}
 	case "presentation read", "presentation history", "presentation revision", "presentation replace":
 		out.Documentation = "docs/project-presentation.md"

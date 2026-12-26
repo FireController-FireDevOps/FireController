@@ -195,6 +195,7 @@ func TestDaemonRouteIndex(t *testing.T) {
 				{"POST", "/api/v1/projects/index-project/history/collections", token, "", 410}, // removed; older clients still ask
 				{"GET", "/api/v1/projects/index-project/coordination/imports", token, "", 410},
 				{"POST", "/api/v1/projects/index-project/map/import/preview", token, "", 410},
+				{"GET", "/api/v1/projects/index-project/tracking/items", token, "", 410},
 				{"GET", "/api/v1/operator/deployment-drain", token, "", 403},
 				{"GET", "/api/v1/public/projects/not-published", token, "", 404},
 				{"GET", "/api/v1/public/projects/not-published", "", "", 404},
