@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -100,6 +101,74 @@ class UnlessSourceFailedTests(unittest.TestCase):
                         except subprocess.TimeoutExpired:
                             proc.kill()
                             proc.wait(timeout=3)
+
+    @unittest.skipUnless(hasattr(os, 'waitid'), 'requires non-reaping child exit observation')
+    def test_sigterm_at_leader_exit_retains_descendant_custody(self):
+        with tempfile.TemporaryDirectory() as temp:
+            heartbeat = Path(temp) / "heartbeat"
+            child = (
+                "import signal,time,sys; "
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "f=open(sys.argv[1], 'a', buffering=1); "
+                "exec('for _ in range(200):\\n f.write(\"tick\\\\n\"); time.sleep(0.02)')"
+            )
+            leader = (
+                "import subprocess,sys,time; from pathlib import Path; "
+                "subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]]); "
+                "p=Path(sys.argv[2]); deadline=time.monotonic()+2; "
+                "exec('while not (p.exists() and p.stat().st_size) and time.monotonic()<deadline:\\n time.sleep(0.01)')"
+            )
+            original_waitid, original_waitpid = os.waitid, os.waitpid
+            exited = []
+
+            def interrupt(pid):
+                if not exited:
+                    exited.append(pid)
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+            def observe(*args):
+                result = original_waitid(*args)
+                if result is not None and result.si_pid:
+                    interrupt(result.si_pid)
+                return result
+
+            def reap(pid, options):
+                result = original_waitpid(pid, options)
+                if result[0]:
+                    interrupt(result[0])
+                return result
+
+            # Inject the real signal at the actual kernel-reported leader exit,
+            # whether the implementation sees it via waitid or reaps it first.
+            with patch.object(wrapper.os, 'waitid', side_effect=observe), \
+                 patch.object(wrapper.os, 'waitpid', side_effect=reap), \
+                 patch.object(wrapper, 'STOP_GRACE_SECONDS', 0.15):
+                status = wrapper.run([sys.executable, '-c', leader, child, str(heartbeat)], {})
+            self.assertEqual(status, 128 + signal.SIGTERM)
+            self.assertEqual(len(exited), 1)
+            self.assertTrue(heartbeat.exists())
+            before = heartbeat.read_bytes()
+            time.sleep(0.15)
+            self.assertEqual(heartbeat.read_bytes(), before)
+            with self.assertRaises(ChildProcessError):
+                original_waitpid(exited[0], os.WNOHANG)
+
+    def test_sigterm_after_completion_decision_keeps_normal_exit_status(self):
+        original_waitpid = os.waitpid
+        reaped = []
+
+        def reap(pid, options):
+            result = original_waitpid(pid, options)
+            if result[0]:
+                reaped.append(result[0])
+                os.kill(os.getpid(), signal.SIGTERM)
+            return result
+
+        with patch.object(wrapper.os, 'waitpid', side_effect=reap):
+            status = wrapper.run([sys.executable, '-c', 'raise SystemExit(7)'], {})
+        self.assertEqual(status, 7)
+        self.assertEqual(len(reaped), 1)
 
     def test_run_restores_prior_sigterm_handler(self):
         original = signal.getsignal(signal.SIGTERM)

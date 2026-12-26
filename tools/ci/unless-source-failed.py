@@ -15,8 +15,10 @@ stop the command.
 Usage: unless-source-failed.py -- COMMAND [ARGS...]
 """
 
+import contextlib
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -71,6 +73,26 @@ def read_jobs(env: dict) -> list:
     return jobs
 
 
+@contextlib.contextmanager
+def _child_completion(pid):
+    """Observe leader exit without freeing its process-group identity."""
+    waitid = getattr(os, 'waitid', None)
+    if waitid is not None:
+        yield lambda: waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        return
+    # macOS Python versions without os.waitid use a non-reaping process event.
+    with select.kqueue() as queue:
+        event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              fflags=select.KQ_NOTE_EXIT)
+        try:
+            queue.control([event], 0, 0)
+        except ProcessLookupError:
+            yield lambda: True
+        else:
+            yield lambda: bool(queue.control(None, 1, 0))
+
+
 def stop(process: subprocess.Popen) -> None:
     # Popen created this session; do not signal after its leader has been
     # reaped (the numeric pgid could have been reused). Keep the leader
@@ -101,14 +123,15 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
     child_env.pop('GH_TOKEN', None)
     interrupted = False
     reading = False
+    completion_decided = False
 
     def remember_termination(_signum, _frame):
         nonlocal interrupted
-        if interrupted:
+        if interrupted or completion_decided:
             return
         interrupted = True
-        # Do not raise while Popen is creating the group or wait() is reaping
-        # its leader. The bounded wait below observes the recorded signal.
+        # Do not raise while Popen is creating the group or observing leader
+        # exit. The bounded loop below observes the recorded signal.
         if reading:
             raise _TerminationRequested()
 
@@ -120,29 +143,34 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
         try:
             watch = watching(env)
             next_read = time.monotonic() + poll
-            while not interrupted:
-                delay = min(CANCEL_POLL_SECONDS, max(0, next_read - time.monotonic())) if watch else CANCEL_POLL_SECONDS
-                try:
-                    result = process.wait(timeout=delay)
-                    return 128 + signal.SIGTERM if interrupted else result
-                except subprocess.TimeoutExpired:
-                    pass
-                if interrupted:
-                    break
-                if watch and time.monotonic() >= next_read:
-                    try:
-                        reading = True
+            with _child_completion(process.pid) as ended:
+                while not interrupted:
+                    if ended():
+                        # Commit to normal completion only after observing exit.
+                        # A TERM recorded before this decision wins and retains
+                        # group custody; a later TERM cannot change that result.
+                        completion_decided = True
                         if interrupted:
-                            raise _TerminationRequested()
-                        failed = source_failed(read(env), env)
-                    except Exception:  # provider trouble never stops the command
-                        failed = False
-                    finally:
-                        reading = False
-                    if failed:
-                        print(f'{SOURCE_JOB} failed in this run; stopping this step early.', file=sys.stderr, flush=True)
+                            break
+                        return process.wait()
+                    if interrupted:
                         break
-                    next_read = time.monotonic() + poll
+                    if watch and time.monotonic() >= next_read:
+                        try:
+                            reading = True
+                            if interrupted:
+                                raise _TerminationRequested()
+                            failed = source_failed(read(env), env)
+                        except Exception:  # provider trouble never stops the command
+                            failed = False
+                        finally:
+                            reading = False
+                        if failed:
+                            print(f'{SOURCE_JOB} failed in this run; stopping this step early.', file=sys.stderr, flush=True)
+                            break
+                        next_read = time.monotonic() + poll
+                    delay = min(CANCEL_POLL_SECONDS, max(0, next_read - time.monotonic())) if watch else CANCEL_POLL_SECONDS
+                    time.sleep(delay)
         except _TerminationRequested:
             pass
         except BaseException:
