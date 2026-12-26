@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	filebuildinfo "debug/buildinfo"
+	"errors"
 	"log"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -53,13 +56,54 @@ func newSelfUpdate() *selfUpdate {
 		u.executable, err = os.Executable()
 	}
 	if err == nil {
-		u.started, err = os.Stat(u.executable)
+		u.started, err = runningHelperFile(u.executable, u.revision)
 	}
 	if err != nil {
 		log.Printf("client update: off for this helper: %v", err)
 		u.managed = false
 	}
 	return u
+}
+
+// runningHelperFile identifies the running image, not whatever file the
+// installer may already have renamed onto its pathname during startup.
+func runningHelperFile(path, revision string) (os.FileInfo, error) {
+	if runtime.GOOS == "linux" {
+		if actual, err := os.Stat("/proc/self/exe"); err == nil {
+			return actual, nil
+		}
+	}
+	return installedHelperBaseline(path, revision)
+}
+
+// macOS (or Linux without procfs) has no portable running-image file handle.
+func installedHelperBaseline(path, revision string) (os.FileInfo, error) {
+	// Compare the revision of the actual opened installed inode.
+	// An unknown baseline means a replacement must be attempted, not that
+	// the installed file has already been acknowledged by this process.
+	if revision == "" || revision == "unknown" {
+		return nil, errors.New("running fc-wake has no source revision")
+	}
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if build, err := filebuildinfo.Read(file); err == nil {
+		for _, setting := range build.Settings {
+			if setting.Key == "vcs.revision" && setting.Value == revision {
+				return info, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 // start counts this start against a new helper's trial and, when it kept
@@ -118,7 +162,7 @@ func (u *selfUpdate) run(ctx context.Context) {
 // replaced reports whether the installed file is no longer the one that runs.
 func (u *selfUpdate) replaced() bool {
 	installed, err := os.Stat(u.executable)
-	return err == nil && u.started != nil && !os.SameFile(installed, u.started)
+	return err == nil && (u.started == nil || !os.SameFile(installed, u.started))
 }
 
 // replace continues this process as the installed helper: the same process ID,

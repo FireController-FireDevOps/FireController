@@ -160,17 +160,8 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 		if err != nil {
 			return Result{}, err
 		}
-		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, func(_ context.Context, path string) error {
-			// Authenticate the private staged bytes, never a separately opened source.
-			if err := copyProgram(bundle.Archive, path); err != nil {
-				return err
-			}
-			if digest, err := fileDigest(path); err != nil {
-				return err
-			} else if digest != bundle.SHA256 {
-				return errors.New("the bundle does not match the given SHA-256")
-			}
-			return nil
+		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, func(ctx context.Context, path string) error {
+			return stageLocalArchive(ctx, bundle.Archive, path, bundle.SHA256)
 		})
 		if err == nil {
 			state := i.readState()

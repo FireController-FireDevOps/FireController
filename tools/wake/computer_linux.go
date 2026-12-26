@@ -103,10 +103,7 @@ func (s *computerSampler) read() (computerSample, error) {
 			}
 		}
 	}
-	slices.SortStableFunc(reading.Groups, func(a, b computers.Group) int {
-		return cmp.Or(cmp.Compare(b.StallPercent, a.StallPercent), cmp.Compare(b.MemoryMB*a.LimitMB, a.MemoryMB*b.LimitMB))
-	})
-	reading.Groups = reading.Groups[:min(len(reading.Groups), 3)]
+	reading.Groups = computers.BoundedGroups(reading.Groups)
 	s.sample, s.taken = computerSample{reading: reading, hits: hits}, time.Now()
 	return s.copy(), nil
 }
@@ -190,10 +187,17 @@ func (s *computerSampler) scan() processScan {
 		if claude {
 			p.chat.kind, p.chat.id = "claude", id
 		}
-		if claude || claudeVersion.MatchString(p.name) {
+		claudeProcess := p.name == "claude" || claudeVersion.MatchString(p.name)
+		// A Claude chat may use another configuration directory, so it
+		// may be absent from this helper's session registry. Require both
+		// the recognized process name and its own session environment.
+		// A detached Gradle/Java/etc. child may inherit the ID but is not
+		// a chat root and its job-specific memory group does not count.
+		claudeRoot := claude || claudeProcess && p.chat.kind == "claude" && p.chat.id != ""
+		if claude || claudeProcess {
 			p.name = "claude"
 		}
-		if claude || p.name == "codex" {
+		if claudeRoot || p.name == "codex" {
 			for _, group := range s.limitedGroups(dir) {
 				limited[group] = true
 			}
@@ -326,16 +330,34 @@ func chatFromEnviron(environ []byte) processChat {
 // limitedGroups lists the process's memory groups that have their own limit.
 func (s *computerSampler) limitedGroups(dir string) []string {
 	data, _ := os.ReadFile(filepath.Join(dir, "cgroup"))
-	var groups []string
+	var path string
+	found := false
 	for line := range strings.Lines(string(data)) {
-		path, ok := strings.CutPrefix(strings.TrimSpace(line), "0::/")
-		for ok && path != "" && path != "." {
-			full := filepath.Join(s.cgroup, path)
-			if groupLimit(full) > 0 {
-				groups = append(groups, full)
-			}
-			path = filepath.Dir(path)
+		relative, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "0::/")
+		if !ok {
+			continue
 		}
+		if found || relative != "" && (filepath.IsAbs(relative) || filepath.Clean(relative) != relative ||
+			relative == "." || relative == ".." || strings.HasPrefix(relative, "../")) {
+			return nil
+		}
+		path, found = relative, true
+	}
+	if !found {
+		return nil
+	}
+	var groups []string
+	for {
+		full := filepath.Join(s.cgroup, path)
+		if groupLimit(full) > 0 {
+			groups = append(groups, full)
+		}
+		// The namespace's visible mount root may itself have a limit.
+		// Sample it once, then stop before the walk can leave the mount.
+		if path == "" || path == "." {
+			break
+		}
+		path = filepath.Dir(path)
 	}
 	return groups
 }

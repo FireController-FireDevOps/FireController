@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/apiroutes"
@@ -139,14 +140,41 @@ func Register(mux apiroutes.Registrar, store *core.Store, catalog *Catalog, life
 		w.Header().Set("Content-Length", strconv.FormatInt(bundle.Bytes, 10))
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
-		controller := http.NewResponseController(w)
-		for lifetime.Err() == nil && r.Context().Err() == nil {
-			if controller.SetWriteDeadline(time.Now().Add(chunkTimeout)) != nil {
-				return
-			}
-			if _, err := io.CopyN(w, file, chunk); err != nil {
-				return
-			}
-		}
+		streamBundle(w, file, r.Context(), lifetime)
 	})
+}
+
+// The lifetime callback interrupts an active write. Serialize deadline changes
+// so the next normal chunk cannot accidentally extend a canceled deadline.
+func streamBundle(w http.ResponseWriter, file io.Reader, request, lifetime context.Context) {
+	controller := http.NewResponseController(w)
+	var deadlineMu sync.Mutex
+	done := make(chan struct{})
+	stop := context.AfterFunc(lifetime, func() {
+		deadlineMu.Lock()
+		_ = controller.SetWriteDeadline(time.Now())
+		deadlineMu.Unlock()
+		close(done)
+	})
+	defer func() {
+		// The ResponseWriter must not be used after the handler returns.
+		if !stop() {
+			<-done
+		}
+	}()
+	for {
+		deadlineMu.Lock()
+		if lifetime.Err() != nil || request.Err() != nil {
+			deadlineMu.Unlock()
+			return
+		}
+		err := controller.SetWriteDeadline(time.Now().Add(chunkTimeout))
+		deadlineMu.Unlock()
+		if err != nil {
+			return
+		}
+		if _, err := io.CopyN(w, file, chunk); err != nil {
+			return
+		}
+	}
 }

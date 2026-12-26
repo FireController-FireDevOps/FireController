@@ -225,3 +225,163 @@ func TestLargeOrEmptyReplyIsUnchanged(t *testing.T) {
 		t.Fatalf("aborted reply sent %q", parts)
 	}
 }
+
+func TestWholeReplyInformationalDoesNotCommitFinal(t *testing.T) {
+	parts := replyParts(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Link", "</one>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		w.Header().Set("X-Info", "second")
+		w.WriteHeader(http.StatusProcessing)
+		w.Header().Del("X-Info")
+		w.Header().Set("X-Final", "before")
+		w.WriteHeader(http.StatusCreated)
+		w.Header().Set("X-Final", "late")
+		_, _ = io.WriteString(w, "created")
+	})
+	reader := bufio.NewReader(strings.NewReader(strings.Join(parts, "")))
+	for _, status := range []int{http.StatusEarlyHints, http.StatusProcessing, http.StatusCreated} {
+		response, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != status {
+			t.Fatalf("reply status=%d want=%d body=%q err=%v", response.StatusCode, status, body, err)
+		}
+		switch status {
+		case http.StatusEarlyHints:
+			if response.Header.Get("Link") != "</one>; rel=preload" || len(body) != 0 {
+				t.Fatal(response.Header, string(body))
+			}
+		case http.StatusProcessing:
+			if response.Header.Get("X-Info") != "second" || response.Header.Get("Link") != "" || len(body) != 0 {
+				t.Fatal(response.Header, string(body))
+			}
+		case http.StatusCreated:
+			if string(body) != "created" || response.Header.Get("X-Final") != "before" ||
+				response.Header.Get("Link") != "" || response.Header.Get("X-Info") != "" {
+				t.Fatal(response.Header, string(body))
+			}
+		}
+	}
+	// 101 uses the final-status path, unlike the ordinary 1xx replies.
+	underlying := newObservedWholeReply()
+	wholeReplies(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		w.WriteHeader(http.StatusCreated)
+		if underlying.headers != 0 {
+			t.Fatal("101 took the interim response path")
+		}
+	})).ServeHTTP(underlying, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+	if underlying.Code != http.StatusSwitchingProtocols || underlying.headers != 1 {
+		t.Fatal("101 final status lost", underlying.Code, underlying.headers)
+	}
+}
+
+func TestWholeReplyBufferedTrailersAndHeaderSnapshot(t *testing.T) {
+	for _, declared := range []bool{false, true} {
+		name := "late_prefix_only"
+		if declared {
+			name = "declared_and_prefix"
+		}
+		t.Run(name, func(t *testing.T) {
+			// The instrumented writer proves this is the buffered path even
+			// if the real network test runs under scheduler delay.
+			synctest.Test(t, func(t *testing.T) {
+				underlying := newObservedWholeReply()
+				wholeReplies(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if declared {
+						w.Header().Add("Trailer", "x-result, X-Removed")
+					}
+					w.Header().Set("X-Ordinary", "initial")
+					_, _ = io.WriteString(w, "body")
+					w.Header().Set("X-Ordinary", "late")
+					if declared {
+						w.Header().Set("X-Result", "one")
+						w.Header().Add("X-Result", "two")
+						w.Header().Del("X-Removed")
+					}
+					w.Header().Set(http.TrailerPrefix+"X-Late", "late value")
+					if underlying.headers != 0 || underlying.flushes != 0 || len(underlying.writes) != 0 {
+						t.Fatal("buffered reply escaped early")
+					}
+				})).ServeHTTP(underlying, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+				response := underlying.Result()
+				response.Body.Close()
+				if underlying.headers != 1 || len(underlying.writes) != 1 || response.Header.Get("Content-Length") != "" ||
+					response.Header.Get("X-Ordinary") != "initial" || response.Trailer.Get("X-Late") != "late value" {
+					t.Fatal("buffered trailer or ordinary header changed", response.Header, response.Trailer)
+				}
+				if declared && strings.Join(response.Trailer.Values("X-Result"), ",") != "one,two" {
+					t.Fatal("declared trailer values lost", response.Trailer)
+				}
+			})
+
+			response, body := readReply(t, replyParts(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				if declared {
+					w.Header().Add("Trailer", "x-result, X-Removed")
+				}
+				w.Header().Set("X-Ordinary", "initial")
+				_, _ = io.WriteString(w, "body")
+				w.Header().Set("X-Ordinary", "late")
+				if declared {
+					w.Header().Set("X-Result", "one")
+					w.Header().Add("X-Result", "two")
+					w.Header().Del("X-Removed")
+				}
+				w.Header().Set(http.TrailerPrefix+"X-Late", "late value")
+			}))
+			if body != "body" || response.ContentLength != -1 ||
+				len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" ||
+				response.Header.Get("X-Ordinary") != "initial" || response.Trailer.Get("X-Late") != "late value" ||
+				(declared && strings.Join(response.Trailer.Values("X-Result"), ",") != "one,two") {
+				t.Fatalf("wire trailers lost: body=%q headers=%v trailers=%v transfer=%v", body, response.Header, response.Trailer, response.TransferEncoding)
+			}
+		})
+	}
+}
+
+func TestWholeReplyStreamingPreservesFinalTrailers(t *testing.T) {
+	release := make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	conn := replyConnection(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Trailer", "X-Result")
+		w.Header().Set("X-Ordinary", "initial")
+		w.Header().Set(http.TrailerPrefix+"X-Removed", "old")
+		_, _ = io.WriteString(w, "first ")
+		w.(http.Flusher).Flush()
+		<-release
+		w.Header().Set("X-Ordinary", "late")
+		w.Header().Set("X-Result", "complete")
+		w.Header().Del(http.TrailerPrefix + "X-Removed")
+		w.Header().Set(http.TrailerPrefix+"X-Late", "late value")
+		_, _ = io.WriteString(w, "second")
+	})
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	first := make([]byte, len("first "))
+	if _, err := io.ReadFull(response.Body, first); err != nil || string(first) != "first " {
+		t.Fatal(string(first), err)
+	}
+	close(release)
+	released = true
+	rest, err := io.ReadAll(response.Body)
+	if err != nil || string(rest) != "second" || response.ContentLength != -1 ||
+		response.Header.Get("X-Ordinary") != "initial" || response.Trailer.Get("X-Result") != "complete" ||
+		response.Trailer.Get("X-Late") != "late value" || response.Trailer.Get("X-Removed") != "" {
+		t.Fatalf("streamed trailer or header mismatch: body=%q headers=%v trailers=%v err=%v", rest, response.Header, response.Trailer, err)
+	}
+}

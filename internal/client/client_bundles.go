@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,6 +13,25 @@ import (
 )
 
 const clientBundleBudget = 15 * time.Minute
+
+func clientBundleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, clientBundleBudget)
+}
+
+// Record a caller-writer failure separately from any remote body error.
+// Neither error text is safe or useful to expose as a recovery instruction.
+type bundleOutput struct {
+	w      io.Writer
+	failed bool
+}
+
+func (o *bundleOutput) Write(data []byte) (int, error) {
+	n, err := o.w.Write(data)
+	if err != nil || n != len(data) {
+		o.failed = true
+	}
+	return n, err
+}
 
 // ClientBundles reads which client bundles the service offers.
 func (c *Client) ClientBundles(ctx context.Context) (clientbundlemodel.Manifest, error) {
@@ -33,7 +51,7 @@ func (c *Client) DownloadClientBundle(ctx context.Context, bundle clientbundlemo
 	if (clientbundlemodel.Manifest{SourceRevision: "0000000000000000000000000000000000000000", Bundles: []clientbundlemodel.Bundle{bundle}}).Validate() != nil {
 		return validation()
 	}
-	ctx, cancel := context.WithTimeout(ctx, clientBundleBudget)
+	ctx, cancel := clientBundleContext(ctx)
 	defer cancel()
 	target, err := url.JoinPath(c.base.String(), "api", "v1", "client-bundles", bundle.Platform, bundle.SHA256)
 	if err != nil {
@@ -81,15 +99,19 @@ func (c *Client) DownloadClientBundle(ctx context.Context, bundle clientbundlemo
 		return fail("client_bundle_unavailable", "The service did not provide the client bundle.", "Read the offered bundles again; a deploy may have replaced them.", response.StatusCode)
 	}
 	digest := sha256.New()
-	written, err := io.Copy(io.MultiWriter(w, digest), io.LimitReader(response.Body, bundle.Bytes+1))
+	output := &bundleOutput{w: w}
+	written, err := io.Copy(io.MultiWriter(output, digest), io.LimitReader(response.Body, bundle.Bytes+1))
 	if err != nil {
+		if expired := ctx.Err(); expired != nil {
+			return contextError(expired)
+		}
+		if output.failed {
+			return fail("client_bundle_write_failed", "The client bundle could not be written locally.", "Discard the partial output, check local storage and permissions, and retry to a fresh destination.", 0)
+		}
 		if expired := requestContextError(ctx, err); expired != nil {
 			return contextError(expired)
 		}
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			return fail("connection_failed", "The client bundle download ended early.", "Retry when the service is reachable.", 0)
-		}
-		return err
+		return fail("connection_failed", "The client bundle download was interrupted.", "Discard the partial output and retry to a fresh destination when the service is reachable.", 0)
 	}
 	if written != bundle.Bytes || hex.EncodeToString(digest.Sum(nil)) != bundle.SHA256 {
 		return fail("client_bundle_mismatch", "The downloaded client bundle does not match its published SHA-256.", "Nothing was installed. Retry; if it repeats, report it to the controller's operator.", 0)

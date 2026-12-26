@@ -27,14 +27,22 @@ type WakeInboxDigest struct {
 	ReminderEverySeconds int `json:"reminder_every_seconds,omitempty"`
 }
 
+// A missing cadence is zero. Bound any supplied cadence before converting it
+// to a duration; the current server omits these optional fields.
+const maxReminderSeconds = 30 * 24 * 60 * 60
+
+func validReminderSeconds(seconds int) bool {
+	return seconds >= 0 && seconds <= maxReminderSeconds
+}
+
 // ReminderCadence returns the digest's reminder cadence, or the built-in
 // default for a field the server did not send.
 func (d WakeInboxDigest) ReminderCadence() (first, every time.Duration) {
 	first, every = time.Hour, 4*time.Hour
-	if d.ReminderFirstSeconds > 0 {
+	if d.ReminderFirstSeconds > 0 && validReminderSeconds(d.ReminderFirstSeconds) {
 		first = time.Duration(d.ReminderFirstSeconds) * time.Second
 	}
-	if d.ReminderEverySeconds > 0 {
+	if d.ReminderEverySeconds > 0 && validReminderSeconds(d.ReminderEverySeconds) {
 		every = time.Duration(d.ReminderEverySeconds) * time.Second
 	}
 	return first, every
@@ -53,7 +61,7 @@ func (c *Client) WakeInboxDigest(ctx context.Context, selectedWorker ...string) 
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("inbox", worker, "wake-digest"), nil, true, "", nil, http.StatusOK, false, &digest, 16<<10, decodeResponse); err != nil {
 		return WakeInboxDigest{}, err
 	}
-	if digest.ReminderFirstSeconds < 0 || digest.ReminderEverySeconds < 0 || digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || digest.OpenQuestions < 0 || digest.OpenQuestions > digest.Pending || len(digest.Repeated) > 3 ||
+	if !validReminderSeconds(digest.ReminderFirstSeconds) || !validReminderSeconds(digest.ReminderEverySeconds) || digest.Pending < 0 || digest.OverHour < 0 || digest.OverHour > digest.Pending || digest.OpenQuestions < 0 || digest.OpenQuestions > digest.Pending || len(digest.Repeated) > 3 ||
 		(digest.Pending == 0) != (digest.Oldest == nil) || digest.Pending == 0 && (len(digest.Repeated) > 0 || digest.Branches != "") ||
 		digest.Branches != "" && (!cleanText(digest.Branches, 4096) || strings.ContainsAny(digest.Branches, "\r\n")) ||
 		digest.Oldest != nil && (!validWakeDigestEntry(*digest.Oldest) || digest.Oldest.Notices == 1) {
@@ -107,7 +115,8 @@ func (c *Client) HostWakeBacklog(ctx context.Context, host, after string) (HostW
 	last := after
 	for _, item := range page.Items {
 		if !c.validHostWakeClaim(host, HostWakeClaim{WorkerID: item.WorkerID, Kind: item.Kind, Target: item.Target, ClaimGeneration: item.ClaimGeneration}) ||
-			!validWakeTime(item.OldestAt) || item.WorkerID <= last {
+			!validWakeTime(item.OldestAt) || !validReminderSeconds(item.ReminderFirstSeconds) ||
+			!validReminderSeconds(item.ReminderEverySeconds) || item.WorkerID <= last {
 			return HostWakeBacklogPage{}, invalidResponse()
 		}
 		last = item.WorkerID

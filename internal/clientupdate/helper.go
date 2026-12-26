@@ -1,6 +1,7 @@
 package clientupdate
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -8,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/clientbundlemodel"
 )
 
 // helperStarts is how often a newly installed wake helper may start without
@@ -47,11 +50,25 @@ func (i Installation) lockHelper() (func(), error) {
 // still in force (including its start count and settled rollback file).
 func (i Installation) activeHelperTrial() (helperTrial, bool, error) {
 	var trial helperTrial
-	found, err := readJSON(i.helperTrialPath(), &trial)
-	if err != nil || !found {
-		return helperTrial{}, found, err
+	data, err := os.ReadFile(i.helperTrialPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return helperTrial{}, false, nil
+	}
+	if err != nil {
+		return helperTrial{}, false, err
+	}
+	if err := json.Unmarshal(data, &trial); err != nil {
+		return helperTrial{}, false, fmt.Errorf("invalid wake helper trial journal: %w", err)
+	}
+	if !clientbundlemodel.ValidRevision(trial.Revision) || trial.Starts < 0 || trial.Starts > helperStarts ||
+		trial.BeforeRevision != "" && (!clientbundlemodel.ValidRevision(trial.BeforeRevision) || trial.BeforeStarts < 0 || trial.BeforeStarts > helperStarts) ||
+		trial.BeforeRevision == "" && trial.BeforeStarts != 0 {
+		return helperTrial{}, false, errors.New("invalid wake helper trial journal")
 	}
 	installed := i.HelperRevision()
+	if installed == "" || installed == "unknown" {
+		return helperTrial{}, false, errors.New("installed wake helper revision is unknown")
+	}
 	if trial.Revision != "" && trial.Revision == installed {
 		return helperTrial{Revision: trial.Revision, Starts: trial.Starts}, true, nil
 	}
@@ -70,7 +87,10 @@ func (i Installation) installHelper(release, revision string) error {
 		return err
 	}
 	defer unlock()
-	open, unproven, _ := i.activeHelperTrial()
+	open, unproven, err := i.activeHelperTrial()
+	if err != nil {
+		return err // Unknown trial status cannot authorize replacing the settled rollback.
+	}
 	if !unproven {
 		// Only a helper that settled is worth going back to.
 		if err := copyProgram(i.helper(), i.previousHelper()); err != nil {
@@ -131,9 +151,10 @@ func (i Installation) StartHelper(revision string) (restored bool, err error) {
 	defer unlock()
 	trial, found, err := i.activeHelperTrial()
 	if err != nil {
-		// Unreadable bookkeeping must not keep wakes from working.
-		log.Printf("client update: %v; the trial is dropped", err)
-		return false, os.Remove(i.helperTrialPath())
+		// Let wakes continue, but retain uncertain bookkeeping: an update must
+		// not mistake this possibly unproven helper for the settled rollback.
+		log.Printf("client update: %v; the trial is retained", err)
+		return false, err
 	}
 	if !found || trial.Revision != revision {
 		return false, nil

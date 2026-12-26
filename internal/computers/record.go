@@ -54,6 +54,9 @@ type episode struct {
 	Finish *Chat  `json:"finish,omitempty"`
 	// Told counts successful request answers, not distinct workers.
 	Told int `json:"told,omitempty"`
+	// Suppressed holds unanswered pressure asks while steps are off. Keep
+	// their identities so late answers settle them and resuming needn't duplicate them.
+	Suppressed []Ask `json:"suppressed,omitempty"`
 }
 
 // Record is the stored state of one computer in one project.
@@ -239,12 +242,14 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	r.answered(report.Answers)
 	// A lost response can leave requests pending across a pause, retirement
 	// or moved claim. Send direct requests only to current eligible chats.
-	if len(r.Pending) > 0 {
-		r.Pending = slices.DeleteFunc(r.Pending, func(ask Ask) bool {
-			return !slices.ContainsFunc(chats, func(chat Chat) bool {
-				return chat.Kind == ask.ChatKind && chat.Target == ask.ChatID
-			})
+	ineligible := func(ask Ask) bool {
+		return !slices.ContainsFunc(chats, func(chat Chat) bool {
+			return chat.Kind == ask.ChatKind && chat.Target == ask.ChatID
 		})
+	}
+	r.Pending = slices.DeleteFunc(r.Pending, ineligible)
+	if r.Episode != nil {
+		r.Episode.Suppressed = slices.DeleteFunc(r.Episode.Suppressed, ineligible)
 	}
 	if report.Stopping {
 		r.move(Off, now)
@@ -253,6 +258,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 			// Stop sending pressure requests, but retain the recovery recipients.
 			// A stopped helper cannot establish continuous calm.
 			r.Episode.Calm = time.Time{}
+			r.Episode.Suppressed = nil
 			r.Pending = nil
 		}
 		// Without an episode, pending requests are recovery messages from a
@@ -276,7 +282,9 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		}
 	}
 	if r.Episode != nil && !steps {
-		// Asks from before the steps were turned off must not go out.
+		// Asks from before the steps were turned off must not go out,
+		// but an unanswered request can be resumed with the same identity.
+		r.Episode.Suppressed = append(r.Episode.Suppressed, r.Pending...)
 		r.Pending = nil
 	}
 	if r.Episode != nil && steps && !r.Episode.Acted {
@@ -314,6 +322,12 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		return notices
 	}
 	e := r.Episode
+	if steps && level != OK && len(e.Suppressed) > 0 {
+		// Only pressure readings resume pressure asks. A calm re-enable
+		// waits for recovery or renewed pressure, never sends a stale hold.
+		r.Pending = append(r.Pending, e.Suppressed...)
+		e.Suppressed = nil
+	}
 	switch {
 	case report.Reading.calm():
 		if e.Calm.IsZero() {
@@ -362,16 +376,22 @@ func (r *Record) resumePressure(now time.Time) {
 }
 
 func (r *Record) answered(answers []Answer) {
-	for _, answer := range answers {
-		for i, ask := range r.Pending {
+	settle := func(asks *[]Ask, answer Answer) bool {
+		for i, ask := range *asks {
 			if ask.ID != answer.ID {
 				continue
 			}
-			r.Pending = append(r.Pending[:i:i], r.Pending[i+1:]...)
+			*asks = slices.Delete(*asks, i, i+1)
 			if answer.Told && r.Episode != nil {
 				r.Episode.Told++
 			}
-			break
+			return true
+		}
+		return false
+	}
+	for _, answer := range answers {
+		if !settle(&r.Pending, answer) && r.Episode != nil {
+			settle(&r.Episode.Suppressed, answer)
 		}
 	}
 }
@@ -445,6 +465,7 @@ func (r *Record) GoQuiet(now time.Time) Notice {
 	r.move(Quiet, now)
 	if r.Episode != nil {
 		r.Episode.Calm = time.Time{}
+		r.Episode.Suppressed = nil
 		r.Pending = nil
 	}
 	// A completed episode's unanswered carry-on requests survive silence.

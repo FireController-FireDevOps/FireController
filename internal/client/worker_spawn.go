@@ -37,7 +37,7 @@ func validWorkerSpawnReceipt(request workerspawn.Request, result workerspawn.Rec
 	if !validID(result.LaunchID) || !validID(result.WorkerID) || !validID(result.JobID) ||
 		request.JobID != "" && result.JobID != request.JobID ||
 		result.Host != strings.ToLower(request.Host) || result.Kind != request.Kind ||
-		result.ChatID != "" && !workerspawn.Token(result.ChatID, 128) ||
+		result.ChatID != "" && workerspawn.WakeTargetProblem(result.Kind, result.ChatID) != "" ||
 		!workerspawn.StartedSettings(result.StartedModel, result.StartedEffort) {
 		return false
 	}

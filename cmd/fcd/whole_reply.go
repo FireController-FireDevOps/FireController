@@ -1,8 +1,11 @@
 package main
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -51,6 +54,19 @@ func (w *wholeReply) Header() http.Header         { return w.header }
 func (w *wholeReply) WriteHeader(status int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// net/http sends informational responses immediately without selecting
+	// the final status. Its 101 response is final, not informational.
+	if !w.ended && w.status == 0 && status >= 100 && status <= 199 && status != http.StatusSwitchingProtocols {
+		header := w.ResponseWriter.Header()
+		previous := header.Clone()
+		maps.Copy(header, w.header)
+		w.ResponseWriter.WriteHeader(status)
+		// The handler can remove or change interim headers before its final
+		// reply. Keep its own map authoritative for that later snapshot.
+		clear(header)
+		maps.Copy(header, previous)
+		return
+	}
 	w.start(status)
 }
 
@@ -130,18 +146,74 @@ func (w *wholeReply) send() error {
 	return err
 }
 
+// prepareBufferedTrailers runs only after the handler returns, under mu.
+// A late TrailerPrefix key still has to be visible when net/http chooses
+// framing. The timer cannot read the live handler header map.
+func (w *wholeReply) prepareBufferedTrailers() bool {
+	hasTrailers := len(w.sent.Values("Trailer")) != 0
+	for name := range w.sent {
+		if strings.HasPrefix(name, http.TrailerPrefix) {
+			hasTrailers = true
+		}
+	}
+	for name := range w.header {
+		if strings.HasPrefix(name, http.TrailerPrefix) {
+			hasTrailers = true
+			if _, ok := w.sent[name]; !ok {
+				w.sent[name] = nil
+			}
+		}
+	}
+	return hasTrailers
+}
+
+// copyTrailers publishes only final trailer values, after the initial
+// header/body handoff but before returning from ServeHTTP. Ordinary
+// headers remain frozen; net/http handles validity and wire framing.
+func (w *wholeReply) copyTrailers() {
+	header := w.ResponseWriter.Header()
+	copyValue := func(name string) {
+		if values, ok := w.header[name]; ok {
+			header[name] = slices.Clone(values)
+		} else {
+			delete(header, name)
+		}
+	}
+	for _, declaration := range w.sent.Values("Trailer") {
+		for _, field := range strings.Split(declaration, ",") {
+			if name := http.CanonicalHeaderKey(strings.TrimSpace(field)); name != "" {
+				copyValue(name)
+			}
+		}
+	}
+	for name := range w.sent {
+		if strings.HasPrefix(name, http.TrailerPrefix) {
+			copyValue(name)
+		}
+	}
+	for name := range w.header {
+		if strings.HasPrefix(name, http.TrailerPrefix) {
+			copyValue(name)
+		}
+	}
+}
+
 func (w *wholeReply) end(finished bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.ended {
 		return
 	}
-	if finished && !w.streaming {
-		w.start(http.StatusOK)
-		if len(w.data) > 0 && w.sent.Get("Content-Length") == "" {
-			w.sent.Set("Content-Length", strconv.Itoa(len(w.data)))
+	if finished {
+		if !w.streaming {
+			w.start(http.StatusOK)
+			hasTrailers := w.prepareBufferedTrailers()
+			if !hasTrailers && len(w.data) > 0 && w.sent.Get("Content-Length") == "" {
+				w.sent.Set("Content-Length", strconv.Itoa(len(w.data)))
+			}
+			_ = w.send()
 		}
-		_ = w.send()
+		w.copyTrailers()
 	}
 	w.ended = true
 	if w.timer != nil {

@@ -126,3 +126,63 @@ func TestGroupNameIsBoundedAndPathDistinct(t *testing.T) {
 		t.Fatalf("invalid group names %q %q", first, second)
 	}
 }
+
+func TestUnregisteredClaudeRootAndVisibleCgroupLimit(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, text string) {
+		t.Helper()
+		path = filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	process := func(pid, parent int, name, group, env string) {
+		write(fmt.Sprintf("proc/%d/status", pid), fmt.Sprintf("Name:\t%s\nPPid:\t%d\nRssAnon:\t1024 kB\n", name, parent))
+		write(fmt.Sprintf("proc/%d/stat", pid), fmt.Sprintf("%d (%s) S %s", pid, name, strings.Repeat("1 ", 40)))
+		write(fmt.Sprintf("proc/%d/environ", pid), env)
+		write(fmt.Sprintf("proc/%d/cgroup", pid), "0::"+group+"\n")
+	}
+	process(10, 1, "2.1.355", "/agent", "CLAUDE_CODE_SESSION_ID=chat-a\x00CLAUDE_CONFIG_DIR=/private-unread-config")
+	process(11, 10, "java", "/detached", "CLAUDE_CODE_SESSION_ID=chat-a")
+	process(12, 1, "claude", "/", "CLAUDE_CODE_SESSION_ID=chat-b")
+	process(13, 1, "3.1.4", "/unidentified", "")
+	process(14, 1, "codex", "/../outside", "CODEX_THREAD_ID=chat-c")
+	for _, group := range []string{"cgroup", "cgroup/agent", "cgroup/detached", "cgroup/unidentified", "outside"} {
+		write(group+"/memory.high", "104857600\n")
+		write(group+"/memory.max", "104857600\n")
+		write(group+"/memory.current", "100663296\n")
+		write(group+"/memory.pressure", "full avg10=0 avg60=20 avg300=0 total=1\n")
+	}
+	write("proc/meminfo", "MemTotal: 1024000 kB\nMemAvailable: 512000 kB\n")
+	write("proc/pressure/memory", "full avg10=0 avg60=0 avg300=0 total=1\n")
+	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), disk: root, sessions: filepath.Join(root, "sessions"), name: "host"}
+	got, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.reading.Groups) != 2 || len(got.hits) != 2 {
+		t.Fatalf("wrong limited groups: %+v %v", got.reading.Groups, got.hits)
+	}
+	for _, name := range []string{"cgroup", "cgroup/agent"} {
+		if _, ok := got.hits[groupName(filepath.Join(root, name))]; !ok {
+			t.Fatalf("missing chat root or ancestor: %s", name)
+		}
+	}
+	if got.reading.Level(false) != computers.Tight {
+		t.Fatal(got.reading)
+	}
+	if s.rising() {
+		t.Fatal("unexpected initial stall")
+	}
+	write("cgroup/memory.pressure", "full avg10=10 avg60=20 avg300=0 total=1\n")
+	if !s.rising() {
+		t.Fatal("limited namespace root's rising stall was missed")
+	}
+	raw, _ := json.Marshal(got.reading)
+	if strings.Contains(string(raw), "private-unread-config") {
+		t.Fatal("private config location leaked")
+	}
+}

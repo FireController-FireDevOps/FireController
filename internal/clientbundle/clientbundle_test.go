@@ -1,14 +1,19 @@
 package clientbundle
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/fixturestore"
 )
@@ -71,5 +76,89 @@ func TestBundlesNeedACredentialAndTheOfferedDigest(t *testing.T) {
 	}
 	if catalog, err := Load(filepath.Join(dir, "missing")); err != nil || catalog.manifest.SourceRevision != "" {
 		t.Fatal(err)
+	}
+}
+
+// A ResponseController-capable writer that blocks only until the lifetime
+// callback installs an immediate deadline, like a stalled connection.
+type blockedBundleWriter struct {
+	header                               http.Header
+	started, interrupted, callbackReturn chan struct{}
+	deadlines                            atomic.Int64
+}
+
+func (w *blockedBundleWriter) Header() http.Header { return w.header }
+func (w *blockedBundleWriter) WriteHeader(int)     {}
+func (w *blockedBundleWriter) Write([]byte) (int, error) {
+	close(w.started)
+	<-w.interrupted
+	return 0, context.DeadlineExceeded
+}
+func (w *blockedBundleWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadlines.Add(1)
+	if !deadline.After(time.Now()) {
+		close(w.interrupted)
+		<-w.callbackReturn
+	}
+	return nil
+}
+
+func TestBundleStreamLifetimeInterruptsActiveWrite(t *testing.T) {
+	lifetime, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := &blockedBundleWriter{header: make(http.Header), started: make(chan struct{}), interrupted: make(chan struct{}), callbackReturn: make(chan struct{})}
+	finished := make(chan struct{})
+	go func() {
+		streamBundle(w, bytes.NewReader(make([]byte, chunk)), t.Context(), lifetime)
+		close(finished)
+	}()
+	select {
+	case <-w.started:
+	case <-time.After(time.Second):
+		t.Fatal("bundle write did not start")
+	}
+	cancel()
+	select {
+	case <-w.interrupted:
+	case <-time.After(time.Second):
+		t.Fatal("lifetime cancellation did not interrupt active write")
+	}
+	select {
+	case <-finished:
+		t.Fatal("handler returned while deadline callback was still active")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(w.callbackReturn)
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("handler did not finish after cancellation callback")
+	}
+	if w.deadlines.Load() != 2 {
+		t.Fatal("normal and cancellation deadlines not both applied", w.deadlines.Load())
+	}
+}
+
+type finishedBundleWriter struct {
+	header    http.Header
+	deadlines atomic.Int64
+}
+
+func (w *finishedBundleWriter) Header() http.Header              { return w.header }
+func (w *finishedBundleWriter) WriteHeader(int)                  {}
+func (w *finishedBundleWriter) Write(data []byte) (int, error)   { return len(data), nil }
+func (w *finishedBundleWriter) SetWriteDeadline(time.Time) error { w.deadlines.Add(1); return nil }
+
+func TestBundleStreamStopsLifetimeCallbackAfterReturn(t *testing.T) {
+	lifetime, cancel := context.WithCancel(t.Context())
+	w := &finishedBundleWriter{header: make(http.Header)}
+	streamBundle(w, io.LimitReader(strings.NewReader("bundle"), 6), t.Context(), lifetime)
+	before := w.deadlines.Load()
+	cancel()
+	// Cancellation is synchronous only with context propagation, not callback
+	// execution. Give an incorrectly retained callback an opportunity to run.
+	time.Sleep(20 * time.Millisecond)
+	if before != 1 || w.deadlines.Load() != before {
+		t.Fatal("lifetime touched a returned writer", before, w.deadlines.Load())
 	}
 }

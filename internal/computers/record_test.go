@@ -413,3 +413,101 @@ func TestStoppingDuringPressurePreservesRecoveryRecipients(t *testing.T) {
 		})
 	}
 }
+
+func TestReenabledStepsResumeOnlyUnansweredPressureAsks(t *testing.T) {
+	for _, worse := range []bool{false, true} {
+		t.Run(fmt.Sprint(worse), func(t *testing.T) {
+			var r Record
+			pressure := reading(20, 2000)
+			if worse {
+				pressure = reading(50, 300)
+			}
+			step(t, &r, 0, pressure, true)
+			if len(r.Pending) != 2 {
+				t.Fatal(r.Pending)
+			}
+			var first, second Ask
+			for _, ask := range r.Pending {
+				if ask.ChatID == team[0].Target {
+					first = ask
+				} else {
+					second = ask
+				}
+			}
+			silent(t, step(t, &r, 1, pressure, false))
+			if r.Held() || len(r.Pending) != 0 || len(r.Episode.Suppressed) != 2 {
+				t.Fatal(r)
+			}
+			ack := pressure
+			ack.Answers = []Answer{{ID: second.ID, Told: true}}
+			silent(t, step(t, &r, 2, ack, false))
+			silent(t, step(t, &r, 3, pressure, true))
+			if !r.Held() || len(r.Pending) != 1 || r.Pending[0] != first || len(r.Episode.Suppressed) != 0 || r.Episode.Told != 1 {
+				t.Fatal("wrong resumed requests", r)
+			}
+			silent(t, step(t, &r, 4, ack, true))
+			if len(r.Pending) != 1 || r.Pending[0] != first || r.Episode.Told != 1 {
+				t.Fatal("duplicate response or replaced request", r)
+			}
+			ack.Answers = []Answer{{ID: first.ID, Told: true}}
+			silent(t, step(t, &r, 5, ack, true))
+			if len(r.Pending) != 0 || r.Episode.Told != 2 {
+				t.Fatal("resumed answer not settled", r)
+			}
+		})
+	}
+}
+
+func TestCalmReenableDoesNotSendSuppressedPressure(t *testing.T) {
+	var r Record
+	step(t, &r, 0, reading(20, 2000), true)
+	old := r.Pending[0].ID
+	step(t, &r, 1, reading(20, 2000), false)
+	silent(t, step(t, &r, 2, reading(0, 5000), true))
+	if len(r.Pending) != 0 {
+		t.Fatal("stale pressure request", r.Pending)
+	}
+	want(t, step(t, &r, 5, reading(0, 5000), true), "recovered")
+	if r.Episode != nil || len(r.Pending) != 2 {
+		t.Fatal("recovery recipients lost", r)
+	}
+	for _, ask := range r.Pending {
+		if ask.ID == old || !strings.Contains(ask.Text, "recovered") {
+			t.Fatal("wrong recovery request", ask)
+		}
+	}
+}
+
+func TestSuppressedPressureCannotReturnAfterMovedClaimOrStop(t *testing.T) {
+	var r Record
+	pressure := reading(20, 2000)
+	step(t, &r, 0, pressure, true)
+	step(t, &r, 1, pressure, false)
+	if len(r.Episode.Suppressed) != 2 {
+		t.Fatal(r)
+	}
+	// Only the second worker remains eligible. Resume only that chat.
+	active := team[1:]
+	silent(t, r.Apply(start.Add(2*time.Minute), pressure, true, active))
+	if len(r.Pending) != 1 || r.Pending[0].ChatID != active[0].Target {
+		t.Fatal("moved claim was requeued", r.Pending)
+	}
+	old := r.Pending[0].ID
+	silent(t, r.Apply(start.Add(3*time.Minute), pressure, false, active))
+	bye := reading(0, 5000)
+	bye.Stopping = true
+	silent(t, r.Apply(start.Add(4*time.Minute), bye, false, active))
+	if r.Episode == nil || len(r.Episode.Suppressed) != 0 {
+		t.Fatal("stopping retained pressure or lost recovery recipients", r)
+	}
+	silent(t, r.Apply(start.Add(5*time.Minute), pressure, true, active))
+	if len(r.Pending) != 0 {
+		t.Fatal("stopped pressure was resent", r.Pending)
+	}
+	silent(t, r.Apply(start.Add(6*time.Minute), reading(0, 5000), true, active))
+	want(t, r.Apply(start.Add(9*time.Minute), reading(0, 5000), true, active), "recovered")
+	if r.Episode != nil || len(r.Pending) != 1 || r.Pending[0].ChatID != active[0].Target ||
+		r.Pending[0].ID == old || !strings.Contains(r.Pending[0].Text, "recovered") {
+		t.Fatal("wrong recovery after stop", r)
+	}
+}
