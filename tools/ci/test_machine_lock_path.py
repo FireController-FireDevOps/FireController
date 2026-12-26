@@ -24,6 +24,7 @@ class MachineLockPathTest(unittest.TestCase):
             machine_lock.ENV_SWITCH: "",
             machine_lock.ENV_HOLDER: "",
             "CI": "",
+            machine_lock.ENV_RUNNER: "",
         }):
             root = Path(directory).resolve()
             original, other = root / "original", root / "other"

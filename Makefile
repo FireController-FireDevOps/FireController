@@ -3,77 +3,129 @@ GOFMT ?= gofmt
 GO_TEST_PACKAGES ?= ./...
 GO_TEST_RUN ?= .
 GO_TEST_TIMEOUT ?= 20m
-RACE_BASE ?= origin/main
 GO_TEST_TMPFS ?= 0
-ADOPTION_OBLIGATIONS_BUDGET_TEST := TestAdoptionObligationsMaximumBatchUsesOrdinaryWriteBudget
+# Concurrent go test processes; 0 selects the CPU count, at most eight.
+GO_TEST_JOBS ?= 0
+GO_TEST_SHARDS ?= 1
+GO_TEST_SHARD ?= 0
+# Base for the race half of check-predeploy and for test-changed: packages changed since this ref.
+RACE_BASE ?= origin/main
+# check-predeploy runs tests recorded at this many race seconds or more without race; CI races them.
+PREDEPLOY_SLOW_SECONDS ?= 3
+GO_TESTS := GO="$(GO)" python3 tools/ci/go-tests.py
+GO_TEST_TEMP := $(if $(filter 1,$(GO_TEST_TMPFS)),,--disk-temp)
+RCLONE ?= rclone
 REVIEW_TRANSFER_BUDGET_TEST := TestReviewTransferMaximumBatchUsesOrdinaryWriteBudget
 REVIEW_OBSERVATION_BUDGET_TEST := TestCurrentSummaryBulkObservationReplacementUsesOrdinaryWriteBudget
 COORDINATION_IMPORT_BUDGET_TEST := TestPreparedMessagesMaximumMixedBatchUsesOrdinaryWriteBudget
 COORDINATION_IMPORT_EXISTING_MIXED_TEST := TestPreparedMessagesMaximumMixedBatch
 COORDINATION_IMPORT_EXISTING_SCALE_TEST := TestPreparedMessageImportExtendsTenThousandRetainedMessages
+ADOPTION_OBLIGATIONS_BUDGET_TEST := TestAdoptionObligationsMaximumBatchUsesOrdinaryWriteBudget
+EXTERNAL_HOSTED_BUDGET_TEST := TestExternalHostedMaximumInventoryUsesOrdinaryWriteBudget
 ROUND_OCCUPANCY_HISTORY_TEST := TestRoundOccupancyFilterRetainedHistory
 ROUND_OCCUPANCY_PAGES_TEST := TestRoundOccupancyFilterPagesCompleteResults
 PUBLICATION_SIZE_TEST := TestPublishEvidenceOversizedDetailRollsBackInitialProjection
 HOSTED_POLLING_SCALE_TEST := TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart
-# The representative search fixture measures the production deadline, which race instrumentation distorts.
 SEARCH_REAL_SIZE_BUDGET_TEST := TestSearchStaysSmallAtRealSize
+RECOVERY_HISTORY_BUDGET_TEST := TestRecoveryHistoryCapacityPreservesUsableCoordinationAndRestorableBundles
 # Runs raced on a smaller history as well, so it stays out of ORDINARY_BUDGET_TESTS.
 BACKFILL_REAL_SIZE_TEST := TestBackfillLargeHistoryRunsOnlineAndReadsStayCorrect
-ORDINARY_BUDGET_TESTS := $(REVIEW_OBSERVATION_BUDGET_TEST)|$(COORDINATION_IMPORT_BUDGET_TEST)|$(COORDINATION_IMPORT_EXISTING_MIXED_TEST)|$(COORDINATION_IMPORT_EXISTING_SCALE_TEST)|$(ROUND_OCCUPANCY_HISTORY_TEST)|$(ROUND_OCCUPANCY_PAGES_TEST)|$(PUBLICATION_SIZE_TEST)|$(HOSTED_POLLING_SCALE_TEST)|$(ADOPTION_OBLIGATIONS_BUDGET_TEST)|$(SEARCH_REAL_SIZE_BUDGET_TEST)
+ORDINARY_BUDGET_TESTS := $(REVIEW_TRANSFER_BUDGET_TEST)|$(REVIEW_OBSERVATION_BUDGET_TEST)|$(COORDINATION_IMPORT_BUDGET_TEST)|$(COORDINATION_IMPORT_EXISTING_MIXED_TEST)|$(COORDINATION_IMPORT_EXISTING_SCALE_TEST)|$(ADOPTION_OBLIGATIONS_BUDGET_TEST)|$(EXTERNAL_HOSTED_BUDGET_TEST)|$(ROUND_OCCUPANCY_HISTORY_TEST)|$(ROUND_OCCUPANCY_PAGES_TEST)|$(PUBLICATION_SIZE_TEST)|$(HOSTED_POLLING_SCALE_TEST)|$(SEARCH_REAL_SIZE_BUDGET_TEST)|$(RECOVERY_HISTORY_BUDGET_TEST)
 ACTIONLINT ?= $(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
-.PHONY: check check-steps workflow-check ci-selection-check fmt-check test test-race test-budgets test-changed vet build docs-check browser-check browser-build browser-types smoke browser-smoke
+.PHONY: hooks pre-push-check check check-steps batch-gate batch-gate-local check-predeploy check-predeploy-steps test-predeploy test-changed workflow-check race-durations-refresh ci-selection-check fmt-check test test-race test-budgets vet build docs-check browser-types browser-check browser-build smoke browser-smoke offsite-smoke test-budgets-steps offsite-smoke-steps smoke-steps browser-smoke-steps
 
+# Heavy local gates queue behind one machine-wide lock; see tools/ci/README.md#machine-lock.
 MACHINE_LOCK := python3 tools/ci/machine_lock.py run --
-# GNU Make runs recursive recipe lines even with -n. Keep the submake for its
-# preview, but do not run the lock wrapper in that mode.
+# Recursive Make recipes are executed to preview substeps even under -n.
+# In that mode run the submake alone; do not acquire a machine lock.
 CHECK_MACHINE_LOCK = $(if $(findstring n,$(filter-out --%,$(firstword $(MAKEFLAGS)))),,$(MACHINE_LOCK))
 
 check:
 	$(CHECK_MACHINE_LOCK) $(MAKE) check-steps
 
-# When check is explicitly requested, its locked submake owns the complete
-# check graph. Extra check-step goals in this parent must not run outside it.
+# Lighter local gate before a deploy, run once on the integrated tree: race on the
+# packages changed since RACE_BASE except their slow tests, every other test without
+# race. Results are cached between local reruns. CI runs the full race suite fresh.
+check-predeploy:
+	$(CHECK_MACHINE_LOCK) $(MAKE) check-predeploy-steps
+
+# The gate before a deploy: CI's full run of this exact commit on a claude/batch-test-*
+# branch. deploy.py needs its record of the commit.
+batch-gate:
+	python3 tools/ci/batch_gate.py
+
+# The same record from checks run here, for an urgent live fix that can't wait for CI.
+batch-gate-local:
+	python3 tools/ci/batch_gate.py --local
+
+check-predeploy-steps: workflow-check ci-selection-check browser-check fmt-check test-predeploy docs-check
+
 CHECK_STEPS := workflow-check ci-selection-check browser-check fmt-check test docs-check
+# The locked child owns this graph; explicit parent goals must not repeat it.
 ifneq ($(filter check,$(MAKECMDGOALS)),)
 check-steps $(CHECK_STEPS) test-race test-budgets vet: check
 else
 check-steps: $(CHECK_STEPS)
 
 # actionlint v1.7.12 lacks GitHub concurrency.queue (upstream #657).
-# CI selection validates workflow supersession and the absence of shared job lanes; every other lint error remains fatal.
+# CI selection validates workflow supersession and the publication lock; every other lint error remains fatal.
 workflow-check:
 	$(ACTIONLINT) -ignore '^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$$' -shellcheck="" -pyflakes="" .github/workflows/*.yml
 
 # Deploy fixtures create private files; a developer umask of 002 makes them group-writable.
 # Deploy tests run under a symlinked TMPDIR: the helpers refuse noncanonical roots, so a test
 # that hands them an unresolved temporary path fails here, not only on a developer machine.
+race-durations-refresh:
+	python3 tools/ci/go-tests.py refresh
+
 ci-selection-check:
 	python3 -m unittest discover -s tools/ci -p 'test_*.py'
-	umask 022 && python3 -m unittest discover -s tools/release -p 'test_package_clients.py'
 	umask 022 && python3 -c 'import os, subprocess, sys, tempfile; d = tempfile.TemporaryDirectory(); link = os.path.join(d.name, "tmp"); os.symlink(d.name, link); code = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/deploy", "-p", "test_*.py"], env={**os.environ, "TMPDIR": link}).returncode; d.cleanup(); sys.exit(code)'
+	umask 022 && python3 -B -m unittest discover -s tools/install -p 'test_*.py'
+	python3 -m unittest discover -s tools/diagnostics -p 'test_*.py'
+	python3 -m unittest discover -s tools/release -p 'test_*.py'
+	umask 022 && python3 -B -m unittest discover -s tools/restore-proof -p 'test_*.py'
+	umask 022 && python3 -B -m unittest discover -s tools/heartbeat -p 'test_*.py'
+	python3 tools/ci/test-coverage.py
+# Page-picture helper tests: no browser, plain Node.
+	node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs tools/pageshot/retention-and-failures.test.mjs tools/pageshot/service-startup.test.mjs
+
+# One-time per clone: git runs .githooks/pre-push (format checks on pushed files).
+hooks:
+	git config core.hooksPath .githooks
+
+# The fast checks the pre-push hook runs: gofmt, Prettier and docs on changed files (BASE defaults to the merge base with origin/develop).
+pre-push-check:
+	tools/ci/pre-push-check.sh $(BASE)
 
 fmt-check:
 	@files="$$($(GOFMT) -l cmd internal tools)" || exit $$?; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi
 
+# Keep deadline gates after race work, including with a parallel outer make.
 test: test-race
-	$(MAKE) vet
 	$(MAKE) test-budgets
+	$(MAKE) vet
 
+# Duration-balanced slices on concurrent workers; see tools/ci/README.md.
 test-race:
-	$(GO) test -race -p=2 -timeout='$(GO_TEST_TIMEOUT)' -run '$(GO_TEST_RUN)' $(GO_TEST_PACKAGES) -skip '^($(ORDINARY_BUDGET_TESTS))$$'
+	$(GO_TESTS) run --race --jobs $(GO_TEST_JOBS) --shards $(GO_TEST_SHARDS) --shard $(GO_TEST_SHARD) --packages '$(GO_TEST_PACKAGES)' --run '$(GO_TEST_RUN)' --skip '$(ORDINARY_BUDGET_TESTS)' $(if $(GO_TEST_LOGS),--keep-logs '$(GO_TEST_LOGS)') --timeout '$(GO_TEST_TIMEOUT)' $(GO_TEST_TEMP)
 
 test-budgets:
+	$(CHECK_MACHINE_LOCK) $(MAKE) test-budgets-steps
+
+test-budgets-steps:
 	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
 	for package in $$packages; do \
 		case "$$package" in \
 			github.com/FireController-FireDevOps/FireController/internal/core) budget_tests='$(BACKFILL_REAL_SIZE_TEST)' ;; \
-			github.com/FireController-FireDevOps/FireController/internal/adoptionholds) budget_tests='$(ADOPTION_OBLIGATIONS_BUDGET_TEST)' ;; \
 			github.com/FireController-FireDevOps/FireController/internal/coordimport) budget_tests='$(COORDINATION_IMPORT_BUDGET_TEST) $(COORDINATION_IMPORT_EXISTING_MIXED_TEST) $(COORDINATION_IMPORT_EXISTING_SCALE_TEST)' ;; \
 			github.com/FireController-FireDevOps/FireController/internal/reviews) budget_tests='$(REVIEW_TRANSFER_BUDGET_TEST) $(REVIEW_OBSERVATION_BUDGET_TEST)' ;; \
-			github.com/FireController-FireDevOps/FireController/internal/reviewexec) budget_tests='$(ROUND_OCCUPANCY_HISTORY_TEST) $(ROUND_OCCUPANCY_PAGES_TEST) $(PUBLICATION_SIZE_TEST)' ;; \
+			github.com/FireController-FireDevOps/FireController/internal/adoptionholds) budget_tests='$(ADOPTION_OBLIGATIONS_BUDGET_TEST)' ;; \
+			github.com/FireController-FireDevOps/FireController/internal/reviewexec) budget_tests='$(EXTERNAL_HOSTED_BUDGET_TEST) $(ROUND_OCCUPANCY_HISTORY_TEST) $(ROUND_OCCUPANCY_PAGES_TEST) $(PUBLICATION_SIZE_TEST)' ;; \
 			github.com/FireController-FireDevOps/FireController/internal/reviewruntime) budget_tests='$(HOSTED_POLLING_SCALE_TEST)' ;; \
 			github.com/FireController-FireDevOps/FireController/internal/search) budget_tests='$(SEARCH_REAL_SIZE_BUDGET_TEST)' ;; \
+			github.com/FireController-FireDevOps/FireController/internal/backup) budget_tests='$(RECOVERY_HISTORY_BUDGET_TEST)' ;; \
 			*) continue ;; \
 		esac; \
 		for budget_test in $$budget_tests; do \
@@ -91,10 +143,19 @@ docs-check:
 	$(GO) test -count=1 -run '^TestDocumentedCommandsAndToolsExist$$' ./internal/cli
 
 browser-check:
+	$(GO) test -count=1 ./tools/browsertypes
 	npm --prefix webapp run check
 
 endif
 
+test-predeploy:
+	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)' --timeout '$(GO_TEST_TIMEOUT)' $(GO_TEST_TEMP)
+	$(GO_TESTS) run --race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)' --timeout '$(GO_TEST_TIMEOUT)' $(GO_TEST_TEMP)
+	$(MAKE) test-budgets
+	$(MAKE) vet
+
+# Quick check while developing: plain tests of the changed packages and their importers,
+# including ordinary budget tests, as in the existing changed-package gate.
 test-changed:
 	GO="$(GO)" python3 tools/ci/go-tests.py changed --base '$(RACE_BASE)' --timeout '$(GO_TEST_TIMEOUT)' $(if $(filter 1,$(GO_TEST_TMPFS)),--tmpfs)
 
@@ -103,14 +164,29 @@ build: browser-build
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcd ./cmd/fcd
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/fcmcp ./cmd/fcmcp
 
-browser-build:
-	npm --prefix webapp run build
-
+# Regenerate webapp/src/generated/api-types.ts from the Go response structs.
+# go test ./tools/browsertypes fails while the committed output is stale.
 browser-types:
 	$(GO) run ./tools/browsertypes
 
+browser-build:
+	npm --prefix webapp run build
+
+# Explicit opt-in: actual packaged operator commands and rclone over loopback S3.
+# The default fixture is disposable; FC_TEST_S3_ENDPOINT can select local MinIO.
+offsite-smoke:
+	$(CHECK_MACHINE_LOCK) $(MAKE) offsite-smoke-steps
+
+offsite-smoke-steps:
+	@test -n "$(RCLONE)" || { printf '%s\n' 'offsite-smoke requires RCLONE=/absolute/path/to/rclone' >&2; exit 1; }
+	@test -x "$(CURDIR)/bin/fcd" || { printf '%s\n' 'offsite-smoke requires bin/fcd from make build' >&2; exit 1; }
+	FC_TEST_RCLONE="$(RCLONE)" FC_TEST_FCD="$(CURDIR)/bin/fcd" $(GO) test -tags=offsite_integration -run '^(TestOffsiteRealRcloneS3AndCryptRecovery|TestOffsiteRealRcloneExactReceiptDownload)$$' -count=1 -timeout=180s ./internal/offsite
+
 # Requires the actual outputs from make build; no implicit rebuild.
 smoke:
+	$(CHECK_MACHINE_LOCK) $(MAKE) smoke-steps
+
+smoke-steps:
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedMapImportSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedAgentEditsSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -v -tags=packaged_smoke -run '^TestPackagedProjectManagementSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
@@ -120,6 +196,9 @@ smoke:
 
 # Requires built fcd and the browser installed for webapp's pinned Playwright.
 browser-smoke:
+	$(CHECK_MACHINE_LOCK) $(MAKE) browser-smoke-steps
+
+browser-smoke-steps:
 	@test "$$($(GO) env GOOS)" = linux || { printf '%s\n' 'browser-smoke requires Linux' >&2; exit 1; }
 	# Keep each fixture's package deadline independent of prior browser startup and cleanup.
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedBrowserSmoke$$' -count=1 -timeout=60s ./tools/packagedsmoke
@@ -129,10 +208,3 @@ browser-smoke:
 	$(GO) test -tags=packaged_smoke -run '^(TestPictureFixtureServesHTML|TestPictureHarnessBoundsMissingOpenAndHTTP|TestPictureHarnessUsesExactPlaywrightRoot|TestPictureBrowserWrapperQuotesPaths|TestPictureBrowserGroupSignalPreflight|TestPagePictureServiceRejectsOversizedBody)$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^TestPackagedPageShot$$' -count=1 -timeout=60s ./tools/packagedsmoke
 	$(GO) test -tags=packaged_smoke -run '^(TestPackagedPagePictures|TestPagePictureServiceIsolation|TestPagePictureServiceRecoversFromAStuckBrowser)$$' -count=1 -timeout=180s ./tools/packagedsmoke
-
-# Requires built fcd and an explicit rclone binary; uses disposable loopback S3.
-.PHONY: offsite-smoke
-offsite-smoke:
-	@test -n "$(RCLONE)" || { printf '%s\n' 'offsite-smoke requires RCLONE=/absolute/path/to/rclone' >&2; exit 1; }
-	@test -x "$(CURDIR)/bin/fcd" || { printf '%s\n' 'offsite-smoke requires bin/fcd from make build' >&2; exit 1; }
-	FC_TEST_RCLONE="$(RCLONE)" FC_TEST_FCD="$(CURDIR)/bin/fcd" $(GO) test -tags=offsite_integration -run '^TestOffsiteRealRcloneS3AndCryptRecovery$$' -count=1 -timeout=180s ./internal/offsite

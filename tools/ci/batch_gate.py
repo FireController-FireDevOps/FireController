@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Check a release candidate before develop gets it, and remember it on this machine.
+
+`make batch-gate` runs this from a checkout with clean tracked files. It passes when
+CI's newest full run on a claude/batch-test-* branch is green for exactly this commit.
+`make batch-gate-local` runs the checks here instead, for an urgent live fix that
+can't wait for CI. deploy.py only deploys a commit recorded here.
+"""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+LOCAL_TARGETS = ("check-predeploy", "build", "browser-smoke")
+KEEP = 40  # deploy.py looks no further back than this
+
+
+def receipt():
+    return Path.home() / ".local/state/firecontroller/batch-gate.json"
+
+
+def passed():
+    """Commits whose gate passed here, newest first; none when nothing readable is recorded."""
+    try:
+        commits = json.loads(receipt().read_text())
+    except (OSError, ValueError):
+        return []
+    return [c for c in commits if isinstance(c, str)] if isinstance(commits, list) else []
+
+
+def record(commit):
+    path = receipt()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".%d.tmp" % os.getpid())
+    temporary.write_text(json.dumps([commit, *(c for c in passed() if c != commit)][:KEEP]))
+    os.replace(temporary, path)
+
+
+def clean_head():
+    def git(*args):
+        return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit("batch gate: tracked files have changes; commit them first, so the gate covers one exact commit")
+    return git("rev-parse", "HEAD")
+
+
+def hosted_run(commit):
+    spec = importlib.util.spec_from_file_location("fc_exact_ci_proof", Path(__file__).with_name("exact-ci-proof.py"))
+    proof = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(proof)
+    try:
+        return proof.exact_batch_push(commit, proof.github_reader())
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+        return False, "GitHub could not be read: %s" % error
+
+
+def main(argv):
+    if argv not in ([], ["--local"]):
+        raise SystemExit("usage: batch_gate.py [--local]")
+    commit = clean_head()
+    if not argv:
+        green, detail = hosted_run(commit)
+        print("batch gate:", detail, file=sys.stdout if green else sys.stderr)
+        if not green:
+            return 1
+    for target in LOCAL_TARGETS if argv else ():
+        code = subprocess.run([os.environ.get("MAKE", "make"), target]).returncode
+        if code:
+            print("batch gate failed at", target, "for", commit, file=sys.stderr)
+            return code
+    if clean_head() != commit:
+        raise SystemExit("batch gate: the checkout moved to another commit during the run; nothing recorded")
+    record(commit)
+    print("batch gate passed for", commit)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
