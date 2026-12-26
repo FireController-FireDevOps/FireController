@@ -3,6 +3,7 @@ package reviewexec
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -90,7 +91,11 @@ var fullCI = struct {
 	labelled map[string]string
 }{last: map[string]fullCIRecord{}, labelled: map[string]string{}}
 
+// Only projects with another page need a cursor. Like fullCI, guarded by restacks.mu.
+var fullCINextPosition = map[string]int64{}
+
 const (
+	fullCIPageSize = 100
 	// A head is looked at again after this; a pending one sooner.
 	fullCIRecheck        = 10 * time.Minute
 	fullCIPendingRecheck = 3 * time.Minute
@@ -167,32 +172,49 @@ func (e *Engine) fullCICandidates(ctx context.Context, tx *sql.Tx, project strin
 	if err = tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id=?`, project).Scan(&name); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha FROM review_current_pulls c
+	restacks.mu.Lock()
+	start := fullCINextPosition[project]
+	restacks.mu.Unlock()
+	rows, err := tx.QueryContext(ctx, `SELECT c.number,v.head_sha,c.position FROM review_current_pulls c
  JOIN review_pull_memberships m ON m.project_id=c.project_id AND m.number=c.number AND m.start_revision=c.start_revision
  JOIN review_pull_versions v ON v.project_id=m.project_id AND v.number=m.number AND v.version_revision=m.version_revision
  WHERE c.project_id=? AND v.state='open'
  AND c.number IN (SELECT value FROM json_each(?))
- ORDER BY c.position,c.number LIMIT 100`, project, encoded(config.Queue))
+ AND c.position>=? ORDER BY c.position LIMIT ?`, project, encoded(config.Queue), start, fullCIPageSize+1)
 	if err != nil {
 		return nil, err
 	}
 	heads := map[int64]string{}
 	var numbers []int64
-	for rows.Next() {
-		var number int64
+	var next int64
+	for count := 0; rows.Next(); count++ {
+		var number, position int64
 		var head string
-		if err = rows.Scan(&number, &head); err != nil {
+		if err = rows.Scan(&number, &head, &position); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if count == fullCIPageSize {
+			next = position
+			break
 		}
 		if sha.MatchString(head) {
 			heads[number] = head
 			numbers = append(numbers, number)
 		}
 	}
-	if err = rows.Close(); err != nil {
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
+	// Move past open PRs even if none have closed lanes. Otherwise a
+	// permanent prefix of active reviews starves every later PR.
+	restacks.mu.Lock()
+	if next > 0 {
+		fullCINextPosition[project] = next
+	} else {
+		delete(fullCINextPosition, project)
+	}
+	restacks.mu.Unlock()
 	if len(numbers) == 0 {
 		return nil, nil
 	}
@@ -278,7 +300,7 @@ func (e *Engine) fullCIPass(ctx context.Context, diagnostics io.Writer) {
 			}
 			projects = append(projects, p)
 		}
-		if err = rows.Close(); err != nil {
+		if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		for _, p := range projects {

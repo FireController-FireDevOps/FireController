@@ -229,6 +229,7 @@ func fullCIQueueFixture(t *testing.T, queue ...int64) (*attemptFixture, func() [
 		defer restacks.mu.Unlock()
 		clear(fullCI.last)
 		clear(fullCI.labelled)
+		delete(fullCINextPosition, attemptProject)
 	})
 	var calls []FullCITarget
 	f.e.SetFullCIRunner("test-capability", func(_ context.Context, target FullCITarget) (FullCIOutcome, error) {
@@ -254,5 +255,25 @@ func TestFullCIExcludesRemovedPR(t *testing.T) {
 	removeFromQueue(t, f, attemptProject, 4, "defunct")
 	if calls := pass(); len(calls) != 1 || calls[0].PullNumber != 6 {
 		t.Fatalf("wanted only enrolled PR 6, got %+v", calls)
+	}
+}
+
+func TestFullCIReachesLaterOpenPR(t *testing.T) {
+	var queue []int64
+	for n := int64(1); n <= 101; n++ {
+		queue = append(queue, n)
+	}
+	f, pass := fullCIQueueFixture(t, queue...)
+	admissionSQL(t, f, `UPDATE review_pull_versions SET state='open',head_sha=printf('%040d',number) WHERE project_id=?`, attemptProject)
+	closeLanes(t, f, 101)
+	if got := pass(); len(got) != 0 {
+		t.Fatalf("first pass must remain bounded: %+v", got)
+	}
+	if got := pass(); len(got) != 1 || got[0].PullNumber != 101 {
+		t.Fatalf("missed later open PR: %+v", got)
+	}
+	closeLanes(t, f, 1)
+	if got := pass(); len(got) != 1 || got[0].PullNumber != 1 {
+		t.Fatalf("did not wrap: %+v", got)
 	}
 }
