@@ -14,7 +14,7 @@ const backupKinds = ['backup_local', 'backup_offsite', 'restore_proof'];
 const areas: [name: string, kinds: string[]][] = [
   ['FireController’s server', ['disk_low', 'memory_high', 'overload', 'unclean_restart']],
   ['Backups', backupKinds],
-  ['Reviews', ['coderabbit_chat_limit']],
+  ['Reviews', ['coderabbit_chat_limit', 'stuck_review_operation']],
   ['GitHub', ['branch_ci_failed', 'webhooks']],
   ['Waking workers', ['wake_failed', 'wake_stuck']],
   ['Reported faults', ['controller_fault']],

@@ -11,8 +11,7 @@ import {
   healthQueryKey,
   healthVisible,
   isIndependentHealthIssue,
-  isInstanceHealthIssue,
-  relatedReviewFaultIDs,
+  groupedReviewIssueIDs,
   useHealthBannerIssues,
   useHealthIssue,
 } from './health-banner';
@@ -418,10 +417,7 @@ function HealthDetail({ id, open }: { id: string; open?: HealthIssue }) {
   const query = useHealthIssue(session, id);
   const history = useRecentHealthIssues(session, false).data;
   const matching = healthVisible(history) ? history?.issues.find((issue) => issue.id === id) : undefined;
-  const issue =
-    query.data && isInstanceHealthIssue(query.data)
-      ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching)
-      : undefined;
+  const issue = query.data ? mergeIssueSnapshots(mergeIssueSnapshots(query.data, open), matching) : undefined;
   const stale = Boolean(issue) && isTemporaryHealthReadError(query.error);
   return (
     <section className="panel">
@@ -481,7 +477,7 @@ export function HealthPage() {
               )}
               <HealthList
                 open={visibility.data?.issues ?? []}
-                related={relatedReviewFaultIDs(
+                related={groupedReviewIssueIDs(
                   !decoration.isError && healthVisible(decoration.data) ? decoration.data?.stuck_work : undefined,
                 )}
               />

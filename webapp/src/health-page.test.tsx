@@ -255,6 +255,33 @@ describe('Health page', () => {
     expect(detail).toContain(related.detail);
   });
 
+  it('keeps stuck review details and history, grouping only open items shown in Stuck Work', () => {
+    const issue = { ...open, kind: 'stuck_review_operation', detail: 'Review capture still needed.' };
+    const history = { ...issue, state: 'resolved' as const, detail: 'Review capture recovered.' };
+    const stuck: HealthIssueList['stuck_work'] = [
+      {
+        kind: 'stuck_review_operation',
+        issue_id: issue.id,
+        operation_id: 'review_operation_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        channel: 'hosted',
+        project_id: 'project_one',
+        project_name: 'Example',
+        pull_number: 42,
+        detail: 'Review needs attention.',
+        since: issue.first_seen_at,
+        reminders: 0,
+      },
+    ];
+    expect(render('/' + issue.id, true, [issue], 'project_home', undefined, issue, false, stuck)).toContain(
+      issue.detail,
+    );
+    expect(render('', true, [issue], 'project_home', undefined, undefined, false, stuck)).not.toContain(issue.detail);
+    expect(render('', true, [issue])).toContain(issue.detail);
+    expect(render('?status=resolved', true, [], 'project_home', [history], undefined, false, stuck)).toContain(
+      history.detail,
+    );
+  });
+
   it('shows issue-level opening history without inferring who was notified', () => {
     const recorded: HealthIssue = {
       ...open,

@@ -41,21 +41,18 @@ export function healthIssueLabel(issue: Pick<HealthIssue, 'kind' | 'subject'>): 
   return name ? `${label} (${name})` : label;
 }
 
-export function isInstanceHealthIssue(issue: HealthIssue): boolean {
-  return issue.kind !== 'stuck_review_operation';
-}
-
-export function relatedReviewFaultIDs(stuck: StuckWork[] | undefined): Set<string> {
-  return new Set(
-    (stuck ?? []).flatMap((work) => (work.kind === 'stuck_review_operation' ? (work.related_issue_ids ?? []) : [])),
-  );
+export function groupedReviewIssueIDs(stuck: StuckWork[] | undefined): Set<string> {
+  const grouped = new Set<string>();
+  for (const work of stuck ?? []) {
+    if (work.kind !== 'stuck_review_operation') continue;
+    if (work.issue_id) grouped.add(work.issue_id);
+    for (const id of work.related_issue_ids ?? []) grouped.add(id);
+  }
+  return grouped;
 }
 
 export function isIndependentHealthIssue(issue: HealthIssue, related: Set<string>): boolean {
-  return (
-    isInstanceHealthIssue(issue) &&
-    !(issue.state === 'open' && issue.kind === 'controller_fault' && related.has(issue.id))
-  );
+  return issue.state !== 'open' || !related.has(issue.id);
 }
 
 // A bad restart stays open for a day so a repeat is counted with it. After a
@@ -66,7 +63,7 @@ function settledRestart(issue: HealthIssue): boolean {
 }
 
 function openHealthIssues(list: HealthIssueList): HealthIssue[] {
-  const related = relatedReviewFaultIDs(list.stuck_work);
+  const related = groupedReviewIssueIDs(list.stuck_work);
   return list.issues.filter(
     (issue) => issue.state === 'open' && isIndependentHealthIssue(issue, related) && !settledRestart(issue),
   );
