@@ -8,6 +8,8 @@ import (
 )
 
 type githubCompareBases struct {
+	AheadBy    int64 `json:"ahead_by,required"`
+	BehindBy   int64 `json:"behind_by,required"`
 	BaseCommit struct {
 		SHA    string `json:"sha,required"`
 		Commit struct {
@@ -31,9 +33,12 @@ var sameMergeContents = struct {
 // can keep the older merge after a base moves without changing its content,
 // for example when a stacked PR is retargeted onto main just as its parent's
 // merge commit lands there. The proof: the earlier and the live base commits
-// have the same tree, and the head has the same merge base with each, so a
-// three-way merge has identical inputs. Anything else answers false. The
-// answer for exact commits never changes, so it is remembered.
+// have the same tree, and the head has the same single merge base with each, so
+// a three-way merge has identical inputs. GitHub's compare names one merge base
+// even when crossed merges leave several, so a base that has commits the head
+// lacks must have exactly as many that the merge base lacks: then everything it
+// shares with the head is in that merge base's history. Anything else answers
+// false. The answer for exact commits never changes, so it is remembered.
 func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, error) {
 	m := c.MergeBaseMismatch
 	if c.State != "unproven" || c.Reason != "ci_merge_base_mismatch" || m == nil || c.MergeSHA != "" || !validRepositorySelector(c.Repository) ||
@@ -48,27 +53,37 @@ func (g *GitHub) SameMergeContent(ctx context.Context, c CICandidate) (bool, err
 	if ok {
 		return known, nil
 	}
-	read := func(base string) (tree, mergeBase string, err error) {
-		var raw githubCompareBases
+	compare := func(base, head string) (raw githubCompareBases, err error) {
 		// One commit per page keeps the body small; the base commit and the
 		// merge base do not depend on the page.
-		if err := g.getJSON(ctx, "/repos/"+c.Repository+"/compare/"+base+"..."+c.HeadSHA, url.Values{"per_page": {"1"}}, &raw); err != nil {
-			return "", "", err
+		if err := g.getJSON(ctx, "/repos/"+c.Repository+"/compare/"+base+"..."+head, url.Values{"per_page": {"1"}}, &raw); err != nil {
+			return raw, err
 		}
-		if raw.BaseCommit.SHA != base || !lowerCISHA(raw.BaseCommit.Commit.Tree.SHA) || !lowerCISHA(raw.MergeBaseCommit.SHA) {
-			return "", "", invalidResponse(false, http.StatusOK)
+		if raw.BaseCommit.SHA != base || !lowerCISHA(raw.BaseCommit.Commit.Tree.SHA) || !lowerCISHA(raw.MergeBaseCommit.SHA) || raw.AheadBy < 0 || raw.BehindBy < 0 {
+			return raw, invalidResponse(false, http.StatusOK)
 		}
-		return raw.BaseCommit.Commit.Tree.SHA, raw.MergeBaseCommit.SHA, nil
+		return raw, nil
 	}
-	oldTree, oldMergeBase, err := read(m.MergeBaseParentSHA)
+	old, err := compare(m.MergeBaseParentSHA, c.HeadSHA)
 	if err != nil {
 		return false, err
 	}
-	liveTree, liveMergeBase, err := read(m.LiveBaseSHA)
+	live, err := compare(m.LiveBaseSHA, c.HeadSHA)
 	if err != nil {
 		return false, err
 	}
-	same := oldTree == liveTree && oldMergeBase == liveMergeBase
+	mergeBase := old.MergeBaseCommit.SHA
+	same := old.BaseCommit.Commit.Tree.SHA == live.BaseCommit.Commit.Tree.SHA && mergeBase == live.MergeBaseCommit.SHA
+	for base, toHead := range map[string]githubCompareBases{m.MergeBaseParentSHA: old, m.LiveBaseSHA: live} {
+		if !same || base == mergeBase || mergeBase == c.HeadSHA {
+			continue // an end of the comparison is its only merge base
+		}
+		fromMergeBase, err := compare(mergeBase, base)
+		if err != nil {
+			return false, err
+		}
+		same = fromMergeBase.MergeBaseCommit.SHA == mergeBase && fromMergeBase.BehindBy == 0 && fromMergeBase.AheadBy == toHead.BehindBy
+	}
 	sameMergeContents.Lock()
 	if len(sameMergeContents.known) >= 1024 {
 		clear(sameMergeContents.known)

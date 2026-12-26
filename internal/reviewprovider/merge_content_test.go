@@ -1,6 +1,7 @@
 package reviewprovider
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,36 +10,60 @@ import (
 
 // 23 Dec 2026, #228: GitHub kept a test merge on the stack parent after the PR
 // moved onto main, whose merge commit had the same tree. The content proof
-// accepts only identical base trees with the same merge base for the head.
+// accepts only identical base trees with the same single merge base for the
+// head. The counts are the ones GitHub gave for #228.
 func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 	head, old, live, merge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
-	tree, mergeBase := strings.Repeat("e", 40), strings.Repeat("f", 40)
-	compare := func(base, tree, mergeBase string) string {
-		return `{"status":"ahead","ahead_by":9,"behind_by":0,"base_commit":{"sha":"` + base + `","commit":{"tree":{"sha":"` + tree + `"}}},"merge_base_commit":{"sha":"` + mergeBase + `"}}`
+	tree, fork := strings.Repeat("e", 40), strings.Repeat("f", 40)
+	compare := func(base, tree, mergeBase string, ahead, behind int) string {
+		return fmt.Sprintf(`{"ahead_by":%d,"behind_by":%d,"base_commit":{"sha":"%s","commit":{"tree":{"sha":"%s"}}},"merge_base_commit":{"sha":"%s"}}`, ahead, behind, base, tree, mergeBase)
 	}
 	candidate := CICandidate{State: "unproven", Reason: "ci_merge_base_mismatch", MergeState: "unproven", Repository: "owner/repo", RepositoryID: 5, PullNumber: 228, HeadSHA: head, BaseSHA: live, BaseRef: "main",
 		MergeBaseMismatch: &CIMergeBaseMismatch{PRBaseSHA: live, LiveBaseSHA: live, MergeSHA: merge, MergeBaseParentSHA: old}}
+	retargeted := func() map[string]string {
+		return map[string]string{
+			old + "..." + head:  compare(old, tree, old, 9, 0),
+			live + "..." + head: compare(live, tree, old, 9, 1),
+			old + "..." + live:  compare(old, tree, old, 1, 0),
+		}
+	}
 	for name, tc := range map[string]struct {
-		liveTree, liveMergeBase string
-		want                    bool
+		change func(map[string]string)
+		reads  int
+		want   bool
+		fails  bool
 	}{
-		"identical":          {tree, mergeBase, true},
-		"different tree":     {strings.Repeat("1", 40), mergeBase, false},
-		"another merge base": {tree, strings.Repeat("2", 40), false},
+		"retargeted onto the parent's merge": {func(map[string]string) {}, 3, true, false},
+		"different tree": {func(r map[string]string) {
+			r[live+"..."+head] = compare(live, strings.Repeat("1", 40), old, 9, 1)
+		}, 2, false, false},
+		"another merge base": {func(r map[string]string) {
+			r[live+"..."+head] = compare(live, tree, strings.Repeat("2", 40), 9, 1)
+		}, 2, false, false},
+		// The live base also merged a commit the head has: the head lacks one
+		// of its commits, the reported merge base two.
+		"a second merge base": {func(r map[string]string) {
+			r[old+"..."+live] = compare(old, tree, old, 2, 0)
+		}, 3, false, false},
+		"both bases past the fork": {func(r map[string]string) {
+			r[old+"..."+head], r[live+"..."+head] = compare(old, tree, fork, 9, 2), compare(live, tree, fork, 9, 3)
+			r[fork+"..."+old], r[fork+"..."+live] = compare(fork, tree, fork, 2, 0), compare(fork, tree, fork, 3, 0)
+		}, 4, true, false},
+		"unreadable count": {func(r map[string]string) { delete(r, old+"..."+live) }, 0, false, true},
+		"incomplete count": {func(r map[string]string) {
+			r[old+"..."+live] = strings.Replace(r[old+"..."+live], `"ahead_by":1,`, "", 1)
+		}, 0, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			reads := 0
+			replies, reads := retargeted(), 0
+			tc.change(replies)
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reads++
-				switch r.URL.Path {
-				case "/repos/owner/repo/compare/" + old + "..." + head:
-					_, _ = w.Write([]byte(compare(old, tree, mergeBase)))
-				case "/repos/owner/repo/compare/" + live + "..." + head:
-					_, _ = w.Write([]byte(compare(live, tc.liveTree, tc.liveMergeBase)))
-				default:
-					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				reply, ok := replies[strings.TrimPrefix(r.URL.Path, "/repos/owner/repo/compare/")]
+				if !ok {
 					w.WriteHeader(http.StatusNotFound)
 				}
+				_, _ = w.Write([]byte(reply))
 			}))
 			defer s.Close()
 			c := candidate
@@ -46,10 +71,17 @@ func TestSameMergeContentNeedsSameTreeAndMergeBase(t *testing.T) {
 			sameMergeContents.Lock()
 			clear(sameMergeContents.known)
 			sameMergeContents.Unlock()
-			if got, err := g.SameMergeContent(t.Context(), c); err != nil || got != tc.want {
+			got, err := g.SameMergeContent(t.Context(), c)
+			if got != tc.want || (err != nil) != tc.fails {
 				t.Fatal(got, err)
 			}
-			if got, err := g.SameMergeContent(t.Context(), c); err != nil || got != tc.want || reads != 2 {
+			if tc.fails {
+				if proven := g.provenPreviousBase(t.Context(), c); proven.MergeBaseMismatch == nil {
+					t.Fatal("an unread proof credited the earlier merge")
+				}
+				return
+			}
+			if got, err := g.SameMergeContent(t.Context(), c); err != nil || got != tc.want || reads != tc.reads {
 				t.Fatal("the answer for exact commits was not remembered", got, err, reads)
 			}
 		})

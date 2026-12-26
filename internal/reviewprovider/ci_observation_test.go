@@ -185,12 +185,17 @@ func (f *ciObservationFixture) serve(w http.ResponseWriter, r *http.Request) {
 		if f.mode == "same_merge_content" {
 			tree = strings.Repeat("1", 40)
 		}
-		if head != candidateHead {
-			f.t.Error("compare for another head", r.URL.Path)
+		// The live base is a merge commit on that earlier base, so the head
+		// lacks one of its commits.
+		behind := 0
+		if head == candidateHead && base != sameContentParent {
+			behind = 1
+		} else if head != candidateHead && base != sameContentParent {
+			f.t.Error("unexpected compare", r.URL.Path)
 		}
-		body = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0,
+		body = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": behind,
 			"base_commit":       map[string]any{"sha": base, "commit": map[string]any{"tree": map[string]any{"sha": tree}}},
-			"merge_base_commit": map[string]any{"sha": strings.Repeat("e", 40)}}
+			"merge_base_commit": map[string]any{"sha": sameContentParent}}
 	case strings.HasPrefix(r.URL.Path, "/repos/owner/repo/commits/"):
 		parts := strings.Split(r.URL.Path, "/")
 		head, kind := parts[5], parts[6]
