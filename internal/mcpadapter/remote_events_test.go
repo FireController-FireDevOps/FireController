@@ -246,7 +246,7 @@ func wakeFailures(t *testing.T, store *core.Store, subject string, want int) {
 }
 
 func TestEventRetryRechecksDelivery(t *testing.T) {
-	for _, change := range []string{"unchanged", "pause", "revocation", "expiry", "reload failure"} {
+	for _, change := range []string{"unchanged", "pause", "revocation", "expiry", "reload failure", "gone", "renewed before gone"} {
 		t.Run(change, func(t *testing.T) {
 			f := mutationFixture(t)
 			ctx := t.Context()
@@ -281,6 +281,15 @@ func TestEventRetryRechecksDelivery(t *testing.T) {
 				}
 				first = id
 				switch change {
+				case "gone", "renewed before gone":
+					if change == "renewed before gone" {
+						renewed := sub
+						renewed.ExpiresAt = sub.ExpiresAt.Add(time.Hour)
+						if _, err := f.store.SaveConnectorEventSubscription(ctx, renewed); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return &http.Response{StatusCode: http.StatusGone, Body: http.NoBody}, nil
 				case "pause":
 					_, err = f.store.DB().Exec(`INSERT INTO worker_pause_state VALUES(?,?,1,1,'waiting')`, f.project, f.recipient)
 				case "revocation":
@@ -295,6 +304,12 @@ func TestEventRetryRechecksDelivery(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
 			})
+			if change == "gone" || change == "renewed before gone" {
+				_, found, err := f.store.ConnectorEventSubscriptionByID(ctx, sub.ID)
+				if err != nil || found != (change == "renewed before gone") {
+					t.Fatalf("subscription after 410: found=%t err=%v", found, err)
+				}
+			}
 			want := change == "unchanged"
 			if delivered != want || want && calls != 2 || !want && calls != 1 {
 				t.Fatalf("delivered %t after %d calls", delivered, calls)

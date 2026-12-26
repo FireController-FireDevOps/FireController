@@ -175,6 +175,24 @@ func (s *Store) DeleteConnectorEventSubscription(ctx context.Context, credential
 	})
 }
 
+// DropConnectorEventSubscription removes only the subscription the dispatcher
+// inspected. A refresh can reuse its ID while an old callback is in flight.
+func (s *Store) DropConnectorEventSubscription(ctx context.Context, observed ConnectorEventSubscription) (bool, error) {
+	var dropped bool
+	err := s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `DELETE FROM connector_event_subscriptions
+			WHERE id=? AND credential_id=? AND expires_at=? AND rotated_at=?`,
+			observed.ID, observed.CredentialID, eventTimeText(observed.ExpiresAt), eventTimeText(observed.RotatedAt))
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		dropped = n != 0
+		return err
+	})
+	return dropped, err
+}
+
 // ConnectorEventSubscriptions lists every stored subscription.
 func (s *Store) ConnectorEventSubscriptions(ctx context.Context) ([]ConnectorEventSubscription, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+subscriptionColumns+` FROM connector_event_subscriptions s JOIN credentials c ON c.id=s.credential_id ORDER BY s.id`)

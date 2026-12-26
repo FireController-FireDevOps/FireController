@@ -412,13 +412,13 @@ func (d *eventDispatcher) run(ctx context.Context, id string) {
 			return
 		}
 		if !sub.ExpiresAt.IsZero() && d.now().After(sub.ExpiresAt) {
-			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
+			_, _ = d.store.DropConnectorEventSubscription(ctx, sub)
 			return
 		}
 		items, head, paused, err := d.store.ConnectorWorkerAttention(ctx, sub, eventPageLimit)
 		if errors.Is(err, core.ErrConnectorEventAccess) {
 			slog.Info("mcp_events_subscription_dropped", "subscription", sub.ID, "reason", "access_revoked")
-			_ = d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID)
+			_, _ = d.store.DropConnectorEventSubscription(ctx, sub)
 			return
 		}
 		if err != nil {
@@ -630,7 +630,9 @@ func (d *eventDispatcher) deliver(ctx context.Context, sub core.ConnectorEventSu
 			d.reportWake(sub, "")
 			return true
 		case status == http.StatusGone:
-			logCallbackGoneDrop(slog.Default(), sub.ID, d.store.DeleteConnectorEventSubscription(ctx, sub.CredentialID, sub.ID))
+			if dropped, err := d.store.DropConnectorEventSubscription(ctx, sub); dropped || err != nil {
+				logCallbackGoneDrop(slog.Default(), sub.ID, err)
+			}
 			return false
 		case status == http.StatusRequestEntityTooLarge || attempt >= len(delays):
 			slog.Warn("mcp_events_delivery_failed", "subscription", sub.ID, "event", eventID, "status", status, "failure_class", callbackFailureClass(err))
