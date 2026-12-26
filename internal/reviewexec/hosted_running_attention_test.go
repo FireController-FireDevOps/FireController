@@ -78,4 +78,17 @@ func TestHostedHeadQuietCountsFromTheHeadsFirstRecord(t *testing.T) {
 			t.Fatalf("%s at %s: %v %v, want %v", tc.head[:7], tc.now, got, err, tc.want)
 		}
 	}
+	other := strings.Repeat("8", 40)
+	seedOpenPull(t, f, attemptProject, 2, other, "main")
+	if quiet, err := f.e.HostedHeadQuiet(t.Context(), attemptProject, 2, head, first.Add(time.Hour)); err != nil || quiet {
+		t.Fatal("superseded head was quiet", quiet, err)
+	}
+	seedOpenPull(t, f, attemptProject, 2, strings.Repeat("9", 40), "main")
+	admissionSQL(t, f, `UPDATE review_pull_versions SET head_sha=? WHERE project_id=? AND number=2 AND version_revision=3`, head, attemptProject)
+	admissionSQL(t, f, `UPDATE review_snapshots SET recorded_at='2026-01-01T01:00:00Z' WHERE project_id=? AND revision=3`, attemptProject)
+	for minutes, want := range map[int]bool{64: false, 65: true} {
+		if quiet, err := f.e.HostedHeadQuiet(t.Context(), attemptProject, 2, head, first.Add(time.Duration(minutes)*time.Minute)); err != nil || quiet != want {
+			t.Fatal("restored head", minutes, quiet, err)
+		}
+	}
 }

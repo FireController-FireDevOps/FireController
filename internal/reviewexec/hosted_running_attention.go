@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -64,17 +65,22 @@ func (e *Engine) readHostedRunning(ctx context.Context, scope core.Scope, number
 // don't stop the replacement too.
 const hostedMovedQuiet = 5 * time.Minute
 
-// HostedHeadQuiet reports whether the PR's head was first recorded at least
-// hostedMovedQuiet ago. A head not recorded yet has only just arrived.
+// HostedHeadQuiet counts only the latest uninterrupted run of this head.
+// Pushing an earlier SHA back to the branch starts a new quiet period.
 func (e *Engine) HostedHeadQuiet(ctx context.Context, project string, pull int64, head string, now time.Time) (bool, error) {
-	var first sql.NullString
+	var first string
 	if err := readOnly(ctx, e.store.DB(), func(ctx context.Context, tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT min(s.recorded_at) FROM review_pull_versions v
+		return tx.QueryRowContext(ctx, `SELECT s.recorded_at FROM review_pull_versions v
  JOIN review_snapshots s ON s.project_id=v.project_id AND s.revision=v.version_revision
- WHERE v.project_id=? AND v.number=? AND v.head_sha=?`, project, pull, head).Scan(&first)
-	}); err != nil || !first.Valid {
+ WHERE v.project_id=?1 AND v.number=?2 AND v.head_sha=?3
+ AND v.version_revision>coalesce((SELECT max(version_revision) FROM review_pull_versions
+ WHERE project_id=?1 AND number=?2 AND head_sha<>?3),0)
+ ORDER BY v.version_revision LIMIT 1`, project, pull, head).Scan(&first)
+	}); errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
-	at, err := time.Parse(time.RFC3339Nano, first.String)
+	at, err := time.Parse(time.RFC3339Nano, first)
 	return err == nil && now.Sub(at) >= hostedMovedQuiet, err
 }

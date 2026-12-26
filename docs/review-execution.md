@@ -415,7 +415,7 @@ Observe completion against the admitted PR/head, trigger and configured provider
 
 A push or a changed base branch can make CodeRabbit stop a running review. Scheduled recovery ends such a review once a fresh PR read shows a new head, another base branch or a closed PR. New commits on the same base branch don't count.
 
-- **Stopped without a result:** `failed` / `target_superseded`. The original check must report a stop. An earlier pass must have seen that stop, and a new read at least 3 minutes after the check ended must still find no result. After 40 minutes from the trigger the second read isn't needed. A running, missing or conflicting check never justifies this. After a push it also waits until the new head is 5 minutes old, up to those 40 minutes, so pushes that are still arriving don't stop the replacement too.
+- **Stopped without a result:** `failed` / `target_superseded`. The original check must report a stop. An earlier pass must have seen that stop, and a new read at least 3 minutes after the check ended must still find no result. After 40 minutes from the trigger the second read isn't needed. A running, missing or conflicting check never justifies this. After a push it also waits until the head has stayed unchanged for 5 minutes (including after a push back to an earlier commit), up to those 40 minutes, so pushes that are still arriving don't stop the replacement too.
 - **Finished, but for another comparison:** `failed` / `hosted_comparison_changed`, when the result's range can't be matched to the request. The same waits apply, and a running check holds it. The ordinary external import keeps the findings, without the request's round.
 
 Both release the lane and use no round. In the same transaction FireController:
