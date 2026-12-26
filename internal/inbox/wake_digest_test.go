@@ -63,7 +63,11 @@ func TestWakeDigestUsesCurrentPendingInboxAndGroupsNotices(t *testing.T) {
 	d := read()
 	var oldestAt time.Time
 	if d.Oldest != nil {
-		oldestAt, _ = time.Parse(time.RFC3339Nano, d.Oldest.CreatedAt)
+		var err error
+		oldestAt, err = time.Parse(time.RFC3339Nano, d.Oldest.CreatedAt)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if d.Pending != 5 || d.OverHour != 2 || d.Oldest == nil || d.Oldest.Sender != "Builder" ||
 		!strings.HasPrefix(d.Oldest.Preview, "Oldest pending message ") || len([]rune(d.Oldest.Preview)) > inbox.PreviewRunes ||
