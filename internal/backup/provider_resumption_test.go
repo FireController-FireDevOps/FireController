@@ -186,7 +186,7 @@ func TestProviderResumptionRejectsCorruptAndOversizedMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	releasedRows := activationRows(t, f.dir)
-	for _, mode := range []string{"unknown", "wrong-identity", "early-time"} {
+	for _, mode := range []string{"unknown", "oversized-key", "oversized-value", "invalid-count", "missing-count", "unknown-release", "wrong-identity", "early-time"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := copyFixtureTree(t, f.dir)
 			if !reflect.DeepEqual(releasedRows, activationRows(t, dir)) {
@@ -210,8 +210,6 @@ func TestProviderResumptionRejectsCorruptAndOversizedMetadata(t *testing.T) {
 				switch mode {
 				case "invalid-count":
 					value.Counts.Attempts = -1
-				case "missing-count":
-				case "unknown-release":
 				case "wrong-identity":
 					value.Request.ExpectedInstanceID = core.NewID("instance")
 				case "early-time":
