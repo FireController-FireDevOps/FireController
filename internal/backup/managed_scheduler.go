@@ -558,6 +558,9 @@ func (m *Manager) attempt(parent context.Context) error {
 // keeper set aside earlier in the same attempt reported even when this pass
 // is clean; a later attempt's clean pass clears it.
 func (m *Manager) maintainCarrying(parent context.Context, carryKeeperWarning bool) error {
+	// Creation proves the keeper only for this immediate pass. A failed
+	// admission can leave the directory intact until a much later retry.
+	defer func() { m.validated = createdBundle{} }()
 	// Persist activity before hashing; retain prior maintenance debt until a
 	// complete pass, including across cancellation, restart or a true error.
 	startCtx, startDone := context.WithTimeout(context.WithoutCancel(parent), managedSettlementTimeout)

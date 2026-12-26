@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -330,5 +331,37 @@ func TestManagedRegistrationRecoversOnlyExactCommittedOwnership(t *testing.T) {
 				t.Fatal("duplicate/rejected registration rewrote retained evidence")
 			}
 		})
+	}
+}
+
+func TestManagedRetryRechecksKeeperAfterInterruptedRetention(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	if reports := runManaged(t, m, 1); len(reports) != 0 {
+		t.Fatal(reports)
+	}
+	older := retainedIntegrityBundles(t, m)[0]
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	create := m.create
+	m.create = func(ctx context.Context, s *core.Store, source, destination string) (createdBundle, error) {
+		result, err := create(ctx, s, source, destination)
+		cancel() // Registration can finish, but the keeper check cannot start.
+		return result, err
+	}
+	backupCode(t, m.attempt(ctx), "backup_retention_failed")
+	newest := retainedIntegrityBundles(t, m)[0]
+	if newest.id == older.id {
+		t.Fatal("no new keeper")
+	}
+	// The directory and manifest are unchanged, but the database was
+	// damaged between attempts. The older copy is now the only good one.
+	if err := os.Truncate(filepath.Join(newest.destination, newest.id, "firecontroller.sqlite"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.retain(t.Context()); !errors.Is(err, errManagedRetentionKeeperDropped) {
+		t.Fatalf("stale keeper proof reused on retry, fallback state %s, error %v", retentionBundleState(t, m, older), err)
+	}
+	if _, err := Inspect(t.Context(), filepath.Join(older.destination, older.id)); err != nil {
+		t.Fatal("lost the last usable backup", err)
 	}
 }
