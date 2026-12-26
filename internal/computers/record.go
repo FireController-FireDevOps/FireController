@@ -229,6 +229,15 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	gone := r.Seen
 	r.Seen, r.Reading, r.StepsOn = now, report.Reading, steps
 	r.answered(report.Answers)
+	// A lost response can leave requests pending across a pause, retirement
+	// or moved claim. Send direct requests only to current eligible chats.
+	if len(r.Pending) > 0 {
+		r.Pending = slices.DeleteFunc(r.Pending, func(ask Ask) bool {
+			return !slices.ContainsFunc(chats, func(chat Chat) bool {
+				return chat.Kind == ask.ChatKind && chat.Target == ask.ChatID
+			})
+		})
+	}
 	if report.Stopping {
 		r.move(Off, now)
 		r.Episode, r.Pending, r.Stalling = nil, nil, time.Time{}
@@ -293,7 +302,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		}
 		r.move(OK, now)
 		saw := fmt.Sprintf("%s has recovered, %s after it got tight. ", name, lasted(e.Calm.Sub(e.Started))) + report.Reading.Saw(chats)
-		notice := r.carryOn(name)
+		notice := r.carryOn(name, chats)
 		did := "Nobody had been asked to do anything, so it recovered without FireController."
 		if e.Acted {
 			did = fmt.Sprintf("New workers can start there again. %s had been reached. Those asked are now told to carry on.", people(e.Told))
@@ -377,14 +386,16 @@ func (r *Record) finish(steps bool, chats []Chat, name string) string {
 
 // carryOn tells those asked earlier. The worker asked to stop may be idle by
 // now, so it gets an inbox message, which wakes it.
-func (r *Record) carryOn(name string) *Notice {
+func (r *Record) carryOn(name string, chats []Chat) *Notice {
 	r.Pending = nil // an ask nobody received yet is no longer true
 	if !r.Episode.Acted {
 		return nil
 	}
 	finish := r.Episode.Finish
 	for _, chat := range r.Episode.Asked {
-		if finish == nil || chat.WorkerID != finish.WorkerID {
+		if (finish == nil || chat.WorkerID != finish.WorkerID) && slices.ContainsFunc(chats, func(current Chat) bool {
+			return current.WorkerID == chat.WorkerID && current.Kind == chat.Kind && current.Target == chat.Target
+		}) {
 			r.ask(chat, name+" has recovered. You can carry on as normal.")
 		}
 	}

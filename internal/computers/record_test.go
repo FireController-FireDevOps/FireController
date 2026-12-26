@@ -267,3 +267,18 @@ func TestFullComputerOrderIncludesFinishRequest(t *testing.T) {
 		seen[ask.ChatID] = true
 	}
 }
+
+func TestComputerRequestsRespectChangedClaims(t *testing.T) {
+	var r Record
+	r.Apply(start, reading(20, 2000), true, team)
+	active := team[1:] // the first worker paused, retired or moved its chat
+	r.Apply(start.Add(time.Minute), reading(20, 2000), true, active)
+	if len(r.Pending) != 1 || r.Pending[0].ChatID != team[1].Target {
+		t.Errorf("retried an ineligible chat: %+v", r.Pending)
+	}
+	r.Apply(start.Add(2*time.Minute), reading(0, 5000), true, active)
+	r.Apply(start.Add(2*time.Minute+calmFor), reading(0, 5000), true, active)
+	if len(r.Pending) != 1 || r.Pending[0].ChatID != team[1].Target || !strings.Contains(r.Pending[0].Text, "recovered") {
+		t.Errorf("wrong recovery recipients: %+v", r.Pending)
+	}
+}
