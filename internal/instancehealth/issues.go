@@ -256,6 +256,7 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 		if err != nil {
 			return err
 		}
+		cleared := 0
 		for _, issue := range open {
 			if present[issue.Subject] || heldBranchSubject(issue.Subject, held) || f.resolveOnly != nil && !f.resolveOnly[issue.Subject] {
 				continue
@@ -270,26 +271,23 @@ func reconcile(ctx context.Context, tx *sql.Tx, now time.Time, findings []findin
 			if err = resolve(ctx, tx, ops, issue, at, "cleared"); err != nil {
 				return err
 			}
+			// Bound writes, not the search. Persisting early subjects must
+			// never prevent a later cleared condition from being seen.
+			cleared++
+			if cleared == 200 {
+				break
+			}
 		}
 	}
 	return remind(ctx, tx, ops, now, verifiedIdle, verifiedJobAttention)
 }
 
 func openIssues(ctx context.Context, tx *sql.Tx, kind string) ([]Issue, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND kind=? ORDER BY subject LIMIT 200`, kind)
+	rows, err := tx.QueryContext(ctx, `SELECT `+issueColumns+` FROM instance_health_issues WHERE state='open' AND kind=? ORDER BY subject`, kind)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []Issue
-	for rows.Next() {
-		issue, err := scanIssue(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, issue)
-	}
-	return out, rows.Err()
+	return scanIssues(rows)
 }
 
 func readOpenIssue(ctx context.Context, tx *sql.Tx, kind, subject string) (Issue, error) {
