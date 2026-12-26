@@ -171,6 +171,11 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 		if err == nil {
 			state := i.readState()
 			state.UpdatedAt = time.Now()
+			// A manual install remedies failure of this revision, not a
+			// different revision the service may still offer.
+			if state.Failure != nil && state.Failure.Revision == bundle.SourceRevision {
+				state.clearFailure()
+			}
 			err = i.writeState(state)
 		}
 		return result, err
@@ -295,13 +300,17 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if result.State == "updated" {
 		state.UpdatedAt = time.Now()
 	}
+	state.clearFailure()
+	return result, i.writeState(state)
+}
+
+func (state *State) clearFailure() {
 	if state.Failure != nil && state.Failure.Reported {
 		// Keep it until the open report is closed.
 		state.Failure.Revision, state.Failure.Attempts, state.Failure.Reason = "", 0, ""
 	} else {
 		state.Failure = nil
 	}
-	return result, i.writeState(state)
 }
 
 // outage tells an unreachable service or a stopping program from a bad release.
