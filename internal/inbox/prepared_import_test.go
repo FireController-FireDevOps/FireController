@@ -87,25 +87,9 @@ func TestPreparedMessageAllowsLaterHandlingOnly(t *testing.T) {
 	reply := inbox.PreparedMessage{SourceKey: "reply", ReplyToSourceKey: "root", SenderWorkerID: f.recipient, RecipientWorkerID: f.sender, Body: "Answer", CreatedAt: "2024-02-02T15:06:07Z", SeenAt: "2024-02-02T15:06:08Z"}
 	other := root
 	other.SourceKey = "other"
-	insert := func(id, conversation, parent string, item inbox.PreparedMessage) {
-		t.Helper()
-		if parent == "" {
-			if _, err := f.store.DB().Exec(`PRAGMA foreign_keys=OFF; INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)`, f.a, conversation, id); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := f.store.DB().Exec(`INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES(?,?,?,?,?,NULLIF(?,''),?,?)`,
-			f.a, id, conversation, item.SenderWorkerID, item.RecipientWorkerID, parent, item.Body, item.CreatedAt); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.store.DB().Exec(`INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision) VALUES(?,?,?,?,0,1)`,
-			f.a, id, item.RecipientWorkerID, item.SeenAt != ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insert("root", "thread", "", root)
-	insert("reply", "thread", "root", reply)
-	insert("other", "other-thread", "", other)
+	insertImported(t, f, "root", "thread", "", root)
+	insertImported(t, f, "reply", "thread", "root", reply)
+	insertImported(t, f, "other", "other-thread", "", other)
 	check := func(when string, valid bool) {
 		t.Helper()
 		for _, m := range []struct {
@@ -137,4 +121,58 @@ func TestPreparedMessageAllowsLaterHandlingOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("changed", false)
+}
+
+// Each case leaves the checked message's own row as imported, so only the reply
+// chain or the recipient state can refuse it.
+func TestPreparedMessageRefusesBrokenChainOrState(t *testing.T) {
+	for _, tc := range []struct{ name, checked, damage string }{
+		{"undamaged", "last", `SELECT 1`},
+		{"ancestor is its own parent", "last", `UPDATE inbox_messages SET reply_to_message_id=id WHERE id='middle'`},
+		{"root is its own parent", "last", `UPDATE inbox_messages SET reply_to_message_id=id WHERE id='root'`},
+		{"cycle", "last", `UPDATE inbox_messages SET reply_to_message_id='last' WHERE id='middle'`},
+		{"seen lost", "last", `UPDATE inbox_recipient_state SET seen=0,acknowledged=0 WHERE message_id='last'`},
+		{"acknowledged lost", "last", `UPDATE inbox_recipient_state SET acknowledged=0 WHERE message_id='last'`},
+		{"revision moved without a change", "last", `UPDATE inbox_recipient_state SET revision=2 WHERE message_id='last'`},
+		{"change without a revision", "root", `UPDATE inbox_recipient_state SET seen=1 WHERE message_id='root'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			root := inbox.PreparedMessage{SourceKey: "root", SenderWorkerID: f.sender, RecipientWorkerID: f.recipient, Body: "Original", CreatedAt: "2024-02-03T04:05:06Z"}
+			middle := inbox.PreparedMessage{SourceKey: "middle", ReplyToSourceKey: "root", SenderWorkerID: f.recipient, RecipientWorkerID: f.sender, Body: "Answer", CreatedAt: "2024-02-03T05:05:06Z"}
+			last := inbox.PreparedMessage{SourceKey: "last", ReplyToSourceKey: "middle", SenderWorkerID: f.sender, RecipientWorkerID: f.recipient, Body: "Thanks", CreatedAt: "2024-02-03T06:05:06Z", SeenAt: "2024-02-03T06:05:07Z", AcknowledgedAt: "2024-02-03T06:05:08Z"}
+			insertImported(t, f, "root", "thread", "", root)
+			insertImported(t, f, "middle", "thread", "root", middle)
+			insertImported(t, f, "last", "thread", "middle", last)
+			if _, err := f.store.DB().Exec(tc.damage); err != nil {
+				t.Fatal(err)
+			}
+			item, parent := last, "middle"
+			if tc.checked == "root" {
+				item, parent = root, ""
+			}
+			err := inbox.ValidatePreparedMessageSnapshot(t.Context(), f.store.DB(), f.a, tc.checked, "thread", parent, item)
+			if (err == nil) != (tc.name == "undamaged") {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// insertImported stores a message as the removed coordination import did.
+func insertImported(t *testing.T, f *fixture, id, conversation, parent string, item inbox.PreparedMessage) {
+	t.Helper()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := f.store.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if parent == "" {
+		exec(`PRAGMA foreign_keys=OFF; INSERT INTO inbox_conversations(project_id,id,root_message_id) VALUES(?,?,?)`, f.a, conversation, id)
+	}
+	exec(`INSERT INTO inbox_messages(project_id,id,conversation_id,sender_worker_id,recipient_worker_id,reply_to_message_id,body,created_at) VALUES(?,?,?,?,?,NULLIF(?,''),?,?)`,
+		f.a, id, conversation, item.SenderWorkerID, item.RecipientWorkerID, parent, item.Body, item.CreatedAt)
+	exec(`INSERT INTO inbox_recipient_state(project_id,message_id,worker_id,seen,acknowledged,revision) VALUES(?,?,?,?,?,1)`,
+		f.a, id, item.RecipientWorkerID, item.SeenAt != "", item.AcknowledgedAt != "")
 }

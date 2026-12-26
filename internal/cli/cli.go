@@ -122,7 +122,13 @@ func Run(args []string, env map[string]string, stdout, stderr io.Writer) int {
 func RunContext(ctx context.Context, args []string, env map[string]string, stdout, stderr io.Writer) int {
 	call, ok := parseInvocation(args)
 	if !ok {
-		if feature, gone := removed.Command(call.command, call.subcommand); gone {
+		command, subcommand := call.command, call.subcommand
+		if command == "help" { // help GROUP [OPERATION]
+			if _, words, valid := splitInvocationOptions(args); valid && len(words) > 1 {
+				command, subcommand = words[1], strings.Join(words[2:], " ")
+			}
+		}
+		if feature, gone := removed.Command(command, subcommand); gone {
 			return report(stderr, ExitUsage, removed.Code, feature.Message(), feature.Action())
 		}
 		if call.argumentDiagnostic != nil {

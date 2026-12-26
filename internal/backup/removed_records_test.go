@@ -126,6 +126,13 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	refused("messages/blob-key", `UPDATE coordination_import_messages SET source_key=CAST(source_key AS BLOB) WHERE source_key='root'`)
 	refused("messages/rehashed-body", rehash("coordination_import_messages", "item_json", "item_sha256", `source_key='root'`, `Historical`, `False`))
 	refused("messages/stored-body", `UPDATE inbox_messages SET body='Changed' WHERE id=(SELECT message_id FROM coordination_import_messages WHERE source_key='root')`)
+	root := `(SELECT message_id FROM coordination_import_messages WHERE source_key='root')`
+	reply := `(SELECT message_id FROM coordination_import_messages WHERE source_key='historical-reply')`
+	refused("messages/self-parent", `UPDATE inbox_messages SET reply_to_message_id=id WHERE id=`+root)
+	refused("messages/cycle", `UPDATE inbox_messages SET reply_to_message_id=`+reply+` WHERE id=`+root)
+	refused("messages/seen-lost", `UPDATE inbox_recipient_state SET seen=0,acknowledged=0 WHERE message_id=`+reply)
+	refused("messages/acknowledged-lost", `UPDATE inbox_recipient_state SET acknowledged=0 WHERE message_id=`+reply)
+	refused("messages/state-revision", `UPDATE inbox_recipient_state SET revision=2 WHERE message_id=`+reply)
 	refused("messages/index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source)`)
 
 	latest := `; UPDATE project_map_import_history SET record_json=(SELECT record_json FROM project_map_import_sources) WHERE revision=2`
