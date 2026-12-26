@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -32,9 +33,22 @@ func TestRetentionReportAcceptsHostedCapturePrune(t *testing.T) {
 
 // A pass that failed at any step must not stop the next start or backup.
 func TestRetentionReportAcceptsEveryStepFailure(t *testing.T) {
-	for _, step := range []string{"review_history", "job_history", "job_files", "receipts", "named_ci_watches", "diagnostics", "hosted_captures", "review_internals", "incremental_vacuum"} {
-		if !validRetentionReport(`{"started_at":"2026-12-04T10:38:31Z","finished_at":"2026-12-04T10:38:36Z","dry_run":false,"deleted":{},"error":"` + step + `_failed"}`) {
-			t.Fatal("report refused after a failed step", step)
+	f := newRestoreFixture(t)
+	cfg := maintenance.Passes(f.store, f.dir, retention.Config{})
+	// RunPass omits optional zero counters. Include every name reported
+	// by the real cleanups even if no eligible records remain.
+	now := time.Now().UTC()
+	counts, err := cfg.Internals(t.Context(), now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := now.Format(time.RFC3339Nano)
+	report := retention.Report{StartedAt: stamp, FinishedAt: stamp, Deleted: counts}
+	for _, step := range cfg.StepNames() {
+		report.Error = step + "_failed"
+		raw, err := json.Marshal(report)
+		if err != nil || !validRetentionReport(string(raw)) {
+			t.Fatalf("report refused after a failed step %s: %s, %v", step, raw, err)
 		}
 	}
 }

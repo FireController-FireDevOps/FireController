@@ -121,6 +121,71 @@ func Run(ctx context.Context, store *core.Store, cfg Config, report func(Report)
 	return done
 }
 
+type step struct {
+	name string
+	run  func() error
+}
+
+// StepNames lists the steps enabled for this pass, in execution order.
+// A failure at any one of them can appear in the persisted report.
+func (cfg Config) StepNames() []string {
+	steps := cfg.steps(context.Background(), nil, time.Time{})
+	names := make([]string, len(steps))
+	for i, step := range steps {
+		names[i] = step.name
+	}
+	return names
+}
+
+// Planning a pass only builds closures. The store is needed when they run.
+func (cfg Config) steps(ctx context.Context, p *pass, now time.Time) []step {
+	steps := []step{
+		{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
+		{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
+		{"job_files", func() error {
+			return p.delete(ctx, "job_files", "(project_id,job_id) IN (SELECT project_id,id FROM jobs WHERE status='completed' AND "+legacyTime("updated_at")+"<?)", stamp(now.Add(-JobFiles)))
+		}},
+		{"receipts", func() error { return pruneReceipts(ctx, p, now.Add(-cfg.Receipts)) }},
+		{"named_ci_watches", func() error { return p.delete(ctx, "named_ci_watches", "expires_at <= ?", core.ReceiptTimestamp(now)) }},
+		{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
+	}
+	capturesFailed := false
+	if !cfg.DryRun && cfg.Captures != nil {
+		steps = append(steps, step{"hosted_captures", func() error {
+			n, err := cfg.Captures(ctx, now)
+			capturesFailed = err != nil
+			if n > 0 {
+				p.deleted["hosted_capture_files"] += n
+			}
+			return err
+		}})
+	}
+	internals := cfg.ReviewInternals
+	if internals == 0 {
+		internals = DefaultReviewInternals
+	}
+	if cfg.Internals != nil {
+		steps = append(steps, step{"review_internals", func() error {
+			// Observation rows go only after their capture files; a failed file
+			// pass leaves them for the next pass.
+			if capturesFailed {
+				return nil
+			}
+			counts, err := cfg.Internals(ctx, now.Add(-internals), cfg.DryRun)
+			for table, n := range counts {
+				if n > 0 {
+					p.deleted[table] += n
+				}
+			}
+			return err
+		}})
+	}
+	if !cfg.DryRun {
+		steps = append(steps, step{"incremental_vacuum", func() error { return reclaim(ctx, p) }})
+	}
+	return steps
+}
+
 // RunPass holds the same preprovisioned inode used by both backup and deploy.
 // The report intentionally exposes only a stable failed phase, not SQL values.
 func RunPass(ctx context.Context, store *core.Store, cfg Config, now time.Time) (Report, bool, error) {
@@ -137,64 +202,8 @@ func RunPass(ctx context.Context, store *core.Store, cfg Config, now time.Time) 
 	defer release()
 	p := &pass{store: store, dryRun: cfg.DryRun, deleted: make(map[string]int64), yield: batchYield}
 	r := Report{StartedAt: stamp(now), DryRun: cfg.DryRun, Deleted: p.deleted}
-	steps := []struct {
-		name string
-		run  func() error
-	}{
-		{"review_history", func() error { return pruneReviewHistory(ctx, p, now.Add(-cfg.ReviewHistory)) }},
-		{"job_history", func() error { return pruneJobHistory(ctx, p, now.Add(-cfg.JobHistory)) }},
-		{"job_files", func() error {
-			return p.delete(ctx, "job_files", "(project_id,job_id) IN (SELECT project_id,id FROM jobs WHERE status='completed' AND "+legacyTime("updated_at")+"<?)", stamp(now.Add(-JobFiles)))
-		}},
-		{"receipts", func() error { return pruneReceipts(ctx, p, now.Add(-cfg.Receipts)) }},
-		{"named_ci_watches", func() error { return p.delete(ctx, "named_ci_watches", "expires_at <= ?", core.ReceiptTimestamp(now)) }},
-		{"diagnostics", func() error { return pruneDiagnostics(ctx, p, now.Add(-cfg.Diagnostics)) }},
-	}
-	capturesFailed := false
-	if !cfg.DryRun && cfg.Captures != nil {
-		steps = append(steps, struct {
-			name string
-			run  func() error
-		}{"hosted_captures", func() error {
-			n, err := cfg.Captures(ctx, now)
-			capturesFailed = err != nil
-			if n > 0 {
-				p.deleted["hosted_capture_files"] += n
-			}
-			return err
-		}})
-	}
-	internals := cfg.ReviewInternals
-	if internals == 0 {
-		internals = DefaultReviewInternals
-	}
-	if cfg.Internals != nil {
-		steps = append(steps, struct {
-			name string
-			run  func() error
-		}{"review_internals", func() error {
-			// Observation rows go only after their capture files; a failed file
-			// pass leaves them for the next pass.
-			if capturesFailed {
-				return nil
-			}
-			counts, err := cfg.Internals(ctx, now.Add(-internals), cfg.DryRun)
-			for table, n := range counts {
-				if n > 0 {
-					p.deleted[table] += n
-				}
-			}
-			return err
-		}})
-	}
-	if !cfg.DryRun {
-		steps = append(steps, struct {
-			name string
-			run  func() error
-		}{"incremental_vacuum", func() error { return reclaim(ctx, p) }})
-	}
 	var failures []error
-	for _, step := range steps {
+	for _, step := range cfg.steps(ctx, p, now) {
 		if ctx.Err() != nil {
 			break
 		}
