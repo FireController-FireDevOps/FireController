@@ -320,7 +320,10 @@ func listen(ctx context.Context, w *Worker, n *notifier) {
 				openProblems.raise(w, "wake_failed", detail)
 			}
 		})
-		firstStart = false
+		// Only a successful snapshot consumes the first backlog wake.
+		if cursor != "" {
+			firstStart = false
+		}
 		w.client.Store(nil)
 		c.Close()
 		if ctx.Err() != nil {

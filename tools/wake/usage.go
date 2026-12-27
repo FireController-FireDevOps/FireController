@@ -535,7 +535,9 @@ func (n *notifier) watchTurn(thread string, batch wakeBatch) {
 	n.turnWatch++
 	watch := n.turnWatch
 	n.mu.Unlock()
-	sent := time.Now().Unix()
+	// Codex can fail immediately while the helper is still saving the
+	// cursor or reporting delivery. Use the start of this send attempt.
+	sent := n.lastWake.Unix()
 	go func() {
 		for range int(turnWatchFor / max(g.every, time.Millisecond)) {
 			time.Sleep(g.every)
