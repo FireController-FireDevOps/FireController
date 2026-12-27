@@ -46,6 +46,12 @@ func recordLateHostedResult(ctx context.Context, tx *sql.Tx, target lifecycleTar
 	if err != nil {
 		return err
 	}
+	// A replacement can itself be abandoned or superseded. Both results
+	// then arrive through this archive path, in either order.
+	covered, err := lateHostedCreditCoversReplacement(ctx, tx, target.project, target.number, epoch, op.ID)
+	if err != nil || covered {
+		return err
+	}
 	at := stamp()
 	replacement, err := lateHostedReplacement(ctx, tx, op, epoch, at)
 	if err != nil {
@@ -53,7 +59,8 @@ func recordLateHostedResult(ctx context.Context, tx *sql.Tx, target lifecycleTar
 	}
 	if replacement != "" {
 		var credited bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_completions WHERE operation_id=?)`, replacement).Scan(&credited); err != nil || credited {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_round_completions WHERE operation_id=?1)
+ OR EXISTS(SELECT 1 FROM review_round_external_credits WHERE batch_id=?1)`, replacement).Scan(&credited); err != nil || credited {
 			return err
 		}
 	}

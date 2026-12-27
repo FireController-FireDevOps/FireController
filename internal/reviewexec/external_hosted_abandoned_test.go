@@ -228,7 +228,7 @@ func testLateHostedResult(t *testing.T, ended string, findings int64, replace, r
 	}
 }
 
-func issueHostedReplacement(t *testing.T, f *attemptFixture, head string, sourceTimes ...time.Time) func() string {
+func startHostedReplacement(t *testing.T, f *attemptFixture, head string) Attempt {
 	t.Helper()
 	body, err := f.e.Enqueue(t.Context(), f.scope(t, attemptProject, f.writer, false), "late-review-replacement", Request{
 		ExpectedConfigurationRevision: 1, PullNumber: 2, Channel: "hosted", HeadSHA: head,
@@ -255,6 +255,13 @@ func issueHostedReplacement(t *testing.T, f *attemptFixture, head string, source
 	if err != nil {
 		t.Fatal(err)
 	}
+	return a
+}
+
+func issueHostedReplacement(t *testing.T, f *attemptFixture, head string, sourceTimes ...time.Time) func() string {
+	t.Helper()
+	a := startHostedReplacement(t, f, head)
+	anchor := *a.Anchor
 	return func() string {
 		t.Helper()
 		h, _, parsed := hostedEvidenceMetadataFixture()
@@ -277,5 +284,65 @@ func issueHostedReplacement(t *testing.T, f *attemptFixture, head string, source
 		}
 		adjudicationComplete(t, f, a)
 		return evidence.ID
+	}
+}
+
+func TestBothHostedRequestsReturnLate(t *testing.T) {
+	for _, replacementFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replacementFirst=%t", replacementFirst), func(t *testing.T) {
+			f, a, _ := pendingHostedSettlementFixture(t, 2)
+			if err := reviews.EnsureSchema(t.Context(), f.store); err != nil {
+				t.Fatal(err)
+			}
+			registerNewerReviewProjection(f)
+			pull := projectionPull(2)
+			pull.HeadSHA = a.Anchor.CandidateSHA
+			response := f.request("POST", "/api/v1/projects/"+attemptProject+"/reviews/observations", f.admin, "two-late", encoded(reviews.ObservationRequest{ExpectedRevision: adjudicationRevision(0), RepositoryID: a.Anchor.RepositoryID, Source: "synthetic-metadata", ObservedAt: stamp(), Queue: []reviews.PullInput{pull}}))
+			if response.Code != 201 {
+				t.Fatal(response.Code, response.Body.String())
+			}
+			body := hostedSettlementBody(a)
+			body["external_action_stopped"] = false
+			if r := hostedSettlementCall(t, f, a, "abandon-first", body); r.Code != 200 {
+				t.Fatal(r.Code, r.Body.String())
+			}
+			b := startHostedReplacement(t, f, pull.HeadSHA)
+			if _, err := f.e.SettleHostedMoved(t.Context(), b, HostedSupersededReason, b.ExternalID, HostedMove{HeadSHA: strings.Repeat("c", 40), BaseRef: "main", State: "closed"}); err != nil {
+				t.Fatal(err)
+			}
+			target := lifecycleTarget{project: attemptProject, repository: a.Anchor.RepositoryID, number: 2}
+			observe := func(a Attempt, trigger int64, index int) {
+				t.Helper()
+				at := time.Now().UTC()
+				s := externalSnapshot(2, pull.HeadSHA)
+				s.ObservedAt = at.Add(2 * time.Second)
+				s.IssueComments = []reviewprovider.IssueComment{{ID: trigger, Author: reviewprovider.Author{ID: 201, Login: "operator", Kind: "User"}, Body: a.Intent, CreatedAt: at, UpdatedAt: at}}
+				s.Reviews = s.Reviews[index : index+1]
+				s.Reviews[0].SubmittedAt = at.Add(time.Second)
+				runs, err := reviewprovider.DiscoverExternalHosted(s, s.Reviews[0].Author)
+				if err != nil || len(runs) != 1 || runs[0].NativeOperationID != a.OperationID {
+					t.Fatal(runs, err)
+				}
+				if count, held := reconciliationObserve(t, f, target, runs[0], 100); count != 1 || held {
+					t.Fatal(count, held)
+				}
+			}
+			if replacementFirst {
+				observe(b, 201, 1)
+			}
+			observe(a, 101, 0)
+			if !replacementFirst {
+				observe(b, 201, 1)
+			}
+			if got := externalArchiveCount(t, f); got != 2 {
+				t.Fatal("archived", got)
+			}
+			if got := roundRead(t, f, 2, "hosted"); got.Used != 1 || got.Dry != 1 {
+				t.Fatalf("two late results spent the same round twice: %+v", got)
+			}
+			if err := ValidateRoundSnapshot(t.Context(), f.store.DB()); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
