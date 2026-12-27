@@ -69,7 +69,7 @@ hooks:
 
 # The fast checks the pre-push hook runs: gofmt, Prettier and docs on changed files (BASE defaults to the merge base with origin/develop).
 pre-push-check:
-	tools/ci/pre-push-check.sh $(BASE)
+	tools/ci/pre-push-check.sh '$(BASE)'
 
 CHECK_STEPS := workflow-check ci-selection-check browser-check fmt-check test docs-check
 # The locked child owns this graph; explicit parent goals must not repeat it.
@@ -154,7 +154,7 @@ site-pack:
 endif
 
 test-predeploy:
-	@base="$$(git rev-parse --verify --end-of-options '$(RACE_BASE)^{commit}')" || exit $$?; \
+	@base="$$(python3 tools/ci/local_check_settings.py pin -- '$(RACE_BASE)')" || exit $$?; \
 	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base "$$base" --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)' && \
 	$(GO_TESTS) run --race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base "$$base" --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
 	$(MAKE) test-budgets

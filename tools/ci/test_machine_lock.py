@@ -326,6 +326,7 @@ with machine_lock.held("direct"):
             self.assertFalse(log.exists())
         nested_tool = Path(self.dir.name) / "nested tool.py"
         nested_tool.write_bytes(TOOL.read_bytes())
+        nested_tool.with_name("local_check_settings.py").write_bytes(TOOL.with_name("local_check_settings.py").read_bytes())
         inner = shlex.join([sys.executable, str(nested_tool), "run", "--", "sh", "-c", "exit 5"])
         proc = self.run_tool("run", "--", "sh", "-c", inner)
         _, err = proc.communicate(timeout=20)

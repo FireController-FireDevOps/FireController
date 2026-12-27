@@ -150,6 +150,7 @@ class PrePushCheckTest(unittest.TestCase):
             checker = Path(root, "tools", "ci", SCRIPT.name)
             checker.parent.mkdir(parents=True)
             shutil.copy2(SCRIPT, checker)
+            shutil.copy2(SCRIPT.with_name("local_check_settings.py"), checker.with_name("local_check_settings.py"))
             local = zero if deletion else local_object
             if dirty_checkout is not None:
                 Path(root, "a.go").write_text(dirty_checkout)
@@ -232,6 +233,7 @@ class PrePushCheckTest(unittest.TestCase):
                 checker = Path(root, "tools", "ci", SCRIPT.name)
                 checker.parent.mkdir(parents=True)
                 shutil.copy2(SCRIPT, checker)
+                shutil.copy2(SCRIPT.with_name("local_check_settings.py"), checker.with_name("local_check_settings.py"))
                 git("add", "tools")
                 git("commit", "-qm", "base")
                 base = git("rev-parse", "HEAD").decode().strip()
@@ -275,6 +277,7 @@ class PrePushCheckTest(unittest.TestCase):
                 checker = root / "tools" / "ci" / SCRIPT.name
                 checker.parent.mkdir(parents=True)
                 shutil.copy2(SCRIPT, checker)
+                shutil.copy2(SCRIPT.with_name("local_check_settings.py"), checker.with_name("local_check_settings.py"))
                 source = root / "outside" / "a.go"
                 source.parent.mkdir()
                 source.write_text("package a\n")
@@ -366,6 +369,7 @@ class PrePushCheckTest(unittest.TestCase):
             checker = root / "tools" / "ci" / SCRIPT.name
             checker.parent.mkdir(parents=True)
             shutil.copy2(SCRIPT, checker)
+            shutil.copy2(SCRIPT.with_name("local_check_settings.py"), checker.with_name("local_check_settings.py"))
             before_status = git("status", "--porcelain")
             before_worktrees = git("worktree", "list", "--porcelain")
             result = subprocess.run([str(hook), "origin", "unused-local-only"], cwd=root, env=env,
@@ -476,7 +480,8 @@ class PrePushCheckTest(unittest.TestCase):
                     self.assertEqual(git("--no-replace-objects", "show", parent + ":parent.go"),
                                      "package a\nfunc  A(){}")
                 for source_file, dest in ((hook, root / ".githooks" / "pre-push"),
-                                          (SCRIPT, root / "tools" / "ci" / SCRIPT.name)):
+                                          (SCRIPT, root / "tools" / "ci" / SCRIPT.name),
+                                          (SCRIPT.with_name("local_check_settings.py"), root / "tools/ci/local_check_settings.py")):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source_file, dest)
                 git("config", "core.hooksPath", ".githooks")

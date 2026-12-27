@@ -850,6 +850,9 @@ class RunEndToEndTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copyfile(ROOT / "Makefile", root / "Makefile")
+            settings = root / "tools/ci/local_check_settings.py"
+            settings.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / "tools/ci/local_check_settings.py", settings)
 
             def git(*args):
                 return subprocess.check_output(["git", *args], cwd=root, text=True,
