@@ -281,7 +281,10 @@ func (i Installation) linkFctl() error {
 
 // prune removes releases beyond the newest few. The selected one and any that
 // a local launcher still names always stay.
-func (i Installation) prune() (int, error) {
+func (i Installation) prune(ctx context.Context) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	entries, err := os.ReadDir(i.Root)
 	if err != nil {
 		return 0, err
@@ -292,6 +295,9 @@ func (i Installation) prune() (int, error) {
 	}
 	var releases []release
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		if entry.IsDir() && clientbundlemodel.ValidRevision(entry.Name()) {
 			if info, err := entry.Info(); err == nil {
 				releases = append(releases, release{entry.Name(), info.ModTime()})
@@ -309,7 +315,7 @@ func (i Installation) prune() (int, error) {
 	for _, r := range releases {
 		candidates[r.name] = true
 	}
-	references, err := i.launcherReferences(candidates)
+	references, err := i.launcherReferences(ctx, candidates)
 	if err != nil {
 		return 0, err // No deletion is safe with an incomplete reference census.
 	}
@@ -318,6 +324,9 @@ func (i Installation) prune() (int, error) {
 	}
 	removed := 0
 	for _, r := range releases {
+		if err := ctx.Err(); err != nil {
+			return removed, err
+		}
 		if !keep[r.name] {
 			if err := os.RemoveAll(filepath.Join(i.Root, r.name)); err != nil {
 				return removed, err
@@ -325,7 +334,7 @@ func (i Installation) prune() (int, error) {
 			removed++
 		}
 	}
-	return removed, nil
+	return removed, ctx.Err()
 }
 
 const launcherReadBufferBytes = 16 << 10
@@ -337,7 +346,10 @@ func hexByte(b byte) bool {
 // launcherReferences conservatively retains installed revisions named as
 // stand-alone SHA tokens, including shell variables and relocated roots. An
 // incomplete inspection never establishes that an older release is unused.
-func (i Installation) launcherReferences(candidates map[string]bool) (map[string]bool, error) {
+func (i Installation) launcherReferences(ctx context.Context, candidates map[string]bool) (map[string]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	found := map[string]bool{}
 	physicalRoot, err := filepath.EvalSymlinks(i.Root)
 	if err != nil {
@@ -373,6 +385,9 @@ func (i Installation) launcherReferences(candidates map[string]bool) (map[string
 		}
 	}
 	for _, directory := range []string{filepath.Join(i.Home, ".local", "bin"), filepath.Join(i.Home, ".config", "firecontroller")} {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if _, err := os.Lstat(directory); errors.Is(err, os.ErrNotExist) {
 			continue // A genuinely absent declared root contains no launchers.
 		} else if err != nil {
@@ -393,6 +408,9 @@ func (i Installation) launcherReferences(candidates map[string]bool) (map[string
 			if err != nil {
 				return err
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			switch {
 			case entry.Type()&os.ModeSymlink != 0:
 				// Inspect the link identity and resolved launcher contents,
@@ -404,23 +422,27 @@ func (i Installation) launcherReferences(candidates map[string]bool) (map[string
 				if !filepath.IsAbs(target) {
 					target = filepath.Join(filepath.Dir(path), target)
 				}
-				_ = scanLauncherRevisions(strings.NewReader(filepath.Clean(target)), remember)
+				if err := scanLauncherRevisions(ctx, strings.NewReader(filepath.Clean(target)), remember); err != nil {
+					return err
+				}
 				resolved, err := filepath.EvalSymlinks(path)
 				if err != nil {
 					return err
 				}
-				_ = scanLauncherRevisions(strings.NewReader(resolved), remember)
+				if err := scanLauncherRevisions(ctx, strings.NewReader(resolved), remember); err != nil {
+					return err
+				}
 				info, err := os.Stat(resolved)
 				if err != nil {
 					return err
 				}
 				if !info.IsDir() && !managedBinary(resolved) {
-					if err := inspectLauncher(resolved, remember); err != nil {
+					if err := inspectLauncher(ctx, resolved, remember); err != nil {
 						return err
 					}
 				}
 			case entry.Type().IsRegular():
-				if err := inspectLauncher(path, remember); err != nil {
+				if err := inspectLauncher(ctx, path, remember); err != nil {
 					return err
 				}
 			}
@@ -430,6 +452,9 @@ func (i Installation) launcherReferences(candidates map[string]bool) (map[string
 			return nil, fmt.Errorf("inspect launcher directory %s: %w", directory, err)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return found, nil
 }
 
@@ -437,8 +462,8 @@ func (i Installation) launcherReferences(candidates map[string]bool) (map[string
 // boundaries. Only exactly 40 lower-case hex digits count as a revision;
 // longer digests and upper-case-adjacent fragments do not. Memory is bounded
 // independently of the input length, and matches are consumed immediately.
-func scanLauncherRevisions(input io.Reader, remember func(string)) error {
-	reader := bufio.NewReaderSize(input, launcherReadBufferBytes)
+func scanLauncherRevisions(ctx context.Context, input io.Reader, remember func(string)) error {
+	reader := bufio.NewReaderSize(localArchiveReader{ctx: ctx, reader: input}, launcherReadBufferBytes)
 	var token [40]byte
 	length, lower := 0, true
 	finish := func() {
@@ -450,6 +475,9 @@ func scanLauncherRevisions(input io.Reader, remember func(string)) error {
 	for {
 		b, err := reader.ReadByte()
 		if err == io.EOF {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			finish()
 			return nil
 		}
@@ -475,7 +503,10 @@ func scanLauncherRevisions(input io.Reader, remember func(string)) error {
 // Read only regular files. Unlike a whole-file buffer this can inspect large
 // unrelated executables without blocking pruning unnecessarily. A changing
 // length or incomplete read still prevents any release deletion.
-func inspectLauncher(path string, remember func(string)) error {
+func inspectLauncher(ctx context.Context, path string, remember func(string)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	file, err := openLocalArchive(path)
 	if err != nil {
 		return fmt.Errorf("inspect launcher %s: %w", path, err)
@@ -486,8 +517,11 @@ func inspectLauncher(path string, remember func(string)) error {
 		return fmt.Errorf("inspect launcher %s: %w", path, err)
 	}
 	remaining := &io.LimitedReader{R: file, N: info.Size()}
-	if err := scanLauncherRevisions(remaining, remember); err != nil {
+	if err := scanLauncherRevisions(ctx, remaining, remember); err != nil {
 		return fmt.Errorf("read launcher %s: %w", path, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	var extra [1]byte
 	n, err := file.Read(extra[:])
@@ -497,7 +531,7 @@ func inspectLauncher(path string, remember func(string)) error {
 	if remaining.N != 0 || n != 0 || err != io.EOF {
 		return fmt.Errorf("launcher %s changed size during inspection", path)
 	}
-	return nil
+	return ctx.Err()
 }
 
 // removeStaged clears what an interrupted update left. The caller holds the

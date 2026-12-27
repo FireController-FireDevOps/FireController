@@ -3,7 +3,10 @@
 package clientupdate
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +47,7 @@ func TestPruneRetainsRootlessRevisionTokens(t *testing.T) {
 	if err := writeFile(filepath.Join(bin, "dynamic"), []byte(launcher), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := i.prune(); err != nil || removed != 1 {
+	if removed, err := i.prune(t.Context()); err != nil || removed != 1 {
 		t.Fatal("unexpected prune result", removed, err)
 	}
 	for _, revision := range []string{first, second} {
@@ -81,7 +84,7 @@ func TestPruneReadsResolvedExternalLauncher(t *testing.T) {
 	if err := os.Symlink(managed, filepath.Join(bin, "fc-managed")); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := i.prune(); err != nil || removed != 1 {
+	if removed, err := i.prune(t.Context()); err != nil || removed != 1 {
 		t.Fatal("unexpected prune result", removed, err)
 	}
 	for _, revision := range []string{pinned, other} {
@@ -115,7 +118,7 @@ func TestPruneDoesNotDeleteOnIncompleteLauncherInspection(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if removed, err := i.prune(); err == nil || removed != 0 {
+			if removed, err := i.prune(t.Context()); err == nil || removed != 0 {
 				t.Fatal("pruned without complete launcher inspection", removed, err)
 			}
 			for n := range keepReleases + 2 {
@@ -126,7 +129,7 @@ func TestPruneDoesNotDeleteOnIncompleteLauncherInspection(t *testing.T) {
 			if err := os.Remove(remove); err != nil {
 				t.Fatal(err)
 			}
-			if removed, err := i.prune(); err != nil || removed != 2 {
+			if removed, err := i.prune(t.Context()); err != nil || removed != 2 {
 				t.Fatal("complete inspection did not resume normal pruning", removed, err)
 			}
 		})
@@ -159,7 +162,7 @@ func TestPruneScansLargeLaunchersWithoutBlockingOnUnrelatedFiles(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "launcher"), filepath.Join(bin, "launcher-link")); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := i.prune(); err != nil || removed != 3 {
+	if removed, err := i.prune(t.Context()); err != nil || removed != 3 {
 		t.Fatal("unexpected prune result", removed, err)
 	}
 	for _, revision := range []string{first, second} {
@@ -171,5 +174,72 @@ func TestPruneScansLargeLaunchersWithoutBlockingOnUnrelatedFiles(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(i.Root, revision)); !os.IsNotExist(err) {
 			t.Fatal("unreferenced release retained", revision, err)
 		}
+	}
+}
+
+// Cancel on a deterministic context checkpoint rather than racing a timer
+// against filesystem speed. This fixture has six releases and one launcher.
+type pruneCancelAtCheck struct {
+	context.Context
+	cancel    context.CancelFunc
+	remaining int
+}
+
+func (c *pruneCancelAtCheck) Err() error {
+	c.remaining--
+	if c.remaining == 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestPruneCancellationDuringLauncherInspectionKeepsAllReleases(t *testing.T) {
+	i := pruningFixture(t, keepReleases+3)
+	bin := filepath.Join(i.Home, ".local", "bin")
+	if err := writeFile(filepath.Join(bin, "launcher"), []byte(strings.Repeat("x", 4*launcherReadBufferBytes)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Entry census, launcher directory and walk entry checks precede the
+	// first buffered reads. Require cancellation from that inspection.
+	interrupted := &pruneCancelAtCheck{Context: ctx, cancel: cancel, remaining: 15}
+	removed, err := i.prune(interrupted)
+	if removed != 0 || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "read launcher") {
+		t.Fatalf("expected interrupted launcher read before deletion: removed=%d err=%v", removed, err)
+	}
+	for n := range keepReleases + 3 {
+		if _, err := os.Stat(filepath.Join(i.Root, fmt.Sprintf("%040d", n))); err != nil {
+			t.Fatal("canceled inspection removed a release", n, err)
+		}
+	}
+	if got, err := i.prune(t.Context()); got != 3 || err != nil {
+		t.Fatalf("normal pruning did not resume: removed=%d err=%v", got, err)
+	}
+}
+
+type cancelLauncherRead struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelLauncherRead) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads > 1 {
+		return 0, io.EOF
+	}
+	for n := range p {
+		p[n] = 'x'
+	}
+	r.cancel()
+	return len(p), nil
+}
+
+func TestScanLauncherStopsAtNextBoundedRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	input := &cancelLauncherRead{cancel: cancel}
+	if err := scanLauncherRevisions(ctx, input, func(string) {}); !errors.Is(err, context.Canceled) || input.reads != 1 {
+		t.Fatalf("continued reading after cancellation: %d reads, %v", input.reads, err)
 	}
 }
