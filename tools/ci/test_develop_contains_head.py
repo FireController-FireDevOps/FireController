@@ -101,7 +101,7 @@ class SharedHeadStatusTest(unittest.TestCase):
         self.lacks = {"status": "diverged", "behind_by": 1, "base_commit": {"sha": self.HEAD},
                       "merge_base_commit": {"sha": "b" * 40}}
 
-    def evaluate(self, pages, compare, selected=None, confirmed=None, final_develop=None):
+    def evaluate(self, pages, compare, selected=None, confirmed=None, final_develop=None, pending=False):
         inventory_calls = 0
         pin_calls = 0
         def provider(*args):
@@ -127,15 +127,19 @@ class SharedHeadStatusTest(unittest.TestCase):
             argv += ["--pull", str(selected)]
         with patch.object(check, "gh", side_effect=provider) as read, patch.object(check, "post") as post:
             code = check.main(argv)
-            post.assert_called_once()
+            if pending:
+                self.assertEqual(post.call_count, 2)
+                self.assertEqual(post.call_args_list[0].args[:3], (self.REPO, self.HEAD, "pending"))
+            else:
+                post.assert_called_once()
             self.assertEqual(post.call_args.args[:2], (self.REPO, self.HEAD))
             return code, post.call_args.args[2], read.call_count
 
-    def test_mixed_requirements_post_once_independent_of_order_or_selection(self):
+    def test_mixed_requirements_post_one_final_verdict_independent_of_order_or_selection(self):
         for pages in ([[self.main, self.develop]], [[self.develop], [self.main]]):
             for selected in (None, 1, 2):
-                self.assertEqual(self.evaluate(pages, self.lacks, selected)[:2], (0, "failure"))
-                self.assertEqual(self.evaluate(pages, self.contains, selected)[:2], (0, "success"))
+                self.assertEqual(self.evaluate(pages, self.lacks, selected, pending=selected is not None)[:2], (0, "failure"))
+                self.assertEqual(self.evaluate(pages, self.contains, selected, pending=selected is not None)[:2], (0, "success"))
 
     def test_only_develop_requires_no_compare(self):
         self.assertEqual(self.evaluate([[self.develop]], None), (0, "success", 2))
@@ -266,6 +270,20 @@ class TriggerCustodyTest(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(events, [(self.NEW_HEAD, "pending"), "pin", (self.NEW_HEAD, "failure"),
                                   (self.HEAD, "success")])
+
+        # Explicit selection must also replace the old success before pinning
+        # develop, even if the final write fails after the comparison.
+        events.clear()
+
+        def fail_final(*args, **kwargs):
+            record(*args, **kwargs)
+            if args[2] == "failure":
+                raise OSError("status unavailable")
+
+        with patch.object(check, "gh", side_effect=provider), patch.object(check, "post", side_effect=fail_final):
+            result = check.main(["--repository", self.REPO, "--pull", "2"])
+        self.assertEqual(result, 1)
+        self.assertEqual(events, [(self.NEW_HEAD, "pending"), "pin", (self.NEW_HEAD, "failure")])
 
     def test_slow_scan_reserves_failure_writes_for_all_remaining_heads(self):
         pulls = [self.pull(number=i + 1, head=str(i) * 40) for i in range(9)]

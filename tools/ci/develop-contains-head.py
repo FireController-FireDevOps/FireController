@@ -296,7 +296,7 @@ def main(argv: list[str]) -> int:
     write_failed = False
     # A retarget can leave the SHA unchanged and its previous develop-only
     # success still visible. Block that verdict before doing slow comparisons.
-    priority = set() if selected is not None else known_heads.intersection(by_head)
+    priority = known_heads.intersection(by_head)
     pending = {head for head in priority if any(base != INTEGRATION for _, _, base in by_head[head])}
     for head in sorted(pending):
         try:
@@ -318,7 +318,7 @@ def main(argv: list[str]) -> int:
                              started + REPORT_SECONDS)
             return 1
         try:
-            # After marking a trigger pending, always replace it. A stale
+            # After marking a head pending, always replace it. A stale
             # combined status can still show the previous final verdict.
             post(args.repository, head, state, description,
                  deduplicate=selected is None and head not in pending)
