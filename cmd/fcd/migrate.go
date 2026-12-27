@@ -151,7 +151,13 @@ func runMigrateCommand(ctx context.Context, args []string, stdout, stderr io.Wri
 	domainTimeout := flags.Duration("domain-timeout", 0, "per-domain schema deadline, as at daemon startup; defaults to --timeout")
 	validateSource := flags.Bool("validate-source", false, "after migrating, run the daemon's startup backup-source validation, as a managed-backup daemon does")
 	runBackfills := flags.Bool("backfills", false, "after migrating, run pending online backfills to completion (planned maintenance; the daemon otherwise runs them after it starts serving)")
-	if flags.Parse(args) != nil || flags.NArg() != 0 || strings.TrimSpace(*dataDir) == "" || *timeout <= 0 || *domainTimeout < 0 {
+	err := flags.Parse(args)
+	if err == flag.ErrHelp {
+		flags.SetOutput(stdout)
+		flags.Usage()
+		return 0
+	}
+	if err != nil || flags.NArg() != 0 || strings.TrimSpace(*dataDir) == "" || *timeout <= 0 || *domainTimeout < 0 {
 		diagnostic(stderr, "configuration_invalid", "Use: fcd migrate --data-dir DIR [--timeout DURATION] [--domain-timeout DURATION] [--validate-source] [--backfills].")
 		return 2
 	}

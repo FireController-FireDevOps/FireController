@@ -107,18 +107,17 @@ func (c *CIGateCohort) ObserveCIGate(ctx context.Context, target CITarget, gateR
 		reusedAuthority = reused
 		if callerErr := ctx.Err(); callerErr != nil && c.ctx.Err() == nil && errors.Is(err, callerErr) {
 			// This member consumed its slot, but this failure is not shared authority.
-			return CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: started, ObservedAt: time.Now().UTC()}, &ciCollectionError{stage: "authority", cause: err}
+			out := CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: started}
+			err = new(ciReadCompletions).finish(readCtx, &out, "authority", err)
+			return out, err
 		}
 		c.started = started
 		c.initial, c.initialErr = &authority, err
 	}
 	if c.initialErr != nil {
-		observed := time.Now().UTC()
-		// An actual classified provider failure still belongs to this member
-		// if its context ends after that failure. The tracker ignores genuine
-		// cancellation and deadline errors itself.
-		recordCIRead(target, "authority", c.initialErr, observed)
-		return CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: c.started, ObservedAt: observed}, &ciCollectionError{stage: "authority", cause: c.initialErr}
+		out := CIObservation{Target: target, State: "unproven", Reason: "ci_authority_unproven", StartedAt: c.started}
+		err := new(ciReadCompletions).finish(readCtx, &out, "authority", c.initialErr)
+		return out, err
 	}
 	return c.g.observeCIWithAuthorityReuse(readCtx, target, gateRef, c.initial, c.started, reusedAuthority)
 }

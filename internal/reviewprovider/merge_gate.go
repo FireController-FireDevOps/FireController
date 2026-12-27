@@ -31,11 +31,7 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 	ctx, cancel := context.WithTimeout(ctx, CIObservationTimeout)
 	defer cancel()
 	defer func() {
-		out.ObservedAt = time.Now().UTC()
-		recordMergeGateCIRead(ctx, target, stage, err, out.ObservedAt)
-		if err != nil {
-			err = &ciCollectionError{stage: stage, cause: err}
-		}
+		err = new(ciReadCompletions).finish(ctx, &out, stage, err)
 	}()
 
 	commits := make(map[string]githubCIMerge, 2)
@@ -90,14 +86,6 @@ func (g *GitHub) ObserveMergeGateCI(ctx context.Context, target CITarget, gateRe
 	}
 	err = g.finishCIResultsWithReader(ctx, candidate, &out, &stage, read)
 	return out, err
-}
-
-// A nil-error capacity or incomplete result can be returned after cancellation.
-// Retain the old streak in that case, but record a classified provider failure.
-func recordMergeGateCIRead(ctx context.Context, target CITarget, stage string, err error, at time.Time) {
-	if err != nil || ctx.Err() == nil {
-		recordCIRead(target, stage, err, at)
-	}
 }
 
 // PreviousBaseMerge treats an attributable test merge on an earlier base as

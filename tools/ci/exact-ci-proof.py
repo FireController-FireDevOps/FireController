@@ -278,6 +278,10 @@ def exact_batch_push(source, read):
                 latest[name] = (observed, job)
         if seen_current != set(current_ids):
             raise ValueError("job history omits current numbered jobs")
+        # Every observed attempt is in [1, attempt]. A missing number could
+        # hide a newer failure for a job we are about to carry forward.
+        if len(history) > len(by_name) and len({number for _, number in seen_name_attempt}) != attempt:
+            raise ValueError("incomplete job attempt history")
         by_name = {name: pair[1] for name, pair in latest.items()}
     by_name.pop("Publish tested container", None)
     red = sorted({name for name, job in by_name.items()
