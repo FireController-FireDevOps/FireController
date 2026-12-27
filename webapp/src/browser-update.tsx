@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { hasBrowserDrafts } from './browser-drafts';
 import {
   BrowserBuildUpdate,
   browserBuildCheckEvent,
@@ -18,10 +19,13 @@ export function guardBrowserUpdate(unsafe: () => boolean): () => void {
     writeGuards.delete(unsafe);
   };
 }
+function hasPendingWrites() {
+  return hasBrowserDrafts() || [...writeGuards].some((unsafe) => unsafe());
+}
 export function browserUpdateSafe(root: Document = document): boolean {
   if (
     root.visibilityState !== 'visible' ||
-    [...writeGuards].some((unsafe) => unsafe()) ||
+    hasPendingWrites() ||
     root.querySelector('[data-browser-dirty="true"], [data-browser-busy="true"], [data-browser-window-unsafe="true"]')
   )
     return false;
@@ -67,7 +71,7 @@ export function BrowserUpdate() {
     };
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (
-        [...writeGuards].some((unsafe) => unsafe()) ||
+        hasPendingWrites() ||
         document.querySelector('[data-browser-dirty="true"], [data-browser-busy="true"]')
       ) {
         event.preventDefault();

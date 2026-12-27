@@ -1,4 +1,4 @@
-import { clearBrowserDrafts, hasBrowserDrafts } from './browser-drafts';
+import { clearBrowserDrafts } from './browser-drafts';
 import { RelativeTime, exactTime } from './relative-time';
 import { historyPages, useHistoryPage, records, useRecord } from './project-reads';
 import { JobTitle, WorkerName } from './record-names';
@@ -301,7 +301,6 @@ function PrivateApp() {
     () =>
       guardBrowserUpdate(() =>
         Boolean(
-          (!current.current && hasBrowserDrafts()) ||
           current.current?.actions.unresolved ||
           keptActionCount(recovery.current) ||
           switching.current ||

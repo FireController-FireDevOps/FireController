@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserBuildUpdate, browserAssetIdentity, loadedBrowserIdentity, readBrowserIdentity } from './browser-build';
 import { browserUpdateSafe, guardBrowserUpdate } from './browser-update';
+import { clearBrowserDrafts, readDraft, saveDraft } from './browser-drafts';
 import { BrowserActionMemory } from './browser-actions';
 import { ApiError } from './api';
 const oldAssets = ['/assets/index-OldBuild.js', '/assets/index-OldStyle.css'];
@@ -126,6 +127,29 @@ describe('browser deployment lifecycle', () => {
     expect(f.reload).toHaveBeenCalledOnce();
     f.owner.stop();
   });
+  it('waits for an unsent draft after its composer has unmounted', async () => {
+    vi.useFakeTimers();
+    const f = fixture(next);
+    const owner = { instanceID: 'one', projectID: 'project', login: 'worker' };
+    const root = { visibilityState: 'visible', querySelector: () => null, activeElement: null } as unknown as Document;
+    f.options.safe = () => browserUpdateSafe(root);
+    try {
+      saveDraft(owner, 'send', 'unfinished message');
+      f.owner.check();
+      await vi.runAllTimersAsync();
+      f.owner.update();
+      expect(f.reload).not.toHaveBeenCalled();
+      expect(readDraft(owner, 'send')).toBe('unfinished message');
+      saveDraft(owner, 'send', '');
+      f.owner.reconsider();
+      await vi.runAllTimersAsync();
+      expect(f.reload).toHaveBeenCalledOnce();
+    } finally {
+      clearBrowserDrafts();
+      f.owner.stop();
+    }
+  });
+
   it('blocks pending and uncertain actions retained across route and worker views', async () => {
     vi.useFakeTimers();
     const f = fixture(next);
