@@ -41,7 +41,10 @@ type processScan struct {
 }
 
 // processChat is what never changes about a process: which chat started it.
-type processChat struct{ started, kind, id string }
+type processChat struct {
+	started, kind, id string
+	codexID, claudeID string
+}
 
 var computerSamplers sync.Map
 
@@ -152,6 +155,8 @@ type process struct {
 	parent int
 	kb     int64
 	chat   processChat
+	// True only for recognized runtime roots, not inherited environment IDs.
+	chatRoot bool
 }
 
 // claudeVersion is what a Claude Code process calls itself.
@@ -186,13 +191,25 @@ func (s *computerSampler) scan() processScan {
 		}
 		known[pid] = p.chat
 		id, claude := registered[pid]
+		claudeProcess := p.name == "claude" || claudeVersion.MatchString(p.name)
 		if claude {
 			p.chat.kind, p.chat.id = "claude", id
+		} else if claudeProcess && p.chat.claudeID != "" {
+			p.chat.kind, p.chat.id = "claude", p.chat.claudeID
+		} else if p.name == "codex" && p.chat.codexID != "" {
+			p.chat.kind, p.chat.id = "codex", p.chat.codexID
 		}
-		if claude || claudeVersion.MatchString(p.name) {
+		// A Claude chat may use another configuration directory, so it
+		// may be absent from this helper's session registry. Require both
+		// the recognized process name and its own session environment.
+		// A detached Gradle/Java/etc. child may inherit the ID but is not
+		// a chat root and its job-specific memory group does not count.
+		claudeRoot := claude || claudeProcess && p.chat.kind == "claude" && p.chat.id != ""
+		if claude || claudeProcess {
 			p.name = "claude"
 		}
-		if claude || p.name == "codex" {
+		p.chatRoot = claudeRoot || p.name == "codex" && p.chat.kind == "codex" && p.chat.id != ""
+		if claudeRoot || p.name == "codex" {
 			for _, group := range s.limitedGroups(dir) {
 				limited[group] = true
 			}
@@ -226,17 +243,29 @@ func biggestUsers(all map[int]process) []computers.User {
 	}
 	sums := map[key]*sum{}
 	for _, p := range all {
-		owner := p
-		for steps := 0; owner.chat.id == "" && steps < 64; steps++ {
+		owner, fallback := p, p
+		for steps := 0; !owner.chatRoot && steps < 64; steps++ {
 			parent, ok := all[owner.parent]
 			if !ok {
 				break
 			}
 			owner = parent
+			if fallback.chat.id == "" {
+				fallback = parent
+			}
 		}
 		k := key{"", p.name}
-		if owner.chat.id != "" {
+		if owner.chatRoot {
+			// The closest actual runtime root owns its descendants, even when
+			// the root uses another inherited environment or its children do.
 			k = key{owner.chat.kind, owner.chat.id}
+		} else if fallback.chat.id != "" && (p.chat.id != "" || p.chat.codexID == "" ||
+			fallback.chat.kind == "codex" && fallback.chat.id == p.chat.codexID ||
+			fallback.chat.kind == "claude" && fallback.chat.id == p.chat.claudeID) {
+			// Without a visible runtime root, preserve the nearest recognizable
+			// environment fallback. A detached ambiguous process remains
+			// attributed to its program.
+			k = key{fallback.chat.kind, fallback.chat.id}
 		}
 		if sums[k] == nil {
 			sums[k] = &sum{programs: map[string]int64{}}
@@ -314,6 +343,8 @@ func chatFromEnviron(environ []byte) processChat {
 		}
 	}
 	switch {
+	case workerspawn.Token(codex, 200) && workerspawn.Token(claude, 200):
+		return processChat{codexID: codex, claudeID: claude}
 	case workerspawn.Token(codex, 200):
 		return processChat{kind: "codex", id: codex}
 	case workerspawn.Token(claude, 200):
