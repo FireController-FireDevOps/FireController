@@ -466,6 +466,9 @@
   .review-pull-facts > .badge:is([class*="review-position-"], [class*="review-state-"]):first-child {
     flex: 0 0 15%;
   }
+  .review-pull-facts > .badge.review-position-subagent:first-child {
+    min-width: max-content;
+  }
   .review-pull-facts > .review-merged-age {
     flex: 0 0 max(9%, 90px);
   }

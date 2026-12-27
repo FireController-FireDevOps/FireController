@@ -374,7 +374,7 @@ export function reviewQueueBadge(
   channels?: ('hosted' | 'cli')[],
 ): ReviewQueueBadge | undefined {
   if (pull.state !== 'open') return undefined;
-  const pending = progress?.pull_number === pull.number ? progress.subagent_pending ?? 0 : 0;
+  const pending = progress?.pull_number === pull.number ? (progress.subagent_pending ?? 0) : 0;
   if (pending > 0)
     return {
       kind: 'subagent',
