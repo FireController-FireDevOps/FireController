@@ -54,6 +54,21 @@ func subagentRead(t *testing.T, f *apiFixture, token, path string) SubagentRepor
 	}
 	return out
 }
+func TestSubagentFindingDetailByteLimit(t *testing.T) {
+	f, token, base := subagentFixture(t)
+	in := subagentInput()
+	in.Findings[0].Detail = strings.Repeat("é", 8192) + "x"
+	w := f.call(http.MethodPost, base, token, "detail-bound", in)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "detail") {
+		t.Fatalf("overlong detail returned %d: %s", w.Code, w.Body.String())
+	}
+	in.Findings[0].Detail = strings.TrimSuffix(in.Findings[0].Detail, "x")
+	saved := subagentRecord(t, f, token, base, "detail-bound", in)
+	if got := subagentRead(t, f, token, base+"/"+saved.ID).Findings[0].Detail; got != in.Findings[0].Detail {
+		t.Fatal("lost a finding at the byte limit")
+	}
+}
+
 func TestSubagentWorkerLifecycleStableRevisionAndFrozenCounts(t *testing.T) {
 	f, token, base := subagentFixture(t)
 	in := subagentInput()

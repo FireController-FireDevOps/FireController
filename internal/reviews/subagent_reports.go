@@ -212,6 +212,12 @@ func recordSubagentReport(store *core.Store) http.HandlerFunc {
 			return
 		}
 		raw, err := store.Mutate(r.Context(), scope, core.Mutation{Operation: "reviews.subagent.record", Target: strconv.FormatInt(in.PullNumber, 10), Key: key, Request: in}, func(ctx context.Context, tx *sql.Tx) (any, error) {
+			// Check new records after receipt lookup so earlier successful calls still replay.
+			for _, finding := range in.Findings {
+				if len(finding.Detail) > 16<<10 {
+					return nil, validationError("Use at most 16384 bytes for each finding detail.")
+				}
+			}
 			meta, exists, err := selectSnapshot(ctx, tx, scope.ProjectID, "")
 			if err != nil {
 				return nil, err
