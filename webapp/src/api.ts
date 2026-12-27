@@ -729,10 +729,11 @@ function validProject(value: unknown): value is Project {
     keys(
       value,
       ["id", "name", "github_repository_id", "repository"],
-      ["handle"],
+      ["handle", "archived_at"],
     ) &&
     sessionProjectIdentity(value.id) &&
     (!Object.hasOwn(value, "handle") || projectHandle(value.handle)) &&
+    (!Object.hasOwn(value, "archived_at") || timestamp(value.archived_at)) &&
     contentText(value.name, 4096) &&
     Number.isSafeInteger(value.github_repository_id) &&
     Number(value.github_repository_id) > 0 &&
