@@ -113,6 +113,58 @@ class BatchGateTest(unittest.TestCase):
         self.assertEqual(self.git("show-ref", "--verify", "refs/replace/" + original).split()[0],
                          replacement)
 
+    def test_local_gate_cannot_attest_a_checkout_switched_away_and_back(self):
+        original = self.commit("check-predeploy build browser-smoke:\n\t@false\n", "Makefile")
+        other = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
+        self.git("checkout", "-q", "--detach", original)
+        run = subprocess.run
+        switched = False
+
+        def move_caller_during_make(args, **kwargs):
+            nonlocal switched
+            if args[0] == "make" and not switched:
+                self.git("checkout", "-q", "--detach", other)
+                switched = True
+            result = run(args, **kwargs)
+            if args[0] == "make" and (args[1] == "browser-smoke" or result.returncode):
+                self.git("checkout", "-q", "--detach", original)
+            return result
+
+        before = self.git("worktree", "list", "--porcelain")
+        with patch.object(batch_gate.subprocess, "run", side_effect=move_caller_during_make):
+            code, _ = self.gate(None, "--local")
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+        self.assertTrue(switched)
+        self.assertEqual(self.git("rev-parse", "HEAD"), original)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.passed(), [])
+
+    def test_private_qualification_keeps_tools_but_not_caller_ignored_sources(self):
+        self.commit("node_modules/\nwebapp/node_modules/\nignored-source\n", ".gitignore")
+        (self.repo / "webapp").mkdir()
+        self.commit("{}", "webapp/package.json")
+        for name in ("node_modules", "webapp/node_modules"):
+            (self.repo / name).mkdir()
+            (self.repo / name / "installed-tool").write_text("tool")
+        (self.repo / "ignored-source").write_text("caller only")
+        proof = self.repo.parent / "proof"
+        self.env["PROOF"] = str(proof)
+        self.env["GO_TEST_JOBS"] = "2"
+        head = self.commit(
+            "check-predeploy build browser-smoke:\n"
+            "\t@test -f node_modules/installed-tool && test -f webapp/node_modules/installed-tool\n"
+            "\t@test ! -e ignored-source && test \"$$GO_TEST_JOBS\" = 2\n"
+            "\t@pwd > \"$$PROOF\"\n", "Makefile")
+        before = self.git("worktree", "list", "--porcelain")
+        self.assertEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [head])
+        checkout = Path(proof.read_text().strip())
+        self.assertNotEqual(checkout, self.repo)
+        self.assertFalse(checkout.exists())
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+        self.assertEqual((self.repo / "ignored-source").read_text(), "caller only")
+        self.assertTrue((self.repo / "node_modules/installed-tool").is_file())
+
     def test_untracked_files_refuse_hosted_and_local_receipts(self):
         self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
         (self.repo / "new-source.go").write_text("package fixture")
@@ -153,10 +205,8 @@ class BatchGateTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "assume-unchanged or skip-worktree"):
                     self.gate(None, "--local")
                 self.assertEqual(self.passed(), [])
-                self.assertEqual((self.repo / "file").read_text(), "hidden")
-                self.assertEqual(self.git("ls-files", "-v", "file"), tag + " file")
-                self.git("update-index", "--no-" + flag, "file")
-                self.git("checkout", "--", "file")
+                self.assertEqual((self.repo / "file").read_text(), "first")
+                self.assertEqual(self.git("ls-files", "-v", "file"), "H file")
 
     def test_sparse_checkout_refuses_incomplete_gate_without_expanding_it(self):
         (self.repo / "included").mkdir()
