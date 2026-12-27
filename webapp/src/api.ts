@@ -3602,7 +3602,7 @@ export class Api {
     return value as NextReviews;
   }
   async changes(signal?: AbortSignal, headlines = false): Promise<JobChanges> {
-    const value = await this.finiteGet(this.projectRoute(headlines ? 'changes?view=headlines' : 'changes'), signal);
+    const value = await this.finiteGet(this.projectRoute('changes') + (headlines ? '?view=headlines' : ''), signal);
     if (
       !conforms(value, 'JobChanges') ||
       value.project_id !== this.projectId ||
@@ -4440,7 +4440,7 @@ export class Api {
       headers.set('X-FC-Job-Finish', '1');
       headers.set('X-FC-Job-Closing', '1');
     }
-    if (path === this.projectRoute('changes') || path === this.projectRoute('changes?view=headlines'))
+    if (path === this.projectRoute('changes') || path.startsWith(this.projectRoute('changes') + '?'))
       headers.set('X-FC-Job-Closing', '1');
     if (path.startsWith(this.projectRoute('reviews/'))) headers.set('X-FC-Review-Start', 'v2');
     if (path.startsWith(this.projectRoute('reviews/queue') + '?')) {

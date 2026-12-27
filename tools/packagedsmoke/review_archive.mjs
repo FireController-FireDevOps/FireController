@@ -461,8 +461,16 @@ try {
     const url = new URL(route.request().url());
     if (url.searchParams.get('view') !== 'recent') { await route.continue(); return; }
     const second = url.searchParams.get('cursor') === 'mobile-page-two';
+    const banner = url.searchParams.get('preview') === 'head';
+    // Build the synthetic page from a full answer, even when the browser
+    // asks for its banner. A validator for our edited page cannot be used
+    // to read the original, or returned as the edited page's validator.
     url.searchParams.delete('cursor');
-    const response = await route.fetch({url:url.toString()});
+    url.searchParams.delete('preview');
+    const headers = {...route.request().headers()};
+    delete headers['if-none-match'];
+    const response = await route.fetch({url:url.toString(), headers});
+    need(response.status() === 200);
     const data = await response.json();
     const priority = data.items.find(item => item.number === number);
     need(data.snapshot_id !== config.snapshot && priority);
@@ -491,7 +499,8 @@ try {
     }
     data.has_more = !second;
     if (second) delete data.cursor; else data.cursor = 'mobile-page-two';
-    await route.fulfill({response,json:data});
+    if (banner) data.items = [head];
+    await route.fulfill({json:data});
   };
   const showNext = async route => {
     const source = await paginationSource;

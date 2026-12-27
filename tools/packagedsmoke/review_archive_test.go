@@ -361,6 +361,7 @@ func TestPackagedReviewArchiveSmoke(t *testing.T) {
 	// previews are verified separately against measured demand, without cursors
 	// or automatic archive walking, including the bounded reload.
 	if err != nil || browserStderr.len() != 0 || len(lines) != 2 || result.State != "PASS" || result.MaxLimit != 25 || !result.ExplicitPagesVerified || result.ExplicitArchiveRequests != 19 || result.PreviewRequests < 1 || result.ArchiveRequests != result.ExplicitArchiveRequests+result.PreviewRequests || !result.SourceCollisions || !result.PinnedTail || !result.CurrentReset || !result.InlineFindings || !result.MobilePagination || result.InitialPreviewReads < 1 || result.InitialPreviewReads >= result.TotalPreviewReads || result.TotalPreviewReads != 28 || !result.QueueWindow || !result.MergedHistory || result.DetailRequests != 3 || result.FixtureWrites != 1 {
+		t.Logf("archive diagnostic: exit_ok=%t stdout_lines=%d stderr_bytes=%d pass=%t explicit=%d previews=%d total=%d", err == nil, len(lines), browserStderr.len(), result.State == "PASS", result.ExplicitArchiveRequests, result.PreviewRequests, result.TotalPreviewReads)
 		phase := "unavailable"
 		switch result.Phase {
 		case "configuration", "launch", "current-first-pages", "pinned-first-pages", "metadata-refresh", "inline-empty-findings", "inline-current-findings", "pinned-continuation", "recent-queue", "merged-history", "queue-pagination", "retained-pill-highlights", "queue-preview-visibility":
