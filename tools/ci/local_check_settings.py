@@ -45,19 +45,20 @@ def qualification_env():
 
 
 
-def batch_makefile_problem(env):
+def batch_makefile_problem(env, cwd=None):
     """Only the committed Makefile may be selected, including by submakes."""
     try:
         # Inspect actual directory entries: on a case-insensitive filesystem,
         # probing Path("makefile").exists() also finds the real Makefile.
-        names = {entry.name for entry in Path.cwd().iterdir()}
+        root = Path.cwd() if cwd is None else Path(cwd)
+        names = {entry.name for entry in root.iterdir()}
         alternate = sorted(name for name in names
                            if name != "Makefile" and name.casefold() in ("gnumakefile", "makefile"))
         if alternate:
             return "alternate default Makefile present: " + ", ".join(alternate)
-        makefile = Path("Makefile")
+        makefile = root / "Makefile"
         if ("Makefile" not in names or not makefile.is_file() or makefile.is_symlink()
-                or git_output("ls-tree", "--name-only", "HEAD", "--", "Makefile", env=env) != "Makefile"):
+                or git_output("ls-tree", "--name-only", "HEAD", "--", "Makefile", cwd=cwd, env=env) != "Makefile"):
             return "the committed regular Makefile is required"
     except (OSError, subprocess.CalledProcessError):
         return "the committed Makefile could not be verified"
