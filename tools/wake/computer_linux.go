@@ -181,13 +181,10 @@ type process struct {
 var claudeVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 func (s *computerSampler) scan() processScan {
-	registered := s.registeredChats()
-	for pid, registration := range registered {
-		previous := s.registrations[pid]
-		if previous.sessionID == registration.sessionID && previous.updatedAt == registration.updatedAt {
-			registered[pid] = previous
-		}
-	}
+	return s.scanRegistered(s.registeredChats())
+}
+
+func (s *computerSampler) scanRegistered(registered map[int]registeredChat) processScan {
 	entries, _ := os.ReadDir(s.proc)
 	all := map[int]process{}
 	known := map[int]processChat{}
@@ -219,17 +216,21 @@ func (s *computerSampler) scan() processScan {
 				p.chat.started, p.chat.readAt = started, time.Now()
 			}
 		}
-		known[pid] = p.chat
 		registration, claude := registered[pid]
 		if claude {
-			if registration.started == "" && started != "" {
-				registration.started = started
-				registered[pid] = registration
-			}
-			// A missing start time cannot prove this is the registered generation.
-			// Retain the old binding even when the PID disappears or is reused.
+			// Never attach a registry entry to a generation first seen during
+			// the process walk, after the registry snapshot was taken.
 			claude = started != "" && registration.started == started
+			if claude {
+				// The process may also exit during our status/environment reads.
+				// Discard that mixed observation rather than overriding a new PID.
+				current, _ := os.ReadFile(filepath.Join(dir, "stat"))
+				if startTime(current) != started {
+					continue
+				}
+			}
 		}
+		known[pid] = p.chat
 		claudeProcess := p.name == "claude" || claudeVersion.MatchString(p.name)
 		if claude {
 			p.chat.kind, p.chat.id = "claude", registration.sessionID
@@ -268,7 +269,19 @@ func (s *computerSampler) registeredChats() map[int]registeredChat {
 		if err == nil && json.Unmarshal(data, &r) == nil && r.PID > 0 && workerspawn.Token(r.SessionID, 200) {
 			// Prefer the most recent registration when a PID has multiple entries.
 			if previous, ok := chats[r.PID]; !ok || r.UpdatedAt > previous.updatedAt {
-				chats[r.PID] = registeredChat{sessionID: r.SessionID, updatedAt: r.UpdatedAt}
+				registration := registeredChat{sessionID: r.SessionID, updatedAt: r.UpdatedAt}
+				if retained, ok := s.registrations[r.PID]; ok &&
+					retained.sessionID == registration.sessionID && retained.updatedAt == registration.updatedAt {
+					// Keep the observed generation (including a missing PID) while
+					// this exact registration remains. Never silently rebind it.
+					registration = retained
+				} else {
+					// Bind the process generation now, not after the snapshot when
+					// the process walk may observe a reused PID.
+					stat, _ := os.ReadFile(filepath.Join(s.proc, strconv.Itoa(r.PID), "stat"))
+					registration.started = startTime(stat)
+				}
+				chats[r.PID] = registration
 			}
 		}
 	}

@@ -421,15 +421,18 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	}
 	write("cgroup/agent/memory.max", "1048576\n")
 	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
-	expect := func(want computers.User, group bool) {
+	expectScan := func(got processScan, want computers.User, group bool) {
 		t.Helper()
-		got := s.scan()
 		if len(got.users) != 1 || got.users[0] != want {
 			t.Fatalf("wrong process attribution: %+v, want %+v", got.users, want)
 		}
 		if (len(got.groups) == 1) != group {
 			t.Fatalf("wrong chat-specific group membership: %v", got.groups)
 		}
+	}
+	expect := func(want computers.User, group bool) {
+		t.Helper()
+		expectScan(s.scan(), want, group)
 	}
 	register("chat-a", 1)
 	proc(10, "2.1.355", "100", "")
@@ -454,4 +457,29 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	proc(10, "claude", "400", "")
 	register("chat-a", 2)
 	expect(computers.User{Program: "claude", MemoryMB: 1, ChatKind: "claude", ChatID: "chat-a"}, true)
+
+	// A brand-new sampler sees a legitimate registration, then that process
+	// exits and its PID is reused before the first process walk. No old cache
+	// is available: the registry snapshot itself must bind the old generation.
+	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	snapshot := s.registeredChats()
+	if snapshot[10].started != "400" {
+		t.Fatal("registration snapshot did not capture the old generation")
+	}
+	proc(10, "codex", "500", "CODEX_THREAD_ID=thread-c")
+	want := computers.User{Program: "codex", MemoryMB: 1, ChatKind: "codex", ChatID: "thread-c"}
+	expectScan(s.scanRegistered(snapshot), want, true)
+	expect(want, true)
+
+	// A registration captured with no process must likewise not attach to a
+	// newly appearing PID, either in this snapshot or in later scans.
+	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	if err := os.RemoveAll(filepath.Join(root, "proc", "10")); err != nil {
+		t.Fatal(err)
+	}
+	snapshot = s.registeredChats()
+	proc(10, "java", "600", "")
+	want = computers.User{Program: "java", MemoryMB: 1}
+	expectScan(s.scanRegistered(snapshot), want, false)
+	expect(want, false)
 }
