@@ -342,7 +342,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		return e.Finish != nil && ask.ChatKind == e.Finish.Kind && ask.ChatID == e.Finish.Target
 	}
 	// The episode retains its original finish recipient for recovery, but
-	// the unanswered request is only applicable to that exact biggest chat.
+	// the unanswered request only applies while Worse and to that exact biggest chat.
 	// Hold stale requests without losing their IDs for late answers.
 	var biggest *Chat
 	if len(r.Reading.Users) > 0 {
@@ -350,7 +350,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	}
 	finishStillBiggest := e.Finish != nil && biggest != nil &&
 		biggest.WorkerID == e.Finish.WorkerID && biggest.Kind == e.Finish.Kind && biggest.Target == e.Finish.Target
-	if e.Finish != nil && !finishStillBiggest {
+	if e.Finish != nil && (level != Worse || !finishStillBiggest) {
 		r.Pending = slices.DeleteFunc(r.Pending, func(ask Ask) bool {
 			if !isFinish(ask) {
 				return false

@@ -133,14 +133,6 @@ def _runner(path=None):
     return prefix
 
 
-def enter_runner(command):
-    """Restart this program under the machine's heavy-work command, if there is one."""
-    prefix = _runner()
-    if prefix:
-        # Cleared for the restarted program, so nested steps do not queue again.
-        os.execvpe(prefix[0], [*prefix, *command], _settings.runner_env())
-
-
 def _end_with_parent(holder_pid):
     """A killed holder must not leave its place in the queue behind (Linux only)."""
     if not sys.platform.startswith("linux"):
