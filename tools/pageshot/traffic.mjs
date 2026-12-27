@@ -353,6 +353,12 @@ async function measure(browser, { origin, project, cookie, observe }) {
     const { page, record } = await open();
     await page.goto(base + paths[name]);
     await settled(page);
+    if (local && name === 'health') {
+      // Opening Health directly must load both its board and the accompanying stylesheet.
+      const board = page.locator('.health-board');
+      await board.waitFor();
+      need(await board.evaluate((element) => getComputedStyle(element).display === 'grid'));
+    }
     await record(name, 'first');
     if (local && name === 'queue') await rounds(page, record, 'open');
     if (name === 'pull' || name === 'jobs') {

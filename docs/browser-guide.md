@@ -45,6 +45,7 @@ Selecting **Sign out** ends this browser's sign-ins on the server, including tho
 | `/map` | Editorial Project page, with an explicitly opened catalogue/archive. |
 | `/map/entries/{entry_id}`, `/map/entries/{entry_id}/history/{revision}` | Current entry and immutable captured revision. |
 | `/notes`, `/notes/{note_id}`, `/notes/{note_id}/history/{revision}` | Filtered notes/history, note detail and immutable revision. |
+| `/health`, `/health/{issue_id}` | The browser loads the Health page and board styles on first opening Health. Header notices stay available throughout the workspace. |
 | `/settings?section={name}` | One section of the project's [settings](settings.md#access-and-tools) at a time, for sessions that can write. Without a section it opens the first. The browser loads the Settings forms when you first open this page. |
 
 Anonymous routes are `/public/{slug}` and `/public/{slug}/history/{revision}?generation={generation}`. Review drill-down links retain an optional `snapshot` query for historical consistency. Entry and note revision histories open from their detail views; they are not separate history-list routes.

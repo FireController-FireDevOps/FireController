@@ -106,7 +106,6 @@ import { ProjectTabs } from './project-tabs';
 import { bannerFolded, FoldedHero, ProjectIdentityHero } from './project-hero';
 import { PublicSite, useVisit, VisitorOpening, visitorPath, VisitorWorkspace } from './visitor';
 import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-banner';
-import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
 import { DispatchHoldNotice } from './dispatch-hold';
 import { MissingContactsNotice } from './missing-contacts';
@@ -207,7 +206,12 @@ function holdBrowserSessionCleanup(): () => void {
 // downloads its code. Its styles stay above, in the shared order.
 const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPageUnavailable })));
 
-// Keep the workspace mounted while the settings forms load on first use.
+// Keep the workspace mounted while these pages load on first use.
+const HealthPage = lazy(() =>
+  import('./health-page')
+    .then((page) => ({ default: page.HealthPage }))
+    .catch(() => ({ default: PageUnavailable })),
+);
 const ProjectSettings = lazy(() =>
   import('./project-settings')
     .then((page) => ({ default: page.ProjectSettings }))
@@ -1718,7 +1722,14 @@ export function Workspace({
                 <Route path="/projects/:projectId/jobs" element={<Jobs />} />
                 <Route path="/projects/:projectId/changes" element={<ChangesPage />} />
                 <Route path="/projects/:projectId/search" element={<SearchPage />} />
-                <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
+                <Route
+                  path="/projects/:projectId/health/:issueId?"
+                  element={
+                    <Suspense fallback={<PageSkeleton />}>
+                      <HealthPage />
+                    </Suspense>
+                  }
+                />
                 <Route
                   path="/projects/:projectId/settings"
                   element={
