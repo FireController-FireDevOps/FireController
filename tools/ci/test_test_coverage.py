@@ -64,6 +64,25 @@ class TestCoverage(unittest.TestCase):
         subprocess.run(['git', 'add', '-A'], cwd=root, check=True)
         return root
 
+    def test_only_completed_tests_credit_a_file(self):
+        skipped = """import unittest
+class Sample(unittest.TestCase):
+    @unittest.skip("missing tool")
+    def test_disabled(self): pass
+"""
+        root = self.repo({
+            'tools/a/test_decorated.py': skipped,
+            'tools/a/test_setup.py': """import unittest
+class Sample(unittest.TestCase):
+    def setUp(self): self.skipTest("missing tool")
+    def test_disabled(self): pass
+""",
+            'tools/a/test_mixed.py': skipped + '    def test_active(self): pass\n',
+        })
+        executed = coverage.run_suites(root, ['a'])
+        self.assertEqual(executed, {'tools/a/test_mixed.py'})
+        self.assertEqual(len(coverage.check(root, executed)), 2)
+
     def test_tracked_inventory_ignores_foreign_git_repository_environment(self):
         workflow = 'run: echo no-tests\n'
         root = self.repo({'.github/workflows/w.yml': workflow, 'tools/a/test_uncovered.py': ''})

@@ -66,8 +66,15 @@ class RecordingResult(unittest.TextTestResult):
         super().__init__(*args, **kwargs)
         self.files = set()
 
-    def startTest(self, test):
-        super().startTest(test)
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.credit(test)
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self.credit(test)
+
+    def credit(self, test):
         module = sys.modules.get(type(test).__module__)
         source = getattr(module, '__file__', None)
         if source:

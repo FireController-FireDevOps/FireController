@@ -235,6 +235,10 @@ class PlanTests(unittest.TestCase):
                 flags = [bool(call.get("remainder")) for call in calls]
                 self.assertEqual(flags, sorted(flags, reverse=True))
 
+    @staticmethod
+    def declarations(inventory):
+        return {p: {n: {"fixture_test.go"} for n in names} for p, names in inventory.items()}
+
     def test_predeploy_split_runs_every_test_once_and_slow_tests_plain(self):
         record = durations()
         actual = {p: set(r["tests"]) for p, r in record.items()}
@@ -245,7 +249,8 @@ class PlanTests(unittest.TestCase):
         for jobs in (1, 4, 8):
             seen = {}
             for race in (False, True):
-                packages, adjusted, package_skip, extra = GO.predeploy_split(self.packages, record, changed, slow, race, actual, actual)
+                packages, adjusted, package_skip, extra = GO.predeploy_split(
+                    self.packages, record, changed, slow, race, self.declarations(actual), self.declarations(actual))
                 for units in GO.pack(GO.units_for(packages, adjusted, jobs) + extra, jobs):
                     for call in GO.invocations(units, ["TestBudget"], package_skip):
                         for name in self.selected(call, actual[call["package"]]):
@@ -269,7 +274,7 @@ class PlanTests(unittest.TestCase):
         seen = {}
         for mode, inventory in ((False, plain), (True, race)):
             packages, adjusted, package_skip, extra = GO.predeploy_split(
-                [package], record, [package], 6, mode, plain, race)
+                [package], record, [package], 6, mode, self.declarations(plain), self.declarations(race))
             units = GO.units_for(packages, adjusted, 4, declared=inventory.__getitem__, package_skip=package_skip) + extra
             for bucket in GO.pack(units, 4):
                 for call in GO.invocations(bucket, ["TestSkipped"], package_skip):
@@ -796,9 +801,20 @@ class RunEndToEndTests(unittest.TestCase):
         fixture("plain_test.go", "!race", "pass", "TestPlainOnly")
         fixture("race_test.go", "race", "pass_test", "TestRaceOnly")
         fixture("plain_external_test.go", "!race", "pass_test", "TestPlainExternal")
+        # A name can identify different tests in the two builds, including
+        # one internal and one external test selected together.
+        fixture("plain_same_test.go", "!race", "pass", "TestSame")
+        fixture("plain_slow_test.go", "!race", "pass", "TestSlow")
+        fixture("race_slow_test.go", "race", "pass", "TestSlow")
+        (package / "shared_test.go").write_text(
+            'package pass_test\nimport "testing"\n'
+            'func TestSame(t *testing.T) {}\n'
+            '/*\nfunc TestPlainOnly(t *testing.T) {}\n*/\n'
+            'const source = `\nfunc TestPlainExternal(t *testing.T) {}\n`\n')
+
         durations = self.root / "mode-durations.json"
         durations.write_text(json.dumps({"packages": {"pass": {"seconds": 20,
-            "tests": {"TestRaceOnly": 15, "TestPass": 1}}}}))
+            "tests": {"TestRaceOnly": 15, "TestPass": 1, "TestSlow": 12}}}}))
         seen = {}
         for mode in (False, True):
             logs = self.root / ("race-logs" if mode else "plain-logs")
@@ -812,7 +828,8 @@ class RunEndToEndTests(unittest.TestCase):
                     if event and event.get("Action") == "run" and event.get("Test"):
                         seen.setdefault(event["Test"], []).append(mode)
         self.assertEqual(seen, {"TestPlainOnly": [False], "TestPlainExternal": [False],
-                                "TestPass": [True], "TestRaceOnly": [True]})
+                                "TestPass": [True], "TestRaceOnly": [True],
+                                "TestSame": [False, False, True], "TestSlow": [False, True]})
 
     def test_changed_since_race_includes_race_tag_only_test_importer(self):
         race_user = self.module / "raceuser"
