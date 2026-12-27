@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Api } from "./api";
-import type { DeliverySnapshot } from "./types";
+import type { DeliveryOptions, DeliverySnapshot } from "./types";
 
 const project = {
   id: "project_one",
@@ -114,6 +114,23 @@ describe("bounded stored Delivery API", () => {
       code: "invalid_response",
     });
     expect(fetch).toHaveBeenCalledTimes(4);
+    api.close();
+  });
+
+  it("validates each response against the options sent before the caller reused them", async () => {
+    const api = await client();
+    const full = snapshot();
+    const fetch = vi.fn(async () => json(full));
+    vi.stubGlobal("fetch", fetch);
+    const options: DeliveryOptions = {};
+    const original = api.delivery(options);
+    options.collection = "workers";
+    options.view = "cards";
+    await expect(original).resolves.toEqual(full);
+    const workers = api.delivery(options);
+    delete options.collection;
+    delete options.view;
+    await expect(workers).rejects.toMatchObject({ code: "invalid_response" });
     api.close();
   });
 

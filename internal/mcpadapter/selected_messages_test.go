@@ -42,10 +42,10 @@ func TestSelectedMessagesCLIAndSDKReadOnly(t *testing.T) {
 	if len(page.Items) != 1 || page.Items[0].ID != latest || !page.Items[0].Acknowledged || !page.HasMore {
 		t.Fatal(page)
 	}
-	original := page.Cursor
-	decodeResult(t, call(t, sender, "outbox_list", map[string]any{"newest": true, "limit": 1, "cursor": original}), &page)
-	if len(page.Items) != 1 || page.Items[0].ID != first || page.HasMore {
-		t.Fatal(page)
+	var next client.Page[client.InboxItem]
+	decodeResult(t, call(t, sender, "outbox_list", map[string]any{"newest": true, "limit": 1, "cursor": page.Cursor}), &next)
+	if len(next.Items) != 1 || next.Items[0].ID != first || next.Items[0].Acknowledged || next.HasMore || next.Cursor != "" {
+		t.Fatal(next)
 	}
 	var snapshot client.InboxSnapshot
 	decodeResult(t, call(t, recipient, "inbox_snapshot", map[string]any{"newest": true, "limit": 1}), &snapshot)
@@ -62,11 +62,13 @@ func TestSelectedMessagesCLIAndSDKReadOnly(t *testing.T) {
 	}
 	start := reads.Load()
 	var out, diagnostic bytes.Buffer
-	if code := cli.Run([]string{"--profiles-file", path, "--profile", "recipient", "inbox", "read", first}, nil, &out, &diagnostic); code != cli.ExitSuccess || diagnostic.Len() != 0 || json.Unmarshal(out.Bytes(), &message) != nil || message.ID != first || reads.Load() != start+1 {
+	var cliMessage client.Message
+	if code := cli.Run([]string{"--profiles-file", path, "--profile", "recipient", "inbox", "read", first}, nil, &out, &diagnostic); code != cli.ExitSuccess || diagnostic.Len() != 0 || json.Unmarshal(out.Bytes(), &cliMessage) != nil || cliMessage.ID != first || cliMessage.Body != "old" || reads.Load() != start+1 {
 		t.Fatal(code, out.String(), diagnostic.String(), reads.Load()-start)
 	}
 	out.Reset()
-	if code := cli.Run([]string{"--profiles-file", path, "--profile", "sender", "inbox", "outbox", "--newest", "--unacknowledged"}, nil, &out, &diagnostic); code != cli.ExitSuccess || diagnostic.Len() != 0 || json.Unmarshal(out.Bytes(), &page) != nil || len(page.Items) != 1 || page.Items[0].ID != first {
+	var cliPage client.Page[client.InboxItem]
+	if code := cli.Run([]string{"--profiles-file", path, "--profile", "sender", "inbox", "outbox", "--newest", "--unacknowledged"}, nil, &out, &diagnostic); code != cli.ExitSuccess || diagnostic.Len() != 0 || json.Unmarshal(out.Bytes(), &cliPage) != nil || len(cliPage.Items) != 1 || cliPage.Items[0].ID != first || cliPage.Items[0].Acknowledged {
 		t.Fatal(code, out.String(), diagnostic.String())
 	}
 	start = reads.Load()
