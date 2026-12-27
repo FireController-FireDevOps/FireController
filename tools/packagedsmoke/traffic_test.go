@@ -3,8 +3,10 @@
 package packagedsmoke
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,8 +37,28 @@ func TestWebsiteTraffic(t *testing.T) {
 	initial.stop(t)
 	admin := strings.TrimSpace(string(token))
 	project, worker, _, credential := seedAccess(t, ctx, data, initial.instance, admin, private)
-	seedPackagedReviewArchive(t, ctx, data, project, worker, initial.instance, admin)
+	_, _, _, observation := seedPackagedReviewArchive(t, ctx, data, project, worker, initial.instance, admin)
 	daemon := startDaemon(t, ctx, binary, data, env)
+	// Include the archive fixture's newer queue with a mix of open, merged
+	// and unknown states. A single PR would mask the cost of a full queue.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+daemon.address+"/api/v1/projects/"+project+"/reviews/observations", bytes.NewReader(observation))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+admin)
+	req.Header.Set("X-FC-Instance", daemon.instance)
+	req.Header.Set("X-FC-Worker", worker)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "traffic-archive")
+	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatal("traffic fixture observation", resp.StatusCode)
+	}
 	config, err := json.Marshal(map[string]string{"origin": "http://" + daemon.address, "instance": daemon.instance, "project": project, "worker": worker, "credential": credential})
 	if err != nil {
 		t.Fatal(err)

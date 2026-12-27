@@ -17,9 +17,9 @@ async function fixture() {
   need(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
   const token = (await readFile(credential, 'utf8')).trim();
   const prefix = origin + '/api/v1/projects/' + encodeURIComponent(project);
-  async function post(route, body) {
+  async function write(route, body, method = 'POST') {
     const response = await fetch(prefix + route, {
-      method: 'POST',
+      method,
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
       headers: {
@@ -31,13 +31,32 @@ async function fixture() {
       },
       body: JSON.stringify(body),
     });
+    if (!response.ok) phase += ' HTTP ' + response.status;
     need(response.ok);
     return response;
   }
-  for (let n = 1; n <= 25; ++n)
-    await post('/jobs', { title: 'Example job ' + n, brief: 'A synthetic brief.', worker_id: worker });
+  phase = 'fixture jobs and changes';
+  for (let n = 1; n <= 25; ++n) {
+    const created = await write('/jobs', { title: 'Example job ' + n, brief: 'A synthetic brief.', worker_id: worker });
+    const { id, revision } = await created.json();
+    const changed = await write(
+      '/jobs/' + encodeURIComponent(id),
+      {
+        expected_revision: revision,
+        progress: { summary: 'Progress on example job ' + n, next: 'Check the next step.' },
+        what_changed: {
+          size: 'big',
+          title: 'Change ' + n,
+          body: ('The details of example change ' + n + '. ').repeat(8),
+        },
+      },
+      'PATCH',
+    );
+    await changed.body.cancel();
+  }
+  phase = 'fixture sign-in';
   const id = randomBytes(16).toString('hex');
-  const response = await post('/browser-session', { session_id: id, project_switching: true });
+  const response = await write('/browser-session', { session_id: id, project_switching: true });
   const name = 'fc-local-browser-' + id;
   const pair = response.headers.getSetCookie().find((line) => line.startsWith(name + '='));
   return { origin, project, cookie: { name, value: pair.split(';')[0].slice(name.length + 1) } };
