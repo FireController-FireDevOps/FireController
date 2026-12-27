@@ -87,11 +87,182 @@ class MachineLockTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0)
         self.assertEqual(marker.read_text().split(), ["first", "first-done", "second"])
 
+    def test_setpgid_descendant_stops_before_unlock(self):
+        # The fixture changes groups like reviewprocess, ignores TERM and
+        # keeps stdout open. Closing stdin releases it even on test failure.
+        leader = """
+import os, signal
+signal.signal(signal.SIGUSR1, lambda *_: os._exit(0))
+leader = os.getpid()
+if not os.fork():
+    os.setpgid(0, 0)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print(leader, flush=True)
+    os.read(0, 1)
+else:
+    signal.pause()
+"""
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                proc = self.run_tool("run", "--", sys.executable, "-c", leader, stdin=subprocess.PIPE)
+                pid = int(self.read_notice(proc.stdout, "separate process group"))
+                if cancel:
+                    proc.terminate()
+                else:
+                    os.kill(pid, signal.SIGUSR1)
+                self.assertEqual(proc.wait(timeout=8), 143 if cancel else 0)
+                self.assertTrue(select.select([proc.stdout], [], [], 1)[0], "separate group survived")
+                self.assertEqual(proc.stdout.read(1), b"")
+                with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]) as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_nested_run_reuses_the_held_lock(self):
         proc = self.run_tool("run", "--", sys.executable, str(TOOL), "run", "--", sys.executable, "-c", "pass")
         _, err = proc.communicate(timeout=10)
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn(b"busy", err)
+
+    def test_nested_phase_cannot_outlive_cancelled_machine_turn(self):
+        # A delayed inner grace period must not let a detached workload
+        # survive the outer owner's escalation. Driver EOF bounds teardown.
+        phase = """
+import os, signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.fork():
+    signal.pause()
+os.setpgid(0, 0)
+print("ready", flush=True)
+os.read(0, 1)
+"""
+        nested = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+machine_lock.CANCEL_GRACE_SECONDS = 30
+with machine_lock.held("nested"):
+    sys.exit(machine_lock.run_held([sys.executable, "-c", sys.argv[2]]))
+"""
+        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.parent),
+                              phase, stdin=subprocess.PIPE)
+        self.assertEqual(self.read_notice(outer.stdout, "nested phase"), b"ready")
+        path = Path(self.env[machine_lock.ENV_PATH])
+        with machine_lock._metadata_path(path).open("r+") as phases:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(phases, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        outer.terminate()
+        self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
+        ready, _, _ = select.select([outer.stdout], [], [], 2)
+        self.assertTrue(ready, "nested phase still owns its pipe after unlock")
+        self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
+        with open(self.env[machine_lock.ENV_PATH], "a+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_nested_supervisor_killed_during_normal_phase_cleanup(self):
+        # The phase leader exits after the separate group has opened stdout.
+        # Stall the supervisor at its final scan, then kill it from outside.
+        phase = """
+import os, signal
+read, write = os.pipe()
+if not os.fork():
+    os.setpgid(0, 0)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    os.write(write, b"x")
+    os.read(0, 1)
+else:
+    os.read(read, 1)
+"""
+        nested = """
+import signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+def pause(*args):
+    print("draining", flush=True)
+    signal.pause()
+machine_lock._drain_session = pause
+machine_lock.run_held([sys.executable, "-c", sys.argv[2]])
+"""
+        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.parent),
+                              phase, stdin=subprocess.PIPE)
+        self.assertEqual(self.read_notice(outer.stdout, "phase scan"), b"draining")
+        outer.terminate()
+        self.assertEqual(outer.wait(timeout=8), 128 + signal.SIGTERM)
+        self.assertTrue(select.select([outer.stdout], [], [], 0)[0], "separate phase group survived")
+        self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
+
+    def test_repeat_signal_during_phase_drain_keeps_machine_lock(self):
+        # Hold a phase lease across the outer group's exit. Synchronize with
+        # the blocking drain and deliver another signal at that exact point.
+        driver = """
+import fcntl, os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+signal.signal(signal.SIGINT, signal.default_int_handler)
+machine_lock.CANCEL_GRACE_SECONDS = 0.05
+original = fcntl.flock
+def flock(handle, operation):
+    if operation == fcntl.LOCK_EX:
+        os.kill(os.getpid(), signal.SIGINT)
+        print("draining", flush=True)
+    return original(handle, operation)
+fcntl.flock = flock
+work = 'import signal; print("ready", flush=True); signal.pause()'
+sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", work]))
+"""
+        outer = subprocess.Popen([sys.executable, "-c", driver, str(TOOL.parent)],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_tool, outer)
+        self.assertEqual(self.read_notice(outer.stdout, "workload"), b"ready")
+        path = Path(self.env[machine_lock.ENV_PATH])
+        with machine_lock._metadata_path(path).open() as phases, path.open("a+") as contender:
+            fcntl.flock(phases, fcntl.LOCK_SH)
+            outer.terminate()
+            self.assertEqual(self.read_notice(outer.stdout, "phase drain"), b"draining")
+            self.assertIsNone(outer.poll())
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
+
+    def test_direct_holder_defers_second_signal_until_phase_drain(self):
+        driver = """
+import fcntl, os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+machine_lock.CANCEL_GRACE_SECONDS = 0.05
+original = fcntl.flock
+def flock(handle, operation):
+    if operation == fcntl.LOCK_EX:
+        os.kill(os.getpid(), signal.SIGINT)
+        print("draining", flush=True)
+    return original(handle, operation)
+fcntl.flock = flock
+with machine_lock.held("direct"):
+    print("ready", flush=True)
+    signal.pause()
+"""
+        self.env["HEAVY_JOB_RUNNER"] = "env"
+        outer = subprocess.Popen([sys.executable, "-c", driver, str(TOOL.parent)],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_tool, outer)
+        self.assertEqual(self.read_notice(outer.stdout, "direct holder"), b"ready")
+        path = Path(self.env[machine_lock.ENV_PATH])
+        with machine_lock._metadata_path(path).open() as phases, path.open("a+") as contender:
+            fcntl.flock(phases, fcntl.LOCK_SH)
+            outer.terminate()
+            self.assertEqual(self.read_notice(outer.stdout, "phase drain"), b"draining")
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
+        self.assertFalse(machine_lock._metadata_path(path).exists())
+
+    def test_owned_exit_cleanup_cancellation_reaches_pinned_caller(self):
+        reap = machine_lock._reap_owned
+
+        def cancel(child):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return reap(child)
+
+        with mock.patch.object(machine_lock, "_reap_owned", cancel):
+            self.assertEqual(machine_lock._run_owned([sys.executable, "-c", "pass"]), 128 + signal.SIGTERM)
 
     def test_nested_relative_paths_use_actual_lock_files(self):
         parent = Path(self.dir.name).resolve()
@@ -198,6 +369,60 @@ class MachineLockTest(unittest.TestCase):
             except ProcessLookupError:
                 pass
             holder.wait(timeout=5)
+
+    def test_group_settles_a_ready_descendant_before_return_or_exception(self):
+        # A descendant holds the only remaining writer. It reports readiness
+        # after ignoring TERM. EOF then proves exit, even after leader death.
+        helper = ("import os,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                  "os.write(int(sys.argv[1]),b'ready\\n'); time.sleep(20)")
+        leader = ("import subprocess,sys; fd=int(sys.argv[1]); "
+                  "subprocess.Popen([sys.executable,'-c',sys.argv[2],str(fd)],pass_fds=(fd,)); "
+                  "sys.exit(7)")
+        for fail in (False, True):
+            with self.subTest(fail=fail), contextlib.ExitStack() as stack:
+                read, write = os.pipe()
+                source = stack.enter_context(os.fdopen(read, 'rb', buffering=0))
+                sink = stack.enter_context(os.fdopen(write, 'wb', buffering=0))
+                owner = machine_lock.OwnedGroup(
+                    [sys.executable, '-c', leader, str(write), helper], pass_fds=(write,))
+                stack.enter_context(mock.patch.object(machine_lock, 'CANCEL_GRACE_SECONDS', 0.05))
+                expected = self.assertRaisesRegex(RuntimeError, 'observer failed') if fail else contextlib.nullcontext()
+                with expected, owner.running():
+                    sink.close()
+                    self.assertEqual(self.read_notice(source, 'descendant'), b'ready')
+                    if fail:
+                        raise RuntimeError('observer failed')
+                    deadline = time.monotonic() + 3
+                    while not owner.ended():
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    owner.accept_exit()
+                self.assertIsNotNone(owner.child.returncode)
+                if not fail:
+                    self.assertEqual(owner.status, 7)
+                self.assertTrue(select.select([source], [], [], 2)[0], 'a descendant survived')
+                self.assertEqual(source.read(1), b'')
+
+    def test_runner_exits_before_ready_with_stdout_still_open(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text('#!/bin/sh\nprintf "rea"\nsleep 20 &\nexit 75\n')
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", sys.executable, "-c", "print('must not enter')")
+        out, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 75, err)
+        self.assertNotIn(b"must not enter", out)
+
+    def test_runner_status_on_stderr_preserves_readiness(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text('#!/bin/sh\necho "Waiting for turn" >&2\nexec "$@"\n')
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", sys.executable, "-c", "print('entered')")
+        out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(out, b"entered\n")
+        self.assertIn(b"Waiting for turn", err)
 
     def test_runner_bad_stdout_cannot_hold_stdin_open(self):
         runner = Path(self.dir.name) / "runner"
@@ -319,9 +544,35 @@ class MachineLockTest(unittest.TestCase):
             "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
             "print('work-ready', flush=True); time.sleep(20)"
         )
-        proc = self.run_tool("run", "--", sys.executable, "-c", workload)
+        # Hold the real stop path between TERM and KILL. Waiting for pipe
+        # EOF first would miss an unlock that happened during cleanup.
+        holder = """
+import select, signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+send = machine_lock._signal_owned_group
+def gated(child, signum, **kwargs):
+    send(child, signum, **kwargs)
+    if signum == signal.SIGTERM and child.args[-1] == sys.argv[2]:
+        print(child.pid, flush=True)
+        select.select([sys.stdin], [], [], 10)
+machine_lock._signal_owned_group = gated
+sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", sys.argv[2]]))
+"""
+        proc = subprocess.Popen([sys.executable, "-c", holder, str(TOOL.parent), workload],
+                                env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_tool, proc)
         self.assertEqual(self.read_notice(proc.stdout, "owned workload readiness"), b"work-ready")
         exit_now.touch()
+        pid = int(self.read_notice(proc.stdout, "workload termination"))
+        try:
+            os.kill(pid, 0)
+            with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            proc.stdin.close()
+            proc.stdin = None
         # communicate also requires the owned workload to close its output
         # pipe; a mere early exit of the holder does not satisfy this test.
         _, err = proc.communicate(timeout=9)
@@ -423,11 +674,13 @@ class MachineLockTest(unittest.TestCase):
         proc.communicate(timeout=5)
         self.assertEqual(proc.returncode, -signal.SIGKILL)
         deadline = time.monotonic() + 2
+        # A process can disappear either before opening its stat file
+        # or between opening it and reading it.
         while time.monotonic() < deadline:
             try:
                 if helper_stat.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
                     break
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 break
             time.sleep(0.02)
         else:
@@ -472,7 +725,7 @@ class MachineLockTest(unittest.TestCase):
                 try:
                     if queued.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
                         break
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     break
                 time.sleep(0.02)
             else:
@@ -576,6 +829,42 @@ class MachineLockTest(unittest.TestCase):
 
 
 class OwnedGroupSignalTests(unittest.TestCase):
+    def test_no_kernel_pidfd_support_still_rechecks_the_session(self):
+        with mock.patch.object(os, "pidfd_open", side_effect=OSError(errno.ENOSYS, "unsupported"), create=True), \
+             mock.patch.object(signal, "pidfd_send_signal", create=True), \
+             mock.patch.object(os, "getsid", side_effect=[456, 789]), mock.patch.object(os, "kill") as kill:
+            machine_lock._kill_member(123, 456)
+            machine_lock._kill_member(124, 456)
+            kill.assert_called_once_with(123, signal.SIGKILL)
+
+    def test_session_scan_rechecks_after_a_fork_and_exit(self):
+        # A parent can fork after the directory listing and die before its
+        # own state is read, leaving the first pass apparently empty.
+        pid = os.getpid() + 1
+        with mock.patch.object(machine_lock, "_session_members", side_effect=[[], [pid], [], []]), \
+             mock.patch.object(os, "getsid", return_value=456), \
+             mock.patch.object(os, "pidfd_open", return_value=42, create=True), \
+             mock.patch.object(os, "close"), \
+             mock.patch.object(signal, "pidfd_send_signal", create=True) as send:
+            machine_lock._drain_session(456)
+            send.assert_called_once_with(42, signal.SIGKILL)
+
+    def test_drain_rechecks_membership_and_honours_stop_timeout(self):
+        with mock.patch.object(machine_lock, "_session_members", side_effect=[[os.getpid() + 1], [], []]), \
+             mock.patch.object(os, "getsid", return_value=789), \
+             mock.patch.object(os, "pidfd_open", return_value=42, create=True), \
+             mock.patch.object(os, "close") as close, \
+             mock.patch.object(signal, "pidfd_send_signal", create=True) as send, \
+             mock.patch.object(os, "kill") as kill:
+            machine_lock._drain_session(456)
+            send.assert_not_called()
+            kill.assert_not_called()
+            close.assert_called_once_with(42)
+        with mock.patch.object(machine_lock, "_session_members", return_value=[os.getpid() + 1]):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                machine_lock._drain_session(456, timeout=0)
+
+
     def test_darwin_eperm_requires_exact_unreaped_zombie_only_group(self):
         child = mock.Mock(pid=1234, returncode=None)
         eperm = PermissionError(errno.EPERM, "not permitted")

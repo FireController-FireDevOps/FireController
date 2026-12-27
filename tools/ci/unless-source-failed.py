@@ -85,16 +85,8 @@ def read_jobs(env: dict) -> list:
 
 
 def stop(process: subprocess.Popen) -> None:
-    # Popen created this session; do not signal after its leader has been
-    # reaped (the numeric pgid could have been reused). Keep the leader
-    # unreaped throughout the grace interval, even if it exits on TERM,
-    # because its descendants may still be running in the original group.
-    if process.returncode is not None:
-        return
-    machine_lock._signal_owned_group(process, signal.SIGTERM)
-    time.sleep(STOP_GRACE_SECONDS)
-    machine_lock._signal_owned_group(process, signal.SIGKILL)
-    process.wait(timeout=STOP_KILL_WAIT_SECONDS)
+    machine_lock._stop_owned(process, signal.SIGTERM, grace=STOP_GRACE_SECONDS,
+                             timeout=STOP_KILL_WAIT_SECONDS)
 
 
 class _TerminationRequested(BaseException):
@@ -125,20 +117,20 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
             signal.signal(sig, remember_termination)
         if interrupted:
             return 128 + interrupted
-        process = subprocess.Popen(command, start_new_session=True, env=child_env)
         try:
-            watch = watching(env)
-            next_read = time.monotonic() + poll
-            with machine_lock._child_completion(process.pid) as ended:
+            with machine_lock.OwnedGroup(command, stop=stop, env=child_env).running() as group:
+                watch = watching(env)
+                next_read = time.monotonic() + poll
                 while not interrupted:
-                    if ended():
+                    if group.ended():
                         # Commit to normal completion only after observing exit.
                         # A TERM recorded before this decision wins and retains
                         # group custody; a later TERM cannot change that result.
                         completion_decided = True
                         if interrupted:
                             break
-                        return machine_lock._reap_owned(process)
+                        group.accept_exit()
+                        break
                     if interrupted:
                         break
                     if watch and time.monotonic() >= next_read:
@@ -157,12 +149,10 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
                         next_read = time.monotonic() + poll
                     delay = min(CANCEL_POLL_SECONDS, max(0, next_read - time.monotonic())) if watch else CANCEL_POLL_SECONDS
                     time.sleep(delay)
+            if group.accepted:
+                return group.status
         except _TerminationRequested:
             pass
-        except BaseException:
-            stop(process)
-            raise
-        stop(process)
         return 128 + interrupted if interrupted else 1
     finally:
         for sig, handler in previous.items():

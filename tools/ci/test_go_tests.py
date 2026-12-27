@@ -228,6 +228,15 @@ class PlanTests(unittest.TestCase):
             (root / "shard-1.json").write_text(json.dumps(case) + "\n")
             with self.assertRaisesRegex(ValueError, "missing terminal package"):
                 GO.complete_timing_files(root, 2)
+            other = {**case, "Package": case["Package"] + "/other"}
+            for tail in (case, other):
+                with self.subTest(tail=tail):
+                    (root / "shard-1.json").write_text(json.dumps(package) + "\n" + json.dumps(tail) + "\n")
+                    with self.assertRaisesRegex(ValueError, "missing terminal package"):
+                        GO.complete_timing_files(root, 2)
+            events = [case, other, package, {**package, "Package": other["Package"]}, case, package]
+            (root / "shard-1.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+            self.assertEqual(len(GO.complete_timing_files(root, 2)), 2)
             (root / "shard-1.json").write_text(json.dumps(package) + "\n")
             nested = root / "unrelated"
             nested.mkdir()
@@ -241,6 +250,10 @@ class PlanTests(unittest.TestCase):
                 flags = [bool(call.get("remainder")) for call in calls]
                 self.assertEqual(flags, sorted(flags, reverse=True))
 
+    @staticmethod
+    def declarations(inventory):
+        return {p: {n: {"fixture_test.go"} for n in names} for p, names in inventory.items()}
+
     def test_predeploy_split_runs_every_test_once_and_slow_tests_plain(self):
         record = durations()
         actual = {p: set(r["tests"]) for p, r in record.items()}
@@ -251,7 +264,8 @@ class PlanTests(unittest.TestCase):
         for jobs in (1, 4, 8):
             seen = {}
             for race in (False, True):
-                packages, adjusted, package_skip, extra = GO.predeploy_split(self.packages, record, changed, slow, race, actual, actual)
+                packages, adjusted, package_skip, extra = GO.predeploy_split(
+                    self.packages, record, changed, slow, race, self.declarations(actual), self.declarations(actual))
                 for units in GO.pack(GO.units_for(packages, adjusted, jobs) + extra, jobs):
                     for call in GO.invocations(units, ["TestBudget"], package_skip):
                         for name in self.selected(call, actual[call["package"]]):
@@ -275,7 +289,7 @@ class PlanTests(unittest.TestCase):
         seen = {}
         for mode, inventory in ((False, plain), (True, race)):
             packages, adjusted, package_skip, extra = GO.predeploy_split(
-                [package], record, [package], 6, mode, plain, race)
+                [package], record, [package], 6, mode, self.declarations(plain), self.declarations(race))
             units = GO.units_for(packages, adjusted, 4, declared=inventory.__getitem__, package_skip=package_skip) + extra
             for bucket in GO.pack(units, 4):
                 for call in GO.invocations(bucket, ["TestSkipped"], package_skip):
@@ -971,7 +985,12 @@ class LocalRunnerCancellationTests(unittest.TestCase):
     def test_inherited_wrapper_cancellation_keeps_child_in_owned_group(self):
         self.exercise("worker", inherited=True)
 
-    def exercise(self, mode, inherited):
+    def test_killed_direct_runner_retains_lock_until_its_workload_stops(self):
+        for mode in ("build", "worker", "retry"):
+            with self.subTest(mode=mode):
+                self.exercise(mode, inherited=False, kill=True)
+
+    def exercise(self, mode, inherited, kill=False):
         import fcntl
         import signal
         with tempfile.TemporaryDirectory() as d:
@@ -982,27 +1001,40 @@ class LocalRunnerCancellationTests(unittest.TestCase):
             grandchild = root / "grandchild-ready"
             cleanup_started, cleanup_release = root / "cleanup-started", root / "cleanup-release"
             probe = root / "cleanup-probe.py"
-            # Instrument only the test process. Pause after the real TERM
-            # signal in _stop_owned, then let the real bounded group cleanup
-            # continue. A slow test scheduler cannot race the 2s grace.
+            # Pause after TERM, or at watchdog takeover after SIGKILL.
+            # Inspect the lock while cleanup is blocked, independent of speed.
             probe.write_text(f"""
 import runpy, sys, time
 from pathlib import Path
 sys.path.insert(0, {str(SCRIPT.parent)!r})
 import machine_lock
+def gate():
+    Path({str(cleanup_started)!r}).touch()
+    deadline = time.monotonic() + 30
+    while not Path({str(cleanup_release)!r}).exists() and time.monotonic() < deadline:
+        time.sleep(.01)
+
+if sys.argv[1] == "_watch_phase":
+    drain = machine_lock._drain_session
+    def gated_drain(sid):
+        if Path({str(ready)!r}).exists():
+            gate()
+        drain(sid)
+    machine_lock._drain_session = gated_drain
+    sys.exit(machine_lock.main(sys.argv[1:]))
+if {kill!r}:
+    # Launch the real watchdog via this instrumented entry point.
+    machine_lock.__file__ = __file__
 real_stop = machine_lock._stop_owned
-def gated_stop(child, signum):
+def gated_stop(child, signum, **options):
     real_signal = machine_lock._signal_owned_group
     def gated_signal(owned, sig, **kwargs):
         real_signal(owned, sig, **kwargs)
         if owned is child and sig == signum:
-            Path({str(cleanup_started)!r}).touch()
-            deadline = time.monotonic() + 30
-            while not Path({str(cleanup_release)!r}).exists() and time.monotonic() < deadline:
-                time.sleep(.01)
+            gate()
     machine_lock._signal_owned_group = gated_signal
     try:
-        real_stop(child, signum)
+        real_stop(child, signum, **options)
     finally:
         machine_lock._signal_owned_group = real_signal
 mode, args = sys.argv[1], sys.argv[2:]
@@ -1022,10 +1054,14 @@ args = sys.argv[1:]
 if args[0] == "list":
     print({packages!r})
     sys.exit(0)
-build = "^$" in args
+phase = "build" if "^$" in args else "retry" if "TestAgain" in args[args.index("-run") + 1] else "worker"
 with open({str(calls)!r}, "a") as log:
-    log.write(("build" if build else "worker") + "\n")
-if build != {mode == "build"!r}:
+    log.write(phase + "\n")
+if {mode == "retry"!r} and phase == "worker":
+    for action, test in [("start", None), ("run", "TestAgain"), ("fail", "TestAgain"), ("fail", None)]:
+        print(json.dumps({{"Package": args[-1], "Action": action, "Test": test}}))
+    sys.exit(1)
+if phase != {mode!r}:
     sys.exit(0)
 p = subprocess.Popen([sys.executable, "-c", "import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready=Path({str(grandchild)!r}); pending=ready.with_suffix('.tmp'); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(60)"])
 while not Path({str(grandchild)!r}).exists():
@@ -1042,6 +1078,10 @@ time.sleep(60)
                 "HEAVY_JOB_RUNNER"}}
             env.update(GO=str(fake), FIRECONTROLLER_MACHINE_LOCK_PATH=str(lock))
             args = [str(SCRIPT), "run", "--no-race", "--jobs=1", "--disk-temp"]
+            if mode == "retry":
+                args.append("--retry-failed")
+            if kill:
+                args.append("--keep-logs=" + str(root / "logs"))
             if inherited:
                 command = [sys.executable, str(probe), "inherited", "run", "--", sys.executable, *args]
             else:
@@ -1055,11 +1095,16 @@ time.sleep(60)
                 leader, pgid, descendant = json.loads(ready.read_text())
                 self.assertNotEqual(pgid, os.getpgrp(), "fixture joined the invoking test's group")
                 self.assertEqual(leader == pgid, not inherited, "nested workload escaped its wrapper group")
-                child.send_signal(signal.SIGTERM)
+                if kill:
+                    self.assertFalse(any(fd.resolve() == lock.resolve() for fd in Path(f"/proc/{leader}/fd").iterdir()))
+                    child.kill()
+                    self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
+                else:
+                    child.send_signal(signal.SIGTERM)
                 deadline = time.monotonic() + 10
-                while not cleanup_started.exists() and child.poll() is None and time.monotonic() < deadline:
+                while not cleanup_started.exists() and (kill or child.poll() is None) and time.monotonic() < deadline:
                     time.sleep(.02)
-                self.assertTrue(cleanup_started.exists(), "actual owned cleanup never reached its synchronized TERM gate")
+                self.assertTrue(cleanup_started.exists(), "owned cleanup never reached its gate")
                 descendant_state = Path(f"/proc/{descendant}/stat").read_text().rsplit(")", 1)[1].split()[0]
                 self.assertNotEqual(descendant_state, "Z", "cleanup gate did not retain the live TERM-resistant descendant")
                 with lock.open("a+") as handle:
@@ -1067,15 +1112,30 @@ time.sleep(60)
                         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     cleanup_release.touch()
                     stdout, stderr = child.communicate(timeout=8)
-                    self.assertEqual(child.returncode, 128 + signal.SIGTERM, (stdout, stderr))
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                proc = Path(f"/proc/{descendant}/stat")
-                if proc.exists():
-                    self.assertEqual(proc.read_text().rsplit(")", 1)[1].split()[0], "Z",
-                                     "owned descendant still alive after the lock released")
-                self.assertEqual(calls.read_text().splitlines(), ["build"] if mode == "build" else ["build", "worker"])
+                    self.assertEqual(child.returncode, -signal.SIGKILL if kill else 128 + signal.SIGTERM, (stdout, stderr))
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if not kill or time.monotonic() >= deadline:
+                                raise
+                            time.sleep(.01)
+                try:
+                    state = Path(f"/proc/{descendant}/stat").read_text().rsplit(") ", 1)[1].split()[0]
+                except (FileNotFoundError, ProcessLookupError):
+                    pass  # The descendant was reaped before or during the read.
+                else:
+                    self.assertEqual(state, "Z", "owned descendant still alive after the lock released")
+                expected = {"build": ["build"], "worker": ["build", "worker"],
+                            "retry": ["build", "worker", "worker", "retry"]}
+                self.assertEqual(calls.read_text().splitlines(), expected[mode])
             finally:
                 cleanup_release.touch()
+                if kill and child.poll() is not None:
+                    child.stdout.close()
+                    child.stderr.close()
                 if child.poll() is None:
                     child.send_signal(signal.SIGTERM)
                     try:
@@ -1218,9 +1278,20 @@ class RunEndToEndTests(unittest.TestCase):
         fixture("plain_test.go", "!race", "pass", "TestPlainOnly")
         fixture("race_test.go", "race", "pass_test", "TestRaceOnly")
         fixture("plain_external_test.go", "!race", "pass_test", "TestPlainExternal")
+        # A name can identify different tests in the two builds, including
+        # one internal and one external test selected together.
+        fixture("plain_same_test.go", "!race", "pass", "TestSame")
+        fixture("plain_slow_test.go", "!race", "pass", "TestSlow")
+        fixture("race_slow_test.go", "race", "pass", "TestSlow")
+        (package / "shared_test.go").write_text(
+            'package pass_test\nimport "testing"\n'
+            'func TestSame(t *testing.T) {}\n'
+            '/*\nfunc TestPlainOnly(t *testing.T) {}\n*/\n'
+            'const source = `\nfunc TestPlainExternal(t *testing.T) {}\n`\n')
+
         durations = self.root / "mode-durations.json"
         durations.write_text(json.dumps({"packages": {"pass": {"seconds": 20,
-            "tests": {"TestRaceOnly": 15, "TestPass": 1}}}}))
+            "tests": {"TestRaceOnly": 15, "TestPass": 1, "TestSlow": 12}}}}))
         seen = {}
         for mode in (False, True):
             logs = self.root / ("race-logs" if mode else "plain-logs")
@@ -1234,7 +1305,30 @@ class RunEndToEndTests(unittest.TestCase):
                     if event and event.get("Action") == "run" and event.get("Test"):
                         seen.setdefault(event["Test"], []).append(mode)
         self.assertEqual(seen, {"TestPlainOnly": [False], "TestPlainExternal": [False],
-                                "TestPass": [True], "TestRaceOnly": [True]})
+                                "TestPass": [True], "TestRaceOnly": [True],
+                                "TestSame": [False, False, True], "TestSlow": [False, True]})
+
+    def test_restricted_selection_traverses_unrequested_imports(self):
+        middle = self.module / "middle"
+        middle.mkdir()
+        (middle / "middle.go").write_text('package middle\nimport _ "example.com/fixture/pass"\n')
+        for name, tag in (("top", ""), ("tagged", "//go:build race\n\n")):
+            folder = self.module / name
+            folder.mkdir()
+            (folder / "top.go").write_text(f"package {name}\n")
+            (folder / "top_test.go").write_text(
+                f'{tag}package {name}_test\nimport _ "example.com/fixture/middle"\n')
+        self.git_fixture()
+        for mode in ("--race", "--no-race"):
+            for patterns in ("./top ./tagged ./pass ./fail", "./top ./tagged ./fail"):
+                with self.subTest(mode=mode, patterns=patterns):
+                    code, output = self.main("plan", mode, "--changed-since", "HEAD", "--packages", patterns)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("top run=.", output)
+                    self.assertEqual("tagged run=." in output, mode == "--race", output)
+                    self.assertEqual("pass run=." in output, "./pass" in patterns, output)
+                    for excluded in ("middle", "user", "fail"):
+                        self.assertNotIn(excluded + " run=.", output)
 
     def test_changed_since_race_includes_race_tag_only_test_importer(self):
         race_user = self.module / "raceuser"

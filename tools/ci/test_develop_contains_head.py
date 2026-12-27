@@ -11,6 +11,48 @@ check.RETRY_SECONDS = 0
 
 
 class DecideTest(unittest.TestCase):
+    def test_skip_only_unchanged_latest_status(self):
+        head = 'a' * 40
+        current = dict(context=check.CONTEXT, state='success', description='PR into develop')
+        for status, writes in [(current, 0), (dict(current, state='failure'), 1),
+                               (dict(current, description='older'), 1), (dict(current, context='other'), 1)]:
+            pages = [{'statuses': []}, {'statuses': [status]}]
+            with self.subTest(status=status), patch.object(check, 'gh', return_value=pages) as api:
+                check.post('owner/repo', head, 'success', 'PR into develop')
+                self.assertEqual(api.call_args_list[0].args, ('--paginate', '--slurp', f'repos/owner/repo/commits/{head}/status?per_page=100'))
+                self.assertEqual(sum('POST' in call.args for call in api.call_args_list), writes)
+
+    def test_repeat_scan_skips_only_unchanged_verdict(self):
+        head = "a" * 40
+        latest, writes = {}, []
+
+        def api(*args, **options):
+            if args[0] == "--paginate":
+                return [{"statuses": list(latest.values())}]
+            self.assertEqual(args[:3], ("-X", "POST", f"repos/owner/repo/statuses/{head}"))
+            fields = dict(arg.split("=", 1) for arg in args[4::2])
+            latest[fields["context"]] = fields
+            writes.append(fields["state"])
+
+        with patch.object(check, "gh", side_effect=api):
+            for state in ("failure", "failure", "success", "success", "failure"):
+                check.post("owner/repo", head, state, "same" * 40)
+            check.post("owner/repo", head, "failure", "same" * 40, deduplicate=False)
+        self.assertEqual(writes, ["failure", "success", "failure", "failure"])
+
+    def test_status_read_failure_does_not_prevent_a_correction(self):
+        with patch.object(check, 'gh', side_effect=[OSError(), None]) as api:
+            check.post('owner/repo', 'a' * 40, 'failure', 'could not verify')
+            self.assertIn('POST', api.call_args.args)
+
+    def test_invalidation_never_spends_its_budget_reading_the_old_status(self):
+        for state, options in [('pending', {}), ('failure', {'timeout': 2})]:
+            with self.subTest(state=state), patch.object(check, 'gh') as api:
+                check.post('owner/repo', 'a' * 40, state, 'rechecking', **options)
+                api.assert_called_once()
+                self.assertIn('POST', api.call_args.args)
+                self.assertEqual(api.call_args.kwargs, options)
+
     def test_pr_into_develop_passes_without_compare(self):
         self.assertEqual(check.decide('develop', None)[0], 'success')
 
@@ -59,7 +101,7 @@ class SharedHeadStatusTest(unittest.TestCase):
         self.lacks = {"status": "diverged", "behind_by": 1, "base_commit": {"sha": self.HEAD},
                       "merge_base_commit": {"sha": "b" * 40}}
 
-    def evaluate(self, pages, compare, selected=None, confirmed=None, final_develop=None):
+    def evaluate(self, pages, compare, selected=None, confirmed=None, final_develop=None, pending=False):
         inventory_calls = 0
         pin_calls = 0
         def provider(*args):
@@ -85,15 +127,19 @@ class SharedHeadStatusTest(unittest.TestCase):
             argv += ["--pull", str(selected)]
         with patch.object(check, "gh", side_effect=provider) as read, patch.object(check, "post") as post:
             code = check.main(argv)
-            post.assert_called_once()
+            if pending:
+                self.assertEqual(post.call_count, 2)
+                self.assertEqual(post.call_args_list[0].args[:3], (self.REPO, self.HEAD, "pending"))
+            else:
+                post.assert_called_once()
             self.assertEqual(post.call_args.args[:2], (self.REPO, self.HEAD))
             return code, post.call_args.args[2], read.call_count
 
-    def test_mixed_requirements_post_once_independent_of_order_or_selection(self):
+    def test_mixed_requirements_post_one_final_verdict_independent_of_order_or_selection(self):
         for pages in ([[self.main, self.develop]], [[self.develop], [self.main]]):
             for selected in (None, 1, 2):
-                self.assertEqual(self.evaluate(pages, self.lacks, selected)[:2], (0, "failure"))
-                self.assertEqual(self.evaluate(pages, self.contains, selected)[:2], (0, "success"))
+                self.assertEqual(self.evaluate(pages, self.lacks, selected, pending=selected is not None)[:2], (0, "failure"))
+                self.assertEqual(self.evaluate(pages, self.contains, selected, pending=selected is not None)[:2], (0, "success"))
 
     def test_only_develop_requires_no_compare(self):
         self.assertEqual(self.evaluate([[self.develop]], None), (0, "success", 2))
@@ -126,6 +172,8 @@ class SharedHeadStatusTest(unittest.TestCase):
 
         def provider(*args):
             if args[0] == "--paginate":
+                if args[-1].endswith("/status?per_page=100"):
+                    return [{"statuses": []}]
                 return pages
             if args[0].endswith("/git/ref/heads/develop"):
                 return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": self.DEVELOP}}
@@ -177,6 +225,113 @@ class TriggerCustodyTest(unittest.TestCase):
         with patch.object(check, "gh", side_effect=provider), patch.object(check, "post") as post:
             result = check.main(["--repository", self.REPO, *argv])
             return result, [call.args[:3] for call in post.call_args_list]
+
+    def test_develop_only_trigger_skips_unchanged_success(self):
+        trigger = self.pull(base="develop")
+        def provider(*args, **options):
+            if args[0].endswith("/pulls/2"):
+                return trigger
+            if args[-1].endswith("/status?per_page=100"):
+                return [{"statuses": [{"context": check.CONTEXT, "state": "success",
+                                       "description": "PR into develop"}]}]
+            if args[0] == "--paginate":
+                return [[trigger]]
+            self.fail(f"unexpected provider call {args}")
+
+        with patch.object(check, "gh", side_effect=provider):
+            result = check.main(["--repository", self.REPO, "--trigger-head", self.HEAD,
+                                 "--trigger-pull", "2"])
+        self.assertEqual(result, 0)
+
+    def test_retargeted_head_is_pending_before_slow_checks_and_checked_first(self):
+        trigger = self.pull(head=self.NEW_HEAD)
+        earlier = self.pull(number=1, base="develop")
+        events = []
+
+        def provider(*args):
+            if args[0].endswith("/pulls/2"):
+                return trigger
+            if args[0] == "--paginate":
+                return [[earlier, trigger]]
+            if args[0].endswith("/git/ref/heads/develop"):
+                events.append("pin")
+                return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": "c" * 40}}
+            if "/compare/" in args[0]:
+                return {"status": "behind", "behind_by": 1, "base_commit": {"sha": self.NEW_HEAD}}
+            self.fail(f"unexpected provider call {args}")
+
+        def record(repo, head, state, description, *, deduplicate=True):
+            if state != "pending":
+                self.assertEqual(deduplicate, head != self.NEW_HEAD)
+            events.append((head, state))
+
+        with patch.object(check, "gh", side_effect=provider), patch.object(check, "post", side_effect=record):
+            result = check.main(["--repository", self.REPO, "--trigger-head", self.NEW_HEAD, "--trigger-pull", "2"])
+        self.assertEqual(result, 0)
+        self.assertEqual(events, [(self.NEW_HEAD, "pending"), "pin", (self.NEW_HEAD, "failure"),
+                                  (self.HEAD, "success")])
+
+        # Explicit selection must also replace the old success before pinning
+        # develop, even if the final write fails after the comparison.
+        events.clear()
+
+        def fail_final(*args, **kwargs):
+            record(*args, **kwargs)
+            if args[2] == "failure":
+                raise OSError("status unavailable")
+
+        with patch.object(check, "gh", side_effect=provider), patch.object(check, "post", side_effect=fail_final):
+            result = check.main(["--repository", self.REPO, "--pull", "2"])
+        self.assertEqual(result, 1)
+        self.assertEqual(events, [(self.NEW_HEAD, "pending"), "pin", (self.NEW_HEAD, "failure")])
+
+    def test_slow_scan_reserves_failure_writes_for_all_remaining_heads(self):
+        pulls = [self.pull(number=i + 1, head=str(i) * 40) for i in range(9)]
+        now = 0
+        posts = []
+        reads = 0
+
+        def provider(*args, timeout=45):
+            nonlocal now, reads
+            if args[0] == "--paginate":
+                return [pulls]
+            if args[0].endswith("/git/ref/heads/develop"):
+                reads += 1
+                now += timeout
+                raise OSError("slow read")
+            if args[:2] == ("-X", "POST"):
+                posts.append((args[2].rsplit("/", 1)[1], args[4]))
+                now += timeout
+                raise OSError("slow status endpoint")
+            self.fail(f"unexpected provider call {args}")
+
+        with patch.object(check.time, "monotonic", side_effect=lambda: now), patch.object(check, "gh", side_effect=provider):
+            result = check.main(["--repository", self.REPO])
+        self.assertEqual(result, 1)
+        self.assertLess(now, 600)
+        self.assertLess(reads, len(pulls))
+        self.assertEqual(posts, [(pull["head"]["sha"], "state=failure") for pull in pulls])
+
+    def test_expiry_during_confirmation_fails_current_and_unchecked_heads_only(self):
+        pulls = [self.pull(number=i + 1, head=str(i) * 40, base="develop") for i in range(3)]
+        now = 0
+        inventories = 0
+
+        def provider(*args):
+            nonlocal inventories, now
+            self.assertEqual(args[0], "--paginate")
+            inventories += 1
+            if inventories == 3:  # rechecking the second head
+                now = 400
+            return [pulls]
+
+        with (patch.object(check.time, "monotonic", side_effect=lambda: now),
+              patch.object(check, "gh", side_effect=provider), patch.object(check, "post") as post):
+            result = check.main(["--repository", self.REPO])
+        self.assertEqual(result, 1)
+        self.assertEqual(inventories, 3)
+        self.assertEqual([call.args[1:3] for call in post.call_args_list],
+                         [("0" * 40, "success"), ("1" * 40, "failure"), ("2" * 40, "failure")])
 
     def test_close_event_rechecks_open_sibling_on_same_head(self):
         result, posts = self.run_scan(
