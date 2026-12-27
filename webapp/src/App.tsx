@@ -91,7 +91,7 @@ import { ChangesPage } from './changes-page';
 import { SearchPage } from './search-page';
 import { PresentationContext, usePresentation, useProjectHeading } from './presentation-context';
 import { isCurrentProjectView, refreshOwnedMetadataView, refreshSessionProjectQueries } from './project-metadata';
-import { startMetadataAttempt } from './metadata-recovery';
+import { refreshRepositoryName, startMetadataAttempt } from './metadata-recovery';
 import {
   ReviewFragmentNavigation,
   isReviewQueueFragment,
@@ -345,6 +345,7 @@ function PrivateApp() {
   const [checked, setChecked] = useState<string>();
   const signedOut = useRef(false);
   const [appearance, setAppearance] = useState<Presentation>();
+  const [repositoryMetadata, setRepositoryMetadata] = useState<{ lifetime: AbortController; repository: string }>();
   const appearanceAcceptor = useRef<ReturnType<typeof createAppearanceAcceptor> | null>(null);
   const [metadataStatus, setMetadataStatus] = useState<LiveStatus>('connecting');
   const [refreshingSession, setRefreshingSession] = useState<Session | null>(null);
@@ -905,6 +906,14 @@ function PrivateApp() {
       lifetime: projectLifetime.signal,
       current: valid,
       retry: metadataAttempt > 0,
+      refreshProject: (signal, selected) =>
+        refreshRepositoryName(api, session.project, signal, selected, (repository) =>
+          setRepositoryMetadata((previous) =>
+            previous?.lifetime === projectLifetime && previous.repository === repository
+              ? previous
+              : { lifetime: projectLifetime, repository },
+          ),
+        ),
       refresh: (page, signal) => refreshOwnedMetadataView(queryClient, view, page, signal),
       appearance: acceptAppearance,
       status: setMetadataStatus,
@@ -1116,6 +1125,11 @@ function PrivateApp() {
           <Workspace
             key={session.nonce}
             session={session}
+            repository={
+              repositoryMetadata?.lifetime === session.projectController
+                ? repositoryMetadata.repository
+                : session.project.repository
+            }
             metadataStatus={metadataStatus}
             reconnectProjectUpdates={reconnectProjectUpdates}
             fail={(error) => {
@@ -1585,11 +1599,13 @@ export function ProjectUpdateNotice({ status, reconnect }: { status: LiveStatus;
 
 export function Workspace({
   session,
+  repository = session.project.repository,
   metadataStatus,
   reconnectProjectUpdates,
   fail,
 }: {
   session: Session;
+  repository?: string;
   metadataStatus: LiveStatus;
   reconnectProjectUpdates(): void;
   fail(error: unknown): void;
@@ -1637,13 +1653,16 @@ export function Workspace({
   useEffect(() => {
     forwardTerminalHealthFailure(health.error, session.controller.signal, onFailure);
   }, [health.error, session.controller, onFailure]);
-  const value = useMemo(() => ({ session, key, home, fail: onFailure }), [session, key, home, onFailure]);
+  const value = useMemo(
+    () => ({ session, key, home, repository, fail: onFailure }),
+    [session, key, home, repository, onFailure],
+  );
   const projectName = presentation?.name ?? session.project.name;
   const hero = (
     <DeliveryHero>
       <ProjectIdentityHero
         name={projectName}
-        repository={session.project.repository}
+        repository={repository}
         category={presentation?.headings.hero_eyebrow}
         introduction={presentation?.headings.hero_description}
         publicHref={session.project.published ? `${home}/project?view=public` : undefined}

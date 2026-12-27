@@ -28,6 +28,7 @@ export type WorkspaceValue = {
   session: Session;
   key: readonly string[];
   home: string;
+  repository?: string;
   fail(error: unknown): void;
 };
 export const WorkspaceContext = createContext<WorkspaceValue | null>(null);
