@@ -188,3 +188,72 @@ func TestWholeReplyCommittedContentLengthWriteErrors(t *testing.T) {
 		})
 	}
 }
+
+// An explicit transfer coding controls framing; nil/empty declarations,
+// like an absent declaration, do not inhibit net/http's automatic length.
+func TestWholeReplyCommittedTransferEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		present  bool
+		values   []string
+		length   int64
+		encoding string
+	}{
+		{"absent", false, nil, 4, ""},
+		{"nil", true, nil, 4, ""},
+		{"empty", true, []string{}, 4, ""},
+		{"blank", true, []string{""}, 4, ""},
+		{"identity", true, []string{"identity"}, -1, ""},
+		{"chunked", true, []string{"chunked"}, -1, "chunked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				if tc.present {
+					w.Header()["Transfer-Encoding"] = tc.values
+				}
+				w.WriteHeader(http.StatusOK)
+				// Only the coding committed with the status counts.
+				if tc.length < 0 {
+					w.Header().Del("Transfer-Encoding")
+				} else {
+					w.Header().Set("Transfer-Encoding", "identity")
+				}
+				_, _ = io.WriteString(w, "body")
+			})
+			for _, buffered := range []bool{false, true} {
+				t.Run(fmt.Sprintf("buffered=%v", buffered), func(t *testing.T) {
+					var serve http.Handler = handler
+					if buffered {
+						serve = wholeReplies(serve)
+					}
+					srv := httptest.NewServer(serve)
+					defer srv.Close()
+					res, err := srv.Client().Post(srv.URL, "application/json", strings.NewReader("{}"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer res.Body.Close()
+					body, err := io.ReadAll(res.Body)
+					if err != nil || string(body) != "body" || res.StatusCode != http.StatusOK ||
+						res.ContentLength != tc.length || strings.Join(res.TransferEncoding, ",") != tc.encoding {
+						t.Fatalf("wire body=%q status=%d length=%d encoding=%v err=%v; want length=%d encoding=%q",
+							body, res.StatusCode, res.ContentLength, res.TransferEncoding, err, tc.length, tc.encoding)
+					}
+				})
+			}
+			// Prove the buffered handoff itself does not create a conflicting
+			// Content-Length, even if net/http would suppress that conflict.
+			synctest.Test(t, func(t *testing.T) {
+				underlying := newObservedWholeReply()
+				wholeReplies(handler).ServeHTTP(underlying, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{}")))
+				res := underlying.Result()
+				defer res.Body.Close()
+				if underlying.headers != 1 || underlying.flushes != 0 || len(underlying.writes) != 1 ||
+					res.ContentLength != tc.length {
+					t.Errorf("buffered Content-Length=%d want=%d, headers=%v", res.ContentLength, tc.length, res.Header)
+				}
+			})
+		})
+	}
+}

@@ -147,7 +147,9 @@ func (w *wholeReply) end(finished bool) {
 	}
 	if finished && !w.streaming {
 		w.start(http.StatusOK)
-		if len(w.data) > 0 && w.sent.Get("Content-Length") == "" {
+		// Explicit Content-Length (even empty) or committed Transfer-Encoding
+		// leaves native framing in control.
+		if _, hasLength := w.sent["Content-Length"]; len(w.data) > 0 && !hasLength && w.sent.Get("Transfer-Encoding") == "" {
 			w.sent.Set("Content-Length", strconv.Itoa(len(w.data)))
 		}
 		_ = w.send()
