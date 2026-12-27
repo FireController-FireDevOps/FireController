@@ -3,11 +3,15 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -255,5 +259,36 @@ func TestWholeReplyCommittedTransferEncoding(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Observe the actual handoff to the underlying writer, not TCP segmentation.
+type observedWholeReply struct {
+	*httptest.ResponseRecorder
+	headers int
+	writes  []string
+	flushes int
+	flushed chan struct{}
+}
+
+func newObservedWholeReply() *observedWholeReply {
+	return &observedWholeReply{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan struct{})}
+}
+
+func (w *observedWholeReply) WriteHeader(status int) {
+	w.headers++
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func (w *observedWholeReply) Write(data []byte) (int, error) {
+	w.writes = append(w.writes, string(data))
+	return w.ResponseRecorder.Write(data)
+}
+
+func (w *observedWholeReply) Flush() {
+	w.ResponseRecorder.Flush()
+	w.flushes++
+	if w.flushes == 1 {
+		close(w.flushed)
 	}
 }

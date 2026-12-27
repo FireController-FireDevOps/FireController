@@ -73,7 +73,7 @@ func TestHandoverExpiredHoldRespondsBeforeIncompleteUpload(t *testing.T) {
 	gate := newHandoverGate(30 * time.Millisecond)
 	gate.budget = 200 * time.Millisecond
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHandoverServer(t.Context(), gate)
+	server.Config = newHTTPServer(t.Context(), gate)
 	server.Start()
 	defer server.Close()
 
