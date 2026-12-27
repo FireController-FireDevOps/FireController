@@ -338,11 +338,33 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		return notices
 	}
 	e := r.Episode
+	isFinish := func(ask Ask) bool {
+		return e.Finish != nil && ask.ChatKind == e.Finish.Kind && ask.ChatID == e.Finish.Target
+	}
+	// The episode retains its original finish recipient for recovery, but
+	// the unanswered request is only applicable to that exact biggest chat.
+	// Hold stale requests without losing their IDs for late answers.
+	var biggest *Chat
+	if len(r.Reading.Users) > 0 {
+		biggest = chatOf(r.Reading.Users[0], chats)
+	}
+	finishStillBiggest := e.Finish != nil && biggest != nil &&
+		biggest.WorkerID == e.Finish.WorkerID && biggest.Kind == e.Finish.Kind && biggest.Target == e.Finish.Target
+	if e.Finish != nil && !finishStillBiggest {
+		r.Pending = slices.DeleteFunc(r.Pending, func(ask Ask) bool {
+			if !isFinish(ask) {
+				return false
+			}
+			e.Suppressed = append(e.Suppressed, ask)
+			return true
+		})
+	}
 	if steps && level != OK && len(e.Suppressed) > 0 {
 		// Only a new pressure reading can resume unanswered pressure asks.
-		// The stronger finish request requires Worse, not merely Tight.
+		// The stronger finish request requires Worse and its original chat
+		// to be the biggest user again.
 		e.Suppressed = slices.DeleteFunc(e.Suppressed, func(ask Ask) bool {
-			if level != Worse && e.Finish != nil && ask.ChatKind == e.Finish.Kind && ask.ChatID == e.Finish.Target {
+			if isFinish(ask) && (level != Worse || !finishStillBiggest) {
 				return false
 			}
 			r.Pending = append(r.Pending, ask)
