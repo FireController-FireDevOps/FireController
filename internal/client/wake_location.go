@@ -316,7 +316,7 @@ func (c *Client) StreamHostWake(ctx context.Context, host, cursor string, delive
 			return invalidResponse()
 		}
 		for _, item := range p.Items {
-			if !c.validHostWakeClaim(host, item.HostWakeClaim) || item.Sequence <= sequence || item.Sequence <= item.ClaimGeneration || item.EventType != "message.sent" && item.EventType != "job.ready" || !validHostWakeJobIdentity(item) {
+			if !c.validHostWakeClaim(host, item.HostWakeClaim) || item.Sequence <= sequence || item.Sequence <= item.ClaimGeneration || !validHostWakeJobIdentity(item) {
 				return invalidResponse()
 			}
 			sequence = item.Sequence
