@@ -362,9 +362,35 @@ class MachineLockTest(unittest.TestCase):
             "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
             "print('work-ready', flush=True); time.sleep(20)"
         )
-        proc = self.run_tool("run", "--", sys.executable, "-c", workload)
+        # Hold the real stop path between TERM and KILL. Waiting for pipe
+        # EOF first would miss an unlock that happened during cleanup.
+        holder = """
+import select, signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+send = machine_lock._signal_owned_group
+def gated(child, signum, **kwargs):
+    send(child, signum, **kwargs)
+    if signum == signal.SIGTERM and child.args[-1] == sys.argv[2]:
+        print(child.pid, flush=True)
+        select.select([sys.stdin], [], [], 10)
+machine_lock._signal_owned_group = gated
+sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", sys.argv[2]]))
+"""
+        proc = subprocess.Popen([sys.executable, "-c", holder, str(TOOL.parent), workload],
+                                env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_tool, proc)
         self.assertEqual(self.read_notice(proc.stdout, "owned workload readiness"), b"work-ready")
         exit_now.touch()
+        pid = int(self.read_notice(proc.stdout, "workload termination"))
+        try:
+            os.kill(pid, 0)
+            with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"], "a+") as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            proc.stdin.close()
+            proc.stdin = None
         # communicate also requires the owned workload to close its output
         # pipe; a mere early exit of the holder does not satisfy this test.
         _, err = proc.communicate(timeout=9)

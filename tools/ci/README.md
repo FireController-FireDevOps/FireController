@@ -26,6 +26,10 @@ Local `make check`, `make test`, build and smoke entry points retain their exist
 
 The [CI scheduling contract](scheduling.md) owns this workflow's job inventory and per-PR and per-branch supersession.
 
+The predeploy split compares parsed declarations in the files Go selects
+for each build. When the same name selects different implementations, both
+builds run that name, even if that repeats a shared test.
+
 ## Full qualification after a stack topology change
 
 A PR moving to the front must synchronize its head, then pass full CI on the exact protected comparison. An earlier stacked check or a rerun of the old event never qualifies the new comparison.
@@ -53,7 +57,7 @@ The machine lock, supervised Go runner modes and source-failure wrapper start ow
 `make ci-selection-check` runs `test-coverage.py` once. Each directory in
 `SUITES` runs in a fresh interpreter. Deployment tests keep the symlinked
 temporary directory. A successful run must account for every tracked
-`test_*.py` by a test started from that file or a reason in
+`test_*.py` by a completed, non-skipped test from that file or a reason in
 `test-coverage-skips.txt`. Remove obsolete skips. The workflow checks the
 step output separately so a skipped Make recipe cannot count as a pass.
 

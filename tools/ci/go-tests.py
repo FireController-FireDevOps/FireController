@@ -164,27 +164,34 @@ def invocations(units, skip, package_skip=None):
 
 
 def active_tests(go, packages, race=False):
-    """Test names in the Go build-selected internal and external test files."""
+    """Map each runnable name to the files declaring it in this build."""
     if not packages:
         return {}
     output = subprocess.run([go, "list", *(["-race"] if race else []), "-json", *packages],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     decoder = json.JSONDecoder()
-    names = {}
+    files = {}
     position = 0
     while (remaining := NONSPACE.search(output, position)) is not None:
         record, position = decoder.raw_decode(output, remaining.start())
         package = record["ImportPath"]
-        if package not in packages or package in names:
+        if package not in packages or package in files:
             raise ValueError("invalid or duplicate Go test inventory")
-        directory = Path(record["Dir"])
-        active = set()
-        for filename in (record.get("TestGoFiles") or []) + (record.get("XTestGoFiles") or []):
-            active.update(DECLARED.findall((directory / filename).read_text(encoding="utf-8")))
-        active.discard("TestMain")
-        names[package] = active
-    if set(names) != set(packages):
+        filenames = (record.get("TestGoFiles") or []) + (record.get("XTestGoFiles") or [])
+        files[package] = [str(Path(record["Dir"]) / name) for name in filenames]
+    if set(files) != set(packages):
         raise ValueError("incomplete Go test inventory")
+    # Unlike sharding estimates, these names can exclude a test entirely.
+    # Parse declarations instead of guessing from text in fixtures or comments.
+    helper = Path(__file__).resolve().with_name("go-test-inventory.go")
+    paths = [path for group in files.values() for path in group]
+    parsed = json.loads(subprocess.run([go, "run", str(helper)], cwd=ROOT, check=True,
+                                       input=json.dumps(paths), stdout=subprocess.PIPE, text=True).stdout)
+    names = {package: {} for package in packages}
+    for package, paths in files.items():
+        for path in paths:
+            for name in parsed[path]:
+                names[package].setdefault(name, set()).add(path)
     return names
 
 
@@ -196,22 +203,25 @@ def predeploy_split(packages, durations, changed, slow, race, plain_tests, race_
     Unchanged packages run whole in the plain run only.
     """
     changed = set(changed)
-    plain_names = {}
+    plain_names, race_skips = {}, {}
     for p in changed:
-        plain = plain_tests.get(p, set())
-        instrumented = race_tests.get(p, set())
+        plain = plain_tests.get(p, {})
+        instrumented = race_tests.get(p, {})
         recorded = durations.get(p, {}).get("tests", {})
-        plain_names[p] = (plain - instrumented) | {n for n in plain & instrumented if recorded.get(n, 0) >= slow and n in recorded}
+        # -run and -skip operate on names. If their declarations differ,
+        # select the name in both modes so neither implementation is lost.
+        shared = {n for n in plain if plain[n] == instrumented.get(n)}
+        race_skips[p] = {n for n in shared if n in recorded and recorded[n] >= slow}
+        plain_names[p] = (plain.keys() - shared) | race_skips[p]
     if race:
         selected = [p for p in packages if p in changed]
         adjusted = dict(durations)
         for p in selected:
             if p in durations:
                 record = durations[p]
-                tests = {n: s for n, s in record["tests"].items() if n in race_tests[p] and n not in plain_names[p]}
+                tests = {n: s for n, s in record["tests"].items() if n in race_tests[p] and n not in race_skips[p]}
                 adjusted[p] = {"seconds": max(0.0, record["seconds"] - sum(s for n, s in record["tests"].items() if n not in tests)), "tests": tests}
-        skips = {p: sorted(plain_names[p] & race_tests.get(p, set())) for p in changed}
-        return selected, adjusted, {p: names for p, names in skips.items() if names}, []
+        return selected, adjusted, {p: sorted(names) for p, names in race_skips.items() if names}, []
     selected = [p for p in packages if p not in changed]
     units = [{"package": p, "test": n, "seconds": durations.get(p, {}).get("tests", {}).get(n, UNKNOWN_TESTS_SECONDS)}
              for p in packages if p in changed for n in sorted(plain_names[p])]
@@ -707,7 +717,7 @@ def main():
         race_tests = active_tests(go, [p for p in race_packages if p in changed], race=True)
         packages, durations, package_skip, extra_units = predeploy_split(packages, durations, changed, args.slow_seconds, args.race, plain_tests, race_tests)
         if args.race:
-            declared = race_tests.__getitem__
+            declared = lambda p: set(race_tests[p])
         if not packages and not extra_units:
             print("No Go tests for this half of check-predeploy")
             return 0
