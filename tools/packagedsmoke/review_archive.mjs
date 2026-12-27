@@ -97,6 +97,7 @@ try {
     await rounds.waitFor(); await attempts.waitFor();
     await expect(page.locator('.review-detail-overview .review-diff')).toHaveText('Based on main, 0 files, +0 / −0 lines');
     await expect(page.locator('.review-detail-overview .review-state-draft')).toHaveText('Draft');
+    need(!archives.some(item => item.name === name && item.feed === 'attempts'));
     await attempts.locator('summary').click();
     await expect.poll(() => rounds.locator('.review-history-row').count()).toBe(25);
     await expect.poll(() => attempts.locator('li').count()).toBe(20);

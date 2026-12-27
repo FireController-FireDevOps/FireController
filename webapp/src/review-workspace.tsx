@@ -1811,11 +1811,24 @@ export function ReviewAttempts({
   sourceRetries?: ReviewSourceRetry[];
 }) {
   const { session } = useWorkspace();
-  const archive = useReviewArchive<ReviewAttemptItem>('attempts', number, snapshot, latestExpected);
-  const expected = archive.expected;
+  const [open, setOpen] = useState(false);
+  const archive = useReviewArchive<ReviewAttemptItem>(
+    'attempts',
+    number,
+    snapshot,
+    latestExpected,
+    undefined,
+    pageSize,
+    undefined,
+    false,
+    open,
+  );
+  // A closed archive can still hold its previous snapshot. The badge
+  // always belongs to the PR currently displayed.
+  const expected = open ? archive.expected : latestExpected;
   return (
     <section className="panel review-attempts" aria-label={`PR #${number} attempts`}>
-      <details className="fold">
+      <details className="fold" onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary>Attempts ({expected})</summary>
         {!!archive.error && (
           <ReadState error={archive.error} loading={false} empty={false}>
@@ -1823,7 +1836,7 @@ export function ReviewAttempts({
           </ReadState>
         )}
         {archive.loading ? (
-          <PageSkeleton rows={2} label="Loading retained attempts" />
+          open && <PageSkeleton rows={2} label="Loading retained attempts" />
         ) : archive.items.length === 0 ? (
           <p className="empty-line">{expected === 0 ? 'No attempts recorded.' : 'No attempts loaded.'}</p>
         ) : (
