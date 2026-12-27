@@ -1385,7 +1385,7 @@ try {
     }
   };
   await page.route(archivePattern,ownArchiveResponse);
-  const attemptArchiveResponse = page.waitForResponse(response => response.request().method()==='GET' && new URL(response.url()).pathname===attemptPath && archivePattern(new URL(response.url()))).then(response => ({status:response.status(),url:response.url()}));
+  const attemptsPanel = page.getByRole('region',{name:'PR #32 attempts',exact:true});
   // The detail view has its own bounded chronological history page, distinct from
   // the width-sized overview. Opening it does not fetch finding bodies.
   const roundArchiveResponse = page.waitForResponse(response => {
@@ -1395,7 +1395,12 @@ try {
   let attemptArchive,roundArchive;
   try{
     await detailLink.click();
-    const attemptResponse=await attemptArchiveResponse,roundResponse=await roundArchiveResponse;
+    const roundResponse=await roundArchiveResponse;
+    await expect(attemptsPanel.locator('summary')).toHaveText('Attempts (3)');
+    need(reviewAttemptReads === reasonReadBoundary.attempts);
+    const attemptArchiveResponse = page.waitForResponse(response => response.request().method()==='GET' && new URL(response.url()).pathname===attemptPath && archivePattern(new URL(response.url()))).then(response => ({status:response.status(),url:response.url()}));
+    await attemptsPanel.locator('summary').click();
+    const attemptResponse=await attemptArchiveResponse;
     attemptArchive=archiveBodies.get(attemptResponse.url);
     roundArchive=archiveBodies.get(roundResponse.url.href);
     need(archiveBodies.size===2 && attemptArchive.status===attemptResponse.status && roundArchive.status===roundResponse.status);
@@ -1407,9 +1412,6 @@ try {
   const retainedAttempts = attemptArchive.body;
   need(retainedAttempts.items.length === 3 && retainedAttempts.items.some(item=>item.source_attempt_id===uncertainAttempt.source_attempt_id && item.state==='uncertain' && item.reason===reasonCode));
   checkpoint = 'attempt-reason-expanded';
-  const attemptsPanel = page.getByRole('region',{name:'PR #32 attempts',exact:true});
-  await expect(attemptsPanel.locator('summary')).toHaveText('Attempts (3)');
-  await attemptsPanel.locator('summary').click();
   await expect(attemptsPanel.getByText('Reason',{exact:true})).toHaveCount(2);
   await expect(attemptsPanel.getByTitle(reasonCode,{exact:true})).toBeVisible();
   await expect(attemptsPanel.getByTitle(reasonCode,{exact:true})).toHaveText(reasonText);
