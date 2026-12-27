@@ -72,9 +72,14 @@ def record(commit):
             temporary.unlink(missing_ok=True)
 
 
+def checkout_env():
+    # Hooks and other Git callers may point at a different index or checkout.
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def clean_head():
     def git(*args):
-        return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["git", *args], env=checkout_env(), check=True, capture_output=True, text=True).stdout.strip()
 
     if git("status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("batch gate: tracked changes or untracked files exist; commit or remove them first, so the gate covers one exact commit")
@@ -159,7 +164,7 @@ def main(argv):
     # Run top-level targets with the committed recipes. Ambient makefiles
     # or options can substitute recipes or suppress their failures even if
     # the caller did not request an explicit dry run or ignore-errors mode.
-    env = os.environ.copy()
+    env = checkout_env()
     for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
         env.pop(name, None)
     for target in LOCAL_TARGETS if argv else ():

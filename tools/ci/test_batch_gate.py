@@ -66,6 +66,19 @@ class BatchGateTest(unittest.TestCase):
         self.assertEqual(self.gate(lambda _: (True, ""))[0], 0)
         self.assertEqual(self.passed(), [second, first])
 
+    def test_gate_and_local_recipes_use_current_checkout(self):
+        self.commit('check-predeploy build browser-smoke:\n\t@test -z "$$GIT_DIR$$GIT_WORK_TREE$$GIT_INDEX_FILE"\n', 'Makefile')
+        other = self.repo.parent / 'other'
+        self.git('clone', '-q', '.', str(other))
+        self.env.update(GIT_DIR=str(other / '.git'), GIT_WORK_TREE=str(other),
+                        GIT_INDEX_FILE=str(other / '.git/index'))
+        (self.repo / 'file').write_text('edited')
+        with self.assertRaisesRegex(SystemExit, 'tracked changes'):
+            self.gate(lambda _: (True, ''))
+        self.assertEqual(self.passed(), [])
+        (self.repo / 'file').write_text('first')
+        self.assertEqual(self.gate(None, '--local')[0], 0)
+
     def test_untracked_files_refuse_hosted_and_local_receipts(self):
         self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
         (self.repo / "new-source.go").write_text("package fixture")

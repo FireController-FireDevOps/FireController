@@ -288,11 +288,12 @@ def make_condition(line: str, goals: frozenset[str]) -> bool | None:
     return equal if match.group(1) == 'ifeq' else not equal
 
 
-def make_recipes(text: str, goals: frozenset[str]) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+def make_recipes(text: str, goals: frozenset[str], existing: set[str]) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
     dependencies: dict[str, set[str]] = {}
     recipes: dict[str, list[str]] = {}
     variables: dict[str, str] = {}
     defined: set[str] = set()
+    phony: set[str] = set()
     current: list[str] = []
     started_recipe = False
     conditions: list[tuple[bool, bool, bool]] = []
@@ -343,7 +344,9 @@ def make_recipes(text: str, goals: frozenset[str]) -> tuple[dict[str, set[str]],
         variable = MAKE_VAR.fullmatch(line)
         if variable:
             name, operator, value = variable.groups()
-            if name == 'MAKECMDGOALS':
+            # These affect how Make invokes recipes, even if never referenced.
+            if name in ('MAKECMDGOALS', 'SHELL', 'MAKE', 'MAKEFLAGS', 'GNUMAKEFLAGS',
+                        'MAKEFILES', 'MAKEOVERRIDES', 'MFLAGS', 'PATH', 'VPATH', 'BASH_ENV', 'ENV'):
                 return {}, {}
             # Conditional assignment tests whether a variable was defined,
             # even if its value is empty or unsupported. Simply expanded
@@ -374,9 +377,7 @@ def make_recipes(text: str, goals: frozenset[str]) -> tuple[dict[str, set[str]],
         target_names = targets.split()
         if any(not GOAL.fullmatch(target) for target in target_names):
             return {}, {}
-        if target_names == ['.PHONY']:
-            continue
-        if any(target.startswith('.') for target in target_names):
+        if target_names != ['.PHONY'] and any(target.startswith('.') for target in target_names):
             return {}, {}
         current = target_names
         prereqs, sep, inline = prereqs.partition(';')
@@ -388,15 +389,23 @@ def make_recipes(text: str, goals: frozenset[str]) -> tuple[dict[str, set[str]],
         # entire invocation if any other prerequisite is unsupported.
         if any(not GOAL.fullmatch(prereq) and prereq != '|' for prereq in prereqs.split()):
             return {}, {}
+        if current == ['.PHONY']:
+            phony.update(prereqs.split())
+            current = []
+            continue
         for target in current:
             dependencies.setdefault(target, set()).update(p for p in prereqs.split() if p != '|')
             if sep and inline.strip():
                 recipes[target] = [inline.strip()]
                 started_recipe = True
+    # Make can skip an existing target as up to date. Its prerequisites
+    # still run, and a phony declaration may follow the recipe.
+    for target in existing - phony:
+        recipes.pop(target, None)
     return (dependencies, recipes) if not conditions else ({}, {})
 
 
-def make_coverage_commands(text: str, commands: list[str]) -> list[str]:
+def make_coverage_commands(text: str, commands: list[str], existing: set[str]) -> list[str]:
     """Traverse prerequisites under each invocation; recursive Make starts a new one."""
     pending = {goals for command in commands for goals in make_invocations(command)}
     visited_invocations: set[frozenset[str]] = set()
@@ -406,7 +415,7 @@ def make_coverage_commands(text: str, commands: list[str]) -> list[str]:
         if goals in visited_invocations:
             continue
         visited_invocations.add(goals)
-        dependencies, recipes = make_recipes(text, goals)
+        dependencies, recipes = make_recipes(text, goals, existing)
         targets = set(goals)
         visited_targets = set()
         while targets:
@@ -494,7 +503,8 @@ def python_list_discovery(source: str) -> list[tuple[str, str]]:
 SHELL_COMPOUND = frozenset(('if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until',
                             'do', 'done', 'case', 'esac', 'select', 'function', 'coproc',
                             'exit', 'exec', 'return', 'eval', 'source', '.', 'break', 'continue',
-                            'cd', 'pushd', 'popd', 'builtin', 'command'))
+                            'cd', 'pushd', 'popd', 'builtin', 'command', 'set', 'trap',
+                            'alias', 'unalias', 'shopt', 'enable', 'export', 'unset'))
 MAKE_COMMAND_VARS = ('$(MAKE)', '${MAKE}', '$(CHECK_MACHINE_LOCK)')
 
 
@@ -546,9 +556,10 @@ def shell_segments(command: str) -> list[str]:
                 continue
             while words and ASSIGNMENT.match(words[0]):
                 words.pop(0)
-            # Directory-changing builtins can affect later sequential
-            # commands, not just their own && list. Reject the whole block:
-            # an unknown working directory cannot prove root-relative CI.
+            # Changes to shell state can disable later commands in the
+            # same block. Support only our literal strict-mode preamble.
+            if words == ['set', '-euo', 'pipefail']:
+                continue
             if words and words[0] in SHELL_COMPOUND:
                 unsupported_control = True
         if not unsupported and all(supported_and_predecessor(item) for item in group[:-1]):
@@ -576,6 +587,10 @@ def shell_segments(command: str) -> list[str]:
             # Unquoted compound/grouped syntax and here-documents can contain
             # commands that are not executed at all. Reject the entire block.
             return []
+        elif char in '*?[':
+            # Only quoted or escaped wildcards are literal arguments. Shell
+            # expansion depends on the files present when the workflow runs.
+            unsupported = True
         elif char in '&|':
             group.append(command[start:i])
             if command[i:i + 2] == '&&':
@@ -625,10 +640,12 @@ def discovery_commands(command: str) -> list[tuple[str, str]]:
 def discover_lines(root: Path, files: list[str]) -> list[tuple[str, str]]:
     commands = []
     for path in files:
-        if fnmatch.fnmatch(path, '.github/workflows/*.yml'):
+        workflow = PurePosixPath(path)
+        if workflow.parent == PurePosixPath('.github/workflows') and workflow.suffix in ('.yml', '.yaml'):
             commands.extend(workflow_commands((root / path).read_text(encoding='utf-8')))
     if 'Makefile' in files:
-        commands.extend(make_coverage_commands((root / 'Makefile').read_text(encoding='utf-8'), commands))
+        existing = {path.split('/', 1)[0] for path in files} | {'.', '..', '.git'}
+        commands.extend(make_coverage_commands((root / 'Makefile').read_text(encoding='utf-8'), commands, existing))
     return [pair for command in commands for pair in discovery_commands(command)]
 
 

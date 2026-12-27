@@ -376,51 +376,71 @@ def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None, own
 RETRY_MAX_TESTS = 5
 
 
-def retryable_failed_tests(log, package, code):
-    """Retry only a complete, ordinary failed invocation of this package.
-
-    A named failure followed by a crash, unfinished test or missing package
-    terminal event is not evidence that rerunning those names covers the call.
-    """
-    if code != 1:
-        return []
-    running, finished, failed = set(), set(), set()
+def completed_tests(log, package, expected):
+    """Read exact test outcomes only from a complete ordinary package run."""
+    running, finished = set(), {}
     started, terminal = False, False
     try:
         lines = log.read_text(encoding="utf-8").splitlines()
     except UnicodeError:
-        return []
+        return {}
     for line in lines:
         event = read_event(line)
         if not event or event.get("Package") != package or terminal:
-            return []
+            return {}
         action, test = event.get("Action"), event.get("Test")
         if action == "start" and test is None and not started:
             started = True
         elif not started:
-            return []
+            return {}
         elif action == "run" and isinstance(test, str) and test not in running and test not in finished:
             running.add(test)
         elif action in ("pass", "fail", "skip") and test is not None:
             if not isinstance(test, str) or test not in running:
-                return []
+                return {}
             running.remove(test)
-            finished.add(test)
+            finished[test] = action
             if action == "fail" and "/" not in test:
                 if not NAME.fullmatch(test):
-                    return []
-                failed.add(test)
+                    return {}
         elif action in ("pass", "fail", "skip") and test is None:
-            if action != "fail" or running:
-                return []
+            if action != expected or running:
+                return {}
             terminal = True
         elif action == "output":
             output = event.get("Output", "")
-            if not isinstance(output, str) or re.search(r"(?m)^(?:panic:|fatal error:|WARNING: DATA RACE|runtime:|signal:|exit status [2-9][0-9]*\b)", output):
-                return []
+            if not isinstance(output, str) or re.search(r"(?m)^(?:panic:|fatal error:|WARNING: DATA RACE|runtime:|signal:|exit status (?!1\b)|\*\*\* Test (?:killed|I/O incomplete))", output):
+                return {}
         elif action not in ("pause", "cont", "bench"):
-            return []
-    return sorted(failed) if terminal else []
+            return {}
+    return finished if terminal else {}
+
+
+def retryable_failed_tests(log, package, code):
+    if code != 1:
+        return {}
+    # go test can suppress the exit status after printing test output.
+    # A custom TestMain can fail after m.Run(), indistinguishable in JSON
+    # from a normal named failure. Keep such calls failed without retry.
+    directory = ROOT / package.removeprefix(PREFIX) if package.startswith(PREFIX) else ROOT
+    if any(b"TestMain" in path.read_bytes() for path in directory.glob("*_test.go")):
+        return {}
+    tests = completed_tests(log, package, "fail")
+    groups = {}
+    for name, action in tests.items():
+        if action == "fail":
+            parent = name.partition("/")[0]
+            if tests.get(parent) != "fail":
+                return {}
+            groups.setdefault(parent, set()).add(name)
+    return groups
+
+
+def retry_passed(log, package, required):
+    # A skipped subtest can leave its parent green. Require every original
+    # failure in this group to have a matching pass in the retry.
+    tests = completed_tests(log, package, "pass")
+    return all(tests.get(name) == "pass" for name in required) and "fail" not in tests.values()
 
 
 def failure_text(log):
@@ -731,7 +751,8 @@ class LocalRunOwner:
         self.interrupted = None
 
     def __enter__(self):
-        self.handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+        signals = self.machine_lock.cancellation_signals() if self.machine_lock else (signal.SIGINT, signal.SIGTERM)
+        self.handlers = {sig: signal.getsignal(sig) for sig in signals}
         for sig in self.handlers:
             signal.signal(sig, self.remember)
         return self
@@ -845,7 +866,8 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None, own
         for code, call, log in failed:
             if owner and owner.status() is not None:
                 return owner.status()
-            names = retryable_failed_tests(log, call["package"], code)
+            groups = retryable_failed_tests(log, call["package"], code)
+            names = sorted(groups)
             if not names or len(names) > RETRY_MAX_TESTS:
                 still.append((code, call, log))
                 continue
@@ -859,6 +881,9 @@ def run_logged(go, args, jobs, workers, skip, mode, log_dir, placement=None, own
                 retry_code, seconds, retry_log = run_call(go, retry, args.race, args.timeout, log_dir, next(counter), False, env, owner)
                 if owner and owner.status() is not None:
                     return owner.status()
+                if retry_code == 0 and not retry_passed(retry_log, call["package"], groups[name]):
+                    print(f"retry missing a confirmed pass for {name}", flush=True)
+                    retry_code = 1
                 label = call["package"][len(PREFIX):]
                 print(f"{'flaky' if retry_code == 0 else 'FAIL '} retry {label} {name} {seconds:.0f}s", flush=True)
                 if retry_code == 0:

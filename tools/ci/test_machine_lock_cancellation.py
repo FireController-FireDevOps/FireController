@@ -37,10 +37,23 @@ class MachineLockCancellationTest(unittest.TestCase):
                 queue.control.assert_any_call([event], 0, 0)
 
     def test_cancelled_workload_observes_lock_before_it_exits(self):
+        self.check_cancel(signal.SIGTERM)
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "requires hangup signals")
+    def test_hangup_holds_lock_until_workload_stops(self):
+        self.check_cancel(signal.SIGHUP)
+
+    def check_cancel(self, signum):
         with tempfile.TemporaryDirectory() as tmp:
             env = {k: v for k, v in os.environ.items() if not k.startswith("FIRECONTROLLER_MACHINE_LOCK") and k not in ("CI", "HEAVY_JOB_RUNNER")}
             env["FIRECONTROLLER_MACHINE_LOCK_PATH"] = str(Path(tmp) / "heavy.lock")
             cmd = [sys.executable, str(TOOL)]
+            if signum == getattr(signal, "SIGHUP", None):
+                # A test runner started under nohup inherits SIG_IGN. Model an
+                # ordinary shell here without changing the test runner itself.
+                cmd = [sys.executable, "-c",
+                       "import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execv(sys.executable, sys.argv[1:])",
+                       *cmd]
             workload = """
 import fcntl
 import os
@@ -56,6 +69,7 @@ def stop(_signal, _frame):
     sys.exit(0)
 
 signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGHUP, stop)
 with open(sys.argv[1], "w"):
     pass
 os.read(0, 1)  # Fixture exits on driver EOF even if cancellation regresses.
@@ -73,10 +87,10 @@ os.read(0, 1)  # Fixture exits on driver EOF even if cancellation regresses.
                     while not ready_path.exists() and wrapper.poll() is None and time.monotonic() < deadline:
                         time.sleep(0.01)
                     self.assertTrue(ready_path.exists(), "workload did not start")
-                    wrapper.terminate()
+                    wrapper.send_signal(signum)
                     wrapper.wait(timeout=10)
                     err.seek(0)
-                    self.assertEqual(wrapper.returncode, 128 + signal.SIGTERM, err.read())
+                    self.assertEqual(wrapper.returncode, 128 + signum, err.read())
                     out.seek(0)
                     self.assertEqual(out.read().strip(), "held during cancellation")
                 finally:
