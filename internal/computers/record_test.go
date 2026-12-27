@@ -3,6 +3,7 @@ package computers
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -896,6 +897,39 @@ func TestFinishStepWithoutEligibleBiggestSurvivesInterruption(t *testing.T) {
 					!strings.Contains(ask.Text, "recovered") {
 					t.Fatal("wrong recovery request", ask)
 				}
+			}
+		})
+	}
+}
+
+func TestPendingFinishSuppressedWhenPressureImproves(t *testing.T) {
+	for _, level := range []struct {
+		name   string
+		report Report
+	}{
+		{"tight", reading(20, 2000)},
+		{"ok", reading(0, 5000)},
+	} {
+		t.Run(level.name, func(t *testing.T) {
+			var r Record
+			worse := reading(60, 300)
+			step(t, &r, 0, worse, true)
+			var finish Ask
+			for _, ask := range r.Pending {
+				if strings.Contains(ask.Text, "finish it soon") {
+					finish = ask
+				}
+			}
+			if finish.ID == "" {
+				t.Fatal("missing finish request", r)
+			}
+			step(t, &r, 1, level.report, true)
+			if slices.Contains(r.Pending, finish) || !slices.Contains(r.Episode.Suppressed, finish) {
+				t.Fatal("improved pressure still sends finish or loses original identity", r)
+			}
+			step(t, &r, 2, worse, true)
+			if !slices.Contains(r.Pending, finish) || slices.Contains(r.Episode.Suppressed, finish) {
+				t.Fatal("renewed Worse did not restore original finish exactly", r)
 			}
 		})
 	}
