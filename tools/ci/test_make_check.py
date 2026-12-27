@@ -35,7 +35,7 @@ class MakeGatePreviewTest(unittest.TestCase):
             env = make_fixture_env()
             # If make attempts any real command instead of showing the preview,
             # record it and fail; the recursive make process itself is real.
-            for name in ("python3", "go", "gofmt", "npm", "node", "actionlint", "fixture-lock"):
+            for name in ("python3", "go", "gofmt", "npm", "node", "actionlint", "git", "fixture-lock"):
                 command = root / name
                 command.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\" >> calls\nexit 99\n")
                 command.chmod(0o755)
@@ -56,7 +56,7 @@ class MakeGatePreviewTest(unittest.TestCase):
                 output = self.preview("-n", *goals)
                 for step in (
                     "tools/ci/go-tests.py run --race --jobs",
-                    "go list ./...",
+                    "go list -race=false ./...",
                     "go vet ./...",
                     "npm run docs:check",
                 ):
@@ -67,11 +67,27 @@ class MakeGatePreviewTest(unittest.TestCase):
         output = self.preview("-n", "check", "build")
         self.assertEqual(output.count("go build -trimpath"), 3)
 
+    def test_independent_maintenance_goals_remain_visible_with_check(self):
+        commands = (
+            ("hooks", "git config core.hooksPath .githooks"),
+            ("pre-push-check", "tools/ci/pre-push-check.sh fixture-base"),
+            ("race-durations-refresh", "python3 tools/ci/go-tests.py refresh"),
+        )
+        goals = tuple(goal for goal, _ in commands)
+        for combined in (goals, ("check", *goals), (*goals, "check")):
+            with self.subTest(goals=combined):
+                output = self.preview("-n", "BASE=fixture-base", *combined)
+                for _, recipe in commands:
+                    self.assertEqual(output.count(recipe), 1, msg=recipe)
+                if "check" in combined:
+                    self.assertEqual(output.count("tools/ci/go-tests.py run --race --jobs"), 1)
+
     def test_predeploy_keeps_balanced_work(self):
         output = self.preview("--dry-run", "check-predeploy")
         self.assertIn("tools/ci/go-tests.py run --no-race --cache", output)
         self.assertIn("tools/ci/go-tests.py run --race --cache", output)
-        self.assertEqual(output.count("--predeploy-base 'origin/develop'"), 2)
+        self.assertEqual(output.count("git rev-parse --verify --end-of-options 'origin/develop^{commit}'"), 1)
+        self.assertEqual(output.count('--predeploy-base "$base"'), 2)
         self.assertEqual(output.count("--slow-seconds 3"), 2)
 
     def test_inherited_make_defaults_cannot_change_fixture_expectations(self):
@@ -84,7 +100,8 @@ class MakeGatePreviewTest(unittest.TestCase):
             self.assertIn("--run '.'", race)
             self.assertIn('--jobs 0 --shards 1 --shard 0', race)
             predeploy = self.preview('-n', 'check-predeploy')
-            self.assertEqual(predeploy.count("--predeploy-base 'origin/develop'"), 2)
+            self.assertEqual(predeploy.count("git rev-parse --verify --end-of-options 'origin/develop^{commit}'"), 1)
+            self.assertEqual(predeploy.count('--predeploy-base "$base"'), 2)
             self.assertEqual(predeploy.count('--slow-seconds 3'), 2)
             overridden = self.preview('-n', 'test-race', 'GO_TEST_JOBS=7', 'GO_TEST_SHARDS=8', 'GO_TEST_SHARD=4')
             self.assertIn('--jobs 7 --shards 8 --shard 4', overridden)
@@ -110,7 +127,7 @@ RACE_STEP = "go-tests run --race"
 BUDGET_PACKAGE = "github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 BUDGET_TEST = "TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart"
 BUDGET_STEPS = (
-    "go list ./...",
+    "go list -race=false ./...",
     f"go test -race=false -list ^{BUDGET_TEST}$ {BUDGET_PACKAGE}",
     f"go test -race=false -v -count=1 -timeout=20m -run ^{BUDGET_TEST}$ {BUDGET_PACKAGE}",
 )
@@ -224,7 +241,9 @@ class MakeCheckTest(unittest.TestCase):
             self.make('ci-selection-check')
             self.assertEqual(output.read_text(), 'python_tests=passed\n')
             output.unlink()
-            for args in (('-n',), ('SHELL=/bin/true',)):
+            true = shutil.which("true")
+            self.assertIsNotNone(true, "requires the portable true utility")
+            for args in (('-n',), (f'SHELL={true}',)):
                 with self.subTest(args=args):
                     self.make(*args, 'ci-selection-check')
                     self.assertFalse(output.exists())

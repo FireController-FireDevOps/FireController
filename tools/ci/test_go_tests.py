@@ -222,6 +222,15 @@ class PlanTests(unittest.TestCase):
             (root / "shard-1.json").write_text(json.dumps(case) + "\n")
             with self.assertRaisesRegex(ValueError, "missing terminal package"):
                 GO.complete_timing_files(root, 2)
+            other = {**case, "Package": case["Package"] + "/other"}
+            for tail in (case, other):
+                with self.subTest(tail=tail):
+                    (root / "shard-1.json").write_text(json.dumps(package) + "\n" + json.dumps(tail) + "\n")
+                    with self.assertRaisesRegex(ValueError, "missing terminal package"):
+                        GO.complete_timing_files(root, 2)
+            events = [case, other, package, {**package, "Package": other["Package"]}, case, package]
+            (root / "shard-1.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+            self.assertEqual(len(GO.complete_timing_files(root, 2)), 2)
             (root / "shard-1.json").write_text(json.dumps(package) + "\n")
             nested = root / "unrelated"
             nested.mkdir()
@@ -549,7 +558,12 @@ class LocalRunnerCancellationTests(unittest.TestCase):
     def test_inherited_wrapper_cancellation_keeps_child_in_owned_group(self):
         self.exercise("worker", inherited=True)
 
-    def exercise(self, mode, inherited):
+    def test_killed_direct_runner_retains_lock_until_its_workload_stops(self):
+        for mode in ("build", "worker", "retry"):
+            with self.subTest(mode=mode):
+                self.exercise(mode, inherited=False, kill=True)
+
+    def exercise(self, mode, inherited, kill=False):
         import fcntl
         import signal
         with tempfile.TemporaryDirectory() as d:
@@ -560,27 +574,40 @@ class LocalRunnerCancellationTests(unittest.TestCase):
             grandchild = root / "grandchild-ready"
             cleanup_started, cleanup_release = root / "cleanup-started", root / "cleanup-release"
             probe = root / "cleanup-probe.py"
-            # Instrument only the test process. Pause after the real TERM
-            # signal in _stop_owned, then let the real bounded group cleanup
-            # continue. A slow test scheduler cannot race the 2s grace.
+            # Pause after TERM, or at watchdog takeover after SIGKILL.
+            # Inspect the lock while cleanup is blocked, independent of speed.
             probe.write_text(f"""
 import runpy, sys, time
 from pathlib import Path
 sys.path.insert(0, {str(SCRIPT.parent)!r})
 import machine_lock
+def gate():
+    Path({str(cleanup_started)!r}).touch()
+    deadline = time.monotonic() + 30
+    while not Path({str(cleanup_release)!r}).exists() and time.monotonic() < deadline:
+        time.sleep(.01)
+
+if sys.argv[1] == "_watch_phase":
+    drain = machine_lock._drain_session
+    def gated_drain(sid):
+        if Path({str(ready)!r}).exists():
+            gate()
+        drain(sid)
+    machine_lock._drain_session = gated_drain
+    sys.exit(machine_lock.main(sys.argv[1:]))
+if {kill!r}:
+    # Launch the real watchdog via this instrumented entry point.
+    machine_lock.__file__ = __file__
 real_stop = machine_lock._stop_owned
-def gated_stop(child, signum):
+def gated_stop(child, signum, **options):
     real_signal = machine_lock._signal_owned_group
     def gated_signal(owned, sig, **kwargs):
         real_signal(owned, sig, **kwargs)
         if owned is child and sig == signum:
-            Path({str(cleanup_started)!r}).touch()
-            deadline = time.monotonic() + 30
-            while not Path({str(cleanup_release)!r}).exists() and time.monotonic() < deadline:
-                time.sleep(.01)
+            gate()
     machine_lock._signal_owned_group = gated_signal
     try:
-        real_stop(child, signum)
+        real_stop(child, signum, **options)
     finally:
         machine_lock._signal_owned_group = real_signal
 mode, args = sys.argv[1], sys.argv[2:]
@@ -600,10 +627,14 @@ args = sys.argv[1:]
 if args[0] == "list":
     print({packages!r})
     sys.exit(0)
-build = "^$" in args
+phase = "build" if "^$" in args else "retry" if "TestAgain" in args[args.index("-run") + 1] else "worker"
 with open({str(calls)!r}, "a") as log:
-    log.write(("build" if build else "worker") + "\n")
-if build != {mode == "build"!r}:
+    log.write(phase + "\n")
+if {mode == "retry"!r} and phase == "worker":
+    for action, test in [("start", None), ("run", "TestAgain"), ("fail", "TestAgain"), ("fail", None)]:
+        print(json.dumps({{"Package": args[-1], "Action": action, "Test": test}}))
+    sys.exit(1)
+if phase != {mode!r}:
     sys.exit(0)
 p = subprocess.Popen([sys.executable, "-c", "import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); ready=Path({str(grandchild)!r}); pending=ready.with_suffix('.tmp'); pending.write_text(str(os.getpid())); pending.replace(ready); time.sleep(60)"])
 while not Path({str(grandchild)!r}).exists():
@@ -620,6 +651,10 @@ time.sleep(60)
                 "HEAVY_JOB_RUNNER"}}
             env.update(GO=str(fake), FIRECONTROLLER_MACHINE_LOCK_PATH=str(lock))
             args = [str(SCRIPT), "run", "--no-race", "--jobs=1", "--disk-temp"]
+            if mode == "retry":
+                args.append("--retry-failed")
+            if kill:
+                args.append("--keep-logs=" + str(root / "logs"))
             if inherited:
                 command = [sys.executable, str(probe), "inherited", "run", "--", sys.executable, *args]
             else:
@@ -633,11 +668,16 @@ time.sleep(60)
                 leader, pgid, descendant = json.loads(ready.read_text())
                 self.assertNotEqual(pgid, os.getpgrp(), "fixture joined the invoking test's group")
                 self.assertEqual(leader == pgid, not inherited, "nested workload escaped its wrapper group")
-                child.send_signal(signal.SIGTERM)
+                if kill:
+                    self.assertFalse(any(fd.resolve() == lock.resolve() for fd in Path(f"/proc/{leader}/fd").iterdir()))
+                    child.kill()
+                    self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
+                else:
+                    child.send_signal(signal.SIGTERM)
                 deadline = time.monotonic() + 10
-                while not cleanup_started.exists() and child.poll() is None and time.monotonic() < deadline:
+                while not cleanup_started.exists() and (kill or child.poll() is None) and time.monotonic() < deadline:
                     time.sleep(.02)
-                self.assertTrue(cleanup_started.exists(), "actual owned cleanup never reached its synchronized TERM gate")
+                self.assertTrue(cleanup_started.exists(), "owned cleanup never reached its gate")
                 descendant_state = Path(f"/proc/{descendant}/stat").read_text().rsplit(")", 1)[1].split()[0]
                 self.assertNotEqual(descendant_state, "Z", "cleanup gate did not retain the live TERM-resistant descendant")
                 with lock.open("a+") as handle:
@@ -645,15 +685,30 @@ time.sleep(60)
                         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     cleanup_release.touch()
                     stdout, stderr = child.communicate(timeout=8)
-                    self.assertEqual(child.returncode, 128 + signal.SIGTERM, (stdout, stderr))
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                proc = Path(f"/proc/{descendant}/stat")
-                if proc.exists():
-                    self.assertEqual(proc.read_text().rsplit(")", 1)[1].split()[0], "Z",
-                                     "owned descendant still alive after the lock released")
-                self.assertEqual(calls.read_text().splitlines(), ["build"] if mode == "build" else ["build", "worker"])
+                    self.assertEqual(child.returncode, -signal.SIGKILL if kill else 128 + signal.SIGTERM, (stdout, stderr))
+                    deadline = time.monotonic() + 5
+                    while True:
+                        try:
+                            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            if not kill or time.monotonic() >= deadline:
+                                raise
+                            time.sleep(.01)
+                try:
+                    state = Path(f"/proc/{descendant}/stat").read_text().rsplit(") ", 1)[1].split()[0]
+                except (FileNotFoundError, ProcessLookupError):
+                    pass  # The descendant was reaped before or during the read.
+                else:
+                    self.assertEqual(state, "Z", "owned descendant still alive after the lock released")
+                expected = {"build": ["build"], "worker": ["build", "worker"],
+                            "retry": ["build", "worker", "worker", "retry"]}
+                self.assertEqual(calls.read_text().splitlines(), expected[mode])
             finally:
                 cleanup_release.touch()
+                if kill and child.poll() is not None:
+                    child.stdout.close()
+                    child.stderr.close()
                 if child.poll() is None:
                     child.send_signal(signal.SIGTERM)
                     try:
@@ -791,6 +846,46 @@ class RunEndToEndTests(unittest.TestCase):
         code, output = self.main("run", "--no-race", "--jobs", "1", "--predeploy-base", "HEAD", "--disk-temp")
         self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail", "user"]), output)
 
+    def test_predeploy_make_pins_one_base_before_both_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile", root / "Makefile")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.DEVNULL).strip()
+
+            git("init", "-q")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/heads/race-base", base)
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+            runner = root / "runner.py"
+            runner.write_text(
+                "import subprocess, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "with Path('passes').open('a') as output:\n"
+                "    output.write(args[1] + ' ' + args[args.index('--predeploy-base') + 1] + '\\n')\n"
+                "subprocess.run(['git', 'update-ref', 'refs/heads/race-base', 'HEAD'], check=True)\n"
+            )
+            env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKEFILES")}
+            command = ["make", "test-predeploy", "MAKE=true", f"GO_TESTS={sys.executable} {runner}"]
+            result = subprocess.run([*command, "RACE_BASE=race-base"], cwd=root, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(git("rev-parse", "race-base"), head)
+            self.assertEqual((root / "passes").read_text().splitlines(),
+                             [f"--no-race {base}", f"--race {base}"])
+            (root / "passes").unlink()
+            refused = subprocess.run([*command, "RACE_BASE=missing-base"], cwd=root, env=env,
+                                     capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((root / "passes").exists())
+
     def test_predeploy_real_go_build_modes_preserve_plain_and_race_only(self):
         self.git_fixture()
         package = self.module / "pass"
@@ -818,9 +913,12 @@ class RunEndToEndTests(unittest.TestCase):
         seen = {}
         for mode in (False, True):
             logs = self.root / ("race-logs" if mode else "plain-logs")
-            code, output = self.main("run", "--race" if mode else "--no-race",
-                "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
-                "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
+            # Ambient Go defaults must not make the two inventories or test executables
+            # use the same mode. Each pass must explicitly override the opposing flag.
+            with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod " + ("-race=false" if mode else "-race")}):
+                code, output = self.main("run", "--race" if mode else "--no-race",
+                    "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
+                    "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
             self.assertEqual(code, 0, output)
             for log in logs.glob("*.json"):
                 for line in log.read_text().splitlines():
@@ -861,12 +959,14 @@ class RunEndToEndTests(unittest.TestCase):
             '//go:build race\n\npackage raceuser_test\n\nimport _ "example.com/fixture/pass"\n')
         self.git_fixture()
         common = ("--jobs", "1", "--changed-since", "HEAD")
-        code, plain = self.main("plan", "--no-race", *common)
+        with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod -race"}):
+            code, plain = self.main("plan", "--no-race", *common)
         self.assertEqual(code, 0, plain)
         self.assertIn("pass run=.", plain)
         self.assertIn("user run=.", plain)
         self.assertNotIn("raceuser run=.", plain)
-        code, race = self.main("plan", "--race", *common)
+        with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod -race=false"}):
+            code, race = self.main("plan", "--race", *common)
         self.assertEqual(code, 0, race)
         self.assertIn("raceuser run=.", race)
         self.assertNotIn("fail run=.", race)

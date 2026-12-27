@@ -81,6 +81,12 @@ def clean_head():
     def git(*args):
         return subprocess.run(["git", *args], env=checkout_env(), check=True, capture_output=True, text=True).stdout.strip()
 
+    # Lowercase tags from -v mark assume-unchanged; S marks skip-worktree,
+    # including paths excluded by sparse checkout. Neither can prove that
+    # the local sources match HEAD. Inspect the whole index without changing it.
+    entries = git("ls-files", "-v", "-z", "--full-name", "--", ":(top)").split("\0")
+    if any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries):
+        raise SystemExit("batch gate: index contains assume-unchanged or skip-worktree paths; use a complete unflagged checkout")
     if git("status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("batch gate: tracked changes or untracked files exist; commit or remove them first, so the gate covers one exact commit")
     return git("rev-parse", "HEAD")
@@ -165,12 +171,16 @@ def main(argv):
     # or options can substitute recipes or suppress their failures even if
     # the caller did not request an explicit dry run or ignore-errors mode.
     env = checkout_env()
-    for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GO_TEST_PACKAGES"):
+    # Keep worker and scratch-space settings, but take coverage and deadlines
+    # from the checked-out Makefile, including its branch-specific race base.
+    for name in ("MAKE", "MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS",
+                 "RACE_BASE", "PREDEPLOY_SLOW_SECONDS", "GO_TEST_PACKAGES", "GO_TEST_RUN",
+                 "GO_TEST_SHARDS", "GO_TEST_SHARD", "GO_TEST_TIMEOUT"):
         env.pop(name, None)
     # -short and -skip can suppress the budget proof, even via go env -w.
     env.update(GOFLAGS="", GOENV="off")
     for target in LOCAL_TARGETS if argv else ():
-        code = subprocess.run([env.get("MAKE", "make"), target], env=env).returncode
+        code = subprocess.run(["make", target], env=env).returncode
         if code:
             print("batch gate failed at", target, "for", commit, file=sys.stderr)
             return code

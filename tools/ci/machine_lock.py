@@ -29,6 +29,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -175,8 +176,13 @@ def _watch_runner(read_fd, command, lease_fd=None):
                 pass
         finally:
             # Never let a setup/read failure silently abandon group custody.
-            os.killpg(os.getpgrp(), signal.SIGKILL)
-            os._exit(1)
+            try:
+                # The supervisor may itself have been killed. Retain the
+                # phase lease while stopping other groups in our session.
+                _drain_session(os.getsid(0))
+            finally:
+                os.killpg(os.getpgrp(), signal.SIGKILL)
+                os._exit(1)
     _, status = os.waitpid(intermediate, 0)
     if status != 0:
         raise RuntimeError("could not start runner watchdog")
@@ -305,8 +311,12 @@ def _runner_turn(path):
             watcher = threading.Thread(target=monitor, name="machine-lock-runner", daemon=True)
             previous = os.environ.pop(ENV_RUNNER)
             try:
+                def begin_drain():
+                    nonlocal phase
+                    phase = "cleanup"
+
                 watcher.start()
-                yield require_turn
+                yield require_turn, begin_drain
             finally:
                 phase = "cleanup"
                 stop_monitor.set()
@@ -342,6 +352,11 @@ def _runner_turn(path):
             signal.signal(signum, handler)
 
 
+class MachineTurn(contextlib.ExitStack):
+    """Keep handlers through unlock and lend the actual lock to watchdogs."""
+    lock_fd = None
+
+
 @contextlib.contextmanager
 def held(label, out=sys.stderr, *, path=None, turn=True):
     """Hold the machine lock for the duration of the block, waiting as long as needed.
@@ -352,14 +367,22 @@ def held(label, out=sys.stderr, *, path=None, turn=True):
     if disabled() or _inherited(path):
         yield
         return
-    with _runner_turn(path) if turn else contextlib.nullcontext() as require_turn:
+    with _runner_turn(path) if turn else contextlib.nullcontext() as runner:
         # A supervised command installs its handlers only once admitted.
         # Restore them after _locked drains every phase and releases the lock,
         # but before the external runner restores its own original handlers.
-        with contextlib.ExitStack() as after_unlock, _locked(path, label, out):
-            if require_turn is not None:
-                require_turn()
-            yield after_unlock
+        require_turn, begin_drain = runner or (None, None)
+        with MachineTurn() as after_unlock, _locked(path, label, out) as lock_fd:
+            after_unlock.lock_fd = lock_fd
+            try:
+                if require_turn is not None:
+                    require_turn()
+                yield after_unlock
+            finally:
+                # A direct holder still has the runner's raising handler.
+                # Remember cancellation throughout the blocking phase drain.
+                if begin_drain is not None:
+                    begin_drain()
 
 
 @contextlib.contextmanager
@@ -393,7 +416,9 @@ def _locked(path, label, out):
             previous = os.environ.get(ENV_HOLDER)
             os.environ[ENV_HOLDER] = f"{os.getpid()}:{path}"
             try:
-                yield
+                # Closing this descriptor releases the flock only after the
+                # last watchdog closes its copy. Never explicitly unlock it.
+                yield handle.fileno()
             finally:
                 if previous is None:
                     os.environ.pop(ENV_HOLDER, None)
@@ -473,19 +498,89 @@ def _signal_owned_group(child, signum, *, leader_exited=False):
             raise
 
 
+def _session_members(sid):
+    """Find live members even if they changed process group or were orphaned."""
+    if sys.platform.startswith("linux"):
+        for entry in os.listdir("/proc"):
+            if not entry.isdecimal():
+                continue
+            pid = int(entry)
+            try:
+                if os.getsid(pid) != sid:
+                    continue
+                state = Path("/proc", entry, "stat").read_bytes().rsplit(b") ", 1)[1]
+                if not state.startswith((b"Z", b"X")):
+                    yield pid
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    else:
+        listing = subprocess.check_output(["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+        for line in listing.splitlines():
+            process, _, state = line.split()
+            pid = int(process)
+            with contextlib.suppress(ProcessLookupError):
+                if pid > 1 and not state.startswith("Z") and os.getsid(pid) == sid:
+                    yield pid
+
+
+def _kill_member(pid, sid):
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        try:
+            fd = os.pidfd_open(pid)
+            try:
+                if os.getsid(pid) == sid:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                return
+            finally:
+                os.close(fd)
+        except OSError as error:
+            if error.errno != errno.ENOSYS:
+                raise
+    # macOS and older kernels have no pidfds. Recheck the session directly
+    # before signalling and never reuse a group ID from an earlier scan.
+    if os.getsid(pid) == sid:
+        os.kill(pid, signal.SIGKILL)
+
+
+def _drain_session(sid, timeout=None):
+    # The unreaped leader pins the session ID. A Go test can put a fixture
+    # in its own group with Setpgid, so killing just the first group misses
+    # it. Recheck after opening the pidfd and rescan for forks during exit.
+    deadline = None if timeout is None else time.monotonic() + timeout
+    # A fork can land after the directory listing but before its parent
+    # exits. Confirm an empty pass with a fresh listing.
+    empty = False
+    while True:
+        members = [pid for pid in _session_members(sid) if pid > 1 and pid != os.getpid()]
+        if not members and empty:
+            return
+        empty = not members
+        if deadline is not None and time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(f"draining session {sid}", timeout)
+        for pid in members:
+            with contextlib.suppress(ProcessLookupError):
+                _kill_member(pid, sid)
+        if members:
+            time.sleep(0.01)
+
+
 def _reap_owned(child):
     """Finish a normally exited leader's group while its PID is still ours."""
     _signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+    _drain_session(child.pid)
     return child.wait()
 
 
-def _stop_owned(child, signum, *, grace=None, timeout=None):
+def _stop_owned(child, signum, *, grace=None, timeout=None, drain_phase=None):
     if child.returncode is not None:
         return
     _signal_owned_group(child, signum)
     # Keep the leader unreaped even when it exits before its descendants.
     time.sleep(CANCEL_GRACE_SECONDS if grace is None else grace)
+    if drain_phase is not None:
+        drain_phase()
     _signal_owned_group(child, signal.SIGKILL)
+    _drain_session(child.pid, timeout)
     if timeout is None:
         child.wait()
     else:
@@ -498,7 +593,8 @@ class OwnedGroup:
     Install the caller's signal recorder before entering. Never poll/wait the
     Popen directly. Only an observed and accepted exit skips graceful stop.
     """
-    def __init__(self, command, *, stop=None, **options):
+    def __init__(self, command, *, stop=None, drain_phase=None, **options):
+        self.drain_phase = drain_phase
         self.command = command
         self.options = options
         self.stop = stop or (lambda child: _stop_owned(child, signal.SIGTERM))
@@ -517,6 +613,8 @@ class OwnedGroup:
             raise
         else:
             if self.accepted:
+                if self.drain_phase is not None:
+                    self.drain_phase()
                 self.status = _reap_owned(self.child)
             else:
                 self.stop(self.child)
@@ -533,12 +631,16 @@ class OwnedGroup:
         self.accepted = True
 
 
-def run_group(command, interrupted, **options):
+def run_group(command, interrupted, *, drain_phase=None, **options):
     """A workload with no handshake or provider checks."""
     def cancel(child):
-        _stop_owned(child, interrupted() or signal.SIGTERM)
+        signum = interrupted() or signal.SIGTERM
+        if drain_phase is not None:
+            _stop_owned(child, signum, drain_phase=drain_phase)
+        else:
+            _stop_owned(child, signum)
 
-    with OwnedGroup(command, stop=cancel, **options).running() as group:
+    with OwnedGroup(command, stop=cancel, drain_phase=drain_phase, **options).running() as group:
         while not interrupted() and not group.ended():
             time.sleep(CHILD_POLL_SECONDS)
         signum = interrupted()
@@ -605,14 +707,26 @@ def run_held(command, *, env=None):
         if (not os.path.samestat(os.fstat(lease.fileno()), _metadata_path(path).stat())
                 or str(json.load(lease)["pid"]) != os.environ[ENV_HOLDER].partition(":")[0]):
             raise RuntimeError("machine turn ended before phase admission")
-        read_fd, write_fd = os.pipe()
-        try:
-            shim = [sys.executable, str(Path(__file__).resolve()), "_watch_phase",
-                    str(read_fd), str(lease.fileno()), *command]
-            return _run_owned(shim, (read_fd, lease.fileno()), env=env)
-        finally:
-            os.close(write_fd)
-            os.close(read_fd)
+        with watched_command(command, lease.fileno()) as (shim, fds, drain):
+            return _run_owned(shim, fds, env=env, drain_phase=drain)
+
+
+@contextlib.contextmanager
+def watched_command(command, lease_fd):
+    """Transfer a copy of the lease at spawn, before the workload can start."""
+    supervisor, watcher = socket.socketpair()
+    with supervisor, watcher:
+        def drain_phase():
+            # Signal EOF and wait for the watchdog to finish draining
+            # before killing its group. If this supervisor dies anywhere
+            # in the handoff, the watchdog still owns the shared lease.
+            watcher.close()
+            supervisor.shutdown(socket.SHUT_WR)
+            supervisor.recv(1)
+
+        shim = [sys.executable, str(Path(__file__).resolve()), "_watch_phase",
+                str(watcher.fileno()), str(lease_fd), *command]
+        yield shim, (watcher.fileno(), lease_fd), drain_phase
 
 
 @contextlib.contextmanager
@@ -636,11 +750,12 @@ def _record_cancellation():
             signal.signal(signum, handler)
 
 
-def _run_owned(command, pass_fds=(), *, env=None):
+def _run_owned(command, pass_fds=(), *, env=None, drain_phase=None):
     with _record_cancellation() as interrupted:
         if interrupted() is not None:
             return 128 + interrupted()
-        return run_group(command, interrupted, pass_fds=pass_fds, env=env)
+        status = run_group(command, interrupted, pass_fds=pass_fds, env=env, drain_phase=drain_phase)
+    return 128 + interrupted() if interrupted() is not None else status
 
 
 def main(argv):

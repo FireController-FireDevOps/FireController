@@ -205,18 +205,18 @@ def invalidate_heads(repository: str, heads: set[str], description: str, deadlin
         print("Open pull inventory unavailable; no exact trigger head to invalidate", file=sys.stderr)
 
 
-def live_trigger(repository: str, number: int) -> tuple[tuple[int, str, str], str]:
+def live_trigger(repository: str, number: int) -> tuple[tuple[int, str, str], str, bool]:
     pull = read(f'repos/{repository}/pulls/{number}')
     identity = pull_identity(pull)
     state = pull.get('state')
     owner = pull.get('head', {}).get('repo')
-    # An input PR number is not itself authority to write a status to a
-    # fork's head. Accept only the same-repository live PR identity.
+    # Verify fork identity for inventory consistency, but only a same-repo
+    # live trigger grants failure-only fallback authority over its raw head.
     if (identity[0] != number or state not in ('open', 'closed')
             or not isinstance(owner, dict) or not isinstance(owner.get('full_name'), str)
-            or owner['full_name'].lower() != repository.lower()):
+            or re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', owner['full_name']) is None):
         raise ValueError("trigger pull identity is not verified")
-    return identity, state
+    return identity, state, owner['full_name'].lower() == repository.lower()
 
 
 def main(argv: list[str]) -> int:
@@ -238,7 +238,8 @@ def main(argv: list[str]) -> int:
     if args.trigger_pull is not None:
         try:
             trigger = live_trigger(args.repository, args.trigger_pull)
-            known_heads.add(trigger[0][1])
+            if trigger[2]:
+                known_heads.add(trigger[0][1])
         except READ_ERRORS:
             # An independent inventory can still be complete; do not make
             # a failed optional lookup suppress otherwise safe full scans.
@@ -269,15 +270,22 @@ def main(argv: list[str]) -> int:
         by_head = {head: group} if group else {}
 
     uncertain = set()
+    trigger_mismatch = False
     if trigger is not None:
-        identity, state = trigger
+        identity, state, same_repository = trigger
         group = by_head.get(identity[1], [])
         listed_heads = {head for head, pulls in by_head.items()
                         if any(number == identity[0] for number, _, _ in pulls)}
         if (state == 'open' and identity not in group
                 or state == 'closed' and listed_heads):
-            uncertain.add(identity[1])
+            trigger_mismatch = True
+            # A verified fork can constrain a listed comparison, not invent
+            # status-write authority over its unlisted head.
+            if same_repository or identity[1] in by_head:
+                uncertain.add(identity[1])
             uncertain.update(listed_heads)
+            if not same_repository and args.trigger_head is not None:
+                uncertain.add(args.trigger_head)
     elif args.trigger_pull is not None:
         # A failed live trigger lookup may conceal a just-opened or retargeted
         # sibling from even an otherwise readable inventory. Refuse the
@@ -296,7 +304,7 @@ def main(argv: list[str]) -> int:
     write_failed = False
     # A retarget can leave the SHA unchanged and its previous develop-only
     # success still visible. Block that verdict before doing slow comparisons.
-    priority = set() if selected is not None else known_heads.intersection(by_head)
+    priority = known_heads.intersection(by_head)
     pending = {head for head in priority if any(base != INTEGRATION for _, _, base in by_head[head])}
     for head in sorted(pending):
         try:
@@ -318,7 +326,7 @@ def main(argv: list[str]) -> int:
                              started + REPORT_SECONDS)
             return 1
         try:
-            # After marking a trigger pending, always replace it. A stale
+            # After marking a head pending, always replace it. A stale
             # combined status can still show the previous final verdict.
             post(args.repository, head, state, description,
                  deduplicate=selected is None and head not in pending)
@@ -333,7 +341,7 @@ def main(argv: list[str]) -> int:
         for number, _, base in pulls:
             print(f"#{number} {head[:12]} into {base}: {state} ({description})")
     # The status carries the verdict; this job only fails on its own errors.
-    return int(write_failed or bool(uncertain) or args.trigger_pull is not None and trigger is None)
+    return int(write_failed or trigger_mismatch or bool(uncertain) or args.trigger_pull is not None and trigger is None)
 
 
 if __name__ == '__main__':

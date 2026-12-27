@@ -164,11 +164,16 @@ def invocations(units, skip, package_skip=None):
     return sorted(calls, key=lambda call: (not call.get("remainder"), -call["seconds"], call["package"], call["run"]))
 
 
+def race_flag(race):
+    # An explicit mode must override ambient GOFLAGS, including -race.
+    return "-race" if race else "-race=false"
+
+
 def active_tests(go, packages, race=False):
     """Map each runnable name to the files declaring it in this build."""
     if not packages:
         return {}
-    output = subprocess.run([go, "list", *(["-race"] if race else []), "-json", *packages],
+    output = subprocess.run([go, "list", race_flag(race), "-json", *packages],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     decoder = json.JSONDecoder()
     files = {}
@@ -186,7 +191,7 @@ def active_tests(go, packages, race=False):
     # Parse declarations instead of guessing from text in fixtures or comments.
     helper = Path(__file__).resolve().with_name("go-test-inventory.go")
     paths = [path for group in files.values() for path in group]
-    parsed = json.loads(subprocess.run([go, "run", str(helper)], cwd=ROOT, check=True,
+    parsed = json.loads(subprocess.run([go, "run", race_flag(race), str(helper)], cwd=ROOT, check=True,
                                        input=json.dumps(paths), stdout=subprocess.PIPE, text=True).stdout)
     names = {package: {} for package in packages}
     for package, paths in files.items():
@@ -230,7 +235,7 @@ def predeploy_split(packages, durations, changed, slow, race, plain_tests, race_
 
 
 def go_packages(go, patterns, race=False):
-    output = subprocess.run([go, "list", *(["-race"] if race else []), *patterns],
+    output = subprocess.run([go, "list", race_flag(race), *patterns],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     packages = output.split()
     if not packages or len(packages) != len(set(packages)) or any(
@@ -277,7 +282,7 @@ def with_dependents(selected, graphs):
 def import_graph(go, packages, race=False):
     """Each package's imports, including test imports in the selected build mode."""
     template = "{{.ImportPath}}{{range .Imports}} {{.}}{{end}}{{range .TestImports}} {{.}}{{end}}{{range .XTestImports}} {{.}}{{end}}"
-    output = subprocess.run([go, "list", *(["-race"] if race else []), "-f", template, *packages],
+    output = subprocess.run([go, "list", race_flag(race), "-f", template, *packages],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     return {fields[0]: set(fields[1:]) for fields in map(str.split, output.splitlines()) if fields}
 
@@ -378,8 +383,7 @@ def clean_stale_runs(shm=SHM, *, require_marker=False):
 
 def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None, owner=None):
     command = [go, "test", "-json", *([] if cache else ["-count=1"]), f"-timeout={timeout}", "-run", call["run"]]
-    if race:
-        command.append("-race")
+    command.append(race_flag(race))
     if call["skip"]:
         command += ["-skip", anchored(call["skip"])]
     command.append(call["package"])
@@ -546,14 +550,21 @@ def complete_timing_files(directory, shards=12):
         raise ValueError("expected complete, unique shard timing files")
     for log in logs:
         terminal = False
+        pending = set()
         for line in log.read_text(encoding="utf-8").splitlines():
             event = read_event(line)
             if (event.get("Action") not in {"pass", "skip"} or "Elapsed" not in event
                     or not module_package(event.get("Package", ""))):
                 raise ValueError(f"incomplete or failed timing evidence: {log.name}")
             duration(event["Elapsed"])
-            terminal |= event.get("Test") is None and event["Action"] in {"pass", "skip"}
-        if not terminal:
+            # A package can appear in multiple calls. A test after its
+            # terminal opens another call that must also finish.
+            if event.get("Test") is None:
+                terminal = True
+                pending.discard(event["Package"])
+            else:
+                pending.add(event["Package"])
+        if not terminal or pending:
             raise ValueError(f"missing terminal package timing evidence: {log.name}")
     return logs
 
@@ -731,8 +742,8 @@ def main():
     import machine_lock
     machine_lock.enter_runner([sys.executable, *sys.argv])
     inherited = machine_lock._inherited(machine_lock.lock_path())
-    with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])):
-        with LocalRunOwner(machine_lock, inherited) as owner:
+    with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])) as turn:
+        with LocalRunOwner(machine_lock, inherited, turn.lock_fd if turn else None) as owner:
             placement = TempPlacement(enabled=not args.disk_temp, shm=SHM)
             try:
                 placement.prepare_disk()
@@ -750,9 +761,10 @@ class LocalRunOwner:
     A signal aimed at only that nested runner stops new calls and waits for its
     active calls; it cannot safely signal an ancestor's group itself.
     """
-    def __init__(self, machine_lock, inherited):
+    def __init__(self, machine_lock, inherited, lock_fd=None):
         self.machine_lock = machine_lock
         self.inherited = inherited
+        self.lock_fd = lock_fd
         self.interrupted = None
 
     def __enter__(self):
@@ -778,7 +790,11 @@ class LocalRunOwner:
             return self.status()
         if self.inherited:
             return subprocess.Popen(command, cwd=ROOT, start_new_session=False, **kwargs).wait()
-        return self.machine_lock.run_group(command, lambda: self.interrupted, cwd=ROOT, **kwargs)
+        if self.lock_fd is None:
+            return self.machine_lock.run_group(command, lambda: self.interrupted, cwd=ROOT, **kwargs)
+        with self.machine_lock.watched_command(command, self.lock_fd) as (shim, fds, drain):
+            return self.machine_lock.run_group(shim, lambda: self.interrupted, cwd=ROOT,
+                                               pass_fds=fds, drain_phase=drain, **kwargs)
 
 
 def fresh_log_dir(path):
@@ -800,7 +816,7 @@ def run_workers(go, args, jobs, workers, skip, placement=None, owner=None):
         return owner.status()
     all_packages = sorted({call["package"] for calls in workers for call in calls})
     print(f"Building {len(all_packages)} {mode} test packages", flush=True)
-    build = [go, "test", "-count=1", "-run", "^$", f"-p={jobs}", *(["-race"] if args.race else []), *all_packages]
+    build = [go, "test", "-count=1", "-run", "^$", f"-p={jobs}", race_flag(args.race), *all_packages]
     env = placement.disk_env() if placement else None
     code = (owner.run(build, env=env, stdout=subprocess.DEVNULL) if owner else
             subprocess.run(build, env=env, cwd=ROOT, stdout=subprocess.DEVNULL).returncode)

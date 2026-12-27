@@ -90,6 +90,57 @@ class BatchGateTest(unittest.TestCase):
             self.gate(None, "--local")
         self.assertEqual(self.passed(), [])
 
+    def test_hidden_index_changes_refuse_hosted_and_local_receipts(self):
+        self.commit("check-predeploy build browser-smoke:\n\t@touch make-ran\n", "Makefile")
+        for flag, tag in (("assume-unchanged", "h"), ("skip-worktree", "S")):
+            with self.subTest(flag=flag):
+                self.git("update-index", "--" + flag, "file")
+                (self.repo / "file").write_text("hidden edit")
+                self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all"), "")
+                hosted = Mock(return_value=(True, "green"))
+                with self.assertRaisesRegex(SystemExit, "assume-unchanged or skip-worktree"):
+                    self.gate(hosted)
+                hosted.assert_not_called()
+                with self.assertRaisesRegex(SystemExit, "assume-unchanged or skip-worktree"):
+                    self.gate(None, "--local")
+                self.assertFalse((self.repo / "make-ran").exists())
+                self.assertEqual(self.passed(), [])
+                self.assertEqual((self.repo / "file").read_text(), "hidden edit")
+                self.assertEqual(self.git("ls-files", "-v", "file"), tag + " file")
+                self.git("update-index", "--no-" + flag, "file")
+                self.git("checkout", "--", "file")
+
+    def test_hidden_index_changes_during_local_gate_refuse_receipt(self):
+        for flag, tag in (("assume-unchanged", "h"), ("skip-worktree", "S")):
+            with self.subTest(flag=flag):
+                self.commit("check-predeploy build:\n\t@true\nbrowser-smoke:\n"
+                            "\t@git update-index --" + flag + " file\n"
+                            "\t@printf hidden > file\n", "Makefile")
+                with self.assertRaisesRegex(SystemExit, "assume-unchanged or skip-worktree"):
+                    self.gate(None, "--local")
+                self.assertEqual(self.passed(), [])
+                self.assertEqual((self.repo / "file").read_text(), "hidden")
+                self.assertEqual(self.git("ls-files", "-v", "file"), tag + " file")
+                self.git("update-index", "--no-" + flag, "file")
+                self.git("checkout", "--", "file")
+
+    def test_sparse_checkout_refuses_incomplete_gate_without_expanding_it(self):
+        (self.repo / "included").mkdir()
+        (self.repo / "omitted").mkdir()
+        self.commit("included", "included/source")
+        self.commit("omitted", "omitted/source")
+        self.git("sparse-checkout", "init", "--cone")
+        self.git("sparse-checkout", "set", "included")
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all"), "")
+        hosted = Mock(return_value=(True, "green"))
+        with self.assertRaisesRegex(SystemExit, "complete unflagged checkout"):
+            self.gate(hosted)
+        hosted.assert_not_called()
+        self.assertEqual(self.passed(), [])
+        self.assertEqual(self.git("sparse-checkout", "list"), "included")
+        self.assertEqual(self.git("ls-files", "-v", "omitted/source"), "S omitted/source")
+        self.assertFalse((self.repo / "omitted/source").exists())
+
     def test_untracked_files_created_during_local_gate_refuse_receipt(self):
         self.commit("check-predeploy build:\n\t@true\nbrowser-smoke:\n\t@touch new-source.go\n", "Makefile")
         with self.assertRaisesRegex(SystemExit, "untracked files"):
@@ -188,6 +239,16 @@ class BatchGateTest(unittest.TestCase):
         self.env["GO_TEST_PACKAGES"] = "./internal/core"
         self.assertEqual(self.gate(None, "--local")[0], 0)
 
+    def test_local_receipt_uses_committed_race_scope_and_deadline(self):
+        self.env.update(RACE_BASE="HEAD", PREDEPLOY_SLOW_SECONDS="0", GO_TEST_TIMEOUT="12h",
+                        GO_TEST_RUN="TestOne", GO_TEST_SHARDS="5", GO_TEST_SHARD="1")
+        recipe = ('check-predeploy build browser-smoke:\n'
+                  '\t@test -z "$$RACE_BASE$$PREDEPLOY_SLOW_SECONDS$$GO_TEST_TIMEOUT"\n'
+                  '\t@test -z "$$GO_TEST_RUN$$GO_TEST_SHARDS$$GO_TEST_SHARD"\n')
+        head = self.commit(recipe, "Makefile")
+        self.assertEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [head])
+
     def test_local_receipt_ignores_go_test_filters(self):
         self.commit('check-predeploy build browser-smoke:\n\t@test -z "$$GOFLAGS" && test "$$GOENV" = off\n', "Makefile")
         defaults = self.repo.parent / "goenv"
@@ -205,6 +266,15 @@ class BatchGateTest(unittest.TestCase):
         extra = self.repo.parent / "local.mk"
         extra.write_text(".IGNORE:\n")
         self.env["MAKEFILES"] = str(extra)
+        self.assertNotEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [])
+
+    def test_local_gate_ignores_an_inherited_noop_make_executable(self):
+        self.commit(".PHONY: check-predeploy build browser-smoke failing\n"
+                    "check-predeploy build:\n\t@true\n"
+                    "browser-smoke:\n\t$(MAKE) failing\n"
+                    "failing:\n\t@false\n", "Makefile")
+        self.env["MAKE"] = "true"
         self.assertNotEqual(self.gate(None, "--local")[0], 0)
         self.assertEqual(self.passed(), [])
 

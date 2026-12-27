@@ -137,6 +137,28 @@ class SchedulingTests(unittest.TestCase):
         self.text = WORKFLOW.read_text()
         self.jobs = inventory(self.text)
 
+    def test_race_timings_publish_only_complete_collation(self):
+        block = self.text.split("      - name: Keep test durations\n", 1)[1].split("\n  qualification:", 1)[0]
+        self.assertEqual(block.count("if: ${{ success() }}"), 2)
+        self.assertIn("path: ${{ runner.temp }}/go-test-durations/shard-${{ matrix.shard }}.json", block)
+        self.assertEqual(block.count("continue-on-error: true"), 2)
+        script = block.split("        run: |\n", 1)[1].split("        continue-on-error: true", 1)[0]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {**os.environ, "RUNNER_TEMP": directory, "RACE_SHARD": "0"}
+            logs = root / "go-test-logs"
+            logs.mkdir()
+            published = root / "go-test-durations" / "shard-0.json"
+            failed = subprocess.run(["bash", "-c", script], env=env, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertFalse(published.exists())
+            (logs / "test.json").write_text('{"Action":"run"}\n{"Action":"pass","Elapsed":1}\n')
+            completed = subprocess.run(["bash", "-c", script], env=env, capture_output=True)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(published.read_text(), '{"Action":"pass","Elapsed":1}\n')
+            self.assertFalse(published.with_suffix(".json.tmp").exists())
+
     def test_check_graph_follows_a_successful_selector(self):
         jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", self.text))
         for name, block in jobs.items():

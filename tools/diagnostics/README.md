@@ -40,4 +40,4 @@ This makes a dominant database producer visible without creating another databas
 python3 tools/diagnostics/tests-not-on-develop.py origin/main SLICE_HEAD NEXT_SLICE_HEAD
 ```
 
-Each head is compared with the one before it. With no arguments it lists every test on `origin/main` that `develop` lacks. Tests are matched by name, so a match doesn't show that the test is as strict, and a fix without a test isn't seen. It is a prompt to look, not a gate.
+Each head is compared with the merge base shared with the preceding ref. A linear stack makes that the preceding head. With no arguments it lists every test on `origin/main` that `develop` lacks. The script compares literal test names across the tree. It skips comments, examples in strings and JSX markup, including expressions inside JSX. It can miss dynamically registered tests and collapses duplicate names. Check the assertions yourself. Two tests with the same name may cover different cases, and the report cannot identify a fix that has no test. It is a prompt to look, not a gate.

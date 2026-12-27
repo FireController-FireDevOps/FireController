@@ -59,6 +59,18 @@ batch-gate-local:
 
 check-predeploy-steps: workflow-check ci-selection-check browser-check fmt-check test-predeploy docs-check
 
+# Independent maintenance goals remain available alongside the locked check graph.
+race-durations-refresh:
+	python3 tools/ci/go-tests.py refresh
+
+# One-time per clone: git runs .githooks/pre-push (format checks on pushed files).
+hooks:
+	git config core.hooksPath .githooks
+
+# The fast checks the pre-push hook runs: gofmt, Prettier and docs on changed files (BASE defaults to the merge base with origin/develop).
+pre-push-check:
+	tools/ci/pre-push-check.sh $(BASE)
+
 CHECK_STEPS := workflow-check ci-selection-check browser-check fmt-check test docs-check
 # The locked child owns this graph; explicit parent goals must not repeat it.
 ifneq ($(filter check,$(MAKECMDGOALS)),)
@@ -71,21 +83,10 @@ check-steps: $(CHECK_STEPS)
 workflow-check:
 	$(ACTIONLINT) -ignore '^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$$' -shellcheck="" -pyflakes="" .github/workflows/*.yml
 
-race-durations-refresh:
-	python3 tools/ci/go-tests.py refresh
-
 ci-selection-check:
 	python3 tools/ci/test-coverage.py
 # Page-picture helper tests: no browser, plain Node.
 	node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs tools/pageshot/retention-and-failures.test.mjs tools/pageshot/service-startup.test.mjs
-
-# One-time per clone: git runs .githooks/pre-push (format checks on pushed files).
-hooks:
-	git config core.hooksPath .githooks
-
-# The fast checks the pre-push hook runs: gofmt, Prettier and docs on changed files (BASE defaults to the merge base with origin/develop).
-pre-push-check:
-	tools/ci/pre-push-check.sh $(BASE)
 
 fmt-check:
 	@files="$$($(GOFMT) -l cmd internal tools)" || exit $$?; if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi
@@ -103,7 +104,7 @@ test-budgets:
 	$(CHECK_MACHINE_LOCK) $(MAKE) test-budgets-steps
 
 test-budgets-steps:
-	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
+	@packages="$$( $(GO) list -race=false $(GO_TEST_PACKAGES) )" || exit $$?; \
 	for package in $$packages; do \
 		case "$$package" in \
 			github.com/FireController-FireDevOps/FireController/internal/core) budget_tests='$(BACKFILL_REAL_SIZE_TEST)' ;; \
@@ -153,8 +154,9 @@ site-pack:
 endif
 
 test-predeploy:
-	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
-	$(GO_TESTS) run --race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base '$(RACE_BASE)' --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
+	@base="$$(git rev-parse --verify --end-of-options '$(RACE_BASE)^{commit}')" || exit $$?; \
+	$(GO_TESTS) run --no-race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base "$$base" --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)' && \
+	$(GO_TESTS) run --race --cache --jobs $(GO_TEST_JOBS) --packages '$(GO_TEST_PACKAGES)' --retry-failed --predeploy-base "$$base" --slow-seconds $(PREDEPLOY_SLOW_SECONDS) --skip '$(ORDINARY_BUDGET_TESTS)'
 	$(MAKE) test-budgets
 	$(MAKE) vet
 
