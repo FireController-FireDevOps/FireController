@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/clientbundlemodel"
@@ -53,11 +52,8 @@ func (c *Client) DownloadClientBundle(ctx context.Context, bundle clientbundlemo
 	}
 	ctx, cancel := clientBundleContext(ctx)
 	defer cancel()
-	target, err := url.JoinPath(c.base.String(), "api", "v1", "client-bundles", bundle.Platform, bundle.SHA256)
-	if err != nil {
-		return validation()
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	target := appendRequestSegments(*c.base, []string{"api", "v1", "client-bundles", bundle.Platform, bundle.SHA256})
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return validation()
 	}

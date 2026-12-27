@@ -144,3 +144,47 @@ func TestDownloadClientBundleIntegrityAndFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestClientBundleManifestAndDownloadPreserveConfiguredPrefix(t *testing.T) {
+	const prefix = "/tenant//controller"
+	sum := sha256.Sum256([]byte("bundle"))
+	bundle := clientbundlemodel.Bundle{Platform: "linux-amd64", SHA256: hex.EncodeToString(sum[:]), Bytes: 6}
+	manifest := clientbundlemodel.Manifest{SourceRevision: strings.Repeat("a", 40), Bundles: []clientbundlemodel.Bundle{bundle}}
+	var manifests, downloads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.EscapedPath() {
+		case prefix + "/api/v1/instance":
+			handshake(w)
+		case prefix + "/api/v1/client-bundles":
+			manifests.Add(1)
+			write(w, http.StatusOK, manifest)
+		case prefix + "/api/v1/client-bundles/" + bundle.Platform + "/" + bundle.SHA256:
+			downloads.Add(1)
+			_, _ = io.WriteString(w, "bundle")
+		default:
+			t.Errorf("unexpected service route: %q", r.URL.EscapedPath())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	c, err := client.New(t.Context(), binding(t, server.URL+prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	got, err := c.ClientBundles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	offered, ok := got.For(bundle.Platform)
+	if !ok || offered != bundle {
+		t.Fatal("manifest did not return the exact bundle", got)
+	}
+	var output bytes.Buffer
+	if err := c.DownloadClientBundle(t.Context(), offered, &output); err != nil || output.String() != "bundle" {
+		t.Fatal("download did not preserve the configured prefix", err)
+	}
+	if manifests.Load() != 1 || downloads.Load() != 1 {
+		t.Fatal("expected one manifest and one download", manifests.Load(), downloads.Load())
+	}
+}
