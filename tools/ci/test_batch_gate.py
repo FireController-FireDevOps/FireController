@@ -20,6 +20,9 @@ class BatchGateTest(unittest.TestCase):
         self.home, self.repo = Path(work.name) / "home", Path(work.name) / "repo"
         self.repo.mkdir()
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "MAKEFLAGS": ""}
+        self.env.update(FIRECONTROLLER_MACHINE_LOCK="off")
+        self.env.pop("FIRECONTROLLER_MACHINE_LOCK_HOLDER", None)
+        self.env.pop("HEAVY_JOB_RUNNER", None)
         self.env.pop("MAKE", None)
         self.env.pop("GNUMAKEFLAGS", None)
         self.git("init", "-q")
@@ -117,21 +120,22 @@ class BatchGateTest(unittest.TestCase):
         original = self.commit("check-predeploy build browser-smoke:\n\t@false\n", "Makefile")
         other = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
         self.git("checkout", "-q", "--detach", original)
-        run = subprocess.run
+        import machine_lock
+        run = machine_lock.run_group
         switched = False
 
-        def move_caller_during_make(args, **kwargs):
+        def move_caller_during_make(args, interrupted, **kwargs):
             nonlocal switched
-            if args[0] == "make" and not switched:
+            if not switched:
                 self.git("checkout", "-q", "--detach", other)
                 switched = True
-            result = run(args, **kwargs)
-            if args[0] == "make" and (args[1] == "browser-smoke" or result.returncode):
+            result = run(args, interrupted, **kwargs)
+            if args[1] == "browser-smoke" or result:
                 self.git("checkout", "-q", "--detach", original)
             return result
 
         before = self.git("worktree", "list", "--porcelain")
-        with patch.object(batch_gate.subprocess, "run", side_effect=move_caller_during_make):
+        with patch.object(machine_lock, "run_group", side_effect=move_caller_during_make):
             code, _ = self.gate(None, "--local")
         self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
         self.assertTrue(switched)
@@ -164,6 +168,132 @@ class BatchGateTest(unittest.TestCase):
         self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
         self.assertEqual((self.repo / "ignored-source").read_text(), "caller only")
         self.assertTrue((self.repo / "node_modules/installed-tool").is_file())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires process and lock observation")
+    def test_local_gate_signal_drains_private_workload_before_cleanup(self):
+        self.exercise_local_gate_cancellation(independent_phase=False)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires phase watchdog")
+    def test_local_gate_signal_drains_independent_phase_before_cleanup(self):
+        self.exercise_local_gate_cancellation(independent_phase=True)
+
+    def exercise_local_gate_cancellation(self, independent_phase):
+        import fcntl
+        import signal
+        import shlex
+
+        root = self.repo.parent
+        lock = root / "machine.lock"
+        ready, release = root / "ready", root / "release"
+        workload = root / "workload.py"
+        workload.write_text(
+            "import os, signal, time\nfrom pathlib import Path\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            f"Path({str(ready)!r}).write_text(str(os.getpid()))\n"
+            f"while not Path({str(release)!r}).exists(): time.sleep(.02)\n")
+        machine_lock = Path(batch_gate.__file__).with_name("machine_lock.py")
+        if independent_phase:
+            phase = root / "phase.py"
+            phase.write_text(
+                "import sys\n"
+                f"sys.path.insert(0, {str(machine_lock.parent)!r})\n"
+                "import machine_lock\n"
+                f"sys.exit(machine_lock.run_held([{sys.executable!r}, {str(workload)!r}]))\n")
+            workload_command = [sys.executable, str(phase)]
+        else:
+            workload_command = [sys.executable, str(workload)]
+        command = shlex.join([sys.executable, str(machine_lock), "run", "--", *workload_command])
+        self.commit("check-predeploy:\n\t@" + command +
+                    "\nbuild browser-smoke:\n\t@true\n", "Makefile")
+        before = self.git("worktree", "list", "--porcelain")
+        env = {k: v for k, v in self.env.items() if k not in {
+            "CI", "FIRECONTROLLER_MACHINE_LOCK", "FIRECONTROLLER_MACHINE_LOCK_HOLDER", "HEAVY_JOB_RUNNER"}}
+        env.update(FIRECONTROLLER_MACHINE_LOCK_PATH=str(lock), TMPDIR=str(root))
+        proc = subprocess.Popen([sys.executable, str(batch_gate.__file__), "--local"],
+                                cwd=self.repo, env=env, start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 8
+            while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertTrue(ready.exists(), "private workload did not start")
+            with lock.open("a+") as handle:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                proc.send_signal(signal.SIGTERM)
+                self.assertEqual(proc.wait(timeout=12), 128 + signal.SIGTERM)
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            pid = int(ready.read_text())
+            stat = Path("/proc") / str(pid) / "stat"
+            try:
+                self.assertIn(stat.read_text().rsplit(") ", 1)[1].split()[0], ("Z", "X"))
+            except FileNotFoundError:
+                pass
+            self.assertEqual(self.git("worktree", "list", "--porcelain"), before)
+            self.assertEqual(self.passed(), [])
+        finally:
+            release.touch()
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=12)
+            # A baseline failure can leave its own detached private checkout.
+            # Wait for the disposable workload to release its lock before
+            # removing only that fixture's unique temporary worktree.
+            deadline = time.monotonic() + 8
+            with lock.open("a+") as handle:
+                while True:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(.02)
+            for checkout in root.glob("fc-batch-gate-*/checkout"):
+                if (checkout / ".git").is_file():
+                    self.git("worktree", "remove", "--force", str(checkout))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires external runner custody")
+    def test_local_gate_reuses_one_configured_external_turn_for_nested_make(self):
+        import shutil
+        import shlex
+        if not shutil.which("flock"):
+            self.skipTest("requires util-linux flock")
+        root = self.repo.parent
+        outer, local, log = root / "outer.lock", root / "local.lock", root / "targets"
+        admission = root / "admission"
+        runner = root / "runner.py"
+        runner.write_text(
+            "import os, sys\nfrom pathlib import Path\n"
+            f"with Path({str(admission)!r}).open('a') as out: out.write('turn\\n')\n"
+            f"os.execv({shutil.which('flock')!r}, [{shutil.which('flock')!r}, '--close', {str(outer)!r}, *sys.argv[1:]])\n")
+        machine_lock = Path(batch_gate.__file__).with_name("machine_lock.py")
+        command = shlex.join([sys.executable, str(machine_lock), "run", "--", "sh", "-c",
+            f"! flock -n {shlex.quote(str(outer))} true && "
+            f"! flock -n {shlex.quote(str(local))} true && "
+            f'test -z "$HEAVY_JOB_RUNNER" && echo "$TARGET" >> {shlex.quote(str(log))}'])
+        head = self.commit("check-predeploy build browser-smoke:\n\t@TARGET=$@ " + command.replace("$", "$$") + "\n", "Makefile")
+        self.env.pop("CI", None)
+        self.env.pop("FIRECONTROLLER_MACHINE_LOCK", None)
+        self.env.update(FIRECONTROLLER_MACHINE_LOCK_PATH=str(local),
+                        HEAVY_JOB_RUNNER=shlex.join([sys.executable, str(runner)]))
+        self.assertEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(admission.read_text().splitlines(), ["turn"])
+        self.assertEqual(log.read_text().splitlines(), list(batch_gate.LOCAL_TARGETS))
+        self.assertEqual(self.passed(), [head])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires inherited machine turn")
+    def test_local_gate_can_run_under_an_already_owned_turn(self):
+        head = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
+        machine_lock = Path(batch_gate.__file__).with_name("machine_lock.py")
+        env = {k: v for k, v in self.env.items() if k not in {
+            "CI", "FIRECONTROLLER_MACHINE_LOCK", "FIRECONTROLLER_MACHINE_LOCK_HOLDER", "HEAVY_JOB_RUNNER"}}
+        env.update(FIRECONTROLLER_MACHINE_LOCK_PATH=str(self.repo.parent / "machine.lock"))
+        result = subprocess.run([sys.executable, str(machine_lock), "run", "--",
+                                 sys.executable, str(batch_gate.__file__), "--local"],
+                                cwd=self.repo, env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.passed(), [head])
 
     def test_untracked_files_refuse_hosted_and_local_receipts(self):
         self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
