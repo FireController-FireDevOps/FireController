@@ -23,7 +23,7 @@ func TestWebsiteTraffic(t *testing.T) {
 		t.Fatal("absolute path required")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 	private := privateFixtureDirectory(t)
 	data := filepath.Join(private, "data")
 	env := []string{"HOME=" + private, "TMPDIR=" + private, "PATH=", "HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=localhost,127.0.0.1"}

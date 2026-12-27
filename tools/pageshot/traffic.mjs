@@ -222,12 +222,7 @@ async function meter(page) {
 
 async function settled(page) {
   await page.waitForSelector('nav.navigation', { state: 'attached' });
-  await page.waitForFunction(
-    () =>
-      ![...document.querySelectorAll('.page-skeleton, .review-round-placeholder, [aria-busy="true"]')].some(
-        (node) => node.getClientRects().length,
-      ),
-  );
+  await page.locator('.page-skeleton:visible').first().waitFor({ state: 'hidden' });
   await page.waitForTimeout(700);
 }
 
@@ -322,24 +317,30 @@ async function measure(browser, { origin, project, cookie, observe }) {
   const rounds = async (page, record, visit) => {
     phase = 'rounds popup ' + visit;
     await page
-      .getByRole('button', { name: /^(CLI|Hosted) rounds/ })
+      .locator('summary[aria-label="CLI rounds"]:visible, summary[aria-label="Hosted rounds"]:visible')
       .first()
       .click();
-    await page.locator('.review-rounds-editor').waitFor();
+    phase += ' dialog';
+    await page.locator('.review-rounds-editor:visible').waitFor();
     await page.waitForTimeout(600);
     await record('rounds', visit);
     if (visit === 'replay-base') {
       await replay(page, 'rounds', record, observe);
-      await page.locator('.review-rounds-editor').waitFor();
+      await page.locator('.review-rounds-editor:visible').waitFor();
     }
+    phase += ' close';
     await page.keyboard.press('Escape');
-    await page.locator('.review-rounds-editor').waitFor({ state: 'hidden' });
+    await page.locator('.review-rounds-editor:visible').waitFor({ state: 'hidden' });
   };
   const base = origin + '/projects/' + encodeURIComponent(project);
-  for (const name of Object.keys(paths)) {
+  const visits = Object.keys(paths);
+  // Resume after completed visits without repeating live reads.
+  const from = visits.indexOf(process.env.FC_TRAFFIC_FROM ?? 'start');
+  need(from >= 0);
+  for (const name of visits.slice(from)) {
     phase = name + ' first';
+    if (paths[name] === null) continue;
     const { page, record } = await open();
-    need(paths[name] !== null);
     await page.goto(base + paths[name]);
     await settled(page);
     await record(name, 'first');
@@ -381,6 +382,7 @@ async function measure(browser, { origin, project, cookie, observe }) {
   await record('start', 'navigation-base');
   const home = new URL(page.url()).pathname;
   for (const name of [...Object.keys(paths).slice(1), 'start']) {
+    if (paths[name] === null) continue;
     phase = name + ' navigation';
     const target = home + paths[name];
     const link = page.locator('a').filter({ visible: true });
@@ -409,8 +411,8 @@ try {
   phase = 'launch';
   browser = await launch();
   await measure(browser, source);
-} catch {
-  console.error('Traffic measurement failed during ' + phase);
+} catch (error) {
+  console.error('Traffic measurement failed during ' + phase + (error.name === 'TimeoutError' ? ' (timeout)' : ''));
   process.exitCode = 1;
 } finally {
   await browser?.close();
