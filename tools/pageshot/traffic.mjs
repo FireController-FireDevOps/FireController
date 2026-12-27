@@ -251,6 +251,9 @@ async function replay(page, name, record) {
     }
     await record(name, busy ? 'review-replay-600s' : 'idle-replay-600s');
   }
+  page.off('request', start);
+  page.off('requestfinished', finish);
+  page.off('requestfailed', finish);
 }
 
 async function measure(browser, { origin, project, cookie }) {
@@ -281,6 +284,22 @@ async function measure(browser, { origin, project, cookie }) {
     page.setDefaultTimeout(15000);
     return { page, record: await meter(page) };
   };
+  const rounds = async (page, record, visit) => {
+    phase = 'rounds popup ' + visit;
+    await page
+      .getByRole('button', { name: /^(CLI|Hosted) rounds/ })
+      .first()
+      .click();
+    await page.locator('.review-rounds-editor').waitFor();
+    await page.waitForTimeout(600);
+    await record('rounds', visit);
+    if (visit === 'replay-base') {
+      await replay(page, 'rounds', record);
+      await page.locator('.review-rounds-editor').waitFor();
+    }
+    await page.keyboard.press('Escape');
+    await page.locator('.review-rounds-editor').waitFor({ state: 'hidden' });
+  };
   const base = origin + '/projects/' + encodeURIComponent(project);
   for (const name of Object.keys(paths)) {
     phase = name + ' first';
@@ -289,6 +308,7 @@ async function measure(browser, { origin, project, cookie }) {
     await page.goto(base + paths[name]);
     await settled(page);
     await record(name, 'first');
+    if (local && name === 'queue') await rounds(page, record, 'open');
     if (name === 'pull' || name === 'jobs') {
       const target = name === 'pull' ? 'reviews/runs' : 'jobs';
       const href = await page
@@ -304,6 +324,7 @@ async function measure(browser, { origin, project, cookie }) {
     await page.reload();
     await settled(page);
     await record(name, 'return');
+    if (local && name === 'queue') await rounds(page, record, 'reopen');
     if (simulate) {
       phase = name + ' local replay';
       await replaySetup(page);
@@ -311,6 +332,7 @@ async function measure(browser, { origin, project, cookie }) {
       await settled(page);
       await record(name, 'replay-base');
       await replay(page, name, record);
+      if (name === 'queue') await rounds(page, record, 'replay-base');
     }
     if (dwell && (!process.env.FC_TRAFFIC_PAGE || process.env.FC_TRAFFIC_PAGE === name)) {
       await page.waitForTimeout(dwell * 1000);
@@ -341,17 +363,7 @@ async function measure(browser, { origin, project, cookie }) {
     await page.waitForURL((url) => url.pathname === target.split('?')[0]);
     await settled(page);
     await record(name, 'navigate');
-    if (local && name === 'queue') {
-      phase = 'rounds popup';
-      await page
-        .getByRole('button', { name: /^(CLI|Hosted) rounds/ })
-        .first()
-        .click();
-      await page.locator('.review-rounds-editor').waitFor();
-      await page.waitForTimeout(600);
-      await record('rounds', 'open');
-      await page.keyboard.press('Escape');
-    }
+    if (local && name === 'queue') await rounds(page, record, 'navigate');
   }
   await page.context().close();
 }
