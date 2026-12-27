@@ -4166,6 +4166,12 @@ export class Api {
     return value as Page<SettingRevision>;
   }
 
+  async projectMetadata(signal?: AbortSignal): Promise<Project> {
+    const value = await this.finiteGet(this.projectRoute(''), signal, undefined, 32 << 10, assessmentJSON);
+    if (!validProject(value, this.projectId) || value.id !== this.projectId)
+      throw new ApiError('invalid_response', 'The service returned a project outside this binding.');
+    return value;
+  }
   async presentation(signal?: AbortSignal): Promise<PresentationSnapshot> {
     const value = await this.finiteGet(this.projectRoute('presentation'), signal, undefined, maxBytes, assessmentJSON);
     if (!validPresentationSnapshot(value, this.projectId))
@@ -4232,7 +4238,7 @@ export class Api {
           },
           decodePage: (data) => {
             const value = assessmentJSON(data);
-            if (!validMetadataPage(value, 25))
+            if (!validMetadataPage(value, 25, this.projectId))
               throw new ApiError('invalid_response', 'The project event page is invalid.');
             return value;
           },

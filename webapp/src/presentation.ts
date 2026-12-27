@@ -241,7 +241,7 @@ function metadataResource(event: string, value: unknown): boolean {
   const match = /^([1-9][0-9]{0,9})\/(hosted|cli)$/u.exec(value);
   return match !== null && match[0] === value && Number(match[1]) <= 2147483647;
 }
-export function validMetadataPage(v: unknown, limit: number): v is ProjectMetadataPage {
+export function validMetadataPage(v: unknown, limit: number, project?: string): v is ProjectMetadataPage {
   if (
     !object(v) ||
     !exact(v, ['items', 'event_cursor', 'has_more']) ||
@@ -260,6 +260,7 @@ export function validMetadataPage(v: unknown, limit: number): v is ProjectMetada
       typeof item.event_type !== 'string' ||
       !projectEventTypeSet.has(item.event_type) ||
       !metadataResource(item.event_type, item.resource_id) ||
+      (item.event_type === 'projects.repository_followed' && project !== undefined && item.resource_id !== project) ||
       !positive(item.revision) ||
       !cursor(item.event_cursor) ||
       seen.has(item.event_cursor)
