@@ -9,6 +9,7 @@ local checks use it to fill every core. See tools/ci/README.md.
 """
 import argparse
 import concurrent.futures
+import importlib.util
 import json
 import math
 import os
@@ -22,7 +23,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from local_check_settings import pin_commit, race_flag
+# The isolated planner and fixture imports do not add the script directory
+# to sys.path. Load only the trusted sibling, as machine_lock does.
+_settings_spec = importlib.util.spec_from_file_location(
+    "fc_local_check_settings", Path(__file__).resolve().with_name("local_check_settings.py"))
+_settings = importlib.util.module_from_spec(_settings_spec)
+_settings_spec.loader.exec_module(_settings)
+pin_commit, race_flag = _settings.pin_commit, _settings.race_flag
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = "github.com/FireController-FireDevOps/FireController/"
