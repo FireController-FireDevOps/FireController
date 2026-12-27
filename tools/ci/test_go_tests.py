@@ -565,6 +565,106 @@ class LocalRunnerSafetyTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux process-group and lock observation")
 class LocalRunnerCancellationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("flock"), "requires util-linux flock")
+    def test_direct_external_runner_turn_survives_launcher_cancellation(self):
+        import fcntl
+        import shlex
+        import signal
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake = root / "go"
+            external, local = root / "external.lock", root / "local.lock"
+            ready, term_seen, release, cleanup = (root / name for name in
+                                                   ("ready", "term-seen", "release", "cleanup"))
+            probe = root / "probe.py"
+            # Hold the real group-stop path after TERM but before its grace
+            # period, so scheduler delays cannot make this lock observation
+            # depend on a two-second race.
+            probe.write_text(f"""
+import runpy, signal, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(SCRIPT.parent)!r})
+import machine_lock
+real_stop = machine_lock._stop_owned
+def gated_stop(child, signum, **options):
+    real_signal = machine_lock._signal_owned_group
+    def gated_signal(owned, sig, **kwargs):
+        real_signal(owned, sig, **kwargs)
+        if owned is child and sig == signal.SIGTERM and {str(fake)!r} in child.args:
+            Path({str(cleanup)!r}).touch()
+            deadline = time.monotonic() + 10
+            while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+    machine_lock._signal_owned_group = gated_signal
+    try:
+        return real_stop(child, signum, **options)
+    finally:
+        machine_lock._signal_owned_group = real_signal
+machine_lock._stop_owned = gated_stop
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+""")
+            # The only workload is this disposable fake Go process. Record TERM
+            # but remain alive until the test allows cleanup to continue.
+            fake.write_text("#!" + sys.executable + "\n" + f"""
+import os, signal, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if args[0] == "list":
+    print({(GO.MODULE + "/fixture/a")!r})
+    sys.exit(0)
+if "^$" in args:
+    sys.exit(0)
+signal.signal(signal.SIGTERM, lambda *_: Path({str(term_seen)!r}).touch())
+Path({str(ready)!r}).write_text(str(os.getpid()))
+deadline = time.monotonic() + 12
+while not Path({str(release)!r}).exists() and time.monotonic() < deadline:
+    time.sleep(.01)
+""")
+            fake.chmod(0o700)
+            env = {k: v for k, v in os.environ.items() if k not in {
+                "CI", "FIRECONTROLLER_MACHINE_LOCK", "FIRECONTROLLER_MACHINE_LOCK_HOLDER",
+                "HEAVY_JOB_RUNNER"}}
+            env.update(GO=str(fake), FIRECONTROLLER_MACHINE_LOCK_PATH=str(local),
+                       HEAVY_JOB_RUNNER=shlex.join([shutil.which("flock"), "--close", str(external)]))
+            proc = subprocess.Popen([sys.executable, str(probe), str(SCRIPT), "run", "--no-race",
+                                     "--jobs=1", "--disk-temp"], cwd=ROOT, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(ready.exists(), "disposable fake Go workload never started")
+                with external.open("a+") as outer, local.open("a+") as inner:
+                    for handle in (outer, inner):
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    proc.send_signal(signal.SIGTERM)
+                    deadline = time.monotonic() + 5
+                    while not (term_seen.exists() and cleanup.exists()) and proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    # The original launcher PID must still own the external
+                    # turn while the admitted workload settles.
+                    with self.assertRaises(BlockingIOError, msg="external turn escaped while Go workload remained admitted"):
+                        fcntl.flock(outer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.assertTrue(term_seen.exists() and cleanup.exists(), "the owned Go workload was not canceled and held for cleanup")
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(inner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    release.touch()
+                    stdout, stderr = proc.communicate(timeout=8)
+                    self.assertEqual(proc.returncode, 128 + signal.SIGTERM, (stdout, stderr))
+                    for handle in (outer, inner):
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                release.touch()
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGTERM)
+                try:
+                    proc.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate(timeout=15)
+
     def test_direct_build_cancellation_holds_lock_through_owned_group_cleanup(self):
         self.exercise("build", inherited=False)
 
