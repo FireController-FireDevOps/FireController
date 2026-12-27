@@ -70,10 +70,7 @@ export function BrowserUpdate() {
       if (document.visibilityState === 'visible') owner.check();
     };
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (
-        hasPendingWrites() ||
-        document.querySelector('[data-browser-dirty="true"], [data-browser-busy="true"]')
-      ) {
+      if (hasPendingWrites() || document.querySelector('[data-browser-dirty="true"], [data-browser-busy="true"]')) {
         event.preventDefault();
         event.returnValue = '';
       }
