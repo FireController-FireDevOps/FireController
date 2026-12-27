@@ -31,10 +31,10 @@ func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 			}
 			// Startup can report the error and continue running; it must not
 			// remove the evidence that B might still be unproven.
-			if restored, err := i.StartHelper(revisionB); restored || err == nil {
+			if restored, err := i.StartHelper(t.Context(), revisionB); restored || err == nil {
 				t.Fatal(restored, err)
 			}
-			if err := i.ConfirmHelper(revisionB); err == nil {
+			if err := i.ConfirmHelper(t.Context(), revisionB); err == nil {
 				t.Fatal("confirmed malformed trial")
 			}
 			if _, err := i.installHelper(release, revisionC, false); err == nil {

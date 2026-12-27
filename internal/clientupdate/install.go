@@ -62,6 +62,28 @@ func Locate() (Installation, bool, error) {
 	return Installation{Root: filepath.Join(home, ".local", "lib", "firecontroller"), Home: home}, false, nil
 }
 
+// LocateHelper identifies only the dedicated installed wake helper, not the
+// fc-wake binary contained in an ordinary managed client release. Only this
+// pathname participates in helper trial bookkeeping and replacement.
+func LocateHelper(executable string) (Installation, string, bool, error) {
+	if !supported {
+		return Installation{}, "", false, nil
+	}
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	parent := filepath.Dir(executable)
+	if filepath.Base(parent) != "wake" || filepath.Base(executable) != "fc-wake" {
+		return Installation{}, "", false, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return Installation{}, "", false, err
+	}
+	installation := Installation{Root: filepath.Dir(parent), Home: home}
+	return installation, installation.helper(), true, nil
+}
+
 // managedRoot recognizes <root>/<revision>/bin/NAME and <root>/wake/fc-wake.
 func managedRoot(executable string) (string, bool) {
 	if resolved, err := filepath.EvalSymlinks(executable); err == nil {

@@ -262,3 +262,47 @@ func TestExtractByteCountBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestLocateHelperOnlyDedicatedWakePath(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dedicated := filepath.Join(root, "wake", "fc-wake")
+	bundled := filepath.Join(root, revisionA, "bin", "fc-wake")
+	for _, path := range []string{dedicated, bundled} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got, managed := managedRoot(path); !managed || got != root {
+			t.Fatal("ordinary managed client location changed", path, got, managed)
+		}
+	}
+	for _, entry := range []struct {
+		path    string
+		managed bool
+	}{
+		{dedicated, true}, {bundled, false},
+		{filepath.Join(root, "dedicated-alias"), true}, {filepath.Join(root, "bundled-alias"), false},
+	} {
+		if entry.path != dedicated && entry.path != bundled {
+			target := bundled
+			if entry.managed {
+				target = dedicated
+			}
+			if err := os.Symlink(target, entry.path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		installation, executable, managed, err := LocateHelper(entry.path)
+		if err != nil || managed != entry.managed {
+			t.Fatalf("%s: managed=%v, want %v, err=%v", entry.path, managed, entry.managed, err)
+		}
+		if managed && (installation.Root != root || executable != dedicated) {
+			t.Fatal("helper rollback or replacement would use the wrong path", installation.Root, executable)
+		}
+	}
+}

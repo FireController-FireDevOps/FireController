@@ -249,7 +249,7 @@ func TestMachineFollowsTheServiceBothWays(t *testing.T) {
 			t.Fatal(result, err)
 		}
 		f.unchanged(step.to)
-		if !f.HelperOnTrial() || f.ConfirmHelper(step.to) != nil || f.HelperOnTrial() {
+		if !f.HelperOnTrial() || f.ConfirmHelper(t.Context(), step.to) != nil || f.HelperOnTrial() {
 			t.Fatal("the new helper was not on trial")
 		}
 	}
@@ -397,11 +397,11 @@ func TestHelperThatKeepsStoppingGoesBack(t *testing.T) {
 	if _, err := f.checkNow(); err != nil {
 		t.Fatal(err)
 	}
-	if restored, err := f.StartHelper(revisionA); restored || err != nil {
+	if restored, err := f.StartHelper(t.Context(), revisionA); restored || err != nil {
 		t.Fatal("the running helper was counted", err)
 	}
 	for start := 1; start <= helperStarts+1; start++ {
-		restored, err := f.StartHelper(revisionB)
+		restored, err := f.StartHelper(t.Context(), revisionB)
 		if err != nil || restored != (start > helperStarts) {
 			t.Fatal(start, restored, err)
 		}

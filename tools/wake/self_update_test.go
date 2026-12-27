@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/clientupdate"
@@ -128,7 +129,7 @@ func TestHelperRetriesFailedConfirmation(t *testing.T) {
 	attempts := make(chan string, 8)
 	calls := 0
 	u := &selfUpdate{managed: true, executable: path, started: started, revision: "trial", look: time.Millisecond,
-		confirm: func(revision string) error {
+		confirm: func(_ context.Context, revision string) error {
 			calls++
 			attempts <- revision
 			if calls == 1 {
@@ -243,7 +244,7 @@ func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
 	defer cancel()
 	confirmed, executed := false, false
 	u := &selfUpdate{managed: true, executable: path, look: time.Millisecond, settle: -time.Second,
-		confirm: func(string) error {
+		confirm: func(context.Context, string) error {
 			confirmed = true
 			cancel()
 			return nil
@@ -297,5 +298,82 @@ func TestHelperRetriesTemporaryExecButNotPermanentFailure(t *testing.T) {
 	}
 	if !u.replaced() {
 		t.Fatal("a different installed replacement was delayed by the previous transient failure")
+	}
+}
+
+func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
+	previous := reached.Swap(true)
+	t.Cleanup(func() { reached.Store(previous) })
+	for _, confirm := range []bool{false, true} {
+		name := "start"
+		if confirm {
+			name = "confirm"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "wake", "fc-wake")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("fixture"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := os.OpenFile(filepath.Join(root, ".helper.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				installation := clientupdate.Installation{Root: root}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan struct{})
+				entered := make(chan struct{}, 1)
+				executed := false
+				u := &selfUpdate{installation: installation, managed: true, executable: path,
+					look: time.Millisecond, settle: -time.Second, revision: "trial",
+					confirm: func(ctx context.Context, revision string) error {
+						entered <- struct{}{}
+						return installation.ConfirmHelper(ctx, revision)
+					},
+					execute: func(string, []string, []string) error {
+						executed = true
+						return os.ErrPermission
+					}}
+				go func() {
+					defer close(done)
+					if confirm {
+						u.run(ctx)
+					} else {
+						u.start(ctx)
+					}
+				}()
+				if confirm {
+					select {
+					case <-entered:
+					case <-time.After(time.Second):
+						t.Fatal("confirmation did not start")
+					}
+				}
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("transition did not wait for held helper lock")
+				default:
+				}
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(time.Second):
+					t.Fatal("canceled helper transition waited for lock")
+				}
+				if executed {
+					t.Fatal("helper executed after cancellation")
+				}
+			})
+		})
 	}
 }

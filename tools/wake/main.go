@@ -95,7 +95,10 @@ func run(file, name string) error {
 	// Only the live helper counts a start (never --verify); do so before
 	// configuration or connection failures can stop a trial installation.
 	updates := newSelfUpdate()
-	updates.start()
+	updates.start(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	host, err := os.Hostname()
 	if err != nil {
 		return err

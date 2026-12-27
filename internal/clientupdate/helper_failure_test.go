@@ -19,7 +19,7 @@ import (
 func failedHelperTrial(t *testing.T) Installation {
 	t.Helper()
 	i, _ := interruptedHelperTransition(t)
-	if restored, err := i.StartHelper(revisionB); err != nil || restored {
+	if restored, err := i.StartHelper(t.Context(), revisionB); err != nil || restored {
 		t.Fatalf("start at limit: %v, %v", restored, err)
 	}
 	return i
@@ -34,7 +34,7 @@ func TestHelperRollbackSurvivesCachedWriter(t *testing.T) {
 	defer release()
 	cached := i.readState()
 	// An unchanged move is about to save its result under the update lock.
-	if ok, err := i.StartHelper(revisionB); !ok || err != nil {
+	if ok, err := i.StartHelper(t.Context(), revisionB); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	cached.CheckedAt = time.Now()
@@ -55,7 +55,7 @@ func TestHelperRollbackDuringServiceRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range helperStarts {
-		if restored, err := f.StartHelper(revisionB); err != nil || restored {
+		if restored, err := f.StartHelper(t.Context(), revisionB); err != nil || restored {
 			t.Fatal(restored, err)
 		}
 	}
@@ -65,7 +65,7 @@ func TestHelperRollbackDuringServiceRequest(t *testing.T) {
 	var once sync.Once
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		once.Do(func() {
-			if restored, err := f.StartHelper(revisionB); err != nil || !restored {
+			if restored, err := f.StartHelper(t.Context(), revisionB); err != nil || !restored {
 				t.Errorf("rollback: %v, %v", restored, err)
 			}
 		})
@@ -84,7 +84,7 @@ func TestHelperRollbackDuringServiceRequest(t *testing.T) {
 func TestHelperRollbackInterruptedAfterRename(t *testing.T) {
 	i := failedHelperTrial(t)
 	interrupted := errors.New("interrupted after rename")
-	_, err := i.startHelper(revisionB, func(from, to string) error {
+	_, err := i.startHelper(t.Context(), revisionB, func(from, to string) error {
 		if err := os.Rename(from, to); err != nil {
 			return err
 		}
@@ -97,7 +97,7 @@ func TestHelperRollbackInterruptedAfterRename(t *testing.T) {
 	if !errors.Is(err, interrupted) || i.HelperRevision() != revisionA || i.HelperOnTrial() {
 		t.Fatal(err, i.HelperRevision())
 	}
-	if _, err := i.StartHelper(revisionA); err != nil {
+	if _, err := i.StartHelper(t.Context(), revisionA); err != nil {
 		t.Fatal(err)
 	}
 	failure := i.readState().Failure
@@ -111,14 +111,14 @@ func TestHelperRollbackSurvivesUnwritableState(t *testing.T) {
 	if err := os.Mkdir(i.statePath(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if restored, err := i.StartHelper(revisionB); !restored || err == nil || i.HelperRevision() != revisionA {
+	if restored, err := i.StartHelper(t.Context(), revisionB); !restored || err == nil || i.HelperRevision() != revisionA {
 		t.Fatal("expected the previous helper and a bookkeeping error", restored, err, i.HelperRevision())
 	}
 	trial, found, err := i.readHelperTrial()
 	if err != nil || !found || !trial.Rollback || trial.Revision != revisionB || trial.ID == "" {
 		t.Fatalf("rollback evidence lost: %+v %v %v", trial, found, err)
 	}
-	if err := i.ConfirmHelper(revisionA); err == nil {
+	if err := i.ConfirmHelper(t.Context(), revisionA); err == nil {
 		t.Fatal("confirmed while rollback state unavailable")
 	}
 	if err := os.Remove(i.statePath()); err != nil {
@@ -133,7 +133,7 @@ func TestHelperRollbackSurvivesUnwritableState(t *testing.T) {
 	if installed, err := i.installHelper(t.TempDir(), revisionB, true); err != nil || installed {
 		t.Fatalf("failed revision reinstalled: %v %v", installed, err)
 	}
-	if _, err := i.StartHelper(revisionA); err != nil {
+	if _, err := i.StartHelper(t.Context(), revisionA); err != nil {
 		t.Fatal(err)
 	}
 	if got := i.readState(); got.Rollbacks != 1 {
@@ -167,7 +167,7 @@ func TestUnreadableStatePreservesPendingReportAndRecoversRollback(t *testing.T) 
 	if err := i.writeState(State{CheckedAt: time.Now()}); err == nil {
 		t.Fatal("cached writer accepted unreadable state")
 	}
-	if restored, err := i.StartHelper(revisionB); !restored || err == nil {
+	if restored, err := i.StartHelper(t.Context(), revisionB); !restored || err == nil {
 		t.Fatalf("rollback should restore binary and retain error: %v %v", restored, err)
 	}
 	if err := os.Chmod(i.statePath(), 0o600); err != nil {
@@ -176,7 +176,7 @@ func TestUnreadableStatePreservesPendingReportAndRecoversRollback(t *testing.T) 
 	if got, err := os.ReadFile(i.statePath()); err != nil || !bytes.Equal(original, got) {
 		t.Fatalf("unreadable state overwritten: %v", err)
 	}
-	if restored, err := i.StartHelper(revisionA); restored || err != nil {
+	if restored, err := i.StartHelper(t.Context(), revisionA); restored || err != nil {
 		t.Fatalf("recovery startup: %v %v", restored, err)
 	}
 	got := i.readState()
@@ -197,12 +197,12 @@ func TestSameRevisionRollbackInterruptedAfterRename(t *testing.T) {
 	}
 	// A is now on trial, and the settled rollback is also A.
 	for range helperStarts {
-		if restored, err := i.StartHelper(revisionA); err != nil || restored {
+		if restored, err := i.StartHelper(t.Context(), revisionA); err != nil || restored {
 			t.Fatal(restored, err)
 		}
 	}
 	interrupted := errors.New("interrupted after rollback rename")
-	_, err := i.startHelper(revisionA, func(from, to string) error {
+	_, err := i.startHelper(t.Context(), revisionA, func(from, to string) error {
 		if err := os.Rename(from, to); err != nil {
 			return err
 		}
@@ -211,7 +211,7 @@ func TestSameRevisionRollbackInterruptedAfterRename(t *testing.T) {
 	if !errors.Is(err, interrupted) {
 		t.Fatal(err)
 	}
-	if restored, err := i.StartHelper(revisionA); restored || err != nil || i.HelperOnTrial() {
+	if restored, err := i.StartHelper(t.Context(), revisionA); restored || err != nil || i.HelperOnTrial() {
 		t.Fatal("completed same-revision rollback was retried", restored, err)
 	}
 	if got := i.readState(); got.Rollbacks != 1 || !got.exhausted(revisionA) {
@@ -231,8 +231,10 @@ func TestUpdaterHelperLockWaitCancellation(t *testing.T) {
 		}
 		defer unlock()
 		for name, call := range map[string]func(context.Context) error{
-			"check": func(ctx context.Context) error { _, err := f.Check(ctx); return err },
-			"write": func(ctx context.Context) error { return f.writeStateContext(ctx, State{}) },
+			"check":   func(ctx context.Context) error { _, err := f.Check(ctx); return err },
+			"write":   func(ctx context.Context) error { return f.writeStateContext(ctx, State{}) },
+			"start":   func(ctx context.Context) error { _, err := f.StartHelper(ctx, revisionB); return err },
+			"confirm": func(ctx context.Context) error { return f.ConfirmHelper(ctx, revisionB) },
 			"install": func(ctx context.Context) error {
 				var state State
 				_, err := f.installHelperForUpdate(ctx, "", revisionB, false, &state)
@@ -275,7 +277,7 @@ func TestSuccessfulServiceUpdateSupersedesRollbackDuringRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range helperStarts {
-		if restored, err := f.StartHelper(revisionB); err != nil || restored {
+		if restored, err := f.StartHelper(t.Context(), revisionB); err != nil || restored {
 			t.Fatal(restored, err)
 		}
 	}
@@ -286,7 +288,7 @@ func TestSuccessfulServiceUpdateSupersedesRollbackDuringRequest(t *testing.T) {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/client-bundles/") {
 			once.Do(func() {
-				if restored, err := f.StartHelper(revisionB); err != nil || !restored {
+				if restored, err := f.StartHelper(t.Context(), revisionB); err != nil || !restored {
 					t.Errorf("rollback: %v, %v", restored, err)
 				}
 			})
@@ -305,7 +307,7 @@ func TestSuccessfulServiceUpdateSupersedesRollbackDuringRequest(t *testing.T) {
 func TestManualHelperSelectionRemediesEarlierButNotLaterRollback(t *testing.T) {
 	i := failedHelperTrial(t)
 	working := i.readState()
-	if restored, err := i.StartHelper(revisionB); !restored || err != nil {
+	if restored, err := i.StartHelper(t.Context(), revisionB); !restored || err != nil {
 		t.Fatal(restored, err)
 	}
 	release := filepath.Join(i.Root, revisionB)
@@ -323,7 +325,7 @@ func TestManualHelperSelectionRemediesEarlierButNotLaterRollback(t *testing.T) {
 		t.Fatal("manual retry failed to remedy earlier rollback", err, i.readState())
 	}
 	for range helperStarts + 1 {
-		if _, err := i.StartHelper(revisionB); err != nil {
+		if _, err := i.StartHelper(t.Context(), revisionB); err != nil {
 			t.Fatal(err)
 		}
 	}

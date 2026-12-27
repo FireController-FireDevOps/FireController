@@ -44,20 +44,19 @@ type selfUpdate struct {
 	attempted    *os.File // pins a failed executable inode against reuse
 	retryAt      time.Time
 	execute      func(string, []string, []string) error
-	confirm      func(string) error
+	confirm      func(context.Context, string) error
 	look         time.Duration
 	settle       time.Duration
 }
 
 func newSelfUpdate() *selfUpdate {
 	u := &selfUpdate{execute: executeInstalledHelper, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
-	var err error
-	u.installation, u.managed, err = clientupdate.Locate()
-	u.confirm = u.installation.ConfirmHelper
+	executable, err := os.Executable()
 	if err == nil {
-		u.executable, err = os.Executable()
+		u.installation, u.executable, u.managed, err = clientupdate.LocateHelper(executable)
 	}
-	if err == nil {
+	u.confirm = u.installation.ConfirmHelper
+	if err == nil && u.managed {
 		u.started, err = runningHelperFile(u.executable, u.revision)
 	}
 	if err != nil {
@@ -110,15 +109,15 @@ func installedHelperBaseline(path, revision string) (os.FileInfo, error) {
 
 // start counts this start against a new helper's trial and, when it kept
 // stopping, continues as the previous helper.
-func (u *selfUpdate) start() {
+func (u *selfUpdate) start(ctx context.Context) {
 	if !u.managed {
 		return
 	}
-	restored, err := u.installation.StartHelper(u.revision)
+	restored, err := u.installation.StartHelper(ctx, u.revision)
 	if err != nil {
 		log.Printf("client update: %v", err)
 	}
-	if restored {
+	if restored && ctx.Err() == nil {
 		log.Printf("client update: fc-wake %s kept stopping; going back to the previous one", u.revision)
 		u.replace()
 	}
@@ -139,11 +138,14 @@ func (u *selfUpdate) run(ctx context.Context) {
 		case <-time.After(u.look):
 		}
 		if !confirmed && time.Now().After(settled) && reached.Load() {
-			if err := u.confirm(u.revision); err != nil {
+			if err := u.confirm(ctx, u.revision); err != nil {
 				log.Printf("client update: %v", err)
 			} else {
 				confirmed = true
 			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		if u.replaced() {
 			log.Printf("client update: a new fc-wake is installed; moving to it once no wake is being delivered")

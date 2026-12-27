@@ -207,16 +207,19 @@ func copyProgram(from, to string) error {
 // StartHelper is called once by a starting wake helper with its own revision.
 // It returns true after putting the previous helper back because this one kept
 // stopping; the caller then runs the installed file instead.
-func (i Installation) StartHelper(revision string) (restored bool, err error) {
-	return i.startHelper(revision, os.Rename)
+func (i Installation) StartHelper(ctx context.Context, revision string) (restored bool, err error) {
+	return i.startHelper(ctx, revision, os.Rename)
 }
 
-func (i Installation) startHelper(revision string, rename func(string, string) error) (bool, error) {
-	unlock, err := i.lockHelper()
+func (i Installation) startHelper(ctx context.Context, revision string, rename func(string, string) error) (bool, error) {
+	unlock, err := i.lockHelperContext(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	recoverErr := i.recoverHelperRollback()
 	trial, found, err := i.activeHelperTrial()
 	if err != nil {
@@ -321,12 +324,15 @@ func (i Installation) recoverHelperRollback() error {
 }
 
 // ConfirmHelper ends the trial of a helper that runs and reaches the service.
-func (i Installation) ConfirmHelper(revision string) error {
-	unlock, err := i.lockHelper()
+func (i Installation) ConfirmHelper(ctx context.Context, revision string) error {
+	unlock, err := i.lockHelperContext(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := i.recoverHelperRollback(); err != nil {
 		return err
 	}

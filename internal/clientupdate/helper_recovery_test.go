@@ -51,14 +51,14 @@ func TestInterruptedHelperTransitionRetainsInstalledTrialAndSettledRollback(t *t
 			if renamed {
 				other = revisionB
 			}
-			if restored, err := i.StartHelper(other); restored || err != nil {
+			if restored, err := i.StartHelper(t.Context(), other); restored || err != nil {
 				t.Fatal(restored, err)
 			}
-			if err := i.ConfirmHelper(other); err != nil || !i.HelperOnTrial() {
+			if err := i.ConfirmHelper(t.Context(), other); err != nil || !i.HelperOnTrial() {
 				t.Fatal("wrong revision confirmed the trial", err)
 			}
 			for start := priorStarts + 1; start <= helperStarts+1; start++ {
-				restored, err := i.StartHelper(revision)
+				restored, err := i.StartHelper(t.Context(), revision)
 				if err != nil || restored != (start > helperStarts) {
 					t.Fatal(start, restored, err)
 				}
@@ -89,7 +89,7 @@ func TestHelperRetryAfterInterruptedTransitionKeepsSettledRollback(t *testing.T)
 		t.Fatal("replacement did not retain the interrupted trial in its journal", journal, err)
 	}
 	for start := 1; start <= helperStarts+1; start++ {
-		restored, err := i.StartHelper(revisionC)
+		restored, err := i.StartHelper(t.Context(), revisionC)
 		if err != nil || restored != (start > helperStarts) {
 			t.Fatal(start, restored, err)
 		}
@@ -101,7 +101,7 @@ func TestHelperRetryAfterInterruptedTransitionKeepsSettledRollback(t *testing.T)
 
 func TestHelperConfirmationAfterInterruptedTransitionSettlesInstalledRevision(t *testing.T) {
 	i, _ := interruptedHelperTransition(t)
-	if err := i.ConfirmHelper(revisionB); err != nil || i.HelperOnTrial() {
+	if err := i.ConfirmHelper(t.Context(), revisionB); err != nil || i.HelperOnTrial() {
 		t.Fatal("installed helper did not settle", err)
 	}
 	release := filepath.Join(i.Root, revisionC)
@@ -125,9 +125,9 @@ func TestHelperTransitionLockDoesNotWaitForClientUpdateLock(t *testing.T) {
 	defer unlock()
 	done := make(chan error, 1)
 	go func() {
-		_, err := i.StartHelper(revisionB)
+		_, err := i.StartHelper(t.Context(), revisionB)
 		if err == nil {
-			err = i.ConfirmHelper(revisionB)
+			err = i.ConfirmHelper(t.Context(), revisionB)
 		}
 		done <- err
 	}()
