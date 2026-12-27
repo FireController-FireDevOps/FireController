@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -15,8 +16,9 @@ const (
 )
 
 var (
-	errAliveNotReady = errors.New("the public address did not answer, so the outside monitor was not told the controller is alive")
-	errAliveNotSent  = errors.New("the outside monitor could not be told that the controller is alive")
+	errAliveReadyConfig = errors.New("a public readiness address is required for the outside monitor")
+	errAliveNotReady    = errors.New("the public address did not answer, so the outside monitor was not told the controller is alive")
+	errAliveNotSent     = errors.New("the outside monitor could not be told that the controller is alive")
 )
 
 // Alive tells an outside monitor that the controller works. It only ever says
@@ -31,6 +33,9 @@ type Alive struct {
 // LoadAlive reads the monitor's https ping URL from a private regular file.
 // readyURL is the public readiness address that must answer first.
 func LoadAlive(path, readyURL string) (*Alive, error) {
+	if strings.TrimSpace(readyURL) == "" {
+		return nil, errAliveReadyConfig
+	}
 	target, err := loadPrivateURL(path)
 	if err != nil {
 		return nil, err
@@ -48,7 +53,7 @@ func NewAlive(target, readyURL string, client *http.Client) *Alive {
 
 // Ping checks the public address, then tells the monitor.
 func (a *Alive) Ping(ctx context.Context) error {
-	if a.ready != "" && !a.answers(ctx, http.MethodGet, a.ready) {
+	if strings.TrimSpace(a.ready) == "" || !a.answers(ctx, http.MethodGet, a.ready) {
 		return errAliveNotReady
 	}
 	if !a.answers(ctx, http.MethodPost, a.target) {
