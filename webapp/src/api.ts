@@ -813,6 +813,7 @@ function validProject(value: unknown, expected: string): value is Project {
   const publicationAlias = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(expected);
   return (
     conforms(value, 'Project') &&
+    (value.archived_at === undefined || timestamp(value.archived_at)) &&
     (value.id === expected || value.handle === expected || (publicationAlias && value.handle !== undefined))
   );
 }

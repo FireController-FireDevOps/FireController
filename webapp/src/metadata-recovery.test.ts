@@ -595,7 +595,7 @@ it('refreshes the exact repository on snapshots and follow events without accept
 
 it('reads current canonical repository metadata without rebinding the authenticated project', async () => {
   vi.stubGlobal('location', { origin: 'https://service.example' });
-  let reply = project;
+  let reply: unknown = project;
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (path === '/api/v1/instance') return json({ instance_id: 'instance_one' });
@@ -609,9 +609,23 @@ it('reads current canonical repository metadata without rebinding the authentica
     await api.connect();
     reply = { ...project, repository: 'new-owner/new-name' };
     await expect(api.projectMetadata()).resolves.toEqual(reply);
-    reply = { ...reply, id: 'foreign' };
+    const archived = { ...project, archived_at: '2026-12-27T00:00:00.123456789Z' };
+    reply = archived;
+    await expect(api.projectMetadata()).resolves.toEqual(archived);
+    for (const archived_at of [null, 123, '', '2026-02-30T00:00:00Z']) {
+      reply = { ...archived, archived_at };
+      await expect(api.projectMetadata()).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+    reply = { ...archived, id: 'foreign' };
     await expect(api.projectMetadata()).rejects.toMatchObject({ code: 'invalid_response' });
     expect(api.projectId).toBe(project.id);
+    reply = archived;
+    const archivedClient = new Api('private-test-token', project.id);
+    try {
+      await expect(archivedClient.connect()).resolves.toEqual(archived);
+    } finally {
+      archivedClient.close();
+    }
   } finally {
     api.close();
   }
