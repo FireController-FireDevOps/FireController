@@ -30,7 +30,7 @@ How to decide a finding:
 - **Routed:** a valid finding still needs fixing and you won't fix it here. Route it (`reviews route-create` / `review_finding_route`); leave it unassigned unless the PR that should fix it is obvious. Unassigned is normal, so don't stop to pick a target.
 - **Deferred:** real, but for later. It waits on its own list and never blocks the PR. Major findings are never deferred, and FireController refuses it.
 
-Give every decision a reason. Decide own findings with `reviews decide` / `review_finding_decide` and record their fixes, once pushed and without waiting for CI, with `reviews fix` / `review_finding_fix`; decide routes with `reviews route-decide` / `review_route_decide` and record their fixes the same way with `reviews route-fix` / `review_route_fix`.
+Give every decision a reason. If a question turns out to be harmless, correct its severity when deciding it and explain separately why you lowered a major. Decide own findings with `reviews decide` / `review_finding_decide` and record their fixes, once pushed and without waiting for CI, with `reviews fix` / `review_finding_fix`; decide routes with `reviews route-decide` / `review_route_decide` and record their fixes the same way with `reviews route-fix` / `review_route_fix`.
 
 For optional automatic Hosted scheduling or pausing new reviews on a PR, load [scheduling controls](../../docs/review-scheduling.md). These are explicit project/PR controls, separate from ordinary requests and worker pauses.
 
