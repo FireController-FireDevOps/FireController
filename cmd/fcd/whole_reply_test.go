@@ -306,6 +306,69 @@ func TestWholeReplyInformationalDoesNotCommitFinal(t *testing.T) {
 	}
 }
 
+// The native server can choose chunked framing if the real whole-reply
+// timer flushes before the handler returns. Permit that only for automatic
+// lengths; explicit lengths and codings must still match exactly.
+func matchesWholeReplyWireFraming(response *http.Response, length int64, encoding string, automaticMayStream bool) bool {
+	gotEncoding := strings.Join(response.TransferEncoding, ",")
+	return response.ContentLength == length && gotEncoding == encoding ||
+		automaticMayStream && response.ContentLength == -1 && gotEncoding == "chunked"
+}
+
+func TestWholeReplyAutomaticFramingMayStream(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		headers   http.Header
+		length    int64
+		encoding  string
+		automatic bool
+	}{
+		{"absent", nil, -1, "chunked", true},
+		{"nil", http.Header{"Transfer-Encoding": nil}, -1, "chunked", true},
+		{"empty", http.Header{"Transfer-Encoding": []string{}}, -1, "chunked", true},
+		{"blank", http.Header{"Transfer-Encoding": []string{""}}, -1, "chunked", true},
+		{"explicit length", http.Header{"Content-Length": []string{"4"}}, 4, "", false},
+		{"identity", http.Header{"Transfer-Encoding": []string{"identity"}}, -1, "", false},
+		{"chunked", http.Header{"Transfer-Encoding": []string{"chunked"}}, -1, "chunked", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			released := false
+			defer func() {
+				if !released {
+					close(release)
+				}
+			}()
+			conn := replyConnection(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				for name, values := range tc.headers {
+					w.Header()[name] = values
+				}
+				_, _ = io.WriteString(w, "body")
+				// The network reader observes headers only after the timer
+				// flushes, while this handler is still waiting.
+				<-release
+			})
+			response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			close(release)
+			released = true
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil || string(body) != "body" || response.StatusCode != http.StatusOK ||
+				!matchesWholeReplyWireFraming(response, tc.length, tc.encoding, false) {
+				t.Fatalf("unexpected streamed framing: body=%q length=%d encoding=%v err=%v", body, response.ContentLength, response.TransferEncoding, err)
+			}
+			if tc.automatic && (!matchesWholeReplyWireFraming(response, 4, "", true) ||
+				matchesWholeReplyWireFraming(response, 4, "", false)) {
+				t.Fatal("automatic framing exception did not require authorization by the caller")
+			}
+		})
+	}
+}
+
 func TestWholeReplyExplicitContentLengthSuppression(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -346,9 +409,11 @@ func TestWholeReplyExplicitContentLengthSuppression(t *testing.T) {
 			})
 			// The underlying net/http server still chooses the actual wire framing.
 			response, body := readReply(t, replyParts(t, handler))
-			if body != "body" || response.ContentLength != tc.length ||
-				(tc.length < 0 && strings.Join(response.TransferEncoding, ",") != "chunked") ||
-				(tc.length >= 0 && len(response.TransferEncoding) != 0) {
+			encoding := ""
+			if tc.length < 0 {
+				encoding = "chunked"
+			}
+			if body != "body" || !matchesWholeReplyWireFraming(response, tc.length, encoding, !tc.present) {
 				t.Fatalf("wire framing changed: body=%q length=%d encoding=%v", body, response.ContentLength, response.TransferEncoding)
 			}
 		})
@@ -664,7 +729,7 @@ func TestWholeReplyCommittedTransferEncoding(t *testing.T) {
 					defer res.Body.Close()
 					body, err := io.ReadAll(res.Body)
 					if err != nil || string(body) != "body" || res.StatusCode != http.StatusOK ||
-						res.ContentLength != tc.length || strings.Join(res.TransferEncoding, ",") != tc.encoding {
+						!matchesWholeReplyWireFraming(res, tc.length, tc.encoding, buffered && tc.length >= 0) {
 						t.Fatalf("wire body=%q status=%d length=%d encoding=%v err=%v; want length=%d encoding=%q",
 							body, res.StatusCode, res.ContentLength, res.TransferEncoding, err, tc.length, tc.encoding)
 					}

@@ -150,6 +150,13 @@ func (w *wholeReply) startTimer() {
 // stream sends what was kept; later writes go straight through.
 func (w *wholeReply) stream() error {
 	w.streaming = true
+	// An explicitly blank transfer coding has the same automatic-framing
+	// meaning as no coding. On a flush, however, net/http emits both the
+	// blank value and its own chunked coding. Do not emit that invalid pair;
+	// leave all nonempty declarations and buffered handoffs untouched.
+	if values := w.sent["Transfer-Encoding"]; len(values) == 1 && values[0] == "" {
+		w.sent["Transfer-Encoding"] = nil
+	}
 	return w.send()
 }
 

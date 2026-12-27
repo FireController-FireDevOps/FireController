@@ -28,7 +28,11 @@ COVERAGE_OPTIONS = (
 
 def checkout_env():
     # Hooks and other Git callers may point at a different index or checkout.
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # A local replacement ref can otherwise change the tree behind an exact
+    # commit ID. Inspect and qualify the genuine object, regardless of caller.
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    return env
 
 
 def qualification_env():
