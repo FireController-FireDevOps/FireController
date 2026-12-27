@@ -263,7 +263,9 @@ class MakeCheckTest(unittest.TestCase):
             self.make('ci-selection-check')
             self.assertEqual(output.read_text(), 'python_tests=passed\n')
             output.unlink()
-            for args in (('-n',), ('SHELL=/bin/true',)):
+            true = shutil.which("true")
+            self.assertIsNotNone(true, "requires the portable true utility")
+            for args in (('-n',), (f'SHELL={true}',)):
                 with self.subTest(args=args):
                     self.make(*args, 'ci-selection-check')
                     self.assertFalse(output.exists())
