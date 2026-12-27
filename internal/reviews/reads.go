@@ -39,7 +39,7 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		query, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "view", "include_observation", "include_merge_status", "include_ci_counts")
+		query, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "view", "include_observation", "include_merge_status", "include_ci_counts", "head_only")
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -54,6 +54,11 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 		}
 		if selected, ok := query["include_ci_counts"]; ok && (len(selected) != 1 || selected[0] != "true") {
 			core.WriteError(w, validationError("Use include_ci_counts=true for required-check counts."))
+			return
+		}
+		headOnly := query.Has("head_only")
+		if headOnly && (query.Get("head_only") != "true" || query.Get("view") != "recent" || query.Has("cursor") || r.Header.Get("X-FC-Queue-Topology") != "v1") {
+			core.WriteError(w, validationError("Use head_only=true on the first recent topology page."))
 			return
 		}
 		selectedHealth := health
@@ -77,7 +82,7 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 				core.WriteError(w, validationError("Use recent, merged, active or finished for the queue view."))
 				return
 			}
-			response, err := readQueueWindow(displayTimingContext(r.Context(), r), store, scope, view, query.Get("cursor"), limit, displayTiming(r), r.Header.Get("X-FC-Queue-Topology") == "v1", query.Get("include_merge_status") == "true")
+			response, err := readQueueWindow(displayTimingContext(r.Context(), r), store, scope, view, query.Get("cursor"), limit, displayTiming(r), r.Header.Get("X-FC-Queue-Topology") == "v1", query.Get("include_merge_status") == "true", headOnly)
 			if err == nil {
 				err = attachObservationHealth(r.Context(), scope.ProjectID, &response, selectedHealth)
 			}

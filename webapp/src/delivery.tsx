@@ -78,8 +78,15 @@ export function deliveryQuery(session: Session, key: readonly string[], workerCu
     staleTime: Infinity,
   };
 }
-export function deliveryReviewQuery(session: Session, key: readonly string[]) {
-  return reviewQueueQuery(session, key, 'recent');
+export function deliveryReviewQuery(session: Session, key: readonly string[], headOnly = false) {
+  const full = reviewQueueQuery(session, key, 'recent');
+  if (!headOnly || session.visitor) return full;
+  return {
+    ...full,
+    queryKey: [...full.queryKey, 'head'],
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
+      session.api.reviewQueue({ view: 'recent', limit: 20, headOnly: true }, signalFor(session, signal)),
+  };
 }
 function preview(value: string, truncated: boolean): string {
   return value + (truncated ? '…' : '');
@@ -305,7 +312,15 @@ export function MergeHeadContent({
 }
 export function DeliveryHero({ children }: { children: ReactNode }) {
   const { session, key, home } = useWorkspace();
-  const query = useQuery(deliveryReviewQuery(session, key));
+  const { pathname } = useLocation();
+  const full = pathname === `${home}/reviews` || pathname === `${home}/project`;
+  const query = useQuery({
+    ...deliveryReviewQuery(session, key, !full && pathname.startsWith(home)),
+    // Keep the populated banner while switching between projections. Never
+    // carry it across a project, session or worker switch, or seed the list.
+    placeholderData: (previous, source) =>
+      source && key.every((part, i) => source.queryKey[i] === part) ? previous : undefined,
+  });
   const nextReviews = useNextReviews(!session.visitor && !!query.data?.configured);
   const frame = useReviewQueueFrame(
     JSON.stringify([...key, 'delivery-head']),

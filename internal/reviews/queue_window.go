@@ -155,7 +155,7 @@ func queueWindowPositions(ctx context.Context, tx *sql.Tx, project string, curso
 	return positions, rows.Err()
 }
 
-func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, view, token string, limit int, displayStart, topology, mergeProjection bool) (QueueResponse, error) {
+func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, view, token string, limit int, displayStart, topology, mergeProjection, headOnly bool) (QueueResponse, error) {
 	filter := "reviews.queue:" + view + ":v1"
 	topology = view == "active" || topology && view == "recent"
 	history := view == "merged" || view == "finished"
@@ -211,6 +211,7 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 		}
 
 		var positions []int
+		firstUnfinished := -1
 		var parents map[int64]int64
 		var movedBases map[int64]bool
 		var stackWaits map[int64][]PullStackWait
@@ -255,10 +256,9 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 				}
 			}
 			displayPositions = make(map[int]int)
-			headSeen := false
 			for i, n := range ordered {
-				if !headSeen && n.state != "merged" && n.state != "closed" {
-					headSeen = true
+				if firstUnfinished < 0 && n.state != "merged" && n.state != "closed" {
+					firstUnfinished = i
 					if n.state == "open" {
 						response.HeadPosition = new(i)
 					}
@@ -286,6 +286,26 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 		response.HasMore = len(positions) > limit
 		if response.HasMore {
 			positions = positions[:limit]
+		}
+		// The banner uses the same first page, including an unknown state
+		// ahead of any open PR. Preserve its boundary and original positions
+		// but skip reading histories and health for every other PR.
+		pageLength := len(positions)
+		if headOnly {
+			if firstUnfinished >= 0 && firstUnfinished < pageLength {
+				positions = positions[firstUnfinished : firstUnfinished+1]
+			} else {
+				positions = nil
+			}
+		}
+		if response.HasMore {
+			if displayPositions != nil {
+				cursor.Position += pageLength
+			} else {
+				cursor.Position = positions[pageLength-1]
+			}
+			payload, _ := json.Marshal(cursor)
+			response.Cursor = store.Cursor(scope, filter, string(payload))
 		}
 		if len(positions) == 0 {
 			return nil
@@ -361,15 +381,6 @@ func readQueueWindow(ctx context.Context, store *core.Store, scope core.Scope, v
 				return err
 			}
 			includeMergeStatus(response.Items)
-		}
-		if response.HasMore {
-			if displayPositions != nil {
-				cursor.Position += len(positions)
-			} else {
-				cursor.Position = positions[len(positions)-1]
-			}
-			payload, _ := json.Marshal(cursor)
-			response.Cursor = store.Cursor(scope, filter, string(payload))
 		}
 		if displayStart {
 			if err := rows.Close(); err != nil {

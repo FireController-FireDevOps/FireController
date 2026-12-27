@@ -565,3 +565,47 @@ func TestQueueWindowDefaultAllAcceptsPredecessorCursor(t *testing.T) {
 		t.Fatalf("predecessor continuation %+v, current continuation %+v", page, current)
 	}
 }
+
+func TestQueueHeadOnlyMatchesRecentWindow(t *testing.T) {
+	for _, state := range []string{"open", "unknown", "merged"} {
+		t.Run(state, func(t *testing.T) {
+			f := newAPIFixture(t)
+			pulls := []PullInput{samplePull(1, "done"), samplePull(2, "current"), samplePull(3, "later")}
+			pulls[1].State = state
+			if state != "merged" {
+				pulls[2].State = "open"
+			}
+			f.observe(t, reviewRequest(0, pulls), "banner")
+			read := func(query string, status int) QueueResponse {
+				t.Helper()
+				r := httptest.NewRequest("GET", "/api/v1/projects/"+f.project+"/reviews/queue?"+query, nil)
+				r.Header.Set("Authorization", "Bearer "+f.readToken)
+				r.Header.Set("X-FC-Queue-Topology", "v1")
+				w := httptest.NewRecorder()
+				f.mux.ServeHTTP(w, r)
+				var page QueueResponse
+				if w.Code != status || status == 200 && json.Unmarshal(w.Body.Bytes(), &page) != nil {
+					t.Fatalf("queue: %d %s", w.Code, w.Body)
+				}
+				return page
+			}
+			for _, limit := range []int{1, 2, 20} {
+				q := fmt.Sprintf("view=recent&include_merge_status=true&limit=%d", limit)
+				full, head := read(q, 200), read(q+"&head_only=true", 200)
+				want := []PullSummary{}
+				for _, item := range full.Items {
+					if item.State != "merged" && item.State != "closed" {
+						want = append(want, item)
+						break
+					}
+				}
+				if !reflect.DeepEqual(want, head.Items) || !reflect.DeepEqual(full.HeadPosition, head.HeadPosition) || full.SnapshotID != head.SnapshotID || full.HasMore != head.HasMore || head.HasMore != (head.Cursor != "") {
+					t.Fatalf("projection disagrees at limit %d: %v / %v", limit, full, head)
+				}
+			}
+			for _, query := range []string{"view=merged&head_only=true", "view=recent&head_only=false", "view=recent&head_only=true&cursor=bad", "head_only=true"} {
+				read(query, 400)
+			}
+		})
+	}
+}
