@@ -35,7 +35,7 @@ class MakeGatePreviewTest(unittest.TestCase):
             env = make_fixture_env()
             # If make attempts any real command instead of showing the preview,
             # record it and fail; the recursive make process itself is real.
-            for name in ("python3", "go", "gofmt", "npm", "node", "actionlint", "fixture-lock"):
+            for name in ("python3", "go", "gofmt", "npm", "node", "actionlint", "git", "fixture-lock"):
                 command = root / name
                 command.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\" >> calls\nexit 99\n")
                 command.chmod(0o755)
@@ -67,6 +67,21 @@ class MakeGatePreviewTest(unittest.TestCase):
         self.assertIn("tools/ci/go-tests.py run --race --jobs", self.preview("-n", "test-race"))
         output = self.preview("-n", "check", "build")
         self.assertEqual(output.count("go build -trimpath"), 3)
+
+    def test_independent_maintenance_goals_remain_visible_with_check(self):
+        commands = (
+            ("hooks", "git config core.hooksPath .githooks"),
+            ("pre-push-check", "tools/ci/pre-push-check.sh fixture-base"),
+            ("race-durations-refresh", "python3 tools/ci/go-tests.py refresh"),
+        )
+        goals = tuple(goal for goal, _ in commands)
+        for combined in (goals, ("check", *goals), (*goals, "check")):
+            with self.subTest(goals=combined):
+                output = self.preview("-n", "BASE=fixture-base", *combined)
+                for _, recipe in commands:
+                    self.assertEqual(output.count(recipe), 1, msg=recipe)
+                if "check" in combined:
+                    self.assertEqual(output.count("tools/ci/go-tests.py run --race --jobs"), 1)
 
     def test_predeploy_keeps_balanced_work_and_only_available_browser_checks(self):
         output = self.preview("--dry-run", "check-predeploy")
