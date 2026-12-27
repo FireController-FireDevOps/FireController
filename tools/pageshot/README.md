@@ -85,13 +85,16 @@ node tools/pageshot/traffic-events.mjs --live
 
 Each JSON line from the browser gives counts by category and API path.
 Triples are network requests, encoded body bytes and decoded body bytes.
-Headers and responses served from memory or disk are excluded. Stream
+The build check is counted separately from the HTML document. Headers and
+responses served from memory or disk are excluded. Stream
 counts are connections opened and payload bytes seen by Chromium, measured
 separately from completed reads. Missing categories mean zero. Fields are
 sums of serialized values for selected keys across the page, excluding key
 names. These overlap the totals. Check the errors array before using a row.
 
 First visits use fresh contexts with a session cookie, return visits reload
-in place and navigation uses one running tab. For a real-time dwell on a
+in place and navigation uses one running tab. To resume cold and return reads
+from a particular page, set `FC_TRAFFIC_FROM=queue` or another page name.
+Detail pages need their corresponding list visit to discover a link. For a real-time dwell on a
 particular page, set `FC_TRAFFIC_SECONDS=600` and `FC_TRAFFIC_PAGE=queue`
 (or another page name), without replay. Keep raw results outside Git.

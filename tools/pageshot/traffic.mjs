@@ -159,23 +159,30 @@ async function meter(page) {
     need(!pending.size);
     const entries = await page.evaluate(
       (documentRead) => {
-        return window
-          .takeTraffic()
-          .filter((x) => documentRead || x.entryType !== 'navigation')
+        // Chromium can report a navigation more than once as timing fields
+        // settle. Only one top-level document belongs to this page load.
+        const entries = window.takeTraffic();
+        const navigation = entries.findLastIndex((x) => x.entryType === 'navigation');
+        return entries
+          .filter((x, i) => x.entryType !== 'navigation' || (documentRead && i === navigation))
+          .filter((x) => !new URL(x.name).pathname.endsWith('/stream'))
           .filter((x) => x.name.startsWith(location.origin + '/'))
           .map((x) => {
             const path = new URL(x.name).pathname;
-            const kind = path.endsWith('.js')
-              ? 'code'
-              : path.endsWith('.css')
-                ? 'styles'
-                : /\.woff2?$/.test(path)
-                  ? 'fonts'
-                  : /\.(png|svg|ico|webp)$/.test(path)
-                    ? 'images'
-                    : path.startsWith('/api/')
-                      ? 'data'
-                      : 'document';
+            const kind =
+              path === '/browser-build.json'
+                ? 'build'
+                : path.endsWith('.js')
+                  ? 'code'
+                  : path.endsWith('.css')
+                    ? 'styles'
+                    : /\.woff2?$/.test(path)
+                      ? 'fonts'
+                      : /\.(png|svg|ico|webp)$/.test(path)
+                        ? 'images'
+                        : path.startsWith('/api/')
+                          ? 'data'
+                          : 'document';
             const route =
               kind === 'data'
                 ? path.replace(/^\/api\/v1\/projects\/[^/]+/, '').replace(/\/(?:[\w-]+_[\w-]+|\d+)(?=\/|$)/g, '/:id') ||
@@ -191,7 +198,10 @@ async function meter(page) {
             ];
           });
       },
-      visit === 'first' || visit === 'return',
+      visit === 'first' ||
+        visit === 'return' ||
+        visit === 'navigation-base' ||
+        (name !== 'rounds' && visit === 'replay-base'),
     );
     const groups = {},
       routes = {};
