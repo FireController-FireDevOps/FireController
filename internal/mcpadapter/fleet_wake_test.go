@@ -28,7 +28,7 @@ func TestFleetWakeReportMCPStrictReadArguments(t *testing.T) {
 	// The largest legal selector may be encoded using six-byte escapes for
 	// every byte; full option keys and other options must fit too.
 	want := strings.Repeat("w", workermodel.FleetWakeWorkerIDBytes)
-	escaped := json.RawMessage(`{"hours":168,"limit":100,"worker_id":"` + strings.Repeat(`w`, workermodel.FleetWakeWorkerIDBytes) + `"}`)
+	escaped := json.RawMessage(`{"hours":168,"limit":100,"worker_id":"` + strings.Repeat(`\u0077`, workermodel.FleetWakeWorkerIDBytes) + `"}`)
 	if args, err := parseArguments("fleet_wake_report", escaped); err != nil || args.fleetWakeReport.WorkerID != want || args.fleetWakeReport.Hours != 168 || args.fleetWakeReport.Limit != 100 {
 		t.Fatal("encoded full-bound selector rejected", err)
 	}

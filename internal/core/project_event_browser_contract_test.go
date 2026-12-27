@@ -25,7 +25,9 @@ func TestProjectEventBrowserVocabularyMatchesServer(t *testing.T) {
 	if len(array) != 2 {
 		t.Fatal("projectEventTypes must remain an explicit literal array, or update this cross-language contract check")
 	}
-	literal := regexp.MustCompile(`'([^']+)'\s*,?`)
+	// Prettier may choose double quotes; recognize either explicit literal
+	// style without accepting expressions, escaped or mismatched quotes.
+	literal := regexp.MustCompile(`(?:'([a-z0-9_.]+)'|"([a-z0-9_.]+)")\s*,?`)
 	matches := literal.FindAllSubmatch(array[1], -1)
 	if len(matches) == 0 || len(regexp.MustCompile(`\s+`).ReplaceAll(literal.ReplaceAll(array[1], nil), nil)) != 0 {
 		t.Fatal("unrecognized browser event vocabulary syntax")
@@ -34,6 +36,9 @@ func TestProjectEventBrowserVocabularyMatchesServer(t *testing.T) {
 	seen := map[string]bool{}
 	for _, match := range matches {
 		name := string(match[1])
+		if name == "" {
+			name = string(match[2])
+		}
 		if seen[name] {
 			t.Fatalf("duplicate browser event %q", name)
 		}

@@ -103,6 +103,7 @@ import {
 } from "./project-address";
 import {
   WorkspaceContext,
+  workspaceDisplayProps,
   useWorkspace,
   useSelectedWorkerName,
   signalFor,
@@ -977,19 +978,9 @@ function PrivateApp() {
   }, [projectLifetime, metadataAttempt, routeProject, queryClient, clear]);
   const connected = session && projectMatches(session.project, routeProject);
   const visibleAppearance = connected ? appearance : undefined;
-  const workspaceSession = useMemo(
+  const workspaceDisplay = useMemo(
     () =>
-      session &&
-      repositoryMetadata?.lifetime === session.projectController &&
-      repositoryMetadata.repository !== session.project.repository
-        ? {
-            ...session,
-            project: {
-              ...session.project,
-              repository: repositoryMetadata.repository,
-            },
-          }
-        : session,
+      session ? workspaceDisplayProps(session, repositoryMetadata) : undefined,
     [session, repositoryMetadata],
   );
   const projects = connected
@@ -1040,7 +1031,7 @@ function PrivateApp() {
         <div inert={switchBusy || disconnectBusy}>
           <Workspace
             key={session.nonce}
-            session={workspaceSession!}
+            {...workspaceDisplay!}
             metadataStatus={metadataStatus}
             reconnectProjectUpdates={reconnectProjectUpdates}
             selectWorker={selectWorker}
@@ -1372,6 +1363,7 @@ export function WorkspaceHealthStatus({
 
 function Workspace({
   session,
+  displayProject,
   metadataStatus,
   reconnectProjectUpdates,
   selectWorker,
@@ -1379,6 +1371,7 @@ function Workspace({
   fail,
 }: {
   session: Session;
+  displayProject: Project;
   metadataStatus: LiveStatus;
   reconnectProjectUpdates(): void;
   selectWorker(worker: Worker): void;
@@ -1562,6 +1555,7 @@ function Workspace({
   const value = useMemo(
     () => ({
       session,
+      displayProject,
       key,
       home,
       selectWorker,
@@ -1569,7 +1563,16 @@ function Workspace({
       fail: onFailure,
       ready,
     }),
-    [session, key, home, selectWorker, selectedWorkerName, onFailure, ready],
+    [
+      session,
+      displayProject,
+      key,
+      home,
+      selectWorker,
+      selectedWorkerName,
+      onFailure,
+      ready,
+    ],
   );
   const liveLabel = !session.worker
     ? "Choose a worker"
@@ -1594,7 +1597,7 @@ function Workspace({
               </span>
             </p>
             <h1>{presentation?.name ?? session.project.name}</h1>
-            <p className="repository">{session.project.repository}</p>
+            <p className="repository">{displayProject.repository}</p>
             <p className="identity">Project {session.project.id}</p>
           </div>
           <div className="hero-side">
@@ -3765,7 +3768,12 @@ export function ReviewPullView() {
   const validNumber =
     Number.isSafeInteger(number) && number > 0 && number <= 2147483647;
   const snapshot = useReviewSnapshot();
-  const { session, key, home } = useWorkspace();
+  const {
+    session,
+    key,
+    home,
+    displayProject = session.project,
+  } = useWorkspace();
   const query = useQuery({
     queryKey: reviewSnapshotKey(key, snapshot, "pull", number),
     queryFn: ({ signal }) =>
@@ -3803,10 +3811,10 @@ export function ReviewPullView() {
               <div className="page-heading">
                 <p className="eyebrow">Pull request #{value.pull.number}</p>
                 <h2>{value.pull.title}</h2>
-                {githubLink(session.project, `pull/${value.pull.number}`) && (
+                {githubLink(displayProject, `pull/${value.pull.number}`) && (
                   <a
                     href={githubLink(
-                      session.project,
+                      displayProject,
                       `pull/${value.pull.number}`,
                     )}
                     target="_blank"
@@ -4266,7 +4274,7 @@ export function FindingView({
   finding: ReviewFinding;
   anchorID?: string;
 }) {
-  const { session } = useWorkspace();
+  const { session, displayProject = session.project } = useWorkspace();
   const route = finding.route;
   const receiver =
     route &&
@@ -4277,7 +4285,7 @@ export function FindingView({
   const receiverLink =
     receiver === undefined
       ? undefined
-      : githubLink(session.project, `pull/${receiver}`);
+      : githubLink(displayProject, `pull/${receiver}`);
   const commit = route?.fix_sha ?? finding.fix_sha;
   const operational = finding.operational_proof;
   const proof = route?.proof_note ?? operational?.note ?? finding.proof_note;
@@ -4343,9 +4351,9 @@ export function FindingView({
         <h4>{route ? "Receiving fix proof" : "Fix proof"}</h4>
         {commit ? (
           <p>
-            {githubLink(session.project, `commit/${commit}`) ? (
+            {githubLink(displayProject, `commit/${commit}`) ? (
               <a
-                href={githubLink(session.project, `commit/${commit}`)}
+                href={githubLink(displayProject, `commit/${commit}`)}
                 target="_blank"
                 rel="noopener noreferrer"
               >
