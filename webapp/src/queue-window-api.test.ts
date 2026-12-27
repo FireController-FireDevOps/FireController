@@ -195,7 +195,7 @@ it('reuses only the exact private response confirmed by a fresh read', async () 
       }),
     );
   vi.stubGlobal('fetch', fetch);
-  const read = () => api.reviewQueue({ view: 'recent', headOnly: true });
+  const read = () => api.reviewQueue({ view: 'recent', preview: 'head' });
   const initial = await read();
   initial.items[0].title = 'local edit';
   await expect(read()).resolves.toEqual(value);

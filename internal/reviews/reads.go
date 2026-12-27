@@ -39,7 +39,7 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		query, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "view", "include_observation", "include_merge_status", "include_ci_counts", "head_only")
+		query, err := core.QueryKeys(r, "validation_failed", "limit", "cursor", "view", "include_observation", "include_merge_status", "include_ci_counts", "preview")
 		if err != nil {
 			core.WriteError(w, err)
 			return
@@ -56,9 +56,9 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 			core.WriteError(w, validationError("Use include_ci_counts=true for required-check counts."))
 			return
 		}
-		headOnly := query.Has("head_only")
-		if headOnly && (query.Get("head_only") != "true" || query.Get("view") != "recent" || query.Has("cursor") || r.Header.Get("X-FC-Queue-Topology") != "v1") {
-			core.WriteError(w, validationError("Use head_only=true on the first recent topology page."))
+		preview := query.Get("preview")
+		if query.Has("preview") && (preview != "head" && preview != "project" || query.Get("view") != "recent" || query.Has("cursor") || r.Header.Get("X-FC-Queue-Topology") != "v1") {
+			core.WriteError(w, validationError("Use preview=head or preview=project on the first recent topology page."))
 			return
 		}
 		selectedHealth := health
@@ -82,7 +82,7 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 				core.WriteError(w, validationError("Use recent, merged, active or finished for the queue view."))
 				return
 			}
-			response, err := readQueueWindow(displayTimingContext(r.Context(), r), store, scope, view, query.Get("cursor"), limit, displayTiming(r), r.Header.Get("X-FC-Queue-Topology") == "v1", query.Get("include_merge_status") == "true", headOnly)
+			response, err := readQueueWindow(displayTimingContext(r.Context(), r), store, scope, view, query.Get("cursor"), limit, displayTiming(r), r.Header.Get("X-FC-Queue-Topology") == "v1", query.Get("include_merge_status") == "true", preview)
 			if err == nil {
 				err = attachObservationHealth(r.Context(), scope.ProjectID, &response, selectedHealth)
 			}

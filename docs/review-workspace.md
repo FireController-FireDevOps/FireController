@@ -28,7 +28,7 @@ The browser shows observed file and line counts, a Draft badge when known true o
 
 Delivery and the current Reviews tab request the same topology projection before pagination. Recent merges appear newest first, followed by independent ready PRs and active stacks in parent-before-child order. Sibling lines follow configured order. A child with a verified in-queue parent shows a link to that PR. Drafts follow active work when their dependencies allow it. Incomplete or ambiguous active topology retains the configured relative order. The browser opts in with `X-FC-Queue-Topology: v1` on `view=recent`; the resulting page positions and cursor belong to that projection.
 
-The signed-in banner requests `head_only=true` on the first recent topology page when the page itself has no queue list. Ordering, the page boundary, cursor and head position stay the same. Only the first unfinished row in that window is loaded, including an unknown row that prevents naming the head. The list and banner share a full read on Review queue and Project. A banner response never fills the list cache.
+The signed-in banner requests `preview=head` on the first recent topology page when the page itself has no queue list. Ordering, the page boundary, cursor and head position stay the same. Only the first unfinished row in that window is loaded, including an unknown row that prevents naming the head. The list and banner share a full read on Review queue. On Project they share `preview=project`, adding up to six open PRs from that same window. Five appear on the page and the sixth determines whether to link to the whole queue. A banner response never fills the list cache.
 
 ## API and scope
 

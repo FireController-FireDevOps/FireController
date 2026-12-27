@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ChangeAge, useChanges } from './changes-page';
+import { deliveryReviewQuery } from './delivery';
 import { DetailJoin } from './detail-separator';
 import { jobFilterSearch } from './job-navigation';
 import { JobWorkLine, workRefresh } from './job-work';
@@ -12,7 +13,7 @@ import { retainedTimestampMillis } from './retained-timestamp';
 import { useReviewProgress } from './review-progress-view';
 import { reviewCIDisplay, ReviewMergeStatus, reviewQueueQuery } from './review-workspace';
 import type { ReviewProgressItem } from './review-progress';
-import type { JobSummary, ReviewPullSummary } from './types';
+import type { JobSummary, ReviewPullSummary, ReviewQueue } from './types';
 import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
 import './project-now.css';
 
@@ -156,7 +157,11 @@ function PullLine({
 
 function OpenPulls() {
   const { session, key, home } = useWorkspace();
-  const query = useQuery(reviewQueueQuery(session, key, 'recent'));
+  const client = useQueryClient();
+  const query = useQuery({
+    ...deliveryReviewQuery(session, key, 'project'),
+    placeholderData: () => client.getQueryData<ReviewQueue>(reviewQueueQuery(session, key, 'recent').queryKey),
+  });
   const visitor = useVisitor();
   const nextReviews = useNextReviews(!visitor && !!query.data?.configured).data;
   const progress = useReviewProgress(query.data?.items ?? []);

@@ -681,12 +681,17 @@ describe('stored merge head and review summaries', () => {
   it('keeps a one-row banner out of the full queue cache', async () => {
     const read = vi.fn().mockResolvedValue(queue([pull(2, 'open')]));
     const session = { controller: new AbortController(), api: { reviewQueue: read } } as unknown as Session;
-    const hero = deliveryReviewQuery(session, key, true);
+    const hero = deliveryReviewQuery(session, key, 'head');
     const full = deliveryReviewQuery(session, key);
+    const project = deliveryReviewQuery(session, key, 'project');
+    expect(project.queryKey).not.toEqual(full.queryKey);
+    expect(project.queryKey).not.toEqual(hero.queryKey);
     expect(hero.queryKey).not.toEqual(full.queryKey);
-    expect(deliveryReviewQuery({ ...session, visitor: {} } as Session, key, true).queryKey).toEqual(full.queryKey);
+    expect(deliveryReviewQuery({ ...session, visitor: {} } as Session, key, 'head').queryKey).toEqual(full.queryKey);
     await hero.queryFn({ signal: new AbortController().signal });
-    expect(read.mock.calls[0][0]).toEqual({ view: 'recent', limit: 20, headOnly: true });
+    expect(read.mock.calls[0][0]).toEqual({ view: 'recent', limit: 20, preview: 'head' });
+    await project.queryFn({ signal: new AbortController().signal });
+    expect(read.mock.calls[1][0]).toEqual({ view: 'recent', limit: 20, preview: 'project' });
   });
   it('shares one bounded queue read between hero and overview without run/archive fanout', async () => {
     const read = vi.fn().mockResolvedValue(queue([pull(2, 'open')]));

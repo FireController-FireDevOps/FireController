@@ -78,14 +78,14 @@ export function deliveryQuery(session: Session, key: readonly string[], workerCu
     staleTime: Infinity,
   };
 }
-export function deliveryReviewQuery(session: Session, key: readonly string[], headOnly = false) {
+export function deliveryReviewQuery(session: Session, key: readonly string[], preview?: 'head' | 'project') {
   const full = reviewQueueQuery(session, key, 'recent');
-  if (!headOnly || session.visitor) return full;
+  if (!preview || session.visitor) return full;
   return {
     ...full,
-    queryKey: [...full.queryKey, 'head'],
+    queryKey: [...full.queryKey, preview],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      session.api.reviewQueue({ view: 'recent', limit: 20, headOnly: true }, signalFor(session, signal)),
+      session.api.reviewQueue({ view: 'recent', limit: 20, preview }, signalFor(session, signal)),
   };
 }
 function preview(value: string, truncated: boolean): string {
@@ -315,9 +315,9 @@ export function DeliveryHero({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   // On first load the URL can still contain the project ID while home uses its handle.
   const route = pathname.match(/^\/projects\/[^/]+(.*)$/u)?.[1];
-  const full = route === undefined || route === '/reviews' || route === '/project';
+  const preview = route === undefined || route === '/reviews' ? undefined : route === '/project' ? 'project' : 'head';
   const query = useQuery({
-    ...deliveryReviewQuery(session, key, !full),
+    ...deliveryReviewQuery(session, key, preview),
     // Keep the populated banner while switching between projections. Never
     // carry it across a project, session or worker switch, or seed the list.
     placeholderData: (previous, source) =>

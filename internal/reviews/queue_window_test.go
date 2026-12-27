@@ -576,6 +576,13 @@ func TestQueueHeadOnlyMatchesRecentWindow(t *testing.T) {
 			if state != "merged" {
 				pulls[2].State = "open"
 			}
+			if state != "merged" {
+				for i := 4; i <= 12; i++ {
+					p := samplePull(int64(i), "later")
+					p.State = "open"
+					pulls = append(pulls, p)
+				}
+			}
 			f.observe(t, reviewRequest(0, pulls), "banner")
 			read := func(query string, status int) QueueResponse {
 				t.Helper()
@@ -592,7 +599,7 @@ func TestQueueHeadOnlyMatchesRecentWindow(t *testing.T) {
 			}
 			for _, limit := range []int{1, 2, 20} {
 				q := fmt.Sprintf("view=recent&include_merge_status=true&limit=%d", limit)
-				full, head := read(q, 200), read(q+"&head_only=true", 200)
+				full, head := read(q, 200), read(q+"&preview=head", 200)
 				want := []PullSummary{}
 				for _, item := range full.Items {
 					if item.State != "merged" && item.State != "closed" {
@@ -600,11 +607,25 @@ func TestQueueHeadOnlyMatchesRecentWindow(t *testing.T) {
 						break
 					}
 				}
+				project := read(q+"&preview=project", 200)
+				expected := []PullSummary{}
+				open := 0
+				for _, item := range full.Items {
+					if item.State == "open" {
+						open++
+					}
+					if len(want) > 0 && item.Number == want[0].Number || item.State == "open" && open <= 6 {
+						expected = append(expected, item)
+					}
+				}
+				if !reflect.DeepEqual(project.Items, expected) || project.HasMore != full.HasMore || !reflect.DeepEqual(project.HeadPosition, full.HeadPosition) {
+					t.Fatal("project preview differs from visible rows")
+				}
 				if !reflect.DeepEqual(want, head.Items) || !reflect.DeepEqual(full.HeadPosition, head.HeadPosition) || full.SnapshotID != head.SnapshotID || full.HasMore != head.HasMore || head.HasMore != (head.Cursor != "") {
 					t.Fatalf("projection disagrees at limit %d: %v / %v", limit, full, head)
 				}
 			}
-			for _, query := range []string{"view=merged&head_only=true", "view=recent&head_only=false", "view=recent&head_only=true&cursor=bad", "head_only=true"} {
+			for _, query := range []string{"view=merged&preview=head", "view=recent&preview=other", "view=recent&preview=head&cursor=bad", "preview=head"} {
 				read(query, 400)
 			}
 		})
@@ -626,7 +647,7 @@ func TestWebsiteTrafficBannerCost(t *testing.T) {
 	}
 	f.observe(t, reviewRequest(0, pulls), "cost")
 	path := "/api/v1/projects/" + f.project + "/reviews/queue?view=recent&limit=20&include_observation=true&include_merge_status=true&include_ci_counts=true"
-	for _, suffix := range []string{"", "&head_only=true"} {
+	for _, suffix := range []string{"", "&preview=head", "&preview=project"} {
 		read := func() *httptest.ResponseRecorder {
 			r := httptest.NewRequest("GET", path+suffix, nil)
 			r.Header.Set("Authorization", "Bearer "+f.readToken)
