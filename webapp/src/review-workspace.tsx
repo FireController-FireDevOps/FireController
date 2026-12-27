@@ -1150,9 +1150,8 @@ export function ReviewQueueRow({
       : undefined;
   const scheduleChannels = (['hosted', 'cli'] as const).filter((channel) => !channels || channels.includes(channel));
   const roundsProgress = progress?.pull_number === pull.number ? progress.channels : undefined;
-  // Above 900px the Scheduling block sits in a column left of the card. At
-  // 900px or less the same grouped controls move inside the card.
-  const inCard = useInCardSchedule();
+  // Only the queue needs a separate scheduling column on wide screens.
+  const inCard = useInCardSchedule() || ownPage;
   const schedule = scheduling && !visitor && pull.state === 'open' && (
     <ReviewPullScheduleBlock
       number={pull.number}
@@ -1950,40 +1949,40 @@ export function ReviewPullView() {
   }
   return (
     <article className="review-detail-page">
-      {visitor ? null : snapshot === undefined ? (
+      {(value || (!visitor && snapshot !== undefined)) && (
+        <nav className="review-detail-links">
+          {value && queueLink}
+          {!visitor && snapshot !== undefined && (
+            <Link className="review-details-link" to={`${home}/reviews/pulls/${number}`}>
+              See current finding follow-through
+            </Link>
+          )}
+        </nav>
+      )}
+      {!visitor && snapshot === undefined && (
         <Fragment key={number}>
           <ReviewRoutedFindings number={number} />
           <ReviewObligations number={number} excludeRoutes />
         </Fragment>
-      ) : (
-        <Link className="review-details-link" to={`${home}/reviews/pulls/${number}`}>
-          See current finding follow-through
-        </Link>
       )}
       <ReadState error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
             {currentPull && <ReviewProgressReadback progress={progress} />}
-            <div className="review-queue-group review-detail-group">
-              <ul
-                className={`review-queue review-detail-overview${visitor ? ' review-queue-alone' : ''}`}
-                aria-label={`PR #${value.pull.number} overview`}
-              >
-                <ReviewQueueRow
-                  pull={value.pull}
-                  snapshot={value.snapshot_id}
-                  progress={currentProgress}
-                  progressFailed={!!progress.error}
-                  nextReviews={currentNext}
-                  channels={channels}
-                  awaitProgress
-                  footer={queueLink}
-                  anchor={false}
-                  rail
-                  ownPage
-                />
-              </ul>
-            </div>
+            <ul className="review-queue review-detail-overview" aria-label={`PR #${value.pull.number} overview`}>
+              <ReviewQueueRow
+                pull={value.pull}
+                snapshot={value.snapshot_id}
+                progress={currentProgress}
+                progressFailed={!!progress.error}
+                nextReviews={currentNext}
+                channels={channels}
+                awaitProgress
+                anchor={false}
+                rail
+                ownPage
+              />
+            </ul>
             {snapshot === undefined && !visitor && (
               <AskAboutThis key={`ask-${number}`} page="pull" pageId={String(number)} />
             )}

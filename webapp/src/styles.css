@@ -2154,9 +2154,6 @@ textarea {
 :is(.credential-add, .tab-heading) .checkbox-label input {
   margin-right: 8px;
 }
-.review-detail-page .review-queue > .review-queue-schedule {
-  padding: 12px;
-}
 .health-note,
 .health-browse-status {
   display: flex;

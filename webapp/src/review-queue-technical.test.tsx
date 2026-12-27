@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ReviewPullView, ReviewQueueView, reviewQueueQuery } from './review-workspace';
+import { ReviewPullView, ReviewQueueView, reviewQueueQuery, reviewSnapshotKey } from './review-workspace';
 import { WorkspaceContext, type Session } from './workspace';
-import type { ReviewQueue } from './types';
+import type { ReviewPull, ReviewQueue } from './types';
 
 vi.mock('./review-routed-findings', () => ({
   ReviewRoutedFindings: ({ number }: { number?: number }) => <p>Routed findings for {number ?? 'queue'}</p>,
@@ -88,7 +88,7 @@ describe('queue-only technical details control', () => {
   });
 });
 
-function pullMarkup(path: string) {
+function pullMarkup(path: string, loaded = false) {
   const key = ['pull-panels'];
   const session = {
     api: { reviewPull: vi.fn(), nextReviews: vi.fn() },
@@ -96,6 +96,31 @@ function pullMarkup(path: string) {
     project: { id: 'project', repository: 'example/project' },
   } as unknown as Session;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (loaded)
+    client.setQueryData<ReviewPull>(reviewSnapshotKey(key, 'old', 'pull', 7), {
+      snapshot_id: 'old',
+      project_id: 'project',
+      revision: 1,
+      source: 'github',
+      observed_at: '2026-10-21T10:00:00Z',
+      recorded_at: '2026-10-21T11:00:00Z',
+      pull: {
+        number: 7,
+        title: 'Change 7',
+        state: 'open',
+        head_sha: 'a'.repeat(40),
+        base_ref: 'main',
+        base_sha: 'b'.repeat(40),
+        ci_state: 'success',
+        mergeability: 'mergeable',
+        complete: true,
+        run_count: 0,
+        run_counts: { hosted: 0, cli: 0, subagent: 0, manual: 0 },
+        attempt_count: 0,
+        recent_runs: [],
+        latest_attempts: [],
+      },
+    });
   try {
     return renderToStaticMarkup(
       <MemoryRouter initialEntries={[path]}>
@@ -126,6 +151,18 @@ describe('review workspace actionable panels', () => {
     const html = pullMarkup('/reviews/pulls/7');
     expect(html).toContain('Routed findings for 7');
     expect(html).toContain('Obligations for 7');
+  });
+
+  it('places both snapshot links above a single PR card without a queue group or scheduling column', () => {
+    const html = pullMarkup('/reviews/pulls/7?snapshot=old', true);
+    const [links, body] = html.split('</nav>');
+    expect(links).toContain('href="/projects/project/reviews#review-queue-head"');
+    expect(links).toContain('See current finding follow-through');
+    expect(body).toContain('PR #7 overview');
+    expect(body).toContain('Scheduling for PR #7');
+    expect(body).not.toContain('review-queue-group');
+    expect(body).not.toContain('review-queue-schedule');
+    expect(body).not.toContain('Review queue ↗');
   });
 
   it.each(['?snapshot=old', '?snapshot=', '?snapshot=old&snapshot=new'])(

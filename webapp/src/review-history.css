@@ -433,21 +433,51 @@ button.review-history-toggle {
   margin-inline: 14px;
 }
 
-.review-detail-group {
-  margin-bottom: 20px;
+.review-detail-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin-bottom: 12px;
 }
-/* The scheduling column sits beside the card, as in the review queue. */
-@media (min-width: 901px) {
-  .review-detail-group {
-    border: 1px solid var(--fc-surface_border, #cfccc7);
+.review-detail-links > .review-details-link {
+  margin: 0;
+  white-space: normal;
+}
+.review-detail-overview {
+  margin: 0 0 20px;
+  padding: 0;
+}
+.review-detail-overview .review-pull-schedule-box {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+/* A single PR needs no queue column. Keep the controls in reading order. */
+@media (min-width: 801px) {
+  .review-detail-overview .review-pull-schedule-box {
+    grid-auto-flow: column;
+    grid-template-rows: auto auto;
+    grid-auto-columns: minmax(0, 1fr);
+    align-items: start;
+    column-gap: 10px;
+  }
+  .review-detail-overview .review-pull-schedule-group {
+    margin: 0;
+  }
+  .review-detail-overview .review-lane:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 }
-@media (max-width: 900px) {
-  .review-detail-group {
-    padding: 0;
+/* A short third lane fits beside two full six-tile lanes on a wide screen.
+   Leave room for two tiles so a second run can still expand the lane. */
+@media (min-width: 1400px) {
+  .review-detail-overview .review-lanes:has(> .review-lane:nth-child(3):last-child .review-round-pill:only-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 190px;
   }
-  .review-detail-overview {
-    border: 1px solid var(--fc-surface_border, #cfccc7);
+  .review-detail-overview .review-lane:nth-child(3):last-child:has(.review-round-pill:only-child) {
+    grid-column: auto;
   }
 }
 .review-detail-page .review-round-history > .section-heading h3 {
