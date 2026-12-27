@@ -210,7 +210,8 @@ def predeploy_split(packages, durations, changed, slow, race, plain_tests, race_
 
     Shared tests recorded at `slow` seconds or more run plain; other shared
     tests run with race. Mode-specific tests run in their available mode.
-    Unchanged packages run whole in the plain run only.
+    Unchanged packages run whole in the plain run, with only mode-specific
+    race declarations selected in the race run.
     """
     changed = set(changed)
     plain_names, race_skips = {}, {}
@@ -231,7 +232,13 @@ def predeploy_split(packages, durations, changed, slow, race, plain_tests, race_
                 record = durations[p]
                 tests = {n: s for n, s in record["tests"].items() if n in race_tests[p] and n not in race_skips[p]}
                 adjusted[p] = {"seconds": max(0.0, record["seconds"] - sum(s for n, s in record["tests"].items() if n not in tests)), "tests": tests}
-        return selected, adjusted, {p: sorted(names) for p, names in race_skips.items() if names}, []
+        # The plain run covers unchanged packages, but cannot execute race-only
+        # declarations. Select those names exactly, including different implementations
+        # with the same name, without repeating names whose declarations are shared.
+        units = [{"package": p, "test": n, "seconds": durations.get(p, {}).get("tests", {}).get(n, UNKNOWN_TESTS_SECONDS)}
+                 for p in packages if p not in changed for n in sorted(race_tests.get(p, {}))
+                 if race_tests[p][n] != plain_tests.get(p, {}).get(n)]
+        return selected, adjusted, {p: sorted(names) for p, names in race_skips.items() if names}, units
     selected = [p for p in packages if p not in changed]
     units = [{"package": p, "test": n, "seconds": durations.get(p, {}).get("tests", {}).get(n, UNKNOWN_TESTS_SECONDS)}
              for p in packages if p in changed for n in sorted(plain_names[p])]
@@ -729,8 +736,8 @@ def main():
         other_packages = go_packages(go, args.packages.split(), race=not args.race)
         plain_packages, race_packages = (other_packages, packages) if args.race else (packages, other_packages)
         changed = set(changed_packages(go, list(dict.fromkeys(plain_packages + race_packages)), args.predeploy_base))
-        plain_tests = active_tests(go, [p for p in plain_packages if p in changed])
-        race_tests = active_tests(go, [p for p in race_packages if p in changed], race=True)
+        plain_tests = active_tests(go, plain_packages)
+        race_tests = active_tests(go, race_packages, race=True)
         packages, durations, package_skip, extra_units = predeploy_split(packages, durations, changed, args.slow_seconds, args.race, plain_tests, race_tests)
         if args.race:
             declared = lambda p: set(race_tests[p])

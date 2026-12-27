@@ -3,7 +3,7 @@
 
 `make batch-gate` runs this from a checkout with no tracked changes or untracked files. It passes when
 CI's newest full run on a claude/batch-test-* branch is green for exactly this commit.
-`make batch-gate-local` runs the local checks instead and records their result.
+`make batch-gate-local` runs the local checks in a private detached candidate checkout and records their result.
 These receipts track candidate qualification; normal deploy.py independently
 requires exact successful canonical develop CI and does not read this receipt.
 """
@@ -12,10 +12,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 import sys
 
-from local_check_settings import batch_makefile_problem, checkout_env, git_output, make_disallowed_mode, pin_commit, qualification_env
+from local_check_settings import batch_makefile_problem, checkout_env, git_output, make_disallowed_mode, materialize_lf, pin_commit, qualification_env
 
 LOCAL_TARGETS = ("check-predeploy", "build", "browser-smoke")
 KEEP = 40  # bound the local candidate qualification history
@@ -74,9 +75,9 @@ def record(commit):
 
 
 
-def clean_head(env):
+def clean_head(env, cwd=None, dependency_links=None):
     def git(*args):
-        return git_output(*args, env=env)
+        return git_output(*args, cwd=cwd, env=env)
 
     # Lowercase tags from -v mark assume-unchanged; S marks skip-worktree,
     # including paths excluded by sparse checkout. Neither can prove that
@@ -84,9 +85,19 @@ def clean_head(env):
     entries = git("ls-files", "-v", "-z", "--full-name", "--", ":(top)").split("\0")
     if any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries):
         raise SystemExit("batch gate: index contains assume-unchanged or skip-worktree paths; use a complete unflagged checkout")
-    if git("status", "--porcelain", "--untracked-files=all"):
+    # Directory-only ignore patterns do not match symlinks. Exclude only
+    # the exact untracked tool links we created and still own.
+    pathspec = []
+    if dependency_links:
+        for name, installed in dependency_links.items():
+            link = Path(cwd) / name
+            if (not link.is_symlink() or link.readlink() != installed
+                    or git("ls-files", "--", ":(top,literal)" + name)):
+                raise SystemExit("batch gate: private dependency link changed; nothing recorded")
+        pathspec = ["--", ":(top)", *(":(top,exclude,literal)" + name for name in dependency_links)]
+    if git("status", "--porcelain", "--untracked-files=all", *pathspec):
         raise SystemExit("batch gate: tracked changes or untracked files exist; commit or remove them first, so the gate covers one exact commit")
-    return pin_commit("HEAD", env=env)
+    return pin_commit("HEAD", cwd=cwd, env=env)
 
 
 def hosted_run(commit):
@@ -99,6 +110,35 @@ def hosted_run(commit):
         return False, "GitHub could not be read: %s" % error
 
 
+
+
+@contextlib.contextmanager
+def private_checkout(commit, env):
+    """Own one detached candidate checkout, retaining only installed tools."""
+    source = Path.cwd()
+    with TemporaryDirectory(prefix="fc-batch-gate-") as directory:
+        checkout = Path(directory) / "checkout"
+        try:
+            subprocess.run(["git", "worktree", "add", "--detach", "--no-checkout",
+                            str(checkout), commit], cwd=source, env=env, check=True,
+                           stdout=subprocess.DEVNULL)
+            materialize_lf(commit, checkout, env)
+            if clean_head(env, cwd=checkout) != commit:
+                raise SystemExit("batch gate: private checkout did not materialize the exact commit")
+            dependency_links = {}
+            for name in ("node_modules", "webapp/node_modules"):
+                installed, target = source / name, checkout / name
+                if (installed.is_dir() and target.parent.is_dir() and not target.parent.is_symlink()
+                        and not target.exists() and not target.is_symlink()):
+                    target.symlink_to(installed, target_is_directory=True)
+                    dependency_links[name] = installed
+            yield checkout, dependency_links
+        finally:
+            # Only this uniquely-created private worktree is disposable; the
+            # caller's checkout and installed dependencies remain untouched.
+            if (checkout / ".git").is_file():
+                subprocess.run(["git", "worktree", "remove", "--force", str(checkout)],
+                               cwd=source, env=env, check=True)
 
 
 def main(argv):
@@ -118,20 +158,26 @@ def main(argv):
         print("batch gate:", detail, file=sys.stdout if green else sys.stderr)
         if not green:
             return 1
-    # Run top-level targets with the committed recipes. Ambient makefiles
-    # or options can substitute recipes or suppress their failures even if
-    # the caller did not request an explicit dry run or ignore-errors mode.
-    for target in LOCAL_TARGETS if argv else ():
+    if argv:
+        # Keep the caller's original hygiene requirements, then qualify an
+        # independent detached checkout that cannot follow a caller ref move.
         if problem := batch_makefile_problem(env):
             print("batch gate:", problem, file=sys.stderr)
             return 1
-        code = subprocess.run(["make", target], env=env).returncode
-        if code:
-            print("batch gate failed at", target, "for", commit, file=sys.stderr)
-            return code
-    if argv and (problem := batch_makefile_problem(env)):
-        print("batch gate:", problem, file=sys.stderr)
-        return 1
+        with private_checkout(commit, env) as (checkout, dependency_links):
+            for target in LOCAL_TARGETS:
+                if problem := batch_makefile_problem(env, cwd=checkout):
+                    print("batch gate:", problem, file=sys.stderr)
+                    return 1
+                code = subprocess.run(["make", target], cwd=checkout, env=env).returncode
+                if code:
+                    print("batch gate failed at", target, "for", commit, file=sys.stderr)
+                    return code
+            if problem := batch_makefile_problem(env, cwd=checkout):
+                print("batch gate:", problem, file=sys.stderr)
+                return 1
+            if clean_head(env, cwd=checkout, dependency_links=dependency_links) != commit:
+                raise SystemExit("batch gate: private checkout moved to another commit; nothing recorded")
     if clean_head(env) != commit:
         raise SystemExit("batch gate: the checkout moved to another commit during the run; nothing recorded")
     record(commit)

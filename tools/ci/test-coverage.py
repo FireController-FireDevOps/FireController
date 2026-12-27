@@ -5,6 +5,7 @@ Each directory gets a fresh interpreter so same-named modules, import paths and
 suite environment stay isolated. Make, workflow and shell text are never proof.
 """
 import argparse
+import inspect
 import json
 import os
 import re
@@ -75,8 +76,23 @@ class RecordingResult(unittest.TextTestResult):
         self.credit(test)
 
     def credit(self, test):
-        module = sys.modules.get(type(test).__module__)
-        source = getattr(module, '__file__', None)
+        if isinstance(test, unittest.FunctionTestCase):
+            # The suite wrapper belongs to unittest, not the tested source.
+            # Credit only the actual Python callable run by the standard wrapper;
+            # a custom wrapper or an opaque callable is not source evidence.
+            if type(test).runTest is not unittest.FunctionTestCase.runTest:
+                return
+            function = getattr(test, '_testFunc', None)
+            if inspect.ismethod(function):
+                function = function.__func__
+            if not inspect.isfunction(function):
+                return
+            source = inspect.getsourcefile(function)
+            if not source or not Path(source).is_file():
+                return
+        else:
+            module = sys.modules.get(type(test).__module__)
+            source = getattr(module, '__file__', None)
         if source:
             path = Path(source).resolve()
             if path.is_relative_to(Path.cwd()):

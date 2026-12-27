@@ -1048,6 +1048,36 @@ class RunEndToEndTests(unittest.TestCase):
                                 "TestPass": [True], "TestRaceOnly": [True],
                                 "TestSame": [False, False, True], "TestSlow": [False, True]})
 
+    def test_predeploy_unchanged_package_runs_race_only_without_repeating_shared(self):
+        self.git_fixture()
+        package = self.module / "user"
+        (package / "race_test.go").write_text(
+            '//go:build race\n\npackage user\nimport "testing"\n'
+            'func TestUnchangedRaceOnly(t *testing.T) { t.Fatal("race-only failure marker") }\n'
+            'func TestVariant(t *testing.T) {}\n')
+        (package / "plain_test.go").write_text(
+            '//go:build !race\n\npackage user\nimport "testing"\n'
+            'func TestVariant(t *testing.T) {}\n')
+        # Commit only the unchanged package's fixture; pass remains changed.
+        subprocess.run(["git", "-C", str(self.module), "add", "user"], check=True)
+        subprocess.run(["git", "-C", str(self.module), "commit", "-qm", "unchanged modes"], check=True)
+        seen = {}
+        for mode in (False, True):
+            logs = self.root / ("unchanged-race" if mode else "unchanged-plain")
+            code, output = self.main("run", "--race" if mode else "--no-race",
+                "--jobs", "1", "--packages", "./pass ./user", "--predeploy-base", "HEAD",
+                "--keep-logs", str(logs), "--disk-temp")
+            self.assertEqual(code, int(mode), output)
+            if mode:
+                self.assertIn("race-only failure marker", output)
+            for log in logs.glob("*.json"):
+                for line in log.read_text().splitlines():
+                    event = GO.read_event(line)
+                    if event and event.get("Action") == "run" and event.get("Test"):
+                        seen.setdefault(event["Test"], []).append(mode)
+        self.assertEqual(seen, {"TestPass": [True], "TestUser": [False],
+                                "TestUnchangedRaceOnly": [True], "TestVariant": [False, True]})
+
     def test_restricted_selection_traverses_unrequested_imports(self):
         middle = self.module / "middle"
         middle.mkdir()
