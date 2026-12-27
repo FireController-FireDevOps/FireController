@@ -12,19 +12,19 @@ import (
 
 // historyFindingColumns reads a finding's full retained value; text columns
 // come from the finding's single stored text row.
-var historyFindingColumns = []string{"f.position", "f.source_finding_id", "t.title", "t.detail", "t.severity", "f.disposition", "f.decision_reason", "f.actor", "f.decided_at", "f.fix_sha", "f.proof_note", "f.resolved_at", "f.route_json", "f.operational_proof_json"}
+var historyFindingColumns = []string{"f.position", "f.source_finding_id", "t.title", "t.detail", "t.severity", "f.disposition", "f.decision_reason", "f.actor", "f.decided_at", "f.fix_sha", "f.proof_note", "f.resolved_at", "f.route_json", "f.operational_proof_json", "f.corrected_severity", "f.severity_reason"}
 
 // historyFindingDecisionColumns are the per-version columns after the text key.
-var historyFindingDecisionColumns = []string{"position", "source_finding_id", "text_revision", "disposition", "decision_reason", "actor", "decided_at", "fix_sha", "proof_note", "resolved_at", "route_json", "operational_proof_json"}
+var historyFindingDecisionColumns = []string{"position", "source_finding_id", "text_revision", "disposition", "decision_reason", "actor", "decided_at", "fix_sha", "proof_note", "resolved_at", "route_json", "operational_proof_json", "corrected_severity", "severity_reason"}
 
 const historyFindingTextJoin = " JOIN review_finding_texts t ON t.project_id=f.project_id AND t.run_id=f.run_id AND t.source_finding_id=f.source_finding_id AND t.text_revision=f.text_revision"
 
 func historyFindingValues(position int, finding Finding) []any {
-	return []any{int64(position), finding.SourceFindingID, finding.Title, finding.Detail, finding.Severity, finding.Disposition, finding.DecisionReason, finding.Actor, finding.DecidedAt, finding.FixSHA, finding.ProofNote, finding.ResolvedAt, mustJSON(finding.Route), mustJSON(finding.OperationalProof)}
+	return []any{int64(position), finding.SourceFindingID, finding.Title, finding.Detail, finding.sourceSeverity(), finding.Disposition, finding.DecisionReason, finding.Actor, finding.DecidedAt, finding.FixSHA, finding.ProofNote, finding.ResolvedAt, mustJSON(finding.Route), mustJSON(finding.OperationalProof), finding.Correction(), finding.SeverityReason}
 }
 
 func historyFindingDecisionValues(position int, textRevision int64, finding Finding) []any {
-	return []any{int64(position), finding.SourceFindingID, textRevision, finding.Disposition, finding.DecisionReason, finding.Actor, finding.DecidedAt, finding.FixSHA, finding.ProofNote, finding.ResolvedAt, mustJSON(finding.Route), mustJSON(finding.OperationalProof)}
+	return []any{int64(position), finding.SourceFindingID, textRevision, finding.Disposition, finding.DecisionReason, finding.Actor, finding.DecidedAt, finding.FixSHA, finding.ProofNote, finding.ResolvedAt, mustJSON(finding.Route), mustJSON(finding.OperationalProof), finding.Correction(), finding.SeverityReason}
 }
 
 // findingTextRevision reuses the newest stored text row when the text is
@@ -36,10 +36,10 @@ func (w *historySnapshotWrite) findingTextRevision(ctx context.Context, tx *sql.
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	}
-	if err == nil && title == finding.Title && detail == finding.Detail && severity == finding.Severity {
+	if err == nil && title == finding.Title && detail == finding.Detail && severity == finding.sourceSeverity() {
 		return revision, nil
 	}
-	if err := w.insert(ctx, tx, "review_finding_texts", []string{"project_id", "run_id", "source_finding_id", "text_revision", "title", "detail", "severity"}, []any{w.project, runID, finding.SourceFindingID, version, finding.Title, finding.Detail, finding.Severity}); err != nil {
+	if err := w.insert(ctx, tx, "review_finding_texts", []string{"project_id", "run_id", "source_finding_id", "text_revision", "title", "detail", "severity"}, []any{w.project, runID, finding.SourceFindingID, version, finding.Title, finding.Detail, finding.sourceSeverity()}); err != nil {
 		return 0, err
 	}
 	return version, nil

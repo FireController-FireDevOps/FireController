@@ -258,7 +258,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Example = "<bound launcher> reviews routes --pr 84 --limit 5"
 		out.Documentation = "docs/review-routes.md"
 	case "reviews route-decide":
-		out.Usage = "<bound launcher> reviews route-decide ROUTE_ID --expect-revision N --disposition accepted|rejected|deferred --reason TEXT --key KEY"
+		out.Usage = "<bound launcher> reviews route-decide ROUTE_ID --expect-revision N --disposition accepted|rejected|deferred --reason TEXT [--severity high|medium|low|info] [--severity-reason TEXT] --key KEY"
 		out.Required = []string{"ROUTE_ID (review_route_ followed by 32 lowercase hexadecimal characters)", "--expect-revision N (current receiving-route revision, at least 1)", "--disposition accepted|rejected|deferred", "--reason TEXT (nonblank, up to 2048 UTF-8 bytes)", "--key KEY"}
 		out.Semantics = []string{"Read reviews route ROUTE_ID first. Records the receiving decision using that route's revision, not the source adjudication revision. Acceptance without fix proof remains pending; rejection records its reason without inventing a fix.", "Preserves original source evidence and frozen counts. Superseded routes and proof-discarding changes are refused. No provider work, source decision rewrite or implicit review request.", recovery}
 		out.Example = "<bound launcher> reviews route-decide review_route_0123456789abcdef0123456789abcdef --expect-revision 1 --disposition accepted --reason 'Verified receiving scope' --key route-decision-1"
@@ -309,9 +309,9 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 		out.Example = "<bound launcher> reviews run review_run_0123456789abcdef0123456789abcdef"
 		out.Documentation = "docs/review-workspace.md"
 	case "reviews decide":
-		out.Usage = "<bound launcher> reviews decide EVIDENCE_ID --key KEY --expect-revision N --finding INDEX --disposition accepted|rejected|deferred --reason TEXT [--expect-route-revision N]"
+		out.Usage = "<bound launcher> reviews decide EVIDENCE_ID --key KEY --expect-revision N --finding INDEX --disposition accepted|rejected|deferred --reason TEXT [--severity high|medium|low|info] [--severity-reason TEXT] [--expect-route-revision N]"
 		out.Required = []string{"EVIDENCE_ID", "--key KEY", "--expect-revision N (current adjudication revision, initially 0)", "--finding INDEX (zero-based, 0-99)", "--disposition accepted|rejected|deferred", "--reason TEXT (nonblank, up to 2048 UTF-8 bytes)"}
-		out.Optional = []string{"--expect-route-revision N (current route revision when replacing a routed decision)"}
+		out.Optional = []string{"--severity high|medium|low|info", "--severity-reason TEXT (required when lowering a Major)", "--expect-route-revision N (current route revision when replacing a routed decision)"}
 		out.Semantics = []string{"Read reviews evidence EVIDENCE_ID for finding text and reviews adjudication EVIDENCE_ID for current revision and dispositions. Use the returned revision for each subsequent edit.", "accepted means the finding is useful work; rejected means we won't fix it, because it's wrong, already handled, far-fetched or not worth it, and the reason says which; deferred means it is real but for later (it waits on its own list and never blocks the PR). A major (high) finding is never deferred, and never rejected as not worth it. A finding that needs fixing elsewhere is routed with reviews route-create, unassigned unless the fixing PR is obvious. Create routed findings with reviews route-create, not --disposition routed. An accepted finding with fix proof cannot be silently rejected.", "The last decision on a completed review freezes source counts and queues a GitHub summary. The command does not wait for GitHub. Later corrections preserve the frozen counts.", recovery}
 		out.Example = "<bound launcher> reviews decide review_evidence_0123456789abcdef0123456789abcdef --key decision-1 --expect-revision 0 --finding 0 --disposition accepted --reason 'Verified against current source'"
 		out.Documentation = "docs/review-controls.md"

@@ -27,6 +27,8 @@ type DeferredFinding struct {
 	SourceFindingID  string `json:"source_finding_id"`
 	Title            string `json:"title"`
 	Severity         string `json:"severity"`
+	OriginalSeverity string `json:"original_severity,omitempty"`
+	SeverityReason   string `json:"severity_reason,omitempty"`
 	Reason           string `json:"reason"`
 	Actor            string `json:"actor"`
 	DecidedAt        string `json:"decided_at"`
@@ -52,7 +54,7 @@ type DeferredFindings struct {
 const deferredFindingsSQL = `WITH listed AS MATERIALIZED (
  SELECT DISTINCT run_id,run_version_revision FROM review_finding_versions INDEXED BY review_finding_versions_deferred WHERE project_id=?1 AND ` + core.ReviewFindingDeferredSQL + `
 ), found AS (
- SELECT c.pull_number,c.id AS run_id,m.version_revision AS run_version,f.position AS position,f.source_finding_id AS source_finding_id,f.text_revision AS text_revision,'' AS title,
+ SELECT c.pull_number,c.id AS run_id,m.version_revision AS run_version,f.position AS position,f.source_finding_id AS source_finding_id,f.text_revision AS text_revision,'' AS title,f.corrected_severity,f.severity_reason,
   CASE WHEN f.disposition='deferred' THEN f.decision_reason ELSE coalesce(json_extract(f.route_json,'$.reason'),'') END AS reason,
   CASE WHEN f.disposition='deferred' THEN f.actor ELSE coalesce(json_extract(f.route_json,'$.actor'),'') END AS actor,
   CASE WHEN f.disposition='deferred' THEN f.decided_at ELSE coalesce(json_extract(f.route_json,'$.decided_at'),'') END AS decided_at,
@@ -68,7 +70,7 @@ SELECT * FROM found WHERE (?2=0 OR pull_number=?2 OR target=?2)`
 // deferredRouteEntriesSQL adds deferred route entries when their table exists.
 const deferredRouteEntriesSQL = `
  UNION ALL
- SELECT CASE WHEN e.origin_pull_number>0 THEN e.origin_pull_number ELSE e.target_pull_number END,e.id,0,0,'',0,json_extract(e.body_json,'$.title'),
+ SELECT CASE WHEN e.origin_pull_number>0 THEN e.origin_pull_number ELSE e.target_pull_number END,e.id,0,0,'',0,json_extract(e.body_json,'$.title'),'','',
   json_extract(e.body_json,'$.reason'),json_extract(e.body_json,'$.actor_id'),json_extract(e.body_json,'$.decided_at'),e.id,e.target_pull_number
  FROM review_route_entries e
  WHERE e.project_id=?1 AND json_extract(e.body_json,'$.disposition')='deferred'`
@@ -94,7 +96,7 @@ func deferredPageSQL(source string) string {
 ), normalized AS (SELECT padded.*, ` + deferredEpochSQL + ` AS epoch, ` + deferredFractionSQL + ` AS fraction FROM padded
 ), page AS MATERIALIZED (SELECT * FROM normalized WHERE NOT ?3 OR (epoch,fraction)<(?4,?5) OR (epoch,fraction)=(?4,?5) AND (run_id,position)>(?6,?7)
 ORDER BY epoch DESC,fraction DESC,run_id,position LIMIT ?8)
-SELECT (SELECT count(*) FROM decisions),p.pull_number,p.run_id,coalesce(v.source,'route_entry'),coalesce(v.source_run_id,''),coalesce(v.channel,''),p.position,p.source_finding_id,coalesce(t.title,p.title),coalesce(t.severity,''),p.reason,p.actor,p.decided_at,p.route_id,p.target
+SELECT (SELECT count(*) FROM decisions),p.pull_number,p.run_id,coalesce(v.source,'route_entry'),coalesce(v.source_run_id,''),coalesce(v.channel,''),p.position,p.source_finding_id,coalesce(t.title,p.title),coalesce(nullif(p.corrected_severity,''),t.severity,''),CASE WHEN p.corrected_severity<>'' THEN t.severity ELSE '' END,p.severity_reason,p.reason,p.actor,p.decided_at,p.route_id,p.target
 FROM page p
 LEFT JOIN review_run_versions v ON v.project_id=?1 AND v.id=p.run_id AND v.version_revision=p.run_version
 LEFT JOIN review_finding_texts t ON t.project_id=?1 AND t.run_id=p.run_id AND t.source_finding_id=p.source_finding_id AND t.text_revision=p.text_revision
@@ -168,7 +170,7 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 		defer rows.Close()
 		for rows.Next() {
 			var item DeferredFinding
-			if err := rows.Scan(&out.Total, &item.PullNumber, &item.RunID, &item.Source, &item.SourceRunID, &item.Channel, &item.Finding, &item.SourceFindingID, &item.Title, &item.Severity, &item.Reason, &item.Actor, &item.DecidedAt, &item.RouteID, &item.TargetPullNumber); err != nil {
+			if err := rows.Scan(&out.Total, &item.PullNumber, &item.RunID, &item.Source, &item.SourceRunID, &item.Channel, &item.Finding, &item.SourceFindingID, &item.Title, &item.Severity, &item.OriginalSeverity, &item.SeverityReason, &item.Reason, &item.Actor, &item.DecidedAt, &item.RouteID, &item.TargetPullNumber); err != nil {
 				return err
 			}
 			// DecidedAt is the projected source or receiving decision. The extra
@@ -176,6 +178,7 @@ func ReadDeferredFindings(ctx context.Context, store *core.Store, scope core.Sco
 			if len(out.Items) < limit && !validRetainedDeferredDecisionTime(item.DecidedAt) {
 				return core.Fail("storage_unavailable", "The stored deferred decision timestamp is invalid.", http.StatusInternalServerError)
 			}
+			item.OriginalSeverity = reviewprovider.ShownSeverity(item.OriginalSeverity)
 			item.Severity = reviewprovider.ShownSeverity(item.Severity)
 			out.Items = append(out.Items, item)
 		}

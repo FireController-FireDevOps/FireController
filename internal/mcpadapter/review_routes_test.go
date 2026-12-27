@@ -135,7 +135,7 @@ func TestReviewRoutesMCPDiscoveryAndInvalidBeforeCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][2]int{"review_finding_route": {7, 6}, "review_route_read": {1, 1}, "review_routes_list": {3, 1}, "review_route_decide": {5, 5}, "review_route_fix": {6, 6}}
+	want := map[string][2]int{"review_finding_route": {7, 6}, "review_route_read": {1, 1}, "review_routes_list": {3, 1}, "review_route_decide": {7, 5}, "review_route_fix": {6, 6}}
 	for _, tool := range listed.Tools {
 		shape, ok := want[tool.Name]
 		if !ok {

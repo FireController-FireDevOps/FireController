@@ -57,7 +57,7 @@ func historyPhysicalFixture(t *testing.T) *apiFixture {
 			pull = 2
 		}
 		historyPhysicalExec(t, f, `INSERT INTO review_finding_texts VALUES(?,'run-one','finding-one',?,'Title',?,'medium')`, f.project, version, fmt.Sprintf("Detail at version %d", version))
-		historyPhysicalExec(t, f, `INSERT INTO review_finding_versions VALUES(?,'run-one',?,?,0,'finding-one',?,'accepted','','','','','','','null','null')`, f.project, version, pull, version)
+		historyPhysicalExec(t, f, `INSERT INTO review_finding_versions VALUES(?,'run-one',?,?,0,'finding-one',?,'accepted','','','','','','','null','null','','')`, f.project, version, pull, version)
 	}
 	return f
 }
@@ -95,7 +95,7 @@ func TestHistoryPhysicalSchemaExactVersionsAndHistoricalMembership(t *testing.T)
 	f := historyPhysicalFixture(t)
 	historyPhysicalMemberships(t, f)
 	var schema string
-	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema); err != nil || schema != "15" {
+	if err := f.store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&schema); err != nil || schema != "16" {
 		t.Fatal("physical declarations changed legacy schema version", schema, err)
 	}
 	var tables int

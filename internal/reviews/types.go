@@ -82,6 +82,8 @@ type Attempt struct {
 // FindingRoute is the retained receiving-side state of a same-project route.
 // Source decision fields remain on Finding; receiver proof is never source proof.
 type FindingRoute struct {
+	Severity         string `json:"severity,omitempty"`
+	SeverityReason   string `json:"severity_reason,omitempty"`
 	ID               string `json:"id"`
 	TargetPullNumber int64  `json:"target_pull_number"`
 	Revision         int64  `json:"revision"`
@@ -96,6 +98,8 @@ type FindingRoute struct {
 }
 
 type Finding struct {
+	OriginalSeverity string            `json:"original_severity,omitempty"`
+	SeverityReason   string            `json:"severity_reason,omitempty"`
 	OperationalProof *OperationalProof `json:"operational_proof,omitempty"`
 	Route            *FindingRoute     `json:"route,omitempty"`
 	SourceFindingID  string            `json:"source_finding_id"`

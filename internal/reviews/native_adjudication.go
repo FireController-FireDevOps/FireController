@@ -33,6 +33,7 @@ type RunTimes struct{ StartedAt, FinishedAt string }
 type NativeCounts struct{ Found, Accepted, Routed int64 }
 
 type NativeFindingUpdate struct {
+	Severity, SeverityReason                                       string
 	OperationalProof                                               *OperationalProof `json:"operational_proof,omitempty"`
 	Route                                                          *FindingRoute
 	SourceFindingID, Disposition, DecisionReason, Actor, DecidedAt string
@@ -167,7 +168,7 @@ func updateSourceAdjudicationWithCorrection(ctx context.Context, tx *sql.Tx, sco
 		return Receipt{}, false, nativeAdjudicationConflict()
 	}
 	current := Receipt{ID: previous, Revision: revision, Outcome: "observed"}
-	rows, err := tx.QueryContext(ctx, `SELECT source_finding_id,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at,route_json,operational_proof_json FROM review_findings WHERE project_id=? AND snapshot_id=? AND run_id=? ORDER BY position`, scope.ProjectID, previous, runID)
+	rows, err := tx.QueryContext(ctx, `SELECT source_finding_id,corrected_severity,severity_reason,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at,route_json,operational_proof_json FROM review_findings WHERE project_id=? AND snapshot_id=? AND run_id=? ORDER BY position`, scope.ProjectID, previous, runID)
 	if err != nil {
 		return Receipt{}, false, err
 	}
@@ -177,7 +178,7 @@ func updateSourceAdjudicationWithCorrection(ctx context.Context, tx *sql.Tx, sco
 	for rows.Next() {
 		var before NativeFindingUpdate
 		var routeJSON, operationalProofJSON string
-		if err = rows.Scan(&before.SourceFindingID, &before.Disposition, &before.DecisionReason, &before.Actor, &before.DecidedAt, &before.FixSHA, &before.ProofNote, &before.ResolvedAt, &routeJSON, &operationalProofJSON); err != nil {
+		if err = rows.Scan(&before.SourceFindingID, &before.Severity, &before.SeverityReason, &before.Disposition, &before.DecisionReason, &before.Actor, &before.DecidedAt, &before.FixSHA, &before.ProofNote, &before.ResolvedAt, &routeJSON, &operationalProofJSON); err != nil {
 			break
 		}
 		before.OperationalProof, err = decodeOperationalProof(operationalProofJSON, before.Disposition, before.FixSHA, before.ProofNote, before.ResolvedAt)
@@ -280,6 +281,7 @@ func updateSourceAdjudicationWithCorrection(ctx context.Context, tx *sql.Tx, sco
 	for i := range run.Findings {
 		finding := &run.Findings[i]
 		update := updates[finding.SourceFindingID]
+		finding.ApplySeverity(update.Severity, update.SeverityReason)
 		finding.Disposition, finding.DecisionReason, finding.Actor, finding.DecidedAt = update.Disposition, update.DecisionReason, update.Actor, update.DecidedAt
 		finding.OperationalProof = update.OperationalProof
 		finding.FixSHA, finding.ProofNote, finding.ResolvedAt, finding.Route = update.FixSHA, update.ProofNote, update.ResolvedAt, update.Route

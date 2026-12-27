@@ -43,3 +43,34 @@ func TestRouteDecisionSeverityCorrection(t *testing.T) {
 		t.Fatal(got.Route)
 	}
 }
+
+func TestDecisionSeverityGuardsAndFreeze(t *testing.T) {
+	f, a, id := adjudicationFixture(t, 1, false)
+	scope := f.scope(t, attemptProject, f.writer, false)
+	req := FindingDecisionRequest{ExpectedRevision: adjudicationRevision(0), Disposition: "accepted", Reason: "Fix label", Severity: "low"}
+	for _, reason := range []string{"", "Fix label", "  "} {
+		req.SeverityReason = reason
+		if _, err := f.e.DecideReviewFinding(t.Context(), scope, "no-explanation", id, req); err == nil {
+			t.Fatal("allowed major downgrade without separate reason")
+		}
+	}
+	req.SeverityReason = "Only a label on a settings screen"
+	if _, err := f.e.DecideReviewFinding(t.Context(), scope, "lower", id, req); err != nil {
+		t.Fatal(err)
+	}
+	adjudicationComplete(t, f, a)
+	first := adjudicationRead(t, f, id)
+	if first.FrozenAcceptedSeverity == nil || first.FrozenAcceptedSeverity.Minor != 1 {
+		t.Fatal(first)
+	}
+	req.ExpectedRevision = adjudicationRevision(first.Revision)
+	req.Severity = "high"
+	req.SeverityReason = ""
+	if _, err := f.e.DecideReviewFinding(t.Context(), scope, "raise", id, req); err != nil {
+		t.Fatal(err)
+	}
+	now := adjudicationRead(t, f, id)
+	if now.Findings[0].Severity != "high" || *now.FrozenAcceptedSeverity != *first.FrozenAcceptedSeverity {
+		t.Fatal(now)
+	}
+}

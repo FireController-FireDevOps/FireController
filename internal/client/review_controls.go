@@ -117,6 +117,8 @@ func validReviewOperationalProof(p *ReviewOperationalProof) bool {
 }
 
 type ReviewFindingDecision struct {
+	Severity         string                  `json:"severity,omitempty"`
+	SeverityReason   string                  `json:"severity_reason,omitempty"`
 	OperationalProof *ReviewOperationalProof `json:"operational_proof,omitempty"`
 	RouteID          string                  `json:"route_id,omitempty"`
 	Finding          int64                   `json:"finding"`
@@ -141,6 +143,8 @@ type ReviewControlReceipt struct {
 	Revision int64  `json:"revision"`
 }
 type ReviewDecisionRequest struct {
+	Severity              string `json:"severity,omitempty"`
+	SeverityReason        string `json:"severity_reason,omitempty"`
 	ExpectedRouteRevision int64  `json:"expected_route_revision,omitempty"`
 	ExpectedRevision      int64  `json:"expected_revision"`
 	Finding               int64  `json:"finding"`
@@ -195,8 +199,12 @@ func controlHex(value string, length int) bool {
 	_, err := hex.DecodeString(value)
 	return err == nil
 }
+func validSeverityInput(severity, reason string) bool {
+	return severity == "" && reason == "" || oneReviewOf(severity, "info", "low", "medium", "high") && controlText(reason, 2048, false)
+}
+
 func ValidateReviewDecisionRequest(r ReviewDecisionRequest) error {
-	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
+	if !validControlRevision(r.ExpectedRevision) || !validControlRevision(r.ExpectedRouteRevision) || r.Finding < 0 || r.Finding >= 100 || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil

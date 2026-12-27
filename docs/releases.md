@@ -40,6 +40,10 @@ For a release that changes a policy field or a required response field, also qua
 
 Once a build puts reviews stopped by CodeRabbit's chat limit back in the queue, don't go back past `166980010` ("Hold every Hosted request while CodeRabbit's chat limit lasts"). Those reviews leave stopped attempts that no longer belong to their request, and earlier builds can't read them. For the same reason `166980010` must be live, in its own deploy, before the build that requeues them.
 
+#### Going back from reviews schema sixteen
+
+Before any severity correction, use the stopped-service procedure below with [undo_finding_severity.sql](../internal/reviews/testdata/undo_finding_severity.sql) and versions 16 and 15. Take the safety copy from the **latest** database, including evidence received after rollout. The script removes empty correction columns and restores the previous view. It refuses to erase corrections. After corrections exist, retain the latest database and run a forward fix or a rollback build that keeps the v16 review reader and writer. The v15 binary cannot read corrected route records. Never restore a pre-release snapshot over newer evidence.
+
 #### Going back from credential labels schema two
 
 To return to batch 40, stop the service and take a safety copy as in steps 1–3 below, substituting [undo_credential_dates.sql](../internal/core/testdata/undo_credential_dates.sql) and `schema:credential_labels`. Version 1 needs no undo. For version 2, use the same exclusive lock and `sqlite3 -bail` procedure in step 4 with that script. This drops only the two dates and their recording trigger. All credentials, grants and labels remain. Check version 1 and `PRAGMA quick_check` before restarting the older image and matching helper. Keep the safety copy if the date history is needed.

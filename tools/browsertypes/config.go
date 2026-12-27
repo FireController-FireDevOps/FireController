@@ -187,9 +187,10 @@ var roots = []root{
 	{TS: "ReviewFindingRoute", Pkg: "internal/reviews", Go: "FindingRoute", Fields: map[string]string{"state": "'active'|'superseded'", "disposition": "'unadjudicated'|'accepted'|'rejected'|'deferred'"}},
 	{TS: "ReviewOperationalProof", Pkg: "internal/reviews", Go: "OperationalProof"},
 	{TS: "ReviewFinding", Pkg: "internal/reviews", Go: "FindingView", Fields: map[string]string{
-		"severity":         severity,
-		"display_severity": "?" + severity,
-		"disposition":      "'unadjudicated'|'accepted'|'routed'|'rejected'|'deferred'",
+		"severity":          severity,
+		"display_severity":  "?" + severity,
+		"original_severity": "?" + severity,
+		"disposition":       "'unadjudicated'|'accepted'|'routed'|'rejected'|'deferred'",
 	}},
 	{TS: "ReviewSnapshot", Pkg: "internal/reviews", Go: "snapshotMeta"},
 	{TS: "ReviewQueue", Pkg: "internal/reviews", Go: "QueueResponse"},

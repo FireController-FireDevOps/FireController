@@ -15,6 +15,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
+	"github.com/FireController-FireDevOps/FireController/internal/reviews"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -28,6 +29,8 @@ type FindingRouteRequest struct {
 	ExpectedRouteRevision int64  `json:"expected_route_revision,omitempty"`
 }
 type FindingRouteDecisionRequest struct {
+	Severity         string `json:"severity,omitempty"`
+	SeverityReason   string `json:"severity_reason,omitempty"`
 	ExpectedRevision *int64 `json:"expected_revision"`
 	Disposition      string `json:"disposition"`
 	Reason           string `json:"reason"`
@@ -241,7 +244,7 @@ func persistFindingRoute(ctx context.Context, tx *sql.Tx, scope core.Scope, rout
 		TargetPullNumber int64  `json:"target_pull_number"`
 	}{route.SourceEvidenceID, route.Finding, route.TargetPullNumber})
 }
-func supersedeFindingRoute(ctx context.Context, tx *sql.Tx, scope core.Scope, evidence ReviewEvidence, state ReviewAdjudication, finding FindingDecision, expected int64, at string) (string, error) {
+func supersedeFindingRoute(ctx context.Context, tx *sql.Tx, scope core.Scope, evidence ReviewEvidence, state ReviewAdjudication, finding *FindingDecision, expected int64, at string) (string, error) {
 	route, err := readFindingRoute(ctx, tx, scope.ProjectID, finding.RouteID)
 	if err != nil {
 		return "", err
@@ -255,6 +258,7 @@ func supersedeFindingRoute(ctx context.Context, tx *sql.Tx, scope core.Scope, ev
 	prior := route.Revision
 	route.Revision++
 	route.State = "superseded"
+	finding.Severity, finding.SeverityReason = route.Severity, route.SeverityReason
 	route.UpdatedAt = routeStampAtLeast(at, route.UpdatedAt)
 	if err = persistFindingRoute(ctx, tx, scope, route, prior, "superseded"); err != nil {
 		return "", err
@@ -297,13 +301,13 @@ func (e *Engine) CreateFindingRoute(ctx context.Context, scope core.Scope, key, 
 		}
 		at := e.routeStamp("")
 		if f.Disposition == "routed" {
-			if at, err = supersedeFindingRoute(ctx, tx, scope, evidence, state, *f, request.ExpectedRouteRevision, at); err != nil {
+			if at, err = supersedeFindingRoute(ctx, tx, scope, evidence, state, f, request.ExpectedRouteRevision, at); err != nil {
 				return nil, err
 			}
 		} else if request.ExpectedRouteRevision != 0 {
 			return nil, conflict()
 		}
-		route := ReviewRoute{ID: core.NewID("review_route"), ProjectID: scope.ProjectID, RepositoryID: evidence.Anchor.RepositoryID, SourceEvidenceID: evidenceID, Finding: request.Finding, SourcePullNumber: evidence.Anchor.PullNumber, SourceHeadSHA: evidence.Anchor.CandidateSHA, TargetPullNumber: request.TargetPullNumber, State: "active", Revision: 1, Disposition: "unadjudicated", RoutingReason: request.Reason, RoutingActorID: scope.PrincipalID, CreatedAt: at, UpdatedAt: at}
+		route := ReviewRoute{Severity: f.Severity, SeverityReason: f.SeverityReason, ID: core.NewID("review_route"), ProjectID: scope.ProjectID, RepositoryID: evidence.Anchor.RepositoryID, SourceEvidenceID: evidenceID, Finding: request.Finding, SourcePullNumber: evidence.Anchor.PullNumber, SourceHeadSHA: evidence.Anchor.CandidateSHA, TargetPullNumber: request.TargetPullNumber, State: "active", Revision: 1, Disposition: "unadjudicated", RoutingReason: request.Reason, RoutingActorID: scope.PrincipalID, CreatedAt: at, UpdatedAt: at}
 		if err = persistFindingRoute(ctx, tx, scope, route, 0, "routed"); err != nil {
 			return nil, err
 		}
@@ -352,6 +356,15 @@ func (e *Engine) mutateFindingRoute(ctx context.Context, scope core.Scope, key, 
 			return nil, routeStorageError()
 		}
 		at := e.routeStamp(route.UpdatedAt)
+		if d, ok := request.(FindingRouteDecisionRequest); ok {
+			major := severeFinding(evidence, route.Finding)
+			if err = reviews.CorrectSeverity(major, &route.Severity, &route.SeverityReason, d.Severity, d.SeverityReason, d.Reason); err != nil {
+				return nil, err
+			}
+			if d.Disposition == "deferred" && (route.Severity == "high" || route.Severity == "" && major) {
+				return nil, deferRefused()
+			}
+		}
 		if err = change(&route, at); err != nil {
 			return nil, err
 		}
@@ -392,6 +405,9 @@ func (e *Engine) DecideFindingRoute(ctx context.Context, scope core.Scope, key, 
 	if entry, err := e.routeIsEntry(ctx, scope, id); err != nil {
 		return nil, err
 	} else if entry {
+		if request.Severity != "" || request.SeverityReason != "" {
+			return nil, invalid()
+		}
 		return e.mutateRouteEntry(ctx, scope, key, id, "adjudicated", expected, request, func(r *RouteEntry, at string) error {
 			if r.FixSHA != "" && request.Disposition != "accepted" {
 				return conflict()
@@ -399,15 +415,6 @@ func (e *Engine) DecideFindingRoute(ctx context.Context, scope core.Scope, key, 
 			r.Disposition, r.Reason, r.ActorID, r.DecidedAt = request.Disposition, request.Reason, scope.PrincipalID, at
 			return nil
 		})
-	}
-	if request.Disposition == "deferred" {
-		detail, err := e.ReadFindingRoute(ctx, scope, id)
-		if err != nil {
-			return nil, err
-		}
-		if severeSourceFinding(detail.SourceFinding, true) {
-			return nil, deferRefused()
-		}
 	}
 	return e.mutateFindingRoute(ctx, scope, key, id, "adjudicated", expected, request, func(r *ReviewRoute, at string) error {
 		if r.FixSHA != "" && request.Disposition != "accepted" {

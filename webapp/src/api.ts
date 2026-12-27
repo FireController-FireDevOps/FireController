@@ -1278,6 +1278,7 @@ function validReviewFinding(value: unknown): value is ReviewFinding {
     conforms(value, 'ReviewFinding') &&
     (value.operational_proof === undefined || validRetainedDecisionTimestamp(value.operational_proof.recorded_at)) &&
     severities.includes(value.severity) &&
+    (value.original_severity === undefined || severities.includes(value.original_severity)) &&
     (value.display_severity === undefined || severities.includes(value.display_severity)) &&
     findingDispositions.includes(value.disposition) &&
     (value.route === undefined ||
@@ -4557,6 +4558,8 @@ function validRoutedFindingDetail(
     return false;
   const { route, source_anchor: anchor, source_finding: finding } = value;
   return (
+    (route.severity === undefined || ['high', 'medium', 'low', 'info'].includes(String(route.severity))) &&
+    (route.severity_reason === undefined || typeof route.severity_reason === 'string') &&
     route.id === selected &&
     route.project_id === project &&
     anchor.repository_id > 0 &&

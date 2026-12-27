@@ -16,6 +16,8 @@ const ReviewBatchMaxBytes = 2 << 20
 
 type ReviewDecisionBatchItem struct {
 	Finding               int64  `json:"finding"`
+	Severity              string `json:"severity,omitempty"`
+	SeverityReason        string `json:"severity_reason,omitempty"`
 	Disposition           string `json:"disposition"`
 	Reason                string `json:"reason"`
 	ExpectedRouteRevision int64  `json:"expected_route_revision,omitempty"`
@@ -41,7 +43,7 @@ func ValidateReviewDecisionBatchRequest(r ReviewDecisionBatchRequest) error {
 	}
 	seen := map[int64]bool{}
 	for _, item := range r.Items {
-		if seen[item.Finding] || ValidateReviewDecisionRequest(ReviewDecisionRequest{ExpectedRevision: r.ExpectedRevision, Finding: item.Finding, Disposition: item.Disposition, Reason: item.Reason, ExpectedRouteRevision: item.ExpectedRouteRevision}) != nil {
+		if seen[item.Finding] || ValidateReviewDecisionRequest(ReviewDecisionRequest{ExpectedRevision: r.ExpectedRevision, Finding: item.Finding, Severity: item.Severity, SeverityReason: item.SeverityReason, Disposition: item.Disposition, Reason: item.Reason, ExpectedRouteRevision: item.ExpectedRouteRevision}) != nil {
 			return mutationValidation()
 		}
 		seen[item.Finding] = true
@@ -72,6 +74,8 @@ func DecodeReviewDecisionBatchRequest(data []byte) (ReviewDecisionBatchRequest, 
 		ExpectedRevision *int64 `json:"expected_revision"`
 		Items            []struct {
 			Finding               *int64          `json:"finding"`
+			Severity              string          `json:"severity,omitempty"`
+			SeverityReason        string          `json:"severity_reason,omitempty"`
 			Disposition           *string         `json:"disposition"`
 			Reason                *string         `json:"reason"`
 			ExpectedRouteRevision json.RawMessage `json:"expected_route_revision,omitempty"`
@@ -89,7 +93,7 @@ func DecodeReviewDecisionBatchRequest(data []byte) (ReviewDecisionBatchRequest, 
 		if len(item.ExpectedRouteRevision) > 0 && (bytes.Equal(bytes.TrimSpace(item.ExpectedRouteRevision), []byte("null")) || strictjson.Decode(item.ExpectedRouteRevision, &route) != nil) {
 			return ReviewDecisionBatchRequest{}, mutationValidation()
 		}
-		r.Items[i] = ReviewDecisionBatchItem{Finding: *item.Finding, Disposition: *item.Disposition, Reason: *item.Reason, ExpectedRouteRevision: route}
+		r.Items[i] = ReviewDecisionBatchItem{Finding: *item.Finding, Severity: item.Severity, SeverityReason: item.SeverityReason, Disposition: *item.Disposition, Reason: *item.Reason, ExpectedRouteRevision: route}
 	}
 	return r, ValidateReviewDecisionBatchRequest(r)
 }

@@ -1073,6 +1073,8 @@ export interface ReviewPullSummary {
 }
 
 export interface ReviewFindingRoute {
+  severity?: string;
+  severity_reason?: string;
   id: string;
   target_pull_number: number;
   revision: number;
@@ -1094,6 +1096,8 @@ export interface ReviewOperationalProof {
 }
 
 export interface ReviewFinding {
+  original_severity?: 'info'|'low'|'medium'|'high'|'unknown';
+  severity_reason?: string;
   operational_proof?: ReviewOperationalProof;
   route?: ReviewFindingRoute;
   source_finding_id: string;
@@ -1887,8 +1891,8 @@ export const apiShapes = {
   ReviewAutoMerge: { method: 's', enabled_by: 's', enabled_at: '?s' },
   ReviewCITiming: { queued_at: '?s', started_at: '?s', typical_seconds: '?i' },
   ReviewCancelledWait: { baseline_attempt_id: 's', head_sha: 's', cancelled_at: 's' },
-  ReviewFinding: { operational_proof: '?@ReviewOperationalProof', route: '?@ReviewFindingRoute', source_finding_id: 's', title: 's', detail: 's', severity: 's', disposition: 's', decision_reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', resolved_at: 's', display_severity: '?s' },
-  ReviewFindingRoute: { id: 's', target_pull_number: 'i', revision: 'i', state: 's', disposition: 's', reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', fixed_at: 's' },
+  ReviewFinding: { original_severity: '?s', severity_reason: '?s', operational_proof: '?@ReviewOperationalProof', route: '?@ReviewFindingRoute', source_finding_id: 's', title: 's', detail: 's', severity: 's', disposition: 's', decision_reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', resolved_at: 's', display_severity: '?s' },
+  ReviewFindingRoute: { severity: '?s', severity_reason: '?s', id: 's', target_pull_number: 'i', revision: 'i', state: 's', disposition: 's', reason: 's', actor: 's', decided_at: 's', fix_sha: 's', proof_note: 's', fixed_at: 's' },
   ReviewGroup: { title: 's', pull_numbers: '[]i' },
   ReviewLevelledOff: { rounds: 'i', average_score: 'n' },
   ReviewLevelledOffChannels: { hosted: '?@ReviewLevelledOff', cli: '?@ReviewLevelledOff' },

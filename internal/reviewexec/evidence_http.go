@@ -67,6 +67,8 @@ type decisionHTTPRequest struct {
 	ExpectedRouteRevision *int64  `json:"expected_route_revision,omitempty"`
 	ExpectedRevision      *int64  `json:"expected_revision"`
 	Finding               *int64  `json:"finding"`
+	Severity              string  `json:"severity,omitempty"`
+	SeverityReason        string  `json:"severity_reason,omitempty"`
 	Disposition           *string `json:"disposition"`
 	Reason                *string `json:"reason"`
 }
@@ -173,7 +175,7 @@ func (e *Engine) decideEvidenceHTTP(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, invalid())
 		return
 	}
-	request := FindingDecisionRequest{ExpectedRevision: wire.ExpectedRevision, Finding: *wire.Finding, Disposition: *wire.Disposition, Reason: *wire.Reason, ExpectedRouteRevision: *wire.ExpectedRouteRevision}
+	request := FindingDecisionRequest{ExpectedRevision: wire.ExpectedRevision, Finding: *wire.Finding, Severity: wire.Severity, SeverityReason: wire.SeverityReason, Disposition: *wire.Disposition, Reason: *wire.Reason, ExpectedRouteRevision: *wire.ExpectedRouteRevision}
 	key, err := core.IdempotencyKey(r, "idempotency_key_required")
 	if err != nil {
 		core.WriteError(w, err)

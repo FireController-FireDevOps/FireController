@@ -111,7 +111,7 @@ var fields = map[string]map[string]string{
 		"duration_seconds": show, "source_run_id": alias, "trigger_id": blank, "provider_review_id": blank, "reason": omit,
 	},
 	"ReviewFinding": {
-		"source_finding_id": alias, "title": show, "detail": show, "severity": show, "display_severity": show, "disposition": show,
+		"source_finding_id": alias, "title": show, "detail": show, "severity": show, "display_severity": show, "original_severity": show, "severity_reason": omit, "disposition": show,
 		"fix_sha": show, "resolved_at": show, "decided_at": blank,
 		"decision_reason": blank, "actor": blank, "proof_note": blank, "operational_proof": omit, "route": omit,
 	},

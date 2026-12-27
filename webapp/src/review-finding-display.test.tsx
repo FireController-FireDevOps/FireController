@@ -71,6 +71,18 @@ function renderFinding(
 }
 
 describe('compact review finding', () => {
+  it('shows the original severity and the separate correction reason', () => {
+    const corrected: ReviewFinding = {
+      ...finding,
+      severity: 'low',
+      original_severity: 'high',
+      severity_reason: 'Only a label changes.',
+    };
+    const html = renderFinding(corrected);
+    expect(html).toContain('Minor (was Major)');
+    expect(html).toContain('Only a label changes.');
+    expect(renderFinding(corrected, 'example/project', undefined, true)).not.toContain('Only a label changes.');
+  });
   it('parses only the public detail once for a visitor', () => {
     vi.mocked(reviewProviderText).mockClear();
     const html = renderFinding(finding, 'example/project', undefined, true);

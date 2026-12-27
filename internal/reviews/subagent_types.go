@@ -29,9 +29,11 @@ type SubagentFindingInput struct {
 }
 
 type SubagentDecisionInput struct {
-	Finding     int64  `json:"finding"`
-	Disposition string `json:"disposition"`
-	Reason      string `json:"reason"`
+	Severity       string `json:"severity,omitempty"`
+	SeverityReason string `json:"severity_reason,omitempty"`
+	Finding        int64  `json:"finding"`
+	Disposition    string `json:"disposition"`
+	Reason         string `json:"reason"`
 }
 
 type SubagentFixInput struct {

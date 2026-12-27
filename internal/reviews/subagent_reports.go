@@ -411,7 +411,7 @@ func updateSubagentReportHTTP(store *core.Store, wake func()) http.HandlerFunc {
 			at := time.Now().UTC().Format(time.RFC3339Nano)
 			findings := make([]NativeFindingUpdate, len(current.Findings))
 			for i, f := range current.Findings {
-				findings[i] = NativeFindingUpdate{SourceFindingID: f.SourceFindingID, Disposition: f.Disposition, DecisionReason: f.DecisionReason, Actor: f.Actor, DecidedAt: f.DecidedAt, FixSHA: f.FixSHA, ProofNote: f.ProofNote, ResolvedAt: f.ResolvedAt}
+				findings[i] = NativeFindingUpdate{Severity: f.Correction(), SeverityReason: f.SeverityReason, SourceFindingID: f.SourceFindingID, Disposition: f.Disposition, DecisionReason: f.DecisionReason, Actor: f.Actor, DecidedAt: f.DecidedAt, FixSHA: f.FixSHA, ProofNote: f.ProofNote, ResolvedAt: f.ResolvedAt}
 			}
 			for _, d := range in.Decisions {
 				if d.Finding >= int64(len(findings)) {
@@ -421,7 +421,11 @@ func updateSubagentReportHTTP(store *core.Store, wake func()) http.HandlerFunc {
 				if f.FixSHA != "" && d.Disposition != "accepted" {
 					return nil, nativeAdjudicationConflict()
 				}
-				if d.Disposition == "deferred" && reviewprovider.SevereSeverity(current.Findings[d.Finding].Severity) {
+				major := reviewprovider.SevereSeverity(current.Findings[d.Finding].sourceSeverity())
+				if err := CorrectSeverity(major, &f.Severity, &f.SeverityReason, d.Severity, d.SeverityReason, d.Reason); err != nil {
+					return nil, err
+				}
+				if d.Disposition == "deferred" && (f.Severity == "high" || f.Severity == "" && major) {
 					return nil, deferRefused()
 				}
 				f.Disposition, f.DecisionReason, f.Actor, f.DecidedAt = d.Disposition, d.Reason, scope.PrincipalID, at

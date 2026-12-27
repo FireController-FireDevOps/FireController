@@ -35,7 +35,7 @@ func readRunDetail(ctx context.Context, tx *sql.Tx, meta snapshotMeta, runID str
 	if err := strictStoredJSON(limits, &response.Run.CoverageLimits); err != nil {
 		return response, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT source_finding_id,title,detail,severity,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at,route_json,operational_proof_json FROM review_findings WHERE project_id=? AND snapshot_id=? AND pull_number=? AND run_id=? ORDER BY position LIMIT 101`, meta.ProjectID, meta.SnapshotID, pullNum, runID)
+	rows, err := tx.QueryContext(ctx, `SELECT source_finding_id,title,detail,severity,CASE WHEN corrected_severity<>'' THEN original_severity ELSE '' END,severity_reason,disposition,decision_reason,actor,decided_at,fix_sha,proof_note,resolved_at,route_json,operational_proof_json FROM review_findings WHERE project_id=? AND snapshot_id=? AND pull_number=? AND run_id=? ORDER BY position LIMIT 101`, meta.ProjectID, meta.SnapshotID, pullNum, runID)
 	if err != nil {
 		return response, err
 	}
@@ -43,7 +43,7 @@ func readRunDetail(ctx context.Context, tx *sql.Tx, meta snapshotMeta, runID str
 	for rows.Next() {
 		var finding Finding
 		var routeJSON, operationalProofJSON string
-		if err := rows.Scan(&finding.SourceFindingID, &finding.Title, &finding.Detail, &finding.Severity, &finding.Disposition, &finding.DecisionReason, &finding.Actor, &finding.DecidedAt, &finding.FixSHA, &finding.ProofNote, &finding.ResolvedAt, &routeJSON, &operationalProofJSON); err != nil {
+		if err := rows.Scan(&finding.SourceFindingID, &finding.Title, &finding.Detail, &finding.Severity, &finding.OriginalSeverity, &finding.SeverityReason, &finding.Disposition, &finding.DecisionReason, &finding.Actor, &finding.DecidedAt, &finding.FixSHA, &finding.ProofNote, &finding.ResolvedAt, &routeJSON, &operationalProofJSON); err != nil {
 			return response, err
 		}
 		finding.OperationalProof, err = decodeOperationalProof(operationalProofJSON, finding.Disposition, finding.FixSHA, finding.ProofNote, finding.ResolvedAt)
@@ -102,6 +102,7 @@ func preflightNativeAdjudicationDetail(ctx context.Context, tx *sql.Tx, project,
 		if !ok {
 			return nativeAdjudicationConflict()
 		}
+		finding.ApplySeverity(update.Severity, update.SeverityReason)
 		finding.Disposition, finding.DecisionReason = update.Disposition, update.DecisionReason
 		finding.Actor, finding.DecidedAt = update.Actor, update.DecidedAt
 		finding.OperationalProof = update.OperationalProof

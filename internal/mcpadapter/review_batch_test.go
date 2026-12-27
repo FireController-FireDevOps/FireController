@@ -76,7 +76,7 @@ func TestReviewBatchMCPKeepsExplicitItemsInOneBoundRequest(t *testing.T) {
 			t.Error("batch lost exact scope, key, revision or item count")
 		}
 		for i, item := range input.Items {
-			if item.Finding != int64(i) || item.Reason != reason || item.Disposition != "accepted" {
+			if item.Finding != int64(i) || item.Severity != "high" || item.Reason != reason || item.Disposition != "accepted" {
 				t.Error("batch changed a selected item", i)
 				break
 			}
@@ -89,7 +89,7 @@ func TestReviewBatchMCPKeepsExplicitItemsInOneBoundRequest(t *testing.T) {
 	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": bound}, credential(t)), "chosen")
 	items := make([]any, 100)
 	for i := range items {
-		items[i] = map[string]any{"finding": i, "disposition": "accepted", "reason": reason}
+		items[i] = map[string]any{"finding": i, "disposition": "accepted", "reason": reason, "severity": "high"}
 	}
 	args := map[string]any{"evidence_id": id, "idempotency_key": "large-selected-body", "expected_revision": 2, "items": items}
 	wire, err := json.Marshal(args)

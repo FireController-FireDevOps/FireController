@@ -13,6 +13,8 @@ import (
 const reviewBatchMaxBytes = 2 << 20
 
 type FindingDecisionBatchItem struct {
+	Severity              string `json:"severity,omitempty"`
+	SeverityReason        string `json:"severity_reason,omitempty"`
 	Finding               *int64 `json:"finding"`
 	Disposition           string `json:"disposition"`
 	Reason                string `json:"reason"`
@@ -26,6 +28,8 @@ type FindingDecisionBatchRequest struct {
 // Omission means the existing zero route guard; explicit null is never a guard.
 func (item *FindingDecisionBatchItem) UnmarshalJSON(data []byte) error {
 	var wire struct {
+		Severity              string `json:"severity,omitempty"`
+		SeverityReason        string `json:"severity_reason,omitempty"`
 		Finding               *int64 `json:"finding"`
 		Disposition           string `json:"disposition"`
 		Reason                string `json:"reason"`
@@ -35,7 +39,7 @@ func (item *FindingDecisionBatchItem) UnmarshalJSON(data []byte) error {
 	if strictjson.Decode(data, &wire) != nil || wire.ExpectedRouteRevision == nil {
 		return invalid()
 	}
-	*item = FindingDecisionBatchItem{Finding: wire.Finding, Disposition: wire.Disposition, Reason: wire.Reason, ExpectedRouteRevision: *wire.ExpectedRouteRevision}
+	*item = FindingDecisionBatchItem{Finding: wire.Finding, Disposition: wire.Disposition, Reason: wire.Reason, Severity: wire.Severity, SeverityReason: wire.SeverityReason, ExpectedRouteRevision: *wire.ExpectedRouteRevision}
 	return nil
 }
 
@@ -61,7 +65,7 @@ func (e *Engine) DecideReviewFindings(ctx context.Context, scope core.Scope, key
 	request.Items = append([]FindingDecisionBatchItem(nil), request.Items...)
 	seen := map[int64]bool{}
 	for i, item := range request.Items {
-		if item.Finding == nil || seen[*item.Finding] || !validFindingDecisionAction(FindingDecisionRequest{Finding: *item.Finding, Disposition: item.Disposition, Reason: item.Reason, ExpectedRouteRevision: item.ExpectedRouteRevision}) {
+		if item.Finding == nil || seen[*item.Finding] || !validFindingDecisionAction(FindingDecisionRequest{Finding: *item.Finding, Disposition: item.Disposition, Reason: item.Reason, Severity: item.Severity, SeverityReason: item.SeverityReason, ExpectedRouteRevision: item.ExpectedRouteRevision}) {
 			return nil, invalid()
 		}
 		finding := *item.Finding
@@ -81,7 +85,7 @@ func (e *Engine) DecideReviewFindings(ctx context.Context, scope core.Scope, key
 		var at string
 		for _, item := range request.Items {
 			var itemAt string
-			itemAt, err = e.applyFindingDecision(ctx, tx, scope, evidence, &state, FindingDecisionRequest{Finding: *item.Finding, Disposition: item.Disposition, Reason: item.Reason, ExpectedRouteRevision: item.ExpectedRouteRevision})
+			itemAt, err = e.applyFindingDecision(ctx, tx, scope, evidence, &state, FindingDecisionRequest{Finding: *item.Finding, Disposition: item.Disposition, Reason: item.Reason, Severity: item.Severity, SeverityReason: item.SeverityReason, ExpectedRouteRevision: item.ExpectedRouteRevision})
 			if err != nil {
 				return nil, err
 			}

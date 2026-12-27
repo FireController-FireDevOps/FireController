@@ -40,6 +40,9 @@ func reviewBatchArguments(name string, data json.RawMessage) (arguments, error) 
 	return args, nil
 }
 
+var correctedSeverity = map[string]any{"type": "string", "enum": []string{"high", "medium", "low", "info"}, "description": "Optional corrected severity. Omit to retain the current value."}
+var severityReason = map[string]any{"type": "string", "maxLength": 2048, "description": "When lowering a major, explain separately why it is not major."}
+
 // decisionDisposition is shared by every finding and route decision tool.
 var decisionDisposition = map[string]any{"type": "string", "enum": []string{"accepted", "rejected", "deferred"}, "description": "accepted: fix it. rejected: we won't fix it, because it's wrong, already handled, far-fetched or not worth it; the reason says which. deferred: real, but for later; it waits on its own list and blocks nothing. A major (high) finding is never deferred, and never rejected as not worth it. A finding that needs fixing elsewhere is routed (review_finding_route, unassigned is fine)."}
 
@@ -56,7 +59,7 @@ func reviewBatchDefinitions() []definition {
 	finding := map[string]any{"type": "integer", "minimum": 0, "maximum": 99, "description": "Explicit zero-based finding index; no duplicates within a batch."}
 	text := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "description": "Explicit nonblank text, at most 2048 UTF-8 bytes."}
 	proofNote := map[string]any{"type": "string", "minLength": 1, "maxLength": 2048, "description": proofNoteDescription + " Nonblank, at most 2048 UTF-8 bytes."}
-	decision := object(map[string]any{"finding": finding, "disposition": decisionDisposition, "reason": text, "expected_route_revision": revision}, "finding", "disposition", "reason")
+	decision := object(map[string]any{"finding": finding, "disposition": decisionDisposition, "severity": correctedSeverity, "severity_reason": severityReason, "reason": text, "expected_route_revision": revision}, "finding", "disposition", "reason")
 	fix := object(map[string]any{"finding": finding, "expected_sha": map[string]any{"type": "string", "pattern": "^(|[a-f0-9]{40})$", "maxLength": 40, "description": expectedFixSHADescription}, "fix_sha": map[string]any{"type": "string", "pattern": "^[a-f0-9]{40}$", "minLength": 40, "maxLength": 40, "description": "Full 40-character lowercase hexadecimal fix commit SHA; abbreviations are rejected."}, "proof_note": proofNote}, "finding", "expected_sha", "fix_sha", "proof_note")
 	fields := func(item map[string]any) map[string]any {
 		return object(map[string]any{"evidence_id": prefixedID("review_evidence_"), "idempotency_key": id, "expected_revision": revision, "items": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": item}}, "evidence_id", "idempotency_key", "expected_revision", "items")

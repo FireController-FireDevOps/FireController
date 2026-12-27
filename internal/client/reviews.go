@@ -256,6 +256,8 @@ type ReviewAttempt struct {
 }
 
 type ReviewFinding struct {
+	OriginalSeverity string                  `json:"original_severity,omitempty"`
+	SeverityReason   string                  `json:"severity_reason,omitempty"`
 	OperationalProof *ReviewOperationalProof `json:"operational_proof,omitempty"`
 	DisplaySeverity  string                  `json:"display_severity,omitempty"`
 	Route            *ReviewFindingRoute     `json:"route,omitempty"`

@@ -9,7 +9,11 @@ import (
 // EnsureSchema checks the reviews read-model schema during startup.
 // Request handlers never perform DDL.
 func EnsureSchema(ctx context.Context, store *core.Store) error {
-	if err := store.EnsureSchema(ctx, "reviews", core.ReviewPullTextsStep); err != nil {
+	if err := store.EnsureSchema(ctx, "reviews", core.ReviewPullTextsStep, []string{
+		"ALTER TABLE review_finding_versions ADD COLUMN corrected_severity TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE review_finding_versions ADD COLUMN severity_reason TEXT NOT NULL DEFAULT ''",
+		"DROP VIEW review_findings", core.ReviewFindingsViewSQL,
+	}); err != nil {
 		return err
 	}
 	if err := store.EnsureSchema(ctx, ActivityIndexDomain); err != nil {

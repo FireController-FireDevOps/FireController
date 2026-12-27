@@ -728,3 +728,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Open [subagent findings](subagent-reviews.md#review-authority) hold the PR across pushes and remind its owner like CodeRabbit findings. They leave provider scheduling and credit unchanged.
 - **Origin.** Ben, 27 Dec 2026.
 - **Pinned by.** `internal/reviewexec/subagent_hold_test.go` and `webapp/src/next-reviews.test.ts`.
+
+### Correct finding severity during adjudication
+
+- **Rule.** A decision can [correct severity](review-controls.md) while preserving the reviewer's rating. Lowering a Major requires a separate reason. Current counts and restrictions use the correction. Finalized summaries remain frozen.
+- **Origin.** Ben, 28 Dec 2026.
+- **Pinned by.** `internal/reviewexec/severity_correction_test.go`, `internal/reviews/severity_correction_test.go` and `webapp/src/review-finding-display.test.tsx`.

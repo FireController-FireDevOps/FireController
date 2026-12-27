@@ -387,7 +387,7 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 	switch operation {
 	case "decide":
 		allowed["--expect-route-revision"] = true
-		for _, flag := range []string{"--finding", "--disposition", "--reason"} {
+		for _, flag := range []string{"--finding", "--disposition", "--reason", "--severity", "--severity-reason"} {
 			allowed[flag] = true
 		}
 	case "operational-fix":
@@ -407,7 +407,7 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 			allowed[flag] = true
 		}
 	case "route-decide":
-		allowed["--disposition"], allowed["--reason"] = true, true
+		allowed["--disposition"], allowed["--reason"], allowed["--severity"], allowed["--severity-reason"] = true, true, true, true
 	case "route-fix":
 		allowed["--expect-sha"], allowed["--fix-sha"], allowed["--proof"] = true, true, true
 	case "finalize":
@@ -457,7 +457,7 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 	// Presence is independent of value: index zero and an empty prior SHA are
 	// legitimate explicit assertions, never implicit defaults.
 	for flag := range allowed {
-		if flag == "--expect-route-revision" || operation == "route-create" && (flag == "--target-pr" || flag == "--unassigned") {
+		if flag == "--severity" || flag == "--severity-reason" || flag == "--expect-route-revision" || operation == "route-create" && (flag == "--target-pr" || flag == "--unassigned") {
 			continue
 		}
 		if _, present := values[flag]; !present {
@@ -485,7 +485,7 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 	call.id, call.key = positions[0], values["--key"]
 	switch operation {
 	case "decide":
-		call.reviewDecision = client.ReviewDecisionRequest{ExpectedRouteRevision: routeRevision, ExpectedRevision: revision, Finding: finding, Disposition: values["--disposition"], Reason: values["--reason"]}
+		call.reviewDecision = client.ReviewDecisionRequest{ExpectedRouteRevision: routeRevision, ExpectedRevision: revision, Finding: finding, Severity: values["--severity"], SeverityReason: values["--severity-reason"], Disposition: values["--disposition"], Reason: values["--reason"]}
 		if client.ValidateReviewDecisionRequest(call.reviewDecision) != nil {
 			return nil, false
 		}
@@ -524,7 +524,7 @@ func parseReviewControl(operation string, args []string) (*mutationInvocation, b
 			return nil, false
 		}
 	case "route-decide":
-		call.reviewRouteDecision = client.ReviewRouteDecisionRequest{ExpectedRevision: revision, Disposition: values["--disposition"], Reason: values["--reason"]}
+		call.reviewRouteDecision = client.ReviewRouteDecisionRequest{ExpectedRevision: revision, Severity: values["--severity"], SeverityReason: values["--severity-reason"], Disposition: values["--disposition"], Reason: values["--reason"]}
 		if client.ValidateReviewRouteDecisionRequest(call.reviewRouteDecision) != nil {
 			return nil, false
 		}

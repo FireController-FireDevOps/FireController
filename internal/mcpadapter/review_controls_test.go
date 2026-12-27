@@ -299,7 +299,7 @@ func TestReviewControlsStdioSchemasAndLocalContext(t *testing.T) {
 		data, _ := json.Marshal(tool.InputSchema)
 		expectedProperties := len(required)
 		if tool.Name == "review_finding_decide" {
-			expectedProperties++
+			expectedProperties += 3 // route revision, corrected severity and its reason
 		}
 		if tool.Name == "review_evidence_read" {
 			expectedProperties += 3 // optional finding_from, finding_limit, compact
@@ -349,7 +349,7 @@ func TestReviewControlsStdioBindsDecisionAndFixProof(t *testing.T) {
 		base := "/api/v1/projects/" + binding.ProjectID + "/reviews/evidence/" + id
 		switch r.URL.Path {
 		case base + "/decisions":
-			if r.Header.Get("Idempotency-Key") != "decision-once" || input["expected_revision"] != float64(0) || input["finding"] != float64(0) || input["disposition"] != "accepted" || input["reason"] != "Exact reason\nwith context" {
+			if r.Header.Get("Idempotency-Key") != "decision-once" || input["expected_revision"] != float64(0) || input["finding"] != float64(0) || input["disposition"] != "accepted" || input["severity"] != "low" || input["severity_reason"] != "Cosmetic only" || input["reason"] != "Exact reason\nwith context" {
 				t.Error("decision changed explicit zero guards or reason", input)
 			}
 			_ = json.NewEncoder(w).Encode(client.ReviewControlReceipt{ID: id, State: "adjudicated", Revision: 1})
@@ -366,7 +366,7 @@ func TestReviewControlsStdioBindsDecisionAndFixProof(t *testing.T) {
 	bound := binding
 	bound.ServerURL = service.URL
 	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"chosen": bound}, credential(t)), "chosen")
-	decision := map[string]any{"evidence_id": id, "idempotency_key": "decision-once", "expected_revision": 0, "finding": 0, "disposition": "accepted", "reason": "Exact reason\nwith context"}
+	decision := map[string]any{"evidence_id": id, "idempotency_key": "decision-once", "expected_revision": 0, "finding": 0, "disposition": "accepted", "severity": "low", "severity_reason": "Cosmetic only", "reason": "Exact reason\nwith context"}
 	var receipt client.ReviewControlReceipt
 	decodeResult(t, call(t, session, "review_finding_decide", decision), &receipt)
 	if receipt.ID != id || receipt.State != "adjudicated" || receipt.Revision != 1 {

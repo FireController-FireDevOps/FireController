@@ -1,6 +1,8 @@
 package reviewmodel
 
 type ReviewRoute struct {
+	Severity         string `json:"severity,omitempty"`
+	SeverityReason   string `json:"severity_reason,omitempty"`
 	ID               string `json:"id"`
 	ProjectID        string `json:"project_id"`
 	RepositoryID     int64  `json:"repository_id"`

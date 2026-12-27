@@ -136,6 +136,8 @@ func (e *Engine) decideFindingRouteHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	var wire struct {
 		ExpectedRevision *int64  `json:"expected_revision"`
+		Severity         string  `json:"severity,omitempty"`
+		SeverityReason   string  `json:"severity_reason,omitempty"`
 		Disposition      *string `json:"disposition"`
 		Reason           *string `json:"reason"`
 	}
@@ -152,7 +154,7 @@ func (e *Engine) decideFindingRouteHTTP(w http.ResponseWriter, r *http.Request) 
 		core.WriteError(w, err)
 		return
 	}
-	value, err := e.DecideFindingRoute(r.Context(), scope, key, id, FindingRouteDecisionRequest{ExpectedRevision: wire.ExpectedRevision, Disposition: *wire.Disposition, Reason: *wire.Reason})
+	value, err := e.DecideFindingRoute(r.Context(), scope, key, id, FindingRouteDecisionRequest{ExpectedRevision: wire.ExpectedRevision, Severity: wire.Severity, SeverityReason: wire.SeverityReason, Disposition: *wire.Disposition, Reason: *wire.Reason})
 	if err != nil {
 		core.WriteError(w, err)
 		return

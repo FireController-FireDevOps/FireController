@@ -85,6 +85,12 @@ function FindingMarkdown({ children, literal, className }: { children: string; l
 }
 
 /** What a visitor sees: the finding, how serious it is and its fix. The service leaves out what is private. */
+function currentSeverityLabel(finding: ReviewFinding) {
+  const current = severityLabels[finding.display_severity ?? finding.severity];
+  const original = finding.original_severity && severityLabels[finding.original_severity];
+  return original && original !== current ? `${current} (was ${original})` : current;
+}
+
 function VisitorFinding({ finding, id, repository }: { finding: ReviewFinding; id?: string; repository?: string }) {
   const severity = finding.display_severity ?? finding.severity;
   const text = reviewProviderText(finding.detail, finding.title);
@@ -99,7 +105,7 @@ function VisitorFinding({ finding, id, repository }: { finding: ReviewFinding; i
           {finding.title || (rejected ? 'Not a real problem' : 'Not fixed yet')}
         </h4>
         <span className="review-finding-badges">
-          <span className={`badge review-severity-${severity}`}>{severityLabels[severity]}</span>
+          <span className={`badge review-severity-${severity}`}>{currentSeverityLabel(finding)}</span>
           <span className={`badge ${commit ? 'review-finding-fixed' : 'neutral'}`}>
             {commit ? 'Fixed' : open ? 'Open' : label(finding.disposition)}
           </span>
@@ -157,7 +163,7 @@ export function CompactReviewFinding({
   const decisionText = reviewProviderText(finding.decision_reason, '');
   const decision = reviewTextExcerpt(decisionText.rationale, 320);
   const severity = finding.display_severity ?? finding.severity;
-  const severityLabel = severityLabels[severity];
+  const severityLabel = currentSeverityLabel(finding);
   const route = finding.route;
   const operational = finding.operational_proof;
   const commit = route?.fix_sha ?? finding.fix_sha;
@@ -186,6 +192,12 @@ export function CompactReviewFinding({
             (finding.decision_reason.trim() ? 'Decision details recorded below.' : 'No decision reason recorded.')}
         </FindingMarkdown>
       </div>
+      {finding.severity_reason && (
+        <div className="review-finding-compact-decision">
+          <strong>Severity change</strong>
+          <p>{finding.severity_reason}</p>
+        </div>
+      )}
       {!!finding.detail && (
         <details className="review-finding-disclosure">
           <summary>Full finding detail{rationale.truncated ? ' (continued)' : ''}</summary>

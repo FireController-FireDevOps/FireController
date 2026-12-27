@@ -71,7 +71,10 @@ func publishReviewAdjudicationWithCorrection(ctx context.Context, tx *sql.Tx, sc
 		if err != nil {
 			return err
 		}
-		input.Findings = append(input.Findings, reviews.NativeFindingUpdate{
+		if route != nil {
+			finding.Severity, finding.SeverityReason = route.Severity, route.SeverityReason
+		}
+		input.Findings = append(input.Findings, reviews.NativeFindingUpdate{Severity: finding.Severity, SeverityReason: finding.SeverityReason,
 			Route:            route,
 			OperationalProof: finding.OperationalProof,
 			SourceFindingID:  projectionFindingID(state.EvidenceID, finding.Finding),
@@ -111,7 +114,7 @@ func projectedFindingRoute(ctx context.Context, tx EvidenceQuery, evidence Revie
 	if route.ID != finding.RouteID || route.ProjectID != evidence.ProjectID || route.RepositoryID != evidence.Anchor.RepositoryID || route.SourceEvidenceID != evidence.ID || route.Finding != finding.Finding || route.SourcePullNumber != evidence.Anchor.PullNumber || route.SourceHeadSHA != evidence.Anchor.CandidateSHA || route.TargetPullNumber == route.SourcePullNumber || route.State != "active" || route.RoutingReason != finding.Reason || route.RoutingActorID != finding.ActorID || route.CreatedAt != finding.DecidedAt {
 		return nil, adjudicationStorageError()
 	}
-	return &reviews.FindingRoute{ID: route.ID, TargetPullNumber: route.TargetPullNumber, Revision: route.Revision, State: route.State, Disposition: route.Disposition, Reason: route.Reason, Actor: route.ActorID, DecidedAt: route.DecidedAt, FixSHA: route.FixSHA, ProofNote: route.ProofNote, FixedAt: route.FixedAt}, nil
+	return &reviews.FindingRoute{Severity: route.Severity, SeverityReason: route.SeverityReason, ID: route.ID, TargetPullNumber: route.TargetPullNumber, Revision: route.Revision, State: route.State, Disposition: route.Disposition, Reason: route.Reason, Actor: route.ActorID, DecidedAt: route.DecidedAt, FixSHA: route.FixSHA, ProofNote: route.ProofNote, FixedAt: route.FixedAt}, nil
 }
 
 func attachFindingRoutes(ctx context.Context, tx *sql.Tx, evidence ReviewEvidence, state ReviewAdjudication, run *reviews.RunInput) error {
@@ -124,6 +127,9 @@ func attachFindingRoutes(ctx context.Context, tx *sql.Tx, evidence ReviewEvidenc
 			return err
 		}
 		run.Findings[i].Route = route
+		if route != nil {
+			run.Findings[i].ApplySeverity(route.Severity, route.SeverityReason)
+		}
 	}
 	return nil
 }

@@ -109,7 +109,7 @@ func (e *Engine) ReadRoutedFindings(ctx context.Context, scope core.Scope, pull 
 		// One pass over the routes gives both: counts always returns its row, and
 		// a page with nothing on it leaves the item columns null.
 		rows, err := tx.QueryContext(ctx, query+`, counts AS (SELECT coalesce(sum(state='open'),0) AS open,coalesce(sum(state='fixed'),0) AS fixed,coalesce(sum(state='rejected'),0) AS rejected,coalesce(sum(state='deferred'),0) AS deferred,coalesce(sum(state='resolved'),0) AS resolved,coalesce(sum(state='invalid'),0) AS invalid FROM selected),
-	major AS (SELECT count(*) AS open FROM selected s JOIN review_finding_routes r ON r.id=s.id JOIN review_execution_evidence e ON e.id=r.source_evidence_id WHERE s.kind='native' AND s.state='open' AND json_extract(e.body_json,'$.capture.review.Findings['||r.finding_index||'].Severity') IN ('high','critical')),
+	major AS (SELECT count(*) AS open FROM selected s JOIN review_finding_routes r ON r.id=s.id JOIN review_execution_evidence e ON e.id=r.source_evidence_id WHERE s.kind='native' AND s.state='open' AND coalesce(nullif(json_extract(r.body_json,'$.severity'),''),json_extract(e.body_json,'$.capture.review.Findings['||r.finding_index||'].Severity')) IN ('high','critical')),
 	page AS (SELECT id,kind,state,target,target_state,revision,created_at FROM selected WHERE (kind,id)>(?,?) ORDER BY kind,id LIMIT ?)
 	SELECT c.open,m.open,c.fixed,c.rejected,c.deferred,c.resolved,c.invalid,p.id IS NOT NULL,coalesce(p.id,''),coalesce(p.kind,''),coalesce(p.state,''),coalesce(p.target,0),coalesce(p.target_state,''),coalesce(p.revision,0),coalesce(p.created_at,'') FROM counts c CROSS JOIN major m LEFT JOIN page p ORDER BY p.kind,p.id`, pageArgs...)
 		if err != nil {

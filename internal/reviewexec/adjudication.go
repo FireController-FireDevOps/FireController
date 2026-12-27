@@ -16,6 +16,8 @@ import (
 )
 
 type FindingDecisionRequest struct {
+	Severity              string `json:"severity,omitempty"`
+	SeverityReason        string `json:"severity_reason,omitempty"`
 	ExpectedRevision      *int64 `json:"expected_revision"`
 	Finding               int64  `json:"finding"`
 	Disposition           string `json:"disposition"`
@@ -42,6 +44,8 @@ type FindingCounts struct {
 }
 
 type FindingDecision struct {
+	Severity         string                    `json:"severity,omitempty"`
+	SeverityReason   string                    `json:"severity_reason,omitempty"`
 	OperationalProof *reviews.OperationalProof `json:"operational_proof,omitempty"`
 	Finding          int64                     `json:"finding"`
 	Disposition      string                    `json:"disposition"`
@@ -167,7 +171,7 @@ func (e *Engine) persistReviewAdjudicationChange(ctx context.Context, tx *sql.Tx
 	prior := state.Revision
 	state.Revision++
 	body, err := json.Marshal(state)
-	if err != nil {
+	if err != nil || len(body) > 3<<20 {
 		return nil, adjudicationStorageError()
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO review_adjudication_state(evidence_id,project_id,revision,body_json) VALUES(?,?,?,?) ON CONFLICT(evidence_id) DO UPDATE SET revision=excluded.revision,body_json=excluded.body_json WHERE review_adjudication_state.project_id=excluded.project_id AND review_adjudication_state.revision=?`, state.EvidenceID, scope.ProjectID, state.Revision, string(body), prior)
@@ -459,9 +463,6 @@ func (e *Engine) applyFindingDecision(ctx context.Context, tx *sql.Tx, scope cor
 	if request.Disposition != "accepted" && (f.FixSHA != "" || f.OperationalProof != nil) {
 		return "", conflict()
 	}
-	if request.Disposition == "deferred" && severeFinding(evidence, request.Finding) {
-		return "", deferRefused()
-	}
 	var at string
 	if f.Disposition == "routed" {
 		at = e.routeStamp("")
@@ -472,12 +473,19 @@ func (e *Engine) applyFindingDecision(ctx context.Context, tx *sql.Tx, scope cor
 		if err = routeRepository(ctx, tx, scope.ProjectID, evidence.Anchor.RepositoryID); err != nil {
 			return "", err
 		}
-		if at, err = supersedeFindingRoute(ctx, tx, scope, evidence, *state, *f, request.ExpectedRouteRevision, at); err != nil {
+		if at, err = supersedeFindingRoute(ctx, tx, scope, evidence, *state, f, request.ExpectedRouteRevision, at); err != nil {
 			return "", err
 		}
 		f.RouteID = ""
 	} else if request.ExpectedRouteRevision != 0 {
 		return "", conflict()
+	}
+	originalMajor := severeFinding(evidence, request.Finding)
+	if err := reviews.CorrectSeverity(originalMajor, &f.Severity, &f.SeverityReason, request.Severity, request.SeverityReason, request.Reason); err != nil {
+		return "", err
+	}
+	if request.Disposition == "deferred" && (f.Severity == "high" || f.Severity == "" && originalMajor) {
+		return "", deferRefused()
 	}
 	f.Disposition, f.Reason, f.ActorID, f.DecidedAt = request.Disposition, request.Reason, scope.PrincipalID, at
 	return at, nil
@@ -520,13 +528,16 @@ func acceptedSourceSeverity(evidence ReviewEvidence, state ReviewAdjudication) *
 		}
 		finding := evidence.Capture.Review.Findings[i]
 		severity := finding.Severity
+		if decision.Severity != "" {
+			severity = decision.Severity
+		}
 		if (severity == "" || severity == "unknown") && evidence.Capture.Hosted != nil {
 			severity = reviewprovider.HostedDisplaySeverity(finding.Detail)
 		}
 		switch severity {
 		case "high", "major", "critical":
 			result.Major++
-		case "low", "minor":
+		case "low", "medium", "minor":
 			result.Minor++
 		case "info", "trivial":
 			result.Trivial++

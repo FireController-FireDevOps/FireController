@@ -17,7 +17,7 @@ import (
 // count whoever they are addressed to, as every project reader can list them.
 // Inbox messages, credentials, settings and raw review captures are left out.
 
-const findingRow = `SELECT f.position,f.source_finding_id,t.title,t.detail,t.severity,f.disposition,f.decision_reason,f.proof_note,f.fix_sha,v.pull_number,v.channel,v.head_sha,CASE WHEN v.finished_at<>'' THEN v.finished_at ELSE v.started_at END,m.version_revision
+const findingRow = `SELECT f.position,f.source_finding_id,t.title,t.detail,coalesce(nullif(f.corrected_severity,''),t.severity),f.disposition,f.decision_reason,f.proof_note,f.fix_sha,v.pull_number,v.channel,v.head_sha,CASE WHEN v.finished_at<>'' THEN v.finished_at ELSE v.started_at END,m.version_revision
 FROM review_current_runs c
 JOIN review_run_memberships m ON m.project_id=c.project_id AND m.id=c.id AND m.start_revision=c.start_revision
 JOIN review_run_versions v ON v.project_id=m.project_id AND v.id=m.id AND v.version_revision=m.version_revision

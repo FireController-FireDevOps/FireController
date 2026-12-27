@@ -1,6 +1,9 @@
 package reviews
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestSubagentDecisionSeverityCorrection(t *testing.T) {
 	f, token, base := subagentFixture(t)
@@ -33,14 +36,12 @@ func TestDecisionSeveritySchemaUpgrade(t *testing.T) {
 	check()
 	r := subagentRecord(t, f, token, base, "pre-upgrade", subagentInput())
 	// Recreate the populated v15 layout, including its existing pull text table.
-	for _, q := range []string{
-		"ALTER TABLE review_finding_versions DROP COLUMN severity_reason",
-		"ALTER TABLE review_finding_versions DROP COLUMN corrected_severity",
-		"UPDATE metadata SET value='15' WHERE key='schema:reviews'",
-	} {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
+	undo, err := os.ReadFile("testdata/undo_finding_severity.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(string(undo)); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 {
 		if err := EnsureSchema(t.Context(), f.store); err != nil {

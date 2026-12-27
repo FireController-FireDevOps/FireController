@@ -190,6 +190,7 @@ func derivedHostedSeverity(detail string) string {
 }
 func foldFindingSeverities(findings []FindingView) {
 	for i := range findings {
+		findings[i].OriginalSeverity = reviewprovider.ShownSeverity(findings[i].OriginalSeverity)
 		findings[i].Severity = reviewprovider.ShownSeverity(findings[i].Severity)
 	}
 }
@@ -284,9 +285,9 @@ func acceptedSeverityBuckets(ctx context.Context, tx *sql.Tx, project, snapshot 
 	}
 	prefix := `x''`
 	if len(hosted) > 0 {
-		prefix = `CASE WHEN t.severity IN ('','unknown') AND f.disposition='accepted' AND f.run_id IN (` + strings.Join(hosted, ",") + `) THEN substr(CAST(t.detail AS BLOB),1,4096) ELSE x'' END`
+		prefix = `CASE WHEN coalesce(nullif(f.corrected_severity,''),t.severity) IN ('','unknown') AND f.disposition='accepted' AND f.run_id IN (` + strings.Join(hosted, ",") + `) THEN substr(CAST(t.detail AS BLOB),1,4096) ELSE x'' END`
 	}
-	query := `SELECT f.run_id,t.severity,f.disposition,` + prefix + ` FROM review_runs r
+	query := `SELECT f.run_id,coalesce(nullif(f.corrected_severity,''),t.severity),f.disposition,` + prefix + ` FROM review_runs r
  JOIN review_finding_versions f ON f.project_id=r.project_id AND f.run_id=r.id
  AND f.pull_number=r.pull_number AND f.run_version_revision=(` + revisionSQL + `)` + historyFindingTextJoin + `
  WHERE r.project_id=? AND r.snapshot_id=? AND r.pull_number=? AND r.id IN (` + strings.Join(ids, ",") + `)`

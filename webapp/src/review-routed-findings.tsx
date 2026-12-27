@@ -59,6 +59,8 @@ export type ReviewRouteEntry = {
 };
 export type ReviewRoutedFindingDetail = {
   route: {
+    severity?: ReviewFinding['severity'];
+    severity_reason?: string;
     id: string;
     project_id: string;
     repository_id: number;
@@ -202,7 +204,9 @@ export function NativeRoutedFindingContent({ value }: { value: ReviewRoutedFindi
     source_finding_id: '',
     title: source.title,
     detail: source.detail,
-    severity: source.severity,
+    severity: route.severity ?? source.severity,
+    original_severity: route.severity ? source.severity : undefined,
+    severity_reason: route.severity_reason,
     disposition: route.disposition,
     decision_reason: route.reason,
     actor: route.actor_id,

@@ -38,9 +38,11 @@ type SubagentFindingInput struct {
 	Reason      string `json:"reason,omitempty"`
 }
 type SubagentDecisionInput struct {
-	Finding     int64  `json:"finding"`
-	Disposition string `json:"disposition"`
-	Reason      string `json:"reason"`
+	Severity       string `json:"severity,omitempty"`
+	SeverityReason string `json:"severity_reason,omitempty"`
+	Finding        int64  `json:"finding"`
+	Disposition    string `json:"disposition"`
+	Reason         string `json:"reason"`
 }
 type SubagentFixInput struct {
 	Finding     int64   `json:"finding"`
@@ -165,7 +167,7 @@ func ValidateSubagentUpdateRequest(in SubagentUpdateRequest) error {
 	}
 	seen := map[int64]bool{}
 	for _, d := range in.Decisions {
-		if d.Finding < 0 || d.Finding >= 100 || seen[d.Finding] || !oneReviewOf(d.Disposition, "accepted", "rejected", "deferred") || !controlText(d.Reason, 2048, true) {
+		if d.Finding < 0 || d.Finding >= 100 || seen[d.Finding] || !validSeverityInput(d.Severity, d.SeverityReason) || !oneReviewOf(d.Disposition, "accepted", "rejected", "deferred") || !controlText(d.Reason, 2048, true) {
 			return mutationValidation()
 		}
 		seen[d.Finding] = true

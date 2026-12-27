@@ -26,6 +26,8 @@ type ReviewDeferredFinding struct {
 	SourceFindingID  string `json:"source_finding_id"`
 	Title            string `json:"title"`
 	Severity         string `json:"severity"`
+	OriginalSeverity string `json:"original_severity,omitempty"`
+	SeverityReason   string `json:"severity_reason,omitempty"`
 	Reason           string `json:"reason"`
 	Actor            string `json:"actor"`
 	DecidedAt        string `json:"decided_at"`

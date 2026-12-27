@@ -37,8 +37,8 @@ func historyInventoryFixture(t *testing.T) (*core.Store, string) {
 		t.Fatal(err)
 	}
 	var version string
-	if err = store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != "15" {
-		t.Fatal("owning startup must install reviews v15", version, err)
+	if err = store.DB().QueryRow(`SELECT value FROM metadata WHERE key='schema:reviews'`).Scan(&version); err != nil || version != "16" {
+		t.Fatal("owning startup must install reviews v16", version, err)
 	}
 	return store, dir
 }
@@ -173,7 +173,7 @@ func TestHistoryInventoryV6MixedHistoryReadsAndAdjudicationSurviveRestore(t *tes
 	err = f.store.BackgroundWrite(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		var changed bool
 		var err error
-		afterDecision, changed, err = reviews.UpdateNativeAdjudication(ctx, tx, scope, reviews.NativeAdjudication{SourceRunID: native.SourceRunID, Finalized: true, FrozenCounts: &reviews.NativeCounts{Found: 1, Accepted: 1}, Findings: []reviews.NativeFindingUpdate{{SourceFindingID: "shared-finding", Disposition: "accepted", DecisionReason: "Native final decision", Actor: "Native adjudicator", DecidedAt: "2026-01-01T00:05:00Z", OperationalProof: operational}}})
+		afterDecision, changed, err = reviews.UpdateNativeAdjudication(ctx, tx, scope, reviews.NativeAdjudication{SourceRunID: native.SourceRunID, Finalized: true, FrozenCounts: &reviews.NativeCounts{Found: 1, Accepted: 1}, Findings: []reviews.NativeFindingUpdate{{SourceFindingID: "shared-finding", Disposition: "accepted", DecisionReason: "Native final decision", Severity: "low", SeverityReason: "Example text only", Actor: "Native adjudicator", DecidedAt: "2026-01-01T00:05:00Z", OperationalProof: operational}}})
 		if err == nil && !changed {
 			t.Fatal("native adjudication did not append a version")
 		}
@@ -195,6 +195,9 @@ func TestHistoryInventoryV6MixedHistoryReadsAndAdjudicationSurviveRestore(t *tes
 	}
 	var latest reviews.RunDetailResponse
 	decode(responses["/runs/"+nativeID], &latest)
+	if f := latest.Findings[0]; f.Severity != "low" || f.OriginalSeverity != "high" || f.SeverityReason != "Example text only" {
+		t.Fatal("severity correction missing", f)
+	}
 	if !latest.Run.Finalized || latest.Run.Fixed != 1 || latest.Findings[0].Detail != "NATIVE_IMMUTABLE_TEXT" || latest.Findings[0].FixSHA != "" || !reflect.DeepEqual(latest.Findings[0].OperationalProof, operational) {
 		t.Fatal("adjudicated proof missing")
 	}
@@ -420,7 +423,7 @@ func TestHistoryInventoryV6RehashedCurrentRunOrderDamageRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			versions, err := validateSchema(t.Context(), db, false)
-			if err != nil || versions["reviews"] != 15 {
+			if err != nil || versions["reviews"] != 16 {
 				t.Fatal("logical fixture changed canonical physical layout", versions, err)
 			}
 			fk, err := db.QueryContext(t.Context(), `PRAGMA foreign_key_check`)

@@ -115,7 +115,7 @@ func readChannelLevelledOff(ctx context.Context, tx *sql.Tx, project, snapshot s
 // or text is missing is not quiet. A deferred major counts as a major. Routed
 // findings don't count, as another PR fixes them.
 func quietRoundScore(ctx context.Context, tx *sql.Tx, project, snapshot string, number int64, run RunSummary) (int64, bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT t.severity,f.disposition,CASE WHEN t.severity IN ('','unknown') THEN substr(CAST(t.detail AS BLOB),1,4096) ELSE x'' END FROM review_runs r
+	rows, err := tx.QueryContext(ctx, `SELECT coalesce(nullif(f.corrected_severity,''),t.severity),f.disposition,CASE WHEN coalesce(nullif(f.corrected_severity,''),t.severity) IN ('','unknown') THEN substr(CAST(t.detail AS BLOB),1,4096) ELSE x'' END FROM review_runs r
  JOIN review_finding_versions f ON f.project_id=r.project_id AND f.run_id=r.id
  AND f.pull_number=r.pull_number AND f.run_version_revision=r.version_revision`+historyFindingTextJoin+`
  WHERE r.project_id=? AND r.snapshot_id=? AND r.pull_number=? AND r.id=?`, project, snapshot, number, run.ID)

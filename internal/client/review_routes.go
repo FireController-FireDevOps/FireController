@@ -13,6 +13,8 @@ import (
 // ReviewFindingRoute is receiver state attached to a stored source finding.
 // Its decision and fix proof are independent of the source disposition.
 type ReviewFindingRoute struct {
+	Severity         string `json:"severity,omitempty"`
+	SeverityReason   string `json:"severity_reason,omitempty"`
 	ID               string `json:"id"`
 	TargetPullNumber int64  `json:"target_pull_number"`
 	Revision         int64  `json:"revision"`
@@ -113,6 +115,8 @@ type ReviewRouteRequest struct {
 type ReviewRouteReceipt = reviewmodel.ReviewRouteReceipt
 
 type ReviewRouteDecisionRequest struct {
+	Severity         string `json:"severity,omitempty"`
+	SeverityReason   string `json:"severity_reason,omitempty"`
 	ExpectedRevision int64  `json:"expected_revision"`
 	Disposition      string `json:"disposition"`
 	Reason           string `json:"reason"`
@@ -138,7 +142,7 @@ func ValidateReviewRouteRequest(r ReviewRouteRequest) error {
 	return nil
 }
 func ValidateReviewRouteDecisionRequest(r ReviewRouteDecisionRequest) error {
-	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
+	if r.ExpectedRevision < 1 || !validControlRevision(r.ExpectedRevision) || !validSeverityInput(r.Severity, r.SeverityReason) || !oneReviewOf(r.Disposition, "accepted", "rejected", "deferred") || !controlText(r.Reason, 2048, true) {
 		return mutationValidation()
 	}
 	return nil
