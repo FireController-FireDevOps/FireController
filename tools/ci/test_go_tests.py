@@ -377,6 +377,9 @@ class SelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shutil.copyfile(ROOT / "Makefile", root / "Makefile")
+            settings = root / "tools/ci/local_check_settings.py"
+            settings.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / "tools/ci/local_check_settings.py", settings)
 
             def git(*args):
                 return subprocess.check_output(["git", *args], cwd=root, text=True,
@@ -536,6 +539,7 @@ class SelectionTests(unittest.TestCase):
             tmpfs = Path(directory)
             with (mock.patch.object(GO, "TMPFS", tmpfs),
                   mock.patch.object(GO.os, "statvfs") as stat,
+                  mock.patch.object(GO, "pin_commit", return_value="1" * 40) as pin,
                   mock.patch.object(GO, "packages_from", return_value=[leaf, other]),
                   mock.patch.object(GO, "import_graph", return_value={leaf: set(), other: set()}),
                   mock.patch.object(GO.subprocess, "check_output", return_value="internal/leaf/leaf_test.go\0"),
@@ -554,6 +558,7 @@ class SelectionTests(unittest.TestCase):
                 stat.return_value.f_bavail = GO.TMPFS_MIN_FREE // 4096
                 run.side_effect = check_scratch
                 self.assertEqual(GO.run_changed("go", "base", "1m", True), 7)
+                pin.assert_called_once_with("base", GO.ROOT)
                 self.assertFalse(list(tmpfs.iterdir()))
 
                 run.side_effect = None
