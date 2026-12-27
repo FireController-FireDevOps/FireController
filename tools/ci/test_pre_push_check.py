@@ -213,6 +213,47 @@ class PrePushCheckTest(unittest.TestCase):
         deleted = self.run_hook(source, deletion=True, missing_base=True, other_commit=True)
         self.assertEqual(deleted.returncode, 0, deleted.stderr)
 
+    def test_hook_uses_committed_lf_even_on_crlf_checkout(self):
+        hook = SCRIPT.parents[2] / ".githooks" / "pre-push"
+        for good in (True, False):
+            with self.subTest(good=good), tempfile.TemporaryDirectory() as root:
+                env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+                env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+                def git(*args):
+                    return subprocess.run(["git", "-C", root, *args], check=True,
+                                          env=env, capture_output=True).stdout
+
+                git("init", "-q")
+                git("config", "user.name", "fixture")
+                git("config", "user.email", "fixture@example.invalid")
+                git("config", "core.autocrlf", "true")
+                git("config", "core.eol", "crlf")
+                checker = Path(root, "tools", "ci", SCRIPT.name)
+                checker.parent.mkdir(parents=True)
+                shutil.copy2(SCRIPT, checker)
+                git("add", "tools")
+                git("commit", "-qm", "base")
+                base = git("rev-parse", "HEAD").decode().strip()
+                source = Path(root, "a.go")
+                content = b"package a\n\nfunc A() {}\n" if good else b"package a\nfunc  A(){}\n"
+                source.write_bytes(content.replace(b"\n", b"\r\n"))
+                git("add", "a.go")
+                git("commit", "-qm", "pushed source")
+                head = git("rev-parse", "HEAD").decode().strip()
+                self.assertEqual(git("show", "HEAD:a.go"), content)
+                self.assertEqual(git("status", "--porcelain"), b"")
+                before = (source.read_bytes(), git("ls-files", "--stage"),
+                          git("config", "--local", "--list"), git("worktree", "list", "--porcelain"))
+                result = subprocess.run([str(hook), "origin", "unused-local-only"], cwd=root, env=env,
+                    input=f"refs/heads/topic {head} refs/heads/topic {base}\n",
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if good else 1, result.stderr)
+                if not good:
+                    self.assertIn("a.go", result.stderr)
+                self.assertEqual((source.read_bytes(), git("ls-files", "--stage"),
+                                  git("config", "--local", "--list"), git("worktree", "list", "--porcelain")), before)
+
     def test_hook_checks_files_outside_inherited_sparse_checkout(self):
         # Recent Git versions copy sparse settings and patterns when adding a
         # worktree; reproduce that behavior even on older Git versions. The

@@ -129,7 +129,8 @@ else:
 import os, signal
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if os.fork():
-    signal.pause()
+    os.read(0, 1)
+    os._exit(0)
 os.setpgid(0, 0)
 print("ready", flush=True)
 os.read(0, 1)
@@ -142,20 +143,25 @@ machine_lock.CANCEL_GRACE_SECONDS = 30
 with machine_lock.held("nested"):
     sys.exit(machine_lock.run_held([sys.executable, "-c", sys.argv[2]]))
 """
-        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.parent),
-                              phase, stdin=subprocess.PIPE)
-        self.assertEqual(self.read_notice(outer.stdout, "nested phase"), b"ready")
-        path = Path(self.env[machine_lock.ENV_PATH])
-        with machine_lock._metadata_path(path).open("r+") as phases:
-            with self.assertRaises(BlockingIOError):
-                fcntl.flock(phases, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        outer.terminate()
-        self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
-        ready, _, _ = select.select([outer.stdout], [], [], 2)
-        self.assertTrue(ready, "nested phase still owns its pipe after unlock")
-        self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
-        with open(self.env[machine_lock.ENV_PATH], "a+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for cancel in (True, False):
+            with self.subTest(cancel=cancel):
+                outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.parent),
+                                      phase, stdin=subprocess.PIPE)
+                self.assertEqual(self.read_notice(outer.stdout, "nested phase"), b"ready")
+                path = Path(self.env[machine_lock.ENV_PATH])
+                with machine_lock._metadata_path(path).open("r+") as phases:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(phases, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if cancel:
+                    outer.terminate()
+                else:
+                    outer.stdin.close()
+                self.assertEqual(outer.wait(timeout=10 if cancel else 5), 128 + signal.SIGTERM if cancel else 0)
+                ready, _, _ = select.select([outer.stdout], [], [], 2)
+                self.assertTrue(ready, "nested phase still owns its pipe after unlock")
+                self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
+                with open(self.env[machine_lock.ENV_PATH], "a+") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_nested_supervisor_killed_during_normal_phase_cleanup(self):
         # The phase leader exits after the separate group has opened stdout.
@@ -172,22 +178,29 @@ else:
     os.read(read, 1)
 """
         nested = """
-import signal, sys
+import sys
 sys.path.insert(0, sys.argv[1])
 import machine_lock
+original_drain = machine_lock._drain_session
 def pause(*args):
     print("draining", flush=True)
-    signal.pause()
+    sys.stdin.buffer.read(1)
+    return original_drain(*args)
 machine_lock._drain_session = pause
 machine_lock.run_held([sys.executable, "-c", sys.argv[2]])
 """
-        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.parent),
-                              phase, stdin=subprocess.PIPE)
-        self.assertEqual(self.read_notice(outer.stdout, "phase scan"), b"draining")
-        outer.terminate()
-        self.assertEqual(outer.wait(timeout=8), 128 + signal.SIGTERM)
-        self.assertTrue(select.select([outer.stdout], [], [], 0)[0], "separate phase group survived")
-        self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
+        for cancel in (True, False):
+            with self.subTest(cancel=cancel):
+                outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.parent),
+                                      phase, stdin=subprocess.PIPE)
+                self.assertEqual(self.read_notice(outer.stdout, "phase scan"), b"draining")
+                if cancel:
+                    outer.terminate()
+                else:
+                    outer.stdin.close()
+                self.assertEqual(outer.wait(timeout=8 if cancel else 5), 128 + signal.SIGTERM if cancel else 0)
+                self.assertTrue(select.select([outer.stdout], [], [], 0)[0], "separate phase group survived")
+                self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
 
     def test_repeat_signal_during_phase_drain_keeps_machine_lock(self):
         # Hold a phase lease across the outer group's exit. Synchronize with

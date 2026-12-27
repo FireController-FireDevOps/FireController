@@ -31,7 +31,10 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         if path.suffix == ".py":
             # Older tokenizers accept indentation that the parser rejects.
             ast.parse(body, filename=name)
-        path.write_text(body)
+        if isinstance(body, bytes):
+            path.write_bytes(body)
+        else:
+            path.write_text(body)
         self.git("add", name)
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", name)
 
@@ -243,6 +246,30 @@ it(
         result = self.run_script("origin/main", "HEAD")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'HEAD: 4 tests, 4 not on develop\n  Fuzz\n  FuzzNamed\n  Test\n  TestNamed\n')
+
+    def test_go_test_prefix_uses_unicode_lowercase_rule(self):
+        self.commit("names_test.go", """func Testify() string { return "" }
+func Fuzzy(s string) string { return s }
+func Testé() {}
+func Fuzzα() {}
+func TestNamed(t *testing.T) {}
+func FuzzNamed(f *testing.F) {}
+func TestÉ(t *testing.T) {}
+func FuzzΩ(f *testing.F) {}
+func Test_foo(t *testing.T) {}
+func Test1(t *testing.T) {}
+""")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 6 tests, 6 not on develop\n"
+                         "  FuzzNamed\n  FuzzΩ\n  Test1\n  TestNamed\n  Test_foo\n  TestÉ\n")
+
+    def test_python_declared_source_encoding_does_not_abort_comparison(self):
+        self.commit("unrelated.py", b"# coding: latin-1\n# caf\xe9\n")
+        self.commit("encoded.py", b"#!/usr/bin/env python3\n# coding: latin-1\ndef test_caf\xe9(): pass\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 1 tests, 1 not on develop\n  test_café\n")
 
     def test_git_grep_color_configuration_cannot_change_test_names(self):
         self.git("config", "color.grep", "always")
