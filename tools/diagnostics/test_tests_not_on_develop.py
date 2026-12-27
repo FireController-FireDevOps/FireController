@@ -102,6 +102,27 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, 'HEAD: 5 tests, 5 not on develop\n  even\\\\\n  one\\\'new\n  ordinary title\n  three\\`new\n  two\\"new\n')
 
+    def test_multiline_calls_are_compared_within_each_file(self):
+        path = "nested/test cases.test.ts"
+        self.commit(path, "it.each([1])('existing', f)\n")
+        self.commit(path, """it.each([
+  1, // )('fake')
+])(
+  'existing', f)
+test.each([
+  /[)]/, "text)('fake')",
+])('each title', f)
+it.skipIf(
+  disabled()
+)(
+  'skip title', f)
+it(
+  'plain title', f)
+""")
+        result = self.run_script("HEAD^", "HEAD", cwd=self.root / "nested")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n  each title\n  plain title\n  skip title\n")
+
     def test_js_horizontal_whitespace_before_escaped_titles(self):
         self.commit("space.test.ts", "it( \t'one\\'shared', () => {})\n"
                     'test.skipIf(false)(\t"two\\"shared", () => {})\n'

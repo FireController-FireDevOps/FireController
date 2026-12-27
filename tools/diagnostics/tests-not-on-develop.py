@@ -8,19 +8,14 @@ import re
 import subprocess
 import sys
 
-PATTERN = (
-    r"^func (Test|Fuzz)[A-Za-z0-9_]*\(|^[[:blank:]]*(async )?def test"
-    r"|^\s*(it|test)(\.each\(.*\)[[:blank:]]*|\.skipIf\(.*\)[[:blank:]]*)?\("
-)
-# Go/Python names and supported single-line JS test call forms. Resolve the
-# modifier argument boundary separately; a string or nested call can itself
-# contain the apparent ")(" boundary and must not be mistaken for a title.
+PATTERN = r"^func (Test|Fuzz)[A-Za-z0-9_]*\(|^[[:blank:]]*(async )?def test"
+# A modifier argument may itself contain the apparent ")(" boundary.
 NAME = re.compile(r"^func (\w+)\(|^\s*(?:async )?def (test\w*)")
-JS_CALL = re.compile(r"^\s*(?:it|test)(?:\.(each|skipIf))?\(")
+JS_CALL = re.compile(r"^[ \t]*(?:it|test)(?:\.(each|skipIf))?\(", re.MULTILINE)
 
 
 def quoted_end(line, start):
-    """Find a single-line quoted literal's end, keeping raw escape spelling."""
+    """Find a quoted literal's end, keeping raw escape spelling."""
     quote = line[start]
     index = start + 1
     while index < len(line):
@@ -87,7 +82,10 @@ def modifier_end(line, start):
             start = end + 2
             continue
         if line.startswith("//", start):
-            return None
+            start = line.find("\n", start)
+            if start == -1:
+                return None
+            continue
         if char == "/" and expect_operand:
             end = regex_end(line, start)
             if end is None:
@@ -138,29 +136,29 @@ def modifier_end(line, start):
     return None
 
 
-def js_name(line):
-    match = JS_CALL.match(line)
-    if match is None:
-        return None
+def js_name(source, match):
     start = match.end()
     if match[1]:
-        end = modifier_end(line, start)
+        end = modifier_end(source, start)
         if end is None:
             return None
-        suffix = line[end + 1:].lstrip(" \t")
-        if not suffix.startswith("("):
+        start = end + 1
+        while start < len(source) and source[start].isspace():
+            start += 1
+        if not source.startswith("(", start):
             return None
-        title = suffix[1:].lstrip(" \t")
-    else:
-        title = line[start:].lstrip(" \t")
-    if not title or title[0] not in "'\"`":
+        start += 1
+    while start < len(source) and source[start].isspace():
+        start += 1
+    if start == len(source) or source[start] not in "'\"`":
         return None
-    end = quoted_end(title, 0)
-    return title[1:end] if end is not None and end > 1 else None
+    end = quoted_end(source, start)
+    return source[start + 1:end] if end is not None and end > start + 1 else None
 
 
 # Pathspecs are rooted at the selected repository, not the caller's cwd.
-FILES = tuple(":(top,glob)**/" + pattern for pattern in ("*_test.go", "*.py", "*.test.ts", "*.test.tsx", "*.test.mjs"))
+GO_PY_FILES = (":(top,glob)**/*_test.go", ":(top,glob)**/*.py")
+JS_FILES = tuple(":(top,glob)**/*.test." + ext for ext in ("ts", "tsx", "mjs"))
 
 
 def git(*args, allowed=(0,)):
@@ -190,13 +188,23 @@ def js_title_key(title):
 def names(ref):
     git("rev-parse", "--verify", "--quiet", ref + "^{commit}")
     # git grep exits 1 when nothing matches.
-    output = git("grep", "--no-color", "--no-line-number", "--no-column", "-hE", PATTERN, ref, "--", *FILES, allowed=(0, 1))
+    output = git("grep", "--no-color", "--no-line-number", "--no-column", "-hE", PATTERN, ref, "--", *GO_PY_FILES, allowed=(0, 1))
     found = {}
     for line in output.splitlines():
         match = NAME.search(line)
-        name = (match[1] or match[2]) if match else js_name(line)
-        if name:
-            found.setdefault(name if match else js_title_key(name), name)
+        if match:
+            name = match[1] or match[2]
+            found.setdefault(name, name)
+    # A modifier or title can span lines. Read each matching blob on its
+    # own so an unfinished call can never consume text from the next file.
+    blobs = git("grep", "--no-color", "--full-name", "-lzE", r"^[[:blank:]]*(it|test)(\.(each|skipIf))?\(",
+                ref, "--", *JS_FILES, allowed=(0, 1))
+    for blob in blobs.split("\0"):
+        if blob:
+            source = git("cat-file", "blob", blob)
+            for call in JS_CALL.finditer(source):
+                if name := js_name(source, call):
+                    found.setdefault(js_title_key(name), name)
     return found
 
 

@@ -188,6 +188,16 @@ class BatchGateTest(unittest.TestCase):
         self.env["GO_TEST_PACKAGES"] = "./internal/core"
         self.assertEqual(self.gate(None, "--local")[0], 0)
 
+    def test_local_receipt_ignores_go_test_filters(self):
+        self.commit('check-predeploy build browser-smoke:\n\t@test -z "$$GOFLAGS" && test "$$GOENV" = off\n', "Makefile")
+        defaults = self.repo.parent / "goenv"
+        defaults.write_text("GOFLAGS=-skip=Test\n")
+        self.env["GOENV"] = str(defaults)
+        for flags in ("-short", ""):
+            with self.subTest(flags=flags):
+                self.env["GOFLAGS"] = flags
+                self.assertEqual(self.gate(None, "--local")[0], 0)
+
     def test_local_gate_runs_the_checked_out_recipes(self):
         self.commit(".PHONY: check-predeploy build browser-smoke\n"
                     "check-predeploy build browser-smoke:\n\t@false\n", "Makefile")

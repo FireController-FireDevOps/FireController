@@ -93,6 +93,38 @@ class MachineLockTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn(b"busy", err)
 
+    def test_nested_phase_cannot_outlive_cancelled_machine_turn(self):
+        # A delayed inner grace period must not let a detached workload
+        # survive the outer owner's escalation. Driver EOF bounds teardown.
+        phase = """
+import os, signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("ready", flush=True)
+os.read(0, 1)
+"""
+        nested = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+machine_lock.CANCEL_GRACE_SECONDS = 30
+with machine_lock.held("nested"):
+    sys.exit(machine_lock.run_held([sys.executable, "-c", sys.argv[2]]))
+"""
+        outer = self.run_tool("run", "--", sys.executable, "-c", nested, str(TOOL.parent),
+                              phase, stdin=subprocess.PIPE)
+        self.assertEqual(self.read_notice(outer.stdout, "nested phase"), b"ready")
+        path = Path(self.env[machine_lock.ENV_PATH])
+        with machine_lock._metadata_path(path).open("r+") as phases:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(phases, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        outer.terminate()
+        self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
+        ready, _, _ = select.select([outer.stdout], [], [], 2)
+        self.assertTrue(ready, "nested phase still owns its pipe after unlock")
+        self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
+        with open(self.env[machine_lock.ENV_PATH], "a+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_nested_relative_paths_use_actual_lock_files(self):
         parent = Path(self.dir.name).resolve()
         original, other = parent / "original", parent / "other"

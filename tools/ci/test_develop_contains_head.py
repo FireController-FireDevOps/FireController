@@ -22,6 +22,24 @@ class DecideTest(unittest.TestCase):
                 self.assertEqual(api.call_args_list[0].args, ('--paginate', '--slurp', f'repos/owner/repo/commits/{head}/status?per_page=100'))
                 self.assertEqual(sum('POST' in call.args for call in api.call_args_list), writes)
 
+    def test_repeat_scan_skips_only_unchanged_verdict(self):
+        head = "a" * 40
+        latest, writes = {}, []
+
+        def api(*args, **options):
+            if args[0] == "--paginate":
+                return [{"statuses": list(latest.values())}]
+            self.assertEqual(args[:3], ("-X", "POST", f"repos/owner/repo/statuses/{head}"))
+            fields = dict(arg.split("=", 1) for arg in args[4::2])
+            latest[fields["context"]] = fields
+            writes.append(fields["state"])
+
+        with patch.object(check, "gh", side_effect=api):
+            for state in ("failure", "failure", "success", "success", "failure"):
+                check.post("owner/repo", head, state, "same" * 40)
+            check.post("owner/repo", head, "failure", "same" * 40, deduplicate=False)
+        self.assertEqual(writes, ["failure", "success", "failure", "failure"])
+
     def test_status_read_failure_does_not_prevent_a_correction(self):
         with patch.object(check, 'gh', side_effect=[OSError(), None]) as api:
             check.post('owner/repo', 'a' * 40, 'failure', 'could not verify')
@@ -221,7 +239,9 @@ class TriggerCustodyTest(unittest.TestCase):
                 return {"status": "behind", "behind_by": 1, "base_commit": {"sha": self.NEW_HEAD}}
             self.fail(f"unexpected provider call {args}")
 
-        def record(repo, head, state, description):
+        def record(repo, head, state, description, *, deduplicate=True):
+            if state != "pending":
+                self.assertEqual(deduplicate, head != self.NEW_HEAD)
             events.append((head, state))
 
         with patch.object(check, "gh", side_effect=provider), patch.object(check, "post", side_effect=record):
