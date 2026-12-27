@@ -105,13 +105,14 @@ func (s *computerSampler) read() (computerSample, error) {
 		return cmp.Or(cmp.Compare(b.StallPercent, a.StallPercent), cmp.Compare(b.MemoryMB*a.LimitMB, a.MemoryMB*b.LimitMB))
 	})
 	reading.Groups = reading.Groups[:min(len(reading.Groups), 3)]
-	s.sample, s.taken = computerSample{reading: reading, hits: hits}, time.Now()
+	s.sample, s.taken = computerSample{reading: reading, hits: hits, claude: lastClaudeUsage(s.disk, time.Now())}, time.Now()
 	return s.copy(), nil
 }
 
 // copy keeps one project's reporter from changing another's reading.
 func (s *computerSampler) copy() computerSample {
-	out := computerSample{reading: s.sample.reading, hits: maps.Clone(s.sample.hits)}
+	out := s.sample
+	out.hits = maps.Clone(out.hits)
 	out.reading.Groups = slices.Clone(out.reading.Groups)
 	return out
 }

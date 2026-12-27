@@ -70,3 +70,28 @@ A worker's page, message form and open job question show when a Codex wake will 
 ### Private history on the computer
 
 The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wake/usage.json`, separated by local account keys. The old logger's CSV has no reliable account key. Run `python3 tools/wake/usage_history.py import` once to preserve its successful readings separately in `usage-unassigned.json`. It skips raw replies, errors and identities. Keep the CSV intact. After at least three days with both running, run `python3 tools/wake/usage_history.py compare` and check differences and gaps before disabling the old timer.
+
+## Claude usage
+
+When a Claude Code session reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
+
+The optional source is [Claude Code’s status line](https://code.claude.com/docs/en/statusline). It can supply a five-hour window, a seven-day window or both after a subscriber’s first API response. Sessions without a status line, including some unattended sessions, may supply nothing. The reader starts no sessions, makes no requests and never reads login credentials. It follows the default local Claude configuration. The last session to report supplies the entire reading. The input does not identify the account, so use this only for a computer with one Claude login.
+
+### Enabling the reader on Linux or WSL
+
+First install the matching [wake helper](worker-wake.md) and test it with sample input. The following example shows the optional Claude Code setting in `~/.claude/settings.json`.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "$HOME/.local/lib/firecontroller/wake/fc-wake -claude-statusline"
+  }
+}
+```
+
+Only add the `statusLine` key with the computer owner’s agreement. Leave all other settings alone. If a status line already exists, keep it. A wrapper would need to pass the same input to both commands and preserve the original output even if the reader fails. No refresh timer is needed.
+
+The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable collection, remove just the added key. The helper can keep reporting any unexpired reading.
+
+The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 128 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.

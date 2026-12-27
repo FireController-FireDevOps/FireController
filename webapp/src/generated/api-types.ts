@@ -1334,6 +1334,17 @@ export interface UsageWindow {
   reset?: number;
 }
 
+export interface ClaudeWindow {
+  minutes: number;
+  left: number;
+  reset: number;
+}
+
+export interface ClaudeUsage {
+  sampled: number;
+  windows: ClaudeWindow[];
+}
+
 export interface CodexUsage {
   sampled: number;
   windows: UsageWindow[];
@@ -1379,6 +1390,7 @@ export interface ComputerEvent {
 }
 
 export interface Computer {
+  claude?: ClaudeUsage;
   codex?: CodexUsage;
   hold_until?: number;
   waiting_workers?: string[];
@@ -1764,8 +1776,10 @@ export const apiShapes = {
   ChecklistHistoryEntry: { revision: 'i', job_revision: 'i', actor_id: 's', worker_id: 's', items: '[]@ChecklistItem', created_at: 's' },
   ChecklistItem: { id: 's', text: 's', done: 'b' },
   Checkpoint: { id: 's', project_id: 's', job_id: 's', job_revision: 'i', sequence: 'i', actor_id: 's', worker_id: 's', done: 's', next: 's', blocker: 's', evidence: '[]s', created_at: 's' },
+  ClaudeUsage: { sampled: 'i', windows: '[]@ClaudeWindow' },
+  ClaudeWindow: { minutes: 'i', left: 'n', reset: 'i' },
   CodexUsage: { sampled: 'i', windows: '[]@UsageWindow', balance: '?s', has_credits: 'b', unlimited: 'b', reached: 'b', held: 'b', expected: '?i' },
-  Computer: { codex: '?@CodexUsage', hold_until: '?i', waiting_workers: '?[]s', host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
+  Computer: { claude: '?@ClaudeUsage', codex: '?@CodexUsage', hold_until: '?i', waiting_workers: '?[]s', host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
   ComputerEvent: { at: 's', state: 's', saw: 's', did: 's' },
   ComputerGroup: { name: 's', memory_mb: 'i', limit_mb: 'i', stall_percent: 'n', limit_hits: 'i' },
   ComputerReading: { name: 's', memory_total_mb: 'i', memory_free_mb: 'i', stall_percent: '?n', disk_total_mb: 'i', disk_free_mb: 'i', users: '[]@ComputerUser', groups: '[]@ComputerGroup' },
@@ -1945,6 +1959,8 @@ export interface ApiShapeTypes {
   ChecklistHistoryEntry: ChecklistHistoryEntry;
   ChecklistItem: ChecklistItem;
   Checkpoint: Checkpoint;
+  ClaudeUsage: ClaudeUsage;
+  ClaudeWindow: ClaudeWindow;
   CodexUsage: CodexUsage;
   Computer: Computer;
   ComputerEvent: ComputerEvent;

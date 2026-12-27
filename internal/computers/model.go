@@ -71,12 +71,13 @@ type Answer struct {
 
 // Report is what the helper sends. Stopping is its goodbye.
 type Report struct {
-	Codex    *CodexUsage `json:"codex,omitempty"`
-	Session  string      `json:"codex_session,omitempty"` // random per login, private to the helper and server
-	Host     string      `json:"host"`
-	Reading  Reading     `json:"reading"`
-	Stopping bool        `json:"stopping,omitempty"`
-	Answers  []Answer    `json:"answers"`
+	Claude   *ClaudeUsage `json:"claude,omitempty"`
+	Codex    *CodexUsage  `json:"codex,omitempty"`
+	Session  string       `json:"codex_session,omitempty"` // random per login, private to the helper and server
+	Host     string       `json:"host"`
+	Reading  Reading      `json:"reading"`
+	Stopping bool         `json:"stopping,omitempty"`
+	Answers  []Answer     `json:"answers"`
 }
 
 // Ask is a message for one chat on the computer. The helper passes it on only
@@ -104,17 +105,18 @@ type Event struct {
 
 // Computer is what the page and agents see.
 type Computer struct {
-	Codex          *CodexUsage `json:"codex,omitempty"`
-	HoldUntil      int64       `json:"hold_until,omitempty"`
-	WaitingWorkers []string    `json:"waiting_workers,omitempty"`
-	Host           string      `json:"host"`
-	Name           string      `json:"name"`
-	State          string      `json:"state"`
-	Since          string      `json:"since"`
-	SeenAt         string      `json:"seen_at"`
-	StepsOn        bool        `json:"steps_on"`
-	Reading        Reading     `json:"reading"`
-	Events         []Event     `json:"events"`
+	Claude         *ClaudeUsage `json:"claude,omitempty"`
+	Codex          *CodexUsage  `json:"codex,omitempty"`
+	HoldUntil      int64        `json:"hold_until,omitempty"`
+	WaitingWorkers []string     `json:"waiting_workers,omitempty"`
+	Host           string       `json:"host"`
+	Name           string       `json:"name"`
+	State          string       `json:"state"`
+	Since          string       `json:"since"`
+	SeenAt         string       `json:"seen_at"`
+	StepsOn        bool         `json:"steps_on"`
+	Reading        Reading      `json:"reading"`
+	Events         []Event      `json:"events"`
 }
 
 type List struct {
@@ -162,6 +164,9 @@ func (r Reading) Valid() bool {
 }
 
 func (r Report) Valid() bool {
+	if r.Claude != nil && !r.Claude.Valid() {
+		return false
+	}
 	if r.Codex != nil && (!r.Codex.Valid() || !workerspawn.Token(r.Session, 64)) || r.Codex == nil && r.Session != "" {
 		return false
 	}

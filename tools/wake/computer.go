@@ -32,6 +32,7 @@ type computerService interface {
 
 // computerSample is one reading, with each group's running count of limit hits.
 type computerSample struct {
+	claude  *computers.ClaudeUsage
 	reading computers.Reading
 	hits    map[string]int64
 }
@@ -60,7 +61,7 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 				group.LimitHits = max(0, taken.hits[group.Name]-before)
 			}
 		}
-		payload := computers.Report{Host: config.Host, Reading: taken.reading, Stopping: stopping, Answers: answers}
+		payload := computers.Report{Claude: taken.claude, Host: config.Host, Reading: taken.reading, Stopping: stopping, Answers: answers}
 		if codexUsageGate != nil {
 			sentUsage = codexUsageGate.reporter.attach(&payload)
 		}

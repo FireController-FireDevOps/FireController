@@ -100,3 +100,26 @@ it('shows both Codex windows, credits and the actual hold', () => {
   expect(html({ ...current, hold_until: now - 10 })).not.toContain('Out of usage');
   expect(html({ codex: { ...codex, held: false } })).toContain('Wakes use credits');
 });
+
+it('keeps the age of the last Claude reply and drops each expired limit without holding work', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const claude = {
+    sampled: now - 7200,
+    windows: [
+      { minutes: 300, left: 76.5, reset: now + 100 },
+      { minutes: 10080, left: 0, reset: now + 3000 },
+    ],
+  };
+  expect(conforms({ ...computer, claude }, 'Computer')).toBe(true);
+  const active = html({ claude });
+  for (const part of ['Claude usage', 'Last reading', '2h 0m ago', '76.5% left', '0% left', 'Weekly', '5-hour'])
+    expect(active).toContain(part);
+  expect(active).not.toContain('Out of usage');
+  expect(active).not.toContain('Credits');
+  expect(active.indexOf('0% left')).toBeLessThan(active.indexOf('76.5% left'));
+  claude.windows[0]!.reset = now - 1;
+  expect(html({ claude })).not.toContain('76.5% left');
+  expect(html({ claude })).toContain('Weekly');
+  claude.windows[1]!.reset = now;
+  expect(html({ claude })).not.toContain('Claude usage');
+});

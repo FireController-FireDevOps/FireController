@@ -62,3 +62,27 @@ func TestComputerCodexNoticeFollowsCurrentClaimAndRecovery(t *testing.T) {
 	send()
 	check(false)
 }
+
+func TestComputerClaudeUsageIsPassive(t *testing.T) {
+	f := setup(t)
+	base := "/api/v1/projects/" + f.home
+	report := computerReport(0, 5000)
+	now := time.Now().Unix()
+	report.Claude = &computers.ClaudeUsage{Sampled: now - 4800, Windows: []computers.ClaudeWindow{{Minutes: 300, Left: 0, Reset: now + 300}, {Minutes: 10080, Left: 35.5, Reset: now + 48000}}}
+	if w := f.do("POST", base+"/wake/computer", f.admin, "", report); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	w := f.do("GET", base+"/health/computers", f.admin, "", nil)
+	var list computers.List
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil || len(list.Items) != 1 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	c := list.Items[0]
+	if c.Claude == nil || c.Claude.Sampled != now-4800 || len(c.Claude.Windows) != 2 || c.Claude.Windows[1].Left != 35.5 || c.HoldUntil != 0 || c.Codex != nil || len(c.WaitingWorkers) != 0 {
+		t.Fatal(c)
+	}
+	report.Claude.Windows[1].Left = -1
+	if w := f.do("POST", base+"/wake/computer", f.admin, "", report); w.Code != 400 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}

@@ -55,3 +55,25 @@ func TestFirstRecoveryReadingClearsCodexWait(t *testing.T) {
 		t.Fatal("old reading revived a hold")
 	}
 }
+
+func TestClaudeUsageExpiresIndependentlyAndNeverHolds(t *testing.T) {
+	now := time.Now()
+	u := &ClaudeUsage{Sampled: now.Unix() - 3600, Windows: []ClaudeWindow{{Minutes: 300, Left: 0, Reset: now.Unix() + 60}, {Minutes: 10080, Left: 32.5, Reset: now.Unix() + 3600}}}
+	r := Record{State: OK}
+	r.Apply(now, Report{Claude: u}, false, nil)
+	if v := r.View("desk"); v.Claude == nil || v.Claude.Sampled != u.Sampled || r.HoldUntil(now) != 0 || r.Held() {
+		t.Fatal(v)
+	}
+	later := now.Add(time.Minute)
+	r.Apply(later, Report{Claude: u}, false, nil)
+	if r.Claude == nil || len(r.Claude.Windows) != 1 || r.Claude.Windows[0].Left != 32.5 || r.Claude.Sampled != u.Sampled {
+		t.Fatal(r.Claude)
+	}
+	if u.Unexpired(now.Add(time.Hour)) != nil || u.Unexpired(now.Add(-2*time.Hour)) != nil {
+		t.Fatal("expired or future sample")
+	}
+	u.Windows[1] = u.Windows[0]
+	if u.Valid() {
+		t.Fatal("duplicate window")
+	}
+}

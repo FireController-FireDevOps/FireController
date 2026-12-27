@@ -123,7 +123,7 @@ func saveComputer(ctx context.Context, tx *sql.Tx, project, host string, record 
 		record.History = nil
 		body, err = json.Marshal(record)
 		if len(body) > 128<<10 {
-			record.Codex, record.Session = nil, ""
+			record.Claude, record.Codex, record.Session = nil, nil, ""
 			body, err = json.Marshal(record)
 		}
 	}

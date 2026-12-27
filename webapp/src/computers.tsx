@@ -1,4 +1,4 @@
-import { CodexReading, CodexWaitText } from './codex-usage';
+import { ClaudeReading, CodexReading, CodexWaitText } from './codex-usage';
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { DetailJoin } from './detail-separator';
@@ -148,6 +148,7 @@ export function ComputerCard({
       )}
       {children}
       <CodexReading computer={computer} />
+      <ClaudeReading computer={computer} />
       <div className={old ? 'computer-old' : undefined}>
         <Dials reading={reading} />
       </div>

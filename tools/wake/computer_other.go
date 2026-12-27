@@ -2,6 +2,8 @@
 
 package main
 
+func claudeStatusLine(string) {}
+
 type noComputer struct{}
 
 func (noComputer) read() (computerSample, error) { return computerSample{}, errNoReading }

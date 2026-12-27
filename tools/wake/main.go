@@ -32,6 +32,13 @@ import (
 
 func main() {
 	home, _ := os.UserHomeDir()
+	// A status line invocation must never start the helper or read its profiles.
+	if len(os.Args) > 1 && os.Args[1] == "-claude-statusline" {
+		if len(os.Args) == 2 && home != "" {
+			claudeStatusLine(home)
+		}
+		return
+	}
 	configPath := flag.String("config", filepath.Join(home, ".config", "firecontroller", "wake", "config.json"), "local settings (optional)")
 	profilesDir := flag.String("profiles", filepath.Join(profile.ConfigDirectory(environ()), "firecontroller"), "directory holding worker profiles")
 	check := flag.Bool("check", false, "validate local configuration, list workers and check managed project launch checkouts, then exit")

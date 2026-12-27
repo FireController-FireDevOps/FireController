@@ -710,3 +710,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Show the remaining usage, reset times and credits on the computer in Health. Tell the sender and anyone waiting for the worker only when a fresh reading confirms the worker is out of usage. Say when usage is expected back if known, and that messages wait and the worker wakes when usage returns. See [Codex usage](computer-health.md#codex-usage).
 - **Origin.** The user through the coordinator, 27 Dec 2026. The time limits and history size are implementation choices.
 - **Pinned by.** `internal/instancehealth/codex_usage_test.go`, `internal/computers/usage_test.go`, `tools/wake/usage_report_test.go` and `webapp/src/computers.test.tsx`.
+
+### Show Claude usage without spending it
+
+- **Rule.** Show the [last Claude reading](computer-health.md#claude-usage) with its age beside Codex. Use only ordinary session updates. Never start a session to check usage or hold work on this reading.
+- **Origin.** The user, 27 Dec 2026.
+- **Pinned by.** `tools/wake/claude_usage_linux_test.go`, `internal/computers/usage_test.go`, `internal/instancehealth/codex_usage_test.go` and `webapp/src/computers.test.tsx`.
