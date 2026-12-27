@@ -65,7 +65,49 @@ REGEX_PREFIX_WORDS = {"return", "throw", "case", "delete", "void", "typeof",
                       "new", "in", "instanceof", "yield", "await"}
 
 
-def js_tokens(line, start):
+JSX_OPEN = re.compile(r"<([\w$.:-]+(?=[\s/>])|(?=>))")
+JSX_BOUNDARY = re.compile(r"[<{]")
+
+
+def jsx_end(source, start):
+    """Skip a complete JSX element. Text children have no JS delimiters."""
+    tag = JSX_OPEN.match(source, start)
+    if not tag:
+        return None
+    pos = tag.end()
+    closing = f"</{tag[1]}>"
+    in_tag = True
+    while pos < len(source):
+        if not in_tag:
+            boundary = JSX_BOUNDARY.search(source, pos)
+            if not boundary:
+                return None
+            pos = boundary.start()
+            if source.startswith(closing, pos):
+                return pos + len(closing)
+        if source[pos] == "{":
+            end = modifier_end(source, pos + 1, "}", jsx=True)
+            if end is None:
+                return None
+            pos = end + 1
+        elif not in_tag:
+            pos = jsx_end(source, pos)
+            if pos is None:
+                return None
+        elif source[pos] in "'\"":
+            end = source.find(source[pos], pos + 1)
+            if end == -1:
+                return None
+            pos = end + 1
+        elif source.startswith("/>", pos):
+            return pos + 2
+        else:
+            in_tag = source[pos] != ">"
+            pos += 1
+    return None
+
+
+def js_tokens(line, start, *, jsx=False):
     """Yield code offsets, skipping comments and literal contents."""
     expect_operand = True
     member_name = False
@@ -74,6 +116,12 @@ def js_tokens(line, start):
         if char.isspace():
             start += 1
             continue
+        if jsx and char == "<" and expect_operand:
+            end = jsx_end(line, start)
+            if end is not None:
+                start = end
+                expect_operand = member_name = False
+                continue
         if char in "'\"`":
             end = quoted_end(line, start)
             if end is None:
@@ -135,11 +183,11 @@ def js_tokens(line, start):
         start += 1
 
 
-def modifier_end(line, start, delimiter=")"):
+def modifier_end(line, start, delimiter=")", *, jsx=False):
     """Find a matching closer without consuming literal delimiters."""
     closing = {"(": ")", "[": "]", "{": "}"}
     stack = [delimiter]
-    for pos in js_tokens(line, start):
+    for pos in js_tokens(line, start, jsx=jsx):
         char = line[pos]
         if char in closing:
             stack.append(closing[char])
@@ -244,7 +292,7 @@ def names(ref):
             for name in python_names(source):
                 found.setdefault(name, name)
         else:
-            for pos in js_tokens(source, 0):
+            for pos in js_tokens(source, 0, jsx=path.endswith(".tsx")):
                 call = JS_CALL.match(source, pos)
                 if call and not source[source.rfind("\n", 0, pos) + 1:pos].strip():
                     if name := js_name(source, call):

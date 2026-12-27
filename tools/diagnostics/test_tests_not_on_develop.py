@@ -69,6 +69,18 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "HEAD: 2 tests, 2 not on develop\n  first\n  second\n")
 
+    def test_jsx_text_is_neither_js_syntax_nor_a_test(self):
+        self.commit("app.test.tsx", """const identity = <T,>(x: T) => x
+it('first', () => render(<><Box label=">">{identity("}")}<b>Use ` here</b></Box></>))
+it('second', () => render(<div>Use /* here
+it('example', f)
+</div>))
+it('third', f)
+""")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n  first\n  second\n  third\n")
+
     def test_title_continuations_match_without_losing_literal_backslashes(self):
         self.commit("a.test.ts", "it('a\\\nb', f)\nit('c\\\r\nd', f)\nit('e\\\\\\\nf', f)\n")
         self.commit("a.test.ts", "it('ab', f)\nit('cd', f)\nit('e\\\\f', f)\nit('ef', f)\n")
