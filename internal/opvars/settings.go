@@ -107,6 +107,12 @@ func readSettingHandler(store *core.Store, kept stores) http.HandlerFunc {
 			out, err = ReadSetting(ctx, tx, scope.ProjectID, key)
 			return err
 		})
+		// Delivery and review pages poll both dispatch holds every minute.
+		key := r.PathValue("key")
+		if err == nil && (key == settingsmodel.HostedDispatch || key == settingsmodel.CLIDispatch) {
+			core.WriteViewJSON(w, r, out)
+			return
+		}
 		respond(w, out, err)
 	}
 }

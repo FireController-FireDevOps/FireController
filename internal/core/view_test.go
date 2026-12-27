@@ -3,6 +3,7 @@ package core
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -44,27 +45,31 @@ func TestViewRevalidation(t *testing.T) {
 }
 
 func BenchmarkViewRevalidation(b *testing.B) {
-	body := strings.Repeat("some text in the list of workers ", 400)
-	for _, mode := range []string{"original", "changed", "unchanged"} {
-		b.Run(mode, func(b *testing.B) {
-			r := httptest.NewRequest("GET", "/", nil)
-			r.Header.Set("X-FC-Browser-Session", "session")
-			r.Header.Set("Accept-Encoding", "gzip")
-			handler := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if mode == "original" {
-					WriteJSON(w, 200, body)
-				} else {
-					WriteViewJSON(w, r, body)
-				}
-			}))
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, r)
-			if mode == "unchanged" {
-				r.Header.Set("If-None-Match", w.Header().Get("ETag"))
-			}
-			b.ReportAllocs()
-			for b.Loop() {
-				handler.ServeHTTP(httptest.NewRecorder(), r)
+	for _, size := range []int{550, 13200} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			body := strings.Repeat("some text in the list of workers ", 500)[:size]
+			for _, mode := range []string{"original", "changed", "unchanged"} {
+				b.Run(mode, func(b *testing.B) {
+					r := httptest.NewRequest("GET", "/", nil)
+					r.Header.Set("X-FC-Browser-Session", "session")
+					r.Header.Set("Accept-Encoding", "gzip")
+					handler := CompressJSON(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if mode == "original" {
+							WriteJSON(w, 200, body)
+						} else {
+							WriteViewJSON(w, r, body)
+						}
+					}))
+					w := httptest.NewRecorder()
+					handler.ServeHTTP(w, r)
+					if mode == "unchanged" {
+						r.Header.Set("If-None-Match", w.Header().Get("ETag"))
+					}
+					b.ReportAllocs()
+					for b.Loop() {
+						handler.ServeHTTP(httptest.NewRecorder(), r)
+					}
+				})
 			}
 		})
 	}
