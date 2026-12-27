@@ -125,6 +125,39 @@ with machine_lock.held("nested"):
         with open(self.env[machine_lock.ENV_PATH], "a+") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_repeat_signal_during_phase_drain_keeps_machine_lock(self):
+        # Hold a phase lease across the outer group's exit. Synchronize with
+        # the blocking drain and deliver another signal at that exact point.
+        driver = """
+import fcntl, os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import machine_lock
+signal.signal(signal.SIGINT, signal.default_int_handler)
+machine_lock.CANCEL_GRACE_SECONDS = 0.05
+original = fcntl.flock
+def flock(handle, operation):
+    if operation == fcntl.LOCK_EX:
+        os.kill(os.getpid(), signal.SIGINT)
+        print("draining", flush=True)
+    return original(handle, operation)
+fcntl.flock = flock
+work = 'import signal; print("ready", flush=True); signal.pause()'
+sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", work]))
+"""
+        outer = subprocess.Popen([sys.executable, "-c", driver, str(TOOL.parent)],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_tool, outer)
+        self.assertEqual(self.read_notice(outer.stdout, "workload"), b"ready")
+        path = Path(self.env[machine_lock.ENV_PATH])
+        with machine_lock._metadata_path(path).open() as phases, path.open("a+") as contender:
+            fcntl.flock(phases, fcntl.LOCK_SH)
+            outer.terminate()
+            self.assertEqual(self.read_notice(outer.stdout, "phase drain"), b"draining")
+            self.assertIsNone(outer.poll())
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
+
     def test_nested_relative_paths_use_actual_lock_files(self):
         parent = Path(self.dir.name).resolve()
         original, other = parent / "original", parent / "other"

@@ -50,7 +50,7 @@ Concurrent local verification runs can starve deadline-bound tests. The heavy lo
 
 `make test-changed` calls Go directly without the machine lock or process-group supervision. Schedule it separately from heavy checks.
 
-The machine lock, supervised Go runner modes and source-failure wrapper start owned commands in their own process groups. One owner observes the leader without reaping it, including during the readiness handshake. On failure or cancellation it stops the group before reaping. After a normal exit it stops remaining children before returning the leader’s status. Nested Make and Go jobs stay in their existing owner’s group. A pinned deploy phase owns its own group for cleanup between phases. When another process holds the machine lock, a watchdog stops that group if its supervisor dies. The holder waits for the watchdog before releasing the lock.
+The machine lock, supervised Go runner modes and source-failure wrapper start owned commands in their own process groups. One owner observes the leader without reaping it, including during the readiness handshake. On failure or cancellation it stops the group before reaping. After a normal exit it stops remaining children before returning the leader’s status. Nested Make and Go jobs stay in their existing owner’s group. A pinned deploy phase owns its own group for cleanup between phases. When another process holds the machine lock, a watchdog stops that group if its supervisor dies. The holder waits for the watchdog before releasing the lock. Repeated cancellation signals cannot cut this wait short. The command reports the first signal.
 
 ## Python suite coverage
 

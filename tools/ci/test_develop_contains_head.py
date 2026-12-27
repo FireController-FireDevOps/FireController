@@ -222,6 +222,23 @@ class TriggerCustodyTest(unittest.TestCase):
             result = check.main(["--repository", self.REPO, *argv])
             return result, [call.args[:3] for call in post.call_args_list]
 
+    def test_develop_only_trigger_skips_unchanged_success(self):
+        trigger = self.pull(base="develop")
+        def provider(*args, **options):
+            if args[0].endswith("/pulls/2"):
+                return trigger
+            if args[-1].endswith("/status?per_page=100"):
+                return [{"statuses": [{"context": check.CONTEXT, "state": "success",
+                                       "description": "PR into develop"}]}]
+            if args[0] == "--paginate":
+                return [[trigger]]
+            self.fail(f"unexpected provider call {args}")
+
+        with patch.object(check, "gh", side_effect=provider):
+            result = check.main(["--repository", self.REPO, "--trigger-head", self.HEAD,
+                                 "--trigger-pull", "2"])
+        self.assertEqual(result, 0)
+
     def test_retargeted_head_is_pending_before_slow_checks_and_checked_first(self):
         trigger = self.pull(head=self.NEW_HEAD)
         earlier = self.pull(number=1, base="develop")

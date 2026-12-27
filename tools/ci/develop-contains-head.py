@@ -297,13 +297,13 @@ def main(argv: list[str]) -> int:
     # A retarget can leave the SHA unchanged and its previous develop-only
     # success still visible. Block that verdict before doing slow comparisons.
     priority = set() if selected is not None else known_heads.intersection(by_head)
-    for head in sorted(priority):
-        if any(base != INTEGRATION for _, _, base in by_head[head]):
-            try:
-                post(args.repository, head, 'pending', 'checking whether develop contains this head')
-            except READ_ERRORS:
-                write_failed = True
-                print(f"Could not mark exact head {head[:12]} pending", file=sys.stderr)
+    pending = {head for head in priority if any(base != INTEGRATION for _, _, base in by_head[head])}
+    for head in sorted(pending):
+        try:
+            post(args.repository, head, 'pending', 'checking whether develop contains this head')
+        except READ_ERRORS:
+            write_failed = True
+            print(f"Could not mark exact head {head[:12]} pending", file=sys.stderr)
 
     ordered = sorted(priority) + sorted(by_head.keys() - priority)
     deadline = started + SCAN_SECONDS
@@ -321,7 +321,7 @@ def main(argv: list[str]) -> int:
             # After marking a trigger pending, always replace it. A stale
             # combined status can still show the previous final verdict.
             post(args.repository, head, state, description,
-                 deduplicate=selected is None and head not in priority)
+                 deduplicate=selected is None and head not in pending)
         except READ_ERRORS:
             # Commit statuses are shared by head. One failed or uncertain
             # POST must not leave every later head with its previous verdict.
