@@ -14,10 +14,16 @@ import (
 // before replacing it, so a catalog the binary cannot read never reaches a
 // starting daemon (21 Dec 2026 crash loop).
 func runCatalogCheckCommand(_ context.Context, args []string, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("catalog-check", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags := flag.NewFlagSet("fcd catalog-check", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	path := flags.String("review-catalog", "", "private review catalog to check")
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || *path == "" {
+	err := flags.Parse(args)
+	if err == flag.ErrHelp {
+		flags.SetOutput(stdout)
+		flags.Usage()
+		return 0
+	}
+	if err != nil || flags.NArg() != 0 || *path == "" {
 		_, _ = io.WriteString(stderr, "usage: fcd catalog-check --review-catalog PATH\n")
 		return 2
 	}

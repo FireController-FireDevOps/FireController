@@ -742,3 +742,73 @@ func TestCIReadFaultsCompletedCandidateBeforePeerRefusal(t *testing.T) {
 		})
 	}
 }
+
+// Prepared inventories can finish with a bad response even before there is
+// an account stop. A later cancellation must not hide either member's fault.
+func TestCIReadFaultsCanceledInventory(t *testing.T) {
+	for _, trial := range []string{"shared", "member", "before-refusal"} {
+		t.Run(trial, func(t *testing.T) {
+			tracker := isolatedCIReadTracker(t)
+			g, targets, _ := fullCountCohortFixture(t, "")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			first := targets[0]
+			tracker.record(first, "candidate", invalidResponse(false, http.StatusOK), time.Now())
+			before, _ := trackedCIRead(t, tracker, first)
+			original := g.httpClient.Transport
+			if original == nil {
+				original = http.DefaultTransport
+			}
+			var checks atomic.Int32
+			g.httpClient.Transport = ciRoundTripper(func(r *http.Request) (*http.Response, error) {
+				reply := func(status int, data string, closeBody context.CancelFunc) *http.Response {
+					return &http.Response{StatusCode: status, Header: make(http.Header), Request: r,
+						Body: cancelAfterReadBody{strings.NewReader(data), closeBody}}
+				}
+				if trial == "before-refusal" && strings.HasSuffix(r.URL.Path, "/check-runs") {
+					if checks.Add(1) == 1 {
+						return reply(http.StatusOK, "{}", func() {}), nil
+					}
+					return reply(http.StatusForbidden, "", func() {}), nil
+				}
+				if trial != "before-refusal" && r.URL.Path == "/graphql" {
+					if trial == "shared" {
+						return reply(http.StatusOK, "{}", cancel), nil
+					}
+					data, _ := json.Marshal(suiteBatchEnvelope(suiteBatchNode(candidateMerge, 1), nil))
+					return reply(http.StatusOK, string(data), cancel), nil
+				}
+				return original.RoundTrip(r)
+			})
+			batch, err := g.NewCIGateCohort(ctx, targets, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer batch.Close()
+			if err := batch.PrepareBatched(ctx); err == nil || batch.batched != nil {
+				t.Fatalf("cancelled preparation retained results: %v", err)
+			}
+			for i, target := range targets {
+				got, ok := trackedCIRead(t, tracker, target)
+				switch {
+				case trial == "member" && i == 0:
+					if !ok || got != before {
+						t.Errorf("changed cancelled peer: %+v", got)
+					}
+				case trial == "shared" && i == 1:
+					if ok {
+						t.Errorf("duplicated shared failure: %+v", got)
+					}
+				default:
+					want := "ci_provider_invalid_response_merge_results"
+					if trial == "before-refusal" && i == 1 {
+						want = "ci_provider_unauthorized"
+					}
+					if !ok || got.count != 1 || got.cause != want {
+						t.Errorf("member %d wanted %s once, got %+v", i, want, got)
+					}
+				}
+			}
+		})
+	}
+}
