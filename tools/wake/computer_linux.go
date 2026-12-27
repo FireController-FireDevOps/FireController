@@ -33,6 +33,9 @@ type computerSampler struct {
 	scanning bool
 	scanned  processScan
 	known    map[int]processChat
+
+	// Bind retained session registrations to the observed process generation.
+	registrations map[int]registeredChat
 }
 
 type processScan struct {
@@ -44,6 +47,14 @@ type processScan struct {
 type processChat struct {
 	started, kind, id string
 	codexID, claudeID string
+}
+
+// registeredChat tracks only a registry identity and the proc start generation
+// first observed with it. An unchanged stale entry must not attach to a reused PID.
+type registeredChat struct {
+	sessionID string
+	updatedAt int64
+	started   string
 }
 
 var computerSamplers sync.Map
@@ -163,7 +174,10 @@ type process struct {
 var claudeVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 func (s *computerSampler) scan() processScan {
-	registered := s.registeredChats()
+	return s.scanRegistered(s.registeredChats())
+}
+
+func (s *computerSampler) scanRegistered(registered map[int]registeredChat) processScan {
 	entries, _ := os.ReadDir(s.proc)
 	all := map[int]process{}
 	known := map[int]processChat{}
@@ -184,16 +198,30 @@ func (s *computerSampler) scan() processScan {
 		}
 		stat, _ := os.ReadFile(filepath.Join(dir, "stat"))
 		p.chat = s.known[pid]
-		if started := startTime(stat); p.chat.started != started || started == "" {
+		started := startTime(stat)
+		if p.chat.started != started || started == "" {
 			environ, _ := os.ReadFile(filepath.Join(dir, "environ"))
 			p.chat = chatFromEnviron(environ)
 			p.chat.started = started
 		}
+		registration, claude := registered[pid]
+		if claude {
+			// Never attach a registry entry to a generation first seen during
+			// the process walk, after the registry snapshot was taken.
+			claude = started != "" && registration.started == started
+			if claude {
+				// The process may also exit during our status/environment reads.
+				// Discard that mixed observation rather than overriding a new PID.
+				current, _ := os.ReadFile(filepath.Join(dir, "stat"))
+				if startTime(current) != started {
+					continue
+				}
+			}
+		}
 		known[pid] = p.chat
-		id, claude := registered[pid]
 		claudeProcess := p.name == "claude" || claudeVersion.MatchString(p.name)
 		if claude {
-			p.chat.kind, p.chat.id = "claude", id
+			p.chat.kind, p.chat.id = "claude", registration.sessionID
 		} else if claudeProcess && p.chat.claudeID != "" {
 			p.chat.kind, p.chat.id = "claude", p.chat.claudeID
 		} else if p.name == "codex" && p.chat.codexID != "" {
@@ -216,18 +244,33 @@ func (s *computerSampler) scan() processScan {
 		}
 		all[pid] = p
 	}
-	s.known = known
+	s.known, s.registrations = known, registered
 	return processScan{users: biggestUsers(all), groups: slices.Sorted(maps.Keys(limited))}
 }
 
-func (s *computerSampler) registeredChats() map[int]string {
-	chats := map[int]string{}
+func (s *computerSampler) registeredChats() map[int]registeredChat {
+	chats := map[int]registeredChat{}
 	files, _ := filepath.Glob(filepath.Join(s.sessions, "*.json"))
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		var r claudeRegistration
 		if err == nil && json.Unmarshal(data, &r) == nil && r.PID > 0 && workerspawn.Token(r.SessionID, 200) {
-			chats[r.PID] = r.SessionID
+			// Prefer the most recent registration when a PID has multiple entries.
+			if previous, ok := chats[r.PID]; !ok || r.UpdatedAt > previous.updatedAt {
+				registration := registeredChat{sessionID: r.SessionID, updatedAt: r.UpdatedAt}
+				if retained, ok := s.registrations[r.PID]; ok &&
+					retained.sessionID == registration.sessionID && retained.updatedAt == registration.updatedAt {
+					// Keep the observed generation (including a missing PID) while
+					// this exact registration remains. Never silently rebind it.
+					registration = retained
+				} else {
+					// Bind the process generation now, not after the snapshot when
+					// the process walk may observe a reused PID.
+					stat, _ := os.ReadFile(filepath.Join(s.proc, strconv.Itoa(r.PID), "stat"))
+					registration.started = startTime(stat)
+				}
+				chats[r.PID] = registration
+			}
 		}
 	}
 	return chats
