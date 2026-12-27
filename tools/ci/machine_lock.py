@@ -280,7 +280,7 @@ def _runner_turn(path):
             def monitor():
                 while not stop_monitor.is_set():
                     if check_ended():
-                        # Interrupt only our own holder. _run_owned catches
+                        # Interrupt only our own holder. The command catches
                         # SIGTERM and settles its owned workload group; a
                         # direct held() block unwinds through our handler.
                         os.kill(holder_pid, signal.SIGTERM)
@@ -352,10 +352,14 @@ def held(label, out=sys.stderr, *, path=None, turn=True):
     if disabled() or _inherited(path):
         yield
         return
-    with _runner_turn(path) if turn else contextlib.nullcontext() as require_turn, _locked(path, label, out):
-        if require_turn is not None:
-            require_turn()
-        yield
+    with _runner_turn(path) if turn else contextlib.nullcontext() as require_turn:
+        # A supervised command installs its handlers only once admitted.
+        # Restore them after _locked drains every phase and releases the lock,
+        # but before the external runner restores its own original handlers.
+        with contextlib.ExitStack() as after_unlock, _locked(path, label, out):
+            if require_turn is not None:
+                require_turn()
+            yield after_unlock
 
 
 @contextlib.contextmanager
@@ -611,8 +615,9 @@ def run_held(command, *, env=None):
             os.close(read_fd)
 
 
-def _run_owned(command, pass_fds=(), *, env=None):
-    """Keep an owned workload group inside the lock through cancellation."""
+@contextlib.contextmanager
+def _record_cancellation():
+    """Remember the first signal without interrupting group or lock cleanup."""
     interrupted = None
 
     def remember_signal(signum, _frame):
@@ -625,13 +630,17 @@ def _run_owned(command, pass_fds=(), *, env=None):
     try:
         for signum in signals:
             signal.signal(signum, remember_signal)
-        if interrupted is not None:
-            return 128 + interrupted
-        return run_group(command, lambda: interrupted, pass_fds=pass_fds,
-                         **({} if env is None else {"env": env}))
+        yield lambda: interrupted
     finally:
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
+
+
+def _run_owned(command, pass_fds=(), *, env=None):
+    with _record_cancellation() as interrupted:
+        if interrupted() is not None:
+            return 128 + interrupted()
+        return run_group(command, interrupted, pass_fds=pass_fds, env=env)
 
 
 def main(argv):
@@ -665,8 +674,12 @@ def main(argv):
         return subprocess.run(command, pass_fds=pass_fds).returncode
     # Keep the verified recursive-Make descriptors in this process. A
     # forking external runner would break the original parent identity.
-    with held(" ".join(command), path=path):
-        return _run_owned(command, pass_fds=pass_fds)
+    with held(" ".join(command), path=path) as after_unlock:
+        interrupted = after_unlock.enter_context(_record_cancellation())
+        if interrupted() is not None:
+            return 128 + interrupted()
+        status = run_group(command, interrupted, pass_fds=pass_fds)
+    return 128 + interrupted() if interrupted() is not None else status
 
 
 if __name__ == "__main__":
