@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Api } from './api';
-import type { DeliverySnapshot } from './types';
+import type { DeliveryOptions, DeliverySnapshot } from './types';
 
 const project = {
   id: 'project_one',
@@ -106,6 +106,26 @@ describe('bounded stored Delivery API', () => {
     await expect(api.delivery()).rejects.toMatchObject({ code: 'invalid_response' });
     await expect(api.delivery({ view: 'cards' })).resolves.toMatchObject({ jobs: { items: [{ id: card.id }] } });
     expect(fetch).toHaveBeenCalledTimes(4);
+    api.close();
+  });
+
+  it('uses the requested view if the caller edits the options during a read', async () => {
+    const api = await client();
+    const full = snapshot();
+    const {
+      brief_preview: _brief,
+      brief_preview_truncated: _flag,
+      checklist: _checklist,
+      ...card
+    } = full.jobs.items[0];
+    vi.stubGlobal('fetch', async () => json({ ...full, jobs: { items: [card], has_more: false } }));
+    const options: DeliveryOptions = { view: 'cards' };
+    const cards = api.delivery(options);
+    delete options.view;
+    await expect(cards).resolves.toMatchObject({ jobs: { items: [{ id: card.id }] } });
+    const original = api.delivery(options);
+    options.view = 'cards';
+    await expect(original).rejects.toMatchObject({ code: 'invalid_response' });
     api.close();
   });
 

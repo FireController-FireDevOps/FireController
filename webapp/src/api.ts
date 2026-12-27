@@ -3298,7 +3298,8 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned an invalid job page.');
     return value as Page<JobSummary>;
   }
-  async delivery(options: DeliveryOptions = {}, signal?: AbortSignal): Promise<DeliverySnapshot> {
+  async delivery(requested: DeliveryOptions = {}, signal?: AbortSignal): Promise<DeliverySnapshot> {
+    const options = { ...requested };
     const query = new URLSearchParams();
     if (options.view !== undefined) {
       if (options.view !== 'cards') throw new ApiError('invalid_request', 'The Delivery view is invalid.');
