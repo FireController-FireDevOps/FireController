@@ -8,7 +8,7 @@ The managed client refresh installs `fctl` on the user PATH so shells that provi
 
 ## Build and checks
 
-Use Go 1.27, Node.js 22.22 or newer, Make and a C compiler such as `gcc` on Linux/WSL. `make check` also requires Python 3.9 or newer and cgo enabled for race tests; CGO-free `make build` needs no C compiler:
+Use Go 1.27, Node.js 22.22 or newer, Make and a C compiler such as `gcc` on Linux/WSL. `make check` also requires Python 3.9 or newer, `jq` for the GitHub Actions notice test, and cgo enabled for race tests; CGO-free `make build` needs no C compiler:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
