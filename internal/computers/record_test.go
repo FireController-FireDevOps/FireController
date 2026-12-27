@@ -716,8 +716,8 @@ func TestElapsedQuietGapBreaksCalmWithoutMonitorScan(t *testing.T) {
 			silent(t, step(t, &r, returned, reading(0, 5000), true))
 			if !r.Held() || r.Episode.Started != old ||
 				!r.Episode.Calm.Equal(start.Add(time.Duration(returned)*time.Minute)) ||
-				len(r.Pending) != 1 || r.Pending[0] != remaining {
-				t.Fatal("quiet gap did not renew calm without changing the episode", r)
+				len(r.Pending) != 0 || len(r.Episode.Suppressed) != 1 || r.Episode.Suppressed[0] != remaining {
+				t.Fatal("quiet gap did not renew calm and suppress stale pressure without changing the episode", r)
 			}
 			silent(t, step(t, &r, returned+2, reading(0, 5000), true))
 			want(t, step(t, &r, returned+3, reading(0, 5000), true), "recovered")
@@ -741,5 +741,39 @@ func TestElapsedQuietGapBreaksStallWithoutMonitorScan(t *testing.T) {
 	want(t, step(t, &r, 10, stall, true), "very short of memory", "kept stalling for 5 minutes")
 	if !r.Held() || r.State != Worse {
 		t.Fatal("fresh continuing stall did not start an episode", r)
+	}
+}
+
+func TestElapsedQuietGapSuppressesPressureWithoutMonitorScan(t *testing.T) {
+	var r Record
+	worse := reading(50, 300)
+	step(t, &r, 0, worse, true)
+	var finish, hold Ask
+	for _, ask := range r.Pending {
+		if ask.ChatID == team[0].Target {
+			finish = ask
+		} else {
+			hold = ask
+		}
+	}
+	if finish.ID == "" || hold.ID == "" {
+		t.Fatal(r.Pending)
+	}
+	// A restart can miss the quiet scan. The first returning report is
+	// healthy: neither old request is appropriate, but the original IDs
+	// remain available to reconcile delayed answers.
+	silent(t, step(t, &r, 5, reading(0, 5000), true))
+	if len(r.Pending) != 0 || len(r.Episode.Suppressed) != 2 {
+		t.Fatal("stale pressure replayed on a healthy returning report", r)
+	}
+	// Tight is sufficient to restore the hold but not the stronger finish.
+	silent(t, step(t, &r, 6, reading(20, 2000), true))
+	if len(r.Pending) != 1 || r.Pending[0] != hold || len(r.Episode.Suppressed) != 1 || r.Episode.Suppressed[0] != finish {
+		t.Fatal("renewed pressure did not restore only the applicable order", r)
+	}
+	worse.Answers = []Answer{{ID: hold.ID, Told: true}}
+	silent(t, step(t, &r, 7, worse, true))
+	if len(r.Pending) != 1 || r.Pending[0] != finish || len(r.Episode.Suppressed) != 0 || r.Episode.Told != 1 {
+		t.Fatal("renewed worse pressure lost original finish identity or late hold answer", r)
 	}
 }

@@ -46,6 +46,17 @@ func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, sample) || reads.Load() != 1 || got.Items[0].AttemptedCount != nil || got.Items[0].DeliveredCount != nil || got.Items[0].NextFireAt != nil {
 		t.Fatal("unknown delivery facts changed", got, err, reads.Load())
 	}
+	// core.AppendEventAt accepts fixed nine-digit UTC event timestamps, including trailing
+	// zeros that RFC3339Nano's formatter omits. Return the stored strings as-is.
+	retainedTimes := sample
+	retainedTimes.Items = append([]client.FleetWakeReportItem(nil), sample.Items...)
+	const storedLayout = "2006-01-02T15:04:05.000000000Z"
+	retainedTimes.Items[0].FirstAt = until.Add(-time.Minute).Truncate(time.Second).Format(storedLayout)
+	retainedTimes.Items[0].LastAt = until.Truncate(time.Second).Format(storedLayout)
+	response = retainedTimes
+	if got, err := c.FleetWakeReport(t.Context(), options); err != nil || !reflect.DeepEqual(got, retainedTimes) {
+		t.Fatalf("fixed-width retained events refused or rewritten: %v", err)
+	}
 	branch := sample
 	branch.Items = append([]client.FleetWakeReportItem(nil), sample.Items...)
 	branch.Items[0].RelatedKind, branch.Items[0].RelatedID = "branch", "feature/retained-source"

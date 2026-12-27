@@ -238,6 +238,61 @@ func TestCIReadFaultsNewCauseRetainsConfirmedRedundantCause(t *testing.T) {
 	}
 }
 
+func TestCIReadFaultsOversizedSweepRetainsLiveSample(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	tracker := newCIReadTracker(now)
+	bad := invalidResponse(false, 200)
+	for round := 0; round < CIReadFaultStreak; round++ {
+		for n := int64(1); n <= ciReadFaultPulls+1; n++ {
+			tracker.record(CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: n}, "attempt", bad, now)
+			now = now.Add(time.Millisecond)
+		}
+	}
+	faults, _ := tracker.faults(now)
+	if len(faults) != 1 || faults[0].Pulls != ciReadFaultPulls || len(tracker.pulls) != ciReadFaultPulls {
+		t.Fatalf("oversized sweep erased live evidence: %+v entries=%d", faults, len(tracker.pulls))
+	}
+	// A new cause must get a sample even if the old cause fills capacity.
+	other := CITarget{RepositoryID: 9, Repository: "acme/tools", PullNumber: 1}
+	for i := 0; i < CIReadFaultStreak; i++ {
+		tracker.record(other, "actions", bad, now)
+		now = now.Add(time.Millisecond)
+	}
+	faults, _ = tracker.faults(now)
+	if len(faults) != 2 || faults[0].Cause != "ci_provider_invalid_response_actions" || faults[0].Pulls != 1 ||
+		faults[1].Cause != "ci_provider_invalid_response_attempt" || faults[1].Pulls != ciReadFaultPulls-1 {
+		t.Fatalf("different cause lost or existing cause erased: %+v", faults)
+	}
+	tracker.record(other, "", nil, now)
+	if faults, _ := tracker.faults(now); len(faults) != 1 || len(tracker.pulls) != ciReadFaultPulls-1 {
+		t.Fatalf("recovered sample not cleared: %+v", faults)
+	}
+}
+
+func TestCIReadFaultsReplaceExpiredBeforeLiveSample(t *testing.T) {
+	start := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	tracker := newCIReadTracker(start)
+	bad := invalidResponse(false, 200)
+	for n := int64(1); n <= ciReadFaultPulls; n++ {
+		tracker.record(CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: n}, "attempt", bad, start)
+	}
+	live := CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: 1}
+	for n := 1; n < CIReadFaultStreak; n++ {
+		tracker.record(live, "attempt", bad, start.Add(time.Minute))
+	}
+	now := start.Add(CIReadFaultLive)
+	newPull := CITarget{RepositoryID: 7, Repository: "acme/game", PullNumber: ciReadFaultPulls + 1}
+	for i := 0; i < CIReadFaultStreak; i++ {
+		tracker.record(newPull, "attempt", bad, now)
+	}
+	if len(tracker.pulls) != ciReadFaultPulls {
+		t.Fatalf("tracker exceeded cap: %d", len(tracker.pulls))
+	}
+	if faults, _ := tracker.faults(now); len(faults) != 1 || faults[0].Pulls != 2 || len(tracker.pulls) != 2 {
+		t.Fatalf("expired entries not replaced or live streak dropped: %+v entries=%d", faults, len(tracker.pulls))
+	}
+}
+
 func isolatedCIReadTracker(t *testing.T) *ciReadTracker {
 	t.Helper()
 	previous := ciReadFaults
@@ -738,6 +793,76 @@ func TestCIReadFaultsCompletedCandidateBeforePeerRefusal(t *testing.T) {
 			faults, _ := tracker.faults(time.Now())
 			if len(faults) != 2 {
 				t.Fatalf("both completed faults must reach the independent streak: %+v", faults)
+			}
+		})
+	}
+}
+
+// Prepared inventories can finish with a bad response even before there is
+// an account stop. A later cancellation must not hide either member's fault.
+func TestCIReadFaultsCanceledInventory(t *testing.T) {
+	for _, trial := range []string{"shared", "member", "before-refusal"} {
+		t.Run(trial, func(t *testing.T) {
+			tracker := isolatedCIReadTracker(t)
+			g, targets, _ := fullCountCohortFixture(t, "")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			first := targets[0]
+			tracker.record(first, "candidate", invalidResponse(false, http.StatusOK), time.Now())
+			before, _ := trackedCIRead(t, tracker, first)
+			original := g.httpClient.Transport
+			if original == nil {
+				original = http.DefaultTransport
+			}
+			var checks atomic.Int32
+			g.httpClient.Transport = ciRoundTripper(func(r *http.Request) (*http.Response, error) {
+				reply := func(status int, data string, closeBody context.CancelFunc) *http.Response {
+					return &http.Response{StatusCode: status, Header: make(http.Header), Request: r,
+						Body: cancelAfterReadBody{strings.NewReader(data), closeBody}}
+				}
+				if trial == "before-refusal" && strings.HasSuffix(r.URL.Path, "/check-runs") {
+					if checks.Add(1) == 1 {
+						return reply(http.StatusOK, "{}", func() {}), nil
+					}
+					return reply(http.StatusForbidden, "", func() {}), nil
+				}
+				if trial != "before-refusal" && r.URL.Path == "/graphql" {
+					if trial == "shared" {
+						return reply(http.StatusOK, "{}", cancel), nil
+					}
+					data, _ := json.Marshal(suiteBatchEnvelope(suiteBatchNode(candidateMerge, 1), nil))
+					return reply(http.StatusOK, string(data), cancel), nil
+				}
+				return original.RoundTrip(r)
+			})
+			batch, err := g.NewCIGateCohort(ctx, targets, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer batch.Close()
+			if err := batch.PrepareBatched(ctx); err == nil || batch.batched != nil {
+				t.Fatalf("cancelled preparation retained results: %v", err)
+			}
+			for i, target := range targets {
+				got, ok := trackedCIRead(t, tracker, target)
+				switch {
+				case trial == "member" && i == 0:
+					if !ok || got != before {
+						t.Errorf("changed cancelled peer: %+v", got)
+					}
+				case trial == "shared" && i == 1:
+					if ok {
+						t.Errorf("duplicated shared failure: %+v", got)
+					}
+				default:
+					want := "ci_provider_invalid_response_merge_results"
+					if trial == "before-refusal" && i == 1 {
+						want = "ci_provider_unauthorized"
+					}
+					if !ok || got.count != 1 || got.cause != want {
+						t.Errorf("member %d wanted %s once, got %+v", i, want, got)
+					}
+				}
 			}
 		})
 	}
