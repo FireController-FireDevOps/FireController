@@ -199,6 +199,16 @@ class MachineLockTest(unittest.TestCase):
                 pass
             holder.wait(timeout=5)
 
+    def test_runner_exits_before_ready_with_stdout_still_open(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text('#!/bin/sh\nprintf "rea"\nsleep 20 &\nexit 75\n')
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", sys.executable, "-c", "print('must not enter')")
+        out, err = proc.communicate(timeout=8)
+        self.assertEqual(proc.returncode, 75, err)
+        self.assertNotIn(b"must not enter", out)
+
     def test_runner_bad_stdout_cannot_hold_stdin_open(self):
         runner = Path(self.dir.name) / "runner"
         self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])

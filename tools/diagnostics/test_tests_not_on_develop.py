@@ -84,6 +84,15 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.assertEqual(unittest.TestLoader().getTestCaseNames(type("Example", (unittest.TestCase,),
                          {name: lambda self: None for name in expected + ["other"]})), expected)
 
+    def test_js_surrogate_pairs_match_literal_characters(self):
+        self.commit("shared.test.ts", r"it('\uD83D\uDE00', () => {})" + "\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("branch", "lower")
+        self.commit("other.test.ts", "it('😀', () => {})\n" + r"it('\uD83D', () => {})" + "\n")
+        result = self.run_script("lower", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 1 tests, 1 not on develop\n  \\uD83D\n")
+
     def test_escaped_js_titles_remain_distinct_between_refs(self):
         self.commit("shared.test.ts", 'it(\'one\\\'shared\', () => {})\ntest("two\\"shared", () => {})\nit(`three\\`shared`, () => {})\n')
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")

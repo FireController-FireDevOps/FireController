@@ -165,7 +165,7 @@ def main(argv):
     # or options can substitute recipes or suppress their failures even if
     # the caller did not request an explicit dry run or ignore-errors mode.
     env = checkout_env()
-    for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+    for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GO_TEST_PACKAGES"):
         env.pop(name, None)
     for target in LOCAL_TARGETS if argv else ():
         code = subprocess.run([env.get("MAKE", "make"), target], env=env).returncode

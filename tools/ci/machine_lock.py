@@ -252,10 +252,6 @@ def _runner_turn(path):
         phase = "active"
         if interrupted is not None:
             raise_interrupt(interrupted)
-        if turn.stdout.readline() != b"ready\n":
-            failed_readiness = True
-            raise SystemExit(1)
-
         # Observe exit without reaping. An unreaped leader reserves the
         # group's identity until _stop_owned can settle all its members.
         with _child_completion(turn.pid) as ended:
@@ -283,6 +279,20 @@ def _runner_turn(path):
                         os.kill(holder_pid, signal.SIGTERM)
                         return
                     stop_monitor.wait(CHILD_POLL_SECONDS)
+
+            # A runner can exit with descendants still holding stdout, even
+            # midway through the handshake. Check its status between reads.
+            ready = b"ready\n"
+            received = bytearray()
+            while len(received) < len(ready):
+                require_turn()
+                if not select.select([turn.stdout], [], [], CHILD_POLL_SECONDS)[0]:
+                    continue
+                chunk = os.read(turn.stdout.fileno(), len(ready) - len(received))
+                received.extend(chunk)
+                if not chunk or not ready.startswith(received):
+                    failed_readiness = True
+                    raise SystemExit(1)
 
             require_turn()
             watcher = threading.Thread(target=monitor, name="machine-lock-runner", daemon=True)
