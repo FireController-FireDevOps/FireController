@@ -811,6 +811,9 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 	hosted, general := stamp(now.Add(-limits.hostedStuck)), stamp(now.Add(-limits.stuck))
 	// Reported below as an import fault, sooner and whatever its check run says.
 	importBlocked := `o.channel='hosted' AND o.state='uncertain' AND o.reason='hosted_finished_inventory_unproven' AND NOT ` + reviewexec.HostedPullClosedSQL("o")
+	// A fresh check can start late on an older request. Use the provider's
+	// start, never the poll time. Without a start, cap the grace at the
+	// general operation limit. Current evidence always has a start.
 	const laneCutoff = `CASE WHEN o.channel='hosted' AND o.state IN ('active','uncertain') THEN ? ELSE ? END`
 	rows, err := tx.QueryContext(ctx, stuckOperationSource+`o.id,p.name,o.pull_number,o.channel,o.state,o.updated_at,o.project_id,
  o.reason IN ('capture_invalid','coverage_incomplete','execution_interrupted') AND EXISTS(SELECT 1 FROM review_execution_evidence v WHERE v.attempt_id=o.attempt_id),
@@ -825,8 +828,10 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
    WHERE e.attempt_id=o.attempt_id AND e.project_id=o.project_id
    AND json_extract(e.body_json,'$.attempt_id')=o.attempt_id AND json_extract(e.body_json,'$.head_sha')=o.head_sha
    AND json_extract(e.body_json,'$.trigger_id')=a.external_id
-   AND json_extract(e.body_json,'$.check_run_id')>0 AND json_extract(e.body_json,'$.check_finished_at') IS NULL))
- ORDER BY o.state,o.created_at,o.id`, candidates, stamp(cutoff), hosted, general, hosted, general, stamp(now))
+   AND json_extract(e.body_json,'$.check_run_id')>0 AND json_extract(e.body_json,'$.check_finished_at') IS NULL
+   AND CASE WHEN json_extract(e.body_json,'$.check_started_at') IS NULL THEN o.updated_at>=?
+            ELSE julianday(json_extract(e.body_json,'$.check_started_at'))>julianday(?) END))
+ ORDER BY o.state,o.created_at,o.id`, candidates, stamp(cutoff), hosted, general, hosted, general, stamp(now), general, hosted)
 	if err != nil {
 		return f, err
 	}
@@ -840,7 +845,9 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		}
 		age := duration(now.Sub(parse(updated)))
 		if channel == "hosted" && (state == "active" || state == "uncertain") {
-			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning", detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a proven CodeRabbit publication or a confirmed running check. Check the original review on GitHub.", project, pull, state, age)})
+			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning",
+				coordinatorOf: projectID, coordinatorSteps: "Check the original review on GitHub. If CodeRabbit finished, report the missing result to operations. Avoid requesting another review while this one is running.",
+				detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a verified result.", project, pull, state, age)})
 			continue
 		}
 		if channel == "cli" && state == "uncertain" && settleable {
