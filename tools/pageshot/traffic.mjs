@@ -353,6 +353,15 @@ async function measure(browser, { origin, project, cookie, observe }) {
     const { page, record } = await open();
     await page.goto(base + paths[name]);
     await settled(page);
+    if (local) {
+      // The empty personal inbox on this fixture is larger than its badge.
+      const questions = await page.evaluate(() =>
+        performance.getEntriesByType('resource')
+          .filter((entry) => new URL(entry.name).pathname.endsWith('/my-questions'))
+          .map((entry) => new URL(entry.name).search),
+      );
+      need(questions.length === 1 && questions[0] === (['jobs', 'job', 'inbox'].includes(name) ? '' : '?view=count'));
+    }
     if (local && name === 'health') {
       // Opening Health directly must load both its board and the accompanying stylesheet.
       const board = page.locator('.health-board');

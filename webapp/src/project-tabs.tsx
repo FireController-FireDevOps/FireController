@@ -125,6 +125,8 @@ export function ProjectTabs({
     health: 'Health',
     settings: 'Settings',
   };
+  // Job lists (including a worker's jobs), job detail and Inbox use the full questions.
+  const needsInbox = /^\/projects\/[^/]+\/(?:jobs|inbox|workers\/[^/]+)(?:\/|$)/u.test(pathname);
   const first: TabKey = visitor ? 'project' : 'delivery';
   const visible = visitor && visitorTabs(visitor);
   const at = tabAt(home, pathname, reviewsSelected, first);
@@ -151,7 +153,7 @@ export function ProjectTabs({
     >
       {icon}
       <span className="tab-label">{labels[key]}</span>
-      {key === 'inbox' && <QuestionCount />}
+      {key === 'inbox' && <QuestionCount countOnly={!needsInbox} />}
       {key === 'health' && mark}
     </Link>
   );

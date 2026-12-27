@@ -12,11 +12,25 @@ import { EditorialMarkdown } from './editorial-markdown';
 import { FileList } from './job-files';
 import { useLinkedQuestion } from './linked-question';
 import { ReplyCard } from './page-questions';
-import { clearSettledNotifications, PhoneNotifications, showIconNumber } from './phone-notifications';
+import {
+  clearSettledNotifications,
+  needsNotificationDetails,
+  PhoneNotifications,
+  showIconNumber,
+} from './phone-notifications';
 import { JobBar, Message, QuestionNotice } from './question-zones';
 import { WorkerLink } from './record-names';
 import { RelativeTime } from './relative-time';
-import type { AgentProblem, Job, JobFile, JobQuestion, MyQuestion, QuestionReceipt, QuestionUser } from './types';
+import type {
+  AgentProblem,
+  Job,
+  JobFile,
+  JobQuestion,
+  MyQuestion,
+  MyQuestions,
+  QuestionReceipt,
+  QuestionUser,
+} from './types';
 import { ReadState, signalFor, useWorkspace, type WorkspaceValue } from './workspace';
 import './job-questions.css';
 
@@ -33,26 +47,49 @@ export type ProfileInput = { name: string };
  * The user's questions in every project this login can change. Only the open
  * project has a live feed, so the others are read once a minute.
  */
+const questionRefresh = {
+  staleTime: 60_000,
+  refetchInterval: 60_000,
+  // A phone reopens the app where it was, with the number it last showed.
+  refetchOnWindowFocus: 'always',
+} as const;
+
 export function myQuestionsQuery({ session, key }: Pick<WorkspaceValue, 'session' | 'key'>) {
   return queryOptions({
     queryKey: [...key, 'my-questions'],
     queryFn: ({ signal }) => session.api.myQuestions(signalFor(session, signal)),
-    staleTime: 60_000,
-    refetchInterval: 60_000,
-    // A phone reopens the app where it was, with the number it last showed.
-    refetchOnWindowFocus: 'always',
+    ...questionRefresh,
   });
 }
 
 /** How many questions need the user's answer, shown on the inbox tab. */
-export function QuestionCount() {
-  const query = useQuery(myQuestionsQuery(useWorkspace()));
-  const count = query.data?.needs_answer_count;
+export function QuestionCount({ countOnly = false }: { countOnly?: boolean }) {
+  const workspace = useWorkspace();
+  const { session } = workspace;
+  const client = useQueryClient();
+  const compact = countOnly && !needsNotificationDetails();
+  const fullKey = myQuestionsQuery(workspace).queryKey;
+  const countKey = [...fullKey, 'count'];
+  type Badge = Pick<MyQuestions, 'needs_answer_count'>;
+  // Both reads follow the same invalidations. While switching pages keep
+  // the newer number in this workspace, never a count in the full inbox.
+  const other = client.getQueryState<Badge>(compact ? fullKey : countKey);
+  const query = useQuery<Badge | MyQuestions>({
+    ...questionRefresh,
+    queryKey: compact ? countKey : fullKey,
+    // A count from another project may have changed since the last full read.
+    staleTime: (current) =>
+      !compact && other && other.dataUpdatedAt > current.state.dataUpdatedAt ? 0 : questionRefresh.staleTime,
+    queryFn: ({ signal }) =>
+      compact
+        ? session.api.questionCount(signalFor(session, signal))
+        : session.api.myQuestions(signalFor(session, signal)),
+  });
+  const count = (other && other.dataUpdatedAt > query.dataUpdatedAt ? other.data : query.data)?.needs_answer_count;
   useEffect(() => {
-    if (!query.data) return;
-    showIconNumber(query.data.needs_answer_count);
-    void clearSettledNotifications(query.data, query.dataUpdatedAt);
-  }, [query.data, query.dataUpdatedAt]);
+    if (count !== undefined) showIconNumber(count);
+    if (query.data && 'replies' in query.data) void clearSettledNotifications(query.data, query.dataUpdatedAt);
+  }, [count, query.data, query.dataUpdatedAt]);
   if (!count) return null;
   return (
     <span className="count-bubble question-count">

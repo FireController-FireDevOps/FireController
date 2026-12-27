@@ -1944,6 +1944,12 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned invalid page questions.');
     return value;
   }
+  async questionCount(signal?: AbortSignal): Promise<Pick<MyQuestions, 'needs_answer_count'>> {
+    const value = await this.finiteGet(this.projectRoute('my-questions') + '?view=count', signal);
+    if (!record(value) || !nonnegative(value.needs_answer_count))
+      throw new ApiError('invalid_response', 'The service returned an invalid question count.');
+    return { needs_answer_count: value.needs_answer_count };
+  }
   async myQuestions(signal?: AbortSignal): Promise<MyQuestions> {
     const value = await this.finiteGet(this.projectRoute('my-questions'), signal);
     if (

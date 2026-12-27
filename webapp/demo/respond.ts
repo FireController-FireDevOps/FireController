@@ -1448,7 +1448,7 @@ function read(at: DemoProject, path: string, query: URLSearchParams): DemoAnswer
     case 'conversations':
       return threadPage(at, rest[0], query);
     case 'my-questions':
-      return ok(myQuestions);
+      return ok(query.get('view') === 'count' ? { needs_answer_count: myQuestions.needs_answer_count } : myQuestions);
     case 'question-devices':
       return ok({ key: '', devices: [] });
     case 'page-questions': {

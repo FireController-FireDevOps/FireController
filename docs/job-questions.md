@@ -64,6 +64,8 @@ Every change to a question carries the revision that was read. An answer to a qu
 
 After an answer, a confirmation stays where the question was until the user leaves the page: the question, the answer and who got it. It also says where to find the question later.
 
+Pages that only show the Inbox badge request the count alone. Jobs, worker detail and Inbox keep the full read. A phone that can clear notifications also keeps that read on every page so it knows which questions were settled and which replies remain unread.
+
 The open project updates live. Questions in other projects are read again once a minute. They can be answered in the inbox however many projects there are, but opening the job in a project beyond the eight in the project switcher asks the person to sign in to it.
 
 ## On a phone
@@ -89,7 +91,7 @@ In their inbox a user can turn on notifications for the device they are using. E
 - `POST /api/v1/projects/{project_id}/jobs/{job_id}/questions` (project write, worker required) takes `{question, detail?, options?, recommended?, held_step?, whole_job?, for_user?, files?}`. `files` holds IDs of [files on the job](job-files.md). `for_user` is a name or ID from the people list, or `everyone`. A name that could mean two people is refused with `409 person_unclear`, which lists their IDs.
 - `PATCH /api/v1/projects/{project_id}/jobs/{job_id}/questions/{question_id}` (project write, worker required) takes `{expected_revision, action, text?, for_user?}`. `action` is `accept`, `follow_up` or `withdraw`, where the last two need `text`, or `send_to`, which needs `for_user`.
 - `GET /api/v1/projects/{project_id}/people` (project read) returns `{project_id, items: [{id, name}]}`: the people on the project.
-- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_name, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`, and `files` when a question has [pictures or pages](job-files.md). `question_id` selects one question. The lists hold the first hundred, and `needs_answer_count` is exact. `user` is null for someone without a profile, and `needs_name` is true until they give a name.
+- `GET /api/v1/projects/{project_id}/my-questions` (browser session) returns `{user, needs_name, needs_answer, waiting_for_agent, closed, agent_problems, replies, replies_more, needs_answer_count}`, and `files` when a question has [pictures or pages](job-files.md). `question_id` selects one question. On its own, `view=count` returns only `{needs_answer_count}` for the same person across the same writable projects. The lists hold the first hundred, and `needs_answer_count` is exact. `user` is null for someone without a profile, and `needs_name` is true until they give a name.
 - `POST /api/v1/projects/{project_id}/my-questions/{question_id}/answers` (browser session, project write) takes `{project_id, expected_revision}` with `option` or `reply`. `project_id` is the question's project, which can differ from the open one. The receipt's `outcome` is `delivered`, with the agent's name in `sent_to`, or `waiting_for_assignee`.
 - `POST /api/v1/projects/{project_id}/my-profile` (browser session, project write) takes `{name}`, the name agents see for the person signed in. A name someone else has is refused with `409 name_taken`.
 - `GET /api/v1/projects/{project_id}/question-devices` (browser session) returns `{key, devices}`: the key a browser subscribes with, and the user's devices.

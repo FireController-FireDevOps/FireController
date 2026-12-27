@@ -15,6 +15,8 @@ export type QuestionDeviceInput =
 // crashed on a message that carries one (WebKit bug 296773).
 const installed = () => (navigator as { standalone?: boolean }).standalone === true;
 const pushManager = () => (installed() ? (globalThis as { pushManager?: PushManager }).pushManager : undefined);
+// These installations need settled question and unread reply IDs on every refresh.
+export const needsNotificationDetails = () => typeof navigator !== 'undefined' && !!pushManager();
 const isPhone = () => 'standalone' in navigator && navigator.maxTouchPoints > 1;
 
 /** Sets the number on the app's icon. Browsers without one ignore it. */

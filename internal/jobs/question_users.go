@@ -157,14 +157,21 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 		if err == nil {
 			err = requireUserSession(scope)
 		}
-		if err == nil {
-			_, err = core.QueryKeys(r, "invalid_query", "question_id")
-		}
 		if err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		only := r.URL.Query().Get("question_id")
+		query, err := core.QueryKeys(r, "invalid_query", "question_id", "view")
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		only := query.Get("question_id")
+		countOnly := query.Get("view") == "count"
+		if query.Has("view") && (!countOnly || query.Has("question_id")) {
+			core.WriteError(w, core.Fail("invalid_query", "Use view=count on its own.", http.StatusBadRequest))
+			return
+		}
 		out := myQuestionList{NeedsAnswer: []myQuestion{}, WaitingForAgent: []myQuestion{}, Closed: []myQuestion{}, AgentProblems: []agentProblem{}, Replies: []inbox.PersonReply{}}
 		err = store.ReadBrowserWritableProjects(r, func(ctx context.Context, tx *sql.Tx, projects []string) error {
 			var err error
@@ -175,6 +182,17 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 			user := ""
 			if out.NeedsName = out.User == nil; out.User != nil {
 				user = out.User.ID
+			}
+			listed, err := json.Marshal(projects)
+			if err != nil {
+				return err
+			}
+			err = tx.QueryRowContext(ctx, `SELECT count(*) FROM job_questions q WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND q.state='open' AND `+questionIsForSQL("q", "?1"),
+				user, string(listed)).Scan(&out.NeedsAnswerCount)
+			if err != nil || countOnly {
+				return err
+			}
+			if out.User != nil {
 				if out.NeedsName, err = core.UserNeedsName(ctx, tx, scope.PrincipalID, out.User.Name); err != nil {
 					return err
 				}
@@ -206,15 +224,16 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 					return err
 				}
 			}
-			listed, err := json.Marshal(projects)
-			if err != nil {
-				return err
-			}
-			return tx.QueryRowContext(ctx, `SELECT count(*) FROM job_questions q WHERE q.project_id IN (SELECT value FROM json_each(?2)) AND q.state='open' AND `+questionIsForSQL("q", "?1"),
-				user, string(listed)).Scan(&out.NeedsAnswerCount)
+			return nil
 		})
 		if err != nil {
 			core.WriteError(w, err)
+			return
+		}
+		if countOnly {
+			core.WriteJSON(w, http.StatusOK, struct {
+				Count int64 `json:"needs_answer_count"`
+			}{out.NeedsAnswerCount})
 			return
 		}
 		core.WriteViewJSON(w, r, out)
