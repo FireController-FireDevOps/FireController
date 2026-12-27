@@ -14,6 +14,29 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/computers"
 )
 
+const fixturePIDDomain = "linux:0123456789abcdef0123456789abcdef:pid:[123]"
+
+func TestLinuxPIDDomain(t *testing.T) {
+	root := t.TempDir()
+	machine := filepath.Join(root, "machine-id")
+	namespace := filepath.Join(root, "pid")
+	if err := os.WriteFile(machine, []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("pid:[123]", namespace); err != nil {
+		t.Fatal(err)
+	}
+	if got := linuxPIDDomain(machine, namespace); got != fixturePIDDomain {
+		t.Fatalf("unexpected PID domain %q", got)
+	}
+	if got := linuxPIDDomain(machine, namespace+"-missing"); got != "" {
+		t.Fatal("namespace absence established a domain")
+	}
+	if got := linuxPIDDomain(machine+"-missing", namespace); got != "" {
+		t.Fatal("machine identity absence established a domain")
+	}
+}
+
 func TestSampleComputer(t *testing.T) {
 	root := t.TempDir()
 	write := func(path, text string) {
@@ -44,7 +67,7 @@ func TestSampleComputer(t *testing.T) {
 	process(14, 1, "postgres", 300, "/system")
 	process(15, 1, "codex", 50, "/private-parent-hunter2/chats.service")
 	process(16, 15, "go", 200, "/private-parent-hunter2/chats.service", "CODEX_THREAD_ID=thread-b")
-	registration, _ := json.Marshal(claudeRegistration{PID: 10, SessionID: "chat-a"})
+	registration, _ := json.Marshal(claudeRegistration{PID: 10, SessionID: "chat-a", PIDDomain: fixturePIDDomain, ProcStart: "1"})
 	write("sessions/10.json", string(registration))
 	for group, limits := range map[string][3]string{"user": {"max", "max", "0.00"}, "user/chats.service": {"4294967296", "4831838208", "45.00"}, "private-parent-hunter2/chats.service": {"2147483648", "2147483648", "15.00"}, "user/heavy.scope": {"1048576", "1048576", "99.00"}} {
 		write("cgroup/"+group+"/memory.high", limits[0]+"\n")
@@ -54,7 +77,7 @@ func TestSampleComputer(t *testing.T) {
 		write("cgroup/"+group+"/memory.events", "low 0\nhigh 7\nmax 2\noom 5\n")
 	}
 	write("cgroup/private-parent-hunter2/chats.service/memory.events", "high 10\nmax 1\n")
-	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), disk: root, sessions: filepath.Join(root, "sessions"), name: "WSL on desk"}
+	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), disk: root, sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain, name: "WSL on desk"}
 	got, err := s.read()
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +183,7 @@ func TestUnregisteredClaudeRootAndVisibleCgroupLimit(t *testing.T) {
 	}
 	write("proc/meminfo", "MemTotal: 1024000 kB\nMemAvailable: 512000 kB\n")
 	write("proc/pressure/memory", "full avg10=0 avg60=0 avg300=0 total=1\n")
-	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), disk: root, sessions: filepath.Join(root, "sessions"), name: "host"}
+	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), disk: root, sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain, name: "host"}
 	got, err := s.read()
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +251,7 @@ func TestProcessChatEnvironmentRefresh(t *testing.T) {
 	write("status", "Name:\tclaude\nPPid:\t1\nRssAnon:\t1024 kB\n")
 	write("stat", "10 (claude) S "+strings.Repeat("1 ", 40))
 	write("environ", "SECRET=hidden")
-	s := &computerSampler{proc: proc, cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	s := &computerSampler{proc: proc, cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
 	expect := func(kind, id string, observed bool) {
 		t.Helper()
 		got := s.scan()
@@ -303,7 +326,7 @@ func TestConflictingChatEnvironmentUsesRuntimeRootAndAncestry(t *testing.T) {
 			for _, name := range []string{"outer", "inner", "job"} {
 				write("cgroup/"+name+"/memory.max", "1048576\n")
 			}
-			s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+			s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
 			got := s.scan()
 			if len(got.groups) != 2 || !slices.Contains(got.groups, filepath.Join(root, "cgroup/inner")) ||
 				!slices.Contains(got.groups, filepath.Join(root, "cgroup/outer")) {
@@ -347,7 +370,7 @@ func TestRegisteredChatAncestryOverridesInheritedOtherChat(t *testing.T) {
 	}
 	register := func(pid int, id string) {
 		t.Helper()
-		raw, err := json.Marshal(claudeRegistration{PID: pid, SessionID: id})
+		raw, err := json.Marshal(claudeRegistration{PID: pid, SessionID: id, PIDDomain: fixturePIDDomain, ProcStart: "1"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -366,7 +389,7 @@ func TestRegisteredChatAncestryOverridesInheritedOtherChat(t *testing.T) {
 	for _, name := range []string{"outer", "first", "nested", "job"} {
 		write("cgroup/"+name+"/memory.max", "1048576\n")
 	}
-	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
 	got := s.scan()
 	want := map[string]computers.User{
 		"chat-a":   {Program: "claude", MemoryMB: 160, ChatKind: "claude", ChatID: "chat-a"},
@@ -411,16 +434,16 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 		write(fmt.Sprintf("proc/%d/environ", pid), env)
 		write(fmt.Sprintf("proc/%d/cgroup", pid), "0::/agent\n")
 	}
-	register := func(id string, updated int64) {
+	register := func(id string, updated int64, generation string) {
 		t.Helper()
-		raw, err := json.Marshal(claudeRegistration{PID: 10, SessionID: id, UpdatedAt: updated})
+		raw, err := json.Marshal(claudeRegistration{PID: 10, SessionID: id, UpdatedAt: updated, PIDDomain: fixturePIDDomain, ProcStart: generation})
 		if err != nil {
 			t.Fatal(err)
 		}
 		write("sessions/10.json", string(raw))
 	}
 	write("cgroup/agent/memory.max", "1048576\n")
-	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
 	expectScan := func(got processScan, want computers.User, group bool) {
 		t.Helper()
 		if len(got.users) != 1 || got.users[0] != want {
@@ -434,7 +457,7 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 		t.Helper()
 		expectScan(s.scan(), want, group)
 	}
-	register("chat-a", 1)
+	register("chat-a", 1, "100")
 	proc(10, "2.1.355", "100", "")
 	expect(computers.User{Program: "claude", MemoryMB: 1, ChatKind: "claude", ChatID: "chat-a"}, true)
 
@@ -443,7 +466,7 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	write("sessions/10.json", "{")
 	proc(10, "java", "101", "")
 	expect(computers.User{Program: "java", MemoryMB: 1}, false)
-	register("chat-a", 1)
+	register("chat-a", 1, "100")
 	expect(computers.User{Program: "java", MemoryMB: 1}, false)
 
 	// A failed directory listing must likewise not forget the old binding.
@@ -474,13 +497,13 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	// A genuine updated registration (including a resumed identical session)
 	// can bind a new generation again.
 	proc(10, "claude", "400", "")
-	register("chat-a", 2)
+	register("chat-a", 2, "400")
 	expect(computers.User{Program: "claude", MemoryMB: 1, ChatKind: "claude", ChatID: "chat-a"}, true)
 
 	// A brand-new sampler sees a legitimate registration, then that process
 	// exits and its PID is reused before the first process walk. No old cache
 	// is available: the registry snapshot itself must bind the old generation.
-	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
 	snapshot := s.registeredChats()
 	if snapshot[10].started != "400" {
 		t.Fatal("registration snapshot did not capture the old generation")
@@ -490,9 +513,33 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	expectScan(s.scanRegistered(snapshot), want, true)
 	expect(want, true)
 
+	// A fresh helper may start after the registered process exited. Neither
+	// a different runtime nor a different Claude may acquire the stale ID.
+	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
+	expect(want, true)
+	proc(10, "claude", "501", "CLAUDE_CODE_SESSION_ID=chat-fresh")
+	fresh := computers.User{Program: "claude", MemoryMB: 1, ChatKind: "claude", ChatID: "chat-fresh"}
+	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
+	expect(fresh, true)
+	// Registry-only proof is invalid in another PID namespace or when missing
+	// generation metadata, even with an apparently matching PID.
+	for _, r := range []claudeRegistration{
+		{PID: 10, SessionID: "foreign", PIDDomain: fixturePIDDomain + "other", ProcStart: "501"},
+		{PID: 10, SessionID: "legacy"},
+		{PID: 10, SessionID: "missing-start", PIDDomain: fixturePIDDomain},
+	} {
+		raw, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("sessions/10.json", string(raw))
+		expect(fresh, true)
+	}
+	register("chat-a", 2, "400")
+
 	// A registration captured with no process must likewise not attach to a
 	// newly appearing PID, either in this snapshot or in later scans.
-	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	s = &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions"), pidDomain: fixturePIDDomain}
 	if err := os.RemoveAll(filepath.Join(root, "proc", "10")); err != nil {
 		t.Fatal(err)
 	}

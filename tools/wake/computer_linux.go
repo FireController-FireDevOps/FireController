@@ -26,6 +26,7 @@ import (
 // WSL, not Windows. All projects share it, so more projects cost no more reads.
 type computerSampler struct {
 	proc, cgroup, disk, sessions, name string
+	pidDomain                          string
 
 	mu     sync.Mutex
 	taken  time.Time
@@ -57,9 +58,10 @@ type processChat struct {
 // registeredChat tracks only a registry identity and the proc start generation
 // first observed with it. An unchanged stale entry must not attach to a reused PID.
 type registrationIdentity struct {
-	pid       int
-	sessionID string
-	updatedAt int64
+	pid                  int
+	sessionID            string
+	updatedAt            int64
+	pidDomain, procStart string
 }
 
 type registeredChat struct {
@@ -77,7 +79,7 @@ func sampleComputer(host string) computerSource {
 	if release, _ := os.ReadFile("/proc/sys/kernel/osrelease"); bytes.Contains(bytes.ToLower(release), []byte("microsoft")) {
 		name = "WSL on " + host
 	}
-	shared, _ := computerSamplers.LoadOrStore(host, &computerSampler{proc: "/proc", cgroup: "/sys/fs/cgroup", disk: home, sessions: claudeSessionsDir(), name: name})
+	shared, _ := computerSamplers.LoadOrStore(host, &computerSampler{proc: "/proc", cgroup: "/sys/fs/cgroup", disk: home, sessions: claudeSessionsDir(), name: name, pidDomain: linuxPIDDomain("/etc/machine-id", "/proc/self/ns/pid")})
 	return shared.(*computerSampler)
 }
 
@@ -296,15 +298,30 @@ func (s *computerSampler) registeredChats() map[int]registeredChat {
 			}
 			continue
 		}
-		identity := registrationIdentity{pid: r.PID, sessionID: r.SessionID, updatedAt: r.UpdatedAt}
+		// A PID alone is not a registry identity: it may already refer to
+		// a different process before this helper's first observation.
+		// Claude's Linux registry publishes the process start ticks and the
+		// machine/PID-namespace domain that gives those ticks and PID meaning.
+		// Older or foreign registrations may still have an environment-based
+		// attribution, but cannot establish a registered root.
+		if s.pidDomain == "" || r.PIDDomain != s.pidDomain || r.ProcStart == "" {
+			continue
+		}
+		identity := registrationIdentity{pid: r.PID, sessionID: r.SessionID, updatedAt: r.UpdatedAt, pidDomain: r.PIDDomain, procStart: r.ProcStart}
 		registration, ok := bindings[identity]
 		if !ok {
 			// Bind now, not after the process walk may observe a reused PID.
 			stat, _ := os.ReadFile(filepath.Join(s.proc, strconv.Itoa(r.PID), "stat"))
-			registration = registeredChat{registrationIdentity: identity, started: startTime(stat)}
+			registration = registeredChat{registrationIdentity: identity}
+			if started := startTime(stat); started == r.ProcStart {
+				registration.started = started
+			}
 			bindings[identity] = registration
 		}
 		observed[name] = registration
+		if registration.started == "" {
+			continue
+		}
 		// Prefer the newest currently readable registration for this PID.
 		if previous, ok := chats[r.PID]; !ok || r.UpdatedAt > previous.updatedAt {
 			chats[r.PID] = registration
@@ -570,6 +587,24 @@ func fullStall(path, period string) (float64, bool) {
 	return 0, false
 }
 
+// linuxPIDDomain mirrors the producer's local Linux PID domain. Keep it
+// entirely local: it is a namespace fence, not report or chat metadata.
+func linuxPIDDomain(machineIDFile, pidNamespacePath string) string {
+	machineID, err := os.ReadFile(machineIDFile)
+	if err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(string(machineID))
+	if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		return ""
+	}
+	namespace, err := os.Readlink(pidNamespacePath)
+	if err != nil || !strings.HasPrefix(namespace, "pid:[") || !strings.HasSuffix(namespace, "]") {
+		return ""
+	}
+	return "linux:" + id + ":" + namespace
+}
+
 func claudeSessionsDir() string {
 	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
 		return filepath.Join(dir, "sessions")
@@ -580,6 +615,8 @@ func claudeSessionsDir() string {
 
 type claudeRegistration struct {
 	PID                 int    `json:"pid"`
+	PIDDomain           string `json:"pidDomain"`
+	ProcStart           string `json:"procStart"`
 	SessionID           string `json:"sessionId"`
 	Name                string `json:"name"`
 	MessagingSocketPath string `json:"messagingSocketPath"`
