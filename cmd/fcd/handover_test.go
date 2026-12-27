@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -52,6 +55,42 @@ func TestHandoverGateReportsReadyOnlyAfterPreflightAndHoldsRequests(t *testing.T
 	slow.ServeHTTP(recorder, httptest.NewRequest("GET", "/api/v1/instance", nil))
 	if recorder.Code != 503 || recorder.Header().Get("Retry-After") != "1" {
 		t.Fatal("expired hold was not a retryable 503", recorder.Code, recorder.Header())
+	}
+}
+
+// The held request never reaches an application handler, so the server must
+// deliver the retryable response without waiting for the rest of its upload.
+func TestHandoverExpiredHoldRespondsBeforeIncompleteUpload(t *testing.T) {
+	gate := newHandoverGate(30 * time.Millisecond)
+	gate.budget = 200 * time.Millisecond
+	server := httptest.NewUnstartedServer(nil)
+	server.Config = newHandoverServer(t.Context(), gate)
+	server.Start()
+	defer server.Close()
+
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the upload open: no EOF, no remaining body, and no expectation
+	// header that would let net/http skip its ordinary request-body drain.
+	if _, err := io.WriteString(conn, "POST /held HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\n\r\nx"); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodPost})
+	if err != nil {
+		t.Fatal("expired hold lost its response to an incomplete upload:", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusServiceUnavailable ||
+		response.Header.Get("Retry-After") != "1" || !response.Close ||
+		!strings.Contains(string(body), "service_starting") {
+		t.Fatalf("expected complete retryable response and closed connection, got %d %v %q (%v)", response.StatusCode, response.Header, body, err)
 	}
 }
 
