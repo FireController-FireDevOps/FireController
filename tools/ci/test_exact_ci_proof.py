@@ -1,4 +1,6 @@
+from contextlib import redirect_stderr, redirect_stdout
 import copy
+from io import StringIO
 import importlib
 import json
 from pathlib import Path
@@ -188,6 +190,12 @@ class ExactCIProofTests(unittest.TestCase):
         self.jobs.append({**self.job("Packaged qualification"), "id": 400, "name": "Container runtime"})
         self.assertEqual(self.evaluate(), (True, True))
 
+    def assert_no_proof_output(self, diagnostic=""):
+        with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            proof.main()
+        self.assertEqual(out.getvalue(), "heavy=false\nmacos=false\n")
+        self.assertEqual(err.getvalue(), diagnostic)
+
     def test_cli_fails_closed_on_malformed_truncated_and_unavailable_provider_evidence(self):
         self.event_file.write_text(json.dumps(self.event), encoding="utf-8")
         errors = [
@@ -197,19 +205,12 @@ class ExactCIProofTests(unittest.TestCase):
         ]
         for result, name in errors:
             with self.subTest(result=result), patch.dict(proof.os.environ, self.env, clear=True):
-                with patch.object(proof.subprocess, "run") as process, patch("builtins.print") as output:
+                with patch.object(proof.subprocess, "run") as process:
                     if isinstance(result, Exception):
                         process.side_effect = result
                     else:
                         process.return_value = subprocess.CompletedProcess([], 0, json.dumps(result).encode())
-                    proof.main()
-                self.assertEqual([call.args for call in output.call_args_list], [
-                    (f"Exact CI proof lookup failed: {name}; running normal checks.",),
-                    ("heavy=false",), ("macos=false",),
-                ])
-                self.assertEqual(output.call_args_list[0].kwargs, {"file": proof.sys.stderr})
-                self.assertEqual(output.call_args_list[1].kwargs, {})
-                self.assertEqual(output.call_args_list[2].kwargs, {})
+                    self.assert_no_proof_output(f"Exact CI proof lookup failed: {name}; running normal checks.\n")
                 self.assertEqual(process.call_args.args[0], ["gh", "api", "--method", "GET", RUNS])
 
     def test_cli_exact_comparison_mismatch_silently_returns_no_proof(self):
@@ -218,20 +219,14 @@ class ExactCIProofTests(unittest.TestCase):
         payload = json.dumps(complete("workflow_runs", [mismatch])).encode()
         with patch.dict(proof.os.environ, self.env, clear=True):
             with patch.object(proof.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, payload)):
-                with patch("builtins.print") as output:
-                    proof.main()
-        self.assertEqual([call.args for call in output.call_args_list], [("heavy=false",), ("macos=false",)])
-        self.assertTrue(all(not call.kwargs for call in output.call_args_list))
+                self.assert_no_proof_output()
 
     def test_cli_empty_run_inventory_silently_returns_no_proof(self):
         self.event_file.write_text(json.dumps(self.event), encoding="utf-8")
         payload = json.dumps(complete("workflow_runs", [])).encode()
         with patch.dict(proof.os.environ, self.env, clear=True):
             with patch.object(proof.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, payload)):
-                with patch("builtins.print") as output:
-                    proof.main()
-        self.assertEqual([call.args for call in output.call_args_list], [("heavy=false",), ("macos=false",)])
-        self.assertTrue(all(not call.kwargs for call in output.call_args_list))
+                self.assert_no_proof_output()
 
 
 if __name__ == "__main__":

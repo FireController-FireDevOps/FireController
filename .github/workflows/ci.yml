@@ -161,7 +161,13 @@ jobs:
           cache: false
       - name: Vet all Go packages
         run: make vet
-      - run: make workflow-check ci-selection-check fmt-check docs-check browser-check browser-build
+      - id: selection
+        run: make workflow-check ci-selection-check fmt-check docs-check browser-check browser-build
+      - name: Require completed Python suites even if Make skipped a recipe
+        shell: bash
+        env:
+          PYTHON_TESTS: ${{ steps.selection.outputs.python_tests }}
+        run: test "$PYTHON_TESTS" = passed
       - name: Verify ordinary search runtime budget and generated browser embeds
         env:
           FC_REQUIRE_BROWSER_BUILD: "1"
@@ -224,7 +230,9 @@ jobs:
         if: ${{ success() && needs.changes.outputs.race_packages == '' }}
         env:
           SHARD: ${{ matrix.shard }}
-        run: cat "$RUNNER_TEMP"/go-test-durations/*.json > "$RUNNER_TEMP/shard-$SHARD.json"
+        run: |
+          target="$RUNNER_TEMP/shard-$SHARD.json"
+          cat "$RUNNER_TEMP"/go-test-durations/*.json > "$target.tmp" && mv "$target.tmp" "$target"
         continue-on-error: true
       - name: Upload race timings
         if: ${{ success() && needs.changes.outputs.race_packages == '' }}

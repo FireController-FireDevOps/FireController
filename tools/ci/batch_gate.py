@@ -165,8 +165,14 @@ def main(argv):
     # or options can substitute recipes or suppress their failures even if
     # the caller did not request an explicit dry run or ignore-errors mode.
     env = checkout_env()
-    for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+    # Keep worker and scratch-space settings, but take coverage and deadlines
+    # from the checked-out Makefile, including its branch-specific race base.
+    for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS",
+                 "RACE_BASE", "PREDEPLOY_SLOW_SECONDS", "GO_TEST_PACKAGES", "GO_TEST_RUN",
+                 "GO_TEST_SHARDS", "GO_TEST_SHARD", "GO_TEST_TIMEOUT"):
         env.pop(name, None)
+    # -short and -skip can suppress the budget proof, even via go env -w.
+    env.update(GOFLAGS="", GOENV="off")
     for target in LOCAL_TARGETS if argv else ():
         code = subprocess.run([env.get("MAKE", "make"), target], env=env).returncode
         if code:

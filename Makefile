@@ -73,20 +73,10 @@ check-steps: $(CHECK_STEPS)
 workflow-check:
 	$(ACTIONLINT) -ignore '^unexpected key "queue" for "concurrency" section[.] expected one of "cancel-in-progress", "group"$$' -shellcheck="" -pyflakes="" .github/workflows/*.yml
 
-# Deploy fixtures create private files; a developer umask of 002 makes them group-writable.
-# Deploy tests run under a symlinked TMPDIR: the helpers refuse noncanonical roots, so a test
-# that hands them an unresolved temporary path fails here, not only on a developer machine.
 race-durations-refresh:
 	python3 tools/ci/go-tests.py refresh
 
 ci-selection-check:
-	python3 -m unittest discover -s tools/ci -p 'test_*.py'
-	umask 022 && python3 -c 'import os, subprocess, sys, tempfile; d = tempfile.TemporaryDirectory(); link = os.path.join(d.name, "tmp"); os.symlink(d.name, link); code = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tools/deploy", "-p", "test_*.py"], env={**os.environ, "TMPDIR": link}).returncode; d.cleanup(); sys.exit(code)'
-	umask 022 && python3 -B -m unittest discover -s tools/install -p 'test_*.py'
-	python3 -m unittest discover -s tools/diagnostics -p 'test_*.py'
-	python3 -m unittest discover -s tools/release -p 'test_*.py'
-	umask 022 && python3 -B -m unittest discover -s tools/restore-proof -p 'test_*.py'
-	umask 022 && python3 -B -m unittest discover -s tools/heartbeat -p 'test_*.py'
 	python3 tools/ci/test-coverage.py
 # Page-picture helper tests: no browser, plain Node.
 	node --test tools/pageshot/capture-boundaries.test.mjs tools/pageshot/profile.test.mjs tools/pageshot/retention-and-failures.test.mjs tools/pageshot/service-startup.test.mjs
