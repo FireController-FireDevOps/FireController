@@ -198,11 +198,12 @@ function accessLevel(permissions: string[]): string {
 }
 
 // Your own row has no access control: lowering it could lock you out of these panels.
-function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
+export function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
   const { session, key } = useWorkspace();
   const client = useQueryClient();
   const current = accessLevel(item.permissions);
-  const [editing, setEditing] = useState(false);
+  // A list refresh can change the grant while this edit is open. Keep its original precondition.
+  const [original, setOriginal] = useState<string[]>();
   const [draftLevel, setLevel] = useState(current);
   const [draftWorker, setActsAs] = useState('');
   const action = useBrowserAction<
@@ -221,22 +222,20 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
         signal,
       ),
     async () => {
-      setEditing(false);
+      setOriginal(undefined);
       await client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
     },
   );
   const retained = action.retained?.input;
   const level = retained ? accessLevel(retained.permissions) : draftLevel;
   const actsAs = retained?.actsAs ?? draftWorker;
-  // A read-only login names no worker; giving it write means choosing one.
-  const choosing =
-    item.kind === 'personal' && accessLevel(retained?.expected ?? item.permissions) === 'read' && level === 'write';
+  const expected = retained?.expected ?? original;
   const stale = credentialAccessChanged(action.error);
   useEffect(() => {
     // Someone else changed this grant first: show its current access.
     if (stale) void client.invalidateQueries({ queryKey: [...key, 'project-credentials'] });
   }, [stale, client, key]);
-  if (!editing && !action.locked)
+  if (!expected)
     return (
       <button
         type="button"
@@ -244,12 +243,14 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
           action.clearNotice();
           setLevel(current);
           setActsAs('');
-          setEditing(true);
+          setOriginal([...item.permissions]);
         }}
       >
         Change access
       </button>
     );
+  // A read-only login names no worker; giving it write means choosing one.
+  const choosing = item.kind === 'personal' && accessLevel(expected) === 'read' && level === 'write';
   const chosen = accessLevels.find((option) => option.value === level) ?? accessLevels[0];
   return (
     <form
@@ -257,7 +258,7 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
       onSubmit={(event) => {
         event.preventDefault();
         void action.run({
-          expected: item.permissions,
+          expected,
           permissions: [...chosen.permissions],
           actsAs: choosing ? actsAs : '',
           actor: session.worker?.id ?? '',
@@ -281,7 +282,7 @@ function CredentialAccessEditor({ item }: { item: ProjectCredential }) {
       <button type="submit" disabled={action.busy || (!action.locked && (level === current || (choosing && !actsAs)))}>
         {action.busy ? 'Saving…' : action.locked ? 'Retry save' : 'Save'}
       </button>
-      <button type="button" disabled={action.locked} onClick={() => setEditing(false)}>
+      <button type="button" disabled={action.locked} onClick={() => setOriginal(undefined)}>
         Cancel
       </button>
       <ActionNotice error={action.error} done={action.done}>
