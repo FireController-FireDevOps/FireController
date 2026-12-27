@@ -76,9 +76,10 @@ Project is the single overview tab: current working entries when authenticated, 
 2. How far along it is: one card for each area of the project, with one block for each of its parts.
 3. The big pieces of work, with their steps and what comes next.
 4. What changed lately, then what is being worked on: the five active jobs that moved most recently and the first five open PRs in queue order.
-5. When the goals and pieces were last updated, and the project's links.
+5. Any other current entries without a placement, when signed in.
+6. When the goals and pieces were last updated, and the project's links.
 
-People write 1 to 3 as [placed entries](project-map.md#top-of-the-project-page), a few times a month. All the numbers and part 4 come from existing records, so nobody writes them. Any part without content is left out. The banner leaves out the next PR to merge here. Entries without a placement follow below, and older and archived ones open from the catalogue at the bottom. A project without placed entries shows its other entries first, then part 4.
+People write 1 to 3 as [placed entries](project-map.md#top-of-the-project-page), a few times a month. All the numbers and part 4 come from existing records, so nobody writes them. Any part without content is left out. The banner leaves out the next PR to merge here. Only the signed-in catalogue and archive follow the closing text and links. A project without placed entries shows its other entries first, then part 4.
 
 `project-landing.tsx` draws parts 1 to 3 from one read of `map/overview`. Its colours come from the project's accent. Operational worker lanes and the full review queue belong on Delivery. Public review rows reuse the shared presentation components with only approved public fields. The [shared experience](shared-project-experience.md#one-browser-experience) owns audience selection and publication boundaries.
 

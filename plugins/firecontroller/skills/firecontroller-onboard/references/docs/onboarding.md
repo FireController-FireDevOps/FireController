@@ -6,7 +6,7 @@
 
 The project must be a repository that already exists on GitHub, because FireController checks it there. A public one needs no GitHub login. For a private one, start `fcd` with `--github-token-file PATH`, a private file holding a GitHub token that can read it.
 
-With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/a1f243c4edb71fd3d739fddeb98bf57a0b853794/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
+With [`fcd` running](https://github.com/FireController-FireDevOps/FireController/blob/4fb315dadf611aa0bcef714ee48a5a7fb6b9297b/README.md#run-it-from-source), open a new terminal in the FireController checkout. Fill in the `instance_id` that `fcd` printed when it started, and your repository:
 
 ```sh
 umask 077
@@ -77,8 +77,9 @@ Let a user ask their AI to add FireController to an existing project and receive
 3. Select project display name and appearance, worker names/roles, and preferred CLI/native-tool integration. Create private per-agent profiles and any distinct launchers through the supported application commands. The [client contract](agent-client.md) prevents shared mutable actor context. Check that the project's own instructions answer [what the guides leave to it](../../SKILL.md#check-the-projects-own-rules).
 4. Ask what history should be imported before broad provider collection: date range or PR range, open work only versus selected completed history, review captures if available, and approved repository documents or existing controller exports. Explain expected provider scope and the distinction between public and private source material.
 5. Discover candidate project-map tracks, phases, return points, current jobs, and history from those selected sources. Mark AI-inferred structure as a proposal, with source pointers and confidence/uncertainty; do not present an inferred milestone or historical completion as a verified fact.
-6. Preview the normalized import, conflicts, public fields, source provenance, missing evidence, and proposed map. Let the user adjust scope and approve the concrete import when required by their onboarding request. An explicit approved plan may be applied without asking again for each row.
-7. Apply idempotently through the same authenticated APIs as ordinary clients. Verify project isolation, profile resolution, one job round trip, message delivery, and retained source attribution. Return the useful commands, current assignment pointers, and any unfinished import work.
+6. Prepare review history privately. Use a single [review observation](review-import.md#selected-sources-and-destination) to replace the whole review workspace from one producer only if the complete preview and apply requests each fit 256 KiB. For larger, mixed or partial histories, use [additive transfer](review-import.md#additive-mixed-producer-transfer). Group records by original `source`, preserve IDs and split batches to fit the transfer limits including the apply wrapper.
+7. Preview the normalized import, conflicts, public fields, source provenance, missing evidence, and proposed map. Let the user adjust scope and approve the concrete import when required by their onboarding request. An explicit approved plan may be applied without asking again for each row.
+8. Apply idempotently through the same authenticated APIs as ordinary clients. Preview each transfer batch at the current revision and apply it with its own key before preparing the next batch. Verify project isolation, profile resolution, one job round trip, message delivery, and retained source attribution. Return the useful commands, current assignment pointers, and any unfinished import work.
 
 Onboarding should use a few meaningful questions, not a long setup checklist or repeated permissions for routine reversible steps already authorized. A read-only preview never grants permission to publish private history. Default imported data remains private; enabling public status requires an explicit visibility choice.
 
@@ -100,7 +101,7 @@ These steps are optional and separate from registration. Each owner document has
 
   Run `python3 tools/release/package-clients.py bin PLATFORM OUTPUT_DIR FULL_REVISION` with the actual build target, for example `windows-amd64` or `linux-amd64`.
 
-- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/a1f243c4edb71fd3d739fddeb98bf57a0b853794/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
+- **Wake-ups.** On Linux or WSL, run the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/4fb315dadf611aa0bcef714ee48a5a7fb6b9297b/tools/wake/README.md) (`tools/wake/install.sh`) where agent chats live, so a new message or a ready job wakes the agent's chat; follow its README for profile placement and per-host settings. [Worker wake-ups](worker-wake.md) owns the rules.
 - **Hosted agents.** Use [remote MCP](remote-mcp.md) instead of a local profile. Claude.ai uses a private static connector token through its Request headers configuration with No sign-in selected. ChatGPT and Codex custom MCP plugins use the [OAuth sign-in](remote-mcp.md#oauth-sign-in) flow.
 - **Health notifications.** An operator can have instance problems pushed to a phone; see [instance health](instance-health.md).
 

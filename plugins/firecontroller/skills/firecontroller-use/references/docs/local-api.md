@@ -52,6 +52,8 @@ Every session response names its sign-in in an `X-FC-Browser-Login` header: an o
 
 ### Mutation keys and retries
 
+When a read also records a receipt, the service checks access again inside the write transaction. A request that required project management access still needs that access when the receipt is recorded.
+
 Every mutation requires one `Idempotency-Key` of at most 128 bytes. Retain the same key, normalized request and worker attribution when retrying an uncertain outcome. Exact replay returns the original receipt after checking current access; it does not report current resource state. Changed request or worker under that key conflicts. A new key creates a new mutation and enforces the current revision where required. Revoked credentials cannot replay old receipts. Replay also requires a daemon that accepts the original request contract and can read its retained receipt namespace; a validation or compatibility refusal after rollback does not establish the earlier write outcome.
 
 Receipt keys include their originating instance. The default receipt retention is 30 days from creation (not the last replay). Once a retention pass removes a receipt, reusing its key is a new request, subject to current authorization and revision checks. Before retrying an uncertain request beyond the horizon, verify whether its effect already happened; do not assume the service will deduplicate it.
@@ -129,7 +131,7 @@ Controller notifications are one-way root reports with optional wire `origin_kin
 | `POST /messages` | `{recipient_worker_id, body, reply_to_message_id?, kind?}`. Returns the compact `{id, conversation_id, outcome}` receipt; a `role:NAME` or `job:JOB_ID` address also returns the resolved `recipient_worker_id`. It adds `worker_notice` for a request with `X-FC-Worker-Notice: 1` when the recipient [is paused or cannot be woken](worker-pause.md#what-senders-are-told). |
 | `GET /inbox/{worker_id}` | Compact previews and seen/ack state; optional `unread=true` and `unacknowledged=true` filters; `newest=true` selects newest-first insertion order. `from=workers` or `from=controller` and `kind=question` or `kind=report` narrow it, and `handled=true` selects what no longer waits. Preserve filters/order with the cursor. |
 | `GET /worker-inboxes` | Every worker with its name, roles, active jobs and what waits for it: `questions`, `messages` and FireController's own `notices`, in the order the website lists them. A message waits under the same rule as `unacknowledged=true`. `people_id` is the sender of messages people write on the website. |
-| `GET /conversations/{conversation_id}` | Explicit chronological full-body page with root/reply identities. |
+| `GET /conversations/{conversation_id}` | Chronological full messages with root and reply IDs. Pages can stop before `limit` to fit 4 MiB of encoded JSON. Follow `cursor` when `has_more` is true. Only reports on the returned page can be marked seen. |
 | `POST /messages/{message_id}/seen` | Strict `{}` body. The recipient marks seen. Worker reports then leave the pending inbox. |
 | `GET /messages/{message_id}` | One full message in the bound project. |
 | `POST /messages/{message_id}/ack` | `{}` acknowledges a report and marks it seen. `{close_reason}` closes a question as obsolete and returns outcome `closed`. |

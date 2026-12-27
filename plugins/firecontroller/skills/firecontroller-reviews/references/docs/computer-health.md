@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/a1f243c4edb71fd3d739fddeb98bf57a0b853794/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/4fb315dadf611aa0bcef714ee48a5a7fb6b9297b/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
 
 Stall counts:
 
@@ -33,7 +33,9 @@ Stall counts:
 | Gone quiet (`quiet`) | No reading for 5 minutes, found by the next [health check](instance-health.md#detectors). Time in which FireController itself was down does not count |
 | Off (`off`) | The helper said it was stopping, such as at a normal shutdown. Nobody is alerted |
 
-How often a group met its limit is shown as an explanation only: without stall it is harmless.
+The memory graph uses Linux’s estimate of how much memory is available (`MemAvailable`). This includes memory Linux expects to reclaim from cached files. Each group’s bar shows its full charge (`memory.current`), including cached files, against the lower of its `memory.high` and `memory.max` limits. A group can therefore look almost full while the graph still shows plenty free. A parent group also includes its children, so adding the bars would count some memory twice.
+
+The list shows nonzero stalls, including those below 1%, and how often each group met its limit since the last reading. Meeting the limit alone does not trigger an alert. Stall still counts under the rules above, even if the computer as a whole has memory free.
 
 ## What FireController does
 

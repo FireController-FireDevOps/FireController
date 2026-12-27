@@ -81,6 +81,8 @@ Project read permission allows discovery, effective values and history. A projec
 
 A write returns `{key,scope,revision,outcome}` with `updated` or `unchanged`. Revision zero means the scope has no history. Reset restores inheritance and retains the resulting scope revision. A stale write returns `409 setting_revision_conflict` with `current_revision`. Retry uncertain writes with the original request, project, worker and key.
 
+The browser keeps the project revision from the first edit of a setting. Even if the page receives a newer value while you edit, saving or resetting that draft still checks the original revision. After a conflict, **Reload current value** discards the draft so you can edit the latest value.
+
 CLI commands are `fc settings list`, `get KEY`, `set KEY VALUE`, `reset KEY` and `history KEY`. For writes and history, pass `--project` to select the bound project scope. Writes require `--expect-revision N --key IDEMPOTENCY_KEY`. MCP provides `setting_list`, `setting_read`, `setting_set`, `setting_reset` and `setting_history`. MCP history and writes take an explicit scope; `setting_read`, `setting_set` and `setting_reset` accept `target_project`.
 
 ## Storage and restore

@@ -19,6 +19,8 @@ For CI, use one background `fc reviews ci-wait` when you have a shell, rather th
 
 A PR is not done while its own findings are undecided or accepted without a fix, or findings routed to it from other PRs are open; a finalized review does not mean its fixes are in. `ci-wait` / `wait_for_ci` and single-PR `reviews watch` / `wait_for_reviews` report them as `own_undecided_findings`, `own_pending_fixes` and `incoming_routes_pending`, each with a matching `_action` line. They also report `hosted_review_running`: hold pushes, retargets and restacks on that PR until the review ends, unless they can't wait. If you do push, FireController asks for the lost review again by itself, within the usual limits.
 
+For a `review_run_` handle in a wait, use `reviews subagent-read` / `review_subagent_read` and `reviews subagent-update` / `review_subagent_update`. Open subagent findings on any head hold the merge and remind the PR owner. They do not affect CodeRabbit rounds or taper.
+
 Check them after every fix push and before reporting a round as done, and check that the next allowed round is queued or that you know why not.
 
 How to decide a finding:
