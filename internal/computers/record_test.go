@@ -777,3 +777,69 @@ func TestElapsedQuietGapSuppressesPressureWithoutMonitorScan(t *testing.T) {
 		t.Fatal("renewed worse pressure lost original finish identity or late hold answer", r)
 	}
 }
+
+func TestFinishOrderSuppressedWhenBiggestUserChanges(t *testing.T) {
+	for _, quiet := range []bool{false, true} {
+		for _, unclaimed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("quiet=%t/unclaimed=%t", quiet, unclaimed), func(t *testing.T) {
+				var r Record
+				worse := reading(50, 300)
+				step(t, &r, 0, worse, true)
+				var finish, hold Ask
+				for _, ask := range r.Pending {
+					if ask.ChatID == team[0].Target {
+						finish = ask
+					} else {
+						hold = ask
+					}
+				}
+				if finish.ID == "" || hold.ID == "" {
+					t.Fatal(r.Pending)
+				}
+				changed := reading(50, 300)
+				if unclaimed {
+					changed.Reading.Users[0].ChatID, changed.Reading.Users[0].ChatKind = "", ""
+				} else {
+					changed.Reading.Users[0].ChatID, changed.Reading.Users[0].ChatKind = team[1].Target, team[1].Kind
+				}
+				if quiet {
+					r.GoQuiet(start.Add(5 * time.Minute))
+				}
+				notices := step(t, &r, 6, changed, true)
+				if quiet {
+					want(t, notices, "is back")
+				} else {
+					silent(t, notices)
+				}
+				if len(r.Pending) != 1 || r.Pending[0] != hold ||
+					len(r.Episode.Suppressed) != 1 || r.Episode.Suppressed[0] != finish ||
+					r.Episode.Finish.WorkerID != team[0].WorkerID {
+					t.Fatal("stale or replacement finish order after quiet", r)
+				}
+				// Restoring the original biggest chat can resume its original
+				// order; a subsequent change must suppress even the pending one.
+				worse.Answers = []Answer{{ID: hold.ID, Told: true}}
+				silent(t, step(t, &r, 7, worse, true))
+				if len(r.Pending) != 1 || r.Pending[0] != finish || len(r.Episode.Suppressed) != 0 {
+					t.Fatal("original finish was not restored", r)
+				}
+				silent(t, step(t, &r, 8, changed, true))
+				if len(r.Pending) != 0 || len(r.Episode.Suppressed) != 1 || r.Episode.Suppressed[0] != finish {
+					t.Fatal("pending obsolete finish was not withheld", r)
+				}
+				changed.Answers = []Answer{{ID: finish.ID, Told: true}}
+				silent(t, step(t, &r, 9, changed, true))
+				if len(r.Pending) != 0 || len(r.Episode.Suppressed) != 0 || r.Episode.Told != 2 {
+					t.Fatal("late original answer was not reconciled", r)
+				}
+				silent(t, step(t, &r, 10, reading(0, 5000), true))
+				notices = step(t, &r, 13, reading(0, 5000), true)
+				if len(notices) != 2 || notices[0].WorkerID != team[0].WorkerID || r.Episode != nil ||
+					len(r.Pending) != 1 || r.Pending[0].ChatID != team[1].Target ||
+					!strings.Contains(r.Pending[0].Text, "recovered") {
+					t.Fatal("original finish recipient or remaining hold recovery lost", notices, r)
+				}
+			})
+		}
+	}
+}
