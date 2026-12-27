@@ -10,8 +10,6 @@ The current weights come from the twelve successful race jobs in [main CI run 49
 
 The local batch gate starts each top-level Make target without inherited Make options, extra makefiles or a narrower `GO_TEST_PACKAGES` selection. For a hosted rerun, the gate can carry earlier successful jobs forward only when the history accounts for every attempt. The current attempt must pass `validate`.
 
-Python test coverage checks use the same module filename restrictions as `unittest` discovery. A command behind the source-failure wrapper counts only when Python runs that script directly.
-
 ## Go race scope
 
 Protected branch pushes and pull requests into `main` or `develop` run full qualification. Pushes to `claude/batch-test-*` also receive full qualification of their exact release candidate; this workflow does not publish artifacts for deployment. Same-repository pull requests behind the front, with an unprotected base, use light CI and do not delegate proof to a deepest descendant. Forks still use full mode.
@@ -49,6 +47,15 @@ Concurrent local verification runs can starve deadline-bound tests. The heavy lo
 `make test-changed` calls Go directly without the machine lock or process-group supervision. Schedule it separately from heavy checks.
 
 The machine lock, supervised Go runner modes and source-failure wrapper start owned commands in their own process groups. One owner observes the leader without reaping it, including during the readiness handshake. On failure or cancellation it stops the group before reaping. After a normal exit it stops remaining children before returning the leader’s status. Nested jobs stay in their existing owner’s group.
+
+## Python suite coverage
+
+`make ci-selection-check` runs `test-coverage.py` once. Each directory in
+`SUITES` runs in a fresh interpreter. Deployment tests keep the symlinked
+temporary directory. A successful run must account for every tracked
+`test_*.py` by a test started from that file or a reason in
+`test-coverage-skips.txt`. Remove obsolete skips. The workflow checks the
+step output separately so a skipped Make recipe cannot count as a pass.
 
 ## Optional pre-push format check
 

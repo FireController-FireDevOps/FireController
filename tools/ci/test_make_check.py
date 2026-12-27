@@ -181,8 +181,14 @@ class MakeCheckTest(unittest.TestCase):
             "with Path('calls').open('a') as calls:\n"
             "    calls.write('go-tests ' + ' '.join(sys.argv[1:3]) + '\\n')\n"
         )
-        (self.root / "tools/ci/test-coverage.py").write_text(
+        # Exercise the real suite runner so a missing directory or broken
+        # discovery is visible even when the Make command stays unchanged.
+        script = self.root / "tools/ci/test-coverage.py"
+        shutil.copyfile(Path(__file__).with_name("test-coverage.py"), script.with_name("suite.py"))
+        script.write_text(
+            "import subprocess, sys\n"
             "from pathlib import Path\n"
+            "subprocess.run([sys.executable, 'tools/ci/suite.py'], check=True)\n"
             "with Path('calls').open('a') as calls:\n"
             "    calls.write('coverage-selection\\n')\n"
         )
@@ -206,6 +212,9 @@ class MakeCheckTest(unittest.TestCase):
                 + "        with Path('calls').open('a') as calls:\n"
                 f"            calls.write({(marker + chr(10))!r})\n"
             )
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        for command in (["init", "-q"], ["add", "tools"]):
+            subprocess.run(["git", *command], cwd=self.root, check=True, env=git_env)
         for name in ("go", "gofmt", "actionlint", "npm", "node"):
             command = self.root / name
             script = f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> calls\n'
