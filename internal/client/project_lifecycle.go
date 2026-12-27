@@ -218,7 +218,12 @@ func (c *Client) FollowProjectRepository(ctx context.Context, key, repository st
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("repository"), key, map[string]string{"repository": repository}, http.StatusOK, &v); err != nil {
 		return v, err
 	}
-	if v.ID != c.identity.ProjectID || !repositoryPattern.MatchString(v.Repository) || v.Outcome != "updated" && v.Outcome != "unchanged" {
+	if !repositoryPattern.MatchString(v.Repository) || !repositoryPattern.MatchString(v.PreviousRepository) ||
+		(v.Outcome != "updated" && v.Outcome != "unchanged") || (v.Outcome == "unchanged") != (v.Repository == v.PreviousRepository) {
+		return ProjectRepositoryReceipt{}, unknownMutation("invalid_response", "The repository receipt was invalid; retain the key.", 200)
+	}
+	matches, err := c.matchesProjectReceipt(ctx, v.ID)
+	if err != nil || !matches {
 		return ProjectRepositoryReceipt{}, unknownMutation("invalid_response", "The repository receipt was invalid; retain the key.", 200)
 	}
 	return v, nil

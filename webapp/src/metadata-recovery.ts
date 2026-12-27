@@ -1,9 +1,10 @@
-import type { Api } from './api';
+import { ApiError, type Api } from './api';
 import type {
   Presentation,
   PresentationSnapshot,
   ProjectMetadataEvent,
   ProjectMetadataPage,
+  Project,
   LiveStatus,
 } from './types';
 import { CoalescedRefresh } from './live-refresh';
@@ -14,6 +15,7 @@ type MetadataOwner = {
   current(): boolean;
   retry: boolean;
   appearance(value: Presentation): void;
+  refreshProject?(signal: AbortSignal, current: () => boolean): Promise<void>;
   refresh(page: ProjectMetadataPage | undefined, signal: AbortSignal): Promise<void>;
   status(value: LiveStatus): void;
   failure(error: unknown): void;
@@ -22,6 +24,22 @@ type MetadataOwner = {
 // One project-bound effect attempt owns both its finite presentation reads and
 // its watch. A manual retry starts from a new atomic snapshot, not the original
 // session watermark. Worker/inbox changes do not create metadata attempts.
+// The authenticated project ID and provider repository ID stay pinned. Only the
+// displayed canonical repository name changes.
+export async function refreshRepositoryName(
+  source: Pick<Api, 'projectMetadata'>,
+  expected: Project,
+  signal: AbortSignal,
+  current: () => boolean,
+  publish: (repository: string) => void,
+): Promise<void> {
+  if (signal.aborted || !current()) return;
+  const value = await source.projectMetadata(signal);
+  if (signal.aborted || !current()) return;
+  if (value.id !== expected.id || value.github_repository_id !== expected.github_repository_id)
+    throw new ApiError('invalid_response', 'The project repository identity changed unexpectedly.');
+  publish(value.repository);
+}
 type PendingRefresh = { all: boolean; items: Map<string, ProjectMetadataEvent> };
 // A very large merged backlog is cheaper as one broad refresh of active views.
 const maximumMergedItems = 500;
@@ -81,6 +99,15 @@ export function startMetadataAttempt(
       if (current() && sequence === presentationRead) owner.appearance(value.presentation);
     }, report);
   };
+  // Like presentation, repository reads are independent of stream delivery.
+  let repositoryRead = 0;
+  const rereadRepository = () => {
+    const sequence = ++repositoryRead;
+    const selected = () => current() && sequence === repositoryRead;
+    owner.refreshProject?.(signal, selected).catch((error) => {
+      if (selected()) report(error);
+    });
+  };
   const done = (async () => {
     if (!current()) return;
     owner.status('connecting');
@@ -96,12 +123,14 @@ export function startMetadataAttempt(
           // resnapshot must refresh those reads after its watermark.
           if (owner.retry || !firstSnapshot) refreshes.request(pendingFor(undefined));
           firstSnapshot = false;
+          rereadRepository();
           presentationRead++;
           owner.appearance(value.presentation);
         },
         events: (page) => {
           if (!current() || page.items.length === 0) return;
           if (page.items.some((item) => item.event_type === 'project.presentation_changed')) rereadPresentation();
+          if (page.items.some((item) => item.event_type === 'projects.repository_followed')) rereadRepository();
           refreshes.request(pendingFor(page));
         },
         status: (value) => {

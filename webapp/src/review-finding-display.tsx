@@ -149,8 +149,8 @@ export function CompactReviewFinding({
 }) {
   const visitor = useVisitor();
   const decisionLabel = originalSource ? 'Receiving decision' : 'Decision';
-  const { session, home } = useWorkspace();
-  const repository = githubRepositoryURL(session.project.repository);
+  const { session, home, repository: currentRepository } = useWorkspace();
+  const repository = githubRepositoryURL(currentRepository ?? session.project.repository);
   if (visitor) return <VisitorFinding finding={finding} id={id} repository={repository} />;
   const text = reviewProviderText(finding.detail, finding.title);
   const rationale = reviewTextExcerpt(text.rationale, 600);

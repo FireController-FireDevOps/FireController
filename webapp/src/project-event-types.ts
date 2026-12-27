@@ -1,5 +1,6 @@
 // Explicit private project invalidation vocabulary; message delivery has its own feed.
 export const projectEventTypes = [
+  'projects.repository_followed',
   'project.presentation_changed',
   'map.entry_created',
   'map.entry_updated',

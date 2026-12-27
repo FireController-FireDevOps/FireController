@@ -699,6 +699,20 @@ describe('live private project views', () => {
       })),
     );
     expect(validMetadataPage(complete, 100)).toBe(true);
+    expect(
+      validMetadataPage(
+        page([{ event_type: 'projects.repository_followed', resource_id: 'record_one' }]),
+        1,
+        'record_one',
+      ),
+    ).toBe(true);
+    expect(
+      validMetadataPage(
+        page([{ event_type: 'projects.repository_followed', resource_id: 'foreign' }]),
+        1,
+        'record_one',
+      ),
+    ).toBe(false);
     for (const kind of ['message.sent', 'credentials.revoked', 'review.cli_preflight', 'review.future_kind']) {
       expect(validMetadataPage({ ...complete, items: [{ ...complete.items[0], event_type: kind }] }, 25)).toBe(false);
     }
