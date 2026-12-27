@@ -1,9 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { DetailJoin } from './detail-separator';
 import { JobLink } from './record-names';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { retainedTimestampMillis } from './retained-timestamp';
-import type { JobChange } from './types';
+import type { JobChange, JobChanges } from './types';
 import { ReadState, signalFor, useVisitor, useWorkspace } from './workspace';
 import './changes-page.css';
 
@@ -70,13 +70,16 @@ function SmallerChanges({ items }: { items: JobChange[] }) {
   );
 }
 
-/** The project's recent changes, one read shared by What changed and the Project page. */
-export function useChanges() {
+/** A full digest can supply headlines immediately. The reverse would show an incomplete digest. */
+export function useChanges(headlinesFor?: QueryClient) {
   const { session, key } = useWorkspace();
+  const headlines = !!headlinesFor && !session.visitor;
+  const fullKey = [...key, 'changes'];
   const read = useQuery({
-    queryKey: [...key, 'changes'],
+    queryKey: headlines ? [...fullKey, 'headlines'] : fullKey,
+    placeholderData: headlines ? () => headlinesFor.getQueryData<JobChanges>(fullKey) : undefined,
     queryFn: ({ signal }) =>
-      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal])),
+      session.api.changes(AbortSignal.any([signalFor(session, signal), session.projectController.signal]), headlines),
     staleTime: 60_000,
     refetchInterval: 300_000,
   });

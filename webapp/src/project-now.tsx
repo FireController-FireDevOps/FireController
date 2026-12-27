@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { ChangeAge, useChanges } from './changes-page';
 import { DetailJoin } from './detail-separator';
@@ -28,7 +28,7 @@ export function latestMoved(jobs: readonly JobSummary[]): JobSummary[] {
 
 function LatestChanges() {
   const { home } = useWorkspace();
-  const { read, changes } = useChanges();
+  const { read, changes } = useChanges(useQueryClient());
   const items = changes?.items.filter((item) => item.size !== 'small').slice(0, shownChanges) ?? [];
   return (
     <section className="panel project-card" aria-labelledby="project-changes">

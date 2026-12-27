@@ -166,9 +166,13 @@ func listChanges(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		query, err := core.QueryKeys(r, "invalid_query", "days")
+		query, err := core.QueryKeys(r, "invalid_query", "days", "view")
 		if err != nil {
 			core.WriteError(w, err)
+			return
+		}
+		if query.Has("view") && query.Get("view") != "headlines" {
+			core.WriteError(w, core.Fail("invalid_query", "Use view=headlines for the Project page.", http.StatusBadRequest))
 			return
 		}
 		out := Changes{ProjectID: scope.ProjectID, Days: defaultChangeDays}
@@ -189,6 +193,22 @@ func listChanges(store *core.Store) http.HandlerFunc {
 		}
 		if len(out.Items) > maxChanges {
 			out.Items, out.Truncated = out.Items[:maxChanges], true
+		}
+		if query.Get("view") == "headlines" {
+			// Match the page exactly. Filter only after applying the ordinary
+			// digest cap, or old changes could appear on Project alone.
+			titles := out.Items[:0]
+			for _, item := range out.Items {
+				if item.Size == changeSmall {
+					continue
+				}
+				item.Body = ""
+				titles = append(titles, item)
+				if len(titles) == 3 {
+					break
+				}
+			}
+			out.Items, out.Truncated = titles, false
 		}
 		if !wantsJobClosing(r) {
 			for i := range out.Items {

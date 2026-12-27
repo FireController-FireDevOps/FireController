@@ -258,3 +258,38 @@ func upgradeChangeFixture(t *testing.T, a *testAPI, project string) {
 		t.Fatal(err)
 	}
 }
+
+func TestProjectHeadlines(t *testing.T) {
+	a, project, token, worker, base := progressFixture(t)
+	for i, title := range []string{"First", "Second", "Third", "Fourth", "Small"} {
+		note := map[string]any{"title": title, "size": "big", "body": "Body is only on the Changes page."}
+		if title == "Small" {
+			note = map[string]any{"title": title, "size": "small"}
+		}
+		progressOK(t, a.callWorker("PATCH", base, token, worker, "add-"+title, map[string]any{"expected_revision": i + 1, "what_changed": note}), 200)
+	}
+	path := "/api/v1/projects/" + project + "/changes"
+	read := func(query string) jobs.Changes {
+		t.Helper()
+		r := a.call("GET", path+query, token, "", nil)
+		progressOK(t, r, 200)
+		var out jobs.Changes
+		decodeResponse(t, r, &out)
+		return out
+	}
+	full, head := read(""), read("?view=headlines")
+	if len(full.Items) != 5 || len(head.Items) != 3 || head.Truncated {
+		t.Fatal(full, head)
+	}
+	for i, item := range head.Items {
+		want := full.Items[i+1]
+		if want.Body == "" {
+			t.Fatal("full digest lost a body")
+		}
+		want.Body = ""
+		if item != want {
+			t.Fatal(item, want)
+		}
+	}
+	progressOK(t, a.call("GET", path+"?view=other", token, "", nil), 400)
+}
