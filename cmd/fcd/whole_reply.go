@@ -215,7 +215,9 @@ func (w *wholeReply) end(finished bool) {
 		if !w.streaming {
 			w.start(http.StatusOK)
 			hasTrailers := w.prepareBufferedTrailers()
-			if !hasTrailers && len(w.data) > 0 && w.sent.Get("Content-Length") == "" {
+			// Like net/http, honor an explicit nil or empty header as an
+			// opt-out of automatic Content-Length.
+			if _, hasLength := w.sent["Content-Length"]; !hasTrailers && len(w.data) > 0 && !hasLength {
 				w.sent.Set("Content-Length", strconv.Itoa(len(w.data)))
 			}
 			_ = w.send()
