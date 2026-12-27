@@ -34,7 +34,7 @@ func reviewInfoArchitecture(snapshot HostedPublicationSnapshot, review HostedRev
 		if result != nil || snapshot.ObservedAt.Sub(c.UpdatedAt) < standingSettle || strings.Count(body, "<!-- final_review_risk_coverage:") != 1 || strings.Count(body, "<!-- final_review_security_pass:") != 1 {
 			return nil
 		}
-		_, line, _, valid := standingSections(body, nil, false)
+		visible, line, _, valid := standingSections(body, nil, pairedArchitecture)
 		coverage := standingCoverage.FindStringSubmatch(line)
 		if !valid || coverage == nil || coverage[1] != review.HeadSHA || coverage[2] != review.HeadSHA || coverage[3] != "" {
 			return nil
@@ -44,10 +44,7 @@ func reviewInfoArchitecture(snapshot HostedPublicationSnapshot, review HostedRev
 		if pass := securityPass.FindStringSubmatch(next); pass == nil || pass[1] != run {
 			return nil
 		}
-		if !strings.Contains(after, "\n<!-- architecture_review_start -->\n") {
-			return nil
-		}
-		items, _, ok := standingArchitecture(body)
+		items, _, ok := standingArchitecture(strings.Join(visible, "\n"))
 		if !ok || len(items) == 0 {
 			return nil
 		}

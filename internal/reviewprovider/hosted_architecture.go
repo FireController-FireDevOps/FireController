@@ -419,7 +419,7 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 	if start < 0 || end < start || strings.Count(body, "<!-- architecture_review_start -->") != 1 {
 		return nil, true, false
 	}
-	listed, inList := false, false
+	listed, inList, gap := false, false, false
 	for _, raw := range strings.Split(body[start:end], "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
 		switch {
@@ -430,15 +430,17 @@ func standingArchitecture(body string) (items []ArchitectureFinding, present, ok
 			listed, inList = true, true
 		case !inList:
 		case line == "":
-			if len(items) > 0 {
-				inList = false
-			}
+			// A Markdown list can have blank lines between bullets.
+			gap = len(items) > 0
 		case strings.HasPrefix(line, "- "):
+			gap = false
 			m := architectureStandingItem.FindStringSubmatch(line)
 			if m == nil {
 				return nil, true, false
 			}
 			items = append(items, ArchitectureFinding{Severity: m[1], Text: m[2] + " · " + m[3] + ": " + strings.TrimSpace(m[4])})
+		case gap:
+			inList = false
 		case len(items) > 0:
 			items[len(items)-1].Text += "\n" + line
 		default:

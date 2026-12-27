@@ -144,3 +144,44 @@ func TestMarkedReviewInfoWithOldAnnotation(t *testing.T) {
 		t.Fatal("omitted a later edit")
 	}
 }
+
+func TestMarkedReviewInfoVisibleArchitectureList(t *testing.T) {
+	const start = "<!-- architecture_review_start -->"
+	const heading = "**Architecture findings**"
+	const end = "<!-- architecture_review_end -->"
+	const another = "- **Major · security · observed:** A second concern."
+	for _, mode := range []string{"spaced", "unreadable", "fenced section", "fenced list", "quoted", "hidden", "preformatted"} {
+		t.Run(mode, func(t *testing.T) {
+			f := reviewInfoFixture(t)
+			body := &f.snapshot.IssueComments[1].Body
+			wrap := func(marker, open, close string) {
+				*body = strings.Replace(*body, marker, open+"\n"+marker, 1)
+				*body = strings.Replace(*body, end, end+"\n"+close, 1)
+			}
+			switch mode {
+			case "spaced":
+				*body = strings.Replace(*body, end, another+"\n\n"+end, 1)
+			case "unreadable":
+				*body = strings.Replace(*body, end, "- **Unrecognized:** Another concern.\n"+end, 1)
+			case "fenced section":
+				wrap(start, "~~~md", "~~~")
+			case "fenced list":
+				wrap(heading, "```", "```")
+			case "quoted":
+				*body = strings.Replace(*body, heading, "> "+heading, 1)
+			case "hidden":
+				*body = strings.Replace(*body, heading, "<!--\n"+heading+"\n-->", 1)
+			case "preformatted":
+				wrap(start, "<pre>", "</pre>")
+			}
+			got := f.extract(t)
+			if mode == "spaced" {
+				if !got.Complete || len(got.Findings) != 2 || !strings.Contains(got.Findings[1].Detail, "second concern") {
+					t.Fatal("missing spaced bullet", got.Reason, len(got.Findings))
+				}
+			} else if got.Complete {
+				t.Fatal("accepted an unreadable list or example")
+			}
+		})
+	}
+}

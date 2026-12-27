@@ -305,10 +305,16 @@ func (p *standingHistoricalParser) allows(index int) bool {
 	return !p.invalid && p.phase == 11 && p.claimLine == index+1
 }
 
-// standingSections requires visible root recent metadata and the specifically
-// labelled Merge Risk coverage envelope. Other HTML containers and examples
-// cannot supply protocol proof. Recent metadata has its own closed grammar.
-func standingSections(body string, historical *standingHistoricalParser, wantRecent bool) (recent []string, coverage string, statusZero, ok bool) {
+type standingSection uint8
+
+const (
+	recentReview standingSection = iota
+	pairedArchitecture
+)
+
+// standingSections reads visible protocol lines and their labelled Merge
+// Risk coverage together. Examples and nested text cannot supply either.
+func standingSections(body string, historical *standingHistoricalParser, want standingSection) (section []string, coverage string, statusZero, ok bool) {
 	var stack []string
 	var fence byte
 	fenceLength := 0
@@ -335,8 +341,8 @@ func standingSections(body string, historical *standingHistoricalParser, wantRec
 			}
 			continue
 		}
-		if inRecent && line != standingRecentEnd {
-			recent = append(recent, line)
+		if want == recentReview && inRecent && line != standingRecentEnd {
+			section = append(section, line)
 		}
 		if fence != 0 {
 			n := 0
@@ -363,6 +369,12 @@ func standingSections(body string, historical *standingHistoricalParser, wantRec
 					continue
 				}
 			}
+		}
+		// CodeRabbit publishes the architecture list at the root or inside
+		// its details panel. Ignore the expanded duplicate in a nested panel.
+		if want == pairedArchitecture && risk.complete && !comment && !pre &&
+			(len(stack) == 0 || strings.Join(stack, "/") == "details/dl/dd") {
+			section = append(section, line)
 		}
 		if historical != nil && !comment && !pre {
 			historical.line(line, stack, index, inRecent)
@@ -467,10 +479,10 @@ func standingSections(body string, historical *standingHistoricalParser, wantRec
 	// A marked Review info batch already supplies its own exact file list.
 	// Its paired standing comment must carry only the risk proof here.
 	sections := starts == 1 && ends == 1 && (risk.complete || !mergeRiskPresent(body))
-	if !wantRecent {
+	if want == pairedArchitecture {
 		sections = starts == 0 && ends == 0 && risk.complete && !statusSeen
 	}
-	return recent, risk.coverage, statusZero, sections && !inRecent && !inStatus && !comment && fence == 0 && len(stack) == 0
+	return section, risk.coverage, statusZero, sections && !inRecent && !inStatus && !comment && fence == 0 && len(stack) == 0
 }
 
 type standingRecentParser struct {
@@ -641,7 +653,7 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 	if requireZero {
 		historical = &standingHistoricalParser{}
 	}
-	recent, coverage, statusZero, valid := standingSections(body, historical, true)
+	recent, coverage, statusZero, valid := standingSections(body, historical, recentReview)
 	if !valid {
 		return zero, false
 	}
