@@ -659,3 +659,16 @@ func (i Installation) readState() State {
 	}
 	return state
 }
+
+// Existing direct fixture calls use a background context; updater production
+// calls use their explicit cancellable context.
+func (i Installation) writeState(state State) error {
+	return i.writeStateContext(context.Background(), state)
+}
+func (i Installation) readStateForUpdate() (State, error) {
+	return i.readStateForUpdateContext(context.Background())
+}
+func (i Installation) installHelper(release, revision string, automatic bool) (bool, error) {
+	var working State
+	return i.installHelperForUpdate(context.Background(), release, revision, automatic, &working)
+}

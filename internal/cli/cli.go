@@ -234,6 +234,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	if call.command == "profile" && call.subcommand == "create" {
 		return createProfile(ctx, call, stdout, stderr)
 	}
+	if call.clients != nil {
+		return executeClients(ctx, call, env, stdout, stderr)
+	}
 	if !call.hasProfile {
 		call.profile = env["FC_PROFILE"]
 	}
@@ -665,6 +668,15 @@ func parseInvocation(args []string) (invocation, bool) {
 	}
 	if call.command == "version" || call.command == "context" || call.command == "doctor" {
 		return call, len(remaining) == 1
+	}
+	if call.command == "clients" {
+		if len(remaining) < 2 {
+			return call, false
+		}
+		call.subcommand = remaining[1]
+		var ok bool
+		call.clients, ok = parseClients(call.subcommand, remaining[2:])
+		return call, ok
 	}
 	if call.command == "profile" {
 		if len(remaining) < 2 {

@@ -92,6 +92,10 @@ func wakeStateBase() (string, error) {
 func run(file, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Only the live helper counts a start (never --verify); do so before
+	// configuration or connection failures can stop a trial installation.
+	updates := newSelfUpdate()
+	updates.start()
 	host, err := os.Hostname()
 	if err != nil {
 		return err
@@ -112,6 +116,7 @@ func run(file, name string) error {
 	if id.InstanceID == "" || id.ProjectID == "" {
 		return errors.New("host wake requires a bound instance and a single project")
 	}
+	reached.Store(true)
 	base, err := wakeStateBase()
 	if err != nil {
 		return err
@@ -136,5 +141,6 @@ func run(file, name string) error {
 	if e != nil {
 		return e
 	}
+	go updates.run(ctx)
 	return follow(ctx, fc, host, path, &state, codexQueueWake)
 }

@@ -50,7 +50,7 @@ type selfUpdate struct {
 }
 
 func newSelfUpdate() *selfUpdate {
-	u := &selfUpdate{execute: syscall.Exec, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
+	u := &selfUpdate{execute: executeInstalledHelper, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
 	var err error
 	u.installation, u.managed, err = clientupdate.Locate()
 	u.confirm = u.installation.ConfirmHelper

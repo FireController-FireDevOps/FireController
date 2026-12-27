@@ -4,11 +4,15 @@ package clientupdate
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -179,5 +183,154 @@ func TestUnreadableStatePreservesPendingReportAndRecoversRollback(t *testing.T) 
 	if !got.exhausted(revisionB) || got.Rollbacks != 1 || !got.Failure.Reported ||
 		got.Failure.ReportTarget == nil || *got.Failure.ReportTarget != *target {
 		t.Fatalf("recovery lost prior destination or rollback: %+v %+v", got, got.Failure)
+	}
+}
+
+func TestSameRevisionRollbackInterruptedAfterRename(t *testing.T) {
+	i, _ := interruptedHelperTransition(t)
+	release := filepath.Join(i.Root, revisionA)
+	if err := writeFile(filepath.Join(release, "bin", "fc-wake"), []byte(newRelease(revisionA).programs["fc-wake"]), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := i.installHelper(release, revisionA, false); err != nil || !installed {
+		t.Fatal(installed, err)
+	}
+	// A is now on trial, and the settled rollback is also A.
+	for range helperStarts {
+		if restored, err := i.StartHelper(revisionA); err != nil || restored {
+			t.Fatal(restored, err)
+		}
+	}
+	interrupted := errors.New("interrupted after rollback rename")
+	_, err := i.startHelper(revisionA, func(from, to string) error {
+		if err := os.Rename(from, to); err != nil {
+			return err
+		}
+		return interrupted
+	})
+	if !errors.Is(err, interrupted) {
+		t.Fatal(err)
+	}
+	if restored, err := i.StartHelper(revisionA); restored || err != nil || i.HelperOnTrial() {
+		t.Fatal("completed same-revision rollback was retried", restored, err)
+	}
+	if got := i.readState(); got.Rollbacks != 1 || !got.exhausted(revisionA) {
+		t.Fatal("failed same-revision trial not retained exactly once", got)
+	}
+	if _, err := os.Stat(i.helperTrialPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("completed trial not retired", err)
+	}
+}
+
+func TestUpdaterHelperLockWaitCancellation(t *testing.T) {
+	f := setup(t)
+	synctest.Test(t, func(t *testing.T) {
+		unlock, err := f.lockHelper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		for name, call := range map[string]func(context.Context) error{
+			"check": func(ctx context.Context) error { _, err := f.Check(ctx); return err },
+			"write": func(ctx context.Context) error { return f.writeStateContext(ctx, State{}) },
+			"install": func(ctx context.Context) error {
+				var state State
+				_, err := f.installHelperForUpdate(ctx, "", revisionB, false, &state)
+				return err
+			},
+			"report": func(ctx context.Context) error {
+				f.report(ctx, nil, f.binding)
+				return ctx.Err()
+			},
+		} {
+			func() {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { done <- call(ctx) }()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					t.Fatalf("%s did not wait for held lock: %v", name, err)
+				default:
+				}
+				cancel()
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatal(name, err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal(name, "helper lock did not promptly release its wait")
+				}
+			}()
+		}
+	})
+}
+
+func TestSuccessfulServiceUpdateSupersedesRollbackDuringRequest(t *testing.T) {
+	f := setup(t)
+	f.publish(newRelease(revisionB))
+	if _, err := f.checkNow(); err != nil {
+		t.Fatal(err)
+	}
+	for range helperStarts {
+		if restored, err := f.StartHelper(revisionB); err != nil || restored {
+			t.Fatal(restored, err)
+		}
+	}
+	f.publish(newRelease(revisionC))
+	prior := f.handler.Load()
+	mux := http.NewServeMux()
+	var once sync.Once
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/client-bundles/") {
+			once.Do(func() {
+				if restored, err := f.StartHelper(revisionB); err != nil || !restored {
+					t.Errorf("rollback: %v, %v", restored, err)
+				}
+			})
+		}
+		prior.ServeHTTP(w, r)
+	})
+	f.handler.Store(mux)
+	if result, err := f.checkNow(); err != nil || result.State != "updated" || f.HelperRevision() != revisionC {
+		t.Fatal(result, err, f.HelperRevision())
+	}
+	if got := f.readState(); got.Rollbacks != 1 || got.Failure != nil || f.issues("open") != 0 {
+		t.Fatal("successful C resurrected obsolete B failure", got, got.Failure)
+	}
+}
+
+func TestManualHelperSelectionRemediesEarlierButNotLaterRollback(t *testing.T) {
+	i := failedHelperTrial(t)
+	working := i.readState()
+	if restored, err := i.StartHelper(revisionB); !restored || err != nil {
+		t.Fatal(restored, err)
+	}
+	release := filepath.Join(i.Root, revisionB)
+	if err := writeFile(filepath.Join(release, "bin", "fc-wake"), []byte(newRelease(revisionB).programs["fc-wake"]), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := i.installHelperForUpdate(t.Context(), release, revisionB, false, &working); !installed || err != nil {
+		t.Fatal(installed, err)
+	}
+	if working.Rollbacks != 1 || !working.exhausted(revisionB) {
+		t.Fatal("manual transition did not adopt earlier rollback", working)
+	}
+	working.clearFailure()
+	if err := i.writeStateContext(t.Context(), working); err != nil || i.readState().Failure != nil {
+		t.Fatal("manual retry failed to remedy earlier rollback", err, i.readState())
+	}
+	for range helperStarts + 1 {
+		if _, err := i.StartHelper(revisionB); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := i.writeStateContext(t.Context(), working); err != nil {
+		t.Fatal(err)
+	}
+	if got := i.readState(); got.Rollbacks != 2 || !got.exhausted(revisionB) {
+		t.Fatal("newer rollback was erased by old success", got)
 	}
 }

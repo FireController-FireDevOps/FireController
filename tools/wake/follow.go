@@ -221,6 +221,10 @@ func drain(ctx context.Context, fc wakeService, host, path string, state *wakeSt
 }
 
 func drainWithStateWriter(ctx context.Context, fc wakeService, host, path string, state *wakeState, queue func(context.Context, string) error, write func(string, wakeState) error) error {
+	// Preserve consumption, enqueue and any synchronous restoration as one
+	// activity relative to the helper's in-place replacement.
+	activity.RLock()
+	defer activity.RUnlock()
 	for worker := range state.Pending {
 		for {
 			item, pending := state.Pending[worker]

@@ -101,8 +101,8 @@ func (i Installation) readStateLocked() (State, error) {
 	return i.loadState()
 }
 
-func (i Installation) readStateForUpdate() (State, error) {
-	unlock, err := i.lockHelper()
+func (i Installation) readStateForUpdateContext(ctx context.Context) (State, error) {
+	unlock, err := i.lockHelperContext(ctx)
 	if err != nil {
 		return State{}, err
 	}
@@ -114,8 +114,8 @@ func (i Installation) readStateForUpdate() (State, error) {
 // .update.lock across service calls, a starting helper may still roll back.
 // Merge that newer failure under the short helper lock, even if it is a
 // repeat of the same revision and reason.
-func (i Installation) writeState(state State) error {
-	unlock, err := i.lockHelper()
+func (i Installation) writeStateContext(ctx context.Context, state State) error {
+	unlock, err := i.lockHelperContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -124,10 +124,14 @@ func (i Installation) writeState(state State) error {
 	if err != nil {
 		return err
 	}
-	if current.Rollbacks != state.Rollbacks {
-		state.Rollbacks, state.LastRollbackTrial, state.Failure = current.Rollbacks, current.LastRollbackTrial, current.Failure
-	}
+	state.mergeRollback(current)
 	return writeJSON(i.statePath(), state)
+}
+
+func (s *State) mergeRollback(current State) {
+	if current.Rollbacks != s.Rollbacks {
+		s.Rollbacks, s.LastRollbackTrial, s.Failure = current.Rollbacks, current.LastRollbackTrial, current.Failure
+	}
 }
 
 func (s State) exhausted(revision string) bool {
@@ -229,11 +233,11 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 		if err != nil {
 			return Result{}, err
 		}
-		state, err := i.readStateForUpdate()
+		state, err := i.readStateForUpdateContext(ctx)
 		if err != nil {
 			return Result{}, err
 		}
-		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, false, func(ctx context.Context, path string) error {
+		result, err := i.move(ctx, bundle.SourceRevision, binding, bundle.DeferPrune, false, &state, func(ctx context.Context, path string) error {
 			return stageLocalArchive(ctx, bundle.Archive, path, bundle.SHA256)
 		})
 		if err == nil {
@@ -243,7 +247,7 @@ func (i Installation) Install(ctx context.Context, bundle LocalBundle, create bo
 			if state.Failure != nil && state.Failure.Revision == bundle.SourceRevision {
 				state.clearFailure()
 			}
-			err = i.writeState(state)
+			err = i.writeStateContext(ctx, state)
 		}
 		return result, err
 	})
@@ -290,6 +294,9 @@ func (i Installation) exclusive(ctx context.Context, create bool, act func() (Re
 	}
 	deadline := time.Now().Add(lockWait)
 	for {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
 		release, held, err := i.lock()
 		if err != nil {
 			return Result{}, err
@@ -318,12 +325,12 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 		return Result{}, profileErr
 	}
 	// Recorded first, so an unreachable service is asked no more often.
-	state, err := i.readStateForUpdate()
+	state, err := i.readStateForUpdateContext(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	state.CheckedAt = time.Now()
-	if err := i.writeState(state); err != nil {
+	if err := i.writeStateContext(ctx, state); err != nil {
 		return Result{}, err
 	}
 	service, err := client.New(ctx, bound)
@@ -344,14 +351,14 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if !ok {
 		return Result{State: "none_offered", SourceRevision: i.Current()}, nil
 	}
-	latest, err := i.readStateForUpdate()
+	latest, err := i.readStateForUpdateContext(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	if automatic && latest.exhausted(manifest.SourceRevision) {
 		return Result{State: "unchanged", SourceRevision: i.Current()}, nil
 	}
-	result, err := i.move(ctx, manifest.SourceRevision, &binding, false, automatic, func(ctx context.Context, path string) error {
+	result, err := i.move(ctx, manifest.SourceRevision, &binding, false, automatic, &state, func(ctx context.Context, path string) error {
 		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
@@ -369,13 +376,13 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 		}
 		state.Failure.Attempts++
 		state.Failure.Reason = err.Error()
-		return result, errors.Join(err, i.writeState(state))
+		return result, errors.Join(err, i.writeStateContext(ctx, state))
 	}
 	if result.State == "updated" {
 		state.UpdatedAt = time.Now()
 	}
 	state.clearFailure()
-	return result, i.writeState(state)
+	return result, i.writeStateContext(ctx, state)
 }
 
 func (state *State) failureFor(revision string) *Failure {
@@ -402,13 +409,30 @@ func outage(ctx context.Context, err error) bool {
 }
 
 // move makes revision the selected release. fetch writes its archive.
-func (i Installation) move(ctx context.Context, revision string, binding *Binding, deferPrune, automatic bool, fetch func(context.Context, string) error) (Result, error) {
+func (i Installation) move(ctx context.Context, revision string, binding *Binding, deferPrune, automatic bool, working *State, fetch func(context.Context, string) error) (Result, error) {
 	previous := i.Current()
-	helper := i.HelperRevision()
 	release := filepath.Join(i.Root, revision)
 	valid := verifyRelease(release, revision) == nil
-	if previous == revision && (helper == "" || helper == revision) && valid {
-		return Result{State: "unchanged", SourceRevision: revision}, nil
+	if previous == revision && valid {
+		// The unchanged path needs the same observation boundary as actual
+		// installation, otherwise an earlier rollback can resurrect its failure.
+		unlock, err := i.lockHelperContext(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		current, err := i.readStateLocked()
+		helper := i.HelperRevision()
+		unchanged := helper == "" || helper == revision
+		if err == nil && unchanged && !(automatic && current.exhausted(revision)) {
+			working.mergeRollback(current)
+		}
+		unlock()
+		if err != nil {
+			return Result{}, err
+		}
+		if unchanged {
+			return Result{State: "unchanged", SourceRevision: revision}, nil
+		}
 	}
 	source := release
 	if !valid {
@@ -457,14 +481,12 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		}
 	}
 	result := Result{State: "updated", SourceRevision: revision, PreviousRevision: previous}
-	if helper != "" && helper != revision {
-		installed, err := i.installHelper(release, revision, automatic)
-		if err != nil {
-			return result, fmt.Errorf("fc and fcmcp moved, fc-wake did not: %w", err)
-		}
-		if installed {
-			result.WakeHelper = "restarting"
-		}
+	installed, err := i.installHelperForUpdate(ctx, release, revision, automatic, working)
+	if err != nil {
+		return result, fmt.Errorf("fc and fcmcp moved, fc-wake did not: %w", err)
+	}
+	if installed {
+		result.WakeHelper = "restarting"
 	}
 	if err := i.linkFctl(); err != nil {
 		log.Printf("client update: fctl not linked: %v", err)
@@ -497,7 +519,7 @@ func boundedHealthReportDetail(detail string) string {
 // A pending report always follows its original authenticated destination,
 // not whichever service happens to offer the next client release.
 func (i Installation) report(ctx context.Context, service *client.Client, binding Binding) {
-	state, err := i.readStateForUpdate()
+	state, err := i.readStateForUpdateContext(ctx)
 	if err != nil {
 		log.Printf("client update: %v", err)
 		return
@@ -546,7 +568,7 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		target = &reportTarget{Binding: binding, InstanceID: context.InstanceID, WorkerID: context.WorkerID, Identity: identity, Reference: reference}
 		// Persist before the first send: a lost reply cannot move this
 		// possibly open report to a different profile on the next check.
-		unlock, err := i.lockHelper()
+		unlock, err := i.lockHelperContext(ctx)
 		if err != nil {
 			log.Printf("client update: %v", err)
 			return
@@ -602,7 +624,7 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 	if action == "resolved" {
 		// Store the exact reference and idempotency key before sending.
 		// A later helper rollback cannot erase the uncertain resolution.
-		unlock, err := i.lockHelper()
+		unlock, err := i.lockHelperContext(ctx)
 		if err != nil {
 			log.Printf("client update: %v", err)
 			return
@@ -641,7 +663,7 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 	}
 	// Merge the acknowledged report under the short helper lock. A newly
 	// failed helper retains its own failure even if an older report closed.
-	unlock, err := i.lockHelper()
+	unlock, err := i.lockHelperContext(ctx)
 	if err != nil {
 		log.Printf("client update: %v", err)
 		return
@@ -690,12 +712,15 @@ func (i Installation) Check(ctx context.Context) (Result, error) {
 	if err != nil || binding == nil {
 		return idle, err
 	}
-	state, err := i.readStateForUpdate()
+	state, err := i.readStateForUpdateContext(ctx)
 	if err != nil {
 		return idle, err
 	}
 	if since := time.Since(state.CheckedAt); since >= 0 && since < checkEvery {
 		return idle, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return idle, err
 	}
 	release, held, err := i.lock()
 	if err != nil || !held {
@@ -703,7 +728,7 @@ func (i Installation) Check(ctx context.Context) (Result, error) {
 	}
 	defer release()
 	// Another program may have checked while this one looked.
-	state, err = i.readStateForUpdate()
+	state, err = i.readStateForUpdateContext(ctx)
 	if err != nil {
 		return idle, err
 	}

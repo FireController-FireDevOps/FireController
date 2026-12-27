@@ -1,6 +1,7 @@
 package clientupdate
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -53,8 +54,15 @@ func (i Installation) previousHelper() string  { return i.helper() + ".previous"
 // updater already holds the installation update lock, which a starting helper
 // must not wait behind while that updater talks to the service.
 func (i Installation) lockHelper() (func(), error) {
+	return i.lockHelperContext(context.Background())
+}
+
+func (i Installation) lockHelperContext(ctx context.Context) (func(), error) {
 	deadline := time.Now().Add(lockWait)
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		release, held, err := i.lockFile(".helper.lock")
 		if err != nil || held {
 			return release, err
@@ -62,7 +70,11 @@ func (i Installation) lockHelper() (func(), error) {
 		if time.Now().After(deadline) {
 			return nil, errors.New("another wake helper transition is still running")
 		}
-		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
@@ -113,8 +125,8 @@ func (i Installation) activeHelperTrial() (helperTrial, bool, error) {
 // installHelper puts the release's fc-wake where the running helper started
 // from. The running one keeps its own open file, sees the change and moves over
 // when it has no wake or launch in hand.
-func (i Installation) installHelper(release, revision string, automatic bool) (bool, error) {
-	unlock, err := i.lockHelper()
+func (i Installation) installHelperForUpdate(ctx context.Context, release, revision string, automatic bool, working *State) (bool, error) {
+	unlock, err := i.lockHelperContext(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -125,6 +137,12 @@ func (i Installation) installHelper(release, revision string, automatic bool) (b
 		return false, err
 	}
 	if automatic && state.exhausted(revision) {
+		return false, nil // No remedy: the final writer must preserve this rollback.
+	}
+	// Re-read the installed helper under its transition lock rather than
+	// trust a revision sampled before downloading and trialing the bundle.
+	if installed := i.HelperRevision(); installed == "" || installed == revision {
+		working.mergeRollback(state)
 		return false, nil
 	}
 	open, unproven, err := i.activeHelperTrial()
@@ -151,6 +169,11 @@ func (i Installation) installHelper(release, revision string, automatic bool) (b
 		return false, err
 	}
 	err = os.Rename(next, i.helper())
+	if err == nil {
+		// All earlier rollbacks are superseded by this successful selection.
+		// A rollback after unlocking must remain a distinct generation.
+		working.mergeRollback(state)
+	}
 	return err == nil, err
 }
 
@@ -285,7 +308,7 @@ func (i Installation) recoverHelperRollback() error {
 	if installed == "" || installed == "unknown" {
 		return errors.New("installed wake helper revision is unknown")
 	}
-	if installed == trial.Revision {
+	if installed == trial.Revision && !trial.Rollback {
 		return nil
 	}
 	if _, err := os.Lstat(i.previousHelper()); !errors.Is(err, os.ErrNotExist) {

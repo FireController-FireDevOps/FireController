@@ -90,15 +90,16 @@ func TestClientsUpdateExplicitProfileOverridesFollowedBinding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			callsA.Store(0)
 			callsB.Store(0)
-			call := invocation{clients: &clientsInvocation{operation: "update", root: installation.Root}}
-			call.hasProfilesFile, call.profilesFile = true, profilesFile
-			call.hasProfile, call.profile = tc.flag != "", tc.flag
+			args := []string{"clients", "update", "--root", installation.Root, "--profiles-file", profilesFile}
+			if tc.flag != "" {
+				args = append(args, "--profile", tc.flag)
+			}
 			env := map[string]string{}
 			if tc.env != "" {
 				env["FC_PROFILE"] = tc.env
 			}
 			var out, diagnostic bytes.Buffer
-			if code := executeClients(t.Context(), call, env, &out, &diagnostic); code != tc.wantCode {
+			if code := RunContext(t.Context(), args, env, &out, &diagnostic); code != tc.wantCode {
 				t.Fatalf("code=%d out=%s diagnostic=%s", code, &out, &diagnostic)
 			}
 			if callsA.Load() != tc.wantA || callsB.Load() != tc.wantB {
@@ -109,5 +110,18 @@ func TestClientsUpdateExplicitProfileOverridesFollowedBinding(t *testing.T) {
 				t.Fatal("manual selection changed saved automatic binding", followed, err)
 			}
 		})
+	}
+}
+
+func TestClientsStatusThroughRunContextWithoutProfile(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "clients")
+	var out, diagnostic bytes.Buffer
+	code := RunContext(t.Context(), []string{"clients", "status", "--root", root}, nil, &out, &diagnostic)
+	if code != ExitSuccess {
+		t.Fatalf("code=%d out=%s diagnostic=%s", code, &out, &diagnostic)
+	}
+	var status clientupdate.Status
+	if err := json.Unmarshal(out.Bytes(), &status); err != nil || status.Root != root || status.AutoUpdate {
+		t.Fatalf("status=%+v err=%v", status, err)
 	}
 }
