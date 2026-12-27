@@ -218,22 +218,40 @@ def flock(handle, operation):
         print("draining", flush=True)
     return original(handle, operation)
 fcntl.flock = flock
-work = 'import signal; print("ready", flush=True); signal.pause()'
+# EOF gives the separate workload session its own teardown path.
+work = 'import sys; print("ready", flush=True); sys.stdin.buffer.read(1)'
 sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", work]))
 """
-        outer = subprocess.Popen([sys.executable, "-c", driver, str(TOOL.parent)],
-                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.addCleanup(self.cleanup_tool, outer)
-        self.assertEqual(self.read_notice(outer.stdout, "workload"), b"ready")
-        path = Path(self.env[machine_lock.ENV_PATH])
-        with machine_lock._metadata_path(path).open() as phases, path.open("a+") as contender:
-            fcntl.flock(phases, fcntl.LOCK_SH)
-            outer.terminate()
-            self.assertEqual(self.read_notice(outer.stdout, "phase drain"), b"draining")
-            self.assertIsNone(outer.poll())
-            with self.assertRaises(BlockingIOError):
-                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                outer = subprocess.Popen([sys.executable, "-c", driver, str(TOOL.parent)],
+                                         env=self.env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                self.addCleanup(self.cleanup_tool, outer)
+                self.assertEqual(self.read_notice(outer.stdout, "workload"), b"ready")
+                path = Path(self.env[machine_lock.ENV_PATH])
+                if not cancel:
+                    # Model assertion-failure cleanup before signaling.
+                    # EOF must let the driver settle its separate workload
+                    # without resorting to killing the driver.
+                    outer.stdin.close()
+                    outer.wait(timeout=5)
+                    self.assertEqual(self.read_notice(outer.stdout, "phase drain"), b"draining")
+                    self.assertTrue(select.select([outer.stdout], [], [], 0)[0],
+                                    "workload still owns stdout after EOF teardown")
+                    self.assertEqual(os.read(outer.stdout.fileno(), 1), b"")
+                    with path.open("a+") as contender:
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    continue
+                with machine_lock._metadata_path(path).open() as phases, path.open("a+") as contender:
+                    fcntl.flock(phases, fcntl.LOCK_SH)
+                    outer.terminate()
+                    self.assertEqual(self.read_notice(outer.stdout, "phase drain"), b"draining")
+                    self.assertIsNone(outer.poll())
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(outer.wait(timeout=10), 128 + signal.SIGTERM)
+
 
     def test_direct_holder_defers_second_signal_until_phase_drain(self):
         driver = """
