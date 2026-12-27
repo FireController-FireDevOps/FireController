@@ -83,3 +83,50 @@ func TestRepositoryFollowReceiptIdentityAndUncertainOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestRepositoryFollowRejectsDotSegmentNamesBeforeAndAfterMutation(t *testing.T) {
+	receipt := client.ProjectRepositoryReceipt{ID: "project-one", Repository: "new/repo", PreviousRepository: "old/repo", Outcome: "updated"}
+	var writes atomic.Int64
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/instance":
+			handshake(w)
+		case "/api/v1/projects/project-one/repository":
+			writes.Add(1)
+			write(w, 200, receipt)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer service.Close()
+	c := newClient(t, service)
+	for _, name := range []string{"owner/.", "owner/.."} {
+		if client.ValidateRepositoryName(name) == nil {
+			t.Fatal("dot-segment selector accepted", name)
+		}
+		before := writes.Load()
+		if _, err := c.FollowProjectRepository(t.Context(), "retained-key", name); err == nil || writes.Load() != before {
+			t.Fatal("dot-segment selector mutated", name)
+		}
+
+		for _, previous := range []bool{false, true} {
+			receipt.Repository, receipt.PreviousRepository = "new/repo", "old/repo"
+			if previous {
+				receipt.PreviousRepository = name
+			} else {
+				receipt.Repository = name
+			}
+			got, err := c.FollowProjectRepository(t.Context(), "retained-key", "new/repo")
+			var failure *client.Error
+			if !errors.As(err, &failure) || failure.Code != "invalid_response" || !failure.OutcomeUnknown || got != (client.ProjectRepositoryReceipt{}) {
+				t.Fatalf("invalid receipt lost uncertain outcome: %+v %v", got, err)
+			}
+		}
+	}
+	for _, name := range []string{"owner/.github", "owner/repo..", "owner/a.b", "owner/repo-name"} {
+		if err := client.ValidateRepositoryName(name); err != nil {
+			t.Fatalf("ordinary valid repository name %q refused: %v", name, err)
+		}
+	}
+}
