@@ -23,11 +23,13 @@ class LocalCheckSettingsTest(unittest.TestCase):
     def test_exact_batch_uses_committed_coverage_but_retains_resource_choices(self):
         ambient = dict.fromkeys((*settings.MAKE_OPTIONS, *settings.COVERAGE_OPTIONS), "injected")
         ambient.update(GOFLAGS="-skip=Test", GOENV="/custom", GIT_INDEX_FILE="/other/index",
+                       GIT_NO_REPLACE_OBJECTS="0",
                        GO_TEST_JOBS="3", GO_TEST_TMPFS="1", HEAVY_JOB_RUNNER="fixture --quiet",
                        GO="/toolchain/bin/go", PATH="/tools")
         with patch.dict(os.environ, ambient, clear=True):
             self.assertEqual(settings.qualification_env(), {
                 "GOFLAGS": "", "GOENV": "off", "GO_TEST_JOBS": "3", "GO_TEST_TMPFS": "1",
+                "GIT_NO_REPLACE_OBJECTS": "1",
                 "HEAVY_JOB_RUNNER": "fixture --quiet", "GO": "/toolchain/bin/go", "PATH": "/tools",
             })
             self.assertEqual(dict(os.environ), ambient)
