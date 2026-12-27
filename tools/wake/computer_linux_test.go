@@ -437,6 +437,25 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	register("chat-a", 1)
 	proc(10, "2.1.355", "100", "")
 	expect(computers.User{Program: "claude", MemoryMB: 1, ChatKind: "claude", ChatID: "chat-a"}, true)
+
+	// A registry writer may temporarily expose invalid JSON. Do not attribute
+	// from it, but keep the old generation when the same registration returns.
+	write("sessions/10.json", "{")
+	proc(10, "java", "101", "")
+	expect(computers.User{Program: "java", MemoryMB: 1}, false)
+	register("chat-a", 1)
+	expect(computers.User{Program: "java", MemoryMB: 1}, false)
+
+	// A failed directory listing must likewise not forget the old binding.
+	if err := os.Rename(s.sessions, s.sessions+".unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	expect(computers.User{Program: "java", MemoryMB: 1}, false)
+	if err := os.Rename(s.sessions+".unavailable", s.sessions); err != nil {
+		t.Fatal(err)
+	}
+	expect(computers.User{Program: "java", MemoryMB: 1}, false)
+
 	// A previously registered PID is reused by another runtime. Its new start
 	// time and fresh environment must win over the unchanged registry entry.
 	proc(10, "codex", "200", "CODEX_THREAD_ID=thread-b")
@@ -482,4 +501,13 @@ func TestStaleClaudeRegistryDoesNotFollowReusedProcessID(t *testing.T) {
 	want = computers.User{Program: "java", MemoryMB: 1}
 	expectScan(s.scanRegistered(snapshot), want, false)
 	expect(want, false)
+
+	// A successful complete listing prunes deliberately removed files.
+	if err := os.Remove(filepath.Join(s.sessions, "10.json")); err != nil {
+		t.Fatal(err)
+	}
+	expect(want, false)
+	if len(s.registrations) != 0 {
+		t.Fatal("removed registry file retained an unbounded fence")
+	}
 }
