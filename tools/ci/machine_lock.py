@@ -175,8 +175,13 @@ def _watch_runner(read_fd, command, lease_fd=None):
                 pass
         finally:
             # Never let a setup/read failure silently abandon group custody.
-            os.killpg(os.getpgrp(), signal.SIGKILL)
-            os._exit(1)
+            try:
+                # The supervisor may itself have been killed. Retain the
+                # phase lease while stopping other groups in our session.
+                _drain_session(os.getsid(0))
+            finally:
+                os.killpg(os.getpgrp(), signal.SIGKILL)
+                os._exit(1)
     _, status = os.waitpid(intermediate, 0)
     if status != 0:
         raise RuntimeError("could not start runner watchdog")
@@ -473,9 +478,57 @@ def _signal_owned_group(child, signum, *, leader_exited=False):
             raise
 
 
+def _session_members(sid):
+    """Find live members even if they changed process group or were orphaned."""
+    if sys.platform.startswith("linux"):
+        for entry in os.listdir("/proc"):
+            if not entry.isdecimal():
+                continue
+            pid = int(entry)
+            try:
+                if os.getsid(pid) != sid:
+                    continue
+                state = Path("/proc", entry, "stat").read_bytes().rsplit(b") ", 1)[1]
+                if not state.startswith((b"Z", b"X")):
+                    yield pid
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    else:
+        listing = subprocess.check_output(["/bin/ps", "-axo", "pid=,pgid=,stat="], text=True, timeout=5)
+        for line in listing.splitlines():
+            process, _, state = line.split()
+            pid = int(process)
+            with contextlib.suppress(ProcessLookupError):
+                if pid > 1 and not state.startswith("Z") and os.getsid(pid) == sid:
+                    yield pid
+
+
+def _drain_session(sid, timeout=None):
+    # The unreaped leader pins the session ID. A Go test can put a fixture
+    # in its own group with Setpgid, so killing just the first group misses
+    # it. Recheck after opening the pidfd and rescan for forks during exit.
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while members := [pid for pid in _session_members(sid) if pid > 1 and pid != os.getpid()]:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(f"draining session {sid}", timeout)
+        for pid in members:
+            with contextlib.suppress(ProcessLookupError):
+                if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+                    fd = os.pidfd_open(pid)
+                    try:
+                        if os.getsid(pid) == sid:
+                            signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    finally:
+                        os.close(fd)
+                elif os.getsid(pid) == sid:
+                    os.kill(pid, signal.SIGKILL)
+        time.sleep(0.01)
+
+
 def _reap_owned(child):
     """Finish a normally exited leader's group while its PID is still ours."""
     _signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+    _drain_session(child.pid)
     return child.wait()
 
 
@@ -486,6 +539,7 @@ def _stop_owned(child, signum, *, grace=None, timeout=None):
     # Keep the leader unreaped even when it exits before its descendants.
     time.sleep(CANCEL_GRACE_SECONDS if grace is None else grace)
     _signal_owned_group(child, signal.SIGKILL)
+    _drain_session(child.pid, timeout)
     if timeout is None:
         child.wait()
     else:

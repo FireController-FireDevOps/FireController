@@ -258,7 +258,8 @@ raise SystemExit(7)
             kill.assert_not_called()
 
     def test_stop_wait_is_bounded_after_kill(self):
-        with patch.object(wrapper.os, "killpg") as kill, patch.object(wrapper.time, "sleep"):
+        with patch.object(wrapper.machine_lock, "_session_members", return_value=[]), \
+             patch.object(wrapper.os, "killpg") as kill, patch.object(wrapper.time, "sleep"):
             process = unittest.mock.Mock(returncode=None, pid=123)
             wrapper.stop(process)
             self.assertEqual(kill.call_args_list, [

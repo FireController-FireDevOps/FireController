@@ -87,6 +87,35 @@ class MachineLockTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0)
         self.assertEqual(marker.read_text().split(), ["first", "first-done", "second"])
 
+    def test_setpgid_descendant_stops_before_unlock(self):
+        # The fixture changes groups like reviewprocess, ignores TERM and
+        # keeps stdout open. Closing stdin releases it even on test failure.
+        leader = """
+import os, signal
+signal.signal(signal.SIGUSR1, lambda *_: os._exit(0))
+leader = os.getpid()
+if not os.fork():
+    os.setpgid(0, 0)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    print(leader, flush=True)
+    os.read(0, 1)
+else:
+    signal.pause()
+"""
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                proc = self.run_tool("run", "--", sys.executable, "-c", leader, stdin=subprocess.PIPE)
+                pid = int(self.read_notice(proc.stdout, "separate process group"))
+                if cancel:
+                    proc.terminate()
+                else:
+                    os.kill(pid, signal.SIGUSR1)
+                self.assertEqual(proc.wait(timeout=8), 143 if cancel else 0)
+                self.assertTrue(select.select([proc.stdout], [], [], 1)[0], "separate group survived")
+                self.assertEqual(proc.stdout.read(1), b"")
+                with open(self.env["FIRECONTROLLER_MACHINE_LOCK_PATH"]) as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def test_nested_run_reuses_the_held_lock(self):
         proc = self.run_tool("run", "--", sys.executable, str(TOOL), "run", "--", sys.executable, "-c", "pass")
         _, err = proc.communicate(timeout=10)
@@ -99,6 +128,9 @@ class MachineLockTest(unittest.TestCase):
         phase = """
 import os, signal
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if os.fork():
+    signal.pause()
+os.setpgid(0, 0)
 print("ready", flush=True)
 os.read(0, 1)
 """
@@ -712,6 +744,22 @@ sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", sys.argv[2]]))
 
 
 class OwnedGroupSignalTests(unittest.TestCase):
+    def test_drain_rechecks_membership_and_honours_stop_timeout(self):
+        with mock.patch.object(machine_lock, "_session_members", side_effect=[[os.getpid() + 1], []]), \
+             mock.patch.object(os, "getsid", return_value=789), \
+             mock.patch.object(os, "pidfd_open", return_value=42, create=True), \
+             mock.patch.object(os, "close") as close, \
+             mock.patch.object(signal, "pidfd_send_signal", create=True) as send, \
+             mock.patch.object(os, "kill") as kill:
+            machine_lock._drain_session(456)
+            send.assert_not_called()
+            kill.assert_not_called()
+            close.assert_called_once_with(42)
+        with mock.patch.object(machine_lock, "_session_members", return_value=[os.getpid() + 1]):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                machine_lock._drain_session(456, timeout=0)
+
+
     def test_darwin_eperm_requires_exact_unreaped_zombie_only_group(self):
         child = mock.Mock(pid=1234, returncode=None)
         eperm = PermissionError(errno.EPERM, "not permitted")

@@ -49,6 +49,26 @@ class TestsNotOnDevelopTest(unittest.TestCase):
             "HEAD: 1 tests, 1 not on develop\n  upper case\n",
         )
 
+    def test_example_declarations_do_not_hide_real_additions(self):
+        self.commit("a_test.go", "/*\nfunc TestBlock() {}\n*/\nvar example = `\nfunc TestRaw() {}\n`\nfunc TestActual() {}\n")
+        self.commit("a.py", "example = r\"\"\"\ndef test_sample(): pass\n\"\"\"\ndef test_actual(): pass\n")
+        self.commit("a.test.ts", "/*\nit('comment', f)\n*/\nconst example = `\nit('literal', f)\n`;\nit('actual', f)\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("b_test.go", "func TestBlock() {}\nfunc TestRaw() {}\nfunc TestActual() {}\n")
+        self.commit("b.py", "def test_sample(): pass\ndef test_actual(): pass\n")
+        self.commit("b.test.ts", "it('comment', f)\nit('literal', f)\nit('actual', f)\n")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 5 tests, 5 not on develop\n"
+                         "  TestBlock\n  TestRaw\n  comment\n  literal\n  test_sample\n")
+
+    def test_title_continuations_match_without_losing_literal_backslashes(self):
+        self.commit("a.test.ts", "it('a\\\nb', f)\nit('c\\\r\nd', f)\nit('e\\\\\\\nf', f)\n")
+        self.commit("a.test.ts", "it('ab', f)\nit('cd', f)\nit('e\\\\f', f)\nit('ef', f)\n")
+        result = self.run_script("HEAD^", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 1 tests, 1 not on develop\n  ef\n")
+
     def test_title_spelling_does_not_add_tests(self):
         self.commit("a.test.ts", "it('can\\'t', f)\nit('a\\x20b', f)\n")
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
