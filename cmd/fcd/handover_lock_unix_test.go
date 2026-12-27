@@ -51,8 +51,8 @@ func TestDaemonLockCancellationLeavesNoWaiter(t *testing.T) {
 		}
 		n := 0
 		for _, entry := range entries {
-			target, err := os.Readlink(filepath.Join("/proc/self/fd", entry.Name()))
-			if err == nil && target == path {
+			info, err := os.Stat(filepath.Join("/proc/self/fd", entry.Name()))
+			if err == nil && os.SameFile(original, info) {
 				n++
 			}
 		}

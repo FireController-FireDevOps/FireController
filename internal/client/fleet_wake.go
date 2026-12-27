@@ -61,7 +61,14 @@ func (c *Client) FleetWakeReport(ctx context.Context, options FleetWakeReportOpt
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "report"), query, true, "", nil, http.StatusOK, false, &result, fleetWakeReportResponseBytes, decodeFleetWakeReport); err != nil {
 		return FleetWakeReport{}, err
 	}
-	if !c.matchesProjectReceipt(ctx, result.ProjectID) || !validFleetWakeReport(result, options) {
+	if !validFleetWakeReport(result, options) {
+		return FleetWakeReport{}, invalidResponse()
+	}
+	matches, err := c.matchesProjectReceipt(ctx, result.ProjectID)
+	if err != nil {
+		return FleetWakeReport{}, err
+	}
+	if !matches {
 		return FleetWakeReport{}, invalidResponse()
 	}
 	return result, nil

@@ -163,19 +163,19 @@ func ValidateRepositoryName(repository string) error {
 // clients and direct canonical IDs. A local stable handle can instead name a
 // canonical project: verify the mismatch through the authorized project read,
 // never by accepting the receipt's ID alone or changing the selected profile.
-func (c *Client) matchesProjectReceipt(ctx context.Context, id string) bool {
+func (c *Client) matchesProjectReceipt(ctx context.Context, id string) (bool, error) {
 	expected := c.identity.ProjectID
 	if id == expected {
-		return true
+		return true, nil
 	}
 	if c.expectedConnector != "" || !handlePattern.MatchString(expected) || !ValidConnectorProjectID(id) {
-		return false
+		return false, nil
 	}
 	var project ProjectSummary
 	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
-		return false
+		return false, err
 	}
-	return project.ID == id && project.Handle == expected
+	return project.ID == id && project.Handle == expected, nil
 }
 
 // FollowProjectRepository records a rename or transfer of the same verified repository.
@@ -187,7 +187,8 @@ func (c *Client) FollowProjectRepository(ctx context.Context, key, repository st
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("repository"), key, map[string]string{"repository": repository}, http.StatusOK, &v); err != nil {
 		return v, err
 	}
-	if !c.matchesProjectReceipt(ctx, v.ID) || ValidateRepositoryName(v.Repository) != nil || ValidateRepositoryName(v.PreviousRepository) != nil ||
+	matches, matchErr := c.matchesProjectReceipt(ctx, v.ID)
+	if matchErr != nil || !matches || ValidateRepositoryName(v.Repository) != nil || ValidateRepositoryName(v.PreviousRepository) != nil ||
 		(v.Outcome != "updated" && v.Outcome != "unchanged") || (v.Outcome == "unchanged") != (v.Repository == v.PreviousRepository) {
 		return ProjectRepositoryReceipt{}, unknownMutation("invalid_response", "The repository receipt was invalid; retain the original request and key.", 200)
 	}

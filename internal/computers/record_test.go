@@ -843,3 +843,60 @@ func TestFinishOrderSuppressedWhenBiggestUserChanges(t *testing.T) {
 		}
 	}
 }
+
+func TestFinishStepWithoutEligibleBiggestSurvivesInterruption(t *testing.T) {
+	for _, interruption := range []string{"steps-off", "quiet", "stop", "unobserved-gap"} {
+		t.Run(interruption, func(t *testing.T) {
+			var r Record
+			unclaimed := reading(50, 300)
+			unclaimed.Reading.Users[0].ChatKind, unclaimed.Reading.Users[0].ChatID = "", ""
+			want(t, step(t, &r, 0, unclaimed, true), "cannot ask it to stop")
+			if !r.Episode.FinishStepped || r.Episode.Finish != nil || len(r.Pending) != 2 {
+				t.Fatal("enabled but inapplicable finish step was not retained", r)
+			}
+			first, second := r.Pending[0], r.Pending[1]
+			started := r.Episode.Started
+			switch interruption {
+			case "steps-off":
+				silent(t, step(t, &r, 1, unclaimed, false))
+			case "quiet":
+				r.GoQuiet(start.Add(5 * time.Minute))
+			case "stop":
+				bye := reading(0, 5000)
+				bye.Stopping = true
+				silent(t, step(t, &r, 1, bye, true))
+			}
+			// The helper returns with a different, now eligible biggest user
+			// and a late acknowledgement of one original hold.
+			changed := reading(50, 300)
+			changed.Reading.Users[0].ChatKind, changed.Reading.Users[0].ChatID = team[1].Kind, team[1].Target
+			changed.Answers = []Answer{{ID: first.ID, Told: true}}
+			notices := step(t, &r, 6, changed, true)
+			if interruption == "quiet" {
+				want(t, notices, "is back")
+			} else {
+				silent(t, notices)
+			}
+			if !r.Held() || r.State != Worse || r.Episode.Started != started ||
+				!r.Episode.FinishStepped || r.Episode.Finish != nil || r.Episode.Told != 1 ||
+				len(r.Pending) != 1 || r.Pending[0] != second || len(r.Episode.Suppressed) != 0 {
+				t.Fatal("resumed episode repeated the enabled finish step or changed original hold", r)
+			}
+			silent(t, step(t, &r, 7, changed, true))
+			if r.Episode.Told != 1 || len(r.Pending) != 1 || r.Pending[0] != second {
+				t.Fatal("duplicate late answer or replacement hold", r)
+			}
+			silent(t, step(t, &r, 8, reading(0, 5000), true))
+			want(t, step(t, &r, 11, reading(0, 5000), true), "recovered", "1 request")
+			if r.Episode != nil || r.Held() || len(r.Pending) != 2 {
+				t.Fatal("recovery of original hold recipients lost", r)
+			}
+			for i, ask := range r.Pending {
+				if ask.ChatID != team[i].Target || ask.ID == first.ID || ask.ID == second.ID ||
+					!strings.Contains(ask.Text, "recovered") {
+					t.Fatal("wrong recovery request", ask)
+				}
+			}
+		})
+	}
+}

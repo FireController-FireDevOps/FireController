@@ -241,7 +241,12 @@ func TestProjectHandleClientRepositoryAndWakeReceipts(t *testing.T) {
 	})))
 	jobs.Register(mux, f.store)
 	var foreign atomic.Bool
+	var lookupUnavailable atomic.Bool
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if lookupUnavailable.Load() && r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/"+handle {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		field := ""
 		if strings.HasSuffix(r.URL.Path, "/repository") {
 			field = "id"
@@ -284,6 +289,19 @@ func TestProjectHandleClientRepositoryAndWakeReceipts(t *testing.T) {
 	if err != nil || report.ProjectID != f.project || c.Identity().ProjectID != handle {
 		t.Fatal("handle report did not preserve binding", report, err)
 	}
+
+	lookupUnavailable.Store(true)
+	failedReport, err := c.FleetWakeReport(t.Context(), client.FleetWakeReportOptions{})
+	var lookupErr *client.Error
+	if !errors.As(err, &lookupErr) || lookupErr.Code != "service_unavailable" || lookupErr.OutcomeUnknown || failedReport.ProjectID != "" {
+		t.Fatal("report lookup failure must retain its read error", failedReport, err)
+	}
+	_, err = c.FollowProjectRepository(t.Context(), "handle-rename", "neworg/repository")
+	var lookupUnknown *client.Error
+	if !errors.As(err, &lookupUnknown) || lookupUnknown.Code != "invalid_response" || !lookupUnknown.OutcomeUnknown {
+		t.Fatal("mutation lookup failure must retain uncertain outcome", err)
+	}
+	lookupUnavailable.Store(false)
 
 	foreign.Store(true)
 	_, err = c.FollowProjectRepository(t.Context(), "handle-rename", "neworg/repository")
