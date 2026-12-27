@@ -17,7 +17,7 @@ A reading goes out every minute, and every 15 seconds while the computer is shor
 
 ## Levels
 
-The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/2b36ab228b538e034d62dd9a658de38dbbba9784/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
+The levels are constants in [`internal/computers/record.go`](https://github.com/FireController-FireDevOps/FireController/blob/a1f243c4edb71fd3d739fddeb98bf57a0b853794/internal/computers/record.go). They come from one PC in December 2026. When it froze, stall went from 1% to 13% in 20 seconds and to 98% within 9 minutes, with over 5 GB of memory still free: the group holding the chats was at its limit. But stall also reached 14% or more, for up to four minutes, while the chats' own group hardly stalled: one job was held back at its own small limit, or something was read back from swap. So stall counts at once only where memory is short too, and anywhere else when it lasts.
 
 Stall counts:
 
@@ -57,4 +57,41 @@ A computer that goes quiet also opens a critical [`computer_quiet`](instance-hea
 
 The computer's tile on the [Health tab](instance-health.md#access), `fc health computers` and MCP `health_computers_list` show the same: the latest reading and the last 20 things FireController saw and did. Anyone who can read the project may read it. A computer that is off or quiet is dropped after 7 days.
 
-Readings are not kept as history. Only the latest one and the events are stored, in the `computers` table of the `instance_health` domain.
+The `computers` table of the `instance_health` domain keeps only the latest memory and disk reading and the events.
+
+## Codex usage
+
+Health shows each Codex window's percentage left and expected reset, the credit balance when known and whether wakes are waiting. The lowest percentage comes first. Tap a reset or hover over a relative time for the exact time in your time zone. The computer list in the CLI and MCP includes the same figures in `codex`. Times there are Unix seconds. `reached` is the plan limit. `held` takes the [credit setting](worker-wake.md#when-codex-is-out-of-usage) into account.
+
+The helper samples every 15 minutes even when no wake is due. Wake checks can refresh the reading sooner. It checks the login before and after each reading with `account/read`. The computer report carries a random series ID, never the email, account key or provider reply. A change of login starts a separate series. The server keeps at most 96 samples from the last day alongside the computer, one per quarter hour. It drops optional history first if the record is full. The computer list returns just the latest reading.
+
+A worker's page, message form and open job question show when a Codex wake will wait. The [send receipt](worker-pause.md#what-senders-are-told) tells agents too. Only active, unpaused workers with a current Codex claim on the reporting computer qualify. A warning expires at the earliest of the expected reset, 20 minutes after the usage reading or five minutes without a computer report. A failed read, an uncertain login, a stopped helper or a fresh reading that permits wakes clears the warning. The [wake helper](worker-wake.md#when-codex-is-out-of-usage) decides when to wake the waiting chats.
+
+### Private history on the computer
+
+The helper keeps up to 90 days of quarter-hour readings in `~/.local/state/fc-wake/usage.json`, separated by local account keys. The old logger's CSV has no reliable account key. Run `python3 tools/wake/usage_history.py import` once to preserve its successful readings separately in `usage-unassigned.json`. It skips raw replies, errors and identities. Keep the CSV intact. After at least three days with both running, run `python3 tools/wake/usage_history.py compare` and check differences and gaps before disabling the old timer.
+
+## Claude usage
+
+When a Claude Code session reports a limit, Health shows how much is left, when it resets and how old the reading is. The CLI and MCP computer list include the same figures under `claude`, with times in Unix seconds. A window disappears at its reset. If neither window is available, the Claude section disappears. A low or zero reading never pauses work or produces a worker warning.
+
+The optional source is [Claude Code’s status line](https://code.claude.com/docs/en/statusline). It can supply a five-hour window, a seven-day window or both after a subscriber’s first API response. Sessions without a status line, including some unattended sessions, may supply nothing. The reader starts no sessions, makes no requests and never reads login credentials. It follows the default local Claude configuration. The last session to report supplies the entire reading. The input does not identify the account, so use this only for a computer with one Claude login.
+
+### Enabling the reader on Linux or WSL
+
+First install the matching [wake helper](worker-wake.md) and test it with sample input. The following example shows the optional Claude Code setting in `~/.claude/settings.json`.
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "$HOME/.local/lib/firecontroller/wake/fc-wake -claude-statusline"
+  }
+}
+```
+
+Only add the `statusLine` key with the computer owner’s agreement. Leave all other settings alone. If a status line already exists, keep it. A wrapper would need to pass the same input to both commands and preserve the original output even if the reader fails. No refresh timer is needed.
+
+The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable collection, remove just the added key. The helper can keep reporting any unexpired reading.
+
+The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 128 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.

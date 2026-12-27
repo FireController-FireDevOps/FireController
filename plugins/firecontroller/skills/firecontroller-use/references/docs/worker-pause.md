@@ -32,7 +32,9 @@ Giving work or a message to a paused worker is accepted. The receipt then carrie
 - [Sending a message from a page](page-questions.md) returns it when the job's agent, or the project's coordinator, is paused or cannot be woken.
 - A worker writing to itself gets none.
 
-The HTTP API returns the notice only to a request with the header `X-FC-Worker-Notice: 1`. Older clients refuse unknown fields, so they would report a delivered message as uncertain and send it again. The CLI, MCP and browser send the header, and the browser shows the message after a send. A replay with the original key returns the original receipt, so it does not reflect a later resume.
+The HTTP API returns the notice only to a request with the header `X-FC-Worker-Notice: 1`. Older clients refuse unknown fields, so they would report a delivered message as uncertain and send it again. The CLI, MCP and browser send the header, and the browser shows the message after a send. The paused and missing-location notices come from the original receipt, so replaying it does not reflect a later resume.
+
+A message send can also return `out_of_usage` for a [Codex worker waiting for usage](computer-health.md#codex-usage). FireController checks this again on replay so the warning disappears when usage returns. The website shows this warning beside the recipient and refreshes it while the page is open.
 
 An active job that stops moving on a paused worker [alerts the project's coordinator](job-state.md#quiet-work) instead of that worker. Pausing is not a way to stop work that cannot proceed: park the job, record what it waits on, or give it to another worker.
 

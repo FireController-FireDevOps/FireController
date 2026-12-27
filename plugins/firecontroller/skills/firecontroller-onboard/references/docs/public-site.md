@@ -86,7 +86,7 @@ A PR that waits only for findings sent over from another PR says "Ready" to visi
 
 Lists of jobs and workers are read whole, up to 1,000 items, and cut into pages only after what is hidden is gone. A short page or a "more" that leads nowhere would show that something was left out.
 
-Visitors share one copy of each page for 30 seconds, so many visitors cost one read. Three pages are read at a time and 256 can wait; past that a visitor is told the page is busy. One visitor gets at most two of the three, and 64 waiting. A refusal to a visitor doesn't count as [overload](instance-health.md).
+Visitors share one copy of each page for 30 seconds, so many visitors cost one read. Before sharing a new copy, the service checks the switches again. For pages that use jobs, it also checks that the same jobs remain visible at the same revisions. Three pages are read at a time and 256 can wait; past that a visitor is told the page is busy. One visitor gets at most two of the three, and 64 waiting. A refusal to a visitor doesn't count as [overload](instance-health.md).
 
 **For the limit per visitor, your proxy must send the visitor's own public address** as the last one in `X-Forwarded-For`. Caddy and Traefik do that when visitors connect to them directly. Behind a load balancer or a Kubernetes service that hides the caller's address (`externalTrafficPolicy: Cluster` can), the proxy only sees an internal one. An internal address, or none, could be anyone, so then only the overall limits count, and one visitor can keep the pages busy for others. A changed switch counts at once. Pages already open read the switches again every minute.
 

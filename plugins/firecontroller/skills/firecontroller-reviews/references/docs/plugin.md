@@ -15,6 +15,7 @@ To prepare a separate archive for an existing App-backed account plugin, run `to
 - `.claude-plugin/marketplace.json` for Claude Code, and `.agents/plugins/marketplace.json` for Codex, both listing one plugin, `firecontroller`.
 - `plugins/firecontroller/` with `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json` and `skills/`.
 - `source.json` naming the source revision.
+- `.markdownlint-cli2.jsonc` from that revision so the push hook checks the generated guides with the same rules as their source. Before pushing from a fresh deployment worktree, deploy installs the locked root tools with npm if they are missing.
 
 The version is `0.1.<commit count>`, so every new revision is a newer version for hosts that compare versions. Hosts namespace the skills as `firecontroller:firecontroller-use` and so on.
 
