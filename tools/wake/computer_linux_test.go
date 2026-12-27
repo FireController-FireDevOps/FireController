@@ -325,3 +325,68 @@ func TestConflictingChatEnvironmentUsesRuntimeRootAndAncestry(t *testing.T) {
 		})
 	}
 }
+
+func TestRegisteredChatAncestryOverridesInheritedOtherChat(t *testing.T) {
+	root := t.TempDir()
+	write := func(path, value string) {
+		t.Helper()
+		path = filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	process := func(pid, parent, mb int, name, group, env string) {
+		t.Helper()
+		write(fmt.Sprintf("proc/%d/status", pid), fmt.Sprintf("Name:\t%s\nPPid:\t%d\nRssAnon:\t%d kB\n", name, parent, mb<<10))
+		write(fmt.Sprintf("proc/%d/stat", pid), fmt.Sprintf("%d (%s) S %s", pid, name, strings.Repeat("1 ", 40)))
+		write(fmt.Sprintf("proc/%d/environ", pid), env)
+		write(fmt.Sprintf("proc/%d/cgroup", pid), "0::/"+group+"\n")
+	}
+	register := func(pid int, id string) {
+		t.Helper()
+		raw, err := json.Marshal(claudeRegistration{PID: pid, SessionID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(fmt.Sprintf("sessions/%d.json", pid), string(raw))
+	}
+	inherited := "CODEX_THREAD_ID=thread-b"
+	process(9, 1, 80, "codex", "outer", inherited)
+	process(10, 9, 100, "2.1.355", "first", inherited)
+	register(10, "chat-a")
+	process(11, 10, 40, "node", "job", inherited)
+	process(12, 11, 20, "java", "job", "")
+	process(13, 11, 60, "claude", "nested", inherited)
+	register(13, "chat-c")
+	process(14, 13, 30, "node", "job", inherited)
+	process(15, 1, 10, "detached", "job", inherited)
+	for _, name := range []string{"outer", "first", "nested", "job"} {
+		write("cgroup/"+name+"/memory.max", "1048576\n")
+	}
+	s := &computerSampler{proc: filepath.Join(root, "proc"), cgroup: filepath.Join(root, "cgroup"), sessions: filepath.Join(root, "sessions")}
+	got := s.scan()
+	want := map[string]computers.User{
+		"chat-a":   {Program: "claude", MemoryMB: 160, ChatKind: "claude", ChatID: "chat-a"},
+		"chat-c":   {Program: "claude", MemoryMB: 90, ChatKind: "claude", ChatID: "chat-c"},
+		"thread-b": {Program: "codex", MemoryMB: 90, ChatKind: "codex", ChatID: "thread-b"},
+	}
+	if len(got.users) != len(want) {
+		t.Fatalf("users %+v, want %+v", got.users, want)
+	}
+	for _, user := range got.users {
+		if expected, ok := want[user.ChatID]; !ok || user != expected {
+			t.Fatalf("wrong attribution %+v, want %+v", user, want)
+		}
+	}
+	if len(got.groups) != 3 {
+		t.Fatalf("only actual chat root groups should be counted: %v", got.groups)
+	}
+	for _, name := range []string{"outer", "first", "nested"} {
+		if !slices.Contains(got.groups, filepath.Join(root, "cgroup", name)) {
+			t.Fatalf("missing root group %q: %v", name, got.groups)
+		}
+	}
+}

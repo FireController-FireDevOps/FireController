@@ -163,6 +163,8 @@ type process struct {
 	parent int
 	kb     int64
 	chat   processChat
+	// True only for recognized runtime roots, not inherited environment IDs.
+	chatRoot bool
 }
 
 // claudeVersion is what a Claude Code process calls itself.
@@ -220,6 +222,7 @@ func (s *computerSampler) scan() processScan {
 		if claude || claudeProcess {
 			p.name = "claude"
 		}
+		p.chatRoot = claudeRoot || p.name == "codex" && p.chat.kind == "codex" && p.chat.id != ""
 		if claudeRoot || p.name == "codex" {
 			for _, group := range s.limitedGroups(dir) {
 				limited[group] = true
@@ -254,22 +257,29 @@ func biggestUsers(all map[int]process) []computers.User {
 	}
 	sums := map[key]*sum{}
 	for _, p := range all {
-		owner := p
-		for steps := 0; owner.chat.id == "" && steps < 64; steps++ {
+		owner, fallback := p, p
+		for steps := 0; !owner.chatRoot && steps < 64; steps++ {
 			parent, ok := all[owner.parent]
 			if !ok {
 				break
 			}
 			owner = parent
+			if fallback.chat.id == "" {
+				fallback = parent
+			}
 		}
 		k := key{"", p.name}
-		if owner.chat.id != "" && (p.chat.id != "" || p.chat.codexID == "" ||
-			owner.chat.kind == "codex" && owner.chat.id == p.chat.codexID ||
-			owner.chat.kind == "claude" && owner.chat.id == p.chat.claudeID) {
-			// A non-root process with conflicting IDs follows its actual
-			// ancestry only if the ancestor identifies one of those chats.
-			// A detached ambiguous process remains attributed to its program.
+		if owner.chatRoot {
+			// The closest actual runtime root owns its descendants, even when
+			// the root uses another inherited environment or its children do.
 			k = key{owner.chat.kind, owner.chat.id}
+		} else if fallback.chat.id != "" && (p.chat.id != "" || p.chat.codexID == "" ||
+			fallback.chat.kind == "codex" && fallback.chat.id == p.chat.codexID ||
+			fallback.chat.kind == "claude" && fallback.chat.id == p.chat.claudeID) {
+			// Without a visible runtime root, preserve the nearest recognizable
+			// environment fallback. A detached ambiguous process remains
+			// attributed to its program.
+			k = key{fallback.chat.kind, fallback.chat.id}
 		}
 		if sums[k] == nil {
 			sums[k] = &sum{programs: map[string]int64{}}
