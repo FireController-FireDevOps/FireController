@@ -81,6 +81,12 @@ def clean_head():
     def git(*args):
         return subprocess.run(["git", *args], env=checkout_env(), check=True, capture_output=True, text=True).stdout.strip()
 
+    # Lowercase tags from -v mark assume-unchanged; S marks skip-worktree,
+    # including paths excluded by sparse checkout. Neither can prove that
+    # the local sources match HEAD. Inspect the whole index without changing it.
+    entries = git("ls-files", "-v", "-z", "--full-name", "--", ":(top)").split("\0")
+    if any(entry and (entry[0].islower() or entry[0] == "S") for entry in entries):
+        raise SystemExit("batch gate: index contains assume-unchanged or skip-worktree paths; use a complete unflagged checkout")
     if git("status", "--porcelain", "--untracked-files=all"):
         raise SystemExit("batch gate: tracked changes or untracked files exist; commit or remove them first, so the gate covers one exact commit")
     return git("rev-parse", "HEAD")

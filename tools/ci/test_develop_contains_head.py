@@ -398,6 +398,53 @@ class TriggerCustodyTest(unittest.TestCase):
         self.assertEqual(self.run_scan(["--trigger-pull", "2"], self.pull(owner="fork/repo"),
                                        OSError("inventory unavailable")), (1, []))
 
+    def test_verified_fork_trigger_uses_complete_inventory_without_fallback_authority(self):
+        fork = self.pull(owner="fork/repo", base="develop")
+        argv = ["--trigger-pull", "2"]
+        self.assertEqual(self.run_scan(argv, fork, [[fork]]),
+                         (0, [(self.REPO, self.HEAD, "success")]))
+        self.assertEqual(self.run_scan(argv, self.pull(owner="fork/repo", state="closed"), []),
+                         (0, []))
+        # No raw fork head may be written if it was not independently listed.
+        self.assertEqual(self.run_scan(argv, fork, []), (1, []))
+        moved = self.pull(owner="fork/repo", head=self.NEW_HEAD, base="develop")
+        self.assertEqual(self.run_scan(argv, moved, [[fork]]),
+                         (1, [(self.REPO, self.HEAD, "failure")]))
+        # A missing fork sharing a listed sibling must not make that sibling green.
+        sibling = self.pull(number=1, base="develop")
+        self.assertEqual(self.run_scan(argv, fork, [[sibling]]),
+                         (1, [(self.REPO, self.HEAD, "failure")]))
+        malformed = self.pull(owner="not-a-repository", base="develop")
+        self.assertEqual(self.run_scan(argv, malformed, [[fork]]),
+                         (1, [(self.REPO, self.HEAD, "failure")]))
+
+    def test_verified_fork_trigger_still_requires_pinned_ancestry_on_other_bases(self):
+        fork = self.pull(owner="fork/repo")
+        pin = "c" * 40
+        for contained in (False, True):
+            compares = []
+
+            def provider(*args):
+                if args[0].endswith("/pulls/2"):
+                    return fork
+                if args[0] == "--paginate":
+                    return [[fork]]
+                if args[0].endswith("/git/ref/heads/develop"):
+                    return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": pin}}
+                self.assertEqual(args, (f"repos/{self.REPO}/compare/{self.HEAD}...{pin}?per_page=1",))
+                compares.append(args)
+                return {"status": "ahead" if contained else "behind",
+                        "behind_by": 0 if contained else 1,
+                        "base_commit": {"sha": self.HEAD},
+                        "merge_base_commit": {"sha": self.HEAD if contained else self.NEW_HEAD}}
+
+            with patch.object(check, "gh", side_effect=provider), patch.object(check, "post") as post:
+                self.assertEqual(check.main(["--repository", self.REPO, "--trigger-pull", "2"]), 0)
+                self.assertEqual(len(compares), 1)
+                post.assert_called_once()
+                self.assertEqual(post.call_args.args[:3],
+                                 (self.REPO, self.HEAD, "success" if contained else "failure"))
+
     def test_trigger_commit_must_be_exact_and_first_failed_post_does_not_block_second(self):
         with patch.object(check, "gh") as provider, patch.object(check, "post") as post:
             with self.assertRaises(SystemExit):
