@@ -25,7 +25,7 @@ func (c *Client) SpawnWorker(ctx context.Context, key string, request workerspaw
 			refusal.Message = "The selected job is not active."
 			refusal.Action = "Choose an active job and use its current revision."
 		}
-		return result, err
+		return workerspawn.Receipt{}, err
 	}
 	if !validWorkerSpawnReceipt(request, result) {
 		return workerspawn.Receipt{}, unknownMutation("invalid_response", "The launch receipt was invalid; retain the original request and key.", http.StatusOK)
@@ -117,7 +117,7 @@ func (c *Client) claimWorkerLaunch(ctx context.Context, id, host, key string, ve
 		operation = "claim-verified"
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, operation), key, request, http.StatusOK, &result); err != nil {
-		return result, err
+		return workerspawn.Claim{}, err
 	}
 	if result.Launch != nil && (!result.Launch.Valid() || result.Launch.Host != strings.ToLower(host) ||
 		(verified && (result.Assignment == nil || !result.Assignment.Valid())) || (!verified && result.Assignment != nil)) ||
@@ -135,7 +135,7 @@ func (c *Client) ClaimExistingWorkerLaunch(ctx context.Context, id, key string, 
 		return out, mutationValidation()
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "claim-existing"), key, req, http.StatusOK, &out); err != nil {
-		return out, err
+		return workerspawn.Assignment{}, err
 	}
 	if out != req.Assignment {
 		return workerspawn.Assignment{}, unknownMutation("invalid_response", "The manual launch receipt did not match the requested assignment.", http.StatusOK)
