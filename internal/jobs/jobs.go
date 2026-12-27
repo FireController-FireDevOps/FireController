@@ -328,7 +328,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		if _, err := core.QueryKeys(r, "invalid_query", "limit", "cursor", "worker_id", "status"); err != nil {
+		if _, err := core.QueryKeys(r, "invalid_query", "limit", "cursor", "worker_id", "status", "view"); err != nil {
 			core.WriteError(w, err)
 			return
 		}
@@ -339,6 +339,11 @@ func listJobs(store *core.Store) http.HandlerFunc {
 		}
 		workerID := strings.TrimSpace(r.URL.Query().Get("worker_id"))
 		status := r.URL.Query().Get("status")
+		latest := r.URL.Query().Has("view")
+		if latest && (r.URL.Query().Get("view") != "latest" || !wantsJobFinish(r) || status != "active") {
+			core.WriteError(w, core.Fail("invalid_query", "Use view=latest with active jobs and work details.", http.StatusBadRequest))
+			return
+		}
 		if status != "" && status != "open" && !validStatuses[status] {
 			core.WriteError(w, core.Fail("invalid_status", "status is not supported", http.StatusBadRequest))
 			return
@@ -481,7 +486,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			for i := range result.Items {
 				result.Items[i].Work = work[result.Items[i].ID]
 			}
-			if err != nil || !wantsJobClosing(r) {
+			if err != nil || latest || !wantsJobClosing(r) {
 				return err
 			}
 			closings, err := readClosings(ctx, tx, scope.ProjectID, ids)
@@ -506,6 +511,33 @@ func listJobs(store *core.Store) http.HandlerFunc {
 				after = string(position)
 			}
 			result.Cursor = store.Cursor(scope, filterKey, after)
+		}
+		if latest {
+			// Preserve the original ID cursor and candidate count. The five
+			// newest overall must be among the five newest on each page.
+			// Work times are whole UTC seconds. Keep ID order on ties.
+			count := len(result.Items)
+			for _, item := range result.Items {
+				if item.Work == nil {
+					core.WriteError(w, progressUnavailable())
+					return
+				}
+			}
+			slices.SortStableFunc(result.Items, func(a, b compactJob) int {
+				return strings.Compare(b.Work.LastMovedAt, a.Work.LastMovedAt)
+			})
+			result.Items = result.Items[:min(5, count)]
+			for i := range result.Items {
+				item := &result.Items[i]
+				item.ProgressSummary, item.Blocker = "", ""
+				item.ProgressTruncated, item.BlockerTruncated = false, false
+				item.Work.ApprovedWork, item.Work.ApprovedBy = "", ""
+			}
+			core.WriteViewJSON(w, r, struct {
+				page
+				PageCount int `json:"page_count"`
+			}{result, count})
+			return
 		}
 		core.WriteViewJSON(w, r, result)
 	}

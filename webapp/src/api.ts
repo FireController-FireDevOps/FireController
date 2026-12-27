@@ -3288,7 +3288,10 @@ export class Api {
       throw new ApiError('invalid_response', 'The service returned an invalid note revision.');
     return value as NoteRevision;
   }
-  async jobs(options: JobOptions = {}, signal?: AbortSignal): Promise<Page<JobSummary>> {
+  async jobs(
+    options: JobOptions & { latest?: boolean } = {},
+    signal?: AbortSignal,
+  ): Promise<Page<JobSummary> & { page_count?: number }> {
     const query = pageOptions(options);
     if (options.worker_id !== undefined) {
       if (!id(options.worker_id)) throw new ApiError('invalid_request', 'The worker filter is invalid.');
@@ -3299,9 +3302,19 @@ export class Api {
         throw new ApiError('invalid_request', 'The job status filter is invalid.');
       query.set('status', options.status);
     }
+    if (options.latest) query.set('view', 'latest');
     const value = await this.finiteGet(withQuery(this.projectRoute('jobs'), query), signal);
     if (!validPage(value) || !value.items.every(validSummary))
       throw new ApiError('invalid_response', 'The service returned an invalid job page.');
+    if (
+      options.latest &&
+      (typeof value.page_count !== 'number' ||
+        !Number.isSafeInteger(value.page_count) ||
+        value.page_count < 0 ||
+        value.page_count > (options.limit ?? 100) ||
+        value.items.length !== Math.min(5, value.page_count))
+    )
+      throw new ApiError('invalid_response', 'The service returned an invalid active job count.');
     return value as Page<JobSummary>;
   }
   async delivery(requested: DeliveryOptions = {}, signal?: AbortSignal): Promise<DeliverySnapshot> {

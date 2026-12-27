@@ -63,17 +63,24 @@ function ActiveJobs() {
     queryFn: async ({ signal }) => {
       // The list comes in ID order, so the latest can be on any page.
       const items: JobSummary[] = [];
+      let total = 0;
       let cursor: string | undefined;
       for (let page = 0; page < jobPages; page++) {
         const next = await session.api.jobs(
-          { limit: 100, status: 'active', ...(cursor ? { cursor } : {}) },
+          {
+            limit: 100,
+            status: 'active',
+            ...(!session.visitor ? { latest: true } : {}),
+            ...(cursor ? { cursor } : {}),
+          },
           signalFor(session, signal),
         );
+        total += next.page_count ?? next.items.length;
         items.push(...next.items);
         cursor = next.has_more ? next.cursor : undefined;
         if (!cursor) break;
       }
-      return { jobs: latestMoved(items), total: cursor ? undefined : items.length };
+      return { jobs: latestMoved(items), total: cursor ? undefined : total };
     },
     staleTime: Infinity,
     refetchInterval: workRefresh,

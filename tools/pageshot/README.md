@@ -61,7 +61,7 @@ the disposable fixture and compare server time and allocations.
 
 ```sh
 FC_TRAFFIC_FCD="$PWD/bin/fcd" FC_TRAFFIC_REPLAY=1 heavy --small go test -tags=packaged_smoke -run '^TestWebsiteTraffic$' -count=1 -timeout=16m -v ./tools/packagedsmoke
-FC_TRAFFIC_COST=1 heavy --small go test -run '^TestWebsiteTraffic.*Cost$' -count=1 -v ./internal/jobs ./internal/reviews
+FC_TRAFFIC_COST=1 heavy --small go test -run '^TestWebsiteTraffic.*Cost$|^TestProjectLatestActive$' -count=1 -v ./internal/jobs ./internal/reviews
 heavy --small go test -run '^$' -bench BenchmarkViewRevalidation -benchmem ./internal/core
 ```
 

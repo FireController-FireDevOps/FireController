@@ -61,3 +61,5 @@ Summary bodies retain their exact authored line endings in private current and h
 ## Proof records
 
 Executed proof, QA and validation records for this contract are in [records/job-summaries.md](records/job-summaries.md).
+
+For active jobs the signed-in Project page asks for `view=latest` with work details. Each page keeps its normal ID cursor and reports the number of candidates in `page_count`. It returns only the five most recently moved jobs, preserving ID order on ties and leaving unused progress, blocker and approval text empty. Project combines up to five pages as before, using the counts for the link to all active jobs.
