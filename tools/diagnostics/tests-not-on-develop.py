@@ -14,7 +14,10 @@ import unicodedata
 GO_NAME = re.compile(
     r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*(?:`|\Z)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
     r'|^func ((?:Test|Fuzz)\w*)\(', re.MULTILINE | re.DOTALL)
-JS_CALL = re.compile(r"(?:it|test)(?:\.(each|skipIf))?\(")
+JS_CALL = re.compile(r"(?:it|test)(?![\w$])")
+JS_MODIFIER = re.compile(r"[\w$]+")
+JS_SIMPLE_MODIFIERS = {"skip", "only", "todo", "concurrent", "sequential", "fails"}
+JS_FACTORY_MODIFIERS = {"each", "for", "skipIf", "runIf"}
 JS_LINE_END = re.compile(r"[\r\n\u2028\u2029]")
 
 
@@ -211,20 +214,39 @@ def modifier_end(line, start, delimiter=")", *, jsx=False):
 
 
 def js_name(source, match, *, jsx=False):
-    start = match.end()
-    if match[1]:
-        end = modifier_end(source, start, jsx=jsx)
-        if end is None:
+    start = js_trivia_end(source, match.end())
+    while source.startswith(".", start):
+        modifier = JS_MODIFIER.match(source, js_trivia_end(source, start + 1))
+        if not modifier:
             return None
-        start = js_trivia_end(source, end + 1)
-        if not source.startswith("(", start):
+        start = js_trivia_end(source, modifier.end())
+        if modifier[0] in JS_FACTORY_MODIFIERS:
+            if not source.startswith("(", start):
+                return None
+            end = modifier_end(source, start + 1, jsx=jsx)
+            if end is None:
+                return None
+            start = js_trivia_end(source, end + 1)
+        elif modifier[0] not in JS_SIMPLE_MODIFIERS:
             return None
-        start += 1
-    start = js_trivia_end(source, start)
+    if not source.startswith("(", start):
+        return None
+    start = js_trivia_end(source, start + 1)
     if start == len(source) or source[start] not in "'\"`":
         return None
     end = quoted_end(source, start)
-    return source[start + 1:end] if end is not None and end > start + 1 else None
+    if end is None or end <= start + 1:
+        return None
+    title = source[start + 1:end]
+    # A literal prefix is not a static title when more expression syntax follows.
+    following = js_trivia_end(source, end + 1)
+    if source[following:following + 1] not in (",", ")"):
+        return None
+    if source[start] == "`" and any(
+        token[0].startswith("$") for token in re.finditer(r"\\.|\$\{", title, re.DOTALL)
+    ):
+        return None
+    return title
 
 
 JS_FILES = (".test.ts", ".test.tsx", ".test.mjs")
@@ -233,7 +255,7 @@ JS_FILES = (".test.ts", ".test.tsx", ".test.mjs")
 def git(*args):
     result = subprocess.run(["git", *args], capture_output=True, text=True)
     if result.returncode:
-        sys.exit(f"git {args[0]} failed: {result.stderr.strip()}")
+        sys.exit(f"git {' '.join(args)} failed: {result.stderr.strip()}")
     return result.stdout
 
 
