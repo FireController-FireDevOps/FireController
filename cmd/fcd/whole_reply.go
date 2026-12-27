@@ -90,9 +90,24 @@ func (w *wholeReply) Write(data []byte) (int, error) {
 		return 0, http.ErrHandlerTimeout
 	}
 	w.start(http.StatusOK)
-	if !w.streaming && len(w.data)+len(data) > wholeReplyBytes {
-		if err := w.stream(); err != nil {
-			return 0, err
+	if !w.streaming {
+		// net/http refuses nonempty bodies for these final statuses, before
+		// checking Content-Length. HEAD still accepts writes; the native
+		// writer suppresses the actual body.
+		if len(data) > 0 && (w.status >= 100 && w.status <= 199 ||
+			w.status == http.StatusNoContent || w.status == http.StatusNotModified) {
+			return 0, http.ErrBodyNotAllowed
+		}
+		// Use the committed header, not the handler's live map. If a write
+		// would exceed a valid declared length, hand off the accepted prefix
+		// first and let net/http refuse this write. That also preserves its
+		// accounting and errors on every subsequent write.
+		length, err := strconv.ParseInt(w.sent.Get("Content-Length"), 10, 64)
+		overLength := err == nil && length >= 0 && int64(len(data)) > length-int64(len(w.data))
+		if overLength || len(data) > wholeReplyBytes-len(w.data) {
+			if err := w.stream(); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if w.streaming {

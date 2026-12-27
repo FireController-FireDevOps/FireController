@@ -542,3 +542,77 @@ func TestWholeReplyBodyLimitClosesUnfinishedChunkedUpload(t *testing.T) {
 		})
 	}
 }
+
+// Match net/http's per-write errors against a real response writer, not the
+// recorder (which does not enforce Content-Length). An error on a later
+// write must not discard the bytes already accepted by the handler.
+func TestWholeReplyCommittedContentLengthWriteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		method string
+		status int
+		length string
+		body   string
+		first  error
+		later  error
+	}{
+		{"post", http.MethodPost, http.StatusOK, "1", "a", nil, http.ErrContentLength},
+		{"head", http.MethodHead, http.StatusOK, "1", "", nil, http.ErrContentLength},
+		{"zero", http.MethodPost, http.StatusOK, "0", "", http.ErrContentLength, http.ErrContentLength},
+		{"no content", http.MethodPost, http.StatusNoContent, "0", "", http.ErrBodyNotAllowed, http.ErrBodyNotAllowed},
+		{"not modified", http.MethodPost, http.StatusNotModified, "0", "", http.ErrBodyNotAllowed, http.ErrBodyNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, buffered := range []bool{false, true} {
+				t.Run(fmt.Sprintf("buffered=%v", buffered), func(t *testing.T) {
+					type result struct {
+						n   int
+						err error
+					}
+					done := make(chan []result, 1)
+					var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						_, _ = io.ReadAll(r.Body)
+						w.Header().Set("Content-Length", tc.length)
+						w.WriteHeader(tc.status)
+						// Late header edits must not change the committed bound.
+						w.Header().Set("Content-Length", "99")
+						var got []result
+						for _, text := range []string{"a", "b", "c", ""} {
+							n, err := io.WriteString(w, text)
+							got = append(got, result{n, err})
+						}
+						done <- got
+					})
+					if buffered {
+						handler = wholeReplies(handler)
+					}
+					srv := httptest.NewServer(handler)
+					defer srv.Close()
+					req, err := http.NewRequest(tc.method, srv.URL, strings.NewReader("{}"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					res, err := srv.Client().Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer res.Body.Close()
+					body, err := io.ReadAll(res.Body)
+					if err != nil || string(body) != tc.body || res.StatusCode != tc.status {
+						t.Fatalf("response body=%q status=%d err=%v; want body=%q status=%d", body, res.StatusCode, err, tc.body, tc.status)
+					}
+					got := <-done
+					for i, want := range []error{tc.first, tc.later, tc.later, nil} {
+						wantN := 0
+						if i == 0 && want == nil {
+							wantN = 1
+						}
+						if got[i].n != wantN || !errors.Is(got[i].err, want) {
+							t.Fatalf("write %d = (%d, %v), want (%d, %v)", i, got[i].n, got[i].err, wantN, want)
+						}
+					}
+				})
+			}
+		})
+	}
+}
