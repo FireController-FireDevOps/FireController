@@ -52,7 +52,7 @@ def check(root: Path, executed=()) -> list[str]:
     for path in tests:
         runs = path in executed
         if not runs and path not in skips:
-            problems.append(f'{path} is not run by CI: include it in a Python CI suite, or to {SKIPS} with a reason')
+            problems.append(f'{path} is not run by CI: include it in a Python CI suite or add it to {SKIPS} with a reason')
         if runs and path in skips:
             problems.append(f'{path} is run by CI but still listed in {SKIPS}: remove the entry')
     for path in sorted(set(skips) - set(tests)):
