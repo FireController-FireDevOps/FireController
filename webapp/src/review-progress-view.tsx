@@ -144,8 +144,13 @@ function laneSummary(
         : 'No more reviews'
       : allowance
     : (stopReason ?? allowance);
-  const held = work.pending > 0 ? ` and ${work.pending} pending` : '';
-  const beyond = work.pending > 0 ? ' "After this" counts beyond the rounds pending.' : '';
+  const queuedNext = !!value.place && work.pending <= 1;
+  const held = queuedNext ? ' and 1 queued' : work.pending > 0 ? ` and ${work.pending} pending` : '';
+  const beyond = queuedNext
+    ? ' "After this" counts beyond the queued review.'
+    : work.pending > 0
+      ? ' "After this" counts beyond the rounds pending.'
+      : '';
   const leadDetail = stopReason
     ? roundProgressStopDetail(value)
     : value.maximum_unbounded

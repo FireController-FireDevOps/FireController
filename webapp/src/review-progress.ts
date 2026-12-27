@@ -568,6 +568,12 @@ export function roundProgressStopDetail(c: ReviewRoundProgress): string | undefi
 
 const reviewsNoun = (n: number) => (n === 1 ? 'review' : 'reviews');
 
+// A place counts the next review for display before a request reserves it.
+// Until then the editable grant still includes that review (B06).
+export function queuedInGrant(c?: ReviewRoundProgress) {
+  return !!c?.place && c.pending === 0 && roundProgressHasMore(c);
+}
+
 // Only outcomes the rules can reach: an open channel ends early only after a
 // completed review leaves the minimum met and the clean streak at the taper
 // target, so the earliest stop is whichever of those comes later. The count
@@ -576,10 +582,10 @@ const reviewsNoun = (n: number) => (n === 1 ? 'review' : 'reviews');
 //
 // This is the only place lane counts are worded, for every lane and state
 // (fixes due included): "N more reviews", and "N more after this" while a
-// review is pending. Never "runs" or "further" (Ben, 20 Dec 2026).
+// review is pending or has a place. Never "runs" or "further" (Ben, 20 Dec 2026).
 export function roundProgressAllowance(c: ReviewRoundProgress): string {
   if (roundProgressStop(c)) return 'No reviews remaining';
-  const held = c.pending;
+  const held = queuedInGrant(c) ? 1 : c.pending;
   const after = held > 1 ? 'after these' : 'after this';
   const count = (n: number) => (held > 0 ? `${n} more ${after}` : `${n} more ${reviewsNoun(n)}`);
   const earliest = Math.max(c.minimum - c.used - held, c.taper - c.dry - held, held > 0 ? 0 : 1);

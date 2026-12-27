@@ -3104,7 +3104,7 @@ function ReviewLane({
   const completedTotal = returned?.outcome === 'completed' ? currentTotal : total;
   const currentBox: ReviewProgressViewProps = {
     value: progress,
-    queued: queued || checking,
+    queued: placed || queued || checking,
     started: attemptPill,
     status: currentStatus || undefined,
     tone: currentObligation ? 'waiting' : laneTone,

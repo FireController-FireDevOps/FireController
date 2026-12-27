@@ -699,6 +699,12 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Origin.** The user, 25 Dec 2026 ("1st in queue" and "Waiting for #N" read like two systems mixed together). Which PRs are skipped was our choice.
 - **Pinned by.** `internal/reviewexec/round_progress_places_test.go`: `TestRoundProgressNumbersEveryWaitingPR`; `webapp/src/review-three-line-pill.test.tsx`: "every waiting lane shows its place, then what it waits for".
 
+### A place in the queue counts as the next review
+
+- **Rule.** The lane and its rounds dialog count one review as queued as soon as the lane has a place. With two reviews left, both say “1 more after this” whether the request has been made or not. Lanes without a place keep their existing wording. Only the display changes. [B06](#b06-more-review-rounds-count-beyond-pending-work) still governs what a grant saves.
+- **Origin.** The user, 27 Dec 2026, comparing FireMUD #3659 and #3681.
+- **Pinned by.** `webapp/src/review-three-line-pill.test.tsx` and `webapp/src/review-scheduling.test.tsx` compare both stages on Hosted and CLI.
+
 ### Codex wakes wait while Codex is out of usage
 
 - **Rule.** Before a Codex wake the helper reads the account's usage. Once the plan's usage is used up, Codex wakes wait, even when credits are left, unless `codex_spend_credits` is on. Coordinators outside Codex are told once that Codex is out, when it is back and that messages wait, and once when it is back. When it is back, the three chats that waited longest are woken, then one more every two minutes. Coordinators are told once a week when 15% is left. Usage that can't be read changes nothing, and a wake whose turn fails for lack of usage counts as not delivered. See [worker wakes](worker-wake.md#when-codex-is-out-of-usage).

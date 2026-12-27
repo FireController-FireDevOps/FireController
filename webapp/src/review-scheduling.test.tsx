@@ -358,6 +358,26 @@ describe('per-card Scheduling block', () => {
       '0 done.',
     );
   });
+  it.each(['hosted', 'cli'] as const)('counts the next %s review once without changing the grant', (channel) => {
+    const placed = { ...lane(channel), used: 0, minimum: 2, maximum: 2, place: 3, place_behind: 3659 };
+    const requested = { ...placed, pending: 1, pending_execution: 1, pending_adjudication: 0 };
+    for (const progress of [placed, requested]) {
+      const html = block(true, [channel], [progress]);
+      expect(html).toContain('0 done, 1 queued. 1 more after this.');
+      expect(html).not.toContain('2 more reviews');
+    }
+    expect(moreReviewsLabel(placed)).toBe('More reviews, including the 1 queued');
+    expect(moreReviewsLabel(requested)).toBe('More reviews after the 1 queued');
+    expect(remainingGrant(placed)).toEqual({ minimum: '2', maximum: '2' });
+    expect(remainingGrant(requested)).toEqual({ minimum: '1', maximum: '1' });
+    expect(roundsOutcomeText(placed, { maximum: 4 })).toBe('Up to 4 reviews in total.');
+    expect(roundsOutcomeText(requested, { maximum: 4 })).toBe('Up to 5 reviews in total.');
+    const unplaced = { ...placed, place: undefined, place_behind: undefined };
+    expect(roundsStatusText(unplaced)).toBe('0 done.');
+    expect(moreReviewsLabel(unplaced)).toBe('More reviews');
+    expect(block(true, [channel], [unplaced])).not.toContain('after this');
+  });
+
   // FireMUD #3651, 26 Dec 2026: the box said 0 while its last allowed review
   // was queued, and nothing beside the number said that review was counted.
   it('accounts for every review that holds a round beside the number', () => {

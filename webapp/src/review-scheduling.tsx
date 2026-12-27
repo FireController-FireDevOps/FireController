@@ -21,6 +21,8 @@ import { ApiError, type PullMergeInput, type ReviewRoundChange, type ReviewRound
 import type { ReviewPullSummary } from './types';
 import {
   heldReviews,
+  queuedInGrant,
+  roundProgressAllowance,
   reviewLaneWork,
   roundProgressHasMore,
   roundProgressStop,
@@ -518,6 +520,7 @@ export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
   // Runs that hold no round, such as reviews from before the limit was set.
   const uncounted = runs === undefined ? 0 : runs - progress.used - awaiting;
   const parts = [`${progress.used} done`, ...heldReviews(progress, work)];
+  if (queuedInGrant(progress)) parts.push('1 queued');
   const { reply } = work;
   if (reply && 'count' in reply) parts.push(reply.count);
   if (uncounted > 0) parts.push(`${uncounted} earlier not counted`);
@@ -528,16 +531,21 @@ export function roundsStatusText(progress: ReviewRoundProgress, runs?: number) {
 }
 
 /**
- * What the number counts from: a review that is queued, running or undecided
- * already has its round, while one still waiting to be allowed is in the number.
+ * The editor grants reviews beyond actual pending work. A place by itself
+ * or a request still waiting to be allowed is included in that number.
  */
 export function moreReviewsLabel(progress?: ReviewRoundProgress) {
   if (!progress) return 'More reviews';
   const work = reviewLaneWork(progress);
   const held = heldReviews(progress, work);
   const after = !held.length ? '' : ` after ${held.length === 1 ? `the ${held[0]}` : `those ${progress.pending}`}`;
-  const asking = work.reply && 'count' in work.reply && roundProgressHasMore(progress) ? work.reply.count : undefined;
-  return `More reviews${after}${asking ? `, including the ${asking}` : ''}`;
+  const included =
+    work.reply && 'count' in work.reply && roundProgressHasMore(progress)
+      ? work.reply.count
+      : queuedInGrant(progress)
+        ? '1 queued'
+        : undefined;
+  return `More reviews${after}${included ? `, including the ${included}` : ''}`;
 }
 
 /** The early stop in one line, for its closed bar. */
@@ -657,6 +665,8 @@ export function ReviewRoundsControl({
   const client = useQueryClient();
   const name = channel === 'cli' ? 'CLI' : 'Hosted';
   const current = remainingGrant(progress);
+  const placed = progress?.configured && !!progress.place && !roundProgressStop(progress);
+  const includesQueued = queuedInGrant(progress);
   // Until a number is changed, the boxes follow the lane's own limit.
   const [edit, setEdit] = useState<GrantDraft>();
   const grant: GrantDraft = edit ?? { ...current, edited: 'maximum' };
@@ -745,7 +755,10 @@ export function ReviewRoundsControl({
         <div className="review-rounds-editor" key={editEpoch} ref={editor}>
           <div>
             <strong>{name} reviews</strong>
-            <p>{progress ? roundsStatusText(progress, runs) : 'Loading…'}</p>
+            <p>
+              {progress ? roundsStatusText(progress, runs) : 'Loading…'}
+              {placed && ` ${roundProgressAllowance(progress)}.`}
+            </p>
           </div>
           {retained ? (
             <div className="popup-buttons">
@@ -782,7 +795,9 @@ export function ReviewRoundsControl({
               {/* Always there, so its text doesn't move the buttons between two clicks. */}
               <p role="status">{outcome}</p>
               <details>
-                <summary>{taperValid ? earlyStopText(streak, min) : 'Stops early'}</summary>
+                <summary>
+                  {taperValid ? earlyStopText(streak, includesQueued ? Math.max(0, min - 1) : min) : 'Stops early'}
+                </summary>
                 <div>
                   <NumberField
                     label="Clean reviews in a row"
@@ -795,7 +810,11 @@ export function ReviewRoundsControl({
                     shown={editEpoch > 0}
                   />
                   <NumberField
-                    label="But first, at least this many more"
+                    label={
+                      includesQueued && min > 0
+                        ? 'But first, at least this many more, including the 1 queued'
+                        : 'But first, at least this many more'
+                    }
                     inputMode="numeric"
                     onDoubleClick={selectNumber}
                     min={0}

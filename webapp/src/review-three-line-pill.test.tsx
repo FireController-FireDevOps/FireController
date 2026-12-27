@@ -1028,6 +1028,21 @@ describe('every waiting lane shows its place, then what it waits for', () => {
   ) => lane(channel, markup([], [], { ...progress, channel, ...value }, position, hold, paused, cooldown));
   const running = { ...attempt, channel: 'hosted' as const, source_run_id: '', trigger_id: '42' };
 
+  it.each(['hosted', 'cli'] as const)('counts a place once before and after a %s request', (channel) => {
+    const third = { place: 3, place_behind: 3659, minimum: 2, maximum: 2, used: 0 };
+    for (const pending of [0, 1]) {
+      const html = card(channel, { ...third, pending, pending_execution: pending });
+      expect(html).toMatch(/3rd in (Hosted|CLI) queue[\s\S]*1 more after this[\s\S]*after #3659/u);
+      expect(html).not.toMatch(/2 more reviews|1 awaiting review result/u);
+    }
+    expect(card(channel, { ...third, maximum: 3 })).toContain('1 to 2 more after this');
+    expect(card(channel, { ...third, maximum: 1, minimum: 1 })).toContain('No more after this');
+    expect(card(channel, { ...third, maximum_unbounded: true, maximum: 0 })).toContain('At least 1 more after this');
+    const unplaced = markup([], [], { ...progress, channel, minimum: 2, maximum: 2, used: 0 });
+    expect(unplaced).toContain('2 more reviews');
+    expect(unplaced).not.toContain('after this');
+  });
+
   it('names the Hosted limit first, then the PR before it', () => {
     const third = { place: 3, place_behind: 88 };
     const limited = card('hosted', third, { text: 'Queued', waitingOn: 87 }, undefined, until);
