@@ -155,7 +155,7 @@ func selectedClientsBinding(call invocation, env map[string]string, stderr io.Wr
 	}
 	if !call.hasProfilesFile {
 		directory := profile.ConfigDirectory(env)
-		if directory == "" {
+		if directory == "" || !filepath.IsAbs(directory) {
 			return nil, report(stderr, ExitConfig, "config_directory_unavailable", "The user configuration directory could not be determined.", "Provide --profiles-file PATH or configure the user environment.")
 		}
 		file = filepath.Join(directory, "firecontroller", "profiles.json")
@@ -181,8 +181,10 @@ func reportClients(ctx context.Context, stderr io.Writer, err error) int {
 	var service *client.Error
 	var binding *profile.Error
 	switch {
-	case ctx.Err() != nil || errors.As(err, &service):
+	case errors.As(err, &service):
 		return reportClientError(stderr, err, ctx)
+	case ctx.Err() != nil:
+		return reportClientError(stderr, ctx.Err(), ctx)
 	case errors.As(err, &binding):
 		return report(stderr, ExitConfig, binding.Code, binding.Message, binding.Action)
 	case errors.Is(err, clientupdate.ErrUnsupported):
