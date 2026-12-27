@@ -480,6 +480,15 @@ func seedPackagedReviewArchive(t *testing.T, ctx context.Context, data, project,
 		t.Fatal("stopped synthetic archive transaction unavailable")
 	}
 	defer tx.Rollback()
+	// Model logins used in the last hour. Authentication then has no use
+	// stamp due, so the archive reads must leave every table unchanged.
+	logins, err := tx.ExecContext(ctx, "UPDATE credential_dates SET last_used_at=?", core.ReceiptTimestamp(time.Now()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := logins.RowsAffected(); err != nil || n != 2 {
+		t.Fatal("expected the administrator and worker logins")
+	}
 	var recent []reviews.RunSummary
 	var latest reviews.Attempt
 	var first, tail string
