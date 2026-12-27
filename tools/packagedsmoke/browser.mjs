@@ -985,9 +985,17 @@ try {
   const sourceAttempt = {source_attempt_id:'review_attempt_'+'c'.repeat(32),channel:'hosted',head_sha:open.head_sha,state:'held',reason:'source_rate_limit_wait',started_at:sourceObserved,finished_at:sourceObserved,duration_seconds:0,source_run_id:'',trigger_id:'',provider_review_id:''};
   const terminalSourceAttempt = {...sourceAttempt,source_attempt_id:'review_attempt_'+'d'.repeat(32),channel:'cli',reason:'preparation_source_resolution_provider_rate_limited'};
   const sourceProgressPattern = config.origin + prefix + '/reviews/rounds/progress?*';
-  const sourceProgress = async route => {
-    const response = await route.fetch();
+  // A modified fixture must neither send nor return the original validator.
+  const editProgress = edit => async route => {
+    const headers = {...route.request().headers()};
+    delete headers['if-none-match'];
+    const response = await route.fetch({headers});
+    need(response.status() === 200);
     const payload = await response.json();
+    edit(payload,route);
+    await route.fulfill({json:payload,headers:{'x-fc-evaluated-at':response.headers()['x-fc-evaluated-at']}});
+  };
+  const sourceProgress = editProgress((payload,route) => {
     const channel = payload.items.find(item => item.pull_number === 33)?.channels.find(item => item.channel === 'hosted');
     if (channel) channel.source_retry = {attempt_id:sourceAttempt.source_attempt_id,observed_at:sourceObserved,retry_not_before:sourceDeadline,sequence:1};
     const queued = payload.items.find(item => item.pull_number === 32)?.channels.find(item => item.channel === 'hosted');
@@ -996,8 +1004,7 @@ try {
       Object.assign(queued, {configured:true,revision:1,epoch:1,maximum:3,taper:2,pending:1,pending_execution:1,pending_adjudication:0,
         queue:{holding:[29],ahead:[30,31]}});
     }
-    await route.fulfill({response,json:payload});
-  };
+  });
   await page.route(sourceProgressPattern, sourceProgress);
   await write('POST', '/reviews/observations', observation(0, [{...pull(33, 'unknown', 'Unknown preceding smoke PR'),attempts:[sourceAttempt,terminalSourceAttempt]}, open]), 201);
   const sourceRow = page.locator('#review-pr-33');
@@ -1093,9 +1100,7 @@ try {
   need(JSON.stringify(activityReadCounts)===JSON.stringify([reviewOperationReads,reviewAttemptReads]));
   checkpoint = 'confirmed-review-start';
   const progressPattern = config.origin + prefix + '/reviews/rounds/progress?*';
-  const startedEvidence = async route => {
-    const response = await route.fetch();
-    const payload = await response.json();
+  const startedEvidence = editProgress(payload => {
     for (const item of payload.items.filter(item => item.pull_number === 32)) {
       for (const channel of item.channels) {
         const attempt = activityAttempt(channel.channel);
@@ -1105,8 +1110,7 @@ try {
           : {...identity,kind:'hosted_processing_observed',comment_updated_at:activityStart,source_comment_id:21,provider_run_id:'12345678-1234-1234-1234-123456789abc',trigger_id:attempt.trigger_id};
       }
     }
-    await route.fulfill({response,json:payload});
-  };
+  });
   await page.route(progressPattern,startedEvidence);
   // Publish a new retained revision to exercise the ordinary live invalidation.
   await write('POST', '/reviews/observations', observation(2, [merged, {...open, attempts:[activityAttempt('hosted'),activityAttempt('cli')]}]), 201);
