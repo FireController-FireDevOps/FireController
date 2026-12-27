@@ -34,8 +34,9 @@ type computerSampler struct {
 	scanned  processScan
 	known    map[int]processChat
 
-	// Bind retained session registrations to the observed process generation.
-	registrations map[int]registeredChat
+	// Bind each observed registry file to its process generation, even when
+	// a subsequent read of that file fails.
+	registrations map[string]registeredChat
 }
 
 type processScan struct {
@@ -51,10 +52,15 @@ type processChat struct {
 
 // registeredChat tracks only a registry identity and the proc start generation
 // first observed with it. An unchanged stale entry must not attach to a reused PID.
-type registeredChat struct {
+type registrationIdentity struct {
+	pid       int
 	sessionID string
 	updatedAt int64
-	started   string
+}
+
+type registeredChat struct {
+	registrationIdentity
+	started string
 }
 
 var computerSamplers sync.Map
@@ -244,35 +250,57 @@ func (s *computerSampler) scanRegistered(registered map[int]registeredChat) proc
 		}
 		all[pid] = p
 	}
-	s.known, s.registrations = known, registered
+	s.known = known
 	return processScan{users: biggestUsers(all), groups: slices.Sorted(maps.Keys(limited))}
 }
 
 func (s *computerSampler) registeredChats() map[int]registeredChat {
 	chats := map[int]registeredChat{}
-	files, _ := filepath.Glob(filepath.Join(s.sessions, "*.json"))
-	for _, file := range files {
-		data, err := os.ReadFile(file)
+	entries, err := os.ReadDir(s.sessions)
+	if err != nil {
+		// An unavailable or partial directory listing cannot establish that
+		// registrations disappeared. Keep fences but attribute no registry chats.
+		return chats
+	}
+	// Track files, not just the newest valid registration of each PID. A
+	// malformed or unreadable newer file must not erase an older file's fence.
+	observed := make(map[string]registeredChat)
+	bindings := make(map[registrationIdentity]registeredChat)
+	for _, retained := range s.registrations {
+		bindings[retained.registrationIdentity] = retained
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.sessions, name))
 		var r claudeRegistration
-		if err == nil && json.Unmarshal(data, &r) == nil && r.PID > 0 && workerspawn.Token(r.SessionID, 200) {
-			// Prefer the most recent registration when a PID has multiple entries.
-			if previous, ok := chats[r.PID]; !ok || r.UpdatedAt > previous.updatedAt {
-				registration := registeredChat{sessionID: r.SessionID, updatedAt: r.UpdatedAt}
-				if retained, ok := s.registrations[r.PID]; ok &&
-					retained.sessionID == registration.sessionID && retained.updatedAt == registration.updatedAt {
-					// Keep the observed generation (including a missing PID) while
-					// this exact registration remains. Never silently rebind it.
-					registration = retained
-				} else {
-					// Bind the process generation now, not after the snapshot when
-					// the process walk may observe a reused PID.
-					stat, _ := os.ReadFile(filepath.Join(s.proc, strconv.Itoa(r.PID), "stat"))
-					registration.started = startTime(stat)
-				}
-				chats[r.PID] = registration
+		if err != nil || json.Unmarshal(data, &r) != nil || r.PID <= 0 || !workerspawn.Token(r.SessionID, 200) {
+			if retained, ok := s.registrations[name]; ok {
+				// Preserve the generation, but never attribute a process using
+				// a registry file whose current identity could not be read.
+				observed[name] = retained
 			}
+			continue
+		}
+		identity := registrationIdentity{pid: r.PID, sessionID: r.SessionID, updatedAt: r.UpdatedAt}
+		registration, ok := bindings[identity]
+		if !ok {
+			// Bind now, not after the process walk may observe a reused PID.
+			stat, _ := os.ReadFile(filepath.Join(s.proc, strconv.Itoa(r.PID), "stat"))
+			registration = registeredChat{registrationIdentity: identity, started: startTime(stat)}
+			bindings[identity] = registration
+		}
+		observed[name] = registration
+		// Prefer the newest currently readable registration for this PID.
+		if previous, ok := chats[r.PID]; !ok || r.UpdatedAt > previous.updatedAt {
+			chats[r.PID] = registration
 		}
 	}
+	// A complete listing establishes which paths are absent, so there is
+	// no unbounded history of disappeared registrations.
+	s.registrations = observed
 	return chats
 }
 
