@@ -1584,6 +1584,7 @@ class DeployQueue(unittest.TestCase):
 
             with patch.dict(os.environ, {
                 machine_lock.ENV_PATH: str(Path(tmp) / "heavy.lock"),
+                machine_lock.ENV_RUNNER: "",
                 machine_lock.ENV_SWITCH: "on", "CI": "false",
             }), patch.object(deploy, "REPO", repo), \
                     patch.object(deploy, "local_machine_lock", return_value=machine_lock), \
