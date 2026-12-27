@@ -1,3 +1,4 @@
+import ast
 import os
 from pathlib import Path
 import subprocess
@@ -27,6 +28,9 @@ class TestsNotOnDevelopTest(unittest.TestCase):
     def commit(self, name, body):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix == ".py":
+            # Older tokenizers accept indentation that the parser rejects.
+            ast.parse(body, filename=name)
         path.write_text(body)
         self.git("add", name)
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", name)
@@ -110,6 +114,7 @@ it('third', f)
                     "async def test_async_added(): pass\n"
                     "class TestMethods:\n"
                     "    def test_method(self): pass\n"
+                    "class TestTabMethods:\n"
                     "\tasync def test_tab_method(self): pass\n")
         result = self.run_script("origin/main", "HEAD")
         self.assertEqual(result.returncode, 0, result.stderr)
