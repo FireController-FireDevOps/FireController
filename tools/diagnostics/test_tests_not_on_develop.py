@@ -81,6 +81,14 @@ it('third', f)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n  first\n  second\n  third\n")
 
+    def test_jsx_in_modifiers_and_spaced_closing_tags(self):
+        self.commit("app.test.tsx", "it.each([<div>Use /* here</div>])('row', f)\n"
+                    "it('render', () => render(<div>Use /* here</div >))\n"
+                    "it('after', f)\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n  after\n  render\n  row\n")
+
     def test_title_continuations_match_without_losing_literal_backslashes(self):
         self.commit("a.test.ts", "it('a\\\nb', f)\nit('c\\\r\nd', f)\nit('e\\\\\\\nf', f)\n")
         self.commit("a.test.ts", "it('ab', f)\nit('cd', f)\nit('e\\\\f', f)\nit('ef', f)\n")

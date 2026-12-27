@@ -75,7 +75,7 @@ def jsx_end(source, start):
     if not tag:
         return None
     pos = tag.end()
-    closing = f"</{tag[1]}>"
+    closing = re.compile(r"</" + re.escape(tag[1]) + r"\s*>")
     in_tag = True
     while pos < len(source):
         if not in_tag:
@@ -83,8 +83,8 @@ def jsx_end(source, start):
             if not boundary:
                 return None
             pos = boundary.start()
-            if source.startswith(closing, pos):
-                return pos + len(closing)
+            if match := closing.match(source, pos):
+                return match.end()
         if source[pos] == "{":
             end = modifier_end(source, pos + 1, "}", jsx=True)
             if end is None:
@@ -199,10 +199,10 @@ def modifier_end(line, start, delimiter=")", *, jsx=False):
     return None
 
 
-def js_name(source, match):
+def js_name(source, match, *, jsx=False):
     start = match.end()
     if match[1]:
-        end = modifier_end(source, start)
+        end = modifier_end(source, start, jsx=jsx)
         if end is None:
             return None
         start = end + 1
@@ -292,10 +292,11 @@ def names(ref):
             for name in python_names(source):
                 found.setdefault(name, name)
         else:
-            for pos in js_tokens(source, 0, jsx=path.endswith(".tsx")):
+            jsx = path.endswith(".tsx")
+            for pos in js_tokens(source, 0, jsx=jsx):
                 call = JS_CALL.match(source, pos)
                 if call and not source[source.rfind("\n", 0, pos) + 1:pos].strip():
-                    if name := js_name(source, call):
+                    if name := js_name(source, call, jsx=jsx):
                         found.setdefault(js_title_key(name), name)
     return found
 
