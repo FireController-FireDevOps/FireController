@@ -14,7 +14,7 @@
   margin-top: 0;
 }
 /* Weak on purpose, so every rule below wins over it. */
-.landing :where(:not(.project-now *)):where(ol, ul, dl, dd, figure, p, h3, h4) {
+.landing :where(:not(.project-now *, .project-map-body *)):where(ol, ul, dl, dd, figure, p, h3, h4) {
   margin: 0;
   padding: 0;
   list-style: none;

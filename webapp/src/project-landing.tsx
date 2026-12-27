@@ -305,6 +305,7 @@ export function ProjectLanding({ plain, rest }: { plain: ReactNode; rest?: React
             {overview.areas.length > 0 && <Areas areas={overview.areas} />}
             {overview.pieces.length > 0 && <Pieces pieces={overview.pieces} />}
             <ProjectNow />
+            {rest}
             <footer className="landing-foot">
               {overview.updated_at && (
                 <p>
@@ -326,7 +327,7 @@ export function ProjectLanding({ plain, rest }: { plain: ReactNode; rest?: React
           </div>
         )}
       </ReadState>
-      {overview ? rest : query.error && plain}
+      {!overview && query.error && plain}
     </>
   );
 }

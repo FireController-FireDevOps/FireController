@@ -120,6 +120,14 @@ it('shows the goal, the areas and the big pieces with live numbers', () => {
   expect(html).not.toMatch(/Fly|Old:|Only the words/u);
 });
 
+it('keeps the closing text and links after any extra entries', () => {
+  const html = draw(full);
+  const entry = html.indexOf('<p>The rest</p>');
+  expect(entry).toBeGreaterThan(html.indexOf('class="project-now"'));
+  expect(html.indexOf('The rest is live.')).toBeGreaterThan(entry);
+  expect(html.indexOf('href="https://example.com/code"')).toBeGreaterThan(entry);
+});
+
 it('keeps a project without a goal, areas or big pieces as it was', () => {
   const html = draw({ project_id: 'project_1', areas: [], pieces: [], active_jobs: 2 });
   expect(html).toBe('<p>Only the words</p>');
