@@ -363,8 +363,8 @@ class BatchGateTest(unittest.TestCase):
 
     def test_fixture_git_index_is_not_redirected_by_outer_environment(self):
         outside = self.home / "outside-index"
-        with patch.dict(os.environ, {"GIT_INDEX_FILE": str(outside)}):
-            self.assertEqual(self.gate(lambda _: (True, ""))[0], 0)
+        self.env["GIT_INDEX_FILE"] = str(outside)
+        self.assertEqual(self.gate(lambda _: (True, ""))[0], 0)
         self.assertFalse(outside.exists())
 
     def test_unreadable_github_is_not_a_pass(self):
