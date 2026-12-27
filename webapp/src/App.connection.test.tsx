@@ -53,28 +53,28 @@ describe('private connection first paint', () => {
       setItem,
       removeItem,
     });
-    expect(firstPaint()).toContain('workspace-skeleton');
+    expect(firstPaint()).toContain('Opening project');
     expect(firstPaint()).not.toContain('Project credential');
-    expect(firstPaint('/projects/project_other/inbox')).toContain('Project credential');
+    expect(firstPaint('/projects/project_other/inbox')).not.toContain('Project credential');
     expect(setItem).not.toHaveBeenCalled();
     expect(removeItem).not.toHaveBeenCalled();
   });
-  it('renders a neutral stable skeleton before effects can resume saved access', () => {
+  it('renders only the plain header before effects can resume saved access', () => {
     const saved = storage(JSON.stringify(binding));
     const resume = vi.spyOn(Api, 'resume');
     const connect = vi.spyOn(Api.prototype, 'connect');
     const html = firstPaint();
-    expect(html).toContain('workspace-skeleton');
-    expect(html).toContain('skeleton-hero');
-    expect(html).toContain('page-skeleton');
+    expect(html).not.toContain('workspace-skeleton');
+    expect(html).not.toContain('skeleton-hero');
+    expect(html).not.toContain('page-skeleton');
     expect(html).not.toContain('Loading…');
     expect(html).toContain('role="status"><span class="visually-hidden">Opening project</span>');
     expect(html).not.toContain('Opening project…');
     expect(html).not.toContain('Verifying this tab’s saved connection.');
-    expect(html).toContain('class="skeleton-identity-title"');
+    expect(html).not.toContain('class="skeleton-identity-title"');
     expect(html).not.toContain('<button');
     expect(html).not.toContain('opening-project-card');
-    expect(html).toContain('class="header-utilities header-utilities-skeleton" aria-hidden="true"');
+    expect(html).not.toContain('class="header-utilities header-utilities-skeleton" aria-hidden="true"');
     expect(html).not.toContain('aria-label="Project utilities"');
     expect(html).toContain('class="mast-identity"');
     expect(html).not.toContain('class="mast-byline"');
@@ -86,7 +86,7 @@ describe('private connection first paint', () => {
     expect(html).not.toContain(binding.selectedworkerID);
     expect(resume).not.toHaveBeenCalled();
     expect(connect).not.toHaveBeenCalled();
-    // Initial render reads only presence. Validation/removal/logout belong to
+    // Validation, removal and logout belong to
     // the cancellable effect, so StrictMode render cannot expire a session.
     expect(saved.setItem).not.toHaveBeenCalled();
     expect(saved.removeItem).not.toHaveBeenCalled();
@@ -97,27 +97,25 @@ describe('private connection first paint', () => {
     expect(html).toContain('<span class="visually-hidden">Opening project</span>');
     expect(html).not.toContain('Project credential');
   });
-  it('shows the login form immediately for a fresh private destination without saved metadata', () => {
+  it('waits for the browser-wide sign-in check on a fresh private destination', () => {
     storage(null);
     const html = firstPaint('/projects/project_one/inbox');
-    expect(html).toContain('Sign in to project_one');
-    expect(html).toContain('Project credential');
-    expect(html).toContain('<form');
-    expect(html).not.toContain('<span class="visually-hidden">Opening project</span>');
+    expect(html).toContain('Opening project');
+    expect(html).toContain('class="mast workspace-mast"');
+    expect(html).not.toMatch(/<form|<footer|<button|skeleton|Project credential/u);
     expect(html).not.toContain('CACHED_PRIVATE_JOB');
   });
-  it('keeps fresh login available if browser storage cannot be inspected', () => {
+  it('waits for the cookie check at the root if browser storage cannot be inspected', () => {
     vi.stubGlobal('sessionStorage', {
       getItem: () => {
         throw new Error('storage denied');
       },
     });
-    expect(firstPaint('/')).toContain('class="connect-layout"');
+    expect(firstPaint('/')).toContain('Opening project');
   });
   it('keeps transient resume failure separate from credential login', () => {
     const html = renderToStaticMarkup(
       <OpeningProject
-        busy={false}
         notice="The service could not be reached in time. Try again when the connection is available."
         retry={() => {}}
         cancel={() => {}}

@@ -11,7 +11,7 @@ try {
     await page.setViewportSize({ width, height: 900 });
     await page.setContent(`<style>${styles.join('\n')}</style>
       <a href="#head">Jump to queue head</a><div style="height:1000px"></div>
-      <section class="delivery-reviews" id="queue"><ul class="review-queue">
+      <section id="review-queue"><ul class="review-queue">
         <li class="review-queue-row review-row-merged" style="height:400px">Preceding merged PR</li>
         <li class="review-queue-row" id="head" style="height:400px">Queue head</li>
       </ul></section><div style="height:1000px"></div>`);
@@ -25,9 +25,27 @@ try {
       await expect.poll(() => page.locator('#head').evaluate(node => Math.round(node.getBoundingClientRect().top))).toBe(clearance);
     }
     // Unrelated section jumps keep their original desktop/mobile clearance.
-    await expect.poll(() => page.locator('#queue').evaluate(node => parseFloat(getComputedStyle(node).scrollMarginTop))).toBe(width > 650 ? 100 : 160);
+    await expect.poll(() => page.locator('#review-queue').evaluate(node => parseFloat(getComputedStyle(node).scrollMarginTop))).toBe(width > 650 ? 100 : 160);
     console.log(JSON.stringify({ width, queueRowTop: clearance, repeatedJumps: 'passed' }));
   }
+  // Sample the effect's own clock, independent of test runner speed.
+  await page.setContent(`<style>${styles.join('\n')}</style>
+    <div class="review-queue-row"><span class="review-round-pill semantic-change semantic-change-1">Running</span></div>`);
+  const tile = page.locator('.review-round-pill');
+  const held = await tile.evaluate(node => {
+    const [animation] = node.getAnimations();
+    animation.pause();
+    const sample = time => {
+      animation.currentTime = time;
+      return getComputedStyle(node).boxShadow;
+    };
+    return [sample(50), sample(2900), sample(3010)];
+  });
+  expect(held[0]).toContain('2px inset');
+  expect(held[1]).toBe(held[0]);
+  expect(held[2]).toBe('none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(() => tile.evaluate(node => node.getAnimations().length)).toBe(0);
 } finally {
   await browser.close();
 }

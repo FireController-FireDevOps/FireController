@@ -1,4 +1,5 @@
-import { createContext, useLayoutEffect, useMemo, type RefObject } from 'react';
+import { createContext, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useLocation, useNavigationType } from 'react-router';
 
 export type ReadingLandmark = { id: string; top: number; bottom: number };
 export type ReadingPoint = { anchor: string; offset: number; y: number; after: string[]; before: string[] };
@@ -22,7 +23,13 @@ export function captureReadingPoint(
   if (y < 2) return undefined;
   const visible = items.filter((item) => item.bottom > edge && item.top < height);
   const covering = visible.filter((item) => item.top <= edge);
-  const anchor = covering.sort((a, b) => b.top - a.top)[0] ?? visible.sort((a, b) => a.top - b.top)[0];
+  let anchor = covering.sort((a, b) => b.top - a.top)[0] ?? visible.sort((a, b) => a.top - b.top)[0];
+  // A clipped tail above a readable row is a poor target for a reorder.
+  // Cap the threshold so a tall row still owns the screen partway through it.
+  if (anchor && anchor.bottom - edge < Math.min(64, (anchor.bottom - anchor.top) / 3)) {
+    anchor =
+      visible.find((item) => item.top >= anchor.bottom && Math.min(item.bottom, height) - item.top >= 64) ?? anchor;
+  }
   if (!anchor) return undefined;
   const index = items.indexOf(anchor);
   return {
@@ -114,6 +121,40 @@ export function scrollBelowHeader(element: HTMLElement, anchor: string): void {
   notifyReadingNavigation();
   window.scrollBy({ top: element.getBoundingClientRect().top - edge, left: 0, behavior: 'instant' });
   retainReadingTarget(anchor, edge);
+}
+
+// On a new link the old page may have been scrolled thousands of pixels.
+// A short loading shell can clamp the first scroll. Retry as it fills, yielding
+// immediately to reader input or a more specific jump.
+export function usePageStart() {
+  const { pathname, hash, state } = useLocation();
+  const navigation = useNavigationType();
+  const previous = useRef(pathname);
+  const content = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const changed = previous.current !== pathname;
+    previous.current = pathname;
+    const page = content.current;
+    if (!changed || !page || navigation !== 'PUSH' || hash || state?.openAt) return;
+    const header = document.querySelector('.mast');
+    const align = () => {
+      const edge = Math.max(0, header?.getBoundingClientRect().bottom ?? 0) + 12;
+      const top = page.getBoundingClientRect().top - edge;
+      if (Math.abs(top) > 0.5) window.scrollBy({ top, behavior: 'instant' });
+    };
+    const sizes = new ResizeObserver(align);
+    sizes.observe(page);
+    if (page.parentElement) sizes.observe(page.closest('main') ?? page.parentElement);
+    const events = [navigationEvent, 'wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const stop = () => {
+      sizes.disconnect();
+      for (const event of events) window.removeEventListener(event, stop);
+    };
+    for (const event of events) window.addEventListener(event, stop, { passive: true });
+    align();
+    return stop;
+  }, [pathname, hash, state, navigation]);
+  return content;
 }
 
 // Follow stable document landmarks, not total page height. A tab-local position

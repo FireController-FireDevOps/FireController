@@ -126,7 +126,7 @@ These focused checks do not by themselves establish packaged React lifecycle beh
 
 ## Quiet session restoration
 
-Reloading a tab with a saved connection shows a neutral workspace skeleton while the service verifies the existing cookie. The login form is absent during that check, and no private workspace is shown before verification. A temporary connection failure keeps the saved connection and offers **Retry connection** or **Cancel connection**. A terminal authorization failure clears the saved binding and returns to login. Successful restoration reuses the session and selected worker rather than creating another login.
+While the service checks for an existing sign-in, the [opening screen](browser-experience.md#refresh-and-reading-position) shows only the top bar. The login form is absent during that check, and no private workspace is shown before verification. A temporary connection failure keeps the saved connection and offers **Retry connection** or **Cancel connection**. A terminal authorization failure clears the saved binding and returns to login. Successful restoration reuses the session and selected worker rather than creating another login.
 
 The same binary passed the six cases over installed trusted HTTPS with no domain or provider writes. A fresh backup was independently inspected before the update; installed schema, data, identity, captures and proxy configuration remained unchanged. These checks use controlled 503/401 responses for frontend recovery behavior and viewport emulation, not real elapsed expiry, physical-phone qualification or operational cutover.
 

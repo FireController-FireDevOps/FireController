@@ -105,6 +105,19 @@ export function PublicHistorySkeleton() {
   );
 }
 
+export function ReviewProgressSkeleton() {
+  return (
+    <div className="review-current-progress review-lane-state" aria-hidden="true">
+      <span className="review-lane-state-label">
+        <span className="skeleton-ink skeleton-channel-title">&nbsp;</span>
+      </span>
+      <span className="review-lane-state-summary">
+        <span className="skeleton-ink skeleton-channel-policy">&nbsp;</span>
+      </span>
+    </div>
+  );
+}
+
 /** Match the populated PR frame, facts, policies and bounded channel rounds. */
 export function MergeHeadSkeleton({ decorative = false }: { decorative?: boolean }) {
   const ink = (className: string) => <span className={`skeleton-ink ${className}`}>&nbsp;</span>;
@@ -114,7 +127,6 @@ export function MergeHeadSkeleton({ decorative = false }: { decorative?: boolean
         {ink('skeleton-title-first')}
         {ink('skeleton-title-second')}
         {ink('skeleton-title-third')}
-        {ink('skeleton-title-fourth')}
       </h3>
     </div>
   );
@@ -140,7 +152,11 @@ export function MergeHeadSkeleton({ decorative = false }: { decorative?: boolean
             className="review-row-loading"
             heading={heading}
             facts={facts}
-            footer={<span className="review-details-link skeleton-pr-link">{ink('')}</span>}
+            footer={
+              <div className="review-row-footer-controls">
+                <span className="review-details-link skeleton-pr-link">{ink('')}</span>
+              </div>
+            }
           >
             <section className="review-history">
               <div className="review-lanes">
@@ -152,8 +168,12 @@ export function MergeHeadSkeleton({ decorative = false }: { decorative?: boolean
                     title={ink('skeleton-channel-title')}
                     metadata={ink('skeleton-channel-total')}
                   >
-                    <div className="review-current-progress">{ink('skeleton-channel-policy')}</div>
-                    <ReviewRoundsSkeleton count={6} decorative />
+                    <ReviewProgressSkeleton />
+                    <div className="review-lane-body">
+                      <div className="review-round-pills review-recent-rounds review-round-slots">
+                        <ReviewRoundPlaceholders count={6} />
+                      </div>
+                    </div>
                   </ReviewLaneDisplay>
                 ))}
               </div>
@@ -189,23 +209,6 @@ export function DeliveryHeroSkeleton() {
       <section className="hero delivery-merge-head">
         <MergeHeadSkeleton decorative />
       </section>
-    </div>
-  );
-}
-
-/** Reserve the actual header controls without claiming connection or showing actions. */
-export function HeaderUtilitiesSkeleton() {
-  return (
-    <div className="header-utilities header-utilities-skeleton" aria-hidden="true">
-      <span className="connection-note">
-        <span className="skeleton-ink">&nbsp;</span>
-      </span>
-      <span className="skeleton-utility-button">
-        <span className="skeleton-ink">&nbsp;</span>
-      </span>
-      <span className="skeleton-utility-button">
-        <span className="skeleton-ink">&nbsp;</span>
-      </span>
     </div>
   );
 }

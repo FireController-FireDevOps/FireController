@@ -252,6 +252,7 @@ export function MergeHeadContent({
   home,
   progress,
   progressFailed,
+  progressPending,
   nextReviews,
   channels,
 }: {
@@ -259,6 +260,7 @@ export function MergeHeadContent({
   home: string;
   progress?: ReviewProgressItem;
   progressFailed?: boolean;
+  progressPending?: boolean;
   nextReviews?: NextReviews;
   channels?: ('hosted' | 'cli')[];
 }) {
@@ -285,6 +287,7 @@ export function MergeHeadContent({
             snapshot={queue.snapshot_id}
             progress={progress}
             progressFailed={progressFailed}
+            progressPending={progressPending}
             awaitProgress
             nextReviews={currentNext}
             channels={
@@ -365,6 +368,7 @@ export function DeliveryHero({ children }: { children: ReactNode }) {
                       : progress.data?.items.find((item) => item.pull_number === head.pull.number)
                   }
                   progressFailed={!!progress.error}
+                  progressPending={progress.isLoading}
                 />
               )}
             </ReadState>

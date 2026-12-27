@@ -61,7 +61,7 @@ import { errorText, Pager, ReadState, signalFor, usePaging, useVisitor, useWorks
 import type { VisitorParts } from './visitor-api';
 import { usePresentation, useProjectHeading } from './presentation-context';
 import { ReviewArchive, type ReviewArchivePage } from './review-archive';
-import { PageSkeleton, ReviewRoundPlaceholders, ReviewRoundsSkeleton } from './loading';
+import { PageSkeleton, ReviewProgressSkeleton, ReviewRoundPlaceholders, ReviewRoundsSkeleton } from './loading';
 import { useRetainedRead } from './retained-read';
 import { RestoringReadingPosition, scrollToReadingTarget } from './reading-position';
 import {
@@ -335,18 +335,33 @@ export function nextSemanticHighlight(previous: HighlightState | undefined, fing
   if (!previous) return { fingerprint, version: 0 };
   return previous.fingerprint === fingerprint ? previous : { fingerprint, version: previous.version + 1 };
 }
-function useSemanticHighlight(fingerprint: string, history?: Map<string, string>, identity = ''): string {
+function useSemanticHighlight(
+  fingerprint: string,
+  { history, identity = '', added = false }: { history?: Map<string, string>; identity?: string; added?: boolean } = {},
+): string {
   const [state, setState] = useState<HighlightState>(() => ({
     fingerprint: history?.get(identity) ?? fingerprint,
-    version: 0,
+    version: Number(added),
   }));
-  if (state.fingerprint !== fingerprint) setState(nextSemanticHighlight(state, fingerprint));
+  // An empty fingerprint marks loading or a change already shown by a tile.
+  if (state.fingerprint !== fingerprint)
+    setState(nextSemanticHighlight(fingerprint && state.fingerprint ? state : undefined, fingerprint));
   useLayoutEffect(() => {
     if (!history) return;
     history.set(identity, fingerprint);
     if (history.size > 512) history.delete(history.keys().next().value!);
   }, [history, identity, fingerprint]);
-  return state.version ? `semantic-change semantic-change-${state.version % 2}` : '';
+  // Moving a row can restart a CSS animation on its descendants. Remove
+  // the class when the hold ends, even when reduced motion is enabled.
+  useEffect(() => {
+    if (!state.version) return;
+    const done = setTimeout(
+      () => setState((current) => (current === state ? { ...current, version: 0 } : current)),
+      3000,
+    );
+    return () => clearTimeout(done);
+  }, [state]);
+  return state.version ? ` semantic-change semantic-change-${state.version % 2}` : '';
 }
 // The review time a lane orders rounds by: finish, else start. This matches
 // the server's timeline view.
@@ -644,30 +659,9 @@ export function ReviewMergeStatus({
   reviewClosed?: boolean;
   reviewsMissing?: 'loading' | 'failed';
 }) {
-  if (pull.state === 'merged' || pull.state === 'closed') return null;
   const status = pull.merge_status ?? { state: 'unknown' as const, reason: 'merge_state_unknown' };
   // Merge now is the same test the queue merge control uses to offer Merge.
   const mergeableNow = githubMergeableNow(status);
-  if (status.merge_request?.state === 'waiting')
-    return (
-      <span
-        title="Merge: Waiting. Merge was pressed. It happens by itself once the recheck passes."
-        data-tone="waiting"
-        className="badge review-fact-pill review-mergeability review-fact-pending"
-      >
-        Merge: Waiting
-      </span>
-    );
-  if (pull.parent_base_moved && mergeableNow)
-    return (
-      <span
-        title="Merge: Waiting. Waiting for verified checks on the updated comparison."
-        data-tone="waiting"
-        className="badge review-fact-pill review-mergeability review-fact-pending"
-      >
-        Merge: Waiting
-      </span>
-    );
   const labels: Record<string, string> = {
     github_behind: 'Behind',
     github_dirty: 'Conflicts',
@@ -684,7 +678,37 @@ export function ReviewMergeStatus({
   const afterReviews = `${prefix}: ${autoMerge ? 'After Reviews' : 'After reviews'}`;
   const onlyReviewsHold =
     status.reason === 'github_blocked' && pull.observation?.ci_review_check === 'holding' && !pull.parent_base_moved;
-  if (reviewClosed === false && (mergeableNow || onlyReviewsHold))
+  // Optional checks and Hooks still let GitHub merge now: the pill reads Ready
+  // like the control, and the tooltip keeps GitHub's reason.
+  const shown = mergeableNow ? 'ready' : status.state;
+  const text = `${prefix}: ${mergeableNow ? states.ready : (labels[status.reason] ?? states[status.state])}`;
+  const waiting = status.merge_request?.state === 'waiting' || (pull.parent_base_moved && mergeableNow);
+  const held = reviewClosed === false && (mergeableNow || onlyReviewsHold);
+  const highlight = useSemanticHighlight(
+    waiting ? 'Merge: Waiting' : reviewsMissing && mergeableNow ? '' : held ? afterReviews : text,
+  );
+  if (pull.state === 'merged' || pull.state === 'closed') return null;
+  if (status.merge_request?.state === 'waiting')
+    return (
+      <span
+        title="Merge: Waiting. Merge was pressed. It happens by itself once the recheck passes."
+        data-tone="waiting"
+        className={`badge review-fact-pill review-mergeability review-fact-pending${highlight}`}
+      >
+        Merge: Waiting
+      </span>
+    );
+  if (pull.parent_base_moved && mergeableNow)
+    return (
+      <span
+        title="Merge: Waiting. Waiting for verified checks on the updated comparison."
+        data-tone="waiting"
+        className={`badge review-fact-pill review-mergeability review-fact-pending${highlight}`}
+      >
+        Merge: Waiting
+      </span>
+    );
+  if (held)
     return (
       <span
         title={
@@ -699,7 +723,7 @@ export function ReviewMergeStatus({
                 .join('. ')
         }
         data-tone="waiting"
-        className="badge review-fact-pill review-mergeability review-fact-pending"
+        className={`badge review-fact-pill review-mergeability review-fact-pending${highlight}`}
       >
         {afterReviews}
       </span>
@@ -718,10 +742,6 @@ export function ReviewMergeStatus({
         {prefix}: {reviewsMissing === 'loading' ? 'Loading' : 'Didn’t load'}
       </span>
     );
-  // Optional checks and Hooks still let GitHub merge now: the pill reads Ready
-  // like the control, and the tooltip keeps GitHub's reason.
-  const shown = mergeableNow ? 'ready' : status.state;
-  const text = `${prefix}: ${mergeableNow ? states.ready : (labels[status.reason] ?? states[status.state])}`;
   const reasons: Record<string, string> = {
     github_blocked: 'Open the PR on GitHub to see what’s blocking the merge.',
     github_behind: 'This PR needs changes from its base branch.',
@@ -740,7 +760,7 @@ export function ReviewMergeStatus({
         .filter(Boolean)
         .join('. ')}
       data-tone={tones[shown]}
-      className={`badge review-fact-pill review-mergeability review-fact-${colours[shown]}`}
+      className={`badge review-fact-pill review-mergeability review-fact-${colours[shown]}${highlight}`}
     >
       {text}
     </span>
@@ -905,22 +925,34 @@ export function ReviewPullFacts({
   const diffTitle = pull.diff
     ? `${base} · ${pull.diff.files.toLocaleString('en-US')} files · +${pull.diff.additions.toLocaleString('en-US')} / −${pull.diff.deletions.toLocaleString('en-US')} lines`
     : base;
+  const ciHighlight = useSemanticHighlight(
+    JSON.stringify([ci.label, ciScope, failedChecks, failedChecks && requiredChecks]),
+  );
+  const primaryHighlight = useSemanticHighlight(
+    reviewsMissing ? '' : pull.is_draft ? 'Draft' : (status?.text ?? pull.state),
+  );
   const primaryStatus = (
     <>
       {pull.state === 'merged' || pull.state === 'closed' ? (
-        <span className={`badge review-state-${pull.state}`} title={reviewLabel(pull.state)}>
+        <span className={`badge review-state-${pull.state}${primaryHighlight}`} title={reviewLabel(pull.state)}>
           {reviewLabel(pull.state)}
         </span>
       ) : pull.state === 'open' && pull.is_draft ? (
-        <span className="badge review-state-draft" title="Draft">
+        <span className={`badge review-state-draft${primaryHighlight}`} title="Draft">
           Draft
         </span>
       ) : pull.state === 'open' && status ? (
-        <span className={`badge review-position-${status.kind}`} title={`${status.text}. ${status.description}`}>
+        <span
+          className={`badge review-position-${status.kind}${primaryHighlight}`}
+          title={`${status.text}. ${status.description}`}
+        >
           {status.text}
         </span>
       ) : pull.state === 'open' && queueSlot === 'queued' ? (
-        <span className="badge review-position-queued" title="Review queue. Each lane shows what it is waiting for.">
+        <span
+          className={`badge review-position-queued${primaryHighlight}`}
+          title="Review queue. Each lane shows what it is waiting for."
+        >
           Review queue
         </span>
       ) : queueSlot === 'unknown' ? (
@@ -972,7 +1004,7 @@ export function ReviewPullFacts({
         <span
           title={ciTitle}
           data-tone={reviewCITone(ci)}
-          className={`badge review-fact-pill review-ci review-fact-${ci.state}${elapsedCI ? ' review-ci-timed' : ''}`}
+          className={`badge review-fact-pill review-ci review-fact-${ci.state}${elapsedCI ? ' review-ci-timed' : ''}${ciHighlight}`}
         >
           {elapsedCI ? (
             <>
@@ -1089,6 +1121,7 @@ export function ReviewQueueRow({
   order,
   progress,
   progressFailed,
+  progressPending,
   nextReviews,
   channels,
   footer,
@@ -1106,6 +1139,7 @@ export function ReviewQueueRow({
   order?: { distance?: number; index: number };
   progress?: ReviewProgressItem;
   progressFailed?: boolean;
+  progressPending?: boolean;
   nextReviews?: NextReviews;
   channels?: ('hosted' | 'cli')[];
   footer?: ReactNode;
@@ -1123,7 +1157,6 @@ export function ReviewQueueRow({
 }) {
   const { session, home } = useWorkspace();
   const { visitor } = session;
-  const highlight = useSemanticHighlight(pullDisplayFingerprint(pull));
   const external = githubLink(session.project, `pull/${pull.number}`);
   const position =
     order &&
@@ -1199,10 +1232,11 @@ export function ReviewQueueRow({
           ownPage ? undefined : (name) => <Link to={reviewLink(home, 'pulls', pull.number, snapshot)}>{name}</Link>
         }
         githubURL={external}
-        className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}${highlight}`}
+        className={`${pull.state === 'open' && pull.is_draft ? 'review-row-draft ' : ''}${badge ? `review-status-${badge.kind} ` : ''}${incomingClosedRail}`}
         priority={pull.priority === true}
         facts={
           <ReviewPullFacts
+            key={pull.number}
             pull={pull}
             status={badge}
             reviewClosed={reviewClosed}
@@ -1226,6 +1260,7 @@ export function ReviewQueueRow({
         {inCard && schedule}
         {!visitor && <ReviewRecordNotice number={pull.number} unreadable={progress?.unreadable === true} />}
         <ReviewRunsView
+          key={pull.number}
           summaryPreview={deferPreview ? 'nearby' : 'eager'}
           readingPrefix={anchor ? `review-pr-${pull.number}` : undefined}
           number={pull.number}
@@ -1242,6 +1277,7 @@ export function ReviewQueueRow({
           channelTotals={pull.run_counts}
           progress={progress}
           progressFailed={progressFailed}
+          progressPending={progressPending}
           positions={{ hosted: channelPosition('hosted'), cli: channelPosition('cli') }}
           hiddenChannels={hiddenChannels}
         />
@@ -2181,6 +2217,7 @@ export function reviewRunPillStatus(run: ReviewRunSummary, closedPull = false): 
   return run.current_pending_fixes === undefined ? 'Reviewed' : 'Finished';
 }
 function CompactRunPill({
+  added,
   run,
   snapshot,
   head,
@@ -2192,6 +2229,7 @@ function CompactRunPill({
   head: string;
   highlights: Map<string, string>;
   closedPull: boolean;
+  added: boolean;
 }) {
   const { home } = useWorkspace();
   const opens = opensRun(useVisitor(), run);
@@ -2200,11 +2238,11 @@ function CompactRunPill({
   const age = reviewAge(run, start);
   const partial = partialCLIResult(run);
   const { accepted, routed } = visibleReviewCounts(run);
-  const highlight = useSemanticHighlight(
-    runDisplayFingerprint(run, head),
-    highlights,
-    JSON.stringify([run.source, run.source_run_id]),
-  );
+  const highlight = useSemanticHighlight(runDisplayFingerprint(run, head), {
+    history: highlights,
+    identity: JSON.stringify([run.source, run.source_run_id]),
+    added,
+  });
   const warnings = [
     partial
       ? run.finalized
@@ -2224,7 +2262,7 @@ function CompactRunPill({
       found={run.found}
       accepted={accepted}
       routed={routed}
-      className={`review-pill-${partial ? 'partial' : run.outcome} ${status === 'Finished' ? 'review-pill-finished' : 'review-pill-waiting'} ${highlight}`}
+      className={`review-pill-${partial ? 'partial' : run.outcome} ${status === 'Finished' ? 'review-pill-finished' : 'review-pill-waiting'}${highlight}`}
       status={
         status === 'Needs adjudication' ? (
           'Adjudicating'
@@ -2260,6 +2298,8 @@ function CompactRunPill({
   );
 }
 function RunningReviewPill({
+  added,
+  pending,
   evidence,
   attemptID,
   channel,
@@ -2273,6 +2313,8 @@ function RunningReviewPill({
   stage,
   explanation,
 }: {
+  added?: boolean;
+  pending?: boolean;
   stage?: string;
   explanation?: string;
   evidence?: ReviewActivityEvidence;
@@ -2338,6 +2380,18 @@ function RunningReviewPill({
                     : 'review running.'
             } Counts pending. ${timing}.`;
   const instanceID = useId();
+  const label = ended
+    ? 'No result'
+    : waitingForResult
+      ? 'Waiting'
+      : importIncomplete
+        ? 'Import failed'
+        : attention
+          ? 'Needs attention'
+          : abandoned
+            ? 'Abandoned'
+            : (stage ?? (awaitingStart ? 'Requested' : 'Running'));
+  const highlight = useSemanticHighlight(pending ? '' : label, { added });
   const detailID = `review-attention-${attemptID}-${instanceID}`;
   return (
     <>
@@ -2345,20 +2399,8 @@ function RunningReviewPill({
         found="?"
         accepted="?"
         routed="?"
-        className={attention ? 'review-pill-partial' : awaitingStart || abandoned ? undefined : 'review-pill-running'}
-        status={
-          ended
-            ? 'No result'
-            : waitingForResult
-              ? 'Waiting'
-              : importIncomplete
-                ? 'Import failed'
-                : attention
-                  ? 'Needs attention'
-                  : abandoned
-                    ? 'Abandoned'
-                    : (stage ?? (awaitingStart ? 'Requested' : 'Running'))
-        }
+        className={`${attention ? 'review-pill-partial' : awaitingStart || abandoned ? '' : 'review-pill-running'}${highlight}`}
+        status={label}
         title={description}
         label={description}
         wrap={(content) =>
@@ -2552,6 +2594,7 @@ function ReviewLane({
   historical = false,
   progress,
   progressFailed,
+  progressPending,
   hostedLaneHold,
   hostedCooldownUntil,
   hostedCooldownChatLimit,
@@ -2596,6 +2639,7 @@ function ReviewLane({
   progress?: ReviewRoundProgress;
   /** The current progress read failed, so missing progress is not just loading. */
   progressFailed?: boolean;
+  progressPending?: boolean;
   total: number;
   positionHint?: ReviewChannelPosition;
   parentBaseMoved?: boolean;
@@ -3134,6 +3178,21 @@ function ReviewLane({
   useLayoutEffect(() => {
     if (progress && !historical) keptBox.current = { head, box: currentBox };
   });
+  // A new snapshot can remount pills and a wider screen can reveal old
+  // rounds. Only a growing count or a newly started attempt is a new tile.
+  const previous = useRef<{ count: number; attempt?: string }>(undefined);
+  const activeID = attemptPill ? attempt?.source_attempt_id : undefined;
+  const newRun = !!previous.current && currentTotal > previous.current.count;
+  const newAttempt = !!previous.current && !!activeID && previous.current.attempt !== activeID;
+  useLayoutEffect(() => {
+    if (progress && !loading && !previewPending) previous.current = { count: currentTotal, attempt: activeID };
+  });
+  const laneHighlight = useSemanticHighlight(
+    progress && !activeID && !newRun
+      ? JSON.stringify([laneTone, badge?.text, paused, roundStop, waitingOn, placed && progress.place, ownAdjudication])
+      : '',
+  );
+  const starting = !historical && !paused && !attemptPill && !currentTotal && (checking || work.executing);
   const progressBox = staleBox ? { ...staleBox, stale: true } : currentBox;
   return (
     <ReviewLaneDisplay
@@ -3153,7 +3212,16 @@ function ReviewLane({
       metadata={`${completedTotal} ${completedTotal === 1 ? 'run' : 'runs'}`}
       metadataTitle="Past reviews stay in history when the PR changes."
     >
-      <ReviewProgressView {...progressBox} />
+      {progressPending &&
+      !progress &&
+      !staleBox &&
+      !currentStatus &&
+      !historical &&
+      (channel === 'hosted' || channel === 'cli') ? (
+        <ReviewProgressSkeleton />
+      ) : (
+        <ReviewProgressView {...progressBox} highlight={laneHighlight} />
+      )}
       {/* One body row, so the tiles of lanes side by side start on the same line. */}
       <div className="review-lane-body">
         {placeholders > 0 && announcePreviewLoading && (
@@ -3167,6 +3235,7 @@ function ReviewLane({
               'run' in pill ? (
                 <CompactRunPill
                   key={pill.run.id}
+                  added={newRun && pill === visiblePills.at(-1)}
                   run={pill.run}
                   snapshot={pill.snapshot}
                   head={head}
@@ -3188,6 +3257,8 @@ function ReviewLane({
             {attemptPill && attempt && (
               <RunningReviewPill
                 key={attempt.source_attempt_id}
+                added={newAttempt}
+                pending={!progress && !progressFailed && !historical}
                 attemptID={attempt.source_attempt_id}
                 evidence={running}
                 submittedAt={submittedAt}
@@ -3203,6 +3274,10 @@ function ReviewLane({
           </div>
         ) : loading ? (
           <ReviewRoundsSkeleton count={total} />
+        ) : starting ? (
+          <div className="review-start-slot" aria-hidden="true">
+            <ReviewRoundsSkeleton count={1} decorative />
+          </div>
         ) : null}
         {(failed || (!loading && !completed.length && returned?.outcome !== 'completed' && total > 0 && !notice)) && (
           <p className="review-lane-empty">Round history could not be loaded.</p>
@@ -3349,6 +3424,7 @@ export function ReviewRunsView({
   historical = false,
   progress,
   progressFailed,
+  progressPending,
   channelTotals,
   positions = {},
   readingPrefix,
@@ -3377,6 +3453,7 @@ export function ReviewRunsView({
   compact?: boolean;
   progress?: ReviewProgressItem;
   progressFailed?: boolean;
+  progressPending?: boolean;
   channelTotals: ReviewRunCounts;
   positions?: Partial<Record<ReviewChannel, ReviewChannelPosition>>;
 }) {
@@ -3403,6 +3480,7 @@ export function ReviewRunsView({
       total={channelTotals[channel]}
       progress={progress?.channels.find((item) => item.channel === channel)}
       progressFailed={progressFailed}
+      progressPending={progressPending}
       incomingRoutes={progress?.incoming_routes_pending}
       onHold={progress?.unreadable}
       hostedLaneHold={progress?.hostedLaneHold}

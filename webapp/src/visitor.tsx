@@ -18,6 +18,7 @@ import { ProjectNow } from './project-now';
 import { ProjectTabs, visitorTabs } from './project-tabs';
 import { PublicProjectLoadState, PublicSiteRouter, PublicUnavailable } from './public-site';
 import { publicProjectLocation, PublicSiteApi, validPublicSlug, type PublicContent } from './public-site-api';
+import { usePageStart } from './reading-position';
 import { RelativeTime, useMinuteRefresh } from './relative-time';
 import { ReviewPullView, ReviewQueueView, ReviewRunView } from './review-workspace';
 import type { JobSummary, Presentation, WorkerInbox } from './types';
@@ -321,6 +322,7 @@ export function VisitorWorkspace({
 }) {
   const { session, content } = visit;
   const { visitor: on, project } = session;
+  const pageStart = usePageStart();
   const { pathname } = useLocation();
   const reviewsHeading = useProjectHeading('reviews');
   const value = useMemo(
@@ -360,7 +362,7 @@ export function VisitorWorkspace({
           visitor={on}
         />
         <div className="project-main">
-          <div className="main-content">
+          <div ref={pageStart} className="main-content">
             <Routes>
               <Route
                 path={home}

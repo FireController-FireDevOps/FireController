@@ -182,6 +182,7 @@ function laneSummary(
 }
 
 export type ReviewProgressViewProps = {
+  highlight?: string;
   /** The previous head's box, kept dimmed until this head's progress loads. */
   stale?: boolean;
   value?: ReviewRoundProgress;
@@ -204,6 +205,7 @@ export type ReviewProgressViewProps = {
  * it has reviews left. Every line opens its detail on hover, focus or tap.
  */
 export function ReviewProgressView({
+  highlight = '',
   value,
   queued = false,
   started = false,
@@ -247,7 +249,7 @@ export function ReviewProgressView({
   const resolvedTone = tone ?? (summary?.stopped ? 'ok' : 'muted');
   return (
     <div
-      className={`review-current-progress review-lane-state review-lane-state-${resolvedTone}${stale ? ' review-lane-state-stale' : ''}`}
+      className={`review-current-progress review-lane-state review-lane-state-${resolvedTone}${stale ? ' review-lane-state-stale' : ''}${highlight}`}
       aria-busy={stale || undefined}
       aria-label={value?.configured ? `Current ${value.channel} round limits` : undefined}
     >

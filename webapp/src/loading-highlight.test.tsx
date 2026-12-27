@@ -142,6 +142,9 @@ describe('neutral stable loading', () => {
     expect(hero).toContain('class="hero project-identity project-introduction"');
     expect(hero).toContain('class="hero delivery-merge-head"');
     expect(hero.match(/class="review-lane skeleton-review-lane"/gu)).toHaveLength(2);
+    expect(hero.match(/class="review-lane-body"/gu)).toHaveLength(2);
+    expect(hero.match(/class="review-round-pills review-recent-rounds review-round-slots"/gu)).toHaveLength(2);
+    expect(hero.match(/class="review-current-progress review-lane-state"/gu)).toHaveLength(2);
     expect(hero).toContain('data-channel="hosted"');
     expect(hero).toContain('data-channel="cli"');
     expect(hero).not.toMatch(/skeleton-connection|skeleton-row|<a|<button/gu);

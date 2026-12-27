@@ -71,7 +71,7 @@ const full: ProjectMapOverview = {
   },
 };
 
-function draw(overview: ProjectMapOverview, visitor?: Partial<VisitorParts>): string {
+function draw(overview: ProjectMapOverview | undefined, visitor?: Partial<VisitorParts>): string {
   const client = new QueryClient();
   client.setQueryData([...key, 'map-overview'], overview);
   const session = {
@@ -94,6 +94,11 @@ function draw(overview: ProjectMapOverview, visitor?: Partial<VisitorParts>): st
     client.clear();
   }
 }
+
+it('starts with the compact Project banner while the overview is pending', () => {
+  expect(draw(undefined)).toContain('<div class="landing"><div class="page-skeleton"');
+  expect(draw(full)).toContain('<div class="landing">');
+});
 
 it('shows the goal, the areas and the big pieces with live numbers', () => {
   const html = draw(full);

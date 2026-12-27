@@ -281,6 +281,10 @@ ol {
 .main-content {
   min-width: 0;
 }
+/* Keep the heading reachable while a short loading view replaces a long page. */
+.main-content:has(.page-skeleton) {
+  min-height: 100dvh;
+}
 .section-heading {
   padding: 18px 18px 14px;
   display: flex;
@@ -1483,26 +1487,21 @@ textarea {
   flex-wrap: wrap;
   row-gap: 9px;
 }
+/* Alternate names restart the hold on successive changes. No fill or fade. */
 .semantic-change-0 {
-  animation: semantic-change-even 1.2s ease-out both;
+  animation: semantic-change-even 3s step-end;
 }
 .semantic-change-1 {
-  animation: semantic-change-odd 1.2s ease-out both;
+  animation: semantic-change-odd 3s step-end;
 }
 @keyframes semantic-change-even {
   from {
-    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--fc-accent_background, #a51e28) 12%, transparent);
-  }
-  to {
-    box-shadow: inset 0 0 0 100vmax transparent;
+    box-shadow: inset 0 0 0 2px currentColor;
   }
 }
 @keyframes semantic-change-odd {
   from {
-    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--fc-accent_background, #a51e28) 12%, transparent);
-  }
-  to {
-    box-shadow: inset 0 0 0 100vmax transparent;
+    box-shadow: inset 0 0 0 2px currentColor;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1586,8 +1585,7 @@ textarea {
 .header-utilities .connection-note {
   font-size: 0.72rem;
 }
-.header-utilities button,
-.header-utilities .skeleton-utility-button {
+.header-utilities button {
   padding: 6px 9px;
   font-size: 0.75rem;
   white-space: nowrap;
@@ -1627,8 +1625,7 @@ textarea {
     justify-content: flex-start;
     margin-right: auto;
   }
-  .header-utilities button,
-  .header-utilities .skeleton-utility-button {
+  .header-utilities button {
     padding: 5px 8px;
     font-size: 0.72rem;
   }
@@ -2025,8 +2022,7 @@ textarea {
     gap: 4px;
     width: auto;
   }
-  .workspace-mast .header-utilities button,
-  .workspace-mast .header-utilities .skeleton-utility-button {
+  .workspace-mast .header-utilities button {
     padding: 4px 6px;
     line-height: 1.2;
     min-height: 24px;
@@ -2052,8 +2048,7 @@ textarea {
     grid-template-columns: max-content;
     row-gap: 4px;
   }
-  .workspace-mast .header-utilities > button,
-  .workspace-mast .header-utilities > .skeleton-utility-button {
+  .workspace-mast .header-utilities > button {
     justify-self: end;
   }
 }

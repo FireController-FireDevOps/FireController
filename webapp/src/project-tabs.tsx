@@ -146,7 +146,8 @@ export function ProjectTabs({
       key={key}
       // On a phone the banner fills the first screen, so these two open below it, on every tap.
       to={key === 'delivery' ? home + (phone ? deliveryHash : '') : key === first ? home : `${home}/${key}`}
-      state={phone && key === 'reviews' ? queueHeadTap : undefined}
+      // Desktop tabs keep their place. Opening a detail link uses the page heading.
+      state={!phone ? { openAt: 'tabs' } : key === 'reviews' ? queueHeadTap : undefined}
       className={at === key ? 'active' : undefined}
       aria-current={at !== key ? undefined : pathname === `${home}/${key}` || key === first ? 'page' : 'location'}
       onClick={onClick}

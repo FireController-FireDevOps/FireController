@@ -5,12 +5,23 @@ import {
   readingCorrection,
   retainReadingTarget,
   saveReadingPosition,
+  usePageStart,
   useReadingPosition,
 } from './reading-position';
 
-const hooks = vi.hoisted(() => ({ effect: undefined as (() => void | (() => void)) | undefined }));
+const hooks = vi.hoisted(() => ({
+  effect: undefined as (() => void | (() => void)) | undefined,
+  previous: { current: '' },
+  route: { pathname: '', hash: '', state: null as null | { openAt: string } },
+  navigation: 'PUSH',
+}));
+vi.mock('react-router', () => ({
+  useLocation: () => hooks.route,
+  useNavigationType: () => hooks.navigation,
+}));
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
+  useRef: (initial: unknown) => (typeof initial === 'string' ? hooks.previous : { current: initial }),
   useMemo: (factory: () => unknown) => factory(),
   useLayoutEffect: (effect: () => void | (() => void)) => {
     hooks.effect = effect;
@@ -21,6 +32,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   hooks.effect = undefined;
+});
+
+describe('opening a page from the queue', () => {
+  it.each([
+    { navigation: 'PUSH', hash: '', state: null, align: true },
+    { navigation: 'POP', hash: '', state: null, align: false },
+    { navigation: 'PUSH', hash: '#delivery-title', state: null, align: false },
+    { navigation: 'PUSH', hash: '', state: { openAt: 'review-queue-head' }, align: false },
+    { navigation: 'PUSH', hash: '', state: { openAt: 'tabs' }, align: false },
+  ])('respects the destination on $navigation $hash $state', ({ navigation, hash, state, align }) => {
+    hooks.previous.current = '/reviews';
+    hooks.route = { pathname: '/jobs', hash, state };
+    hooks.navigation = navigation;
+    let resize: (() => void) | undefined;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(fn: () => void) {
+          resize = fn;
+        }
+        observe() {}
+        disconnect() {
+          resize = undefined;
+        }
+      },
+    );
+    const scrollBy = vi.fn();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { scrollBy }));
+    vi.stubGlobal('document', { querySelector: () => ({ getBoundingClientRect: () => ({ bottom: 68 }) }) });
+    const page = usePageStart();
+    let top = -1220;
+    page.current = { getBoundingClientRect: () => ({ top }) } as HTMLDivElement;
+    const cleanup = hooks.effect?.();
+    if (align) {
+      expect(scrollBy).toHaveBeenCalledWith({ top: -1300, behavior: 'instant' });
+      // The opening shell was too short. A resize makes the heading reachable.
+      top = 230;
+      resize?.();
+      expect(scrollBy).toHaveBeenLastCalledWith({ top: 150, behavior: 'instant' });
+      window.dispatchEvent(new Event('wheel'));
+      resize?.();
+      expect(scrollBy).toHaveBeenCalledTimes(2);
+    } else expect(scrollBy).not.toHaveBeenCalled();
+    cleanup?.();
+  });
 });
 
 const rows = [
@@ -41,6 +97,16 @@ describe('reading position across layout changes', () => {
         ),
       ).toBe(change);
     }
+  });
+  it('prefers a readable next row to a clipped edge, but keeps a tall row and a short last row', () => {
+    const clipped = { id: 'edge', top: -440, bottom: 94 };
+    const next = { id: 'reading', top: 100, bottom: 540 };
+    const point = captureReadingPoint([clipped, next], 80, 844, 1200)!;
+    expect(point.anchor).toBe('reading');
+    expect(readingCorrection(point, [{ ...next, top: 600 }, clipped], 80)).toBe(500);
+    expect(captureReadingPoint([clipped], 80, 844, 1200)?.anchor).toBe('edge');
+    const tall = { id: 'tall', top: -2400, bottom: 310 };
+    expect(captureReadingPoint([tall, { ...next, top: 320 }], 80, 844, 1200)?.anchor).toBe('tall');
   });
   it('uses the nearest surviving next item if the item being read is removed', () => {
     const point = captureReadingPoint(rows, 80, 800, 1000)!;

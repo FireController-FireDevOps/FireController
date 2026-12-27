@@ -2,6 +2,7 @@ import { useState, type CSSProperties, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Chip } from './chip';
 import { EditorialMarkdown } from './editorial-markdown';
+import { PageSkeleton } from './loading';
 import { ProjectNow } from './project-now';
 import { relativeAge, RelativeTime } from './relative-time';
 import type { ProjectMapEntry, ProjectMapOverview, ProjectMapPhase, ProjectPulls } from './types';
@@ -295,10 +296,18 @@ export function ProjectLanding({ plain, rest }: { plain: ReactNode; rest?: React
       data && placed(data) && !data.pulls ? (dataUpdateCount < 4 ? soon : later) : later * 10,
   });
   const overview = query.data;
+  // Use the compact Project banner from the first paint. An empty or
+  // unavailable map still falls back to the ordinary page and its full banner.
+  if (query.isPending)
+    return (
+      <div className="landing">
+        <PageSkeleton />
+      </div>
+    );
   if (overview && !placed(overview)) return plain;
   return (
     <>
-      <ReadState error={query.error} loading={query.isPending} empty={false} retained={!!overview}>
+      <ReadState error={query.error} loading={false} empty={false} retained={!!overview}>
         {overview && (
           <div className="landing">
             {overview.goal && <Goal goal={overview.goal} overview={overview} />}

@@ -124,6 +124,7 @@ Don't build or suggest these again unless the user raises them or important new 
 - [B107 The Project page introduces the project](behaviour-website.md#b107-the-project-page-introduces-the-project)
 - [B111 Show when a Codex worker is out of usage](behaviour-website.md#b111-show-when-a-codex-worker-is-out-of-usage)
 - [B112 Show Claude usage without spending it](behaviour-website.md#b112-show-claude-usage-without-spending-it)
+- [B115 Reading position and review updates](behaviour-website.md#b115-reading-position-and-review-updates)
 
 ## Deploys and backups
 

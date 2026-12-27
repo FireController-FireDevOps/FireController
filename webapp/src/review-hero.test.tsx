@@ -132,6 +132,39 @@ function links(html: string) {
 }
 
 describe('merge-head recent review rounds', () => {
+  it('reserves the status while loading and just one transient slot for the first pending start', () => {
+    archive.items = [];
+    const counts = { hosted: 0, cli: 0, manual: 0, subagent: 0 };
+    const draw = (pending?: number) =>
+      markup(
+        false,
+        [],
+        false,
+        counts,
+        <ReviewRunsView
+          number={7}
+          snapshot="snapshot"
+          head="head"
+          attempts={[]}
+          expected={0}
+          channelTotals={counts}
+          progressPending={pending === undefined}
+          progress={
+            pending === undefined
+              ? undefined
+              : {
+                  pull_number: 7,
+                  channels: [{ ...progress, used: 0, dry: 0, tapered: false, pending, pending_execution: pending }],
+                }
+          }
+        />,
+      );
+    expect(draw().match(/skeleton-channel-policy/gu)).toHaveLength(2);
+    expect(draw(0)).not.toMatch(/skeleton-channel-policy|review-start-slot|semantic-change/u);
+    expect(draw(1).match(/review-start-slot/gu)).toHaveLength(1);
+    expect(draw(1)).not.toMatch(/Running|semantic-change/u);
+  });
+
   it('shows the available preview independently per channel in producer order, retaining totals and limits', () => {
     archive.items = [
       run('h5', 'hosted'),

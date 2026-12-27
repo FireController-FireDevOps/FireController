@@ -71,12 +71,11 @@ import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigati
 import { Popup } from './popup';
 import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
-import { HeaderUtilitiesSkeleton, PageSkeleton, WorkspaceSkeleton } from './loading';
+import { PageSkeleton, WorkspaceSkeleton } from './loading';
 import {
   clearAllBrowserSessions,
   browserTabLogin,
   clearBrowserSession,
-  hasBrowserSession,
   loadBrowserSession,
   newSessionID,
   renewedBrowserSessionBinding,
@@ -97,7 +96,7 @@ import {
   isReviewQueueFragment,
   useReviewFragmentNavigation,
 } from './review-queue-navigation';
-import { RestoringReadingPosition, useReadingPosition } from './reading-position';
+import { RestoringReadingPosition, usePageStart, useReadingPosition } from './reading-position';
 import { createAppearanceAcceptor, refreshProjectView } from './appearance-refresh';
 import type { Presentation } from './types';
 import flameEmber from './flame-ember.svg?no-inline';
@@ -261,8 +260,6 @@ export default function App() {
   );
 }
 
-// Presence controls only the initial loading shell. Validation, expiry and
-// discarded-session cleanup stay in the effect, never in a render initializer.
 function PrivateApp() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -342,9 +339,9 @@ function PrivateApp() {
   const [reconnect, setReconnect] = useState(0);
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
-  const [restoring, setRestoring] = useState(() => hasBrowserSession(routeProject));
+  const [restoring, setRestoring] = useState(false);
   // The project whose saved sign-in was looked for. Visitors' pages wait for that.
-  const [checked, setChecked] = useState<string>();
+  const [checked, setChecked] = useState<string | undefined | null>(null);
   const signedOut = useRef(false);
   const [appearance, setAppearance] = useState<Presentation>();
   const [repositoryMetadata, setRepositoryMetadata] = useState<{ lifetime: AbortController; repository: string }>();
@@ -1014,6 +1011,16 @@ function PrivateApp() {
   useLayoutEffect(() => {
     applyPresentationRoot(document.documentElement, document, visibleAppearance);
   }, [visibleAppearance]);
+  // Even without a saved tab the browser may already be signed in. The
+  // initial null distinguishes an unchecked root address from a checked one.
+  const opening =
+    !connected &&
+    !detached.shown &&
+    (checked !== routeProject ||
+      restoring ||
+      session ||
+      (resumable && connecting) ||
+      (visiting !== undefined && visit.status === 'loading' && !signIn));
   const canSignIn = !connected && Boolean(routeProject) && !restoring && !resumable;
   const signInForm = (dialog: boolean) => (
     <Connect
@@ -1037,6 +1044,26 @@ function PrivateApp() {
       Number(historyRevision) > 0 &&
       String(historyRevision) === publishedHistory.params.revision &&
       validPublicGeneration(historyGeneration));
+  if (opening)
+    return (
+      <>
+        <header className="mast workspace-mast">
+          <div className="mast-inner">
+            <div className="mast-identity">
+              <div className="mast-title">
+                <span className="brand">
+                  <Flame />
+                  <span className="mast-name">{brandName}</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </header>
+        <main role="status">
+          <span className="visually-hidden">Opening project</span>
+        </main>
+      </>
+    );
   return (
     <PresentationContext.Provider value={visibleAppearance}>
       {connected && (
@@ -1073,7 +1100,6 @@ function PrivateApp() {
                 Sign in
               </button>
             )}
-            {!connected && (restoring || resumable || connecting || session) && <HeaderUtilitiesSkeleton />}
             {connected && (
               <ProjectHeaderUtilities
                 status={metadataStatus}
@@ -1139,10 +1165,8 @@ function PrivateApp() {
             }}
           />
         )
-      ) : session || restoring || resumable ? (
+      ) : resumable ? (
         <OpeningProject
-          folded={bannerFolded(location.pathname)}
-          busy={Boolean(session) || restoring || connecting}
           notice={notice}
           retry={() => setReconnect((value) => value + 1)}
           cancel={() => clear('Connection cancelled.')}
@@ -1325,20 +1349,7 @@ export async function restoredWorker(
 function Flame() {
   return <img className="flame" src={flameEmber} alt="" aria-hidden="true" />;
 }
-export function OpeningProject({
-  busy,
-  notice,
-  retry,
-  cancel,
-  folded = false,
-}: {
-  busy: boolean;
-  notice: string;
-  retry(): void;
-  cancel(): void;
-  folded?: boolean;
-}) {
-  if (busy) return <WorkspaceSkeleton folded={folded} />;
+export function OpeningProject({ notice, retry, cancel }: { notice: string; retry(): void; cancel(): void }) {
   return (
     <main className="opening-project">
       <section className="panel opening-project-card" aria-labelledby="opening-project-title">
@@ -1625,6 +1636,7 @@ export function Workspace({
   const pathname = location.pathname;
   const reviewsPath = `${home}/reviews`;
   const openedQueue = pathname === reviewsPath;
+  const pageStart = usePageStart();
   const readingRoot = useRef<HTMLElement>(null);
   const navigationType = useNavigationType();
   const { follow: followReviewFragment } = useContext(ReviewFragmentNavigation);
@@ -1703,7 +1715,7 @@ export function Workspace({
             </section>
           )}
           <div className="project-main">
-            <div className="main-content">
+            <div ref={pageStart} className="main-content">
               <Routes>
                 <Route
                   path="/projects/:projectId"

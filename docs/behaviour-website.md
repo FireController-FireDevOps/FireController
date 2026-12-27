@@ -174,3 +174,10 @@
 - **Rule.** Show the [last Claude reading](computer-health.md#claude-usage) with its age beside Codex. Use only ordinary session updates. Never start a session to check usage or hold work on this reading.
 - **Origin.** The user, 27 Dec 2026.
 - **Pinned by.** `tools/wake/claude_usage_linux_test.go`, `internal/computers/usage_test.go`, `internal/instancehealth/codex_usage_test.go` and `webapp/src/computers.test.tsx`.
+
+## B115 Reading position and review updates
+
+- **Rule.** Follow the [reading position and change feedback rules](browser-experience.md#refresh-and-reading-position). Show only the top bar until sign-in is known. Open links at the heading, keep the readable queue row in place and outline only the changed tile or status for three seconds.
+- **Why.** A sliver of the previous row could pull the reader away. Tinting the whole card obscured what changed.
+- **Origin.** Ben, 28 Dec 2026.
+- **Pinned by.** `App.connection.test.tsx`, `reading-position.test.ts`, `project-landing.test.tsx`, `loading-highlight.test.tsx` and `tools/packagedsmoke/queue-anchor-layout.mjs`. The complete link and live-update sequence is checked in the demo.

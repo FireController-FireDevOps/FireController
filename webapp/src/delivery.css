@@ -410,7 +410,7 @@
   width: 100%;
 }
 .skeleton-pr-title .skeleton-ink {
-  height: 1.45em;
+  height: 1lh;
   background: linear-gradient(
     transparent 0.2em,
     var(--fc-surface_border, #cfccc7) 0.2em,
@@ -424,8 +424,12 @@
 .skeleton-pr-title .skeleton-title-second {
   width: 72%;
 }
-.skeleton-pr-title .skeleton-title-third,
-.skeleton-pr-title .skeleton-title-fourth {
+@media (min-width: 1200px) {
+  .skeleton-pr-title .skeleton-title-second {
+    display: none;
+  }
+}
+.skeleton-pr-title .skeleton-title-third {
   display: none;
 }
 .skeleton-fact {
@@ -469,33 +473,15 @@
   width: 65%;
   height: 1.45em;
 }
-.header-utilities-skeleton .connection-note {
-  width: 8ch;
-}
-.header-utilities-skeleton .skeleton-utility-button {
-  display: block;
-  box-sizing: border-box;
-  line-height: inherit;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  width: 64px;
-}
-.header-utilities-skeleton .skeleton-utility-button:last-child {
-  width: 69px;
-}
 @media (max-width: 650px) {
   .delivery-hero > .delivery-merge-head:has(.delivery-head-placeholder) {
     min-height: 414px;
   }
+}
+@media (max-width: 360px) {
   .skeleton-pr-title .skeleton-title-third {
     display: block;
     width: 65%;
-  }
-}
-@media (max-width: 360px) {
-  .skeleton-pr-title .skeleton-title-fourth {
-    display: block;
-    width: 55%;
   }
   .skeleton-review-lane .review-pill-age {
     min-height: 2.4em;
