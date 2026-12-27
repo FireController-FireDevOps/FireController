@@ -306,6 +306,55 @@ func TestWholeReplyInformationalDoesNotCommitFinal(t *testing.T) {
 	}
 }
 
+func TestWholeReplyExplicitContentLengthSuppression(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		present bool
+		values  []string
+		length  int64
+	}{
+		{"absent", false, nil, 4},
+		{"explicit", true, []string{"4"}, 4},
+		{"nil", true, nil, -1},
+		{"empty", true, []string{}, -1},
+		{"blank", true, []string{""}, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				if tc.present {
+					w.Header()["Content-Length"] = tc.values
+				}
+				_, _ = io.WriteString(w, "body")
+			})
+			// Observe the buffered handoff independently of socket scheduling.
+			synctest.Test(t, func(t *testing.T) {
+				underlying := newObservedWholeReply()
+				wholeReplies(handler).ServeHTTP(underlying, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}")))
+				response := underlying.Result()
+				defer response.Body.Close()
+				if underlying.headers != 1 || underlying.flushes != 0 || len(underlying.writes) != 1 ||
+					response.ContentLength != tc.length {
+					t.Fatalf("buffered Content-Length = %d, want %d; headers=%v", response.ContentLength, tc.length, response.Header)
+				}
+				if tc.present {
+					values, ok := response.Header["Content-Length"]
+					if !ok || len(values) != len(tc.values) || strings.Join(values, ",") != strings.Join(tc.values, ",") {
+						t.Fatalf("explicit Content-Length declaration changed: %v", response.Header)
+					}
+				}
+			})
+			// The underlying net/http server still chooses the actual wire framing.
+			response, body := readReply(t, replyParts(t, handler))
+			if body != "body" || response.ContentLength != tc.length ||
+				(tc.length < 0 && strings.Join(response.TransferEncoding, ",") != "chunked") ||
+				(tc.length >= 0 && len(response.TransferEncoding) != 0) {
+				t.Fatalf("wire framing changed: body=%q length=%d encoding=%v", body, response.ContentLength, response.TransferEncoding)
+			}
+		})
+	}
+}
+
 func TestWholeReplyBufferedTrailersAndHeaderSnapshot(t *testing.T) {
 	for _, declared := range []bool{false, true} {
 		name := "late_prefix_only"
