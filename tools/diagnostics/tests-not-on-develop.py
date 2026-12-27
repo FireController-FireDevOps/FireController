@@ -22,7 +22,9 @@ def quoted_end(line, start):
     index = start + 1
     while index < len(line):
         if line[index] == "\\":
-            index += 2
+            index += 3 if line.startswith("\\\r\n", index) else 2
+        elif quote != "`" and line[index] in "\r\n":
+            return None
         elif quote == "`" and line.startswith("${", index):
             end = modifier_end(line, index + 2, "}")
             if end is None:
@@ -75,7 +77,12 @@ def js_tokens(line, start):
         if char in "'\"`":
             end = quoted_end(line, start)
             if end is None:
-                return None
+                # An apostrophe in JSX text is not a JS string opener.
+                # Single and double quotes cannot span a raw line break.
+                if char == "`":
+                    return
+                start += 1
+                continue
             start = end + 1
             expect_operand = False
             member_name = False

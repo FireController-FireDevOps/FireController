@@ -230,7 +230,9 @@ jobs:
         if: ${{ success() && needs.changes.outputs.race_packages == '' }}
         env:
           SHARD: ${{ matrix.shard }}
-        run: cat "$RUNNER_TEMP"/go-test-durations/*.json > "$RUNNER_TEMP/shard-$SHARD.json"
+        run: |
+          target="$RUNNER_TEMP/shard-$SHARD.json"
+          cat "$RUNNER_TEMP"/go-test-durations/*.json > "$target.tmp" && mv "$target.tmp" "$target"
         continue-on-error: true
       - name: Upload race timings
         if: ${{ success() && needs.changes.outputs.race_packages == '' }}

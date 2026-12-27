@@ -228,6 +228,15 @@ class PlanTests(unittest.TestCase):
             (root / "shard-1.json").write_text(json.dumps(case) + "\n")
             with self.assertRaisesRegex(ValueError, "missing terminal package"):
                 GO.complete_timing_files(root, 2)
+            other = {**case, "Package": case["Package"] + "/other"}
+            for tail in (case, other):
+                with self.subTest(tail=tail):
+                    (root / "shard-1.json").write_text(json.dumps(package) + "\n" + json.dumps(tail) + "\n")
+                    with self.assertRaisesRegex(ValueError, "missing terminal package"):
+                        GO.complete_timing_files(root, 2)
+            events = [case, other, package, {**package, "Package": other["Package"]}, case, package]
+            (root / "shard-1.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+            self.assertEqual(len(GO.complete_timing_files(root, 2)), 2)
             (root / "shard-1.json").write_text(json.dumps(package) + "\n")
             nested = root / "unrelated"
             nested.mkdir()

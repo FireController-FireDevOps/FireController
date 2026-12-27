@@ -115,7 +115,7 @@ class UnlessSourceFailedTests(unittest.TestCase):
                 self.assertEqual(wrapper.run([sys.executable, "-c", leader, child, str(heartbeat)],
                                              ENV, read=read, poll=0.05), 1)
             self.assertTrue(heartbeat.exists())
-            self.assertTrue(descendant_exited(3), "descendant still holds its pipe")
+            self.assertTrue(descendant_exited(0), "descendant still holds its pipe")
 
     def test_sigterm_stops_owned_group_even_without_watching_or_during_provider_read(self):
         for watched in (False, True):
@@ -153,7 +153,7 @@ class UnlessSourceFailedTests(unittest.TestCase):
                     if proc.poll() is None:
                         proc.send_signal(signal.SIGTERM)
                     self.assertEqual(proc.wait(timeout=3), 128 + signal.SIGTERM)
-                    self.assertTrue(descendant_exited(3), "descendant still holds its pipe")
+                    self.assertTrue(descendant_exited(0), "descendant still holds its pipe")
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
@@ -205,7 +205,7 @@ class UnlessSourceFailedTests(unittest.TestCase):
             self.assertEqual(status, 128 + signal.SIGTERM)
             self.assertEqual(len(exited), 1)
             self.assertTrue(heartbeat.exists())
-            self.assertTrue(descendant_exited(3), "descendant still holds its pipe")
+            self.assertTrue(descendant_exited(0), "descendant still holds its pipe")
             with self.assertRaises(ChildProcessError):
                 original_waitpid(exited[0], os.WNOHANG)
 
@@ -228,7 +228,7 @@ while not (path.exists() and path.stat().st_size):
 raise SystemExit(7)
 """
                 self.assertEqual(run([sys.executable, '-c', leader, DESCENDANT, str(heartbeat)]), 7)
-                self.assertTrue(exited(2), "a descendant still holds the pipe")
+                self.assertTrue(exited(0), "a descendant still holds the pipe at return")
 
     def test_sigterm_after_completion_decision_keeps_normal_exit_status(self):
         original_waitpid = os.waitpid

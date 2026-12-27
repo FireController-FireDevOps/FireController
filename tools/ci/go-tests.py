@@ -533,14 +533,21 @@ def complete_timing_files(directory, shards=12):
         raise ValueError("expected complete, unique shard timing files")
     for log in logs:
         terminal = False
+        pending = set()
         for line in log.read_text(encoding="utf-8").splitlines():
             event = read_event(line)
             if (event.get("Action") not in {"pass", "skip"} or "Elapsed" not in event
                     or not module_package(event.get("Package", ""))):
                 raise ValueError(f"incomplete or failed timing evidence: {log.name}")
             duration(event["Elapsed"])
-            terminal |= event.get("Test") is None and event["Action"] in {"pass", "skip"}
-        if not terminal:
+            # A package can appear in multiple calls. A test after its
+            # terminal opens another call that must also finish.
+            if event.get("Test") is None:
+                terminal = True
+                pending.discard(event["Package"])
+            else:
+                pending.add(event["Package"])
+        if not terminal or pending:
             raise ValueError(f"missing terminal package timing evidence: {log.name}")
     return logs
 
