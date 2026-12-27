@@ -1335,9 +1335,12 @@ class RunEndToEndTests(unittest.TestCase):
         seen = {}
         for mode in (False, True):
             logs = self.root / ("race-logs" if mode else "plain-logs")
-            code, output = self.main("run", "--race" if mode else "--no-race",
-                "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
-                "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
+            # Ambient Go defaults must not make the two inventories or test executables
+            # use the same mode. Each pass must explicitly override the opposing flag.
+            with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod " + ("-race=false" if mode else "-race")}):
+                code, output = self.main("run", "--race" if mode else "--no-race",
+                    "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
+                    "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
             self.assertEqual(code, 0, output)
             for log in logs.glob("*.json"):
                 for line in log.read_text().splitlines():
@@ -1378,12 +1381,14 @@ class RunEndToEndTests(unittest.TestCase):
             '//go:build race\n\npackage raceuser_test\n\nimport _ "example.com/fixture/pass"\n')
         self.git_fixture()
         common = ("--jobs", "1", "--changed-since", "HEAD")
-        code, plain = self.main("plan", "--no-race", *common)
+        with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod -race"}):
+            code, plain = self.main("plan", "--no-race", *common)
         self.assertEqual(code, 0, plain)
         self.assertIn("pass run=.", plain)
         self.assertIn("user run=.", plain)
         self.assertNotIn("raceuser run=.", plain)
-        code, race = self.main("plan", "--race", *common)
+        with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod -race=false"}):
+            code, race = self.main("plan", "--race", *common)
         self.assertEqual(code, 0, race)
         self.assertIn("raceuser run=.", race)
         self.assertNotIn("fail run=.", race)

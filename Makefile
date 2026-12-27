@@ -106,7 +106,7 @@ test-budgets:
 	$(CHECK_MACHINE_LOCK) $(MAKE) test-budgets-steps
 
 test-budgets-steps:
-	@packages="$$( $(GO) list $(GO_TEST_PACKAGES) )" || exit $$?; \
+	@packages="$$( $(GO) list -race=false $(GO_TEST_PACKAGES) )" || exit $$?; \
 	for package in $$packages; do \
 		case "$$package" in \
 			github.com/FireController-FireDevOps/FireController/internal/core) budget_tests='$(BACKFILL_REAL_SIZE_TEST)' ;; \
