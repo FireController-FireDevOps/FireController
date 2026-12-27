@@ -1711,7 +1711,7 @@ it("refuses foreign repository identity and ignores late repository reads after 
 
 it("reads the current exact project without resetting its authenticated connection", async () => {
   vi.stubGlobal("location", { origin: "https://service.example" });
-  let reply = project;
+  let reply: unknown = project;
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (path === "/api/v1/instance")
@@ -1728,11 +1728,31 @@ it("reads the current exact project without resetting its authenticated connecti
     await api.connect();
     reply = { ...project, repository: "new-owner/new-name" };
     await expect(api.projectMetadata()).resolves.toEqual(reply);
-    reply = { ...reply, id: "foreign" };
+    const archived = {
+      ...project,
+      archived_at: "2026-12-27T00:00:00.123456789Z",
+    };
+    reply = archived;
+    await expect(api.projectMetadata()).resolves.toEqual(archived);
+    for (const archived_at of [null, 123, "", "2026-02-30T00:00:00Z"]) {
+      reply = { ...archived, archived_at };
+      await expect(api.projectMetadata()).rejects.toMatchObject({
+        code: "invalid_response",
+      });
+    }
+    reply = { ...archived, id: "foreign" };
     await expect(api.projectMetadata()).rejects.toMatchObject({
       code: "invalid_response",
     });
-    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch).toHaveBeenCalledTimes(9);
+    reply = archived;
+    const archivedClient = new Api("private-test-token", project.id);
+    try {
+      await expect(archivedClient.connect()).resolves.toEqual(archived);
+    } finally {
+      archivedClient.close();
+    }
+    expect(fetch).toHaveBeenCalledTimes(11);
   } finally {
     api.close();
   }
