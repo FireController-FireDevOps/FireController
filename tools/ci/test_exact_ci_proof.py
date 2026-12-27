@@ -202,6 +202,16 @@ class ExactCIProofTests(unittest.TestCase):
         self.assertEqual([call.args for call in output.call_args_list], [("heavy=false",), ("macos=false",)])
         self.assertTrue(all(not call.kwargs for call in output.call_args_list))
 
+    def test_cli_empty_run_inventory_silently_returns_no_proof(self):
+        self.event_file.write_text(json.dumps(self.event), encoding="utf-8")
+        payload = json.dumps(complete("workflow_runs", [])).encode()
+        with patch.dict(proof.os.environ, self.env, clear=True):
+            with patch.object(proof.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, payload)):
+                with patch("builtins.print") as output:
+                    proof.main()
+        self.assertEqual([call.args for call in output.call_args_list], [("heavy=false",), ("macos=false",)])
+        self.assertTrue(all(not call.kwargs for call in output.call_args_list))
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main())

@@ -127,6 +127,28 @@ class TestCheckEventMerge(unittest.TestCase):
         self.assert_refused(self.check(self.stale, self.live, head=self.parent))
         self.assert_refused(self.check(self.stale, self.live, origin="/nonexistent"))
 
+    def test_shallow_nonendpoint_proof_is_refused(self):
+        # Depth two still exposes the expected common parent, but the
+        # helper cannot prove uniqueness from that partial history.
+        self.env["REAL_GIT"] = shutil.which("git")
+        wrapper = self.root / "git"
+        wrapper.write_text("""#!/bin/sh
+if [ "$1" = -C ] && [ "$3" = fetch ]; then
+  history=$2
+  shift 3
+  exec "$REAL_GIT" -C "$history" fetch --depth=2 "$@"
+fi
+exec "$REAL_GIT" "$@"
+""")
+        wrapper.chmod(0o700)
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        result = self.check(self.stale, self.live)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(REFUSED, result.stderr)
+        exact = self.check(self.fresh, self.live)
+        self.assertEqual(exact.returncode, 0, exact.stderr)
+        self.assertNotIn("same comparison", exact.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
