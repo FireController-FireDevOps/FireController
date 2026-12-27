@@ -524,11 +524,13 @@ sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", sys.argv[2]]))
         proc.communicate(timeout=5)
         self.assertEqual(proc.returncode, -signal.SIGKILL)
         deadline = time.monotonic() + 2
+        # A process can disappear either before opening its stat file
+        # or between opening it and reading it.
         while time.monotonic() < deadline:
             try:
                 if helper_stat.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
                     break
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 break
             time.sleep(0.02)
         else:
@@ -573,7 +575,7 @@ sys.exit(machine_lock.main(["run", "--", sys.executable, "-c", sys.argv[2]]))
                 try:
                     if queued.read_text().rsplit(") ", 1)[1].split()[0] == "Z":
                         break
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     break
                 time.sleep(0.02)
             else:
