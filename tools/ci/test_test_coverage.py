@@ -149,9 +149,34 @@ class TestCoverage(unittest.TestCase):
         root = self.repo({'Makefile': make, '.github/workflows/w.yml': 'run: make check\n', 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
 
+    def test_discovery_needs_an_active_workflow_path_and_literal_pattern(self):
+        run = "run: python3 -m unittest discover -s tools/a -p "
+        for path, pattern, runs in (
+            ('nested/ci.yml', "'test_*.py'", False),
+            ('ci.yaml', "'test_*.py'", True),
+            ('ci.yml', 'test_*.py', False),
+            ('ci.yml', '"test_*.py"', True),
+            ('ci.yml', r'test_\*.py', True),
+        ):
+            with self.subTest(path=path, pattern=pattern):
+                root = self.repo({'.github/workflows/' + path: run + pattern + '\n', 'tools/a/test_x.py': ''})
+                self.assertEqual(not coverage.check(root), runs)
+
     def test_workflow_lines_count(self):
         root = self.repo({'.github/workflows/w.yml': "run: python3 -m unittest discover -s tools/a -p 'test_x*.py'\n", 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
+
+    def test_only_executed_wrappers_and_discoverable_names_count(self):
+        root = self.repo({
+            'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n",
+            '.github/workflows/w.yml': 'run: make check\n',
+            'tools/a/test_x.py': '', 'tools/a/test_not-importable.py': '',
+        })
+        self.assertEqual(len(coverage.check(root)), 1)
+        for command in ('python3 -c pass tools/ci/unless-source-failed.py -- make check',
+                        'python3 -V tools/ci/unless-source-failed.py -- make check'):
+            (root / '.github/workflows/w.yml').write_text('jobs:\n  ci:\n    steps:\n      - run: ' + command + '\n')
+            self.assertEqual(len(coverage.check(root)), 2)
 
     def test_printed_discovery_is_not_a_command(self):
         root = self.repo({
@@ -295,6 +320,28 @@ class TestCoverage(unittest.TestCase):
         self.assertIn('test_bare.py needs a reason', problems[0])
         self.assertIn('tools/a/test_run.py is run by CI but still listed', problems[1])
         self.assertIn('tools/gone/test_old.py, which is not a tracked test file', problems[2])
+
+    def test_make_credits_only_recipes_known_to_run(self):
+        recipe = "tests:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n"
+        files = {'.github/workflows/w.yml': 'run: make tests\n', 'tools/a/test_x.py': ''}
+        for variable in ('SHELL := /bin/true', '.SHELLFLAGS := -n -c', 'MAKEFLAGS += -n'):
+            with self.subTest(variable=variable):
+                self.assertTrue(coverage.check(self.repo({**files, 'Makefile': variable + '\n' + recipe})))
+        for existing in ('tests', 'tests/file'):
+            with self.subTest(existing=existing):
+                fixture = {**files, existing: '', 'Makefile': recipe}
+                self.assertTrue(coverage.check(self.repo(fixture)))
+                fixture['Makefile'] += '.PHONY: tests\n'
+                self.assertEqual(coverage.check(self.repo(fixture)), [])
+
+    def test_shell_state_can_disable_an_entire_run_block(self):
+        discover = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        for setup in ('set -n', "trap 'exit 0' DEBUG"):
+            for command in (discover, 'make tests'):
+                with self.subTest(setup=setup, command=command):
+                    root = self.repo({'.github/workflows/w.yml': f'run: |\n  {setup}\n  {command}\n',
+                                      'tools/a/test_x.py': '', 'Makefile': 'tests:\n\t' + discover + '\n'})
+                    self.assertTrue(coverage.check(root))
 
     def test_local_only_make_targets_do_not_claim_ci_coverage(self):
         root = self.repo({

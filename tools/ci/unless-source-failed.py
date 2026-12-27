@@ -105,7 +105,7 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
     # The token authorizes this wrapper's read of one run, not the build/test.
     child_env = dict(env)
     child_env.pop('GH_TOKEN', None)
-    interrupted = False
+    interrupted = None
     reading = False
     completion_decided = False
 
@@ -113,16 +113,18 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
         nonlocal interrupted
         if interrupted or completion_decided:
             return
-        interrupted = True
+        interrupted = _signum
         # Do not raise while Popen is creating the group or observing leader
         # exit. The bounded loop below observes the recorded signal.
         if reading:
             raise _TerminationRequested()
 
-    previous = signal.signal(signal.SIGTERM, remember_termination)
+    previous = {sig: signal.getsignal(sig) for sig in machine_lock.cancellation_signals()}
     try:
+        for sig in previous:
+            signal.signal(sig, remember_termination)
         if interrupted:
-            return 128 + signal.SIGTERM
+            return 128 + interrupted
         process = subprocess.Popen(command, start_new_session=True, env=child_env)
         try:
             watch = watching(env)
@@ -136,7 +138,7 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
                         completion_decided = True
                         if interrupted:
                             break
-                        return process.wait()
+                        return machine_lock._reap_owned(process)
                     if interrupted:
                         break
                     if watch and time.monotonic() >= next_read:
@@ -161,9 +163,10 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
             stop(process)
             raise
         stop(process)
-        return 128 + signal.SIGTERM if interrupted else 1
+        return 128 + interrupted if interrupted else 1
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def main(argv: list) -> int:

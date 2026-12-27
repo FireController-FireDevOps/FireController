@@ -315,3 +315,19 @@ func TestMigrationQuickCheckDistinguishesInterruptedQueryFromIntegrityFailure(t 
 	}
 	assertDiagnostic(t.Context(), "storage_unavailable", "failed its integrity check")
 }
+
+func TestMigrationCommandHelp(t *testing.T) {
+	for _, command := range []string{"migrate", "catalog-check"} {
+		for _, help := range []string{"-h", "--help"} {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{command, help}, &stdout, &stderr)
+			option := "-review-catalog"
+			if command == "migrate" {
+				option = "-domain-timeout"
+			}
+			if code != 0 || stderr.Len() != 0 || !strings.Contains(stdout.String(), option) || !strings.Contains(stdout.String(), "fcd "+command) {
+				t.Fatalf("%s %s: exit %d, stdout %q stderr %q", command, help, code, stdout.String(), stderr.String())
+			}
+		}
+	}
+}

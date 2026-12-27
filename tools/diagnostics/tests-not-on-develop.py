@@ -170,16 +170,30 @@ def git(*args, allowed=(0,)):
     return result.stdout
 
 
+def js_title_key(title):
+    """Compare literal values while retaining the source spelling for display."""
+    escapes = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "0": "\0"}
+
+    def decode(match):
+        code = match[1]
+        if len(code) == 1:
+            return escapes.get(code, code)
+        point = int(code[1:].strip("{}"), 16)
+        return chr(point) if point <= 0x10ffff else match[0]
+
+    return re.sub(r"\\(u\{[0-9a-fA-F]{1,6}\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", decode, title)
+
+
 def names(ref):
     git("rev-parse", "--verify", "--quiet", ref + "^{commit}")
     # git grep exits 1 when nothing matches.
     output = git("grep", "--no-color", "--no-line-number", "--no-column", "-hE", PATTERN, ref, "--", *FILES, allowed=(0, 1))
-    found = set()
+    found = {}
     for line in output.splitlines():
         match = NAME.search(line)
         name = (match[1] or match[2]) if match else js_name(line)
         if name:
-            found.add(name)
+            found.setdefault(name if match else js_title_key(name), name)
     return found
 
 
@@ -189,12 +203,12 @@ def main(refs):
     if len(refs) == 1:
         added = [(refs[0], names(refs[0]))]
     else:
-        added = [
-            (head, names(head) - names(git("merge-base", base, head).strip()))
-            for base, head in zip(refs, refs[1:])
-        ]
+        added = []
+        for base, head in zip(refs, refs[1:]):
+            previous = names(git("merge-base", base, head).strip())
+            added.append((head, {k: v for k, v in names(head).items() if k not in previous}))
     for head, tests in added:
-        missing = sorted(tests - develop)
+        missing = sorted(tests[key] for key in tests.keys() - develop.keys())
         print(f"{head}: {len(tests)} tests, {len(missing)} not on develop")
         for name in missing:
             print("  " + name)

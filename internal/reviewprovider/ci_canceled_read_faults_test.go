@@ -75,11 +75,12 @@ func TestMergeGateCanceledIncompleteReadKeepsFaultStreak(t *testing.T) {
 	cancel()
 	// The gate can return an incomplete observation without an error.
 	// Cancellation alone must not erase its previously observed fault.
-	recordMergeGateCIRead(ctx, target, "merge_results", nil, now.Add(time.Second))
+	outcome := CIObservation{Target: target}
+	new(ciReadCompletions).finish(ctx, &outcome, "merge_results", nil)
 	if got, ok := trackedCIRead(t, tracker, target); !ok || got != before {
 		t.Fatalf("canceled nil result cleared streak: %+v %v", got, ok)
 	}
-	recordMergeGateCIRead(ctx, target, "candidate", failure, now.Add(2*time.Second))
+	new(ciReadCompletions).finish(ctx, &outcome, "candidate", failure)
 	if got, ok := trackedCIRead(t, tracker, target); !ok || got.count != before.count+1 {
 		t.Fatalf("actual classified error lost: %+v %v", got, ok)
 	}

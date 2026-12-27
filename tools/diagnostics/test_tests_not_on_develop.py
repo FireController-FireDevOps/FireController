@@ -14,6 +14,7 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         self.git("init", "-q")
         self.commit("a_test.go", "func TestShared(t *testing.T) {}\n")
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
@@ -47,6 +48,15 @@ class TestsNotOnDevelopTest(unittest.TestCase):
             "lower: 1 tests, 1 not on develop\n  TestLower\n"
             "HEAD: 1 tests, 1 not on develop\n  upper case\n",
         )
+
+    def test_title_spelling_does_not_add_tests(self):
+        self.commit("a.test.ts", "it('can\\'t', f)\nit('a\\x20b', f)\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("a.test.ts", "it(\"can't\", f)\nit('a b', f)\nit('a\\\\x20b', f)\n")
+        for refs, count in [(("HEAD^", "HEAD"), 1), (("origin/main", "HEAD"), 3)]:
+            result = self.run_script(*refs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"HEAD: {count} tests, 1 not on develop\n  a\\\\x20b\n")
 
     def test_python_top_level_and_indented_names(self):
         self.commit("test_example.py", "def test_added(): pass\n"
