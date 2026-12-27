@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviews"
@@ -78,8 +79,21 @@ func TestSubagentOpenFindingsHoldMergeAndRemind(t *testing.T) {
 		}
 	}
 	check(0, 0)
-	r := post("", "sa-open", reviews.SubagentRecordRequest{PullNumber: n, HeadSHA: strings.Repeat("b", 40), Reviewer: "Independent", Scope: "test", Findings: []reviews.SubagentFindingInput{{Title: "One", Detail: "Check", Severity: "low"}, {Title: "Two", Detail: "Check", Severity: "low", Disposition: "accepted", Reason: "Confirmed"}}})
+	earliest := time.Now().Add(-time.Minute)
+	r := post("", "sa-open", reviews.SubagentRecordRequest{PullNumber: n, HeadSHA: strings.Repeat("b", 40), Reviewer: "Independent", Scope: "test", FinishedAgoSeconds: 7200, Findings: []reviews.SubagentFindingInput{{Title: "One", Detail: "Check", Severity: "low"}, {Title: "Two", Detail: "Check", Severity: "low", Disposition: "accepted", Reason: "Confirmed"}}})
 	check(1, 1)
+	before := readPRDebt(t, f, n)
+	if before.UndecidedSince.Before(earliest) || before.UnfixedSince.Before(earliest) {
+		t.Fatalf("late filing backdated reminder clocks: %+v", before)
+	}
+	r = post("/"+r.ID+"/updates", "sa-retime", reviews.SubagentUpdateRequest{
+		ExpectedRevision: &r.Revision,
+		Retime:           &reviews.SubagentRetimeInput{FinishedAgoSeconds: 10800, DurationSeconds: 60, Reason: "Correct finish"},
+	})
+	after := readPRDebt(t, f, n)
+	if !after.UndecidedSince.Equal(before.UndecidedSince) || !after.UnfixedSince.Equal(before.UnfixedSince) {
+		t.Fatalf("retime changed reminder clocks: %+v -> %+v", before, after)
+	}
 	x, y := f.e.readOwnFindingAttention(t.Context(), scope, []int64{n}, true)
 	if len(x[n].items) != 1 || len(y[n].items) != 1 || x[n].items[0] != (OwnFindingRef{r.ID, 1}) || y[n].items[0] != (OwnFindingRef{r.ID, 0}) {
 		t.Error("wrong run handles")
