@@ -208,9 +208,7 @@ const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPage
 
 // Keep the workspace mounted while these pages load on first use.
 const HealthPage = lazy(() =>
-  import('./health-page')
-    .then((page) => ({ default: page.HealthPage }))
-    .catch(() => ({ default: PageUnavailable })),
+  import('./health-page').then((page) => ({ default: page.HealthPage })).catch(() => ({ default: PageUnavailable })),
 );
 const ProjectSettings = lazy(() =>
   import('./project-settings')
