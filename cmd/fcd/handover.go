@@ -91,6 +91,11 @@ func (g *handoverGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		(*g.handler.Load()).ServeHTTP(w, r)
 	case <-r.Context().Done():
 	case <-timer.C:
+		// No handler has consumed the request body. Do not let net/http drain an
+		// unfinished upload before it can write this retryable response.
+		if r.Body != nil && r.Body != http.NoBody {
+			w.Header().Set("Connection", "close")
+		}
 		w.Header().Set("Retry-After", "1")
 		core.WriteError(w, core.Fail("service_starting", "The service is starting. Retry shortly.", 503))
 	}
