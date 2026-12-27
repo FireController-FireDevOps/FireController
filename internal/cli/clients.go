@@ -138,7 +138,7 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 			return reportClients(ctx, stderr, err)
 		}
 	}
-	status, err := installation.Status()
+	status, err := installation.StatusContext(ctx)
 	if err != nil {
 		return reportClients(ctx, stderr, err)
 	}
@@ -174,7 +174,11 @@ func reportClientsUpdate(ctx context.Context, stderr io.Writer, result clientupd
 	if result.State != "updated" || result.SourceRevision == "" {
 		return reportClients(ctx, stderr, err)
 	}
-	return report(stderr, ExitConfig, "client_update_failed", "Client revision "+result.SourceRevision+" was selected, but the update did not finish: "+err.Error()+".", "Run clients status to inspect the selected release and wake helper before retrying.")
+	code, diagnosticCode := ExitConfig, "client_update_failed"
+	if ctx.Err() != nil {
+		code, diagnosticCode = ExitCancelled, "cancelled"
+	}
+	return report(stderr, code, diagnosticCode, "Client revision "+result.SourceRevision+" was selected, but the update did not finish: "+err.Error()+".", "Run clients status to inspect the selected release and wake helper before retrying.")
 }
 
 func reportClients(ctx context.Context, stderr io.Writer, err error) int {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,5 +107,37 @@ func TestClientsRejectsRelativeDefaultButPinsExplicitProfilesFile(t *testing.T) 
 	absolute, err := filepath.Abs(file)
 	if err != nil || code != ExitSuccess || got == nil || got.ProfilesFile != absolute || got.Profile != "fixture" || stderr.Len() != 0 {
 		t.Fatalf("explicit relative path not pinned: binding=%+v code=%d stderr=%s err=%v", got, code, &stderr, err)
+	}
+}
+
+func TestClientsUpdateCancellationReportsSelection(t *testing.T) {
+	revision := strings.Repeat("b", 40)
+	for _, result := range []clientupdate.Result{{}, {State: "updated", SourceRevision: revision}} {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var stderr bytes.Buffer
+		code := reportClientsUpdate(ctx, &stderr, result, fmt.Errorf("helper transition: %w", ctx.Err()))
+		var got struct {
+			Error diagnostic `json:"error"`
+		}
+		if err := json.Unmarshal(stderr.Bytes(), &got); err != nil || code != ExitCancelled || got.Error.Code != "cancelled" {
+			t.Fatalf("result=%+v code=%d stderr=%s decode=%v", result, code, &stderr, err)
+		}
+		if result.State == "updated" && (!strings.Contains(got.Error.Message, revision+" was selected") || !strings.Contains(got.Error.Message, "helper transition") || !strings.Contains(got.Error.Action, "clients status")) {
+			t.Fatalf("lost selected release evidence: %+v", got.Error)
+		}
+		if result.State == "" && strings.Contains(got.Error.Message, "was selected") {
+			t.Fatalf("asserted selection before it happened: %+v", got.Error)
+		}
+	}
+}
+
+func TestClientsStatusPreCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var stdout, stderr bytes.Buffer
+	code := RunContext(ctx, []string{"clients", "status", "--root", filepath.Join(t.TempDir(), "absent")}, nil, &stdout, &stderr)
+	if code != ExitCancelled || stdout.Len() != 0 || !strings.Contains(stderr.String(), "cancelled") {
+		t.Fatalf("code=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }

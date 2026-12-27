@@ -3,6 +3,8 @@
 package clientupdate
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,4 +90,35 @@ func TestHelperStatusWithoutInstallationDoesNotCreateIt(t *testing.T) {
 	if _, err := os.Stat(i.Root); !os.IsNotExist(err) {
 		t.Fatal("status created the installation directory", err)
 	}
+}
+
+func TestHelperStatusContextCancelsWhileTransitionHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		i, _ := interruptedHelperTransition(t)
+		unlock, err := i.lockHelper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unlock()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := i.StatusContext(ctx); done <- err }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatal("status bypassed held transition", err)
+		default:
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("status ignored cancellation while transition remained held")
+		}
+	})
 }

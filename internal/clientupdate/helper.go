@@ -346,13 +346,16 @@ func (i Installation) ConfirmHelper(ctx context.Context, revision string) error 
 // helperStatus reads the installed identity and its trial under the same
 // transition lock as install, startup rollback and confirmation. Do not call
 // this while holding that lock; mutators use activeHelperTrial directly.
-func (i Installation) helperStatus() (string, bool, error) {
+func (i Installation) helperStatus(ctx context.Context) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	if !supported {
 		// This platform cannot perform managed updates.
 		_, found, err := i.activeHelperTrial()
 		return i.HelperRevision(), err == nil && found, nil
 	}
-	unlock, err := i.lockHelper()
+	unlock, err := i.lockHelperContext(ctx)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil // No installation directory yet.
 	}
@@ -367,6 +370,6 @@ func (i Installation) helperStatus() (string, bool, error) {
 
 // HelperOnTrial reports whether the installed helper still has to settle.
 func (i Installation) HelperOnTrial() bool {
-	_, found, err := i.helperStatus()
+	_, found, err := i.helperStatus(context.Background())
 	return err == nil && found
 }
