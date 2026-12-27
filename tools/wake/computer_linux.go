@@ -35,6 +35,8 @@ type computerSampler struct {
 	scanning bool
 	scanned  processScan
 	known    map[int]processChat
+	// Bind retained session registrations to the observed process generation.
+	registrations map[int]registeredChat
 }
 
 type processScan struct {
@@ -49,6 +51,14 @@ type processChat struct {
 	// Both are retained only when the inherited environment is ambiguous.
 	codexID, claudeID string
 	readAt            time.Time
+}
+
+// registeredChat tracks only a registry identity and the proc start generation
+// first observed with it. An unchanged stale entry must not attach to a reused PID.
+type registeredChat struct {
+	sessionID string
+	updatedAt int64
+	started   string
 }
 
 const chatEnvironmentRefresh = time.Minute
@@ -172,6 +182,12 @@ var claudeVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 func (s *computerSampler) scan() processScan {
 	registered := s.registeredChats()
+	for pid, registration := range registered {
+		previous := s.registrations[pid]
+		if previous.sessionID == registration.sessionID && previous.updatedAt == registration.updatedAt {
+			registered[pid] = previous
+		}
+	}
 	entries, _ := os.ReadDir(s.proc)
 	all := map[int]process{}
 	known := map[int]processChat{}
@@ -204,10 +220,19 @@ func (s *computerSampler) scan() processScan {
 			}
 		}
 		known[pid] = p.chat
-		id, claude := registered[pid]
+		registration, claude := registered[pid]
+		if claude {
+			if registration.started == "" && started != "" {
+				registration.started = started
+				registered[pid] = registration
+			}
+			// A missing start time cannot prove this is the registered generation.
+			// Retain the old binding even when the PID disappears or is reused.
+			claude = started != "" && registration.started == started
+		}
 		claudeProcess := p.name == "claude" || claudeVersion.MatchString(p.name)
 		if claude {
-			p.chat.kind, p.chat.id = "claude", id
+			p.chat.kind, p.chat.id = "claude", registration.sessionID
 		} else if claudeProcess && p.chat.claudeID != "" {
 			p.chat.kind, p.chat.id = "claude", p.chat.claudeID
 		} else if p.name == "codex" && p.chat.codexID != "" {
@@ -230,18 +255,21 @@ func (s *computerSampler) scan() processScan {
 		}
 		all[pid] = p
 	}
-	s.known = known
+	s.known, s.registrations = known, registered
 	return processScan{users: biggestUsers(all), groups: slices.Sorted(maps.Keys(limited))}
 }
 
-func (s *computerSampler) registeredChats() map[int]string {
-	chats := map[int]string{}
+func (s *computerSampler) registeredChats() map[int]registeredChat {
+	chats := map[int]registeredChat{}
 	files, _ := filepath.Glob(filepath.Join(s.sessions, "*.json"))
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		var r claudeRegistration
 		if err == nil && json.Unmarshal(data, &r) == nil && r.PID > 0 && workerspawn.Token(r.SessionID, 200) {
-			chats[r.PID] = r.SessionID
+			// Prefer the most recent registration when a PID has multiple entries.
+			if previous, ok := chats[r.PID]; !ok || r.UpdatedAt > previous.updatedAt {
+				chats[r.PID] = registeredChat{sessionID: r.SessionID, updatedAt: r.UpdatedAt}
+			}
 		}
 	}
 	return chats
