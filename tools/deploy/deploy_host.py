@@ -992,7 +992,7 @@ def prior_still_serving(deployment, image):
                for p in kubectl_json("get", "pods", "-l", selector)["items"])
 
 
-def return_to_prior(pending, prior):
+def return_to_prior(pending, prior, fence):
     """Point the deployment back at the release whose pod never stopped serving.
 
     An old image can't open a database the new release migrated. While the
@@ -1001,8 +1001,12 @@ def return_to_prior(pending, prior):
     the old template is back."""
     image = pending["old_image"]
 
+    # Like the original replacement, neither patch may arrive after the
+    # next recovery has fenced this deployment, even if kubectl timed out.
+    guard = {"op": "test", "path": "/metadata/annotations/firecontroller.dev~1rollout-fence", "value": fence}
+
     def patch(*operations):
-        subprocess.run(KUBECTL + ["patch", "deployment", DEPLOYMENT, "--type", "json", "-p", json.dumps(operations)],
+        subprocess.run(KUBECTL + ["patch", "deployment", DEPLOYMENT, "--type", "json", "-p", json.dumps([guard, *operations])],
                        check=True, capture_output=True, text=True, timeout=60)
 
     patch({"op": "add", "path": "/spec/paused", "value": True})
@@ -1072,7 +1076,10 @@ def _settle_pending_rollout_locked(selector, releases, recover_crashloop=False):
         # The new release never became ready, for example because its image is gone.
         if live != pending["candidate"] or image == pending["old_image"] or not prior_still_serving(deployment, pending["old_image"]):
             raise
-        return_to_prior(pending, prior)
+        fence = deployment["metadata"].get("annotations", {}).get("firecontroller.dev/rollout-fence")
+        if not fence:
+            raise DeployError("cannot confirm the rollout fence for recovery")
+        return_to_prior(pending, prior, fence)
         live, source, image = prior, prior["source"], pending["old_image"]
     catalog_restored = False
     outcome = "candidate" if live == pending["candidate"] else "prior"

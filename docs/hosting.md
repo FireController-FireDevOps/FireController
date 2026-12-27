@@ -115,7 +115,7 @@ A deploy, managed backup, retention pass or restore test can stop at any point: 
 | Managed deletion | the bundle row is `deleting` | the listed files that remain are removed; an untouched bundle returns to `retained` |
 | Restore test | its `run-*` scratch directory | removed |
 
-Before reading the live deployment, settling a rollout changes an annotation on it. A replacement that an interrupted deploy sent earlier then conflicts instead of arriving late. A failed rollout settles in the same run.
+Before reading the live deployment, settling a rollout changes an annotation on it. The change rejects late requests from an interrupted deploy, including a replacement, a pause or a return to the previous release. A failed rollout settles in the same run.
 
 Settling stops and keeps the record when it finds something the record does not explain: a live controller that is neither release, one that never becomes ready, a catalog whose previous copy is gone, or files in a half-deleted backup that its manifest does not list. It never deletes files it cannot identify.
 

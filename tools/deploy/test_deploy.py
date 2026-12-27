@@ -818,7 +818,8 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
             return {"metadata": {"annotations": {"firecontroller.dev/source-commit": source}, "labels": {"app": "fc", **labels}},
                     "spec": {"containers": [{"name": "controller", "image": images[source]}]}}
 
-        live = {"metadata": {"generation": 1}, "status": {"observedGeneration": 1},
+        live = {"metadata": {"generation": 1, "annotations": {"firecontroller.dev/rollout-fence": "active"}},
+                "status": {"observedGeneration": 1},
                 "spec": {"selector": {"matchLabels": {"app": "fc"}}, "template": template(NEW)}}
         looks, paused = iter(serving), []
 
@@ -833,7 +834,10 @@ g.launch("batch", pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), sys.argv
                 {"name": "controller", "ready": next(looks), "imageID": images[OLD]}]}}]}
 
         def patch_live(command, **_):
-            for operation in json.loads(command[-1]):
+            operations = json.loads(command[-1])
+            self.assertEqual(operations[0], {"op": "test", "path": "/metadata/annotations/firecontroller.dev~1rollout-fence",
+                                             "value": "active"})
+            for operation in operations[1:]:
                 field = operation["path"].removeprefix("/spec/")
                 if operation["op"] == "remove":
                     del live["spec"][field]

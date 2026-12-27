@@ -210,7 +210,7 @@ class FencedPriorRecoveryTest(unittest.TestCase):
                                  "labels": {"app": "fixture", "pod-template-hash": "replica-hash"}},
                     "spec": {"containers": [{"name": "controller", "image": image}]}}
 
-        live = {"metadata": {"generation": 8},
+        live = {"metadata": {"generation": 8, "annotations": {"firecontroller.dev/rollout-fence": "this-recovery"}},
                 "spec": {"template": template(generation_c, new_image),
                          "selector": {"matchLabels": {"app": "fixture"}}},
                 "status": {"observedGeneration": 8}}
@@ -246,10 +246,14 @@ class FencedPriorRecoveryTest(unittest.TestCase):
                              ["patch", "deployment", host.DEPLOYMENT, "--type"])
             self.assertTrue(kwargs["check"])
             operations = json.loads(command[command.index("-p") + 1])
+            self.assertEqual(operations[0], {"op": "test", "path": "/metadata/annotations/firecontroller.dev~1rollout-fence",
+                                             "value": "this-recovery"})
+            operations = operations[1:]
             if len(operations) == 1:
                 self.assertEqual(operations, [{"op": "add", "path": "/spec/paused", "value": True}])
                 events.append("pause")
             else:
+                self.assertEqual(len(operations), 2)
                 self.assertEqual(operations[0], {"op": "remove", "path": "/spec/paused"})
                 replacement = operations[1]
                 self.assertEqual((replacement["op"], replacement["path"]),
