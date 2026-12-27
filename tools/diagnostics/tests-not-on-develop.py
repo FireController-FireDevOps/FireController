@@ -9,10 +9,11 @@ import re
 import subprocess
 import sys
 import tokenize
+import unicodedata
 
 GO_NAME = re.compile(
     r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*(?:`|\Z)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
-    r'|^func ((?:Test|Fuzz)[A-Za-z0-9_]*)\(', re.MULTILINE | re.DOTALL)
+    r'|^func ((?:Test|Fuzz)\w*)\(', re.MULTILINE | re.DOTALL)
 JS_CALL = re.compile(r"(?:it|test)(?:\.(each|skipIf))?\(")
 
 
@@ -269,7 +270,8 @@ def sources(ref):
         source = blobs.read(int(size))
         if blobs.read(1) != b"\n":
             sys.exit(f"Incomplete blob for {path}")
-        yield path, source.decode()
+        encoding = tokenize.detect_encoding(io.BytesIO(source).readline)[0] if path.endswith(".py") else "utf-8"
+        yield path, source.decode(encoding)
 
 
 def python_names(source):
@@ -287,7 +289,12 @@ def names(ref):
         if path.endswith("_test.go"):
             for match in GO_NAME.finditer(source):
                 if match[1]:
-                    found.setdefault(match[1], match[1])
+                    name = match[1]
+                    # Go's test discovery permits the bare prefix but rejects a
+                    # Unicode lowercase first rune after Test or Fuzz.
+                    suffix = name[4:]
+                    if not suffix or unicodedata.category(suffix[0]) != "Ll":
+                        found.setdefault(name, name)
         elif path.endswith(".py"):
             for name in python_names(source):
                 found.setdefault(name, name)
