@@ -47,7 +47,9 @@ func TestGitHubReaderRefusesUnsafeSelectedFilesWithoutDisclosure(t *testing.T) {
 			case "empty":
 				body = " \t\n"
 			case "oversized":
-				body = strings.Repeat("a", 4097)
+				// Keep the disclosure sentinel at the start of the oversized
+				// body so even a bounded read that leaks its contents is detected.
+				body = private + strings.Repeat("a", 4097-len(private))
 			case "spaces":
 				body += " other"
 			case "embedded-newline":
