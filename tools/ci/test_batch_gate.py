@@ -79,6 +79,40 @@ class BatchGateTest(unittest.TestCase):
         (self.repo / 'file').write_text('first')
         self.assertEqual(self.gate(None, '--local')[0], 0)
 
+    def test_replacement_tree_cannot_attest_original_commit(self):
+        original = self.commit("check-predeploy build browser-smoke:\n\t@false\n", "Makefile")
+        replacement = self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
+        self.git("checkout", "-q", "--detach", original)
+        # Only this disposable fixture has a replacement ref. Git can retain
+        # the original HEAD identity while materializing the replacement tree.
+        self.git("replace", original, replacement)
+        self.git("reset", "--hard", original)
+        self.assertEqual(self.git("rev-parse", "HEAD"), original)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertIn("@true", (self.repo / "Makefile").read_text())
+        self.env["GIT_NO_REPLACE_OBJECTS"] = "1"
+        self.assertNotEqual(self.git("status", "--porcelain"), "")
+        hosted = Mock(return_value=(True, "green"))
+        with self.assertRaisesRegex(SystemExit, "tracked changes"):
+            self.gate(hosted)
+        hosted.assert_not_called()
+        with self.assertRaisesRegex(SystemExit, "tracked changes"):
+            self.gate(None, "--local")
+        self.assertEqual(self.passed(), [])
+
+        # A clean genuine tree remains eligible for hosted proof, even
+        # when the unused replacement ref still exists; local checks must
+        # execute the original failing recipe, not its replacement.
+        self.git("reset", "--hard", original)
+        self.assertIn("@false", (self.repo / "Makefile").read_text())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.gate(hosted)[0], 0)
+        hosted.assert_called_once_with(original)
+        self.assertNotEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [original])
+        self.assertEqual(self.git("show-ref", "--verify", "refs/replace/" + original).split()[0],
+                         replacement)
+
     def test_untracked_files_refuse_hosted_and_local_receipts(self):
         self.commit("check-predeploy build browser-smoke:\n\t@true\n", "Makefile")
         (self.repo / "new-source.go").write_text("package fixture")
