@@ -15,6 +15,7 @@ GO_NAME = re.compile(
     r'//[^\n]*|/\*.*?(?:\*/|\Z)|`[^`]*(?:`|\Z)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
     r'|^func ((?:Test|Fuzz)\w*)\(', re.MULTILINE | re.DOTALL)
 JS_CALL = re.compile(r"(?:it|test)(?:\.(each|skipIf))?\(")
+JS_LINE_END = re.compile(r"[\r\n\u2028\u2029]")
 
 
 def quoted_end(line, start):
@@ -108,15 +109,35 @@ def jsx_end(source, start):
     return None
 
 
+def js_trivia_end(source, start):
+    """Skip whitespace and comments without consuming a following literal."""
+    while start < len(source):
+        if source[start].isspace():
+            start += 1
+        elif source.startswith("/*", start):
+            end = source.find("*/", start + 2)
+            if end == -1:
+                return len(source)
+            start = end + 2
+        elif source.startswith("//", start):
+            end = JS_LINE_END.search(source, start + 2)
+            if end is None:
+                return len(source)
+            start = end.start()
+        else:
+            break
+    return start
+
+
 def js_tokens(line, start, *, jsx=False):
     """Yield code offsets, skipping comments and literal contents."""
     expect_operand = True
     member_name = False
     while start < len(line):
+        start = js_trivia_end(line, start)
+        if start == len(line):
+            return
         char = line[start]
-        if char.isspace():
-            start += 1
-            continue
         if jsx and char == "<" and expect_operand:
             end = jsx_end(line, start)
             if end is not None:
@@ -135,17 +156,6 @@ def js_tokens(line, start, *, jsx=False):
             start = end + 1
             expect_operand = False
             member_name = False
-            continue
-        if line.startswith("/*", start):
-            end = line.find("*/", start + 2)
-            if end == -1:
-                return None
-            start = end + 2
-            continue
-        if line.startswith("//", start):
-            start = line.find("\n", start)
-            if start == -1:
-                return None
             continue
         if char == "/" and expect_operand and line[start - 1:start] != "<":
             end = regex_end(line, start)
@@ -206,14 +216,11 @@ def js_name(source, match, *, jsx=False):
         end = modifier_end(source, start, jsx=jsx)
         if end is None:
             return None
-        start = end + 1
-        while start < len(source) and source[start].isspace():
-            start += 1
+        start = js_trivia_end(source, end + 1)
         if not source.startswith("(", start):
             return None
         start += 1
-    while start < len(source) and source[start].isspace():
-        start += 1
+    start = js_trivia_end(source, start)
     if start == len(source) or source[start] not in "'\"`":
         return None
     end = quoted_end(source, start)
@@ -277,8 +284,18 @@ def sources(ref):
 def python_names(source):
     previous = None
     for token in tokenize.generate_tokens(io.StringIO(source).readline):
-        if previous == "def" and token.type == tokenize.NAME and token.string.startswith("test"):
-            yield token.string
+        if previous == "def" and token.type == tokenize.NAME:
+            # Some Python tokenizers split valid identifier continuations such
+            # as combining accents into separate ERRORTOKENs. Recover the full
+            # same-line identifier and compare its parser-normalized spelling.
+            end = token.end[1]
+            while end < len(token.line) and ("a" + token.line[end]).isidentifier():
+                end += 1
+            identifier = token.line[token.start[1]:end]
+            if identifier.isidentifier():
+                name = unicodedata.normalize("NFKC", identifier)
+                if name.startswith("test"):
+                    yield name
         previous = token.string
 
 
