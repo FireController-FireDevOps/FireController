@@ -155,7 +155,7 @@ func TestReviewWatchClientRejectsMalformedSnapshotPagination(t *testing.T) {
 
 func TestReviewWatchSubagentFinding(t *testing.T) {
 	run := "review_run_" + strings.Repeat("b", 32)
-	body := mustJSON(t, client.ReviewWatchResult{ProjectID: "project-one", Changes: []client.ReviewWatchChange{}, EventCursor: "signed-next", OwnPendingFixes: 1, OwnPendingFixItems: []client.OwnFindingRef{{EvidenceID: run, Finding: 2}}})
+	body := mustJSON(t, client.ReviewWatchResult{ProjectID: "project-one", Changes: []client.ReviewWatchChange{}, TimedOut: true, EventCursor: "signed-next", OwnPendingFixes: 1, OwnPendingFixItems: []client.OwnFindingRef{{EvidenceID: run, Finding: 2}}})
 	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/instance" {
 			handshake(w)
