@@ -1253,6 +1253,28 @@ class RunEndToEndTests(unittest.TestCase):
                                 "TestPass": [True], "TestRaceOnly": [True],
                                 "TestSame": [False, False, True], "TestSlow": [False, True]})
 
+    def test_restricted_selection_traverses_unrequested_imports(self):
+        middle = self.module / "middle"
+        middle.mkdir()
+        (middle / "middle.go").write_text('package middle\nimport _ "example.com/fixture/pass"\n')
+        for name, tag in (("top", ""), ("tagged", "//go:build race\n\n")):
+            folder = self.module / name
+            folder.mkdir()
+            (folder / "top.go").write_text(f"package {name}\n")
+            (folder / "top_test.go").write_text(
+                f'{tag}package {name}_test\nimport _ "example.com/fixture/middle"\n')
+        self.git_fixture()
+        for mode in ("--race", "--no-race"):
+            for patterns in ("./top ./tagged ./pass ./fail", "./top ./tagged ./fail"):
+                with self.subTest(mode=mode, patterns=patterns):
+                    code, output = self.main("plan", mode, "--changed-since", "HEAD", "--packages", patterns)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn("top run=.", output)
+                    self.assertEqual("tagged run=." in output, mode == "--race", output)
+                    self.assertEqual("pass run=." in output, "./pass" in patterns, output)
+                    for excluded in ("middle", "user", "fail"):
+                        self.assertNotIn(excluded + " run=.", output)
+
     def test_changed_since_race_includes_race_tag_only_test_importer(self):
         race_user = self.module / "raceuser"
         race_user.mkdir()

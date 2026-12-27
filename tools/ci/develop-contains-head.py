@@ -150,9 +150,25 @@ def verdict(repository: str, head: str, pulls: list[tuple[int, str, str]], deadl
     return state, description
 
 
-def post(repository: str, sha: str, state: str, description: str, **options: float) -> None:
+def post(repository: str, sha: str, state: str, description: str, *, deduplicate: bool = True, **options: float) -> None:
+    description = description[:140]
+    # Never spend the invalidation budget on an optional read, or delay
+    # clearing a stale green after a retarget.
+    if deduplicate and state != 'pending' and 'timeout' not in options:
+        # The combined status gives the latest result per context. An older
+        # matching result in the history must never suppress a correction.
+        try:
+            pages = gh('--paginate', '--slurp', f'repos/{repository}/commits/{sha}/status?per_page=100', timeout=5)
+            for page in pages:
+                for status in page['statuses']:
+                    if (status['context'] == CONTEXT and status['state'] == state
+                            and status['description'] == description):
+                        return
+        except READ_ERRORS:
+            # A failed comparison must still be able to turn a stale green red.
+            pass
     gh('-X', 'POST', f'repos/{repository}/statuses/{sha}', '-f', f'state={state}',
-       '-f', f'context={CONTEXT}', '-f', f'description={description[:140]}', **options)
+       '-f', f'context={CONTEXT}', '-f', f'description={description}', **options)
 
 
 def positive_pull(value: str) -> int:
@@ -182,7 +198,7 @@ def invalidate_heads(repository: str, heads: set[str], description: str, deadlin
                 return
             options['timeout'] = min(CALL_SECONDS, share)
         try:
-            post(repository, head, 'failure', description, **options)
+            post(repository, head, 'failure', description, deduplicate=False, **options)
         except READ_ERRORS:
             print(f"Could not invalidate exact head {head[:12]}", file=sys.stderr)
     if not heads:
@@ -302,7 +318,10 @@ def main(argv: list[str]) -> int:
                              started + REPORT_SECONDS)
             return 1
         try:
-            post(args.repository, head, state, description)
+            # After marking a trigger pending, always replace it. A stale
+            # combined status can still show the previous final verdict.
+            post(args.repository, head, state, description,
+                 deduplicate=selected is None and head not in priority)
         except READ_ERRORS:
             # Commit statuses are shared by head. One failed or uncertain
             # POST must not leave every later head with its previous verdict.

@@ -698,8 +698,12 @@ def main():
         parser.error("--predeploy-base excludes --changed-since, --run and sharding")
     packages = go_packages(go, args.packages.split(), race=args.race)
     if args.changed_since:
-        changed = changed_packages(go, packages, args.changed_since)
-        selected = with_dependents(changed, (import_graph(go, packages, race=args.race),)) if changed else set()
+        # Requested patterns restrict the result, not intermediate imports.
+        universe = packages
+        if args.packages.split() != ["./..."]:
+            universe = list(dict.fromkeys([*go_packages(go, ["./..."], race=args.race), *packages]))
+        changed = changed_packages(go, universe, args.changed_since)
+        selected = with_dependents(changed, (import_graph(go, universe, race=args.race),)) if changed else set()
         packages = [p for p in packages if p in selected]
         if not packages:
             print("No Go packages changed since " + args.changed_since)

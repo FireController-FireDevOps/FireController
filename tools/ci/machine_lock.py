@@ -144,8 +144,8 @@ def _end_with_parent(holder_pid):
         os._exit(1)
 
 
-def _watch_runner(read_fd, command):
-    """Linux launch shim: keep group custody after an uncatchable holder exit.
+def _watch_runner(read_fd, command, lease_fd=None):
+    """Launch shim: keep group custody after an uncatchable holder exit.
 
     The holder alone owns the pipe's write end. The detached watcher is a
     member of this new session's group until it kills that group or is killed
@@ -165,9 +165,9 @@ def _watch_runner(read_fd, command):
             if os.fork() != 0:
                 os._exit(0)
             # Do not keep either runner stdio or the Popen error pipe open.
-            for name in os.listdir("/proc/self/fd"):
+            for name in os.listdir("/dev/fd" if sys.platform == "darwin" else "/proc/self/fd"):
                 fd = int(name)
-                if fd != read_fd:
+                if fd not in (read_fd, lease_fd):
                     with contextlib.suppress(OSError):
                         os.close(fd)
             # EOF is permanent even if the holder PID is subsequently reused.
@@ -181,6 +181,8 @@ def _watch_runner(read_fd, command):
     if status != 0:
         raise RuntimeError("could not start runner watchdog")
     os.close(read_fd)
+    if lease_fd is not None:
+        os.close(lease_fd)
     os.execvp(command[0], command)
 
 
@@ -380,18 +382,23 @@ def _locked(path, label, out):
         temp = meta.with_suffix(".json.tmp")
         temp.write_text(json.dumps(info) + "\n")
         temp.replace(meta)
-        previous = os.environ.get(ENV_HOLDER)
-        os.environ[ENV_HOLDER] = f"{os.getpid()}:{path}"
-        try:
-            yield
-        finally:
-            if previous is None:
-                os.environ.pop(ENV_HOLDER, None)
-            else:
-                os.environ[ENV_HOLDER] = previous
-            with contextlib.suppress(OSError):
-                if json.loads(meta.read_text()).get("pid") == os.getpid():
-                    meta.unlink()
+        # This turn's metadata has a fresh inode. A nested phase watchdog
+        # keeps a shared lock on it through group cleanup, even if the outer
+        # group kills the phase supervisor during its grace period.
+        with meta.open("r+") as phases:
+            previous = os.environ.get(ENV_HOLDER)
+            os.environ[ENV_HOLDER] = f"{os.getpid()}:{path}"
+            try:
+                yield
+            finally:
+                if previous is None:
+                    os.environ.pop(ENV_HOLDER, None)
+                else:
+                    os.environ[ENV_HOLDER] = previous
+                fcntl.flock(phases, fcntl.LOCK_EX)
+                with contextlib.suppress(OSError):
+                    if os.path.samestat(meta.stat(), os.fstat(phases.fileno())):
+                        meta.unlink()
 
 
 @contextlib.contextmanager
@@ -583,7 +590,25 @@ def _make_jobserver_fds(command):
 
 def run_held(command, *, env=None):
     """Run an owned workload while the caller retains its existing machine turn."""
-    return _run_owned(command, env=env)
+    path = lock_path()
+    if not _inherited(path) or os.environ[ENV_HOLDER] == f"{os.getpid()}:{path}":
+        return _run_owned(command, env=env)
+
+    # Keep per-phase cleanup on normal exit. If the ancestor escalates
+    # first, pipe EOF tells the phase watchdog to kill its own group.
+    with _metadata_path(path).open() as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if (not os.path.samestat(os.fstat(lease.fileno()), _metadata_path(path).stat())
+                or str(json.load(lease)["pid"]) != os.environ[ENV_HOLDER].partition(":")[0]):
+            raise RuntimeError("machine turn ended before phase admission")
+        read_fd, write_fd = os.pipe()
+        try:
+            shim = [sys.executable, str(Path(__file__).resolve()), "_watch_phase",
+                    str(read_fd), str(lease.fileno()), *command]
+            return _run_owned(shim, (read_fd, lease.fileno()), env=env)
+        finally:
+            os.close(write_fd)
+            os.close(read_fd)
 
 
 def _run_owned(command, pass_fds=(), *, env=None):
@@ -610,6 +635,9 @@ def _run_owned(command, pass_fds=(), *, env=None):
 
 
 def main(argv):
+    if argv[:1] == ["_watch_phase"]:
+        _watch_runner(int(argv[1]), argv[3:], int(argv[2]))
+        raise AssertionError("phase exec returned")
     if argv[:1] == ["_watch_runner"] and sys.platform.startswith("linux"):
         _watch_runner(int(argv[1]), argv[2:])
         raise AssertionError("runner exec returned")
