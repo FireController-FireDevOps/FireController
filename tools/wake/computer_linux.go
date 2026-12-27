@@ -98,8 +98,8 @@ func (s *computerSampler) read() (computerSample, error) {
 		return computerSample{}, err
 	}
 	// As df counts it: space kept for root is neither total nor free.
-	reading.DiskFreeMB = int64(disk.Bavail) * disk.Bsize >> 20
-	reading.DiskTotalMB = int64(disk.Blocks-disk.Bfree+disk.Bavail) * disk.Bsize >> 20
+	reading.DiskFreeMB = int64(disk.Bavail) * int64(disk.Bsize) >> 20
+	reading.DiskTotalMB = int64(disk.Blocks-disk.Bfree+disk.Bavail) * int64(disk.Bsize) >> 20
 	scan := s.processes()
 	reading.Users = scan.users
 	hits := map[string]int64{}
