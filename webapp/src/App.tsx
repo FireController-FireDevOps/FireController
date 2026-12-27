@@ -48,7 +48,7 @@ import {
 } from './browser-actions';
 import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './browser-update';
 import './work-style.css';
-import { JobVisitors, PublicTextNotice } from './publication-settings';
+import { JobVisitors, PublicTextNotice } from './publication-notices';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
 import { NotesView, NoteView, NoteRevisionView } from './coordination';
 import { ContextualNotes } from './contextual-notes';
@@ -108,7 +108,7 @@ import { PublicSite, useVisit, VisitorOpening, visitorPath, VisitorWorkspace } f
 import { HealthBanner, useHeaderPopover, useHealthBannerIssues } from './health-banner';
 import { HealthPage } from './health-page';
 import { relativeWhen } from './review-operation-wait';
-import { DispatchHoldNotice } from './review-operator-settings';
+import { DispatchHoldNotice } from './dispatch-hold';
 import { MissingContactsNotice } from './missing-contacts';
 import type {
   ChecklistItem,

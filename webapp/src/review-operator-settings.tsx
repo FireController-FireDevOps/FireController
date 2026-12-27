@@ -1,7 +1,7 @@
 import { RelativeTime } from './relative-time';
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link } from 'react-router';
+import { cliDispatch, collision, hostedDispatch, useReviewSetting } from './dispatch-hold';
 import { ApiError, validSettingValue } from './api';
 import type { BrowserCapabilities, SettingDescriptor, SettingDetail, SettingScope } from './api';
 import { AuthorizingWorker } from './authorizing-worker';
@@ -11,8 +11,6 @@ import { reviewSchedulingKey, useReviewScheduling } from './review-scheduling';
 import type { ReviewScheduling } from './types';
 import { Pager, ReadState, signalFor, usePaging, useWorkspace } from './workspace';
 
-const hostedDispatch = 'settings.review.hosted_dispatch';
-const cliDispatch = 'settings.review.cli_dispatch';
 export const settingLabels: Record<string, string> = {
   'settings.review.auto_restack': 'Auto-restack',
   'settings.review.integration_branch': 'Integration branch',
@@ -75,43 +73,6 @@ export const settingGroups = [
 
 export function settingGroup(key: string) {
   return settingGroups.find(({ prefix }) => key.startsWith(prefix))?.slug;
-}
-
-function useReviewSetting(name: string) {
-  const { session, key } = useWorkspace();
-  return useQuery({
-    queryKey: [...key, 'operator-settings', name],
-    queryFn: ({ signal }) => session.api.setting(name, signalFor(session, signal)),
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-  });
-}
-
-function collision(error: unknown) {
-  return error instanceof ApiError && error.code === 'setting_key_collision';
-}
-
-export function DispatchHoldNotice() {
-  const { home } = useWorkspace();
-  const hosted = useReviewSetting(hostedDispatch);
-  const cli = useReviewSetting(cliDispatch);
-  const held = [
-    { label: 'Hosted', query: hosted },
-    { label: 'CLI', query: cli },
-  ].filter(({ query }) => query.data?.value === 'hold' || collision(query.error));
-  if (!held.length) return null;
-  return (
-    <p className="notice" role="status">
-      {held
-        .map(({ label, query }) =>
-          collision(query.error)
-            ? `${label} dispatch held by a legacy configuration conflict.`
-            : `${label} dispatch on hold (${query.data?.scope}).`,
-        )
-        .join(' ')}{' '}
-      <Link to={`${home}/settings?section=reviews`}>Review settings</Link>
-    </p>
-  );
 }
 
 export function useSettingsCatalog() {
