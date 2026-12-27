@@ -28,12 +28,35 @@ type FleetWakeReportItem = workermodel.FleetWakeReportItem
 
 type FleetWakeReport = workermodel.FleetWakeReport
 
+// A report can carry 100 rows with two retained worker IDs per row. Each
+// 4096-byte ID may expand sixfold in JSON, in addition to the other evidence.
+// Keep this read's larger bound separate from ordinary service responses.
+const fleetWakeReportResponseBytes = 8 << 20
+
 // ValidateFleetWakeReportOptions validates without reading a profile or service.
 func ValidateFleetWakeReportOptions(o FleetWakeReportOptions) error {
-	if o.Hours < 0 || o.Hours > 168 || o.Limit < 0 || o.Limit > 100 || o.WorkerID != "" && !validID(o.WorkerID) {
+	if o.Hours < 0 || o.Hours > 168 || o.Limit < 0 || o.Limit > 100 || o.WorkerID != "" && !workermodel.ValidFleetWakeWorkerSelector(o.WorkerID) {
 		return validation()
 	}
 	return nil
+}
+
+// matchesProjectReceipt preserves connector/exact identity; only saved local
+// profiles may resolve a stable handle through an independently authorized read.
+func (c *Client) matchesProjectReceipt(ctx context.Context, id string) (bool, error) {
+	expected := c.identity.ProjectID
+	if id == expected {
+		return true, nil
+	}
+	if c.credentialFile == "" || !handlePattern.MatchString(expected) || !cleanText(id, 128) ||
+		id == "." || id == ".." || strings.ContainsAny(id, `\%?#`) || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		return false, nil
+	}
+	var project ProjectSummary
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath(), nil, true, "", nil, http.StatusOK, false, &project, 8<<10, decodeResponse); err != nil {
+		return false, err
+	}
+	return project.ID == id && project.Handle == expected, nil
 }
 
 // FleetWakeReport reads retained project evidence once. Attention event counts
@@ -53,17 +76,24 @@ func (c *Client) FleetWakeReport(ctx context.Context, options FleetWakeReportOpt
 		query.Set("worker_id", options.WorkerID)
 	}
 	var result FleetWakeReport
-	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "report"), query, true, "", nil, http.StatusOK, false, &result, 512<<10, decodeFleetWakeReport); err != nil {
+	if err := c.requestBounded(ctx, http.MethodGet, c.projectPath("wake", "report"), query, true, "", nil, http.StatusOK, false, &result, fleetWakeReportResponseBytes, decodeFleetWakeReport); err != nil {
 		return FleetWakeReport{}, err
 	}
-	if result.ProjectID != c.identity.ProjectID || !validFleetWakeReport(result, options) {
+	if !validFleetWakeReport(result, options) {
+		return FleetWakeReport{}, invalidResponse()
+	}
+	matches, err := c.matchesProjectReceipt(ctx, result.ProjectID)
+	if err != nil {
+		return FleetWakeReport{}, err
+	}
+	if !matches {
 		return FleetWakeReport{}, invalidResponse()
 	}
 	return result, nil
 }
 
-// Unknown attempt/delivery counts and helper-local timing are explicit nulls.
-// Normalize only those fields for the ordinary required-shape check, then
+// Unknown attempt/delivery counts, helper-local timing and the reader's scan limit
+// are explicit nulls. Normalize only those fields for the required-shape check, then
 // decode the original evidence so null never becomes a fabricated zero.
 func decodeFleetWakeReport(data []byte, dst any) error {
 	var original FleetWakeReport
@@ -73,6 +103,9 @@ func decodeFleetWakeReport(data []byte, dst any) error {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(data, &fields) != nil || fields == nil {
 		return strictjson.ErrSyntax
+	}
+	if bytes.Equal(bytes.TrimSpace(fields["scan_limited"]), []byte("null")) {
+		fields["scan_limited"] = json.RawMessage("false")
 	}
 	var items []map[string]json.RawMessage
 	if json.Unmarshal(fields["items"], &items) != nil {
@@ -111,6 +144,9 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 		return false
 	}
 	projectRead := v.Projection == "project_read"
+	if !projectRead && v.ScanLimited == nil || projectRead && v.ScanLimited != nil && !*v.ScanLimited {
+		return false
+	}
 	since, a := activityTime(v.Since)
 	until, b := activityTime(v.Until)
 	hours, limit := o.Hours, o.Limit
@@ -120,7 +156,7 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 	if limit == 0 {
 		limit = 50
 	}
-	if !a || !b || until.Sub(since) != time.Duration(hours)*time.Hour || until.After(time.Now().Add(5*time.Second)) || v.Items == nil || len(v.Items) > limit || v.Omitted < 0 || v.EventsScanned < 0 || v.EventsScanned > 10000 || v.Coverage == nil || len(v.Coverage) < 1 || len(v.Coverage) > 16 {
+	if !a || !b || until.Sub(since) != time.Duration(hours)*time.Hour || until.After(time.Now().Add(5*time.Second)) || v.Items == nil || len(v.Items) > limit || v.Omitted < 0 || v.Omitted > 20000 || v.EventsScanned < 0 || v.EventsScanned > 10000 || v.Coverage == nil || len(v.Coverage) < 1 || len(v.Coverage) > 16 {
 		return false
 	}
 	for _, detail := range v.Coverage {
@@ -129,11 +165,16 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 		}
 	}
 	var previousCount int64 = 10001
+	var total int64
 	for _, item := range v.Items {
-		if !validID(item.WorkerID) || o.WorkerID != "" && item.WorkerID != o.WorkerID || len(item.WorkerName) > 240 || len(item.Source) > 128 || item.SourceWorkerID != "" && !validID(item.SourceWorkerID) || !validFleetWakeRelated(item.RelatedKind, item.RelatedID) || item.SampleResourceID != "" && !validID(item.SampleResourceID) || item.Count < 0 || item.Count > 10000 || item.Count > previousCount || item.Flags == nil || len(item.Flags) > 16 {
+		if !workermodel.ValidFleetWakeWorkerID(item.WorkerID) || o.WorkerID != "" && item.WorkerID != o.WorkerID || len(item.WorkerName) > 240 || len(item.Source) > 128 || item.SourceWorkerID != "" && !workermodel.ValidFleetWakeWorkerID(item.SourceWorkerID) || !validFleetWakeRelated(item.RelatedKind, item.RelatedID) || item.SampleResourceID != "" && !validID(item.SampleResourceID) || item.Count < 0 || item.Count > 10000 || item.Count > previousCount || item.Flags == nil || len(item.Flags) > 16 {
 			return false
 		}
 		previousCount = item.Count
+		total += item.Count
+		if total > int64(v.EventsScanned) {
+			return false
+		}
 		if item.Cause != "wake_location" && item.Cause != "message.sent" && item.Cause != "job.ready" {
 			return false
 		}
@@ -142,8 +183,8 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 				return false
 			}
 		} else {
-			first, firstOK := activityTime(item.FirstAt)
-			last, lastOK := activityTime(item.LastAt)
+			first, firstOK := fleetWakeEventTime(item.FirstAt)
+			last, lastOK := fleetWakeEventTime(item.LastAt)
 			if item.Count < 1 || !firstOK || !lastOK || first.Before(since) || last.After(until) || first.After(last) {
 				return false
 			}
@@ -157,7 +198,17 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 				return false
 			}
 		} else if item.Configured {
-			if ValidateWakeLocationClaim(WakeLocationClaim{Kind: item.Kind, Host: item.Host, Target: item.Target}) != nil {
+			// This is retained maintenance evidence, not enrollment or host
+			// delivery authority. Historical Codex targets may begin with "-".
+			switch item.Kind {
+			case "codex":
+				if !wakeToken(item.Host, 253) || !wakeToken(item.Target, 200) {
+					return false
+				}
+			case "claude", "routine":
+				// The retained schema accepts these historical kinds. Their
+				// coordinates are informational, not Codex delivery targets.
+			default:
 				return false
 			}
 		} else if item.Kind != "" || item.Host != "" || item.Target != "" {
@@ -175,16 +226,18 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 				return false
 			}
 		}
-		if item.AttemptedCount != nil && *item.AttemptedCount < 0 || item.DeliveredCount != nil && *item.DeliveredCount < 0 {
+		if item.AttemptedCount != nil || item.DeliveredCount != nil || item.NextFireAt != nil {
 			return false
-		}
-		if item.NextFireAt != nil {
-			if _, ok := activityTime(*item.NextFireAt); !ok {
-				return false
-			}
 		}
 	}
 	return true
+}
+
+// Event producers use both RFC3339Nano and the fixed nine-digit UTC receipt
+// timestamp. Accept those exact stored forms without rewriting the evidence.
+func fleetWakeEventTime(value string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	return at, err == nil && (value == at.UTC().Format(time.RFC3339Nano) || value == at.UTC().Format("2006-01-02T15:04:05.000000000Z"))
 }
 
 func validFleetWakeRelated(kind, id string) bool {
@@ -198,5 +251,12 @@ func validFleetWakeRelated(kind, id string) bool {
 		n, err := strconv.ParseInt(id, 10, 64)
 		return err == nil && validPullNumber(n) && strconv.FormatInt(n, 10) == id
 	}
-	return id == "" || validID(id)
+	switch kind {
+	case "":
+		return id == ""
+	case "job", "operation", "evidence", "health_issue":
+		return validID(id)
+	default:
+		return false
+	}
 }

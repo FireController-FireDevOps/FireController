@@ -40,7 +40,7 @@ func getFleetWakeReport(store *core.Store) http.HandlerFunc {
 			limit, err = strconv.Atoi(q.Get("limit"))
 		}
 		worker := q.Get("worker_id")
-		if err != nil || hours < 1 || hours > 168 || limit < 1 || limit > 100 || q.Has("worker_id") && !validPrimaryID(worker) {
+		if err != nil || q.Has("hours") && strconv.Itoa(hours) != q.Get("hours") || q.Has("limit") && strconv.Itoa(limit) != q.Get("limit") || hours < 1 || hours > 168 || limit < 1 || limit > 100 || q.Has("worker_id") && !workermodel.ValidFleetWakeWorkerSelector(worker) {
 			core.WriteError(w, core.Fail("invalid_query", "Use hours 1–168, limit 1–100 and an optional worker ID.", 400))
 			return
 		}
@@ -78,6 +78,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			result.Coverage = []string{
 				"Project read shows retained job-ready causes and current worker configuration status, not inbox or destination details.",
 				"Job-ready events are counted only within the bounded retained project suffix. Private event counts are not included.",
+				"Scan limited is unknown unless visible wake locations exceed the limit; the private project suffix overflow is not disclosed. Omitted counts only ranked rows within this scan.",
 				"Current state does not establish wake eligibility at the time of an event. Attempt and delivery counts and exact next fire remain unknown.",
 			}
 		}
@@ -99,34 +100,38 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				return err
 			}
 			result.EventsScanned = min(n, fleetWakeScanLimit)
-			result.ScanLimited = n > fleetWakeScanLimit
+			limited := n > fleetWakeScanLimit
+			result.ScanLimited = &limited
 		}
 		// Apply visibility after the suffix limit, before parsing recipients
 		// and joining worker state. A quiet worker cannot extend the scan.
-		rows, err := tx.QueryContext(ctx, `WITH attention AS (
- SELECT sequence,event_type,resource_id,created_at,revision,
- json_extract(payload_json,'$.recipient_worker_id') AS recipient,json_extract(payload_json,'$.sender_worker_id') AS sender
- FROM events WHERE project_id=? AND sequence>=coalesce((
-   SELECT sequence FROM events WHERE project_id=? ORDER BY sequence DESC LIMIT 1 OFFSET ?),0)
- AND (event_type='job.ready' OR (? AND event_type='message.sent')))
+		rows, err := tx.QueryContext(ctx, `WITH suffix AS MATERIALIZED (
+ SELECT sequence,event_type FROM events
+ WHERE project_id=? ORDER BY sequence DESC LIMIT ?), visible AS MATERIALIZED (
+ SELECT sequence FROM suffix WHERE event_type='job.ready' OR (? AND event_type='message.sent')), attention AS MATERIALIZED (
+ SELECT e.sequence,e.event_type,e.resource_id,e.created_at,e.revision,
+ CASE WHEN typeof(e.payload_json)='text' AND octet_length(e.payload_json)<=4096*octet_length('a') THEN json_extract(e.payload_json,'$.recipient_worker_id') ELSE NULL END AS recipient,
+ CASE WHEN typeof(e.payload_json)='text' AND octet_length(e.payload_json)<=4096*octet_length('a') THEN json_extract(e.payload_json,'$.sender_worker_id') ELSE NULL END AS sender
+ FROM visible v JOIN events e ON e.sequence=v.sequence)
  SELECT e.event_type,e.resource_id,e.created_at,
- coalesce(e.recipient,''),coalesce(e.sender,''),
+ coalesce(e.recipient,''),coalesce(sw.id,''),
  coalesce(w.name,''),coalesce(l.kind,''),coalesce(l.host,''),coalesce(l.target,''),coalesce(p.paused,0),r.worker_id IS NOT NULL,
  EXISTS(SELECT 1 FROM jobs active WHERE active.project_id=w.project_id AND active.worker_id=w.id AND active.status='active'),
- EXISTS(SELECT 1 FROM inbox_messages pending WHERE pending.project_id=w.project_id AND pending.recipient_worker_id=w.id AND pending.outbox_state IN (1,2)),
+ CASE WHEN ? THEN EXISTS(SELECT 1 FROM inbox_messages pending WHERE pending.project_id=w.project_id AND pending.recipient_worker_id=w.id AND pending.outbox_state IN (1,2)) ELSE 0 END,
  coalesce(j.status,''),coalesce(j.worker_id,''),
  coalesce(m.origin_kind,''),coalesce(a.kind,''),coalesce(a.operation_id,''),coalesce(a.evidence_id,''),coalesce(a.pull_number,0),coalesce(cf.kind,''),coalesce(cf.branch,''),coalesce(cf.pull_number,0),
  (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
  FROM attention e
  LEFT JOIN workers w ON w.project_id=? AND w.id=e.recipient
+ LEFT JOIN workers sw ON sw.project_id=w.project_id AND sw.id=e.sender
  LEFT JOIN worker_wake_locations l ON l.project_id=w.project_id AND l.worker_id=w.id
  LEFT JOIN worker_pause_state p ON p.project_id=w.project_id AND p.worker_id=w.id
  LEFT JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
  LEFT JOIN jobs j ON j.project_id=w.project_id AND j.id=e.resource_id AND e.event_type='job.ready'
- LEFT JOIN inbox_messages m ON m.project_id=w.project_id AND m.id=e.resource_id AND e.event_type='message.sent'
+ LEFT JOIN inbox_messages m ON m.project_id=w.project_id AND m.id=e.resource_id AND m.recipient_worker_id=w.id AND e.event_type='message.sent'
  LEFT JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
  LEFT JOIN inbox_branch_notices cf ON cf.project_id=m.project_id AND cf.message_id=m.id
- ORDER BY e.sequence DESC`, scope.ProjectID, scope.ProjectID, fleetWakeScanLimit-1, manager, scope.ProjectID, scope.ProjectID)
+ ORDER BY e.sequence DESC`, scope.ProjectID, fleetWakeScanLimit, manager, manager, scope.ProjectID, scope.ProjectID)
 		if err != nil {
 			return err
 		}
@@ -154,6 +159,10 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			if at.Before(since) || at.After(now) || !audible || item.WorkerID == "" || item.WorkerName == "" || worker != "" && item.WorkerID != worker {
 				continue
 			}
+			if !workermodel.ValidFleetWakeWorkerID(item.WorkerID) || !validPrimaryID(item.SampleResourceID) || item.SourceWorkerID != "" && !workermodel.ValidFleetWakeWorkerID(item.SourceWorkerID) || len(item.WorkerName) > 240 {
+				rows.Close()
+				return core.Fail("storage_unavailable", "Stored wake report identity is unavailable.", 500)
+			}
 			item.Flags = []string{}
 			if !activeAssigned {
 				item.Flags = append(item.Flags, "no_active_assigned_jobs_now")
@@ -166,6 +175,9 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				noticeKind = branchKind
 				pull = branchPull
 				item.RelatedKind, item.RelatedID = "branch", branch
+			}
+			if item.Cause == "message.sent" && item.Source == "" {
+				item.Source = "retained_unknown"
 			}
 			if item.Source == "controller" && noticeKind != "" {
 				item.Source += ":" + noticeKind
@@ -227,11 +239,19 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		for _, item := range groups {
 			result.Items = append(result.Items, *item)
 		}
-		rows, err = tx.QueryContext(ctx, `SELECT w.id,w.name,l.kind,l.host,l.target,coalesce(p.paused,0),r.worker_id IS NOT NULL
+		locationQuery := `SELECT w.id,w.name,l.kind,l.host,l.target,coalesce(p.paused,0),r.worker_id IS NOT NULL
  FROM worker_wake_locations l JOIN workers w ON w.project_id=l.project_id AND w.id=l.worker_id
  LEFT JOIN worker_pause_state p ON p.project_id=w.project_id AND p.worker_id=w.id
  LEFT JOIN worker_retirements r ON r.project_id=w.project_id AND r.worker_id=w.id
- WHERE l.project_id=? AND (?='' OR w.id=?) ORDER BY w.id LIMIT ?`, scope.ProjectID, worker, worker, fleetWakeScanLimit+1)
+ WHERE l.project_id=?`
+		locationArgs := []any{scope.ProjectID}
+		if worker != "" {
+			locationQuery += " AND l.worker_id=?"
+			locationArgs = append(locationArgs, worker)
+		}
+		locationQuery += " ORDER BY l.worker_id LIMIT ?"
+		locationArgs = append(locationArgs, fleetWakeScanLimit+1)
+		rows, err = tx.QueryContext(ctx, locationQuery, locationArgs...)
 		if err != nil {
 			return err
 		}
@@ -243,10 +263,14 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				return err
 			}
 			if locations == fleetWakeScanLimit {
-				result.ScanLimited = true
+				limited := true
+				result.ScanLimited = &limited
 				break
 			}
 			locations++
+			if !workermodel.ValidFleetWakeWorkerID(item.WorkerID) {
+				return core.Fail("storage_unavailable", "Stored wake report identity is unavailable.", 500)
+			}
 			if !manager {
 				item.Kind, item.Host, item.Target = "", "", ""
 			}
