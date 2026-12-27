@@ -4,9 +4,9 @@
 # develop went red from unformatted pushes twice on 19 Dec 2026.
 # Usage: pre-push-check.sh [BASE]   (default: the merge base with origin/develop)
 set -euo pipefail
+settings="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/local_check_settings.py"
 cd "$(git rev-parse --show-toplevel)"
-base=${1:-}
-if [[ -z "$base" ]] && ! base=$(git merge-base HEAD origin/develop 2>/dev/null); then
+if ! base=$(python3 "$settings" format-base -- "${1:-}" 2>/dev/null); then
     echo 'pre-push: no merge base with origin/develop; fetch origin develop or specify BASE explicitly' >&2
     exit 1
 fi

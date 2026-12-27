@@ -25,6 +25,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from local_check_settings import pin_commit, race_flag
+
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = "github.com/FireController-FireDevOps/FireController/"
 DURATIONS = Path(__file__).with_name("go-test-durations.json")
@@ -161,11 +163,6 @@ def invocations(units, skip, package_skip=None):
     # Remainders hold unrecorded tests whose real length is unknown; run them
     # first so a long one does not finish alone after every other call.
     return sorted(calls, key=lambda call: (not call.get("remainder"), -call["seconds"], call["package"], call["run"]))
-
-
-def race_flag(race):
-    # An explicit mode must override ambient GOFLAGS, including -race.
-    return "-race" if race else "-race=false"
 
 
 def active_tests(go, packages, race=False):
@@ -707,6 +704,13 @@ def main():
         parser.error("--record requires a full, unfiltered, unsharded fresh race run of selected packages without retry")
     if args.predeploy_base and (args.changed_since or args.run != "." or args.shards != 1):
         parser.error("--predeploy-base excludes --changed-since, --run and sharding")
+    # Pin local moving refs before any planning reads or test invocations.
+    for field in ("changed_since", "predeploy_base"):
+        if ref := getattr(args, field):
+            try:
+                setattr(args, field, pin_commit(ref, ROOT))
+            except (OSError, subprocess.CalledProcessError) as error:
+                parser.error(f"invalid {field} commit: {error}")
     packages = go_packages(go, args.packages.split(), race=args.race)
     if args.changed_since:
         # Requested patterns restrict the result, not intermediate imports.
@@ -1099,6 +1103,7 @@ def ci_changed_packages(packages, files):
 
 
 def run_changed(go, base, timeout, tmpfs=False):
+    base = pin_commit(base, ROOT)
     def names(*args):
         output = subprocess.check_output(["git", *args], cwd=ROOT, text=True)
         return set(output.rstrip("\0").split("\0")) - {""}

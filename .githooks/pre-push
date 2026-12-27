@@ -30,30 +30,7 @@ check_isolated_commit() (
     trap cleanup EXIT
     git worktree add --detach --no-checkout "$checkout" "$commit" || exit 1
     registered=1
-    (
-        # Hook-local Git environment may name the original index/worktree.
-        # Resolve the private checkout through its own Git metadata instead.
-        git_env=$(git rev-parse --local-env-vars) || exit 1
-        unset $git_env
-        export GIT_NO_REPLACE_OBJECTS=1
-        cd "$checkout" || exit 1
-        # Worktree creation can inherit sparse checkout settings. Format the
-        # complete committed tree, without changing any caller configuration.
-        # Materialize LF even when the shared checkout uses CRLF conversion;
-        # formatters must judge the committed source, not local EOL settings.
-        git -c core.autocrlf=false -c core.eol=lf read-tree --reset -u --no-sparse-checkout "$commit" || exit 1
-        [[ "$(git rev-parse HEAD)" == "$commit" ]] || exit 1
-        # The committed formatting configuration stays in the private tree.
-        # Reuse already installed local formatter executables, as the normal
-        # checkout check does; missing tools still fail closed.
-        for dep in node_modules webapp/node_modules; do
-            parent=$(dirname "$dep")
-            if [[ -d "$source_root/$dep" && -d "$parent" && ! -L "$parent" && ! -e "$dep" && ! -L "$dep" ]]; then
-                ln -s "$source_root/$dep" "$dep" || exit 1
-            fi
-        done
-        PRE_PUSH_COMMITTED=1 PRE_PUSH_CHECKOUT_ONLY= "$source_root/tools/ci/pre-push-check.sh" "$base"
-    )
+    python3 "$source_root/tools/ci/local_check_settings.py" isolated-format -- "$source_root" "$checkout" "$commit" "$base"
 )
 
 while read -r local_ref local_sha remote_ref remote_sha; do
@@ -62,7 +39,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     # Stack heads use private checkouts and HEAD keeps its cleanliness guard.
     # Git gives the tag object ID for annotated tags, not the commit ID.
     # Peel both endpoints to commits; non-commit objects cannot be vouched for.
-    if ! local_commit=$(git rev-parse --verify "$local_sha^{commit}" 2>/dev/null); then
+    if ! local_commit=$(python3 tools/ci/local_check_settings.py pin -- "$local_sha" 2>/dev/null); then
         echo "pre-push: $local_ref does not identify a commit to check" >&2
         status=1
         continue
@@ -81,14 +58,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
                 continue ;;
         esac
     fi
-    if [[ "$remote_sha" == "$zero" ]] || ! base=$(git rev-parse --verify "$remote_sha^{commit}" 2>/dev/null); then
-        # No usable remote tip: use the intended stack base. If it cannot
-        # be located, fail instead of silently treating the whole push as empty.
-        if ! base=$(git merge-base "$local_commit" origin/develop 2>/dev/null); then
-            echo "pre-push: no merge base with origin/develop for $local_ref; fetch or specify the correct checkout base" >&2
-            status=1
-            continue
-        fi
+    if ! base=$(python3 tools/ci/local_check_settings.py push-base -- "$remote_sha" "$local_commit" 2>/dev/null); then
+        echo "pre-push: no merge base with origin/develop for $local_ref; fetch or specify the correct checkout base" >&2
+        status=1
+        continue
     fi
     if [[ "$checked_out" == "$local_commit" ]] &&
         ! PRE_PUSH_COMMITTED=1 PRE_PUSH_CHECKOUT_ONLY=1 tools/ci/pre-push-check.sh "$base"; then
