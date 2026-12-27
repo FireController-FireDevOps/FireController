@@ -167,6 +167,36 @@ const example = "it.skip('string example', f)"
         self.assertEqual(result.stdout, "HEAD: 9 tests, 9 not on develop\n" +
                          "".join("  " + name + "\n" for name in expected))
 
+    def test_inline_js_calls_use_code_context_not_line_prefix(self):
+        self.commit("inline.test.ts", """/* regression */ it('retained', f)
+describe('suite', () => { test('retained nested', f) })
+""")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("inline.test.ts", """it('retained', f)
+test('retained nested', f)
+/* regression */ it('after comment', f)
+describe('suite', () => { test('inline nested', f); it.skip('inline skip', f) })
+it('first', f); test.runIf(true).each([1])('second', f)
+obj.it('member', f)
+obj. /* member */ test.skip('spaced member', f)
+obj
+  .it('line member', f)
+obj.
+  test('other line member', f)
+obj?.it('optional member', f)
+class Example { #it() {} call() { this.#it('private member', f) } }
+anotherit('different identifier', f)
+const t = "it('string', f)"
+const pattern = /test('regex', f)/
+test('prefix ' + variable, f)
+// it('comment', f)
+""")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = ["after comment", "first", "inline nested", "inline skip", "second"]
+        self.assertEqual(result.stdout, "HEAD: 5 tests, 5 not on develop\n" +
+                         "".join("  " + name + "\n" for name in expected))
+
     def test_python_identifier_compatibility_and_combining_marks(self):
         self.commit("identifiers.py", "def test_e(): pass\ndef test_café(): pass\n")
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
