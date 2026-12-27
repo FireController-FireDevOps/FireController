@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRingKeepsWholeLinesAndMatchesRecentOnes(t *testing.T) {
@@ -78,5 +79,45 @@ func TestRingClippedPartialDiscardsUntilNewline(t *testing.T) {
 	}
 	if r.next != 3 {
 		t.Fatalf("clipped continuation emitted unexpected entries: %d", r.next)
+	}
+}
+
+func TestRingClipsWithoutSplittingUTF8(t *testing.T) {
+	for _, width := range []string{"é", "€", "🌈"} {
+		for partial := 1; partial < len(width); partial++ {
+			prefix := strings.Repeat("a", maxLine-partial)
+			line := prefix + width + "discarded"
+			for _, chunks := range [][]string{
+				{line + "\nnext\n"},
+				{line, "\nnext\n"},
+				{prefix, width[:partial], width[partial:] + "discarded\nnext\n"},
+				{prefix, width[:partial], width[partial:], "discarded", "\nnext\n"},
+			} {
+				var r Ring
+				for _, chunk := range chunks {
+					r.Write([]byte(chunk))
+					if len(r.partial) > maxLine {
+						t.Fatal("partial buffer exceeded byte bound")
+					}
+				}
+				got := r.Match(time.Time{}, 10, "a", "next", "discarded")
+				if len(got) != 2 || got[0] != prefix || !utf8.ValidString(got[0]) || got[1] != "next" || r.next != 2 {
+					t.Fatalf("width %d split %d: unexpected entries %q", len(width), partial, got)
+				}
+			}
+		}
+	}
+}
+
+func TestRingPreservesCompleteRunesAndUnclippedBytes(t *testing.T) {
+	var r Ring
+	exact := strings.Repeat("a", maxLine-len("🌈")) + "🌈"
+	r.Write([]byte(exact[:maxLine-1]))
+	r.Write([]byte(exact[maxLine-1:] + "discarded\n"))
+	raw := "raw\xe2\x82"
+	r.Write([]byte(raw + "\n"))
+	got := r.Match(time.Time{}, 10, "a", "raw")
+	if len(got) != 2 || got[0] != exact || got[1] != raw {
+		t.Fatalf("unexpected entries %q", got)
 	}
 }
