@@ -2,9 +2,60 @@ package inbox_test
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 )
+
+func TestConversationLimitsEscapedPageBeforeMarkingReportsSeen(t *testing.T) {
+	f := setup(t)
+	body := strings.Repeat("&", inbox.MaxBodyBytes)
+	// JSON escapes each ampersand to six bytes. The bodies alone exceed
+	// the agent's 4 MiB response limit even though the row limit is 100.
+	root := f.send(f.a, f.clientA, f.sender, f.recipient, body, "", "")
+	ids := []string{root.ID}
+	for range 42 {
+		reply := f.send(f.a, f.clientA, f.sender, f.recipient, body, root.ID, "")
+		ids = append(ids, reply.ID)
+	}
+	read := func(cursor string) page {
+		t.Helper()
+		path := f.path(f.a, "conversations/"+root.ConversationID) + "?limit=100"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		w := f.request("GET", path, f.clientA, f.recipient, "", nil)
+		if w.Body.Len() > 4<<20 {
+			t.Fatalf("oversized conversation response: %d bytes", w.Body.Len())
+		}
+		var result page
+		decode(t, w, http.StatusOK, &result)
+		return result
+	}
+	first := read("")
+	if len(first.Items) == 0 || len(first.Items) >= len(ids) || !first.HasMore || first.Cursor == "" {
+		t.Fatalf("missing continuation after %d messages", len(first.Items))
+	}
+	unread := f.inbox(f.a, f.clientA, f.recipient, "?unread=true&limit=100")
+	if len(unread.Items) != len(ids)-len(first.Items) || unread.Items[0].ID != ids[len(first.Items)] {
+		t.Fatalf("wrong unseen suffix after %d messages", len(first.Items))
+	}
+	last := read(first.Cursor)
+	all := append(first.Items, last.Items...)
+	if last.HasMore || last.Cursor != "" || len(all) != len(ids) {
+		t.Fatalf("incomplete thread after continuation: %d messages", len(all))
+	}
+	for i, item := range all {
+		if item.ID != ids[i] || item.Body != body {
+			t.Fatalf("wrong message at position %d", i)
+		}
+	}
+	if len(f.inbox(f.a, f.clientA, f.recipient, "?unread=true").Items) != 0 {
+		t.Fatal("returned reports still unread")
+	}
+}
 
 func TestMessageReadPreservesFullBodyAndReceiptState(t *testing.T) {
 	f := setup(t)

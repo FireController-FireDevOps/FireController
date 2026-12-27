@@ -560,6 +560,10 @@ type conversationPage struct {
 	HasMore        bool      `json:"has_more"`
 }
 
+// The typed client and MCP each accept 4 MiB. Reserve 8 KiB for the signed
+// cursor (up to 4096 bytes), two escaped IDs, field names and final newline.
+const conversationItemsBytes = (4 << 20) - (8 << 10)
+
 func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 	scope, err := apiroutes.Authorize(h.store, r)
 	if err != nil {
@@ -593,6 +597,7 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
+	remaining := conversationItemsBytes
 	for rows.Next() {
 		var item message
 		var forwarded retirementForward
@@ -611,15 +616,25 @@ func (h *handler) conversation(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, err)
 			return
 		}
+		// Escaping a body can multiply its size by six. Only mark reports
+		// seen if they fit on this page, including the comma between items.
+		encoded, err := json.Marshal(item)
+		if err != nil || len(encoded)+1 > conversationItemsBytes {
+			core.WriteError(w, core.Fail("storage_unavailable", "Stored conversation item is too large.", 500))
+			return
+		}
+		remaining -= len(encoded) + 1
+		if len(page.Items) == limit || remaining < 0 {
+			page.HasMore = true
+			break
+		}
 		page.Items = append(page.Items, item)
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		core.WriteError(w, err)
 		return
 	}
-	if len(page.Items) > limit {
-		page.HasMore = true
-		page.Items = page.Items[:limit]
+	if page.HasMore {
 		page.Cursor = h.store.Cursor(scope, filter, strconv.FormatInt(page.Items[len(page.Items)-1].sequence, 10))
 	}
 	if err := h.markReadReports(r, scope, page.Items); err != nil {
