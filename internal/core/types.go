@@ -99,7 +99,7 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
 		WriteError(w, Fail("response_too_large", "The response exceeds the service response ceiling; request a smaller page.", 500))
 		return
 	}
-	if r != nil && r.Method == http.MethodGet && r.Header.Get("X-FC-Browser-Session") != "" && len(data) >= 1024 && len(data) <= 128<<10 {
+	if r != nil && r.Method == http.MethodGet && r.Header.Get("X-FC-Browser-Session") != "" && len(data) >= 1024 && len(data) < 128<<10 {
 		sum := sha256.Sum256(data)
 		tag := `W/"fc-view-` + hex.EncodeToString(sum[:]) + `"`
 		w.Header().Set("ETag", tag)

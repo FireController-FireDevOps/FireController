@@ -313,9 +313,11 @@ export function MergeHeadContent({
 export function DeliveryHero({ children }: { children: ReactNode }) {
   const { session, key, home } = useWorkspace();
   const { pathname } = useLocation();
-  const full = pathname === `${home}/reviews` || pathname === `${home}/project`;
+  // On first load the URL can still contain the project ID while home uses its handle.
+  const route = pathname.match(/^\/projects\/[^/]+(.*)$/u)?.[1];
+  const full = route === undefined || route === '/reviews' || route === '/project';
   const query = useQuery({
-    ...deliveryReviewQuery(session, key, !full && pathname.startsWith(home)),
+    ...deliveryReviewQuery(session, key, !full),
     // Keep the populated banner while switching between projections. Never
     // carry it across a project, session or worker switch, or seed the list.
     placeholderData: (previous, source) =>
