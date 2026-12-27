@@ -373,6 +373,46 @@ class SelectionTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_predeploy_make_pins_one_base_before_both_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile", root / "Makefile")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.DEVNULL).strip()
+
+            git("init", "-q")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/heads/race-base", base)
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+            runner = root / "runner.py"
+            runner.write_text(
+                "import subprocess, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "with Path('passes').open('a') as output:\n"
+                "    output.write(args[1] + ' ' + args[args.index('--predeploy-base') + 1] + '\\n')\n"
+                "subprocess.run(['git', 'update-ref', 'refs/heads/race-base', 'HEAD'], check=True)\n"
+            )
+            env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKEFILES")}
+            command = ["make", "test-predeploy", "MAKE=true", f"GO_TESTS={sys.executable} {runner}"]
+            result = subprocess.run([*command, "RACE_BASE=race-base"], cwd=root, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(git("rev-parse", "race-base"), head)
+            self.assertEqual((root / "passes").read_text().splitlines(),
+                             [f"--no-race {base}", f"--race {base}"])
+            (root / "passes").unlink()
+            refused = subprocess.run([*command, "RACE_BASE=missing-base"], cwd=root, env=env,
+                                     capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((root / "passes").exists())
+
     def test_pr_race_uses_direct_owners_in_both_trees_and_falls_back_when_unknown(self):
         prefix = GO.MODULE + "/"
         core, client, daemon, tool = (prefix + part for part in ("internal/core", "internal/client", "cmd/fcd", "cmd/tool"))
