@@ -71,7 +71,7 @@ class MakeGatePreviewTest(unittest.TestCase):
     def test_independent_maintenance_goals_remain_visible_with_check(self):
         commands = (
             ("hooks", "git config core.hooksPath .githooks"),
-            ("pre-push-check", "tools/ci/pre-push-check.sh fixture-base"),
+            ("pre-push-check", "tools/ci/pre-push-check.sh 'fixture-base'"),
             ("race-durations-refresh", "python3 tools/ci/go-tests.py refresh"),
         )
         goals = tuple(goal for goal, _ in commands)
@@ -87,7 +87,7 @@ class MakeGatePreviewTest(unittest.TestCase):
         output = self.preview("--dry-run", "check-predeploy")
         self.assertIn("tools/ci/go-tests.py run --no-race --cache", output)
         self.assertIn("tools/ci/go-tests.py run --race --cache", output)
-        self.assertEqual(output.count("git rev-parse --verify --end-of-options 'origin/main^{commit}'"), 1)
+        self.assertEqual(output.count("python3 tools/ci/local_check_settings.py pin -- 'origin/main'"), 1)
         self.assertEqual(output.count('--predeploy-base "$base"'), 2)
         self.assertEqual(output.count("--slow-seconds 3"), 2)
         self.assertNotIn("npm --prefix webapp run snapshot", output)
@@ -115,7 +115,7 @@ class MakeGatePreviewTest(unittest.TestCase):
             self.assertIn('--disk-temp', race)
             self.assertIn('--jobs 0 --shards 1 --shard 0', race)
             predeploy = self.preview('-n', 'check-predeploy')
-            self.assertEqual(predeploy.count("git rev-parse --verify --end-of-options 'origin/main^{commit}'"), 1)
+            self.assertEqual(predeploy.count("python3 tools/ci/local_check_settings.py pin -- 'origin/main'"), 1)
             self.assertEqual(predeploy.count('--predeploy-base "$base"'), 2)
             self.assertEqual(predeploy.count('--slow-seconds 3'), 2)
             overridden = self.preview('-n', 'test-race', 'GO_TEST_TIMEOUT=7m', 'GO_TEST_TMPFS=1')
