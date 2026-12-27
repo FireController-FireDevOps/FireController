@@ -78,10 +78,31 @@ func ciReadFaultCause(stage string, err error) string {
 	return ""
 }
 
-// recordCIRead notes one finished read. A read that returns any observation
-// clears its PR; a read that fails for another reason leaves it as it was.
-func recordCIRead(target CITarget, stage string, err error, now time.Time) {
-	ciReadFaults.record(target, stage, err, now)
+// ciReadCompletions belongs to one observation or one ordered pair. Shared
+// authority, branch and count reads return the same provider error to both
+// members. If collection stops, only the first reader owns that response.
+// Independent failures have distinct identities even with the same code.
+type ciReadCompletions struct {
+	first *Error
+}
+
+// finish settles a member once, before deferred cancellation or publication.
+// A classified response survives cancellation. A nil result after cancellation
+// cannot establish recovery, even if the observer returned an explanation.
+func (c *ciReadCompletions) finish(ctx context.Context, out *CIObservation, stage string, err error) error {
+	out.ObservedAt = time.Now().UTC()
+	if err == nil {
+		if ctx.Err() == nil {
+			ciReadFaults.record(out.Target, stage, nil, out.ObservedAt)
+		}
+		return nil
+	}
+	var failure *Error
+	if errors.As(err, &failure) && failure != nil && (failure != c.first || ctx.Err() == nil) {
+		c.first = failure
+		ciReadFaults.record(out.Target, stage, err, out.ObservedAt)
+	}
+	return &ciCollectionError{stage: stage, cause: err}
 }
 
 func (t *ciReadTracker) record(target CITarget, stage string, err error, now time.Time) {

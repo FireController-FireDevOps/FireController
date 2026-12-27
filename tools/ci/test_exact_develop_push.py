@@ -218,6 +218,10 @@ class ExactBatchProof(unittest.TestCase):
                 return {"total_count": 1, "workflow_runs": [selected]}
             result = proof.exact_batch_push(SHA, read)
             return result, calls
+        # An older pass cannot fill a gap across a missing attempt.
+        gap = [dict(item, run_attempt=3) for item in current]
+        with self.assertRaises(ValueError):
+            evaluate(gap, prior + gap, selected_run=dict(own, run_attempt=3))
         result, calls = evaluate(current, latest)
         self.assertTrue(result[0], result)
         self.assertEqual(len(calls), 5)

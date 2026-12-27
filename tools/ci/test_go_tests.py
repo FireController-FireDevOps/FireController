@@ -776,6 +776,8 @@ class LocalRunnerSafetyTests(unittest.TestCase):
                 (named + [event("output", Output="WARNING: DATA RACE"), terminal], 1, []),
                 (named + [event("output", Output="signal: killed\n"), terminal], 1, []),
                 (named + [event("output", Output="signal: terminated\n"), terminal], 1, []),
+                (named + [event("output", Output="exit status 10\n"), terminal], 1, []),
+                (named + [event("output", Output="exit status 128\n"), terminal], 1, []),
                 (named + [terminal], 2, []),
                 (named + [terminal, event("output", Output="late")], 1, []),
                 (named + [{**terminal, "Package": P + "other"}], 1, []),
@@ -784,9 +786,39 @@ class LocalRunnerSafetyTests(unittest.TestCase):
             for events, code, expected in cases:
                 with self.subTest(events=events, code=code):
                     log.write_text("\n".join(map(json.dumps, events)) + "\n")
-                    self.assertEqual(GO.retryable_failed_tests(log, package, code), expected)
+                    self.assertEqual(sorted(GO.retryable_failed_tests(log, package, code)), expected)
             log.write_text("\n".join(map(json.dumps, named)) + "\nnot json\n")
-            self.assertEqual(GO.retryable_failed_tests(log, package, 1), [])
+            self.assertEqual(GO.retryable_failed_tests(log, package, 1), {})
+
+    def test_retry_needs_a_matching_test_and_package_pass(self):
+        package = P + "internal/fixture"
+        def event(action, name=None):
+            return json.dumps({"Action": action, "Package": package, "Test": name})
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "call.json"
+            for name, result, terminal, expected in (
+                ("TestSelected", "pass", "pass", True),
+                ("TestSelected", "skip", "pass", False),
+                ("TestOther", "pass", "pass", False),
+                ("TestSelected", "pass", "fail", False),
+                ("TestSelected", "pass", None, False),
+            ):
+                events = [event("start"), event("run", name), event(result, name)]
+                if terminal:
+                    events.append(event(terminal))
+                log.write_text("\n".join(events))
+                self.assertEqual(GO.retry_passed(log, package, {"TestSelected"}), expected)
+
+            def nested(parent, child):
+                log.write_text("\n".join([event("start"), event("run", "TestA"), event("run", "TestA/sub"),
+                                          event(child, "TestA/sub"), event(parent, "TestA"), event(parent)]))
+            nested("fail", "fail")
+            groups = GO.retryable_failed_tests(log, package, 1)
+            self.assertEqual(groups, {"TestA": {"TestA", "TestA/sub"}})
+            nested("pass", "skip")
+            self.assertFalse(GO.retry_passed(log, package, groups["TestA"]))
+            nested("pass", "pass")
+            self.assertTrue(GO.retry_passed(log, package, groups["TestA"]))
 
     def test_failed_tests_retry_in_separate_invocations_and_count_each_call_once(self):
         from types import SimpleNamespace
@@ -1230,6 +1262,34 @@ class RunEndToEndTests(unittest.TestCase):
         self.assertEqual(self.main("record", str(logs), "--durations", str(durations))[0], 0)
         self.assertIn("TestPass", GO.load_durations(durations)["example.com/fixture/pass"]["tests"])
 
+    def test_custom_main_can_exit_after_a_complete_named_failure(self):
+        broken = self.module / "custom"
+        broken.mkdir()
+        marker = self.root / "custom-failed"
+        (broken / "fixture_test.go").write_text(f"""package custom
+
+import (
+    "os"
+    "testing"
+)
+
+func TestMain(m *testing.M) {{
+    if m.Run() != 0 {{ os.Exit(10) }}
+}}
+func TestOnce(t *testing.T) {{
+    if _, err := os.Stat({json.dumps(str(marker))}); err != nil {{
+        if err := os.WriteFile({json.dumps(str(marker))}, nil, 0o600); err != nil {{
+            t.Fatal(err)
+        }}
+        t.Fatal("custom failure")
+    }}
+}}
+""")
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./custom/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertIn("custom failure", output)
+        self.assertNotIn("flaky retry", output)
+
     def test_named_failure_followed_by_abnormal_exit_cannot_retry_to_green(self):
         broken = self.module / "broken"
         broken.mkdir()
@@ -1249,7 +1309,7 @@ func TestNamedFailure(t *testing.T) {{
         t.Fatal("named failure")
     }}
 }}
-func TestAbnormalExit(t *testing.T) {{ os.Exit(1) }}
+func TestAbnormalExit(t *testing.T) {{ os.Exit(10) }}
 """)
         code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./broken/...", "--retry-failed", "--disk-temp")
         self.assertEqual(code, 1, output)
@@ -1327,6 +1387,12 @@ func TestFlakyOnce(t *testing.T) {{
         self.assertIn("FAIL  retry fail TestFail", output)
         self.assertIn("0 calls passed, 1 failed", output)
         self.assertTrue(marker.exists(), "Go used a different marker path")
+        marker.unlink()
+        source = flaky / "fixture_test.go"
+        source.write_text(source.read_text().replace('t.Fatal("first run fails")\n\t}', 't.Fatal("first run fails")\n\t}\n\tt.Skip("unavailable")'))
+        code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--retry-failed", "--disk-temp")
+        self.assertEqual(code, 1, output)
+        self.assertIn("retry missing a confirmed pass for TestFlakyOnce", output)
         marker.unlink()
         code, output = self.main("run", "--no-race", "--jobs", "1", "--packages", "./flaky/...", "--disk-temp")
         self.assertEqual(code, 1, output)

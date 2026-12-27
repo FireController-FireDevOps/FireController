@@ -178,7 +178,8 @@ class CurrentAttemptTest(unittest.TestCase):
                 self.assertFalse(retry.is_current(self.REPO, run))
                 provider.assert_not_called()
         fork = copy.deepcopy(self.pull)
-        fork["head"]["repo"]["id"] = 21
+        fork["head"]["repo"] = dict(self.OWNER, id=21)
+        self.assertEqual(fork["base"]["repo"], self.OWNER)
         with patch.object(retry, "gh") as provider:
             self.assertFalse(retry.is_current(self.REPO, dict(self.run, pull_requests=[fork])))
             provider.assert_not_called()
