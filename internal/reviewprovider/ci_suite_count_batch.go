@@ -72,7 +72,7 @@ func (g *GitHub) ciSuiteCountsBatch(ctx context.Context, repository string, head
 				continue
 			}
 			out[i].Count, out[i].Err = g.ciSuiteCount(ctx, "/repos/"+repository+"/commits/"+heads[i]+"/check-suites", heads[i], budgets[i])
-			if ctx.Err() != nil {
+			if out[i].Err == nil && ctx.Err() != nil {
 				out[i] = ciSuiteCountResult{Err: providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false)}
 			}
 		}
@@ -167,7 +167,12 @@ func (g *GitHub) ciSuiteCountsBatch(ctx context.Context, repository string, head
 		out[i].Count = s.Total
 	}
 	if ctx.Err() != nil {
-		return fail(providerError("provider_unavailable", "The provider request was canceled.", 0, 0, false))
+		// Discard counts, but preserve failures already classified per alias.
+		for i := range out {
+			if out[i].Err == nil {
+				out[i] = ciSuiteCountResult{Err: providerTransportError(ctx, nil, false)}
+			}
+		}
 	}
 	return out
 }

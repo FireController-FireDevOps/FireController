@@ -31,7 +31,35 @@ func (s *Store) BackgroundWrite(ctx context.Context, fn func(context.Context, *s
 	return s.backgroundWrite(ctx, fn, nil)
 }
 
-func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error, admissionFailure func(error) error) (resultErr error) {
+// WriteAfterRead settles a naturally idempotent implicit receipt using the
+// request's current authority in the same write transaction. It creates no
+// replay key. Callers still validate the exact domain-specific target.
+func (s *Store) WriteAfterRead(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {
+	return s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		permission := "write"
+		if scope.admin {
+			permission = "admin"
+		}
+		if err := s.authorize(ctx, tx, scope, permission); err != nil {
+			return err
+		}
+		return fn(ctx, tx)
+	})
+}
+
+// BackgroundWriteCommitStarted performs the same bounded write as BackgroundWrite.
+// A false result means this call never invoked Commit. A true result with an
+// error is not evidence of rollback: callers must reconcile the exact write.
+func (s *Store) BackgroundWriteCommitStarted(ctx context.Context, fn func(context.Context, *sql.Tx) error) (commitStarted bool, err error) {
+	err = s.backgroundWriteWithCommitStarted(ctx, fn, nil, &commitStarted)
+	return commitStarted, err
+}
+
+func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *sql.Tx) error, admissionFailure func(error) error) error {
+	return s.backgroundWriteWithCommitStarted(ctx, fn, admissionFailure, nil)
+}
+
+func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(context.Context, *sql.Tx) error, admissionFailure func(error) error, commitStarted *bool) (resultErr error) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	started := time.Now()
@@ -91,6 +119,9 @@ func (s *Store) backgroundWrite(ctx context.Context, fn func(context.Context, *s
 		return storageError(ctx.Err())
 	}
 	stage = "commit"
+	if commitStarted != nil {
+		*commitStarted = true
+	}
 	if err = tx.Commit(); err != nil {
 		return mutationError(ctx, err)
 	}

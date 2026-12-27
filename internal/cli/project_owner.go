@@ -8,7 +8,9 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -17,6 +19,9 @@ import (
 type ownerManagementInvocation struct {
 	operation, key, id, file, credentialFile string
 	includeEffectiveDefaults                 bool
+	includeArchived                          bool
+	page                                     client.PageOptions
+	label                                    string
 	policy                                   client.ConfigureReviewPolicyRequest
 	execution                                client.ConfigureReviewExecutionRequest
 	worker                                   client.CreateWorkerRequest
@@ -26,13 +31,17 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews policy", "reviews policy-configure", "reviews execution-configure", "workers create", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update":
+	case "reviews policy", "reviews policy-configure", "reviews execution-configure", "workers create", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update", "projects list", "projects archive", "projects restore", "credentials list", "credentials label":
 		return true
 	}
 	return false
 }
 func parseOwnerManagement(operation string, args []string) (*ownerManagementInvocation, bool) {
 	in := &ownerManagementInvocation{operation: operation}
+	switch operation {
+	case "projects list", "projects archive", "projects restore", "credentials list", "credentials label":
+		return parseProjectLifecycle(in, args)
+	}
 	if operation == "workers retirement" {
 		if len(args) != 1 || !validResourceID(args[0]) {
 			return nil, false
@@ -128,6 +137,85 @@ func parseOwnerManagement(operation string, args []string) (*ownerManagementInvo
 	}
 	return in, true
 }
+
+// parseProjectLifecycle uses the selected binding; no project or worker override
+// is accepted. It keeps explicit clear separate from absent or empty label text.
+func parseProjectLifecycle(in *ownerManagementInvocation, args []string) (*ownerManagementInvocation, bool) {
+	allowed := map[string]bool{}
+	switch in.operation {
+	case "projects list":
+		allowed = map[string]bool{"--archived": true, "--limit": true, "--cursor": true}
+	case "credentials list":
+		allowed = map[string]bool{"--cursor": true}
+	case "projects archive", "projects restore":
+		allowed = map[string]bool{"--key": true}
+	case "credentials label":
+		allowed = map[string]bool{"--key": true, "--label": true, "--clear": true}
+	default:
+		return nil, false
+	}
+	seen := map[string]bool{}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			if in.operation != "credentials label" || in.id != "" || !validResourceID(arg) {
+				return nil, false
+			}
+			in.id = arg
+			continue
+		}
+		flag, value, assigned := strings.Cut(arg, "=")
+		if !allowed[flag] || seen[flag] {
+			return nil, false
+		}
+		seen[flag] = true
+		if flag == "--archived" || flag == "--clear" {
+			if assigned {
+				return nil, false
+			}
+			in.includeArchived = flag == "--archived"
+			continue
+		}
+		if !assigned {
+			i++
+			if i >= len(args) || strings.HasPrefix(args[i], "-") {
+				return nil, false
+			}
+			value = args[i]
+		}
+		if value == "" {
+			return nil, false
+		}
+		switch flag {
+		case "--limit":
+			limit, err := strconv.Atoi(value)
+			if err != nil || limit < 1 || limit > 100 || strconv.Itoa(limit) != value {
+				return nil, false
+			}
+			in.page.Limit = limit
+		case "--cursor":
+			if len(value) > 4096 || !utf8.ValidString(value) {
+				return nil, false
+			}
+			in.page.Cursor = value
+		case "--key":
+			if !validMutationKey(value) {
+				return nil, false
+			}
+			in.key = value
+		case "--label":
+			in.label = value
+		}
+	}
+	if in.operation == "credentials label" && (in.id == "" || seen["--label"] == seen["--clear"] || client.ValidateCredentialLabel(in.id, in.label) != nil) {
+		return nil, false
+	}
+	if allowed["--key"] && !seen["--key"] {
+		return nil, false
+	}
+	return in, true
+}
+
 func decodeOwnerJSON(body []byte, out any, required ...string) bool {
 	if strictjson.Decode(body, out) != nil {
 		return false
@@ -225,11 +313,21 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.RevokeProjectCredential(ctx, in.key, in.id)
 	case "credentials update":
 		v, err = c.UpdateProjectCredential(ctx, in.key, in.id, in.update)
+	case "projects list":
+		v, err = c.ListProjects(ctx, in.includeArchived, in.page)
+	case "projects archive":
+		v, err = c.ArchiveProject(ctx, in.key)
+	case "projects restore":
+		v, err = c.RestoreProject(ctx, in.key)
+	case "credentials list":
+		v, err = c.ProjectCredentialsPage(ctx, in.page.Cursor)
+	case "credentials label":
+		v, err = c.LabelProjectCredential(ctx, in.key, in.id, in.label)
 	}
 	if err != nil {
 		return reportClientError(stderr, err, parent)
 	}
-	if in.operation == "reviews policy" || in.operation == "workers retirement" {
+	if in.operation == "reviews policy" || in.operation == "workers retirement" || in.operation == "projects list" || in.operation == "credentials list" {
 		return emit(stdout, stderr, v)
 	}
 	b, err := json.Marshal(v)
