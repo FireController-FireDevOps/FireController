@@ -19,6 +19,8 @@ import (
 // project's coordinator gets one message with the steps; reminders and phone
 // alerts stay with the operators. It is withdrawn when the issue clears.
 
+const hostedWaitSteps = "Check the original review on GitHub. If CodeRabbit finished, report the missing result to operations. Avoid requesting another review while this one is running."
+
 // tellCoordinator sends one issue's steps to the project's coordinator, once
 // per coordinator. It skips a coordinator who hears as an operator already, and
 // the named worker, for a problem that worker cannot read about.
@@ -28,7 +30,13 @@ func tellCoordinator(ctx context.Context, tx *sql.Tx, ops operators, issue Issue
 		return err
 	}
 	body := short(fmt.Sprintf("FireController: %s %s You get this once, as this project's coordinator, and it goes away by itself when the problem clears. If a step is refused, report that once with health_issue_report (kind controller_fault). Condition %s.", issue.Detail, steps, issue.ID), 2000)
-	_, err = inbox.PublishHealthNoticeOnce(ctx, tx, core.Scope{ProjectID: project, PrincipalID: servicePrincipal}, "health:"+issue.ID+":coordinator:"+worker, worker, body, issue.ID)
+	key := "health:" + issue.ID + ":coordinator:" + worker
+	// The same open issue can go directly from waiting to needing a
+	// settlement. The new steps must supersede the waiting message.
+	if steps == hostedWaitSteps {
+		key += ":waiting"
+	}
+	_, err = inbox.PublishHealthNoticeOnce(ctx, tx, core.Scope{ProjectID: project, PrincipalID: servicePrincipal}, key, worker, body, issue.ID)
 	return err
 }
 

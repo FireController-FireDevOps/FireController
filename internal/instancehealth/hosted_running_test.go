@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/instancehealth"
+	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
 
 func TestRunningHostedCheckAlertsItsCoordinatorOnce(t *testing.T) {
@@ -43,7 +44,7 @@ func TestRunningHostedCheckAlertsItsCoordinatorOnce(t *testing.T) {
 		}
 		var messages, pending, open int
 		if err := f.store.DB().QueryRow(`SELECT count(*),coalesce(sum(a.inactive=0),0) FROM inbox_messages m JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
- WHERE m.recipient_worker_id=? AND instr(m.body,'PR #3652')>0 AND instr(m.body,'GitHub')>0`, coordinator).Scan(&messages, &pending); err != nil {
+ WHERE m.recipient_worker_id=? AND instr(m.body,'PR #3652')>0`, coordinator).Scan(&messages, &pending); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.store.DB().QueryRow(`SELECT count(*) FROM instance_health_issues WHERE kind='stuck_review_operation' AND state='open' AND subject='op-running'`).Scan(&open); err != nil {
@@ -59,5 +60,17 @@ func TestRunningHostedCheckAlertsItsCoordinatorOnce(t *testing.T) {
 	now = now.Add(time.Hour)
 	check(1, 1)
 	exec(`UPDATE review_operations SET state='completed' WHERE id='op-running'`)
-	check(1, 0)
+	exec(`UPDATE review_execution_attempts SET state='completed' WHERE id='attempt-running'`)
+	exec(`INSERT INTO review_execution_evidence(id,attempt_id,operation_id,project_id,body_json,fingerprint)
+ VALUES('evidence-running','attempt-running','op-running',?,json_object('capture',json_object('review',json_object('coverage_limits',json_array(?)))),'')`, f.other, "Part unread. "+reviewprovider.HostedFindingsMissing)
+	check(2, 1)
+	check(2, 1)
+	var latest string
+	if err := f.store.DB().QueryRow(`SELECT m.body FROM inbox_messages m JOIN inbox_attention a ON a.project_id=m.project_id AND a.message_id=m.id
+ WHERE m.recipient_worker_id=? AND instr(m.body,'PR #3652')>0 AND a.inactive=0`, coordinator).Scan(&latest); err != nil || !strings.Contains(latest, "review_hosted_unread_read") {
+		t.Fatal("waiting advice was not replaced by settlement steps", err)
+	}
+	exec(`INSERT INTO review_hosted_unread_releases(attempt_id,project_id,operation_id,reason,actor_id,released_at)
+ VALUES('attempt-running',?,'op-running','Checked by hand.','principal_test',?)`, f.other, now.Format(time.RFC3339Nano))
+	check(2, 0)
 }

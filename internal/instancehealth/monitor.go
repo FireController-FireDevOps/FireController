@@ -846,7 +846,7 @@ func stuckOperations(ctx context.Context, tx *sql.Tx, now time.Time, limits thre
 		age := duration(now.Sub(parse(updated)))
 		if channel == "hosted" && (state == "active" || state == "uncertain") {
 			f.problems = append(f.problems, observation{kind: "stuck_review_operation", subject: id, severity: "warning",
-				coordinatorOf: projectID, coordinatorSteps: "Check the original review on GitHub. If CodeRabbit finished, report the missing result to operations. Avoid requesting another review while this one is running.",
+				coordinatorOf: projectID, coordinatorSteps: hostedWaitSteps,
 				detail: fmt.Sprintf("%s PR #%d: the Hosted review has been %s for %s without a verified result.", project, pull, state, age)})
 			continue
 		}
