@@ -172,6 +172,29 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 	if streams.Load() != 3 || writes.Load() != 0 || f.providers.Load() != 1 {
 		t.Fatal("hidden retry/write/provider", streams.Load(), writes.Load(), f.providers.Load())
 	}
+
+	// Check both SDK results before decoding can discard unexpected fields.
+	var assignmentStart client.InboxSnapshot
+	decodeResult(t, call(t, session, "inbox_snapshot", nil), &assignmentStart)
+	job := apiRequest(t, f.handler, http.MethodPost, "/api/v1/projects/"+f.project+"/jobs", f.admin, "mcp-assignment", f.sender, `{"title":"PRIVATE JOB BRIEF","worker_id":"`+f.recipient+`"}`, http.StatusCreated)
+	assignment := func(tool string, args map[string]any) int64 {
+		t.Helper()
+		result := call(t, session, tool, args)
+		if raw, err := json.Marshal(result); err != nil || strings.Contains(string(raw), "PRIVATE JOB BRIEF") {
+			t.Fatal(tool, "could not encode the assignment or exposed its private title", err)
+		}
+		var events client.MessageEventPage
+		decodeResult(t, result, &events)
+		if len(events.Items) != 1 || events.Items[0].Type != "job.assigned" || events.Items[0].ResourceID != job["id"] || events.Items[0].Payload.ConversationID != "" {
+			t.Fatal(tool, events)
+		}
+		return events.Items[0].Sequence
+	}
+	delivered := assignment("wait_for_messages", map[string]any{"cursor": assignmentStart.EventCursor, "wait_seconds": 2})
+	replayed := assignment("inbox_events", map[string]any{"cursor": assignmentStart.EventCursor})
+	if replayed != delivered || writes.Load() != 0 {
+		t.Fatal("assignment replay or unexpected write", delivered, replayed, writes.Load())
+	}
 }
 
 func TestMessageWaitToolsInvalidBeforeCredentialsOrHTTP(t *testing.T) {
