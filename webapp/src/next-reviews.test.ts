@@ -79,6 +79,12 @@ describe('current review position badges', () => {
     expect(reviewChannelPosition(pushed, snapshot, channel, current)?.text).not.toBe('Too many files');
   });
 
+  it('holds the PR for open subagent findings even with both lanes closed', () => {
+    const progress = { pull_number: 4, channels: [control('hosted', true), control('cli', true)], subagent_pending: 2 };
+    expect(reviewQueueBadge(pull(4), progress)?.text).toBe('2 subagent findings');
+    expect(reviewQueueBadge(pull(4), { ...progress, subagent_pending: 0 })?.kind).toBe('closed');
+  });
+
   it('keeps the PR queue label independent of lane work; incoming findings replace only Review closed', () => {
     const v = value();
     v.channels = v.channels.map((channel) => ({ ...channel, state: 'held', reason: 'review_evidence_pending' }));

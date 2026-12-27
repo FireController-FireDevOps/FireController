@@ -260,7 +260,7 @@ FROM body`, project, number, debtEvidenceLimit+1, evidenceInputLimit+8192)
 		}
 	}
 	d.FindingsComplete = complete
-	return nil
+	return collectSubagentDebt(ctx, tx, project, number, d)
 }
 
 func readPRIncomingDebt(ctx context.Context, tx *sql.Tx, project string, number, repository int64) (time.Time, int, bool, error) {

@@ -162,7 +162,8 @@
 .review-activity-details > span:first-child {
   font-weight: 600;
 }
-.review-pull-facts .review-position-incoming {
+.review-pull-facts .review-position-incoming,
+.review-pull-facts .review-position-subagent {
   background: var(--fc-parked_background, #f1dfc4);
   color: var(--fc-parked_text, #977033);
   border: 1px solid color-mix(in srgb, currentColor 45%, var(--fc-parked_background, #f1dfc4));

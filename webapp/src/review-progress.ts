@@ -70,6 +70,7 @@ export interface ReviewProgressItem {
   pull_number: number;
   channels: ReviewRoundProgress[];
   incoming_routes_pending?: number;
+  subagent_pending?: number;
   /** A saved review record of this PR can’t be read, so it has no channels. */
   unreadable?: boolean;
   hostedLaneHold?: HostedLaneHold;
@@ -394,8 +395,10 @@ export function validReviewProgress(
       fields(item, [
         'pull_number',
         'channels',
+        ...(Object.hasOwn(item, 'subagent_pending') ? ['subagent_pending'] : []),
         ...(Object.hasOwn(item, 'incoming_routes_pending') ? ['incoming_routes_pending'] : []),
       ]) &&
+      (!Object.hasOwn(item, 'subagent_pending') || natural(item.subagent_pending)) &&
       (!Object.hasOwn(item, 'incoming_routes_pending') || natural(item.incoming_routes_pending)) &&
       item.pull_number === pulls[index] &&
       Array.isArray(item.channels) &&

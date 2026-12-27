@@ -133,7 +133,7 @@ func (e *Engine) readPullMergeBinding(ctx context.Context, scope core.Scope, num
 }
 
 func (e *Engine) requirePullMergeClosure(ctx context.Context, scope core.Scope, number int64, channels []string) error {
-	progress, err := e.readRoundProgress(ctx, scope, []int64{number}, roundProgressView{stages: true, fixes: true, incomingRoutes: true})
+	progress, err := e.readRoundProgress(ctx, scope, []int64{number}, roundProgressView{stages: true, fixes: true, incomingRoutes: true, subagents: true})
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func requiresMergeGate(authority reviewprovider.RequiredCheckAuthority) bool {
 // Match the queue's Review closed badge, including completed/tapered lanes and
 // obligations that keep a lane from counting as closed.
 func pullMergeReviewClosed(item RoundProgressItem, channels []string) bool {
-	if len(channels) == 0 || item.IncomingRoutesPending == nil || *item.IncomingRoutesPending > 0 {
+	if item.SubagentPending > 0 || len(channels) == 0 || item.IncomingRoutesPending == nil || *item.IncomingRoutesPending > 0 {
 		return false
 	}
 	for _, channel := range channels {

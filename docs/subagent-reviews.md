@@ -28,6 +28,8 @@ The MCP equivalents are `review_subagent_record`, `review_subagent_read` and `re
 
 ## Review authority
 
+An undecided finding or an accepted finding without a fix in a worker-recorded report holds the PR’s merge across head changes. The PR owner gets the same [reminders](alerts.md) as for other findings. A decision clears an undecided finding, but accepting it keeps the hold until a fix is recorded. A report without open findings never holds the merge, even before finalization. When recording missing Hosted findings by hand, record only the missing ones. Releasing the Hosted hold leaves the report’s findings in force and adds no findings of its own.
+
 A worker-attested Subagent review appears in the existing chronological history and Subagent pill. It does not impersonate CodeRabbit, request a review, spend an allowance, change grants or taper, or satisfy required CLI/Hosted completion. Original findings and their decisions/fix proof stay visible in that review; recording does not change provider admission rules, add provider credit, erase earned rounds or change round settings. Recording does not publish a GitHub checkpoint. Finding bodies retain the existing private boundary; deliberately published review counts use the existing allowlist. Original source and same-key provenance remain attributable to the authenticated recording worker.
 
 The live `worker-subagent` producer is reserved for these controls. History import can retain an exact existing record but cannot forge a new live report or overwrite its capture, decisions or fix proof. Record insertion preserves the selected PR’s stored metadata/completeness and all unrelated history.

@@ -722,3 +722,9 @@ Don't build or suggest these again unless the user raises them or important new 
 - **Rule.** Show the [last Claude reading](computer-health.md#claude-usage) with its age beside Codex. Use only ordinary session updates. Never start a session to check usage or hold work on this reading.
 - **Origin.** The user, 27 Dec 2026.
 - **Pinned by.** `tools/wake/claude_usage_linux_test.go`, `internal/computers/usage_test.go`, `internal/instancehealth/codex_usage_test.go` and `webapp/src/computers.test.tsx`.
+
+### Open subagent findings hold the merge
+
+- **Rule.** Open [subagent findings](subagent-reviews.md#review-authority) hold the PR across pushes and remind its owner like CodeRabbit findings. They leave provider scheduling and credit unchanged.
+- **Origin.** Ben, 27 Dec 2026.
+- **Pinned by.** `internal/reviewexec/subagent_hold_test.go` and `webapp/src/next-reviews.test.ts`.

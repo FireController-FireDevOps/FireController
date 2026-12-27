@@ -239,6 +239,7 @@ func (e *Engine) reviewWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "Prefer")
 	w.Header().Add("Vary", incomingRoutesHeader)
 	w.Header().Add("Vary", hostedRunningHeader)
+	w.Header().Add("Vary", subagentFindingsHeader)
 	w.Header().Add("Vary", ownPendingFixesHeader)
 	w.Header().Add("Vary", ownUndecidedFindingsHeader)
 	out, err := e.WatchReviews(r.Context(), scope, o, seconds)
@@ -253,7 +254,7 @@ func (e *Engine) reviewWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		out.HostedReviewRunning = e.readHostedRunning(r.Context(), scope, []int64{o.PullNumber})[o.PullNumber]
 	}
 	if view := ownFindingAttentionRequested(r); o.PullNumber != 0 && (view.fixes || view.undecided) {
-		fixes, undecided := e.readOwnFindingAttention(r.Context(), scope, []int64{o.PullNumber})
+		fixes, undecided := e.readOwnFindingAttention(r.Context(), scope, []int64{o.PullNumber}, r.Header.Get(subagentFindingsHeader) == "1")
 		if view.fixes {
 			out.OwnPendingFixes, out.OwnPendingFixItems = fixes[o.PullNumber].count, fixes[o.PullNumber].items
 		}

@@ -152,3 +152,24 @@ func TestReviewWatchClientRejectsMalformedSnapshotPagination(t *testing.T) {
 	_, err := newClient(t, service).WatchReviews(t.Context(), client.ReviewWatchOptions{Limit: 1}, 0)
 	checkError(t, err, "invalid_response")
 }
+
+func TestReviewWatchSubagentFinding(t *testing.T) {
+	run := "review_run_" + strings.Repeat("b", 32)
+	body := mustJSON(t, client.ReviewWatchResult{ProjectID: "project-one", Changes: []client.ReviewWatchChange{}, EventCursor: "signed-next", OwnPendingFixes: 1, OwnPendingFixItems: []client.OwnFindingRef{{EvidenceID: run, Finding: 2}}})
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/instance" {
+			handshake(w)
+			return
+		}
+		if r.Header.Get("X-FC-Subagent-Findings") != "1" {
+			t.Error("no subagent opt-in")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer service.Close()
+	v, err := newClient(t, service).WatchReviews(t.Context(), client.ReviewWatchOptions{PullNumber: 7, Limit: 1, After: "signed-original"}, 0)
+	if err != nil || !strings.Contains(v.OwnPendingFixesAction, run) || !strings.Contains(v.OwnPendingFixesAction, "review_subagent_update") {
+		t.Fatal(v, err)
+	}
+}

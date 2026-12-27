@@ -72,7 +72,7 @@ func TestOwnFindingAttentionReachesSinglePRWatchUntilDecidedAndFixed(t *testing.
 		t.Fatalf("after one fix: %+v", got)
 	}
 	// The CI watch shares this reader for each target PR.
-	fixes, undecided := f.e.readOwnFindingAttention(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), []int64{2, 4})
+	fixes, undecided := f.e.readOwnFindingAttention(t.Context(), evidenceReadScope(t, f, attemptProject, f.reader), []int64{2, 4}, true)
 	if len(fixes) != 1 || fixes[2].count != 1 || len(undecided) != 0 {
 		t.Fatalf("batch read: %+v %+v", fixes, undecided)
 	}

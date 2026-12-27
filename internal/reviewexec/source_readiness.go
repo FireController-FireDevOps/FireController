@@ -305,7 +305,11 @@ func (e *Engine) ReadSourceReadiness(ctx context.Context, scope core.Scope, numb
 		if missing {
 			out.Reasons = append(out.Reasons, "review_coverage_missing")
 		}
-		if pending {
+		subagents, err := subagentPending(ctx, tx, scope.ProjectID, number)
+		if err != nil {
+			return err
+		}
+		if pending || subagents > 0 {
 			out.Reasons = append(out.Reasons, "review_evidence_pending")
 		}
 		partly, err := hostedPartlyReadExists(ctx, tx, scope.ProjectID, number)

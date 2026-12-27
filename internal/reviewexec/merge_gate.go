@@ -63,6 +63,9 @@ func readMergeGateProject(ctx context.Context, tx *sql.Tx, projectID string) (Me
 // can look again now. Signals coalesce; the gate's regular pass is the fallback.
 func (e *Engine) MergeGateWake() <-chan struct{} { return e.mergeGateWake }
 
+// WakeMergeGate signals a committed review change outside this engine.
+func (e *Engine) WakeMergeGate() { e.wakeMergeGate() }
+
 // wakeMergeGate is called after the change commits.
 func (e *Engine) wakeMergeGate() {
 	select {
@@ -154,6 +157,11 @@ OR (o.state='held' AND EXISTS(SELECT 1 FROM review_execution_reservations r WHER
 	}
 	if partly {
 		return HostedFindingsMissingReason, nil
+	}
+	if count, err := subagentPending(ctx, tx, projectID, number); err != nil {
+		return "", err
+	} else if count > 0 {
+		return "review_evidence_pending", nil
 	}
 	for _, channel := range []string{"cli", "hosted"} {
 		state, err := channelProgress(ctx, tx, projectID, project.RepositoryID, number, channel)

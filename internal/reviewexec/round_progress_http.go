@@ -77,6 +77,7 @@ func roundProgressNumbers(r *http.Request) ([]int64, error) {
 
 func (e *Engine) readRoundProgressHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", operationWaitHeader)
+	w.Header().Add("Vary", subagentFindingsHeader)
 	w.Header().Add("Vary", reviewFixStatusHeader)
 	w.Header().Add("Vary", reviewQueueDetailsHeader)
 	scope, err := apiroutes.Authorize(e.store, r)
@@ -109,6 +110,7 @@ func (e *Engine) readRoundProgressHTTP(w http.ResponseWriter, r *http.Request) {
 		queuePlace:         stages && query.Get("include_queue_place") == "true",
 		unreadable:         stages && query.Get("include_unreadable") == "true",
 		fixes:              stages && (r.Header.Get(reviewFixStatusHeader) == "v1" || r.Header.Get(reviewFixStatusHeader) == "v2"),
+		subagents:          stages && r.Header.Get(subagentFindingsHeader) == "1",
 		incomingRoutes:     stages && r.Header.Get(reviewFixStatusHeader) == "v2",
 	})
 	if err != nil {

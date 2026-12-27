@@ -27,6 +27,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "X-FC-CI-Failed-Tests")
 	w.Header().Add("Vary", incomingRoutesHeader)
 	w.Header().Add("Vary", hostedRunningHeader)
+	w.Header().Add("Vary", subagentFindingsHeader)
 	w.Header().Add("Vary", ownPendingFixesHeader)
 	w.Header().Add("Vary", ownUndecidedFindingsHeader)
 	watchVersion := r.Header.Get("X-FC-CI-Watch")
@@ -198,7 +199,7 @@ func (e *Engine) ciWatchHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, item := range result.Targets {
 			numbers = append(numbers, item.PullNumber)
 		}
-		fixes, undecided := e.readOwnFindingAttention(r.Context(), scope, numbers)
+		fixes, undecided := e.readOwnFindingAttention(r.Context(), scope, numbers, r.Header.Get(subagentFindingsHeader) == "1")
 		for i := range result.Targets {
 			n := result.Targets[i].PullNumber
 			if view.fixes {

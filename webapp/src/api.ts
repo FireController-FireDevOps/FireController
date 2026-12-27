@@ -4397,8 +4397,10 @@ export class Api {
       headers.set('X-FC-Queue-Topology', 'v1');
       headers.set('X-FC-CI-Timing', 'v1');
     }
-    if (path.startsWith(this.projectRoute('reviews/rounds/progress') + '?'))
+    if (path.startsWith(this.projectRoute('reviews/rounds/progress') + '?')) {
       headers.set('X-FC-Review-Fix-Status', 'v2');
+      headers.set('X-FC-Subagent-Findings', '1');
+    }
     return headers;
   }
   private headers(instanceId?: string, worker?: string): Headers {

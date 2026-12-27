@@ -42,7 +42,7 @@ export interface NextReviews {
   channels: NextReviewChannel[];
 }
 export interface ReviewQueueBadge {
-  kind: 'closed' | 'running' | 'incoming' | 'unknown';
+  kind: 'closed' | 'running' | 'incoming' | 'subagent' | 'unknown';
   text: string;
   description: string;
 }
@@ -374,6 +374,13 @@ export function reviewQueueBadge(
   channels?: ('hosted' | 'cli')[],
 ): ReviewQueueBadge | undefined {
   if (pull.state !== 'open') return undefined;
+  const pending = progress?.pull_number === pull.number ? progress.subagent_pending ?? 0 : 0;
+  if (pending > 0)
+    return {
+      kind: 'subagent',
+      text: `${pending} subagent ${pending === 1 ? 'finding' : 'findings'}`,
+      description: 'Subagent findings still need a decision or a fix on this PR.',
+    };
   const control = (channel: string) =>
     progress?.pull_number === pull.number ? progress.channels.find((item) => item.channel === channel) : undefined;
   // Without a readable channel set (that read can fail, e.g. while the service

@@ -15,6 +15,7 @@ import (
 // findings that have no decision yet. Strict older clients never send them,
 // so their response shapes stay unchanged.
 const (
+	subagentFindingsHeader      = "X-FC-Subagent-Findings"
 	ownPendingFixesHeader       = "X-FC-Own-Pending-Fixes"
 	ownUndecidedFindingsHeader  = "X-FC-Own-Undecided-Findings"
 	maxOwnFindingAttentionItems = 5 // Handles named per PR; the counts stay exact.
@@ -65,7 +66,9 @@ SELECT ev.pull_number,ev.evidence_id,json_extract(f.value,'$.finding'),
 UNION ALL
 SELECT ev.pull_number,ev.evidence_id,f.key,'undecided',ev.op_created,ev.op_id
  FROM ev, json_each(ev.evidence_body,'$.capture.review.Findings') f WHERE ev.state IS NULL
-ORDER BY 1,5,6,3`
+`
+const subagentAttentionSQL = ` UNION ALL
+ SELECT c.pull_number,c.id,f.position,CASE WHEN f.disposition='accepted' THEN 'fix' ELSE 'undecided' END,v.finished_at,c.id` + openSubagentFindings + ` AND c.pull_number IN (SELECT value FROM json_each(?2))`
 
 // readOwnFindingAttention reports, for each PR that has any, its own accepted
 // findings without fix evidence and its own undecided findings. Finalization
@@ -73,7 +76,7 @@ ORDER BY 1,5,6,3`
 // the agent-facing reminder. Like incoming-route attention it runs after the
 // wait has finished, under its own short deadline, and is best effort: a
 // failed read leaves every PR out rather than failing the wait.
-func (e *Engine) readOwnFindingAttention(ctx context.Context, scope core.Scope, numbers []int64) (fixes, undecided map[int64]ownFindingAttention) {
+func (e *Engine) readOwnFindingAttention(ctx context.Context, scope core.Scope, numbers []int64, subagents bool) (fixes, undecided map[int64]ownFindingAttention) {
 	if len(numbers) == 0 || len(numbers) > 100 {
 		return nil, nil
 	}
@@ -85,7 +88,11 @@ func (e *Engine) readOwnFindingAttention(ctx context.Context, scope core.Scope, 
 	defer cancel()
 	fixes, undecided = map[int64]ownFindingAttention{}, map[int64]ownFindingAttention{}
 	if e.store.Read(ctx, scope, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, ownFindingAttentionSQL, scope.ProjectID, string(body))
+		query := ownFindingAttentionSQL
+		if subagents {
+			query += subagentAttentionSQL
+		}
+		rows, err := tx.QueryContext(ctx, query+" ORDER BY 1,5,6,3", scope.ProjectID, string(body))
 		if err != nil {
 			return err
 		}

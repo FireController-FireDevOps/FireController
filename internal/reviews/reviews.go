@@ -11,8 +11,9 @@ import (
 
 // Readers are the daemon's sources for facts that FireController doesn't store.
 type Readers struct {
-	Health       ObservationHealthReader
-	ChangedLines ChangedLinesReader
+	WakeMergeGate func()
+	Health        ObservationHealthReader
+	ChangedLines  ChangedLinesReader
 }
 
 // Register mounts the review observation write boundary and its provider-free
@@ -22,7 +23,7 @@ func Register(mux apiroutes.Registrar, store *core.Store, external ...Readers) {
 	if len(external) > 0 {
 		readers = external[0]
 	}
-	registerSubagentReports(mux, store)
+	registerSubagentReports(mux, store, readers.WakeMergeGate)
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/activity", activity(store))
 	apiroutes.Client(mux).HandleFunc("GET /api/v1/projects/{project_id}/reviews/deferred", deferredFindings(store))
 	apiroutes.Client(mux).HandleFunc("POST /api/v1/projects/{project_id}/reviews/transfer/preview", previewTransfer(store))

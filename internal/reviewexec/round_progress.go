@@ -63,6 +63,7 @@ type CancelledWait struct {
 }
 
 type RoundProgressItem struct {
+	SubagentPending       int64                  `json:"subagent_pending,omitempty"`
 	PullNumber            int64                  `json:"pull_number"`
 	Channels              []RoundProgressChannel `json:"channels"`
 	IncomingRoutesPending *int64                 `json:"incoming_routes_pending,omitempty"`
@@ -111,7 +112,7 @@ func (e *Engine) ReadRoundProgressStages(ctx context.Context, scope core.Scope, 
 }
 
 type roundProgressView struct {
-	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, confirmedStart, queuePlace, hostedCooldown, chatLimit, activity, sourceRetry, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, unreadable bool
+	stages, queuePriority, queueDetails, queueCount, hostedLaneHold, confirmedStart, queuePlace, hostedCooldown, chatLimit, activity, sourceRetry, replyWait, queuedSince, deploymentDraining, fixes, incomingRoutes, subagents, unreadable bool
 }
 
 func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, numbers []int64, view roundProgressView) (RoundProgress, error) {
@@ -197,6 +198,13 @@ func (e *Engine) readRoundProgress(ctx context.Context, scope core.Scope, number
 
 func (e *Engine) readRoundProgressItem(ctx context.Context, tx *sql.Tx, project string, number int64, view roundProgressView, draining bool, incoming *int64) (RoundProgressItem, error) {
 	item := RoundProgressItem{PullNumber: number, Channels: make([]RoundProgressChannel, 0, 2), IncomingRoutesPending: incoming}
+	if view.subagents {
+		count, err := subagentPending(ctx, tx, project, number)
+		if err != nil {
+			return RoundProgressItem{}, err
+		}
+		item.SubagentPending = count
+	}
 	for _, channel := range []string{"hosted", "cli"} {
 		control, err := readRoundRecord(ctx, tx, project, number, channel)
 		if err != nil {

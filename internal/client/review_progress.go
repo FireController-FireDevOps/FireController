@@ -98,6 +98,7 @@ type ReviewHostedLaneHold struct {
 }
 
 type ReviewProgressItem struct {
+	SubagentPending       int64                   `json:"subagent_pending,omitempty"`
 	PullNumber            int64                   `json:"pull_number"`
 	Channels              []ReviewProgressChannel `json:"channels"`
 	IncomingRoutesPending *int64                  `json:"incoming_routes_pending,omitempty"`
@@ -227,7 +228,7 @@ func (c *Client) ReviewProgress(ctx context.Context, numbers []int64) (ReviewPro
 		return ReviewProgress{}, invalidResponse()
 	}
 	for i, item := range out.Items {
-		if item.PullNumber != numbers[i] || item.Unreadable && len(item.Channels) != 0 || !item.Unreadable && len(item.Channels) != 2 {
+		if item.SubagentPending < 0 || item.PullNumber != numbers[i] || item.Unreadable && len(item.Channels) != 0 || !item.Unreadable && len(item.Channels) != 2 {
 			return ReviewProgress{}, invalidResponse()
 		}
 		for j, lane := range item.Channels {

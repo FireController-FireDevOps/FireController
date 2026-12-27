@@ -560,6 +560,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 			r.Header.Set("X-FC-Incoming-Routes", "1")
 			r.Header.Set("X-FC-Hosted-Running", "1")
 		}
+		if wait.ownPendingFixes || wait.reviewProgress {
+			r.Header.Set("X-FC-Subagent-Findings", "1")
+		}
 		if wait.ownPendingFixes {
 			r.Header.Set("X-FC-Own-Pending-Fixes", "1")
 			r.Header.Set("X-FC-Own-Undecided-Findings", "1")
