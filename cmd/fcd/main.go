@@ -441,11 +441,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCode
 		// Optional: the outside monitor's ping URL, beside the phone topic's.
 		path := filepath.Join(filepath.Dir(*healthPushFile), "health-alive.url")
 		if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
-			readyURL := ""
-			if remoteMCP.Origin != "" {
-				readyURL = remoteMCP.Origin + "/readyz"
+			if remoteMCP.Origin == "" {
+				diagnostic(stderr, "configuration_invalid", "health-alive.url requires a public readiness origin (--remote-mcp-origin); the outside heartbeat is optional.")
+				return 2
 			}
-			if alive, err = instancehealth.LoadAlive(path, readyURL); err != nil {
+			if alive, err = instancehealth.LoadAlive(path, remoteMCP.Origin+"/readyz"); err != nil {
 				diagnostic(stderr, "configuration_invalid", "health-alive.url, beside the --health-push-url-file, must be an owner-private file holding one https URL.")
 				return 2
 			}
