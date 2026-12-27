@@ -20,14 +20,26 @@ async function sample() {
   if (!snapshot.ok) throw new Error();
   const cursor = (await snapshot.json()).event_cursor;
   const url = prefix + '/project-events/stream?' + new URLSearchParams({ cursor, limit: '25' });
-  const start = performance.now();
-  const signal = AbortSignal.timeout(600000);
+  const signal = AbortSignal.timeout(620000);
   const response = await fetch(url, { headers, redirect: 'error', signal });
   if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error();
+  const start = performance.now();
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let finished = false;
+  const stop = setTimeout(() => {
+    finished = true;
+    void reader.cancel().catch(() => {});
+  }, 600000);
   let buffer = '',
     total = 0;
   try {
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    while (!finished) {
+      const { done, value: chunk } = await reader.read();
+      if (done) break;
+      if (performance.now() - start >= 600000) {
+        finished = true;
+        break;
+      }
       total += Buffer.byteLength(chunk);
       buffer += chunk;
       if (buffer.length > 2 * 1024 * 1024) throw new Error();
@@ -41,10 +53,11 @@ async function sample() {
         console.log(JSON.stringify({ ms, bytes: Buffer.byteLength(frame) + 2, types }));
       }
     }
-  } catch {
-    if (!signal.aborted) throw new Error();
+  } finally {
+    clearTimeout(stop);
+    await reader.cancel().catch(() => {});
   }
-  if (!signal.aborted) throw new Error();
+  if (!finished) throw new Error();
   console.log(JSON.stringify({ duration: 600000, total }));
 }
 sample().catch(() => {
