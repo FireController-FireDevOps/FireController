@@ -761,7 +761,6 @@ def main():
         parser.error("empty shard")
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import machine_lock
-    machine_lock.enter_runner([sys.executable, *sys.argv])
     inherited = machine_lock._inherited(machine_lock.lock_path())
     with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])) as turn:
         with LocalRunOwner(machine_lock, inherited, turn.lock_fd if turn else None) as owner:
