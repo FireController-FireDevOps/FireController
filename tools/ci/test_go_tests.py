@@ -39,6 +39,22 @@ def plan(packages, record, shards, jobs):
 
 
 class PlanTests(unittest.TestCase):
+    def test_isolated_planner_and_fixture_import_use_trusted_sibling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "local_check_settings.py").write_text("raise RuntimeError('untrusted module')\n")
+            env = dict(os.environ, PYTHONPATH=directory)
+            for args in ([str(SCRIPT.resolve()), "plan", "--no-race", "--jobs", "1",
+                          "--packages", "./internal/strictjson"],
+                         ["-c", "import importlib.util, sys; "
+                          "spec = importlib.util.spec_from_file_location('fixture_go_tests', sys.argv[1]); "
+                          "module = importlib.util.module_from_spec(spec); sys.modules[spec.name] = module; "
+                          "spec.loader.exec_module(module); print(module.race_flag(False))", str(SCRIPT.resolve())]):
+                result = subprocess.run([sys.executable, "-I", *args], cwd=root, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("internal/strictjson run=." if args[0] != "-c" else "-race=false", result.stdout)
+
     packages = [P + "internal/big", P + "internal/small", P + "cmd/fc", P + "internal/new"]
 
     def selected(self, call, names):

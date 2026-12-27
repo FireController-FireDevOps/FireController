@@ -40,6 +40,26 @@ def qualification_env():
     return env
 
 
+
+def batch_makefile_problem(env):
+    """Only the committed Makefile may be selected, including by submakes."""
+    try:
+        # Inspect actual directory entries: on a case-insensitive filesystem,
+        # probing Path("makefile").exists() also finds the real Makefile.
+        names = {entry.name for entry in Path.cwd().iterdir()}
+        alternate = sorted(name for name in names
+                           if name != "Makefile" and name.casefold() in ("gnumakefile", "makefile"))
+        if alternate:
+            return "alternate default Makefile present: " + ", ".join(alternate)
+        makefile = Path("Makefile")
+        if ("Makefile" not in names or not makefile.is_file() or makefile.is_symlink()
+                or git_output("ls-tree", "--name-only", "HEAD", "--", "Makefile", env=env) != "Makefile"):
+            return "the committed regular Makefile is required"
+    except (OSError, subprocess.CalledProcessError):
+        return "the committed Makefile could not be verified"
+    return None
+
+
 def runner_env():
     # A process already admitted by the optional heavy-work runner must not
     # enter that same queue again. Do not remove this setting before admission.

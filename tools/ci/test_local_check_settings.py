@@ -11,6 +11,15 @@ import local_check_settings as settings
 
 
 class LocalCheckSettingsTest(unittest.TestCase):
+    def setUp(self):
+        # All fixture Git commands (including the real settings helpers) must
+        # operate on their temporary checkout, not a caller's Git metadata.
+        env = settings.checkout_env()
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        scope = patch.dict(os.environ, env, clear=True)
+        scope.start()
+        self.addCleanup(scope.stop)
+
     def test_exact_batch_uses_committed_coverage_but_retains_resource_choices(self):
         ambient = dict.fromkeys((*settings.MAKE_OPTIONS, *settings.COVERAGE_OPTIONS), "injected")
         ambient.update(GOFLAGS="-skip=Test", GOENV="/custom", GIT_INDEX_FILE="/other/index",
@@ -74,3 +83,35 @@ class LocalCheckSettingsTest(unittest.TestCase):
                 settings.format_base("does-not-exist", cwd=root)
             with self.assertRaises(subprocess.CalledProcessError):
                 settings.pin_commit("HEAD^{tree}", root)
+
+    def test_commit_fixture_cannot_mutate_inherited_git_checkout(self):
+        # A real but disposable caller checkout stands in for Git's hook or
+        # contributor environment; never point this regression at a live repo.
+        with tempfile.TemporaryDirectory() as directory:
+            external = Path(directory) / "caller"
+            external.mkdir()
+            env = settings.checkout_env()
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=caller",
+                                       "-c", "user.email=caller@example.invalid", *args],
+                                      cwd=external, env=env, capture_output=True, check=True).stdout
+
+            git("init", "-q")
+            (external / "keep.txt").write_text("caller content\n")
+            git("add", "keep.txt")
+            git("commit", "-qm", "caller commit")
+            def snapshot():
+                return (git("rev-parse", "HEAD"), git("show-ref"),
+                        git("ls-files", "--stage"), git("status", "--porcelain"),
+                        git("config", "--local", "--list"), (external / "keep.txt").read_bytes())
+
+            before = snapshot()
+            inherited = dict(env, GIT_DIR=str(external / ".git"),
+                             GIT_WORK_TREE=str(external), GIT_INDEX_FILE=str(external / ".git/index"))
+            result = subprocess.run([
+                sys.executable, "-m", "unittest",
+                "test_local_check_settings.LocalCheckSettingsTest.test_commit_pinning_and_push_base_are_distinct_from_a_moving_ref",
+            ], cwd=Path(__file__).resolve().parent, env=inherited, capture_output=True, text=True, timeout=30)
+            self.assertEqual(snapshot(), before, "fixture changed its caller's Git checkout")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

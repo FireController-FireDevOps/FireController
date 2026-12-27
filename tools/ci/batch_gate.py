@@ -15,7 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from local_check_settings import checkout_env, git_output, make_disallowed_mode, pin_commit, qualification_env
+from local_check_settings import batch_makefile_problem, checkout_env, git_output, make_disallowed_mode, pin_commit, qualification_env
 
 LOCAL_TARGETS = ("check-predeploy", "build", "browser-smoke")
 KEEP = 40  # bound the local candidate qualification history
@@ -122,10 +122,16 @@ def main(argv):
     # or options can substitute recipes or suppress their failures even if
     # the caller did not request an explicit dry run or ignore-errors mode.
     for target in LOCAL_TARGETS if argv else ():
+        if problem := batch_makefile_problem(env):
+            print("batch gate:", problem, file=sys.stderr)
+            return 1
         code = subprocess.run(["make", target], env=env).returncode
         if code:
             print("batch gate failed at", target, "for", commit, file=sys.stderr)
             return code
+    if argv and (problem := batch_makefile_problem(env)):
+        print("batch gate:", problem, file=sys.stderr)
+        return 1
     if clean_head(env) != commit:
         raise SystemExit("batch gate: the checkout moved to another commit during the run; nothing recorded")
     record(commit)
