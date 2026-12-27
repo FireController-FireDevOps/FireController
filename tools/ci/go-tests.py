@@ -748,8 +748,8 @@ def main():
     import machine_lock
     machine_lock.enter_runner([sys.executable, *sys.argv])
     inherited = machine_lock._inherited(machine_lock.lock_path())
-    with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])):
-        with LocalRunOwner(machine_lock, inherited) as owner:
+    with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])) as turn:
+        with LocalRunOwner(machine_lock, inherited, turn.lock_fd if turn else None) as owner:
             placement = TempPlacement(enabled=not args.disk_temp, shm=SHM)
             try:
                 result = run_workers(go, args, jobs, workers, skip, placement, owner)
@@ -766,9 +766,10 @@ class LocalRunOwner:
     A signal aimed at only that nested runner stops new calls and waits for its
     active calls; it cannot safely signal an ancestor's group itself.
     """
-    def __init__(self, machine_lock, inherited):
+    def __init__(self, machine_lock, inherited, lock_fd=None):
         self.machine_lock = machine_lock
         self.inherited = inherited
+        self.lock_fd = lock_fd
         self.interrupted = None
 
     def __enter__(self):
@@ -794,7 +795,11 @@ class LocalRunOwner:
             return self.status()
         if self.inherited:
             return subprocess.Popen(command, cwd=ROOT, start_new_session=False, **kwargs).wait()
-        return self.machine_lock.run_group(command, lambda: self.interrupted, cwd=ROOT, **kwargs)
+        if self.lock_fd is None:
+            return self.machine_lock.run_group(command, lambda: self.interrupted, cwd=ROOT, **kwargs)
+        with self.machine_lock.watched_command(command, self.lock_fd) as (shim, fds, drain):
+            return self.machine_lock.run_group(shim, lambda: self.interrupted, cwd=ROOT,
+                                               pass_fds=fds, drain_phase=drain, **kwargs)
 
 
 def fresh_log_dir(path):

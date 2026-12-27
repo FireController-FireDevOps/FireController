@@ -352,6 +352,11 @@ def _runner_turn(path):
             signal.signal(signum, handler)
 
 
+class MachineTurn(contextlib.ExitStack):
+    """Keep handlers through unlock and lend the actual lock to watchdogs."""
+    lock_fd = None
+
+
 @contextlib.contextmanager
 def held(label, out=sys.stderr, *, path=None, turn=True):
     """Hold the machine lock for the duration of the block, waiting as long as needed.
@@ -367,7 +372,8 @@ def held(label, out=sys.stderr, *, path=None, turn=True):
         # Restore them after _locked drains every phase and releases the lock,
         # but before the external runner restores its own original handlers.
         require_turn, begin_drain = runner or (None, None)
-        with contextlib.ExitStack() as after_unlock, _locked(path, label, out):
+        with MachineTurn() as after_unlock, _locked(path, label, out) as lock_fd:
+            after_unlock.lock_fd = lock_fd
             try:
                 if require_turn is not None:
                     require_turn()
@@ -410,7 +416,9 @@ def _locked(path, label, out):
             previous = os.environ.get(ENV_HOLDER)
             os.environ[ENV_HOLDER] = f"{os.getpid()}:{path}"
             try:
-                yield
+                # Closing this descriptor releases the flock only after the
+                # last watchdog closes its copy. Never explicitly unlock it.
+                yield handle.fileno()
             finally:
                 if previous is None:
                     os.environ.pop(ENV_HOLDER, None)
@@ -699,19 +707,26 @@ def run_held(command, *, env=None):
         if (not os.path.samestat(os.fstat(lease.fileno()), _metadata_path(path).stat())
                 or str(json.load(lease)["pid"]) != os.environ[ENV_HOLDER].partition(":")[0]):
             raise RuntimeError("machine turn ended before phase admission")
-        supervisor, watcher = socket.socketpair()
-        with supervisor, watcher:
-            def drain_phase():
-                # Signal EOF and wait for the watchdog to finish draining
-                # before killing its group. If this supervisor dies anywhere
-                # in the handoff, the watchdog still owns the shared lease.
-                watcher.close()
-                supervisor.shutdown(socket.SHUT_WR)
-                supervisor.recv(1)
+        with watched_command(command, lease.fileno()) as (shim, fds, drain):
+            return _run_owned(shim, fds, env=env, drain_phase=drain)
 
-            shim = [sys.executable, str(Path(__file__).resolve()), "_watch_phase",
-                    str(watcher.fileno()), str(lease.fileno()), *command]
-            return _run_owned(shim, (watcher.fileno(), lease.fileno()), env=env, drain_phase=drain_phase)
+
+@contextlib.contextmanager
+def watched_command(command, lease_fd):
+    """Transfer a copy of the lease at spawn, before the workload can start."""
+    supervisor, watcher = socket.socketpair()
+    with supervisor, watcher:
+        def drain_phase():
+            # Signal EOF and wait for the watchdog to finish draining
+            # before killing its group. If this supervisor dies anywhere
+            # in the handoff, the watchdog still owns the shared lease.
+            watcher.close()
+            supervisor.shutdown(socket.SHUT_WR)
+            supervisor.recv(1)
+
+        shim = [sys.executable, str(Path(__file__).resolve()), "_watch_phase",
+                str(watcher.fileno()), str(lease_fd), *command]
+        yield shim, (watcher.fileno(), lease_fd), drain_phase
 
 
 @contextlib.contextmanager
