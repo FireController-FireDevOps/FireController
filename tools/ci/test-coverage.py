@@ -122,6 +122,11 @@ def main(argv):
     parser.add_argument('--output', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.suite and args.output:
+        # Python inserts the launcher's directory in script mode. Let discovery
+        # add only its own suite directory, as `python -m unittest discover` does.
+        if (not getattr(sys.flags, 'safe_path', False) and sys.path
+                and Path(sys.path[0]).resolve() == Path(__file__).resolve().parent):
+            del sys.path[0]
         return run_suite(args.suite, args.output)
     if args.suite or args.output:
         parser.error('supply both child options or neither')

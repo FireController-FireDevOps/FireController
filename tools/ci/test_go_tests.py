@@ -800,6 +800,46 @@ class RunEndToEndTests(unittest.TestCase):
         code, output = self.main("run", "--no-race", "--jobs", "1", "--predeploy-base", "HEAD", "--disk-temp")
         self.assertEqual((code, sorted(p.name for p in self.out.iterdir())), (1, ["fail", "user"]), output)
 
+    def test_predeploy_make_pins_one_base_before_both_passes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copyfile(ROOT / "Makefile", root / "Makefile")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, text=True,
+                                               stderr=subprocess.DEVNULL).strip()
+
+            git("init", "-q")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            git("update-ref", "refs/heads/race-base", base)
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "candidate")
+            head = git("rev-parse", "HEAD")
+            runner = root / "runner.py"
+            runner.write_text(
+                "import subprocess, sys\n"
+                "from pathlib import Path\n"
+                "args = sys.argv[1:]\n"
+                "with Path('passes').open('a') as output:\n"
+                "    output.write(args[1] + ' ' + args[args.index('--predeploy-base') + 1] + '\\n')\n"
+                "subprocess.run(['git', 'update-ref', 'refs/heads/race-base', 'HEAD'], check=True)\n"
+            )
+            env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKEFILES")}
+            command = ["make", "test-predeploy", "MAKE=true", f"GO_TESTS={sys.executable} {runner}"]
+            result = subprocess.run([*command, "RACE_BASE=race-base"], cwd=root, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(git("rev-parse", "race-base"), head)
+            self.assertEqual((root / "passes").read_text().splitlines(),
+                             [f"--no-race {base}", f"--race {base}"])
+            (root / "passes").unlink()
+            refused = subprocess.run([*command, "RACE_BASE=missing-base"], cwd=root, env=env,
+                                     capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse((root / "passes").exists())
+
     def test_predeploy_real_go_build_modes_preserve_plain_and_race_only(self):
         self.git_fixture()
         package = self.module / "pass"
@@ -827,9 +867,11 @@ class RunEndToEndTests(unittest.TestCase):
         seen = {}
         for mode in (False, True):
             logs = self.root / ("race-logs" if mode else "plain-logs")
-            code, output = self.main("run", "--race" if mode else "--no-race",
-                "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
-                "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
+            # The chosen mode must override the opposing ambient Go flag.
+            with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod " + ("-race=false" if mode else "-race")}):
+                code, output = self.main("run", "--race" if mode else "--no-race",
+                    "--jobs", "2", "--packages", "./pass/...", "--predeploy-base", "HEAD",
+                    "--durations", str(durations), "--keep-logs", str(logs), "--disk-temp")
             self.assertEqual(code, 0, output)
             for log in logs.glob("*.json"):
                 for line in log.read_text().splitlines():
@@ -870,12 +912,14 @@ class RunEndToEndTests(unittest.TestCase):
             '//go:build race\n\npackage raceuser_test\n\nimport _ "example.com/fixture/pass"\n')
         self.git_fixture()
         common = ("--jobs", "1", "--changed-since", "HEAD")
-        code, plain = self.main("plan", "--no-race", *common)
+        with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod -race"}):
+            code, plain = self.main("plan", "--no-race", *common)
         self.assertEqual(code, 0, plain)
         self.assertIn("pass run=.", plain)
         self.assertIn("user run=.", plain)
         self.assertNotIn("raceuser run=.", plain)
-        code, race = self.main("plan", "--race", *common)
+        with mock.patch.dict(os.environ, {"GOFLAGS": "-mod=mod -race=false"}):
+            code, race = self.main("plan", "--race", *common)
         self.assertEqual(code, 0, race)
         self.assertIn("raceuser run=.", race)
         self.assertNotIn("fail run=.", race)

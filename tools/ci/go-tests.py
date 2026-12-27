@@ -164,11 +164,16 @@ def invocations(units, skip, package_skip=None):
     return sorted(calls, key=lambda call: (not call.get("remainder"), -call["seconds"], call["package"], call["run"]))
 
 
+def race_flag(race):
+    # An explicit mode must override ambient GOFLAGS, including -race.
+    return "-race" if race else "-race=false"
+
+
 def active_tests(go, packages, race=False):
     """Map each runnable name to the files declaring it in this build."""
     if not packages:
         return {}
-    output = subprocess.run([go, "list", *(["-race"] if race else []), "-json", *packages],
+    output = subprocess.run([go, "list", race_flag(race), "-json", *packages],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     decoder = json.JSONDecoder()
     files = {}
@@ -186,7 +191,7 @@ def active_tests(go, packages, race=False):
     # Parse declarations instead of guessing from text in fixtures or comments.
     helper = Path(__file__).resolve().with_name("go-test-inventory.go")
     paths = [path for group in files.values() for path in group]
-    parsed = json.loads(subprocess.run([go, "run", str(helper)], cwd=ROOT, check=True,
+    parsed = json.loads(subprocess.run([go, "run", race_flag(race), str(helper)], cwd=ROOT, check=True,
                                        input=json.dumps(paths), stdout=subprocess.PIPE, text=True).stdout)
     names = {package: {} for package in packages}
     for package, paths in files.items():
@@ -230,7 +235,7 @@ def predeploy_split(packages, durations, changed, slow, race, plain_tests, race_
 
 
 def go_packages(go, patterns, race=False):
-    output = subprocess.run([go, "list", *(["-race"] if race else []), *patterns],
+    output = subprocess.run([go, "list", race_flag(race), *patterns],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     packages = output.split()
     if not packages or len(packages) != len(set(packages)) or any(
@@ -277,7 +282,7 @@ def with_dependents(selected, graphs):
 def import_graph(go, packages, race=False):
     """Each package's imports, including test imports in the selected build mode."""
     template = "{{.ImportPath}}{{range .Imports}} {{.}}{{end}}{{range .TestImports}} {{.}}{{end}}{{range .XTestImports}} {{.}}{{end}}"
-    output = subprocess.run([go, "list", *(["-race"] if race else []), "-f", template, *packages],
+    output = subprocess.run([go, "list", race_flag(race), "-f", template, *packages],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     return {fields[0]: set(fields[1:]) for fields in map(str.split, output.splitlines()) if fields}
 
@@ -378,8 +383,7 @@ def clean_stale_runs(shm=SHM, *, require_marker=False):
 
 def run_call(go, call, race, timeout, log_dir, index, cache=False, env=None, owner=None):
     command = [go, "test", "-json", *([] if cache else ["-count=1"]), f"-timeout={timeout}", "-run", call["run"]]
-    if race:
-        command.append("-race")
+    command.append(race_flag(race))
     if call["skip"]:
         command += ["-skip", anchored(call["skip"])]
     command.append(call["package"])
@@ -807,7 +811,7 @@ def run_workers(go, args, jobs, workers, skip, placement=None, owner=None):
         return owner.status()
     all_packages = sorted({call["package"] for calls in workers for call in calls})
     print(f"Building {len(all_packages)} {mode} test packages", flush=True)
-    build = [go, "test", "-count=1", "-run", "^$", f"-p={jobs}", *(["-race"] if args.race else []), *all_packages]
+    build = [go, "test", "-count=1", "-run", "^$", f"-p={jobs}", race_flag(args.race), *all_packages]
     env = placement.disk_env() if placement else None
     code = (owner.run(build, env=env, stdout=subprocess.DEVNULL) if owner else
             subprocess.run(build, env=env, cwd=ROOT, stdout=subprocess.DEVNULL).returncode)

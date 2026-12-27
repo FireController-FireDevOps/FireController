@@ -31,7 +31,10 @@ class TestsNotOnDevelopTest(unittest.TestCase):
         if path.suffix == ".py":
             # Older tokenizers accept indentation that the parser rejects.
             ast.parse(body, filename=name)
-        path.write_text(body)
+        if isinstance(body, bytes):
+            path.write_bytes(body)
+        else:
+            path.write_text(body)
         self.git("add", name)
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", name)
 
@@ -108,6 +111,101 @@ it('third', f)
             result = self.run_script(*refs)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, f"HEAD: {count} tests, 1 not on develop\n  a\\\\x20b\n")
+
+    def test_js_comments_before_titles_and_after_modifiers(self):
+        self.commit("shared.test.ts", "it('retained', f)\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("shared.test.ts", """it(/* reason */ 'retained', f)
+test(/* fake test('ignored', f) */ 'plain addition', f)
+it(// reason
+   'line addition', f)
+it.each([1]) /* modifier */ (/* title */ 'each addition', f)
+test.skipIf(false) // modifier
+  (// title
+   'skip addition', f)
+""")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n"
+                         "  each addition\n  line addition\n  plain addition\n  skip addition\n")
+
+    def test_python_identifier_compatibility_and_combining_marks(self):
+        self.commit("identifiers.py", "def test_e(): pass\ndef test_café(): pass\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("identifiers.py", "def test_e(): pass\ndef test_e\u0301(): pass\n"
+                    "def test_cafe\u0301(): pass\n"
+                    "def ｔｅｓｔ_compat(): pass\n")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 2 tests, 2 not on develop\n"
+                         "  test_compat\n  test_é\n")
+        self.commit("identifiers.py", "def test_e(): pass\ndef test_é(): pass\n"
+                    "def test_café(): pass\ndef test_compat(): pass\n")
+        result = self.run_script("HEAD^", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 0 tests, 0 not on develop\n")
+
+    def test_missing_ref_diagnostic_names_ref(self):
+        result = self.run_script("unknown-slice-ref")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown-slice-ref", result.stderr)
+
+    def test_known_js_modifier_chains_preserve_literal_names(self):
+        self.commit("modifiers.test.ts", """it.skip('retained skip', f)
+test.runIf(true)('retained run', f)
+""")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("modifiers.test.ts", """it('retained skip', f)
+test('retained run', f)
+it.skip('skipped', f)
+test.todo('todo')
+it.concurrent('concurrent', f)
+test.sequential.only('serial only', f)
+it.fails('expected failure', f)
+test.runIf(check(/* ) */ 'ignored', nested()))('conditional', f)
+it.concurrent.each([1])('concurrent row', f)
+test.skipIf(false).for([1, 2])('conditional row', f)
+it.runIf(true) /* between */ .concurrent /* before */ .each([1]) ('chained row', f)
+obj.it.skip('member', f)
+obj.test.runIf(true)('member conditional', f)
+it.skipSomething('unknown modifier', f)
+test.extend({})('dynamic factory', f)
+it.runIf(true)(computedName, f)
+it.skip('prefix ' + computedName, f)
+it.concurrent(\x60prefix ${computedName}\x60, f)
+const example = "it.skip('string example', f)"
+// it.concurrent('comment example', f)
+""")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = ["chained row", "concurrent", "concurrent row", "conditional",
+                    "conditional row", "expected failure", "serial only", "skipped", "todo"]
+        self.assertEqual(result.stdout, "HEAD: 9 tests, 9 not on develop\n" +
+                         "".join("  " + name + "\n" for name in expected))
+
+    def test_go_test_prefix_uses_unicode_lowercase_rule(self):
+        self.commit("names_test.go", """func Testify() string { return "" }
+func Fuzzy(s string) string { return s }
+func Testé() {}
+func Fuzzα() {}
+func TestNamed(t *testing.T) {}
+func FuzzNamed(f *testing.F) {}
+func TestÉ(t *testing.T) {}
+func FuzzΩ(f *testing.F) {}
+func Test_foo(t *testing.T) {}
+func Test1(t *testing.T) {}
+""")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 6 tests, 6 not on develop\n"
+                         "  FuzzNamed\n  FuzzΩ\n  Test1\n  TestNamed\n  Test_foo\n  TestÉ\n")
+
+    def test_python_declared_source_encoding_does_not_abort_comparison(self):
+        self.commit("unrelated.py", b"# coding: latin-1\n# caf\xe9\n")
+        self.commit("encoded.py", b"#!/usr/bin/env python3\n# coding: latin-1\ndef test_caf\xe9(): pass\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 1 tests, 1 not on develop\n  test_café\n")
 
     def test_python_top_level_and_indented_names(self):
         self.commit("test_example.py", "def test_added(): pass\n"

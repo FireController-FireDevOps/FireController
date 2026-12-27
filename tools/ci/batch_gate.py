@@ -165,12 +165,12 @@ def main(argv):
     # or options can substitute recipes or suppress their failures even if
     # the caller did not request an explicit dry run or ignore-errors mode.
     env = checkout_env()
-    for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GO_TEST_PACKAGES"):
+    for name in ("MAKE", "MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS", "GO_TEST_PACKAGES"):
         env.pop(name, None)
     # -short and -skip can suppress the budget proof, even via go env -w.
     env.update(GOFLAGS="", GOENV="off")
     for target in LOCAL_TARGETS if argv else ():
-        code = subprocess.run([env.get("MAKE", "make"), target], env=env).returncode
+        code = subprocess.run(["make", target], env=env).returncode
         if code:
             print("batch gate failed at", target, "for", commit, file=sys.stderr)
             return code
