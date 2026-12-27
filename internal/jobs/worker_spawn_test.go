@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/opvars"
+	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
@@ -70,29 +72,64 @@ func TestWorkerSpawnProvisionClaimAndReplay(t *testing.T) {
 	if role.Body != req.RoleBrief || role.Revision != 1 {
 		t.Fatal(role)
 	}
-	// A computer that is short of memory gets no new worker until it recovers.
-	if _, err := a.store.DB().Exec(`INSERT INTO computers(project_id,host,held,record_json) VALUES(?,'devhost',1,'{}')`, project); err != nil {
+	// A held computer waits in act mode. Switching the setting to report-only
+	// must release the pending launch even if the helper never reports again.
+	opvars.Register(a.mux, a.store)
+	setSteps := func(value string, revision int) {
+		t.Helper()
+		progressOK(t, a.call("PUT", base+"/settings/"+settingsmodel.ComputerSteps, a.admin, "steps-"+value, map[string]any{
+			"scope": "project", "value": value, "expected_revision": revision,
+		}), 200)
+	}
+	setSteps(settingsmodel.Act, 0)
+	const record = `{"episode":"retained","pending":["synthetic"]}`
+	if _, err := a.store.DB().Exec(`INSERT INTO computers(project_id,host,held,record_json) VALUES(?,'devhost',1,?)`, project, record); err != nil {
 		t.Fatal(err)
 	}
-	short, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	waiting := httptest.NewRequestWithContext(short, "GET", base+"/wake/launches/next?host=DevHost", nil)
-	waiting.Header.Set("Authorization", "Bearer "+a.admin)
-	held := httptest.NewRecorder()
-	a.mux.ServeHTTP(held, waiting)
-	cancel()
-	if strings.Contains(held.Body.String(), before.LaunchID) {
-		t.Fatal("a launch was offered to a computer that is held")
+	poll := func() *httptest.ResponseRecorder {
+		t.Helper()
+		short, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		waiting := httptest.NewRequestWithContext(short, "GET", base+"/wake/launches/next?host=DevHost", nil)
+		waiting.Header.Set("Authorization", "Bearer "+a.admin)
+		out := httptest.NewRecorder()
+		a.mux.ServeHTTP(out, waiting)
+		return out
 	}
-	if _, err := a.store.DB().Exec(`UPDATE computers SET held=0`); err != nil {
+	expectHeld := func() {
+		t.Helper()
+		if out := poll(); strings.Contains(out.Body.String(), before.LaunchID) {
+			t.Fatal("a launch was offered to a computer that is held")
+		}
+	}
+	expectOffered := func() {
+		t.Helper()
+		out := poll()
+		progressOK(t, out, 200)
+		var next map[string]string
+		decodeResponse(t, out, &next)
+		if next["launch_id"] != before.LaunchID || len(next) != 1 {
+			t.Fatal(next)
+		}
+	}
+	expectHeld()
+	setSteps(settingsmodel.ReportOnly, 1)
+	expectOffered()
+	var held int
+	var retained string
+	if err := a.store.DB().QueryRow(`SELECT held,record_json FROM computers WHERE project_id=? AND host='devhost'`, project).Scan(&held, &retained); err != nil || held != 1 || retained != record {
+		t.Fatalf("admission changed recorded episode: held=%d record=%q err=%v", held, retained, err)
+	}
+	// A legacy key collision makes the typed setting unreadable. Preserve the
+	// previous persisted admission decision rather than guessing report-only.
+	if _, err := a.store.DB().Exec(`INSERT INTO operator_variable_history(project_id,key,revision,value,actor_id,created_at) VALUES(?,?,1,'report','old-operator','2026-12-12T00:00:00Z')`, project, settingsmodel.ComputerSteps); err != nil {
 		t.Fatal(err)
 	}
-	pending := a.call("GET", base+"/wake/launches/next?host=DevHost", a.admin, "", nil)
-	progressOK(t, pending, 200)
-	var next map[string]string
-	decodeResponse(t, pending, &next)
-	if next["launch_id"] != before.LaunchID || len(next) != 1 {
-		t.Fatal(next)
+	expectHeld()
+	if _, err := a.store.DB().Exec(`UPDATE computers SET held=0 WHERE project_id=?`, project); err != nil {
+		t.Fatal(err)
 	}
+	expectOffered()
 
 	launchPath := base + "/wake/launches/" + before.LaunchID
 	claim := func(token, host, key string, want int) workerspawn.Claim {

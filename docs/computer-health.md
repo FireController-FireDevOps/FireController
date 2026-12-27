@@ -45,6 +45,8 @@ The list shows nonzero stalls, including those below 1%, and how often each grou
 2. **Very tight:** the worker whose chat uses the most is asked to finish up or stop it. If the biggest user is not a claimed worker's chat, the coordinator is told what it is instead.
 3. **Fine again:** new workers can start, and those who were asked are told to carry on.
 
+Changing the setting to `report` releases the stored launch hold on the next worker-launch poll, even if the computer helper is offline. This does not rewrite its last reading, episode or existing instruction acknowledgments; those still update with computer reports. When the setting cannot be read, launch polling retains the last stored hold decision.
+
 The helper passes a request on only to a chat that is working, so nobody is woken to be told to slow down. Paused and retired workers are not asked. The one exception is the worker asked to stop: it gets the all-clear as an inbox message, which wakes it.
 
 FireController's own CLI reviews run on its server, not on the workers' computers, so there are none to hold back. The request covers the reviews and tests that workers run themselves.
