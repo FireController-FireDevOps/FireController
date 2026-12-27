@@ -63,8 +63,9 @@ type access struct {
 // shownJobs are the jobs that visitors may see. Any other job is hidden, also one
 // created after this was read.
 type shownJobs struct {
-	ids map[string]bool
-	sum string
+	ids      map[string]bool
+	sum      string
+	versions string
 }
 
 func (a access) hidden(job string) bool { return !a.shown.ids[job] }
@@ -72,24 +73,27 @@ func (a access) hidden(job string) bool { return !a.shown.ids[job] }
 func (s *Service) shownJobs(ctx context.Context, project string) (shownJobs, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT job_id FROM job_visitors WHERE project_id=? ORDER BY job_id`, project)
+	rows, err := s.store.DB().QueryContext(ctx, `SELECT v.job_id,j.revision FROM job_visitors v JOIN jobs j ON j.project_id=v.project_id AND j.id=v.job_id WHERE v.project_id=? ORDER BY v.job_id`, project)
 	if err != nil {
 		return shownJobs{}, unavailable()
 	}
 	defer rows.Close()
-	out, sum := shownJobs{ids: map[string]bool{}}, sha256.New()
+	out, sum, versions := shownJobs{ids: map[string]bool{}}, sha256.New(), sha256.New()
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var revision int64
+		if err := rows.Scan(&id, &revision); err != nil {
 			return shownJobs{}, unavailable()
 		}
 		out.ids[id] = true
 		sum.Write([]byte(id + "\n"))
+		versions.Write([]byte(strconv.FormatInt(revision, 10) + "\n"))
 	}
 	if rows.Err() != nil {
 		return shownJobs{}, unavailable()
 	}
 	out.sum = hex.EncodeToString(sum.Sum(nil))
+	out.versions = hex.EncodeToString(versions.Sum(nil))
 	return out, nil
 }
 
@@ -455,6 +459,9 @@ func (s *Service) answer(r *http.Request, wanted read, allowed access, query url
 			found, err := content{}, unavailable()
 			if turn.wait(ctx) {
 				found, err = s.fill(request, wanted, allowed, path, query)
+				if err == nil {
+					err = s.checkFill(request, allowed)
+				}
 			}
 			s.copies.finish(key, kept, found, err)
 		}()
@@ -468,6 +475,27 @@ func (s *Service) answer(r *http.Request, wanted read, allowed access, query url
 	case <-r.Context().Done():
 		return nil, unavailable()
 	}
+}
+
+// A page may have waited in the queue or crossed several read transactions.
+// Discard it if it could have read new data under old permissions. Revisions
+// catch a job hidden and shown again during the read, but ordinary edits
+// after a completed read still share the same short-lived copy.
+func (s *Service) checkFill(r *http.Request, before access) error {
+	after, err := s.access(r)
+	if err != nil {
+		return err
+	}
+	if before.VisitorAccess != after.VisitorAccess || before.Index != after.Index || before.RepositoryPublic != after.RepositoryPublic {
+		return notFound()
+	}
+	if before.shown.ids != nil {
+		shown, err := s.shownJobs(r.Context(), before.ProjectID)
+		if err != nil || shown.sum != before.shown.sum || shown.versions != before.shown.versions {
+			return unavailable()
+		}
+	}
+	return nil
 }
 
 func (s *Service) fill(r *http.Request, wanted read, allowed access, path string, query url.Values) (found content, err error) {
