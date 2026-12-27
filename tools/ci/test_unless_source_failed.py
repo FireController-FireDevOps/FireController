@@ -209,6 +209,27 @@ class UnlessSourceFailedTests(unittest.TestCase):
             with self.assertRaises(ChildProcessError):
                 original_waitpid(exited[0], os.WNOHANG)
 
+    def test_normal_leader_exit_settles_children_before_returning_status(self):
+        for name, run in (("wrapper", lambda command: wrapper.run(command, {})),
+                          ("held", wrapper.machine_lock.run_held)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp, \
+                 descendant_probe(Path(temp) / "heartbeat") as exited:
+                heartbeat = Path(temp) / "heartbeat"
+                leader = """
+import subprocess, sys, time
+from pathlib import Path
+subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])
+path = Path(sys.argv[2])
+deadline = time.monotonic() + 3
+while not (path.exists() and path.stat().st_size):
+    if time.monotonic() >= deadline:
+        raise SystemExit(1)
+    time.sleep(0.01)
+raise SystemExit(7)
+"""
+                self.assertEqual(run([sys.executable, '-c', leader, DESCENDANT, str(heartbeat)]), 7)
+                self.assertTrue(exited(2), "a descendant still holds the pipe")
+
     def test_sigterm_after_completion_decision_keeps_normal_exit_status(self):
         original_waitpid = os.waitpid
         reaped = []

@@ -170,6 +170,16 @@ class BatchGateTest(unittest.TestCase):
         self.assertEqual(self.gate(None, "--local")[0], 0)
         self.assertEqual(self.passed(), [good])
 
+    def test_local_gate_runs_the_checked_out_recipes(self):
+        self.commit(".PHONY: check-predeploy build browser-smoke\n"
+                    "check-predeploy build browser-smoke:\n\t@false\n", "Makefile")
+        # An inherited extra makefile can make all recipe errors invisible.
+        extra = self.repo.parent / "local.mk"
+        extra.write_text(".IGNORE:\n")
+        self.env["MAKEFILES"] = str(extra)
+        self.assertNotEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [])
+
     def test_independent_worktrees_cannot_lose_simultaneous_receipts(self):
         # All children share HOME but use independent checkout directories.
         # Hold the post-read window open so an unlocked implementation reads

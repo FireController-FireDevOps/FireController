@@ -156,8 +156,14 @@ def main(argv):
         print("batch gate:", detail, file=sys.stdout if green else sys.stderr)
         if not green:
             return 1
+    # Run top-level targets with the committed recipes. Ambient makefiles
+    # or options can substitute recipes or suppress their failures even if
+    # the caller did not request an explicit dry run or ignore-errors mode.
+    env = os.environ.copy()
+    for name in ("MAKEFILES", "MAKEFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MFLAGS"):
+        env.pop(name, None)
     for target in LOCAL_TARGETS if argv else ():
-        code = subprocess.run([os.environ.get("MAKE", "make"), target]).returncode
+        code = subprocess.run([env.get("MAKE", "make"), target], env=env).returncode
         if code:
             print("batch gate failed at", target, "for", commit, file=sys.stderr)
             return code

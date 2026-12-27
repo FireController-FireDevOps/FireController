@@ -136,7 +136,7 @@ def run(command: list, env: dict, read=read_jobs, poll=POLL_SECONDS) -> int:
                         completion_decided = True
                         if interrupted:
                             break
-                        return process.wait()
+                        return machine_lock._reap_owned(process)
                     if interrupted:
                         break
                     if watch and time.monotonic() >= next_read:

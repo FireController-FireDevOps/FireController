@@ -765,11 +765,7 @@ class LocalRunOwner:
         if self.interrupted is not None:
             self.machine_lock._stop_owned(child, self.interrupted)
             return self.status()
-        # The leader is still unreaped. A normal Go command waits for its
-        # children, but do not let a leftover process in this exact owned
-        # group survive completion or a signal racing the final reap.
-        self.machine_lock._signal_owned_group(child, signal.SIGKILL, leader_exited=True)
-        return child.wait()
+        return self.machine_lock._reap_owned(child)
 
 
 def fresh_log_dir(path):

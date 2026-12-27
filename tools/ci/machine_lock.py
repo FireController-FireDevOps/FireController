@@ -456,6 +456,12 @@ def _signal_owned_group(child, signum, *, leader_exited=False):
             raise
 
 
+def _reap_owned(child):
+    """Finish a normally exited leader's group while its PID is still ours."""
+    _signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+    return child.wait()
+
+
 def _stop_owned(child, signum):
     _signal_owned_group(child, signum)
     # The leader may finish before the rest of its workload. Keep its PID
@@ -546,7 +552,7 @@ def _run_owned(command, pass_fds=(), *, env=None):
             _stop_owned(child, interrupted or signal.SIGTERM)
             raise
         if interrupted is None:
-            return child.wait()
+            return _reap_owned(child)
         _stop_owned(child, interrupted)
         return 128 + interrupted
     finally:

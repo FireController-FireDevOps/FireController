@@ -206,6 +206,23 @@ def workflow_commands(text: str) -> list[str]:
     return commands
 
 
+def python_arguments(words: list[str]) -> list[str] | None:
+    if not words or words[0] not in ('python', 'python3'):
+        return None
+    args = words[1:]
+    while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
+        args = args[1:]
+    return args
+
+
+def unwrap_command(words: list[str]) -> list[str]:
+    # The wrapper must be the script Python executes, not a later argument.
+    args = python_arguments(words)
+    if args and args[:2] == ['tools/ci/unless-source-failed.py', '--']:
+        return args[2:]
+    return words
+
+
 def segment_make_goals(segment: str, recursive: bool) -> set[str]:
     """Recognize one literal make invocation, with no shell evaluation."""
     try:
@@ -219,8 +236,7 @@ def segment_make_goals(segment: str, recursive: bool) -> set[str]:
         return set()
     if recursive and words and words[0] == '$(CHECK_MACHINE_LOCK)':
         words.pop(0)
-    if words and words[0] in ('python', 'python3') and 'tools/ci/unless-source-failed.py' in words and '--' in words:
-        words = words[words.index('--') + 1:]
+    words = unwrap_command(words)
     if not words or words[0] not in ('make', 'gmake', '$(MAKE)', '${MAKE}'):
         return set()
     # Options such as -C/-f could select a different Makefile; do not
@@ -593,15 +609,9 @@ def segment_discovery_commands(segment: str) -> list[tuple[str, str]]:
         return []
     while words and (ASSIGNMENT.match(words[0]) or words[0] == 'env'):
         words.pop(0)
-    if not words or words[0] not in ('python', 'python3'):
+    args = python_arguments(unwrap_command(words))
+    if args is None:
         return []
-    args = words[1:]
-    while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
-        args = args[1:]
-    if args[:2] == ['tools/ci/unless-source-failed.py', '--'] and args[2:3] in (['python'], ['python3']):
-        args = args[3:]
-        while args and args[0] in ('-B', '-I', '-u', '-E', '-s', '-S'):
-            args = args[1:]
     if len(args) == 2 and args[0] == '-c':
         return python_list_discovery(args[1])
     return discovery_args(args)
@@ -626,6 +636,10 @@ def covered(path: str, lines: list[tuple[str, str]]) -> bool:
     # unittest discovery only descends into packages; every test file here
     # sits directly in its start folder, so a nested file counts as missed.
     p = PurePosixPath(path)
+    # unittest skips filenames outside its module-name grammar even when
+    # the glob matches. Every path here already starts with test_.
+    if not re.fullmatch(r'\w+\.py', p.name):
+        return False
     return any(str(p.parent) == start and fnmatch.fnmatchcase(p.name, pattern) for start, pattern in lines)
 
 

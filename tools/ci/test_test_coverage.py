@@ -153,6 +153,18 @@ class TestCoverage(unittest.TestCase):
         root = self.repo({'.github/workflows/w.yml': "run: python3 -m unittest discover -s tools/a -p 'test_x*.py'\n", 'tools/a/test_x.py': ''})
         self.assertEqual(coverage.check(root), [])
 
+    def test_only_executed_wrappers_and_discoverable_names_count(self):
+        root = self.repo({
+            'Makefile': "check:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n",
+            '.github/workflows/w.yml': 'run: make check\n',
+            'tools/a/test_x.py': '', 'tools/a/test_not-importable.py': '',
+        })
+        self.assertEqual(len(coverage.check(root)), 1)
+        for command in ('python3 -c pass tools/ci/unless-source-failed.py -- make check',
+                        'python3 -V tools/ci/unless-source-failed.py -- make check'):
+            (root / '.github/workflows/w.yml').write_text('jobs:\n  ci:\n    steps:\n      - run: ' + command + '\n')
+            self.assertEqual(len(coverage.check(root)), 2)
+
     def test_printed_discovery_is_not_a_command(self):
         root = self.repo({
             'Makefile': "check:\n\techo python3 -m unittest discover -s tools/a -p 'test_*.py'\n",
