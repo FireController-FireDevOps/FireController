@@ -37,7 +37,7 @@ export async function launch(args = [], timeout = 30000) {
 
 // The site asks for Inter and otherwise falls back to the machine's own font.
 // Linux fallbacks are wider and lack middle weights, which shows false wraps.
-async function installFont(context, deadline) {
+export async function installFont(context, deadline) {
   const file = new URL('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', modules);
   const data = (await beforeDeadline(deadline, () => readFile(file))).toString('base64');
   await beforeDeadline(deadline, () => context.addInitScript((encoded) => {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -607,5 +608,44 @@ func TestQueueHeadOnlyMatchesRecentWindow(t *testing.T) {
 				read(query, 400)
 			}
 		})
+	}
+}
+
+// Opt in alongside the browser measurements in tools/pageshot. Include
+// authorization, query, assembly and serialization in both samples.
+func TestWebsiteTrafficBannerCost(t *testing.T) {
+	if os.Getenv("FC_TRAFFIC_COST") != "1" {
+		t.Skip("set FC_TRAFFIC_COST=1")
+	}
+	f := newAPIFixture(t)
+	var pulls []PullInput
+	for i := range 20 {
+		pull := samplePull(int64(i+1), fmt.Sprintf("Example PR %d", i+1))
+		pull.State = "open"
+		pulls = append(pulls, pull)
+	}
+	f.observe(t, reviewRequest(0, pulls), "cost")
+	path := "/api/v1/projects/" + f.project + "/reviews/queue?view=recent&limit=20&include_observation=true&include_merge_status=true&include_ci_counts=true"
+	for _, suffix := range []string{"", "&head_only=true"} {
+		read := func() *httptest.ResponseRecorder {
+			r := httptest.NewRequest("GET", path+suffix, nil)
+			r.Header.Set("Authorization", "Bearer "+f.readToken)
+			r.Header.Set("X-FC-Queue-Topology", "v1")
+			w := httptest.NewRecorder()
+			f.mux.ServeHTTP(w, r)
+			return w
+		}
+		sample := read()
+		if sample.Code != 200 {
+			t.Fatal(sample.Code, sample.Body.String())
+		}
+		result := testing.Benchmark(func(b *testing.B) {
+			for b.Loop() {
+				if read().Code != 200 {
+					b.Fatal("read failed")
+				}
+			}
+		})
+		t.Logf("%q %d bytes %s %s", suffix, sample.Body.Len(), result.String(), result.MemString())
 	}
 }

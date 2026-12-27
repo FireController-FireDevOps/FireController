@@ -1,0 +1,53 @@
+// A single passive sample shared by all page models. Record only elapsed
+// times, byte counts and event types. Never write cookies, cursors or IDs.
+import { loadProfile, signIn } from './pageshot.mjs';
+async function sample() {
+  if (process.argv[2] !== '--live') throw new Error();
+  const profile = await loadProfile();
+  const cookie = await signIn(profile);
+  const prefix = profile.origin + '/api/v1/projects/' + encodeURIComponent(profile.project);
+  const headers = {
+    Cookie: cookie.name + '=' + cookie.value,
+    'X-FC-Browser-Session': cookie.name.slice(-32),
+    'X-FC-Instance': profile.instance,
+    Origin: profile.origin,
+  };
+  const snapshot = await fetch(prefix + '/presentation', {
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!snapshot.ok) throw new Error();
+  const cursor = (await snapshot.json()).event_cursor;
+  const url = prefix + '/project-events/stream?' + new URLSearchParams({ cursor, limit: '25' });
+  const start = performance.now();
+  const signal = AbortSignal.timeout(600000);
+  const response = await fetch(url, { headers, redirect: 'error', signal });
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Error();
+  let buffer = '',
+    total = 0;
+  try {
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+      total += Buffer.byteLength(chunk);
+      buffer += chunk;
+      if (buffer.length > 2 * 1024 * 1024) throw new Error();
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop();
+      for (const frame of frames) {
+        const ms = Math.round(performance.now() - start);
+        const data = frame.split('\n').find((line) => line.startsWith('data:'));
+        const types = data ? JSON.parse(data.slice(5)).items.map((x) => x.event_type) : [];
+        if (types.some((type) => !/^[a-z_.]+$/.test(type))) throw new Error();
+        console.log(JSON.stringify({ ms, bytes: Buffer.byteLength(frame) + 2, types }));
+      }
+    }
+  } catch {
+    if (!signal.aborted) throw new Error();
+  }
+  if (!signal.aborted) throw new Error();
+  console.log(JSON.stringify({ duration: 600000, total }));
+}
+sample().catch(() => {
+  console.error('Live stream sample incomplete.');
+  process.exitCode = 1;
+});

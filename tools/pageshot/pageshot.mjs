@@ -46,7 +46,7 @@ async function privateFile(file, limit, what) {
   }
 }
 
-async function loadProfile(file, name) {
+export async function loadProfile(file = path.join(configHome, 'firecontroller', 'page-shot', 'profiles.json'), name = 'page-shot') {
   let entry;
   try {
     entry = JSON.parse(await privateFile(file, 256 << 10, 'profile file')).profiles[name];

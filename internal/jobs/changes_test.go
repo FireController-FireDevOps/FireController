@@ -2,6 +2,9 @@ package jobs_test
 
 import (
 	"database/sql"
+	"fmt"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -292,4 +295,36 @@ func TestProjectHeadlines(t *testing.T) {
 		}
 	}
 	progressOK(t, a.call("GET", path+"?view=other", token, "", nil), 400)
+}
+
+// Opt in alongside the browser measurements in tools/pageshot. Include
+// authorization, query, assembly and serialization in both samples.
+func TestWebsiteTrafficDigestCost(t *testing.T) {
+	if os.Getenv("FC_TRAFFIC_COST") != "1" {
+		t.Skip("set FC_TRAFFIC_COST=1")
+	}
+	a, project, token, worker, base := progressFixture(t)
+	for i := range 53 {
+		title := fmt.Sprintf("Example change %d", i+1)
+		note := map[string]any{"title": title, "size": "big", "body": strings.Repeat("Description of this change. ", 10)}
+		progressOK(t, a.callWorker("PATCH", base, token, worker, fmt.Sprintf("cost-%d", i), map[string]any{"expected_revision": i + 1, "what_changed": note}), 200)
+	}
+	path := "/api/v1/projects/" + project + "/changes"
+	for _, suffix := range []string{"", "?view=headlines"} {
+		read := func() *httptest.ResponseRecorder {
+			return a.call("GET", path+suffix, token, "", nil)
+		}
+		sample := read()
+		if sample.Code != 200 {
+			t.Fatal(sample.Code, sample.Body.String())
+		}
+		result := testing.Benchmark(func(b *testing.B) {
+			for b.Loop() {
+				if read().Code != 200 {
+					b.Fatal("read failed")
+				}
+			}
+		})
+		t.Logf("%q %d bytes %s %s", suffix, sample.Body.Len(), result.String(), result.MemString())
+	}
 }

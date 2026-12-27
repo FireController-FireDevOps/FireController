@@ -52,3 +52,45 @@ Then write `~/.config/firecontroller/page-shot/profiles.json`, also owner-only:
 ```
 
 `TestPackagedPageShot` in `tools/packagedsmoke` runs the command against a built server, as part of `make browser-smoke`. `TestPackagedPagePictures` and `TestPagePictureServiceIsolation` do the same for the browser service.
+
+## Measuring website traffic
+
+Run one browser at a time through the shared queue. Start with a built daemon
+containing the web app. On Linux, from the checkout root, these commands run
+the disposable fixture and compare server time and allocations.
+
+```sh
+FC_TRAFFIC_FCD="$PWD/bin/fcd" FC_TRAFFIC_REPLAY=1 heavy --small go test -tags=packaged_smoke -run '^TestWebsiteTraffic$' -count=1 -timeout=16m -v ./tools/packagedsmoke
+FC_TRAFFIC_COST=1 heavy --small go test -run '^TestWebsiteTraffic.*Cost$' -count=1 -v ./internal/jobs ./internal/reviews
+heavy --small go test -run '^$' -bench BenchmarkViewRevalidation -benchmem ./internal/core
+```
+
+The fixture creates synthetic jobs and a long PR history. Set
+`FC_TRAFFIC_PICTURES` to a private directory outside the checkout to capture
+the fixture. Replay advances browser timers for two ten-minute windows. The
+first has keepalives, the second has an observation or activity notification
+every 30 seconds. Requests still go to the daemon. No review runs, records
+change or synthetic event bytes cross the network during replay. This models
+invalidation and polling on unchanged data. It cannot measure new results.
+
+For a live sample, use the read-only page-shot profile above. Substitute a
+current PR with review history for 123. The live run never opens editing
+controls. The second command observes one event stream for ten minutes.
+
+```sh
+heavy --small node tools/pageshot/traffic.mjs --live 123
+node tools/pageshot/traffic-events.mjs --live
+```
+
+Each JSON line from the browser gives counts by category and API path.
+Triples are network requests, encoded body bytes and decoded body bytes.
+Headers and responses served from memory or disk are excluded. Stream
+counts are connections opened and payload bytes seen by Chromium, measured
+separately from completed reads. Missing categories mean zero. Fields are
+sums of serialized values for selected keys across the page, excluding key
+names. These overlap the totals. Check the errors array before using a row.
+
+First visits use fresh contexts with a session cookie, return visits reload
+in place and navigation uses one running tab. For a real-time dwell on a
+particular page, set `FC_TRAFFIC_SECONDS=600` and `FC_TRAFFIC_PAGE=queue`
+(or another page name), without replay. Keep raw results outside Git.
