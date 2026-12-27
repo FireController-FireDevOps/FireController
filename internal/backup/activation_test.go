@@ -87,6 +87,19 @@ func TestActivationPreservesHistoryRotatesAccessAndReplaysReadOnly(t *testing.T)
 	}
 	after := activationRows(t, f.dir)
 	for name, rows := range before {
+		if name == "credential_dates" {
+			// Only the new administrator gets a creation date. Compare all
+			// predecessor rows unchanged, as for every retained table.
+			dates := after[name]
+			if len(dates) != len(rows)+1 {
+				t.Fatal("expected one new administrator date")
+			}
+			added := dates[len(rows)]
+			if added[0] != summary.CredentialID || added[1] == "" || added[2] != "" || !reflect.DeepEqual(rows, dates[:len(rows)]) {
+				t.Fatal("activation changed credential history or recorded incorrect administrator dates")
+			}
+			continue
+		}
 		if name != "metadata" && name != "credentials" && !reflect.DeepEqual(rows, after[name]) {
 			t.Fatalf("activation changed retained table %s", name)
 		}
