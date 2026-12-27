@@ -107,6 +107,83 @@ func TestMarkedReviewInfoNeedsAProvenInventory(t *testing.T) {
 	}
 }
 
+// A terminal marked batch can contain only metadata, while its paired standing
+// summary contains a risk narrative without an explicit finding inventory.
+// Matching run and head identify the publication, not the completeness of its
+// findings, and a partial security-coverage marker is not a zero verdict.
+func TestMarkedReviewInfoRiskNarrativeWithoutInventoryStaysUnproven(t *testing.T) {
+	f := reviewInfoFixture(t)
+	v := &f.snapshot.Reviews[0]
+	c := &f.snapshot.IssueComments[1]
+	c.Body = strings.NewReplacer("HEAD", v.HeadSHA, "SHORT", v.HeadSHA[:5], "RUN", externalZeroRun, "TICK", "\x60").Replace(`<!-- coderabbit-ai-generated:v1 -->
+
+<!-- This is an auto-generated comment: summarize by coderabbit.ai -->
+<!-- final_review_risk_start -->
+<!-- final_review_risk_label
+**Merge Risk:** **🔵 Low** · up to TICKSHORTTICK
+-->
+<!-- final_review_risk_coverage:{"sourceCommitId":"HEAD","coveredCommitId":"HEAD","kind":"reviewed"} -->
+<!-- final_review_security_pass:RUN:12345678-abcd-1234-abcd-123456789abc:minimal -->
+
+The documentation changes are bounded. The remaining concern is whether the new review skill is available; confirm it as a follow-up.
+
+<!-- final_review_risk_target https://app.coderabbit.ai/change-stack/owner/repo/pull/7/commits/HEAD/runs/RUN/overview?cs_focus=merge-risk -->
+<!-- final_review_risk_end -->
+<details>
+<summary><strong>Security architecture risk:</strong> <strong><picture><img src="https://example.test/risk.svg" width="16" height="16" align="absmiddle" alt=""></picture> Minimal</strong> · up to <code>SHORT</code></summary>
+<dl>
+<dd>
+<br>
+
+<!-- architecture_review_start -->
+<!-- architecture_review_label
+### Security Architecture Review
+
+**Security architecture risk:** **⚪ Minimal** · up to TICKSHORTTICK
+-->
+
+<details>
+<summary><strong>Security review details</strong></summary>
+<dl>
+<dd>
+<br>
+
+**Security Blast Radius**
+- _observed_ — Documentation only.
+
+**Trust Boundaries and Controls**
+- _observed_ — No changed runtime control.
+
+</dd>
+</dl>
+</details>
+<!-- security_architecture_risks new=0 open=0 worst=none partial=1 -->
+<!-- architecture_review_end -->
+
+</dd>
+</dl>
+</details>`)
+	base := strings.Repeat("b", 40)
+	for name, extract := range map[string]func(HostedPublicationSnapshot, HostedTriggerIntent, Author, Author, time.Time) (HostedFindingInventory, error){
+		"strict":  ExtractHostedFindings,
+		"lenient": ExtractHostedFindingsLenient,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := extract(f.snapshot, f.intent, f.poster, f.bot, f.earliest)
+			if err != nil || got.Complete || got.Reason != "hosted_finished_inventory_unproven" ||
+				got.Publication.ReviewInfoSummary != nil || len(got.Findings) != 0 ||
+				got.Publication.StandingZero != nil {
+				t.Fatal("risk narrative manufactured finding inventory or credit", got, err)
+			}
+			p := got.Publication
+			if !HostedCheckOnlyFinished(p, v.HeadSHA, base, base) ||
+				HostedCheckOnlyFinished(p, v.HeadSHA, strings.Repeat("d", 40), strings.Repeat("d", 40)) {
+				t.Fatal("lost terminal comparison evidence or accepted another base", got.Reason)
+			}
+		})
+	}
+}
+
 func TestMarkedReviewInfoWithOldAnnotation(t *testing.T) {
 	f := reviewInfoFixture(t)
 	old, baseline, _, _, _, _ := annotationBaselineFixture(t)
