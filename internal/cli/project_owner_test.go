@@ -258,7 +258,8 @@ func TestManagementGroupHelpIsStructuredAndLocal(t *testing.T) {
 		group, documentation string
 		operations           []string
 	}{
-		{"credentials", "docs/local-api.md", []string{"credentials grant --help", "credentials update --help", "credentials revoke --help"}},
+		{"projects", "docs/project-lifecycle.md", []string{"projects list --help", "projects archive --help", "projects restore --help"}},
+		{"credentials", "docs/local-api.md", []string{"credentials list --help", "credentials label --help", "credentials grant --help", "credentials update --help", "credentials revoke --help"}},
 		{"workers", "docs/worker-retirement.md", []string{"workers create --help", "workers retirement --help", "workers retire --help", "workers list [--include-retired]"}},
 		{"reviews", "docs/review-execution.md", []string{"reviews policy --help", "reviews policy-configure --help", "reviews execution-configure --help", "reviews queue-add --help", "reviews queue-move --help", "reviews queue-remove --help", "reviews queue-restore --help", "reviews queue-reorder --help", "reviews start --help", "reviews run-read --help"}},
 	} {

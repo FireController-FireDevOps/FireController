@@ -22,6 +22,33 @@ The daemon serves the current SQLite catalog at user version 8. Backup creation,
 
 The daemon upgrades the supported installed user-version-7 catalog on startup in one transaction. It preserves instance identity, resource IDs and signing material. It converts sparse active queue versions into the current tree, then validates the rebuilt catalog and retained references before committing. Signed v7 active-queue cursors remain usable only when their snapshot positions are compatible. If positions changed, [restart paging without the cursor](hosting.md#retained-catalog-cutover-prerequisite). A catalog mismatch refuses conversion. Confirmed rollback leaves the database at its original version. If a timeout reports that rollback could not be confirmed, keep the writer stopped, preserve the installation and diagnostics, and follow the [startup migration investigation](hosting.md#startup-schema-migrations) before restarting. Backup inspection and restore are read-only with respect to the source bundle and perform no schema conversion.
 
+A candidate binary can rehearse its startup migration against an isolated private
+copy of a stopped installation:
+
+```sh
+fcd migrate --data-dir MIGRATION_COPY --validate-source
+```
+
+This command writes the selected data directory; it is not a read-only backup
+inspection or an activation command. Stop all writers before using it and preserve
+the original installation and backup. It follows the same supported schema
+migration and startup catalog checks as the daemon, then checks SQLite integrity.
+The optional source validation also checks the managed-backup inventory. The
+default overall deadline is ten minutes and the per-domain deadline is the
+daemon startup default; both can be set explicitly within the supported bounds.
+There are no registered online backfills in this schema lineage. A successful
+rehearsal does not start workers, listen, restore provider access, or prove
+that a restored installation can be activated.
+
+Before deploying a candidate binary or replacing a private review catalog, check
+the catalog with the intended binary:
+
+```sh
+fcd catalog-check --review-catalog PRIVATE_CATALOG
+```
+
+This uses the startup catalog parser without starting the daemon.
+
 ## Inactive restore
 
 Restore accepts a verified bundle and creates a new private destination, never overlays existing data. It preserves canonical records and captured evidence, generates a new instance/signing identity, and revokes every restored API credential before the result can be used. Original grants and credential history remain retained; access is not silently revived. Record the predecessor instance, bundle and recovery window in restored metadata so pending work and receipts keep their originating provenance.

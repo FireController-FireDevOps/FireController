@@ -83,3 +83,63 @@ func (w backgroundDiagnosticWriter) Write(b []byte) (int, error) {
 	<-w.release
 	return w.logs.Write(b)
 }
+
+// A prior successful read does not authorize a later write after a grant
+// changes. The same transaction must check the retained scope and accept only
+// its current permission; no explicit mutation receipt is created.
+func TestWriteAfterReadRechecksAuthorityAndRollsBack(t *testing.T) {
+	store, scope, _ := streamFixture(t)
+	called := 0
+	apply := func(ctx context.Context, tx *sql.Tx) error {
+		called++
+		_, err := tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('test-after-read','settled') ON CONFLICT(key) DO NOTHING")
+		return err
+	}
+	if err := store.Read(t.Context(), scope, func(context.Context, *sql.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DB().Exec("UPDATE grants SET can_write=0 WHERE credential_id='credential' AND project_id='project'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteAfterRead(t.Context(), scope, apply); err == nil || called != 0 {
+		t.Fatalf("stale scope applied: err=%v calls=%d", err, called)
+	} else {
+		receiptCode(t, err, "forbidden")
+	}
+	if _, err := store.DB().Exec("UPDATE grants SET can_write=1 WHERE credential_id='credential' AND project_id='project'"); err != nil {
+		t.Fatal(err)
+	}
+	stronger := scope
+	stronger.admin = true
+	if err := store.WriteAfterRead(t.Context(), stronger, apply); err == nil || called != 0 {
+		t.Fatalf("management scope was weakened: err=%v calls=%d", err, called)
+	} else {
+		receiptCode(t, err, "forbidden")
+	}
+	for i := 0; i < 2; i++ {
+		if err := store.WriteAfterRead(t.Context(), scope, apply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if called != 2 {
+		t.Fatalf("idempotent callback calls=%d", called)
+	}
+	if err := store.WriteAfterRead(t.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM metadata WHERE key='test-after-read'"); err != nil {
+			return err
+		}
+		return Fail("validation_failed", "fixture refused", 400)
+	}); err == nil {
+		t.Fatal("callback refusal was lost")
+	} else {
+		receiptCode(t, err, "validation_failed")
+	}
+	var value string
+	if err := store.DB().QueryRow("SELECT value FROM metadata WHERE key='test-after-read'").Scan(&value); err != nil || value != "settled" {
+		t.Fatalf("callback rollback changed retained state: %q, %v", value, err)
+	}
+	var receipts int
+	if err := store.DB().QueryRow("SELECT count(*) FROM receipts").Scan(&receipts); err != nil || receipts != 0 {
+		t.Fatalf("implicit receipt created explicit replay history: %d, %v", receipts, err)
+	}
+}

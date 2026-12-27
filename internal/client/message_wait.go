@@ -45,6 +45,16 @@ var errMessageWaitWireBudget = errors.New("message wait wire budget exhausted")
 // reconnects within the original call budget; the caller retains its cursor if any error occurs. Typed zero
 // limit/waitSeconds select 20 events and 25 seconds respectively.
 func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, waitSeconds int) (MessageEventPage, error) {
+	return c.waitForMessages(ctx, cursor, limit, waitSeconds, false)
+}
+
+// WaitForMessagesWithAssignments also completes on selected assignment and
+// unassignment notices. All existing message-only bounds and reconnect rules apply.
+func (c *Client) WaitForMessagesWithAssignments(ctx context.Context, cursor string, limit, waitSeconds int) (MessageEventPage, error) {
+	return c.waitForMessages(ctx, cursor, limit, waitSeconds, true)
+}
+
+func (c *Client) waitForMessages(ctx context.Context, cursor string, limit, waitSeconds int, assignments bool) (MessageEventPage, error) {
 	if limit == 0 {
 		limit = MessageWaitDefaultLimit
 	}
@@ -113,7 +123,11 @@ func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, wait
 		}
 		u.Path, _ = url.PathUnescape(escaped)
 		u.RawPath = escaped
-		u.RawQuery = url.Values{"cursor": {lastCursor}, "limit": {strconv.Itoa(limit)}}.Encode()
+		query := url.Values{"cursor": {lastCursor}, "limit": {strconv.Itoa(limit)}}
+		if assignments {
+			query.Set("include_assignments", "true")
+		}
+		u.RawQuery = query.Encode()
 		r, err := http.NewRequestWithContext(stream, http.MethodGet, u.String(), nil)
 		if err != nil {
 			return MessageEventPage{}, validation()
@@ -160,7 +174,7 @@ func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, wait
 			if err != nil {
 				return MessageEventPage{}, invalidResponse()
 			}
-			failure := c.messageWaitError(data, response.StatusCode)
+			failure := c.messageWaitError(data, response.StatusCode, assignments)
 			return MessageEventPage{}, failure
 		}
 		if media != "text/event-stream" {
@@ -184,7 +198,7 @@ func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, wait
 				if frame.id != "" {
 					return MessageEventPage{}, invalidResponse()
 				}
-				failure := c.messageWaitError([]byte(frame.data), 0)
+				failure := c.messageWaitError([]byte(frame.data), 0, assignments)
 				return MessageEventPage{}, failure
 			}
 			if frame.event != "message-events" {
@@ -196,11 +210,11 @@ func (c *Client) WaitForMessages(ctx context.Context, cursor string, limit, wait
 			}
 			sent := make([]MessageEvent, 0, len(page.Items))
 			for _, item := range page.Items {
-				if !c.validMessageEvent(item) || item.Sequence <= previous {
+				if !c.validMessageEvent(item, assignments) || item.Sequence <= previous {
 					return MessageEventPage{}, invalidResponse()
 				}
 				previous = item.Sequence
-				if item.Type == "message.sent" {
+				if item.Type == "message.sent" || assignments && (item.Type == "job.assigned" || item.Type == "job.unassigned") {
 					sent = append(sent, item)
 				}
 			}
@@ -242,13 +256,16 @@ func messageWaitConnectionFailure(message string) *Error {
 	return fail("connection_failed", message+" This bounded wait ended; no message subscription remains active.", "Reconnect could not complete within this call. Resume using the original saved cursor when the service is available, or read the bound-worker inbox; messages remain unacknowledged.", 0)
 }
 
-func (c *Client) messageWaitError(data []byte, status int) *Error {
+func (c *Client) messageWaitError(data []byte, status int, assignments bool) *Error {
 	failure, valid := c.serviceError(data, status)
 	if valid && failure.Code == "resync_required" {
 		if status == 0 {
 			failure.Status = http.StatusConflict
 		}
 		failure.Action = "Read a fresh bound-worker inbox snapshot, then continue from its event cursor; pending messages remain unacknowledged."
+		if assignments {
+			assignmentResyncHint(failure)
+		}
 	}
 	return failure
 }

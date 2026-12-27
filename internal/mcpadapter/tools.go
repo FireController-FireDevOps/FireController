@@ -63,6 +63,8 @@ type arguments struct {
 	messageWaitSeconds         int
 	cursor, worker, status, id string
 	unread, unack, attention   bool
+	assignments                bool
+	assignmentAfter            string
 	snapshot                   string
 	pullNumber                 int64
 	key                        string
@@ -332,7 +334,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 				value, err = executeProjectMapTool(ctx, service, args.projectMap)
 			case "wait_for_messages":
-				value, err = service.WaitForMessages(ctx, args.cursor, args.limit, args.messageWaitSeconds)
+				if args.assignments {
+					value, err = service.WaitForMessagesWithAssignments(ctx, args.cursor, args.limit, args.messageWaitSeconds)
+				} else {
+					value, err = service.WaitForMessages(ctx, args.cursor, args.limit, args.messageWaitSeconds)
+				}
 			case "note_create", "note_update", "note_read", "note_list", "note_history", "note_revision_read":
 				value, err = executeNoteTool(ctx, service, args.notes)
 			case "presentation_read":
@@ -488,9 +494,17 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "inbox_list":
 				value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Attention: args.attention}, args.worker)
 			case "inbox_snapshot":
-				value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack})
+				if args.assignmentAfter != "" {
+					value, err = service.InboxSnapshotWithAssignmentRecovery(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack}, args.assignmentAfter)
+				} else {
+					value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack})
+				}
 			case "inbox_events":
-				value, err = service.MessageEvents(ctx, args.cursor, args.limit, args.waitMS)
+				if args.assignments {
+					value, err = service.MessageEventsWithAssignments(ctx, args.cursor, args.limit, args.waitMS)
+				} else {
+					value, err = service.MessageEvents(ctx, args.cursor, args.limit, args.waitMS)
+				}
 			case "inbox_thread":
 				value, err = service.Conversation(ctx, args.id, options)
 			case "jobs_create":

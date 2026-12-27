@@ -12,10 +12,17 @@ func parseMessageWait(call invocation, args []string) (invocation, bool) {
 	seen := map[string]bool{}
 	for i := 0; i < len(args); i++ {
 		flag, value, assigned := strings.Cut(args[i], "=")
-		if (flag != "--cursor" && flag != "--limit" && flag != "--wait-seconds") || seen[flag] {
+		if (flag != "--cursor" && flag != "--limit" && flag != "--wait-seconds" && flag != "--include-assignments") || seen[flag] {
 			return call, false
 		}
 		seen[flag] = true
+		if flag == "--include-assignments" {
+			if assigned {
+				return call, false
+			}
+			call.assignments = true
+			continue
+		}
 		if !assigned {
 			i++
 			if i >= len(args) {
@@ -39,4 +46,8 @@ func parseMessageWait(call invocation, args []string) (invocation, bool) {
 		}
 	}
 	return call, seen["--cursor"] && client.ValidateMessageWait(call.cursor, call.limit, call.waitSeconds) == nil
+}
+
+func validAssignmentCursor(cursor string) bool {
+	return client.ValidateMessageWait(cursor, 1, 1) == nil
 }

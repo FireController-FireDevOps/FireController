@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backup"
@@ -26,6 +27,29 @@ type daemonStorageStartup struct {
 }
 
 func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjection bool, startup ...daemonStorageStartup) error {
+	// Backfill admission is a schema read and gets the same startup budget as
+	// other domain checks. There are no registered consumers in this lineage.
+	checkBackfills := func() error {
+		if len(startup) == 0 {
+			return store.CheckBackfills(ctx, nil)
+		}
+		check, cancel := context.WithTimeout(ctx, startup[0].migrationTimeout)
+		defer cancel()
+		err := store.CheckBackfills(check, nil)
+		var failure *core.Error
+		if errors.As(err, &failure) && (failure.Code == "schema_invalid" || failure.Code == "schema_unsupported") {
+			return err
+		}
+		deadline, _ := check.Deadline()
+		if errors.Is(check.Err(), context.DeadlineExceeded) || check.Err() == nil && !time.Now().Before(deadline) {
+			return core.Fail("schema_migration_timeout", "Startup backfill validation exceeded its schema deadline; investigate before restarting.", 500)
+		}
+		return err
+	}
+	// Refuse a pending marker before installing any held domain objects.
+	if err := checkBackfills(); err != nil {
+		return err
+	}
 	if err := jobs.EnsureSchema(ctx, store); err != nil {
 		return err
 	}
@@ -69,7 +93,7 @@ func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjecti
 	if err := instancehealth.EnsureSchema(ctx, store); err != nil {
 		return err
 	}
-	if len(startup) > 0 {
+	if len(startup) > 0 && startup[0].boot != nil {
 		if err := startup[0].boot.SetStage(ctx, instancehealth.BootBackups); err != nil {
 			return err
 		}
@@ -82,5 +106,7 @@ func ensureDaemonStorage(ctx context.Context, store *core.Store, installProjecti
 	if err := backup.EnsureManagedSchema(ctx, store); err != nil {
 		return err
 	}
-	return nil
+	// No online backfill consumer is registered in this schema lineage yet.
+	// Refuse unknown pending markers rather than serving incomplete data.
+	return checkBackfills()
 }
