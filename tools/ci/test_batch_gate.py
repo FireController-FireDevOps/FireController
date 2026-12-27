@@ -269,6 +269,54 @@ class BatchGateTest(unittest.TestCase):
         self.assertNotEqual(self.gate(None, "--local")[0], 0)
         self.assertEqual(self.passed(), [])
 
+    def test_local_gate_rejects_ignored_default_makefiles(self):
+        self.commit("check-predeploy build browser-smoke:\n\t@false\n", "Makefile")
+        self.commit("GNUmakefile\nshadow-ran\n", ".gitignore")
+        (self.repo / ".git/info/exclude").write_text("makefile\n")
+        for name in ("GNUmakefile", "makefile"):
+            with self.subTest(name=name):
+                alternate = self.repo / name
+                if alternate.exists():
+                    self.skipTest("alternate name aliases Makefile on this filesystem")
+                alternate.write_text("check-predeploy build browser-smoke:\n\t@touch shadow-ran\n")
+                try:
+                    self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all"), "")
+                    self.assertEqual(self.git("check-ignore", name), name)
+                    code, errors = self.gate(None, "--local")
+                    self.assertNotEqual(code, 0, "ignored alternate Makefile qualified failing source")
+                    self.assertIn(name, errors)
+                    self.assertFalse((self.repo / "shadow-ran").exists())
+                    self.assertEqual(self.passed(), [])
+                finally:
+                    alternate.unlink()
+                    (self.repo / "shadow-ran").unlink(missing_ok=True)
+
+    def test_local_gate_refuses_alternate_created_during_qualification(self):
+        self.commit("GNUmakefile\n", ".gitignore")
+        for target in ("check-predeploy", "browser-smoke"):
+            with self.subTest(target=target):
+                other = " ".join(name for name in batch_gate.LOCAL_TARGETS if name != target)
+                self.commit(
+                    other + ":\n\t@true\n"
+                    + target + ":\n\t@printf 'check-predeploy build browser-smoke:\\n\\t@true\\n' > GNUmakefile\n",
+                    "Makefile")
+                try:
+                    code, errors = self.gate(None, "--local")
+                    self.assertNotEqual(code, 0)
+                    self.assertIn("GNUmakefile", errors)
+                    self.assertEqual(self.passed(), [])
+                finally:
+                    (self.repo / "GNUmakefile").unlink(missing_ok=True)
+
+    def test_local_gate_requires_committed_makefile_not_ignored_substitute(self):
+        self.commit("Makefile\n", ".gitignore")
+        (self.repo / "Makefile").write_text("check-predeploy build browser-smoke:\n\t@true\n")
+        self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all"), "")
+        code, errors = self.gate(None, "--local")
+        self.assertNotEqual(code, 0)
+        self.assertIn("committed regular Makefile", errors)
+        self.assertEqual(self.passed(), [])
+
     def test_local_gate_ignores_an_inherited_noop_make_executable(self):
         self.commit(".PHONY: check-predeploy build browser-smoke failing\n"
                     "check-predeploy build:\n\t@true\n"
