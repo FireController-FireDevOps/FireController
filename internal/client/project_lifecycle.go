@@ -202,7 +202,7 @@ func (c *Client) setArchived(ctx context.Context, key string, archive bool) (Pro
 }
 
 func ValidateRepositoryName(repository string) error {
-	if !repositoryPattern.MatchString(repository) {
+	if !repositoryPattern.MatchString(repository) || strings.HasSuffix(repository, "/.") || strings.HasSuffix(repository, "/..") {
 		return mutationValidation()
 	}
 	return nil
@@ -212,13 +212,13 @@ func ValidateRepositoryName(repository string) error {
 // GitHub transfer or rename; the server checks it is the same repository ID.
 func (c *Client) FollowProjectRepository(ctx context.Context, key, repository string) (ProjectRepositoryReceipt, error) {
 	var v ProjectRepositoryReceipt
-	if !validMutationKey(key) || !repositoryPattern.MatchString(repository) {
+	if !validMutationKey(key) || ValidateRepositoryName(repository) != nil {
 		return v, mutationValidation()
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("repository"), key, map[string]string{"repository": repository}, http.StatusOK, &v); err != nil {
 		return v, err
 	}
-	if !repositoryPattern.MatchString(v.Repository) || !repositoryPattern.MatchString(v.PreviousRepository) ||
+	if ValidateRepositoryName(v.Repository) != nil || ValidateRepositoryName(v.PreviousRepository) != nil ||
 		(v.Outcome != "updated" && v.Outcome != "unchanged") || (v.Outcome == "unchanged") != (v.Repository == v.PreviousRepository) {
 		return ProjectRepositoryReceipt{}, unknownMutation("invalid_response", "The repository receipt was invalid; retain the key.", 200)
 	}
