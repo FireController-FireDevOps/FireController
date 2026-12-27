@@ -223,15 +223,22 @@ jobs:
         run: python3 -I tools/ci/unless-source-failed.py -- make test-race GO_TEST_SHARDS="$RACE_SHARDS" GO_TEST_SHARD="$RACE_SHARD" GO_TEST_JOBS=1 GO_TEST_LOGS="$RUNNER_TEMP/go-test-logs"
       # Timing events only, for refreshing the shard balance with go-tests.py record.
       - name: Keep test durations
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
+        env:
+          RACE_SHARD: ${{ matrix.shard }}
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/go-test-durations"
-          cat "$RUNNER_TEMP"/go-test-logs/*.json 2>/dev/null | grep '"Elapsed"' > "$RUNNER_TEMP/go-test-durations/shard-${{ matrix.shard }}.json" || true
+          target="$RUNNER_TEMP/go-test-durations/shard-$RACE_SHARD.json"
+          cat "$RUNNER_TEMP"/go-test-logs/*.json | grep '"Elapsed"' > "$target.tmp"
+          mv "$target.tmp" "$target"
+        continue-on-error: true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
+        continue-on-error: true
         with:
           name: go-test-durations-${{ matrix.shard }}-${{ needs.changes.outputs.comparison }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/go-test-durations/*
+          path: ${{ runner.temp }}/go-test-durations/shard-${{ matrix.shard }}.json
           if-no-files-found: ignore
           retention-days: 7
 

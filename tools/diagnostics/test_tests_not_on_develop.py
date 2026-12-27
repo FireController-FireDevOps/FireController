@@ -1,3 +1,4 @@
+import ast
 import os
 from pathlib import Path
 import subprocess
@@ -27,6 +28,9 @@ class TestsNotOnDevelopTest(unittest.TestCase):
     def commit(self, name, body):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix == ".py":
+            # Older tokenizers accept indentation that the parser rejects.
+            ast.parse(body, filename=name)
         path.write_text(body)
         self.git("add", name)
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", name)
@@ -49,6 +53,53 @@ class TestsNotOnDevelopTest(unittest.TestCase):
             "HEAD: 1 tests, 1 not on develop\n  upper case\n",
         )
 
+    def test_example_declarations_do_not_hide_real_additions(self):
+        self.commit("a_test.go", "/*\nfunc TestBlock() {}\n*/\nvar example = `\nfunc TestRaw() {}\n`\nfunc TestActual() {}\n")
+        self.commit("a.py", "example = r\"\"\"\ndef test_sample(): pass\n\"\"\"\ndef test_actual(): pass\n")
+        self.commit("a.test.ts", "/*\nit('comment', f)\n*/\nconst example = `\nit('literal', f)\n`;\nit('actual', f)\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("b_test.go", "func TestBlock() {}\nfunc TestRaw() {}\nfunc TestActual() {}\n")
+        self.commit("b.py", "def test_sample(): pass\ndef test_actual(): pass\n")
+        self.commit("b.test.ts", "it('comment', f)\nit('literal', f)\nit('actual', f)\n")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 5 tests, 5 not on develop\n"
+                         "  TestBlock\n  TestRaw\n  comment\n  literal\n  test_sample\n")
+
+    def test_apostrophe_in_jsx_does_not_hide_the_next_call(self):
+        self.commit("app.test.tsx", "it('first', () => { render(<div>Don't stop</div>) })\n"
+                    "it('second', f)\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 2 tests, 2 not on develop\n  first\n  second\n")
+
+    def test_jsx_text_is_neither_js_syntax_nor_a_test(self):
+        self.commit("app.test.tsx", """const identity = <T,>(x: T) => x
+it('first', () => render(<><Box label=">">{identity("}")}<b>Use ` here</b></Box></>))
+it('second', () => render(<div>Use /* here
+it('example', f)
+</div>))
+it('third', f)
+""")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n  first\n  second\n  third\n")
+
+    def test_jsx_in_modifiers_and_spaced_closing_tags(self):
+        self.commit("app.test.tsx", "it.each([<div>Use /* here</div>])('row', f)\n"
+                    "it('render', () => render(<div>Use /* here</div >))\n"
+                    "it('after', f)\n")
+        result = self.run_script("origin/main", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 3 tests, 3 not on develop\n  after\n  render\n  row\n")
+
+    def test_title_continuations_match_without_losing_literal_backslashes(self):
+        self.commit("a.test.ts", "it('a\\\nb', f)\nit('c\\\r\nd', f)\nit('e\\\\\\\nf', f)\n")
+        self.commit("a.test.ts", "it('ab', f)\nit('cd', f)\nit('e\\\\f', f)\nit('ef', f)\n")
+        result = self.run_script("HEAD^", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 1 tests, 1 not on develop\n  ef\n")
+
     def test_title_spelling_does_not_add_tests(self):
         self.commit("a.test.ts", "it('can\\'t', f)\nit('a\\x20b', f)\n")
         self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
@@ -63,6 +114,7 @@ class TestsNotOnDevelopTest(unittest.TestCase):
                     "async def test_async_added(): pass\n"
                     "class TestMethods:\n"
                     "    def test_method(self): pass\n"
+                    "class TestTabMethods:\n"
                     "\tasync def test_tab_method(self): pass\n")
         result = self.run_script("origin/main", "HEAD")
         self.assertEqual(result.returncode, 0, result.stderr)
