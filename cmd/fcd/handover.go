@@ -148,12 +148,43 @@ func (s *shutdownTimes) report() {
 
 type connectionKey struct{}
 
+// unusedConnections serializes the close decision with ConnState's synchronous
+// transition to active. Once StateActive returns, the request may start running.
+type unusedConnections struct {
+	mu    sync.Mutex
+	conns map[net.Conn]struct{}
+}
+
+func (u *unusedConnections) state(conn net.Conn, state http.ConnState) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if state == http.StateNew {
+		if u.conns == nil {
+			u.conns = make(map[net.Conn]struct{})
+		}
+		u.conns[conn] = struct{}{}
+	} else {
+		delete(u.conns, conn)
+	}
+}
+
+func (u *unusedConnections) closeUnused() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for conn := range u.conns {
+		// Keep the decision and close together: a snapshot of the map would
+		// allow StateActive to return and the handler to begin before Close.
+		_ = conn.Close()
+		delete(u.conns, conn)
+	}
+}
+
 func newHandoverServer(signalContext context.Context, handler http.Handler) *http.Server {
 	srv := newHTTPServer(signalContext, handler)
 	// Shutdown waits five seconds for a connection that never sent a request,
 	// such as a browser's spare one, which is our whole deadline. Close those a
 	// second into the stop: long enough for a request already on its way.
-	var unused sync.Map
+	var unused unusedConnections
 	// Go keeps serving a connection whose context was canceled, by a passed read
 	// deadline for example, and every later request on it starts canceled. A
 	// proxy reuses its connections, so close such a one after its response.
@@ -174,18 +205,11 @@ func newHandoverServer(signalContext context.Context, handler http.Handler) *htt
 				_ = conn.Close()
 			}
 		}
-		if state == http.StateNew {
-			unused.Store(conn, nil)
-		} else {
-			unused.Delete(conn)
-		}
+		unused.state(conn, state)
 	}
 	srv.RegisterOnShutdown(func() {
 		time.Sleep(time.Second)
-		unused.Range(func(conn, _ any) bool {
-			_ = conn.(net.Conn).Close()
-			return true
-		})
+		unused.closeUnused()
 	})
 	return srv
 }
