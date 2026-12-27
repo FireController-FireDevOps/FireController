@@ -10,7 +10,7 @@
 
 ## Reviews and publication
 
-- **Draft means not ready for review.** If a PR's reviews should stop while you work on it, put it back in draft first: adding to it, rebuilding or reworking it, or fixing a shared cause behind its findings. Ordinary fixes to findings or CI don't need it. Mark it ready once it's complete, not just when checks pass.
+- **Draft means not ready for review.** Put your PR back in draft before you add to it, split it, rebuild it or move work in or out of it, so reviews stop meanwhile. Fixing review findings or CI doesn't need it. Mark it ready once it's complete, not just when checks pass.
 - Publish coherent PRs autonomously within the authorized scope. AI workers never merge PRs or enable auto-merge. An obsolete or superseded PR may be closed after verifying its replacement preserves the intended work and recording that replacement; other closures require a clear human instruction.
 - Keep merged PRs in the controller queue as visible completed history. Review selection skips them. Remove a queue entry only when it is defunct or superseded, such as work combined into a replacement PR.
 - Keep related implementation together and aim for a coherent split around 80 changed files, leaving room for review fixes below the configured hosted ceiling. Split at a capability or dependency boundary rather than accumulating arbitrary tiny unreviewed PRs. Review validated checkpoints of a PR that is still being developed; continued local work need not wait for review completion.
