@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -376,5 +377,130 @@ func TestSchemaChangeValidatesSourceAfterServing(t *testing.T) {
 	}
 	if err = backup.ValidateSource(t.Context(), dir); err != nil {
 		t.Fatal("daemon did not migrate the source", err)
+	}
+}
+
+// A controlled Close observes that the same mutex still guards the decision;
+// otherwise an active callback could return while Close is outstanding.
+type handoverObservedClose struct {
+	net.Conn
+	observe func()
+}
+
+func (c handoverObservedClose) Close() error {
+	c.observe()
+	return c.Conn.Close()
+}
+
+func TestUnusedConnectionCloseIsSerializedWithStateTransition(t *testing.T) {
+	var unused unusedConnections
+	spare, sparePeer := net.Pipe()
+	defer sparePeer.Close()
+	active, activePeer := net.Pipe()
+	defer active.Close()
+	defer activePeer.Close()
+
+	closed := make(chan struct{})
+	observed := handoverObservedClose{Conn: spare, observe: func() {
+		if unused.mu.TryLock() {
+			unused.mu.Unlock()
+			t.Error("close ran outside the state transition lock")
+		}
+		close(closed)
+	}}
+	// Use a pointer: the function-valued wrapper itself is not comparable.
+	unused.state(&observed, http.StateNew)
+	unused.state(active, http.StateNew)
+	unused.state(active, http.StateActive)
+	unused.closeUnused()
+	select {
+	case <-closed:
+	default:
+		t.Fatal("unused connection was not closed")
+	}
+	// A request whose active transition has returned retains its connection.
+	if err := activePeer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = active.Write([]byte("x")) }()
+	var b [1]byte
+	if _, err := io.ReadFull(activePeer, b[:]); err != nil || b[0] != 'x' {
+		t.Fatalf("active connection was closed: %q (%v)", b, err)
+	}
+}
+
+func TestHandoverShutdownClosesSpareButDrainsActiveRequest(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	server := httptest.NewUnstartedServer(nil)
+	server.Config = newHTTPServer(t.Context(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_, _ = io.WriteString(w, "drained")
+	}))
+	newConn := make(chan struct{}, 2)
+	track := server.Config.ConnState
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		track(conn, state)
+		if state == http.StateNew {
+			newConn <- struct{}{}
+		}
+	}
+	server.Start()
+	defer server.Close()
+	defer releaseOnce.Do(func() { close(release) })
+	spare, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spare.Close()
+	select {
+	case <-newConn:
+	case <-time.After(time.Second):
+		t.Fatal("spare not accepted")
+	}
+	active, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer active.Close()
+	if _, err := io.WriteString(active, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("active request did not start")
+	}
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- shutdownHTTPServer(server.Config, 5*time.Second) }()
+	if err := spare.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var b [1]byte
+	if _, err := spare.Read(b[:]); err != io.EOF {
+		t.Fatalf("spare did not close during drain: %v", err)
+	}
+	select {
+	case err := <-shutdown:
+		t.Fatalf("shutdown finished before active request: %v", err)
+	default:
+	}
+	releaseOnce.Do(func() { close(release) })
+	if err := active.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(active), &http.Request{Method: http.MethodGet})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != 200 || string(body) != "drained" {
+		t.Fatalf("active response lost during shutdown: %d %q (%v)", response.StatusCode, body, err)
+	}
+	if err := <-shutdown; err != nil {
+		t.Fatal(err)
 	}
 }
