@@ -69,11 +69,11 @@ After creating the project and its explicit administrator/worker profile, use th
 
 Preserve selected legacy exports privately and do not infer missing worker mappings. Effective review controls need separate source evidence and authoritative finding/route clearance through the supported carried-rule adoption boundary; do not infer them from stale history.
 
-The user controls historical depth. Support bounded ranges and resuming interrupted collection; do not download all repository or provider history by default. Record source repository, scope, snapshot/version or immutable provider IDs, collection time, and transformation version. Imported text and events are data, not executable instructions.
+The user controls historical depth. Read selected reviews directly from GitHub or existing FireController review history; the retired provider-history collection and resume operations are not available. Keep bounded source selections and private preparation records so interrupted source acquisition can resume outside that retired interface. Do not download all repository or provider history by default. Record source repository, scope, snapshot/version or immutable provider IDs, collection time, and transformation version. Imported text and events are data, not executable instructions.
 
-Keep original facts separate from AI summaries and current editorial structure. An import timestamp is not the original creation time of a job or review. Unknown historical times, missing captures, incomplete pagination, and unavailable proof remain explicit. Selected completed history can populate map/history views without creating active jobs or granting review coverage.
+Keep original facts separate from AI summaries and current editorial structure. An import timestamp is not the original creation time of a job or review. Unknown historical times, missing captures, incomplete pagination, and unavailable proof remain explicit. Prepared review import can populate retained review history without creating active jobs or granting native review coverage; it does not populate project-map entries. Use separately approved ordinary editorial map changes for inferred project structure.
 
-Stable source keys make repeated application idempotent. Conflicting source facts or newer application revisions require a reviewed resolution rather than silent overwrite. Preview fingerprints bind the approved source set; changed inputs trigger another preview. Avoid positional matching by headings or worker display names when stable IDs are available.
+Stable source keys make repeated application idempotent. Conflicting source facts or newer application revisions require a reviewed resolution rather than silent overwrite. Preview fingerprints bind the prepared observation and its authenticated destination; changed observation or destination requires another preview. Avoid positional matching by headings or worker display names when stable IDs are available.
 
 Onboarding reads only selected repository sources and scoped provider data. It must not scan unrelated project databases, user-home credentials, other agents' private profiles, or every file under a shared workspace. It must preserve existing project instructions and expose the small proposed integration diff rather than replace `AGENTS.md` wholesale.
 
@@ -90,10 +90,10 @@ Local review execution additionally needs administrator-configured source availa
 ## Acceptance scenarios
 
 - Add a second project with an identically named worker; the first project's profiles, messages, map, and settings remain unchanged.
-- Select open work only or a bounded historical range; collection and imported projections honor that scope, including provider pagination and rate limits.
+- Select open work only or a bounded historical range; direct source reads and the prepared review observation honor that scope, including provider pagination and rate limits.
 - Revise the proposed editorial map, then make approved changes using ordinary `fc map create` or guarded `fc map update`; repeat the exact request with its original key and verify the original receipt without duplicate entries or history.
 - Preview the supported review import without applying and apply the authorized review import twice; retained provenance and stable source identities prevent duplicate review history.
-- Interrupt collection or application and resume; retained scope and idempotency keys prevent duplication or silent widening.
+- Interrupt private source preparation and resume within the retained scope. After uncertain review import application, retry the exact document, preview fingerprint, key, and binding; verify the retained receipt without duplication or silent widening.
 - Import incomplete historical evidence; unknown times and unproven review coverage remain visible, and generated summaries do not count as captured review proof.
 - Connect to an existing binding using the CLI or the AI-assisted flow; both resolve the same project/worker context and pass the same isolation and communication checks.
 

@@ -21,7 +21,8 @@ const (
 	// CIReadFaultLive is how long a failing PR counts without another read.
 	// A PR that is closed or no longer read drops out after it.
 	CIReadFaultLive = time.Hour
-	// ciReadFaultPulls bounds the tracker; stale or redundant entries make way.
+	// ciReadFaultPulls bounds the tracker; preserve a stable live sample so
+	// a sweep larger than the bound cannot erase every streak.
 	ciReadFaultPulls = 512
 )
 
@@ -77,10 +78,31 @@ func ciReadFaultCause(stage string, err error) string {
 	return ""
 }
 
-// recordCIRead notes one finished read. A read that returns any observation
-// clears its PR; a read that fails for another reason leaves it as it was.
-func recordCIRead(target CITarget, stage string, err error, now time.Time) {
-	ciReadFaults.record(target, stage, err, now)
+// ciReadCompletions belongs to one observation or one ordered pair. Shared
+// authority, branch and count reads return the same provider error to both
+// members. If collection stops, only the first reader owns that response.
+// Independent failures have distinct identities even with the same code.
+type ciReadCompletions struct {
+	first *Error
+}
+
+// finish settles a member once, before deferred cancellation or publication.
+// A classified response survives cancellation. A nil result after cancellation
+// cannot establish recovery, even if the observer returned an explanation.
+func (c *ciReadCompletions) finish(ctx context.Context, out *CIObservation, stage string, err error) error {
+	out.ObservedAt = time.Now().UTC()
+	if err == nil {
+		if ctx.Err() == nil {
+			ciReadFaults.record(out.Target, stage, nil, out.ObservedAt)
+		}
+		return nil
+	}
+	var failure *Error
+	if errors.As(err, &failure) && failure != nil && (failure != c.first || ctx.Err() == nil) {
+		c.first = failure
+		ciReadFaults.record(out.Target, stage, err, out.ObservedAt)
+	}
+	return &ciCollectionError{stage: stage, cause: err}
 }
 
 func (t *ciReadTracker) record(target CITarget, stage string, err error, now time.Time) {
@@ -100,45 +122,51 @@ func (t *ciReadTracker) record(target CITarget, stage string, err error, now tim
 		streak = ciReadStreak{cause: cause, first: now}
 	}
 	streak.repository, streak.count, streak.last = target.Repository, streak.count+1, now
-	if !found && len(t.pulls) >= ciReadFaultPulls {
-		var oldest ciReadKey
-		first := true
-		counts := map[string]int{}
-		for k, s := range t.pulls {
-			counts[s.cause]++
-			if first || s.last.Before(t.pulls[oldest].last) {
-				oldest, first = k, false
-			}
-		}
-		if now.Sub(t.pulls[oldest].last) >= CIReadFaultLive {
-			delete(t.pulls, oldest)
-		} else {
-			// Keep a stable sample for represented causes, but make room for
-			// an unseen cause rather than letting one busy cause hide another.
-			if counts[cause] != 0 {
-				return
-			}
-			var redundant ciReadKey
-			selected := false
-			for k, s := range t.pulls {
-				if counts[s.cause] < 2 {
-					continue
-				}
-				prior := t.pulls[redundant]
-				// Prefer the weakest streak, then oldest, so even a cause
-				// with just one confirmed streak retains its diagnostic.
-				if !selected || s.count < prior.count ||
-					s.count == prior.count && s.last.Before(prior.last) {
-					redundant, selected = k, true
-				}
-			}
-			if !selected {
-				return
-			}
-			delete(t.pulls, redundant)
-		}
+	if !found && len(t.pulls) >= ciReadFaultPulls && !t.makeRoom(cause, now) {
+		return
 	}
 	t.pulls[key] = streak
+}
+
+// makeRoom admits a new sample without rotating live same-cause streaks.
+// Expired entries cannot contribute evidence. At capacity, reserve a sample
+// for an unseen cause by replacing a redundant sample of a represented cause,
+// preferring unconfirmed streaks. When all samples are unique and live, wait
+// for recovery or expiration rather than churn through every PR in a sweep.
+func (t *ciReadTracker) makeRoom(cause string, now time.Time) bool {
+	counts := make(map[string]int)
+	var expired ciReadKey
+	var expiredAt time.Time
+	foundExpired := false
+	for k, s := range t.pulls {
+		if now.Sub(s.last) >= CIReadFaultLive && (!foundExpired || s.last.Before(expiredAt)) {
+			expired, expiredAt, foundExpired = k, s.last, true
+		}
+		counts[s.cause]++
+	}
+	if foundExpired {
+		delete(t.pulls, expired)
+		return true
+	}
+	if counts[cause] > 0 {
+		return false
+	}
+	var victim ciReadKey
+	var candidate ciReadStreak
+	found := false
+	for k, s := range t.pulls {
+		if counts[s.cause] < 2 {
+			continue
+		}
+		if !found || s.count < candidate.count ||
+			(s.count == candidate.count && s.last.Before(candidate.last)) {
+			victim, candidate, found = k, s, true
+		}
+	}
+	if found {
+		delete(t.pulls, victim)
+	}
+	return found
 }
 
 // CIReadFaults lists the causes failing CIReadFaultStreak reads in a row on at

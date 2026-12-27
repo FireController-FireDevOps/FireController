@@ -45,6 +45,14 @@ CANCEL_GRACE_SECONDS = 2
 CHILD_POLL_SECONDS = 0.05
 
 
+def cancellation_signals():
+    # Preserve nohup and inherited ignored hangups. Windows has no SIGHUP.
+    signals = (signal.SIGINT, signal.SIGTERM)
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
+        signals += (signal.SIGHUP,)
+    return signals
+
+
 def lock_path():
     configured = os.environ.get(ENV_PATH, "").strip()
     if configured:
@@ -152,8 +160,8 @@ def _watch_runner(read_fd, command):
         try:
             # Establish dispositions before the detached watcher can race with
             # holder cleanup or the launcher can execute the external runner.
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            for signum in cancellation_signals():
+                signal.signal(signum, signal.SIG_IGN)
             if os.fork() != 0:
                 os._exit(0)
             # Do not keep either runner stdio or the Popen error pipe open.
@@ -184,7 +192,7 @@ def _runner_turn(path):
         yield None
         return
     holder_pid = os.getpid()
-    signals = (signal.SIGINT, signal.SIGTERM)
+    signals = cancellation_signals()
     handlers = {signum: signal.getsignal(signum) for signum in signals}
     phase = "starting"
     interrupted = None
@@ -456,6 +464,12 @@ def _signal_owned_group(child, signum, *, leader_exited=False):
             raise
 
 
+def _reap_owned(child):
+    """Finish a normally exited leader's group while its PID is still ours."""
+    _signal_owned_group(child, signal.SIGKILL, leader_exited=True)
+    return child.wait()
+
+
 def _stop_owned(child, signum):
     _signal_owned_group(child, signum)
     # The leader may finish before the rest of its workload. Keep its PID
@@ -526,7 +540,7 @@ def _run_owned(command, pass_fds=(), *, env=None):
         if interrupted is None:
             interrupted = signum
 
-    signals = (signal.SIGINT, signal.SIGTERM)
+    signals = cancellation_signals()
     handlers = {signum: signal.getsignal(signum) for signum in signals}
     try:
         for signum in signals:
@@ -546,7 +560,7 @@ def _run_owned(command, pass_fds=(), *, env=None):
             _stop_owned(child, interrupted or signal.SIGTERM)
             raise
         if interrupted is None:
-            return child.wait()
+            return _reap_owned(child)
         _stop_owned(child, interrupted)
         return 128 + interrupted
     finally:

@@ -158,8 +158,8 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 				return false
 			}
 		} else {
-			first, firstOK := activityTime(item.FirstAt)
-			last, lastOK := activityTime(item.LastAt)
+			first, firstOK := fleetWakeEventTime(item.FirstAt)
+			last, lastOK := fleetWakeEventTime(item.LastAt)
 			if item.Count < 1 || !firstOK || !lastOK || first.Before(since) || last.After(until) || first.After(last) {
 				return false
 			}
@@ -206,6 +206,13 @@ func validFleetWakeReport(v FleetWakeReport, o FleetWakeReportOptions) bool {
 		}
 	}
 	return true
+}
+
+// Event producers use both RFC3339Nano and the fixed nine-digit UTC receipt
+// timestamp. Accept those exact stored forms without rewriting the evidence.
+func fleetWakeEventTime(value string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, value)
+	return at, err == nil && (value == at.UTC().Format(time.RFC3339Nano) || value == at.UTC().Format("2006-01-02T15:04:05.000000000Z"))
 }
 
 func validFleetWakeRelated(kind, id string) bool {
