@@ -79,7 +79,7 @@ class RecordScopeTests(unittest.TestCase):
         package = P + "internal/big"
         record = {package: {"seconds":35.0,"tests":{"TestSlow":20.0,"TestA":5.0,"TestB":5.0,"TestC":5.0}}}
         declared = lambda p: {"TestSlow", "TestA", "TestB", "TestC", "TestAdded"}
-        inventory = {package: declared(package)}
+        inventory = {package: {name: {"big_test.go"} for name in declared(package)}}
         packages, adjusted, skips, extra = GO.predeploy_split(
             [package], record, [package], 10.0, True, inventory, inventory)
         units = GO.units_for(packages, adjusted, 4, declared, package_skip=skips)
