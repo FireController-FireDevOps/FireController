@@ -413,6 +413,17 @@ with machine_lock.held("direct"):
         self.assertEqual(proc.returncode, 75, err)
         self.assertNotIn(b"must not enter", out)
 
+    def test_runner_status_on_stderr_preserves_readiness(self):
+        runner = Path(self.dir.name) / "runner"
+        runner.write_text('#!/bin/sh\necho "Waiting for turn" >&2\nexec "$@"\n')
+        runner.chmod(0o755)
+        self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])
+        proc = self.run_tool("run", "--", sys.executable, "-c", "print('entered')")
+        out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(out, b"entered\n")
+        self.assertIn(b"Waiting for turn", err)
+
     def test_runner_bad_stdout_cannot_hold_stdin_open(self):
         runner = Path(self.dir.name) / "runner"
         self.env["HEAVY_JOB_RUNNER"] = shlex.join([str(runner)])

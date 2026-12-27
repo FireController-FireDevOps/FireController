@@ -188,6 +188,16 @@ class BatchGateTest(unittest.TestCase):
         self.env["GO_TEST_PACKAGES"] = "./internal/core"
         self.assertEqual(self.gate(None, "--local")[0], 0)
 
+    def test_local_receipt_uses_committed_race_scope_and_deadline(self):
+        self.env.update(RACE_BASE="HEAD", PREDEPLOY_SLOW_SECONDS="0", GO_TEST_TIMEOUT="12h",
+                        GO_TEST_RUN="TestOne", GO_TEST_SHARDS="5", GO_TEST_SHARD="1")
+        recipe = ('check-predeploy build browser-smoke:\n'
+                  '\t@test -z "$$RACE_BASE$$PREDEPLOY_SLOW_SECONDS$$GO_TEST_TIMEOUT"\n'
+                  '\t@test -z "$$GO_TEST_RUN$$GO_TEST_SHARDS$$GO_TEST_SHARD"\n')
+        head = self.commit(recipe, "Makefile")
+        self.assertEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [head])
+
     def test_local_receipt_ignores_go_test_filters(self):
         self.commit('check-predeploy build browser-smoke:\n\t@test -z "$$GOFLAGS" && test "$$GOENV" = off\n', "Makefile")
         defaults = self.repo.parent / "goenv"

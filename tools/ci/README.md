@@ -8,7 +8,7 @@ The current weights come from the twelve successful race jobs in [main CI run 49
 
 `development-checks.py` (the `changes` job) compares a candidate against the exact source of a successful CI run: for a push, the latest successful push run on the same branch; for a pull request, its base commit, only when a push run already succeeded for exactly that commit. Documentation-only changes (added or modified Markdown at the root or under `docs/`, plus the PR and issue templates) skip race, packaged qualification and native smoke; source/browser and documentation checks still run and `validate` accepts only those three skipped families. Markdown that code embeds or reads (`CODE_READ_DOCS`; a repository scan in `test_development_checks.py` flags relative reads, joins, embeds and `docs` folder listings that are missing from it), anything under `skills/`, any deletion or rename, and missing or unavailable comparisons prevent the docs-only shortcut.
 
-The local batch gate starts each top-level Make target without inherited Make options, extra makefiles or a narrower `GO_TEST_PACKAGES` selection. For a hosted rerun, the gate can carry earlier successful jobs forward only when the history accounts for every attempt. The current attempt must pass `validate`.
+The local batch gate starts each top-level Make target without inherited Make options or extra makefiles. The checked-out Makefile sets the race base, slow-test threshold, package and test selection, shards and test timeout. Local worker and scratch-space settings still apply. For a hosted rerun, the gate can carry earlier successful jobs forward only when the history accounts for every attempt. The current attempt must pass `validate`.
 
 ## Go race scope
 
@@ -47,6 +47,8 @@ When GitHub cancels a native smoke job because no hosted runner was available, t
 ## Machine lock
 
 Concurrent local verification runs can starve deadline-bound tests. The heavy local entry points, including `make check`, `make check-predeploy`, Go test runner invocations other than `changed`, runtime budgets and packaged smoke, take the user-wide `${XDG_CACHE_HOME:-~/.cache}/firecontroller/heavy-work.lock` before its normal checks. It waits without changing test timeouts. Run `python3 tools/ci/machine_lock.py status` to see the owner. Nested steps under the verified holder reuse the lock. The kernel releases it on exit. Hosted CI and direct focused `go test` calls retain their normal scheduling. An optional `HEAVY_JOB_RUNNER` command can coordinate with other projects on this machine; it runs before the existing machine lock and is not a replacement for it. No command is configured by this repository.
+
+A `HEAVY_JOB_RUNNER` wrapper must pass the child’s stdin and stdout through unchanged and write its own messages to stderr. The lock holder waits for the child’s exact `ready` line on stdout. Extra output before that line fails admission.
 
 `make test-changed` calls Go directly without the machine lock or process-group supervision. Schedule it separately from heavy checks.
 
