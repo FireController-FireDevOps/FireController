@@ -392,3 +392,19 @@ func TestCompressJSONUntypedConditionalRangeRetainsVary(t *testing.T) {
 		}
 	}
 }
+
+func TestAcceptsBrotliExplicitQualityAcrossFields(t *testing.T) {
+	for _, tc := range []struct {
+		fields []string
+		want   bool
+	}{
+		{[]string{"gzip", "br;q=1", "identity;q=0.8"}, true},
+		{[]string{"*;q=1", "br;q=0"}, false},
+		{[]string{"*;q=1", "identity;q=0"}, false},
+		{[]string{"br;q=0.2", "identity;q=0"}, true},
+	} {
+		if got := AcceptsBrotli(tc.fields); got != tc.want {
+			t.Errorf("AcceptsBrotli(%v) = %v; want %v", tc.fields, got, tc.want)
+		}
+	}
+}
