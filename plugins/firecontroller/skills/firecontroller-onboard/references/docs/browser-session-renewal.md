@@ -6,7 +6,7 @@ Rolling renewal replaces the fixed daily logout. The API, browser activity owner
 
 ## Selected behavior
 
-A valid private browser connection can renew its existing session for another 24 hours without asking for the original API credential. A visit, returning to a visible page, or explicit keyboard/pointer use counts as activity. A new connection already issues a fresh cookie. The client renews on a successful resume and at most once per five minutes while such activity continues. Quiet SSE traffic, keepalives, background invalidations, timers alone and a hidden tab do not renew it. A visit within the valid window can extend access if the server renews the session. A transient failure does not extend access on its own: a later eligible activity can try again while the session is valid, but once the session expires, login is required. The small renewal throttle means the idle boundary is approximately 24 hours since last use.
+A valid private browser connection can renew its existing session for up to another 24 hours without asking for the original API credential. The server caps every renewal at 90 days from sign-in. Switching projects or opening a tab carries the original deadline forward. A visit, returning to a visible page, or explicit keyboard/pointer use counts as activity. A new connection already issues a fresh cookie. The client renews on a successful resume and at most once per five minutes while such activity continues. Quiet SSE traffic, keepalives, background invalidations, timers alone and a hidden tab do not renew it. A visit within the valid window can extend access if the server renews the session. A transient failure does not extend access on its own: a later eligible activity can try again while the session is valid, but once the session expires, login is required. The small renewal throttle means the idle boundary is approximately 24 hours since last use.
 
 `POST /api/v1/projects/{project_id}/browser-session/renew` takes exactly `{}` and the existing selector/cookie/instance binding. It requires an exact same-origin Origin, including rejecting a missing Origin, and current read authorization. It returns the existing six identity/capability fields and replaces only that session's cookie. It does not accept a bearer credential, change the selector, create another session, grant a new permission, write a domain record/receipt/event or contact a provider. Private browser metadata retains the returned expiry only after a validated successful response.
 
@@ -14,9 +14,33 @@ The browser validates expiry hints as canonical finite UTC timestamps but does n
 
 Restoration does not depend exclusively on tab storage. After verification, a bounded durable public-metadata record can restore a matching project selector when the browser recreates a tab without its `sessionStorage`; the [browser guide](browser-guide.md#connect-and-navigate) owns its exact selection and deletion behavior. The existing cookie remains the authority, and renewal still requires its current server validation. A recreated tab therefore does not need a new API credential solely because its metadata was lost.
 
-The renewed encrypted cookie retains the original write and administrator allowances; effective flags still intersect current grants. Cookie security and host binding remain unchanged. Revocation, project changes, mismatched instance/selector, tampering and expiry deny renewal. A later credential promotion cannot broaden the original session. Current authorization is checked again at renewal. Logout expires the selected cookie as before.
+The renewed encrypted cookie retains the original write and administrator allowances; effective flags still intersect current grants. Cookie security and host binding remain unchanged. Revocation, project changes, mismatched instance/selector, tampering and expiry deny renewal. A later credential promotion cannot broaden the original session. Current authorization is checked again at renewal. Only explicit **Sign out** revokes the browser's sign-ins. Cancelling a connection still clears only the selected cookie.
 
 Renewal uses one bounded finite request, with no overlapping renewals, automatic retry loop or credential persistence. A transient failure preserves the connection and may be tried again on a later activity. A dispatched renewal can set the cookie even when its response body is lost: stored expiry is an informational hint, and explicit resume validates the cookie through the current-session GET before saving the returned expiry. Hint timestamps cannot grant access; an actually expired or revoked cookie still requires login. Terminal authorization/instance failures end access normally; unresolved browser actions stay in the tab for an exact retry after reconnecting ([explicit changes](browser-guide.md#explicit-changes-and-uncertain-results)). Late results from a disconnected/replaced session cannot update its successor's metadata. Successful renewal, or an uncertain dispatched result, retires only the old private message/project transports. Retired responses cannot report terminal expiry against their successor. New transports authorize the current cookie and preserve processed replay cursors; intentional replacement reopens immediately without a disconnected status or retry delay, including when the previous open request is still pending. Real idle/deadline failures retain normal backoff, and owner cancellation ends the watch. Renewal does not reread unrelated archives or acknowledge messages.
+
+### Server-side sign-out and upgrades
+
+Each new sign-in gets a random family ID inside the encrypted cookie. Renewal, project switching and adoption keep that ID. A reused project session keeps its own ID and deadline. Authorization checks the family alongside the credential, including when a stream rechecks access. Sign-in and renewal need no database writes.
+
+Sign out records the families of all validly signed cookies this browser presents to this instance in one transaction before clearing them. A late renewal or project switch cannot make those families usable again. The table stores only family IDs and their absolute deadlines. Sign out prunes expired entries. A separate browser using the same credential keeps its own sign-in. The server cannot identify a family for which the browser sends no cookie.
+
+The upgrade step raises the `oauth` domain to 2: it adds the `browser_revocations` table and records the time as `browser_cutover`. For the next 24 hours, a cookie from before the upgrade still works within its signed lifetime, so nobody is signed out by the upgrade. Its credential and selector determine one family across its old renewals, and its 90 days start at the upgrade. A new database has no such time and accepts no older cookies.
+
+**Going back to release 39 or older** requires a compatible database. The older release refuses to start with this schema. Keep the service offline and take a backup before going back.
+
+Restoring the snapshot from before deployment loses all later changes, including sign-outs. The [managed restore](backups.md#inactive-restore) issues a new signing identity and revokes restored credentials, so old cookies cannot work. Restoring a database with its original identity and key can make signed-out cookies work again. In that case, keep access closed until the affected credentials have been revoked or the missing revocations recovered on a compatible release.
+
+To undo only this migration while keeping later work, use the following transaction on an offline copy after checking that the remaining schema matches the older release.
+
+```sql
+BEGIN IMMEDIATE;
+DROP TABLE browser_revocations;
+DELETE FROM metadata WHERE key='browser_cutover';
+UPDATE metadata SET value='1' WHERE key='schema:oauth';
+COMMIT;
+```
+
+The older release rejects new cookies, so anyone using one must sign in again. It ignores revocations and Sign out clears only the browser’s cookies. A saved copy of a pre-upgrade cookie can work again within its original 24 hours, even after Sign out. The old release can renew it. Revoke affected credentials before reopening access if any copies could remain. Upgrading again sets a new cutover time and refuses sessions issued by the previous upgrade.
 
 ## Proof boundary
 

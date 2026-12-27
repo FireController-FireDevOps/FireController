@@ -43,7 +43,7 @@ Each machine has its own installation, choice and state, so repeat this on each 
    ~/.local/bin/fctl --profile NAME clients auto-update on
    ```
 
-3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/ad18752aef0f198c3b3dde1cafd0815af217dddc/tools/wake/README.md) then updates with the rest.
+3. Point launchers and MCP hosts at `~/.local/lib/firecontroller/current/bin/`. To wake chats on a Linux or WSL machine, also run `sh ~/.local/lib/firecontroller/current/tools/wake/install.sh`; the [wake helper](https://github.com/FireController-FireDevOps/FireController/blob/2b36ab228b538e034d62dd9a658de38dbbba9784/tools/wake/README.md) then updates with the rest.
 
 Automatic updates are off until a machine's user switches them on. Switching them on lets the followed service replace these programs, so follow only a service you trust. `fctl clients auto-update off` stops them.
 
@@ -74,6 +74,12 @@ The new helper stays on trial until it has run for two minutes and connected to 
 An unreachable service does not count as a failure; the next check tries again. A release that fails its checks is tried three times. The machine then opens one `controller_fault` [health issue](instance-health.md) naming the machine, the revision and the reason, and waits for another release or a manual `fctl clients update`. The next successful update resolves the issue.
 
 To go back to one release, switch automatic updates off and install its bundle with `fctl clients update --bundle FILE --sha256 HEX --source REVISION`.
+
+### Helper recovery
+
+If the wake helper's trial file is damaged or its installed revision cannot be read during a trial, wakes can continue. Automatic updates leave the previous helper in place. Run `fctl clients update` on the affected machine. It verifies the offered release and starts a fresh trial, even for the same revision. It preserves `wake/fc-wake.previous` for rollback.
+
+If there is no usable previous helper, reinstall one from a release you know works. On Linux or WSL, turn off automatic updates and wait for any current update to finish. Stop `fc-wake.service` with `systemctl --user stop fc-wake.service`. Move the damaged `wake/fc-wake.trial` file aside if present. Run `sh ~/.local/lib/firecontroller/<revision>/tools/wake/install.sh` for the known working release. Check that the service is running and connected before turning automatic updates back on.
 
 ## What is trusted
 
