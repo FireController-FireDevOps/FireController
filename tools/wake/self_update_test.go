@@ -128,10 +128,10 @@ func TestHelperRetriesFailedConfirmation(t *testing.T) {
 	}
 	attempts := make(chan string, 8)
 	calls := 0
-	u := &selfUpdate{managed: true, executable: path, started: started, revision: "trial", look: time.Millisecond,
-		confirm: func(_ context.Context, revision string) error {
+	u := &selfUpdate{managed: true, executable: path, started: started, revision: "trial", trialID: "fixture-trial", look: time.Millisecond,
+		confirm: func(_ context.Context, revision, trialID string) error {
 			calls++
-			attempts <- revision
+			attempts <- revision + "/" + trialID
 			if calls == 1 {
 				return os.ErrPermission
 			}
@@ -147,7 +147,7 @@ func TestHelperRetriesFailedConfirmation(t *testing.T) {
 	for attempt := 0; attempt < 2; attempt++ {
 		select {
 		case revision := <-attempts:
-			if revision != u.revision {
+			if revision != u.revision+"/"+u.trialID {
 				t.Fatal(revision)
 			}
 		case <-time.After(time.Second):
@@ -244,7 +244,7 @@ func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
 	defer cancel()
 	confirmed, executed := false, false
 	u := &selfUpdate{managed: true, executable: path, look: time.Millisecond, settle: -time.Second,
-		confirm: func(context.Context, string) error {
+		confirm: func(context.Context, string, string) error {
 			confirmed = true
 			cancel()
 			return nil
@@ -347,9 +347,9 @@ func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
 				executed := false
 				u := &selfUpdate{installation: installation, managed: true, executable: path,
 					look: time.Millisecond, settle: -time.Second, revision: "trial",
-					confirm: func(ctx context.Context, revision string) error {
+					confirm: func(ctx context.Context, revision, trialID string) error {
 						entered <- struct{}{}
-						return installation.ConfirmHelper(ctx, revision)
+						return installation.ConfirmHelper(ctx, revision, trialID)
 					},
 					execute: func(string, []string, []string) error {
 						executed = true
@@ -360,7 +360,7 @@ func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
 					if confirm {
 						u.run(ctx)
 					} else {
-						u.start(ctx)
+						u.start(ctx, wakeHelperKey("instance", "project", "host"))
 					}
 				}()
 				if confirm {

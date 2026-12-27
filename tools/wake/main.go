@@ -92,21 +92,26 @@ func wakeStateBase() (string, error) {
 func run(file, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// Only the live helper counts a start (never --verify); do so before
-	// configuration or connection failures can stop a trial installation.
+	// Capture the running image before reading configuration. Count a live
+	// start (never --verify) against the stable local project binding before
+	// a configuration or connection failure can stop the trial.
 	updates := newSelfUpdate()
-	updates.start(ctx)
+	host, hostErr := os.Hostname()
+	host = strings.ToLower(host)
+	cfg, configErr := profile.LoadBinding(file, name)
+	key := wakeHelperKey(cfg.Context.InstanceID, cfg.Context.ProjectID, host)
+	if hostErr != nil || configErr != nil {
+		key = unboundWakeHelperKey(file, name, host)
+	}
+	updates.start(ctx, key)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		return err
+	if hostErr != nil {
+		return hostErr
 	}
-	host = strings.ToLower(host)
-	cfg, err := profile.LoadBinding(file, name)
-	if err != nil {
-		return err
+	if configErr != nil {
+		return configErr
 	}
 	bind, cancel := context.WithTimeout(ctx, 15*time.Second)
 	fc, err := client.New(bind, cfg)
@@ -130,8 +135,7 @@ func run(file, name string) error {
 	}
 	// One consumer per instance/project/host regardless of which manager profile
 	// was used. A changed bearer gets a fresh head if its signed cursor is refused.
-	key := sha256.Sum256([]byte(id.InstanceID + "\x00" + id.ProjectID + "\x00" + host))
-	path := filepath.Join(dir, fmt.Sprintf("%x.json", key))
+	path := filepath.Join(dir, wakeHelperKey(id.InstanceID, id.ProjectID, host)+".json")
 	closeLock, e := lockState(path + ".lock")
 	if e != nil {
 		return e
@@ -146,4 +150,20 @@ func run(file, name string) error {
 	}
 	go updates.run(ctx)
 	return follow(ctx, fc, host, path, &state, codexQueueWake)
+}
+
+// Use the same stable identity for startup trial counts and the consumer lock.
+// Manager profile/worker/credential changes do not create another consumer.
+func wakeHelperKey(instance, project, host string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(instance+"\x00"+project+"\x00"+host)))
+}
+
+// When the local binding itself is unreadable there is no project identity to
+// trust. Keep failures scoped to a stable launcher selection rather than the
+// whole installation; no profile path or name is written to the trial journal.
+func unboundWakeHelperKey(file, name, host string) string {
+	if absolute, err := filepath.Abs(file); err == nil {
+		file = absolute
+	}
+	return wakeHelperKey("unbound\x00"+filepath.Clean(file), name, host)
 }

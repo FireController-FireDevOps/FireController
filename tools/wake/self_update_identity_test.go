@@ -52,3 +52,21 @@ func TestInstalledHelperRevisionFallbackDoesNotCreditUnknownOrDifferentImage(t *
 		t.Fatal("unknown baseline suppressed a fresh replacement attempt")
 	}
 }
+
+func TestWakeTrialKeysFollowStableProjectConsumer(t *testing.T) {
+	host := "fixture-host"
+	key := wakeHelperKey("instance", "project", host)
+	for _, other := range []string{
+		wakeHelperKey("other-instance", "project", host),
+		wakeHelperKey("instance", "other-project", host),
+		wakeHelperKey("instance", "project", "other-host"),
+		unboundWakeHelperKey("profiles.json", "project", host),
+	} {
+		if key == other {
+			t.Fatal("different stable helpers shared a trial key")
+		}
+	}
+	if key != wakeHelperKey("instance", "project", host) || len(key) != 64 {
+		t.Fatal("stable consumer key changed")
+	}
+}

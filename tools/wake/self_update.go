@@ -44,7 +44,8 @@ type selfUpdate struct {
 	attempted    *os.File // pins a failed executable inode against reuse
 	retryAt      time.Time
 	execute      func(string, []string, []string) error
-	confirm      func(context.Context, string) error
+	confirm      func(context.Context, string, string) error
+	trialID      string
 	look         time.Duration
 	settle       time.Duration
 }
@@ -109,11 +110,12 @@ func installedHelperBaseline(path, revision string) (os.FileInfo, error) {
 
 // start counts this start against a new helper's trial and, when it kept
 // stopping, continues as the previous helper.
-func (u *selfUpdate) start(ctx context.Context) {
+func (u *selfUpdate) start(ctx context.Context, key string) {
 	if !u.managed {
 		return
 	}
-	restored, err := u.installation.StartHelper(ctx, u.revision)
+	restored, trialID, err := u.installation.StartHelper(ctx, u.revision, key, u.started)
+	u.trialID = trialID
 	if err != nil {
 		log.Printf("client update: %v", err)
 	}
@@ -138,7 +140,7 @@ func (u *selfUpdate) run(ctx context.Context) {
 		case <-time.After(u.look):
 		}
 		if !confirmed && time.Now().After(settled) && reached.Load() {
-			if err := u.confirm(ctx, u.revision); err != nil {
+			if err := u.confirm(ctx, u.revision, u.trialID); err != nil {
 				log.Printf("client update: %v", err)
 			} else {
 				confirmed = true

@@ -11,9 +11,11 @@ import (
 
 func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 	for name, malformed := range map[string][]byte{
-		"truncated":        []byte(`{"revision":`),
-		"missing_revision": []byte(`{"starts":1}`),
-		"trailing":         []byte(`{"revision":"` + revisionB + `","starts":1} garbage`),
+		"truncated":          []byte(`{"revision":`),
+		"missing_revision":   []byte(`{"starts":1}`),
+		"trailing":           []byte(`{"revision":"` + revisionB + `","starts":1} garbage`),
+		"invalid_helper_key": []byte(`{"revision":"` + revisionB + `","id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ","starts":1,"starts_by_helper":{"bad":1}}`),
+		"invalid_helper_max": []byte(`{"revision":"` + revisionB + `","id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ","starts":2,"starts_by_helper":{"` + fixtureHelperKey + `":1}}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			i := Installation{Root: t.TempDir()}
@@ -31,10 +33,10 @@ func TestMalformedHelperTrialCannotOverwriteSettledRollback(t *testing.T) {
 			}
 			// Startup can report the error and continue running; it must not
 			// remove the evidence that B might still be unproven.
-			if restored, err := i.StartHelper(t.Context(), revisionB); restored || err == nil {
+			if restored, err := startFixtureHelper(t.Context(), i, revisionB); restored || err == nil {
 				t.Fatal(restored, err)
 			}
-			if err := i.ConfirmHelper(t.Context(), revisionB); err == nil {
+			if err := i.ConfirmHelper(t.Context(), revisionB, ""); err == nil {
 				t.Fatal("confirmed malformed trial")
 			}
 			if _, err := i.installHelper(release, revisionC, false); err == nil {

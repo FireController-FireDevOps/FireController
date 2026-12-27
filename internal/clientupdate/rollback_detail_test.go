@@ -26,7 +26,7 @@ func TestHelperFailedRenameReusesRollbackGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if restored, err := i.startHelper(t.Context(), revisionB, func(_, _ string) error {
+		if restored, err := startFixtureHelperWithRename(t.Context(), i, revisionB, func(_, _ string) error {
 			return os.ErrPermission
 		}); restored || !errors.Is(err, os.ErrPermission) {
 			t.Fatal(restored, err)
@@ -39,7 +39,7 @@ func TestHelperFailedRenameReusesRollbackGeneration(t *testing.T) {
 			t.Fatal("retry changed or lost the exact failed trial", got, got.Failure)
 		}
 	}
-	if restored, err := i.StartHelper(t.Context(), revisionB); err != nil || !restored || i.HelperRevision() != revisionA {
+	if restored, err := startFixtureHelper(t.Context(), i, revisionB); err != nil || !restored || i.HelperRevision() != revisionA {
 		t.Fatal(restored, err, i.HelperRevision())
 	}
 	if got := i.readState(); got.Rollbacks != 1 {
@@ -57,7 +57,7 @@ func TestHelperFailedRenameReusesRollbackGeneration(t *testing.T) {
 		t.Fatal(installed, err)
 	}
 	for start := 1; start <= helperStarts+1; start++ {
-		restored, err := i.StartHelper(t.Context(), revisionB)
+		restored, err := startFixtureHelper(t.Context(), i, revisionB)
 		if err != nil || restored != (start > helperStarts) {
 			t.Fatal(start, restored, err)
 		}

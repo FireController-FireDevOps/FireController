@@ -88,7 +88,7 @@ func TestHealthReportLostResolutionReplyDoesNotSuppressNewHelperFailure(t *testi
 		t.Fatal("sent resolution key is not durable")
 	}
 	for start := 1; start <= helperStarts+1; start++ {
-		restored, err := f.StartHelper(t.Context(), revisionC)
+		restored, err := startFixtureHelper(t.Context(), f.Installation, revisionC)
 		if err != nil || restored != (start > helperStarts) {
 			t.Fatal(start, restored, err)
 		}
