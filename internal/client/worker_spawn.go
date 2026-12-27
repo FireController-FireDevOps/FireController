@@ -151,10 +151,32 @@ func (c *Client) RegisterWorkerLaunchWake(ctx context.Context, id, key string, r
 		req.ExpectedJobRevision != expected.Revision || (kind != "codex" && kind != "claude") {
 		return out, mutationValidation()
 	}
-	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "register-wake"), key, req, http.StatusOK, &out); err != nil {
+	// Omitted generation is a legacy server or a retained historical receipt.
+	// A present field must be strictly positive; null is rejected by decodeResponse.
+	var wire struct {
+		ClaimGeneration *int64 `json:"claim_generation,omitempty"`
+		WorkerID        string `json:"worker_id"`
+		Revision        int64  `json:"revision"`
+		Kind            string `json:"kind,omitempty"`
+		Host            string `json:"host,omitempty"`
+		Target          string `json:"target,omitempty"`
+		ClaimedAt       string `json:"claimed_at,omitempty"`
+		HostWake        bool   `json:"host_wake,omitempty"`
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return WakeLocation{}, mutationValidation()
+	}
+	if err := c.requestWithCapabilities(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "register-wake"), nil, true, key, body, http.StatusOK, true, &wire, maxResponseBytes, decodeResponse, nil, requestTimeout, readFacts{wakeLaunchGeneration: true}); err != nil {
 		return WakeLocation{}, err
 	}
-	if out.WorkerID != expected.WorkerID || out.Kind != kind || out.Host != strings.ToLower(req.Host) || out.Target != req.ChatID || out.Revision != 1 || !out.HostWake {
+	out = WakeLocation{WorkerID: wire.WorkerID, Revision: wire.Revision, Kind: wire.Kind,
+		Host: wire.Host, Target: wire.Target, ClaimedAt: wire.ClaimedAt, HostWake: wire.HostWake}
+	if wire.ClaimGeneration != nil {
+		out.ClaimGeneration = *wire.ClaimGeneration
+	}
+	if out.WorkerID != expected.WorkerID || out.Kind != kind || out.Host != strings.ToLower(req.Host) || out.Target != req.ChatID || out.Revision != 1 || !out.HostWake ||
+		wire.ClaimGeneration != nil && out.ClaimGeneration <= 0 {
 		return WakeLocation{}, unknownMutation("invalid_response", "The wake registration receipt was invalid; retain the original request and key.", http.StatusOK)
 	}
 	return out, nil

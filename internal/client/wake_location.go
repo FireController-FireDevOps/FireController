@@ -14,13 +14,14 @@ import (
 // WakeLocation is where a worker's agent last said it lives, read by a local
 // wake helper. Revision 0 means no claim yet.
 type WakeLocation struct {
-	WorkerID  string `json:"worker_id"`
-	Revision  int64  `json:"revision"`
-	Kind      string `json:"kind,omitempty"`
-	Host      string `json:"host,omitempty"`
-	Target    string `json:"target,omitempty"`
-	ClaimedAt string `json:"claimed_at,omitempty"`
-	HostWake  bool   `json:"host_wake,omitempty"`
+	ClaimGeneration int64  `json:"claim_generation,omitempty"`
+	WorkerID        string `json:"worker_id"`
+	Revision        int64  `json:"revision"`
+	Kind            string `json:"kind,omitempty"`
+	Host            string `json:"host,omitempty"`
+	Target          string `json:"target,omitempty"`
+	ClaimedAt       string `json:"claimed_at,omitempty"`
+	HostWake        bool   `json:"host_wake,omitempty"`
 }
 
 // WakeLocationClaim names a Codex or Claude Code chat on a machine, or a

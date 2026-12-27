@@ -23,6 +23,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 const maxResponseBytes = 4 << 20
@@ -402,11 +403,12 @@ func (c *Client) requestBounded(ctx context.Context, method string, segments []s
 // sourceWaitOptions is shared by explicit bounded provider waits. Each domain
 // validates its own limit before transport; ordinary request budgets and shared
 // transport state remain unchanged.
-// readFacts opts a plain read into optional retained facts. It is not a
+// readFacts opts a request into optional retained response facts. It is not a
 // wait or watch handshake.
 type readFacts struct {
-	ciAssessment  bool
-	mergeGateHold bool // The merge gate hold reason on a readiness read.
+	ciAssessment         bool
+	wakeLaunchGeneration bool
+	mergeGateHold        bool // The merge gate hold reason on a readiness read.
 }
 
 type sourceWaitOptions struct {
@@ -531,6 +533,9 @@ func (c *Client) requestWithResponseBudgets(ctx context.Context, method string, 
 	// Assessment facts are optional retained data, not a wait or watch handshake.
 	if facts.ciAssessment {
 		r.Header.Set("X-FC-CI-Watch", "change-v3")
+	}
+	if facts.wakeLaunchGeneration {
+		r.Header.Set(workerspawn.WakeClaimGenerationHeader, "1")
 	}
 	if facts.mergeGateHold {
 		r.Header.Set("X-FC-Merge-Gate-Hold", "1")
