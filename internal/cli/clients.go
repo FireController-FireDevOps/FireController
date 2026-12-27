@@ -131,6 +131,9 @@ func executeClients(ctx context.Context, call invocation, env map[string]string,
 		}
 		return emit(stdout, stderr, result)
 	case "auto-update":
+		if err := ctx.Err(); err != nil {
+			return reportClients(ctx, stderr, err)
+		}
 		if err := installation.SetAutoUpdate(binding); err != nil {
 			return reportClients(ctx, stderr, err)
 		}
