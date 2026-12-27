@@ -217,6 +217,22 @@ class MakeCheckTest(unittest.TestCase):
             timeout=30,
         )
 
+    def test_skipped_or_overridden_recipes_cannot_report_a_successful_suite(self):
+        # A green Make exit alone cannot satisfy the next workflow step.
+        output = self.root / 'step-output'
+        with patch.dict(os.environ, {'GITHUB_OUTPUT': str(output)}):
+            self.make('ci-selection-check')
+            self.assertEqual(output.read_text(), 'python_tests=passed\n')
+            output.unlink()
+            for args in (('-n',), ('SHELL=/bin/true',)):
+                with self.subTest(args=args):
+                    self.make(*args, 'ci-selection-check')
+                    self.assertFalse(output.exists())
+            with (self.root / 'Makefile').open('a') as makefile:
+                makefile.write('\nci-selection-check: ;\n')
+            self.make('ci-selection-check')
+            self.assertFalse(output.exists())
+
     def test_check_dry_run_prints_steps_without_running_lock_or_workloads(self):
         output = self.make("-n", "check").stdout
         self.assertIn("tools/ci/go-tests.py run --race", output)
