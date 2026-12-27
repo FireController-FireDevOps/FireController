@@ -48,7 +48,7 @@ Concurrent local verification runs can starve deadline-bound tests. The heavy lo
 
 `make test-changed` calls Go directly without the machine lock or process-group supervision. Schedule it separately from heavy checks.
 
-The machine lock, supervised Go runner modes and source-failure wrapper start owned commands in their own process groups. When the leader exits, each supervisor stops any remaining children in that group before reaping the leader and returning its exit status.
+The machine lock, supervised Go runner modes and source-failure wrapper start owned commands in their own process groups. One owner observes the leader without reaping it, including during the readiness handshake. On failure or cancellation it stops the group before reaping. After a normal exit it stops remaining children before returning the leader’s status. Nested jobs stay in their existing owner’s group.
 
 ## Optional pre-push format check
 

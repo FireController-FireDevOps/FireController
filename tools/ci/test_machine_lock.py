@@ -199,6 +199,39 @@ class MachineLockTest(unittest.TestCase):
                 pass
             holder.wait(timeout=5)
 
+    def test_group_settles_a_ready_descendant_before_return_or_exception(self):
+        # A descendant holds the only remaining writer. It reports readiness
+        # after ignoring TERM. EOF then proves exit, even after leader death.
+        helper = ("import os,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                  "os.write(int(sys.argv[1]),b'ready\\n'); time.sleep(20)")
+        leader = ("import subprocess,sys; fd=int(sys.argv[1]); "
+                  "subprocess.Popen([sys.executable,'-c',sys.argv[2],str(fd)],pass_fds=(fd,)); "
+                  "sys.exit(7)")
+        for fail in (False, True):
+            with self.subTest(fail=fail), contextlib.ExitStack() as stack:
+                read, write = os.pipe()
+                source = stack.enter_context(os.fdopen(read, 'rb', buffering=0))
+                sink = stack.enter_context(os.fdopen(write, 'wb', buffering=0))
+                owner = machine_lock.OwnedGroup(
+                    [sys.executable, '-c', leader, str(write), helper], pass_fds=(write,))
+                stack.enter_context(mock.patch.object(machine_lock, 'CANCEL_GRACE_SECONDS', 0.05))
+                expected = self.assertRaisesRegex(RuntimeError, 'observer failed') if fail else contextlib.nullcontext()
+                with expected, owner.running():
+                    sink.close()
+                    self.assertEqual(self.read_notice(source, 'descendant'), b'ready')
+                    if fail:
+                        raise RuntimeError('observer failed')
+                    deadline = time.monotonic() + 3
+                    while not owner.ended():
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    owner.accept_exit()
+                self.assertIsNotNone(owner.child.returncode)
+                if not fail:
+                    self.assertEqual(owner.status, 7)
+                self.assertTrue(select.select([source], [], [], 2)[0], 'a descendant survived')
+                self.assertEqual(source.read(1), b'')
+
     def test_runner_exits_before_ready_with_stdout_still_open(self):
         runner = Path(self.dir.name) / "runner"
         runner.write_text('#!/bin/sh\nprintf "rea"\nsleep 20 &\nexit 75\n')

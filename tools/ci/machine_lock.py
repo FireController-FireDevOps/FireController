@@ -224,9 +224,15 @@ def _runner_turn(path):
             signal.signal(signum, signal.SIG_DFL)
         _end_with_parent(holder_pid)
 
-    def close_input():
+    def stop_turn(child):
+        nonlocal phase
+        phase = "cleanup"
         with contextlib.suppress(OSError):
-            turn.stdin.close()
+            child.stdin.close()
+        try:
+            _stop_owned(child, signal.SIGTERM)
+        finally:
+            child.stdout.close()
 
     def runner_failure():
         status = turn.returncode
@@ -243,23 +249,22 @@ def _runner_turn(path):
             # starts before the configured runner can fork any queue helpers.
             watch_read, watch_write = os.pipe()
             command = [sys.executable, str(Path(__file__).resolve()), "_watch_runner", str(watch_read), *command]
-        turn = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                preexec_fn=prepare_runner, start_new_session=True,
-                                pass_fds=() if watch_read is None else (watch_read,))
-        if watch_read is not None:
-            os.close(watch_read)
-            watch_read = None
-        phase = "active"
-        if interrupted is not None:
-            raise_interrupt(interrupted)
-        # Observe exit without reaping. An unreaped leader reserves the
-        # group's identity until _stop_owned can settle all its members.
-        with _child_completion(turn.pid) as ended:
+        owner = OwnedGroup(command, stop=stop_turn, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           preexec_fn=prepare_runner, pass_fds=() if watch_read is None else (watch_read,))
+        with owner.running():
+            turn = owner.child
+            if watch_read is not None:
+                os.close(watch_read)
+                watch_read = None
+            phase = "active"
+            if interrupted is not None:
+                raise_interrupt(interrupted)
+
             def check_ended():
                 with completion_lock:
                     if not lost.is_set():
                         try:
-                            if ended():
+                            if owner.ended():
                                 lost.set()
                         except OSError:
                             # Inability to prove a live turn is also a loss.
@@ -307,44 +312,27 @@ def _runner_turn(path):
                     watcher.join()
                 check_ended()
                 os.environ[ENV_RUNNER] = previous
-        if lost.is_set():
-            raise SystemExit(1)
-    except BaseException:
-        phase = "cleanup"
-        if turn is not None:
-            close_input()
-            if turn.returncode is None:
-                _stop_owned(turn, signal.SIGTERM)
-            if failed_readiness or lost.is_set():
-                raise runner_failure()
-        raise
-    else:
-        phase = "cleanup"
-        close_input()
-        deadline = time.monotonic() + CANCEL_GRACE_SECONDS
-        try:
-            with _child_completion(turn.pid) as ended:
-                while not (completed := ended()):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    time.sleep(min(CHILD_POLL_SECONDS, remaining))
-        except OSError:
-            _stop_owned(turn, signal.SIGTERM)
-            raise
-        # EOF can complete the runner while background members still hold
-        # inherited stderr or other resources. Settle the owned group before
-        # reaping even a successful leader, preserving its original status.
-        _stop_owned(turn, signal.SIGTERM)
+            if lost.is_set():
+                raise SystemExit(1)
+            # EOF gives the runner a chance to report its own status. Even a
+            # clean runner uses stop_turn to settle its background helpers.
+            turn.stdin.close()
+            deadline = time.monotonic() + CANCEL_GRACE_SECONDS
+            while not (completed := owner.ended()):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(CHILD_POLL_SECONDS, remaining))
         if not completed or turn.returncode != 0:
             raise runner_failure()
         if interrupted is not None:
             raise_interrupt(interrupted)
+    except SystemExit:
+        if turn is not None and (failed_readiness or lost.is_set()):
+            raise runner_failure()
+        raise
     finally:
         phase = "cleanup"
-        if turn is not None:
-            close_input()
-            turn.stdout.close()
         for fd in (watch_read, watch_write):
             if fd is not None:
                 os.close(fd)
@@ -480,15 +468,72 @@ def _reap_owned(child):
     return child.wait()
 
 
-def _stop_owned(child, signum):
+def _stop_owned(child, signum, *, grace=None, timeout=None):
+    if child.returncode is not None:
+        return
     _signal_owned_group(child, signum)
-    # The leader may finish before the rest of its workload. Keep its PID
-    # reserved throughout grace and the final group signal.
-    grace_end = time.monotonic() + CANCEL_GRACE_SECONDS
-    while (remaining := grace_end - time.monotonic()) > 0:
-        time.sleep(remaining)
+    # Keep the leader unreaped even when it exits before its descendants.
+    time.sleep(CANCEL_GRACE_SECONDS if grace is None else grace)
     _signal_owned_group(child, signal.SIGKILL)
-    child.wait()
+    if timeout is None:
+        child.wait()
+    else:
+        child.wait(timeout=timeout)
+
+
+class OwnedGroup:
+    """The sole owner of a new session, including while readiness is pending.
+
+    Install the caller's signal recorder before entering. Never poll/wait the
+    Popen directly. Only an observed and accepted exit skips graceful stop.
+    """
+    def __init__(self, command, *, stop=None, **options):
+        self.command = command
+        self.options = options
+        self.stop = stop or (lambda child: _stop_owned(child, signal.SIGTERM))
+        self.exited = self.accepted = False
+
+    @contextlib.contextmanager
+    def running(self):
+        if hasattr(self, "child"):
+            raise RuntimeError("a group owner cannot be reused")
+        self.child = subprocess.Popen(self.command, start_new_session=True, **self.options)
+        try:
+            with _child_completion(self.child.pid) as self._observe:
+                yield self
+        except BaseException:
+            self.stop(self.child)
+            raise
+        else:
+            if self.accepted:
+                self.status = _reap_owned(self.child)
+            else:
+                self.stop(self.child)
+
+    def ended(self):
+        # kqueue delivers a one-shot event on older macOS.
+        if not self.exited:
+            self.exited = self._observe()
+        return self.exited
+
+    def accept_exit(self):
+        if not self.exited:
+            raise RuntimeError("cannot accept an unobserved child exit")
+        self.accepted = True
+
+
+def run_group(command, interrupted, **options):
+    """A workload with no handshake or provider checks."""
+    def cancel(child):
+        _stop_owned(child, interrupted() or signal.SIGTERM)
+
+    with OwnedGroup(command, stop=cancel, **options).running() as group:
+        while not interrupted() and not group.ended():
+            time.sleep(CHILD_POLL_SECONDS)
+        signum = interrupted()
+        if not signum:
+            group.accept_exit()
+    return 128 + signum if signum else group.status
 
 
 def _make_jobserver_fds(command):
@@ -557,22 +602,8 @@ def _run_owned(command, pass_fds=(), *, env=None):
             signal.signal(signum, remember_signal)
         if interrupted is not None:
             return 128 + interrupted
-        child = subprocess.Popen(command, start_new_session=True, pass_fds=pass_fds,
-                                 **({} if env is None else {"env": env}))
-        try:
-            with _child_completion(child.pid) as ended:
-                while interrupted is None:
-                    if ended():
-                        break
-                    time.sleep(CHILD_POLL_SECONDS)
-        except OSError:
-            # A platform watcher failure must not release a live workload.
-            _stop_owned(child, interrupted or signal.SIGTERM)
-            raise
-        if interrupted is None:
-            return _reap_owned(child)
-        _stop_owned(child, interrupted)
-        return 128 + interrupted
+        return run_group(command, lambda: interrupted, pass_fds=pass_fds,
+                         **({} if env is None else {"env": env}))
     finally:
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
