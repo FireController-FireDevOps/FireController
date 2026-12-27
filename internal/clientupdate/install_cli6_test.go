@@ -72,10 +72,10 @@ func TestPruneReadsResolvedExternalLauncher(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "launcher"), filepath.Join(bin, "fc-old")); err != nil {
 		t.Fatal(err)
 	}
-	// A real managed executable exceeds the launcher-read limit; its resolved
+	// A real managed executable exceeds the launcher-read buffer; its resolved
 	// path suffices and must not prevent pruning.
 	managed := filepath.Join(i.Root, other, "bin", "fc")
-	if err := writeFile(managed, []byte(strings.Repeat("x", maxLauncherBytes+1)), 0o755); err != nil {
+	if err := writeFile(managed, []byte(strings.Repeat("x", launcherReadBufferBytes+1)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(managed, filepath.Join(bin, "fc-managed")); err != nil {
@@ -92,7 +92,7 @@ func TestPruneReadsResolvedExternalLauncher(t *testing.T) {
 }
 
 func TestPruneDoesNotDeleteOnIncompleteLauncherInspection(t *testing.T) {
-	for _, problem := range []string{"oversize", "oversize-linked", "unresolved-root", "unresolved-link"} {
+	for _, problem := range []string{"unresolved-root", "unresolved-link"} {
 		t.Run(problem, func(t *testing.T) {
 			i := pruningFixture(t, keepReleases+2)
 			bin := filepath.Join(i.Home, ".local", "bin")
@@ -101,23 +101,6 @@ func TestPruneDoesNotDeleteOnIncompleteLauncherInspection(t *testing.T) {
 			}
 			var remove string
 			switch problem {
-			case "oversize":
-				remove = filepath.Join(bin, "large")
-				if err := writeFile(remove, []byte(strings.Repeat("x", maxLauncherBytes+1)), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			case "oversize-linked":
-				outside := filepath.Join(t.TempDir(), "large")
-				if err := writeFile(outside, []byte(strings.Repeat("x", maxLauncherBytes+1)), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.MkdirAll(bin, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				remove = filepath.Join(bin, "alias")
-				if err := os.Symlink(outside, remove); err != nil {
-					t.Fatal(err)
-				}
 			case "unresolved-root":
 				remove = bin
 				if err := os.Symlink(filepath.Join(i.Home, "missing"), remove); err != nil {
@@ -147,5 +130,46 @@ func TestPruneDoesNotDeleteOnIncompleteLauncherInspection(t *testing.T) {
 				t.Fatal("complete inspection did not resume normal pruning", removed, err)
 			}
 		})
+	}
+}
+
+// Large unrelated executables, including an external symlink target, must not
+// disable cleanup. Large actual launchers may contain references past the first
+// buffer or straddling its boundary; an exact token at EOF is also significant.
+func TestPruneScansLargeLaunchersWithoutBlockingOnUnrelatedFiles(t *testing.T) {
+	i := pruningFixture(t, keepReleases+5)
+	bin := filepath.Join(i.Home, ".local", "bin")
+	outside := t.TempDir()
+	for _, path := range []string{filepath.Join(bin, "unrelated"), filepath.Join(outside, "unrelated")} {
+		if err := writeFile(path, []byte(strings.Repeat("x", 2*launcherReadBufferBytes)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outside, "unrelated"), filepath.Join(bin, "unrelated-link")); err != nil {
+		t.Fatal(err)
+	}
+	first, second, third, fourth := fmt.Sprintf("%040d", 0), fmt.Sprintf("%040d", 1), fmt.Sprintf("%040d", 2), fmt.Sprintf("%040d", 3)
+	// The first token crosses a buffer boundary; the second is at EOF.
+	large := strings.Repeat("x", launcherReadBufferBytes-20) + first + "\n" +
+		"A" + third + "\n" + fourth + "f\n" +
+		strings.Repeat("x", launcherReadBufferBytes) + second
+	if err := writeFile(filepath.Join(outside, "launcher"), []byte(large), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "launcher"), filepath.Join(bin, "launcher-link")); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := i.prune(); err != nil || removed != 3 {
+		t.Fatal("unexpected prune result", removed, err)
+	}
+	for _, revision := range []string{first, second} {
+		if _, err := os.Stat(filepath.Join(i.Root, revision)); err != nil {
+			t.Fatal("lost large-launcher revision", revision, err)
+		}
+	}
+	for _, revision := range []string{third, fourth, fmt.Sprintf("%040d", 4)} {
+		if _, err := os.Stat(filepath.Join(i.Root, revision)); !os.IsNotExist(err) {
+			t.Fatal("unreferenced release retained", revision, err)
+		}
 	}
 }
