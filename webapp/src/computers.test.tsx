@@ -41,25 +41,49 @@ describe('computers', () => {
     const page = html();
     for (const text of [
       'Tight',
-      'Report only',
+      'It lets workers start and chats carry on.',
       '<strong>91%</strong><span>Memory used</span><span>900 MB free</span>',
       '<strong>12%</strong><span>Stalled, waiting for memory</span>',
       '<strong>50%</strong><span>Disk used</span><span>512 GB free</span>',
-      'chats.service uses 3.0 GB of its 4.0 GB limit',
+      'chats.service',
+      '3.0 of 4.0 GB',
+      'Stalled 20%',
+      'cached files',
       'Held back 3 times since the last reading',
-      'java <strong>3.0 GB</strong> in a Claude chat',
+      'java</span><span>3.0 GB</span>',
+      'In a Claude chat',
       'title="Chat chat-1"',
-      'postgres <strong>300 MB</strong>',
+      'postgres</span><span>300 MB</span>',
       'Nothing was done.',
     ])
       expect(page).toContain(text);
     expect(page.indexOf('What happened')).toBeLessThan(page.indexOf('It recovered.'));
   });
 
+  it('keeps group names, units, stalls and limit hits visible without showing zero stalls', () => {
+    const group = { memory_mb: 8400, limit_mb: 9011, stall_percent: 0, limit_hits: 0 };
+    const groups = [
+      { ...group, name: 'app.slice' },
+      { ...group, name: 'codex-wsl-sharing.service', memory_mb: 600, limit_mb: 3072 },
+      { ...group, name: 'claude-rc.service', memory_mb: 5100, limit_mb: 4096, stall_percent: 0.2, limit_hits: 1 },
+    ];
+    const page = html({ reading: { ...computer.reading, groups } });
+    expect(page).toContain('title="app.slice">All apps');
+    expect(page).toContain('8.2 of 8.8 GB');
+    expect(page).toContain('title="codex-wsl-sharing.service">Codex chats');
+    expect(page).toContain('600 MB of 3.0 GB');
+    expect(page).toContain('title="claude-rc.service">Claude chats');
+    expect(page).toContain('5.0 of 4.0 GB');
+    expect(page).toContain('Stalled &lt;1%');
+    expect(page).not.toContain('Stalled 0%');
+    expect(page).toContain('Held back once since the last reading');
+    expect(page.indexOf('Memory limits')).toBeLessThan(page.indexOf('Using the most'));
+  });
+
   it('says when steps are on, a computer is quiet, or stall is not measured', () => {
     const { stall_percent: _, ...reading } = computer.reading;
     const acts = html({ steps_on: true, reading: { ...reading, groups: [] } });
-    expect(acts).toContain('Acts when tight');
+    expect(acts).toContain('holds new workers and asks chats to slow down');
     expect(acts).not.toContain('Stalled');
     const quiet = html({ state: 'quiet' });
     expect(quiet).toContain('Gone quiet since');

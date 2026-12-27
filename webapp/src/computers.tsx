@@ -1,7 +1,6 @@
 import { ClaudeReading, CodexReading, CodexWaitText } from './codex-usage';
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { DetailJoin } from './detail-separator';
 import type { Computer, ComputerEvent } from './generated/api-types';
 import { refreshEvery, retryOverloaded } from './read-retry';
 import { RelativeTime } from './relative-time';
@@ -18,8 +17,11 @@ export const computerStates: Record<Computer['state'], [label: string, order: nu
 export const computerInTrouble = ({ state }: Computer) => computerStates[state][1] < 3;
 export const computerInDanger = ({ state }: Computer) => computerStates[state][1] < 2;
 
-function size(megabytes: number): string {
-  return megabytes < 1024 ? `${megabytes} MB` : `${(megabytes / 1024).toFixed(megabytes < 102400 ? 1 : 0)} GB`;
+const unit = (megabytes: number) => (megabytes < 1024 ? 'MB' : 'GB');
+
+function size(megabytes: number, withUnit = true): string {
+  const value = megabytes < 1024 ? megabytes : (megabytes / 1024).toFixed(megabytes < 102400 ? 1 : 0);
+  return withUnit ? `${value} ${unit(megabytes)}` : String(value);
 }
 
 function Events({ events }: { events: ComputerEvent[] }) {
@@ -30,8 +32,8 @@ function Events({ events }: { events: ComputerEvent[] }) {
           <RelativeTime value={event.at} />
         </span>
       </p>
-      <p className="full-text">{event.saw}</p>
-      <p className="full-text">{event.did}</p>
+      <p className="computer-event-text">{event.saw}</p>
+      <p className="computer-event-text">{event.did}</p>
     </div>
   ));
 }
@@ -73,36 +75,66 @@ function Dials({ reading }: { reading: Computer['reading'] }) {
   );
 }
 
-function Usage({ reading }: { reading: Computer['reading'] }) {
+const groupNames = new Map([
+  ['app.slice', 'All apps'],
+  ['codex-wsl-sharing.service', 'Codex chats'],
+  ['claude-rc.service', 'Claude chats'],
+]);
+
+function MemoryLimit({ group }: { group: Computer['reading']['groups'][number] }) {
+  const { name, memory_mb: memory, limit_mb: limit, stall_percent: stall, limit_hits: hits } = group;
+  const label = groupNames.get(name);
+  const mixedUnits = unit(memory) !== unit(limit);
   return (
-    <>
-      {reading.groups.map((group) => (
-        <p key={group.name} className="computer-line">
-          <DetailJoin
-            parts={[
-              `${group.name} uses ${size(group.memory_mb)} of its ${size(group.limit_mb)} limit`,
-              `Stalled ${Math.round(group.stall_percent)}%`,
-              group.limit_hits > 0 && `Held back ${group.limit_hits} times since the last reading`,
-            ]}
-          />
-        </p>
-      ))}
-      {reading.users.length > 0 && (
-        <p className="computer-line">
-          <DetailJoin
-            parts={[
-              'Using the most',
-              ...reading.users.map((user) => (
-                <span key={`${user.program} ${user.chat_id ?? ''}`} title={user.chat_id && `Chat ${user.chat_id}`}>
-                  {user.program} <strong>{size(user.memory_mb)}</strong>
-                  {user.chat_kind && ` in a ${user.chat_kind === 'codex' ? 'Codex' : 'Claude'} chat`}
-                </span>
-              )),
-            ]}
-          />
-        </p>
+    <li>
+      <div className="memory-pair">
+        <span title={label ? name : undefined}>{label ?? name}</span>
+        <span>
+          {size(memory, mixedUnits)} of {size(limit)}
+        </span>
+      </div>
+      <svg className="memory-bar" aria-hidden="true">
+        <line x2="100%" y1="50%" y2="50%" />
+        <line className="dial-fill" x2={`${Math.min(100, (100 * memory) / limit)}%`} y1="50%" y2="50%" />
+      </svg>
+      {stall > 0 && <div>Stalled {stall < 1 ? '<1' : Math.round(stall)}%</div>}
+      {hits > 0 && <div>Held back {hits === 1 ? 'once' : `${hits} times`} since the last reading</div>}
+    </li>
+  );
+}
+
+function Usage({ reading }: { reading: Computer['reading'] }) {
+  if (!reading.groups.length && !reading.users.length) return null;
+  return (
+    <div className="computer-line usage-reading computer-memory">
+      {reading.groups.length > 0 && (
+        <section>
+          <h4>Memory limits</h4>
+          <ul>
+            {reading.groups.map((group) => (
+              <MemoryLimit key={group.name} group={group} />
+            ))}
+          </ul>
+          <p>These limits include cached files. The graph counts memory Linux can reclaim from the cache as free.</p>
+        </section>
       )}
-    </>
+      {reading.users.length > 0 && (
+        <section>
+          <h4>Using the most</h4>
+          <ul className="health-rows">
+            {reading.users.map((user, index) => (
+              <li key={index} title={user.chat_id && `Chat ${user.chat_id}`}>
+                <div className="memory-pair">
+                  <span>{user.program}</span>
+                  <span>{size(user.memory_mb)}</span>
+                </div>
+                {user.chat_kind && <div>In a {user.chat_kind === 'codex' ? 'Codex' : 'Claude'} chat</div>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -154,7 +186,11 @@ export function ComputerCard({
       </div>
       {!old && <Usage reading={reading} />}
       <p className="computer-line">
-        {old ? 'These are from its last reading.' : computer.steps_on ? 'Acts when tight' : 'Report only'}
+        {old
+          ? 'These are from its last reading.'
+          : computer.steps_on
+            ? 'When memory or disk space runs low, FireController alerts the coordinator, holds new workers and asks chats to slow down.'
+            : 'When memory or disk space runs low, FireController alerts the coordinator. It lets workers start and chats carry on.'}
       </p>
       {events.length > 0 && (
         <details>

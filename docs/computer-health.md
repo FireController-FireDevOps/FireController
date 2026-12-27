@@ -33,7 +33,9 @@ Stall counts:
 | Gone quiet (`quiet`) | No reading for 5 minutes, found by the next [health check](instance-health.md#detectors). Time in which FireController itself was down does not count |
 | Off (`off`) | The helper said it was stopping, such as at a normal shutdown. Nobody is alerted |
 
-How often a group met its limit is shown as an explanation only: without stall it is harmless.
+The memory graph uses Linux’s estimate of how much memory is available (`MemAvailable`). This includes memory Linux expects to reclaim from cached files. Each group’s bar shows its full charge (`memory.current`), including cached files, against the lower of its `memory.high` and `memory.max` limits. A group can therefore look almost full while the graph still shows plenty free. A parent group also includes its children, so adding the bars would count some memory twice.
+
+The list shows nonzero stalls, including those below 1%, and how often each group met its limit since the last reading. Meeting the limit alone does not trigger an alert. Stall still counts under the rules above, even if the computer as a whole has memory free.
 
 ## What FireController does
 
