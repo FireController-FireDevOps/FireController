@@ -1083,10 +1083,12 @@ time.sleep(60)
                     stdout, stderr = child.communicate(timeout=8)
                     self.assertEqual(child.returncode, 128 + signal.SIGTERM, (stdout, stderr))
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                proc = Path(f"/proc/{descendant}/stat")
-                if proc.exists():
-                    self.assertEqual(proc.read_text().rsplit(")", 1)[1].split()[0], "Z",
-                                     "owned descendant still alive after the lock released")
+                try:
+                    state = Path(f"/proc/{descendant}/stat").read_text().rsplit(") ", 1)[1].split()[0]
+                except (FileNotFoundError, ProcessLookupError):
+                    pass  # The descendant was reaped before or during the read.
+                else:
+                    self.assertEqual(state, "Z", "owned descendant still alive after the lock released")
                 self.assertEqual(calls.read_text().splitlines(), ["build"] if mode == "build" else ["build", "worker"])
             finally:
                 cleanup_release.touch()
