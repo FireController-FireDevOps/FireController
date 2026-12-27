@@ -160,7 +160,7 @@ func (c *Client) RegisterWorkerLaunchWake(ctx context.Context, id, key string, r
 		WorkerID:          wire.WorkerID, Revision: wire.Revision, ClaimGeneration: wire.ClaimGeneration,
 		ClaimedAt: wire.ClaimedAt, HostWake: wire.HostWake,
 	}
-	if out.WorkerID != expected.WorkerID || out.Kind != kind || out.Host != strings.ToLower(req.Host) || out.Target != req.ChatID || out.Revision != 1 || !out.HostWake {
+	if out.WorkerID != expected.WorkerID || out.Kind != kind || out.Host != strings.ToLower(req.Host) || out.Target != req.ChatID || out.Revision != 1 || out.ClaimGeneration <= 0 || !out.HostWake {
 		return WakeLocation{}, unknownMutation("invalid_response", "The wake registration receipt was invalid; retain the original request and key.", http.StatusOK)
 	}
 	return out, nil
