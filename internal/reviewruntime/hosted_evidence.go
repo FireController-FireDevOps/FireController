@@ -158,7 +158,13 @@ func deriveHostedEvidenceInto(ctx context.Context, captures *HostedCaptureStore,
 		return result, nil
 	}
 	publication := inventory.Publication
-	if publication.StandingZero != nil {
+	var standingRun string
+	if standing := publication.StandingZero; standing != nil {
+		standingRun = standing.ProviderRunID
+	} else if info := publication.ReviewInfoSummary; info != nil {
+		standingRun = info.ProviderRunID
+	}
+	if standingRun != "" {
 		loadBaseline()
 		if baselineErr != nil || baselineReason != "" {
 			result.Reason = baselineReason
@@ -167,7 +173,7 @@ func deriveHostedEvidenceInto(ctx context.Context, captures *HostedCaptureStore,
 			}
 			return result, baselineErr
 		}
-		if !hostedStandingRunNew(baseline.Snapshot, retained.ProviderActor, publication.StandingZero.ProviderRunID) {
+		if !hostedStandingRunNew(baseline.Snapshot, retained.ProviderActor, standingRun) {
 			result.Reason = "standing_run_not_new"
 			return result, nil
 		}

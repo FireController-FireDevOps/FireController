@@ -1223,6 +1223,11 @@ func decodeHostedFindings(publication HostedPublication) HostedFindingInventory 
 	}
 	result.Complete = true
 	decoder := findingDecoder{inventory: &result, seen: map[string]bool{}}
+	if info := publication.ReviewInfoSummary; info != nil {
+		for _, item := range info.Architecture {
+			decoder.recordArchitecture(item, publication.Batches[0].ID, info.Summary.ID)
+		}
+	}
 	if publication.SubmittedReview != nil && len(publication.Batches) == 2 {
 		decoder.splitLatestID = publication.Batches[1].ID
 		decoder.splitRepeated = publication.SubmittedReview.repeatedOutside

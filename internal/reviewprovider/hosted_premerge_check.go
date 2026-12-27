@@ -70,10 +70,10 @@ func completePreMergeCheckOnly(snapshot HostedPublicationSnapshot, result Hosted
 }
 
 // HostedCheckOnlyFinished validates the immutable admitted comparison before a
-// check-only publication can enter finished-incomplete recovery. It cannot
+// check-only or Review info publication enters incomplete recovery. It cannot
 // establish a completed or clean code review.
 func HostedCheckOnlyFinished(publication HostedPublication, headSHA, parentSHA, mergeBaseSHA string) bool {
-	if !publication.preMergeCheckOnly || publication.State != "uncertain" ||
+	if !publication.finishedWithoutInventory || publication.State != "uncertain" ||
 		publication.Reason != "hosted_finished_inventory_unproven" {
 		return false
 	}

@@ -194,15 +194,15 @@ func omittedHostedCountCompletions(s HostedPublicationSnapshot, provider Author,
 	return completed
 }
 
-// A marked zero without a count requires the exact provider envelope, no new
-// roots or competing result, and an authenticated terminal command reply.
-func publicationMarkedZero(snapshot HostedPublicationSnapshot, result HostedPublication, provider Author, closing time.Time) time.Time {
-	if len(result.Batches) != 1 || len(result.EligibleReviews) != 1 || len(result.Roots) != 0 || !publicationCountAbsent(result) {
+// A marked review without a count or inline findings needs an exact
+// provider envelope and independent evidence of completion.
+func markedReviewCompletion(snapshot HostedPublicationSnapshot, result *HostedPublication, provider Author, closing time.Time) time.Time {
+	if len(result.Batches) != 1 || len(result.EligibleReviews) != 1 || len(result.Roots) != 0 || !publicationCountAbsent(*result) {
 		return time.Time{}
 	}
 	review := result.Batches[0]
 	run, count, _, ok := parseSubmittedReviewEnvelope(review.Body, review.HeadSHA, true, true)
-	if !ok || count != 0 {
+	if !ok || count > 0 {
 		return time.Time{}
 	}
 	for _, other := range snapshot.Reviews {
@@ -220,6 +220,17 @@ func publicationMarkedZero(snapshot HostedPublicationSnapshot, result HostedPubl
 				return time.Time{}
 			}
 		}
+	}
+	if count < 0 {
+		if review.State != "commented" || snapshot.ObservedAt.Sub(review.SubmittedAt) < standingSettle {
+			return time.Time{}
+		}
+		result.ReviewInfoSummary = reviewInfoArchitecture(snapshot, review, provider, run, closing)
+		if result.ReviewInfoSummary == nil {
+			result.finishedWithoutInventory = true
+			return time.Time{}
+		}
+		return result.ReviewInfoSummary.Summary.UpdatedAt
 	}
 	return omittedHostedCountCompletions(snapshot, provider, externalNativeWindows{}, result.Trigger.CommentID, closing)[review.ID]
 }

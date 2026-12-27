@@ -98,6 +98,12 @@ func extractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 		!fallback.Publication.FinishedAt.IsZero() && !lastOmitted.After(fallback.Publication.FinishedAt) {
 		return fallback, nil
 	}
+	// An old annotation through submission can also accompany a finished
+	// review whose findings are unreadable. This never grants review credit.
+	if fallbackErr == nil && fallback.Publication.finishedWithoutInventory && len(fallback.Publication.Batches) == 1 &&
+		!lastOmitted.After(fallback.Publication.Batches[0].SubmittedAt) {
+		return fallback, nil
+	}
 	if fallbackErr == nil && !fallback.Complete {
 		fallback = extractHostedSettledSubmission(projected, baseline, fallback, intent, postingActor, providerActor)
 	}
@@ -110,7 +116,7 @@ func extractHostedFindingsWithBaseline(snapshot, baseline HostedPublicationSnaps
 	// inside that proven window without duplicating the closing-window logic.
 	positiveInline := len(fallback.Findings) > 0 && publicationInlineInventory(fallback.Publication)
 	positiveSplit := fallback.Publication.SubmittedReview != nil && len(fallback.Publication.Batches) == 2
-	if fallbackErr == nil && fallback.Complete && (fallback.Publication.StandingZero != nil || fallback.Publication.markedZero || summaryOnly || positiveInline || positiveSplit) &&
+	if fallbackErr == nil && fallback.Complete && (fallback.Publication.StandingZero != nil || fallback.Publication.markedWithoutRoots || summaryOnly || positiveInline || positiveSplit) &&
 		!lastOmitted.After(fallback.Publication.FinishedAt) {
 		return fallback, nil
 	}

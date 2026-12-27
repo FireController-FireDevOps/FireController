@@ -203,11 +203,14 @@ func parseSubmittedReviewScope(body, head string, current, marked, additionalOnl
 	if !p.take("<!-- coderabbit-ai-generated:v1 -->", true) {
 		return
 	}
+	// Only a marked review may go straight to Review info. Its inventory
+	// needs separate proof, even with a complete, billed file list.
+	infoOnly := current && marked && p.take("<h6>", false)
 	if additionalOnly {
 		if !current || marked || !p.additionalOnly() || !p.take("<h6>", false) {
 			return
 		}
-	} else {
+	} else if !infoOnly {
 		if line, _ := p.next(); !current || line.text != "---" {
 			claim, valid := p.text()
 			match := publicationActionable.FindStringSubmatch(claim)
@@ -328,7 +331,7 @@ func parseSubmittedReviewScope(body, head string, current, marked, additionalOnl
 		return
 	}
 	var ignored map[string]bool
-	if match := submittedIgnored.FindStringSubmatch(line); match != nil {
+	if match := submittedIgnored.FindStringSubmatch(line); match != nil && !infoOnly {
 		total, _ := strconv.Atoi(match[1])
 		ignored, valid = p.filePaths(total, standingIgnoredFile)
 		if !valid || !p.take("<details>", false) {
@@ -390,6 +393,8 @@ func parseSubmittedReviewScope(body, head string, current, marked, additionalOnl
 		if _, valid = p.text(); !valid {
 			return
 		}
+	} else if infoOnly {
+		return
 	}
 	if !p.close(infoWrapped) || current && !p.take("</h6>", false) || !p.take("<!-- This is an auto-generated comment by CodeRabbit for review status -->", true) {
 		return
@@ -399,6 +404,9 @@ func parseSubmittedReviewScope(body, head string, current, marked, additionalOnl
 		if !valid || !publicationMarker.MatchString(line) {
 			return
 		}
+	}
+	if infoOnly {
+		count = -1 // The marked publication declares no count.
 	}
 	_, extra := p.next()
 	return run, count, selected, !extra

@@ -36,11 +36,12 @@ type HostedPublication struct {
 	StandingZero      *HostedStandingZero
 	SubmittedReview   *HostedSubmittedReview
 	// CommandFinished is strictly attributed finish evidence with no inventory or coverage.
-	CommandFinished   bool `json:"-"`
-	preMergeCheckOnly bool
+	CommandFinished          bool `json:"-"`
+	finishedWithoutInventory bool
+	ReviewInfoSummary        *HostedArchitectureSummary `json:"-"`
 	// preMergeReviewed is a check-only review that listed the files it reviewed.
-	preMergeReviewed bool
-	markedZero       bool
+	preMergeReviewed   bool
+	markedWithoutRoots bool
 	// Warnings name redundant facts (counts, lists) that disagreed with the
 	// roots bound to the review by ID. The roots still count; the card shows these.
 	Warnings []string `json:"-"`
@@ -525,14 +526,14 @@ func resolveHostedPublication(snapshot HostedPublicationSnapshot, intent HostedT
 			}
 		}
 		if completeInventory && !publicationSummaryOnly(result) && !publicationInlineInventory(result) {
-			result.FinishedAt = publicationMarkedZero(snapshot, result, providerAuthor, closing)
-			result.markedZero = !result.FinishedAt.IsZero()
-			completeInventory = result.markedZero
+			result.FinishedAt = markedReviewCompletion(snapshot, &result, providerAuthor, closing)
+			result.markedWithoutRoots = !result.FinishedAt.IsZero()
+			completeInventory = result.markedWithoutRoots
 		}
 		if !completeInventory {
 			checkOnly := completePreMergeCheckOnly(snapshot, result, providerAuthor, closing)
-			if checkOnly && !preMergeReviewedFiles(result.Batches[0].Body) {
-				result.preMergeCheckOnly = true
+			if result.finishedWithoutInventory || checkOnly && !preMergeReviewedFiles(result.Batches[0].Body) {
+				result.finishedWithoutInventory = true
 				result.State, result.Reason = "uncertain", "hosted_finished_inventory_unproven"
 				return result, nil
 			}

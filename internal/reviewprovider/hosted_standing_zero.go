@@ -308,7 +308,7 @@ func (p *standingHistoricalParser) allows(index int) bool {
 // standingSections requires visible root recent metadata and the specifically
 // labelled Merge Risk coverage envelope. Other HTML containers and examples
 // cannot supply protocol proof. Recent metadata has its own closed grammar.
-func standingSections(body string, historical *standingHistoricalParser) (recent []string, coverage string, statusZero, ok bool) {
+func standingSections(body string, historical *standingHistoricalParser, wantRecent bool) (recent []string, coverage string, statusZero, ok bool) {
 	var stack []string
 	var fence byte
 	fenceLength := 0
@@ -464,7 +464,13 @@ func standingSections(body string, historical *standingHistoricalParser) (recent
 			}
 		}
 	}
-	return recent, risk.coverage, statusZero, starts == 1 && ends == 1 && (risk.complete || !mergeRiskPresent(body)) && !inRecent && !inStatus && !comment && fence == 0 && len(stack) == 0
+	// A marked Review info batch already supplies its own exact file list.
+	// Its paired standing comment must carry only the risk proof here.
+	sections := starts == 1 && ends == 1 && (risk.complete || !mergeRiskPresent(body))
+	if !wantRecent {
+		sections = starts == 0 && ends == 0 && risk.complete && !statusSeen
+	}
+	return recent, risk.coverage, statusZero, sections && !inRecent && !inStatus && !comment && fence == 0 && len(stack) == 0
 }
 
 type standingRecentParser struct {
@@ -635,7 +641,7 @@ func parseStandingMetadata(body string, requireZero bool) (zero HostedStandingZe
 	if requireZero {
 		historical = &standingHistoricalParser{}
 	}
-	recent, coverage, statusZero, valid := standingSections(body, historical)
+	recent, coverage, statusZero, valid := standingSections(body, historical, true)
 	if !valid {
 		return zero, false
 	}

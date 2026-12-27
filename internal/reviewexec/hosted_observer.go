@@ -261,6 +261,10 @@ func (e *Engine) readHostedObserver(ctx context.Context, tx *sql.Tx, op Operatio
 		status.Activity = "check_stopped"
 	case activity.CheckFinishedAt != "":
 		status.Activity = "check_finished"
+	case op.State == "uncertain" && op.Reason == "hosted_finished_inventory_unproven":
+		// The provider's finished publication outranks a stale running check.
+		// Keep its original observation without inventing a check end time.
+		status.Activity = ""
 	default:
 		status.Activity = "running"
 		start, _ := time.Parse(time.RFC3339Nano, activity.CheckStartedAt)

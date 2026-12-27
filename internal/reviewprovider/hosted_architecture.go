@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // CodeRabbit's Security Architecture Review (seen from 12 Dec 2026) reports
@@ -463,6 +464,13 @@ func (d *findingDecoder) recordArchitecture(f ArchitectureFinding, reviewID, sum
 	if d.seen[finding.Fingerprint] {
 		return
 	}
+	// A marked publication stays keyed to the submitted review, including
+	// when its PR-level findings were published in the paired standing comment.
+	// Name that actual source in the detail, outside the item's fingerprint.
+	if summaryID > 0 && reviewID > 0 {
+		info := d.inventory.Publication.ReviewInfoSummary
+		f.Text += "\n\nFrom CodeRabbit standing comment " + strconv.FormatInt(summaryID, 10) + " updated " + info.Summary.UpdatedAt.UTC().Format(time.RFC3339Nano) + " (run " + info.ProviderRunID + ")."
+	}
 	if len(f.Text) > MaxFindingDetailBytes {
 		d.fail("finding_detail_limit")
 		return
@@ -472,7 +480,7 @@ func (d *findingDecoder) recordArchitecture(f ArchitectureFinding, reviewID, sum
 		return
 	}
 	d.seen[finding.Fingerprint] = true
-	if summaryID > 0 {
+	if summaryID > 0 && reviewID == 0 {
 		finding.CommentID = summaryID
 		finding.SourceKey = "hosted-summary:" + strconv.FormatInt(summaryID, 10) + ":" + finding.Fingerprint
 	} else {
