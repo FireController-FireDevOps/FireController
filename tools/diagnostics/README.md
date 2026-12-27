@@ -31,13 +31,3 @@ Run `python3 -m unittest discover -s tools/diagnostics` for synthetic accounting
 The offline SQLite report includes each object's owning table and type, plus `tables` ranked by total allocated table-and-index bytes. Explicit and SQLite-generated indexes are charged to their actual schema owner, rather than guessed from their names. Table pages and index pages stay separate; free pages are not assigned to tables. `unattributed_bytes` reports any dbstat objects without a recognized table/index mapping. `metadata_pages` and `metadata_bytes` report the residual pages excluded by dbstat, such as auto-vacuum pointer-map pages, separately from free pages and `unattributed_bytes`; inspection checks that the residual agrees with SQLite’s layout rules and refuses a complete report if the totals disagree or if reserved page space leaves the pointer-map page count ambiguous. Trigger definitions, SQL and row values are never returned. Names remain private operator metadata.
 
 This makes a dominant database producer visible without creating another database copy or changing retention. It does not identify expendable records, imply histories/receipts may be deleted, or measure live growth. WITHOUT ROWID tables retain SQLite's actual page attribution. Existing snapshot custody, deadline, output-budget and memory caveats still apply.
-
-## Tests missing from develop
-
-`tools/diagnostics/tests-not-on-develop.py` lists tests that a stack slice adds and `origin/develop` does not have. Run it after `git fetch origin`:
-
-```sh
-python3 tools/diagnostics/tests-not-on-develop.py origin/main SLICE_HEAD NEXT_SLICE_HEAD
-```
-
-Each head is compared with the merge base shared with the preceding ref. A linear stack makes that the preceding head. With no arguments it lists every test on `origin/main` that `develop` lacks. The script compares literal test names across the tree. It skips comments, examples in strings and JSX markup, including expressions inside JSX. It can miss dynamically registered tests and collapses duplicate names. Check the assertions yourself. Two tests with the same name may cover different cases, and the report cannot identify a fix that has no test.
