@@ -141,6 +141,56 @@ def private_checkout(commit, env):
                                cwd=source, env=env, check=True)
 
 
+def qualify_local(commit, env):
+    # Local checks require the Unix machine-lock implementation; hosted proof
+    # remains independently portable. Own one existing lock/runner turn for
+    # this qualification so recursive Make checks reuse it and cannot leave a
+    # nested separately-owned session behind when this gate is canceled.
+    import machine_lock
+
+    # Keep checkout cleanup outside the machine turn: its exit waits for
+    # nested independently-owned phase watchdogs before releasing the lease.
+    # No private source may be removed while one of those workloads drains.
+    with contextlib.ExitStack() as private:
+        with machine_lock.held("batch-gate-local " + commit) as turn:
+            interrupted = (turn if turn is not None else private).enter_context(
+                machine_lock._record_cancellation())
+            # Admission may have consumed the external runner and installed
+            # the actual holder identity. Preserve the already-sanitized
+            # qualification environment and only refresh these custody keys.
+            env = dict(env)
+            for name in (machine_lock.ENV_RUNNER, machine_lock.ENV_HOLDER):
+                if name in os.environ:
+                    env[name] = os.environ[name]
+                else:
+                    env.pop(name, None)
+            if interrupted() is not None:
+                return 128 + interrupted()
+            checkout, dependency_links = private.enter_context(private_checkout(commit, env))
+            for target in LOCAL_TARGETS:
+                if interrupted() is not None:
+                    return 128 + interrupted()
+                if problem := batch_makefile_problem(env, cwd=checkout):
+                    print("batch gate:", problem, file=sys.stderr)
+                    return 1
+                if turn is None and machine_lock._inherited(machine_lock.lock_path()):
+                    # If an ancestor already owns the machine turn, use its
+                    # phase watchdog rather than relying on this gate to
+                    # drain an external holder's lease on exit.
+                    code = machine_lock.run_held(["make", "-C", str(checkout), target], env=env)
+                else:
+                    code = machine_lock.run_group(["make", target], interrupted, cwd=checkout, env=env)
+                if code:
+                    print("batch gate failed at", target, "for", commit, file=sys.stderr)
+                    return code
+            if problem := batch_makefile_problem(env, cwd=checkout):
+                print("batch gate:", problem, file=sys.stderr)
+                return 1
+            if clean_head(env, cwd=checkout, dependency_links=dependency_links) != commit:
+                raise SystemExit("batch gate: private checkout moved to another commit; nothing recorded")
+        return 128 + interrupted() if interrupted() is not None else 0
+
+
 def main(argv):
     if argv not in ([], ["--local"]):
         raise SystemExit("usage: batch_gate.py [--local]")
@@ -164,20 +214,9 @@ def main(argv):
         if problem := batch_makefile_problem(env):
             print("batch gate:", problem, file=sys.stderr)
             return 1
-        with private_checkout(commit, env) as (checkout, dependency_links):
-            for target in LOCAL_TARGETS:
-                if problem := batch_makefile_problem(env, cwd=checkout):
-                    print("batch gate:", problem, file=sys.stderr)
-                    return 1
-                code = subprocess.run(["make", target], cwd=checkout, env=env).returncode
-                if code:
-                    print("batch gate failed at", target, "for", commit, file=sys.stderr)
-                    return code
-            if problem := batch_makefile_problem(env, cwd=checkout):
-                print("batch gate:", problem, file=sys.stderr)
-                return 1
-            if clean_head(env, cwd=checkout, dependency_links=dependency_links) != commit:
-                raise SystemExit("batch gate: private checkout moved to another commit; nothing recorded")
+        status = qualify_local(commit, env)
+        if status:
+            return status
     if clean_head(env) != commit:
         raise SystemExit("batch gate: the checkout moved to another commit during the run; nothing recorded")
     record(commit)
