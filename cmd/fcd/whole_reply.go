@@ -231,8 +231,9 @@ func (w *wholeReply) end(finished bool) {
 			w.start(http.StatusOK)
 			hasTrailers := w.prepareBufferedTrailers()
 			// Like net/http, honor an explicit nil or empty header as an
-			// opt-out of automatic Content-Length.
-			if _, hasLength := w.sent["Content-Length"]; !hasTrailers && len(w.data) > 0 && !hasLength {
+			// opt-out of automatic Content-Length. A committed nonempty
+			// Transfer-Encoding also leaves the native framing in control.
+			if _, hasLength := w.sent["Content-Length"]; !hasTrailers && len(w.data) > 0 && !hasLength && w.sent.Get("Transfer-Encoding") == "" {
 				w.sent.Set("Content-Length", strconv.Itoa(len(w.data)))
 			}
 			_ = w.send()
