@@ -94,13 +94,20 @@ it('reopens unknown writes with the exact saved values, even after a grant refre
 
 it('shows recorded login dates and identifies unknown dates on earlier logins', () => {
   const client = new QueryClient();
-  const session = { api: {}, controller: new AbortController(), actions: new BrowserActionMemory() } as unknown as Session;
+  const session = {
+    api: {},
+    controller: new AbortController(),
+    actions: new BrowserActionMemory(),
+  } as unknown as Session;
   const created_at = '2026-10-11T00:00:00Z';
   const last_used_at = '2026-10-12T00:00:00Z';
-  client.setQueryData([...key, 'project-credentials'], [
-    { ...login, created_at, last_used_at },
-    { ...login, id: 'credential_earlier' },
-  ]);
+  client.setQueryData(
+    [...key, 'project-credentials'],
+    [
+      { ...login, created_at, last_used_at },
+      { ...login, id: 'credential_earlier' },
+    ],
+  );
   try {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={client}>
