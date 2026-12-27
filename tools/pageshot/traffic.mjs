@@ -13,9 +13,12 @@ const need = (ok) => {
 
 async function fixture() {
   // Only the disposable packaged-smoke daemon may receive fixture writes.
-  const { origin, instance, project, worker, credential } = JSON.parse(await readFile(process.argv[3], 'utf8'));
+  const { origin, instance, project, worker, credential, adminFile, observation } = JSON.parse(
+    await readFile(process.argv[3], 'utf8'),
+  );
   need(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
   const token = (await readFile(credential, 'utf8')).trim();
+  const admin = (await readFile(adminFile, 'utf8')).trim();
   const prefix = origin + '/api/v1/projects/' + encodeURIComponent(project);
   async function write(route, body, method = 'POST') {
     const response = await fetch(prefix + route, {
@@ -23,7 +26,7 @@ async function fixture() {
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
       headers: {
-        Authorization: 'Bearer ' + token,
+        Authorization: 'Bearer ' + (route === '/reviews/observations' ? admin : token),
         'X-FC-Instance': instance,
         'X-FC-Worker': worker,
         'Idempotency-Key': randomBytes(16).toString('hex'),
@@ -35,6 +38,18 @@ async function fixture() {
     need(response.ok);
     return response;
   }
+  // Use the real observation handler to advance the snapshot so the
+  // benchmark exercises changed queue and archive reads as well as 304s.
+  async function observe() {
+    observation.observed_at = new Date().toISOString();
+    const response = await write('/reviews/observations', observation);
+    const receipt = await response.json();
+    need(receipt.revision === observation.expected_revision + 1);
+    observation.expected_revision = receipt.revision;
+    return receipt.id;
+  }
+  phase = 'fixture queue';
+  await observe();
   phase = 'fixture jobs and changes';
   for (let n = 1; n <= 25; ++n) {
     const created = await write('/jobs', { title: 'Example job ' + n, brief: 'A synthetic brief.', worker_id: worker });
@@ -59,7 +74,7 @@ async function fixture() {
   const response = await write('/browser-session', { session_id: id, project_switching: true });
   const name = 'fc-local-browser-' + id;
   const pair = response.headers.getSetCookie().find((line) => line.startsWith(name + '='));
-  return { origin, project, cookie: { name, value: pair.split(';')[0].slice(name.length + 1) } };
+  return { origin, project, observe, cookie: { name, value: pair.split(';')[0].slice(name.length + 1) } };
 }
 
 async function live() {
@@ -228,10 +243,10 @@ async function replaySetup(page) {
       const stream = new ReadableStream({
         start(controller) {
           let sequence = 0;
-          window.feedTraffic = (busy) => {
+          window.feedTraffic = ({ busy, snapshot }) => {
             const event_cursor = 'sample_' + ++sequence;
-            const event_type = sequence % 2 ? 'review.observed' : 'review.activity_observed';
-            const resource_id = 'review_attempt_' + 'a'.repeat(32);
+            const event_type = snapshot ? 'review.observed' : 'review.activity_observed';
+            const resource_id = snapshot ?? 'review_attempt_' + 'a'.repeat(32);
             const data = {
               items: [{ event_type, resource_id, revision: sequence, event_cursor }],
               event_cursor,
@@ -250,7 +265,7 @@ async function replaySetup(page) {
   });
 }
 
-async function replay(page, name, record) {
+async function replay(page, name, record, observe) {
   await page.waitForFunction(() => typeof window.feedTraffic === 'function');
   const pending = new Set();
   const start = (request) => pending.add(request);
@@ -260,7 +275,8 @@ async function replay(page, name, record) {
   page.on('requestfailed', finish);
   for (const busy of [false, true]) {
     for (let tick = 0; tick < 20; ++tick) {
-      await page.evaluate((active) => window.feedTraffic(active), busy);
+      const snapshot = busy && tick % 2 === 0 ? await observe() : undefined;
+      await page.evaluate((event) => window.feedTraffic(event), { busy, snapshot });
       await page.clock.fastForward(500);
       await page.waitForTimeout(60);
       await page.clock.fastForward(29500);
@@ -275,7 +291,7 @@ async function replay(page, name, record) {
   page.off('requestfailed', finish);
 }
 
-async function measure(browser, { origin, project, cookie }) {
+async function measure(browser, { origin, project, cookie, observe }) {
   const simulate = local && process.env.FC_TRAFFIC_REPLAY === '1';
   const pull = local ? 123 : Number(process.argv[3]);
   need(Number.isSafeInteger(pull) && pull > 0);
@@ -313,7 +329,7 @@ async function measure(browser, { origin, project, cookie }) {
     await page.waitForTimeout(600);
     await record('rounds', visit);
     if (visit === 'replay-base') {
-      await replay(page, 'rounds', record);
+      await replay(page, 'rounds', record, observe);
       await page.locator('.review-rounds-editor').waitFor();
     }
     await page.keyboard.press('Escape');
@@ -350,7 +366,7 @@ async function measure(browser, { origin, project, cookie }) {
       await page.reload();
       await settled(page);
       await record(name, 'replay-base');
-      await replay(page, name, record);
+      await replay(page, name, record, observe);
       if (name === 'queue') await rounds(page, record, 'replay-base');
     }
     if (dwell && (!process.env.FC_TRAFFIC_PAGE || process.env.FC_TRAFFIC_PAGE === name)) {

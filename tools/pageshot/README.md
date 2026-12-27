@@ -69,9 +69,10 @@ The fixture creates synthetic jobs and a long PR history. Set
 `FC_TRAFFIC_PICTURES` to a private directory outside the checkout to capture
 the fixture. Replay advances browser timers for two ten-minute windows. The
 first has keepalives, the second has an observation or activity notification
-every 30 seconds. Requests still go to the daemon. No review runs, records
-change or synthetic event bytes cross the network during replay. This models
-invalidation and polling on unchanged data. It cannot measure new results.
+every 30 seconds. Each observation publishes a fresh snapshot of the same PRs to the
+disposable daemon. Browser requests go through the real handlers. The fixture's
+own writes and simulated event frames are excluded. This measures polling and
+refreshes with changed snapshots but no new findings or provider activity.
 
 For a live sample, use the read-only page-shot profile above. Substitute a
 current PR with review history for 123. The live run never opens editing
