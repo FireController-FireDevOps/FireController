@@ -112,6 +112,39 @@ it('third', f)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, f"HEAD: {count} tests, 1 not on develop\n  a\\\\x20b\n")
 
+    def test_js_comments_before_titles_and_after_modifiers(self):
+        self.commit("shared.test.ts", "it('retained', f)\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("shared.test.ts", """it(/* reason */ 'retained', f)
+test(/* fake test('ignored', f) */ 'plain addition', f)
+it(// reason
+   'line addition', f)
+it.each([1]) /* modifier */ (/* title */ 'each addition', f)
+test.skipIf(false) // modifier
+  (// title
+   'skip addition', f)
+""")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 4 tests, 4 not on develop\n"
+                         "  each addition\n  line addition\n  plain addition\n  skip addition\n")
+
+    def test_python_identifier_compatibility_and_combining_marks(self):
+        self.commit("identifiers.py", "def test_e(): pass\ndef test_café(): pass\n")
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("identifiers.py", "def test_e(): pass\ndef test_e\u0301(): pass\n"
+                    "def test_cafe\u0301(): pass\n"
+                    "def ｔｅｓｔ_compat(): pass\n")
+        result = self.run_script("origin/develop", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 2 tests, 2 not on develop\n"
+                         "  test_compat\n  test_é\n")
+        self.commit("identifiers.py", "def test_e(): pass\ndef test_é(): pass\n"
+                    "def test_café(): pass\ndef test_compat(): pass\n")
+        result = self.run_script("HEAD^", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "HEAD: 0 tests, 0 not on develop\n")
+
     def test_python_top_level_and_indented_names(self):
         self.commit("test_example.py", "def test_added(): pass\n"
                     "async def test_async_added(): pass\n"
