@@ -338,11 +338,17 @@ def names(ref):
                 found.setdefault(name, name)
         else:
             jsx = path.endswith(".tsx")
+            previous = None
             for pos in js_tokens(source, 0, jsx=jsx):
                 call = JS_CALL.match(source, pos)
-                if call and not source[source.rfind("\n", 0, pos) + 1:pos].strip():
+                # Property access can be separated from its name by comments
+                # or line breaks; use the previous code token, not the line.
+                member = (previous is not None and source[previous] in ".#"
+                          and not source.startswith("...", previous))
+                if call and not member:
                     if name := js_name(source, call, jsx=jsx):
                         found.setdefault(js_title_key(name), name)
+                previous = pos
     return found
 
 
