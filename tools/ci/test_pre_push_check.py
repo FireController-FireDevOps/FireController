@@ -321,7 +321,7 @@ class PrePushCheckTest(unittest.TestCase):
                 write(ignore, Path(source).name + "\n")
             dest, installed = dependency
             (root / dest).parent.mkdir(parents=True, exist_ok=True)
-            (root / dest).symlink_to(installed, target_is_directory=True)
+            (root / dest).symlink_to(installed.resolve(), target_is_directory=True)
             checker = root / "tools" / "ci" / SCRIPT.name
             checker.parent.mkdir(parents=True)
             shutil.copy2(SCRIPT, checker)

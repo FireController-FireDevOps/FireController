@@ -5,6 +5,7 @@ A head shared only by PRs into develop passes. If any open PR with that
 head targets another base, develop must already contain the commit. The
 status is shared by head SHA, so mixed base requirements are checked together
 even when --pull selects one PR. Without --pull, every open head is checked.
+A trigger needing ancestry proof goes pending before comparisons begin.
 A workflow trigger's exact head is a failure-only fallback when an inventory
 read fails; it never authorizes a success or supplies unknown heads. If a
 global scan fails before discovering any head, it cannot revoke unseen prior
@@ -22,11 +23,17 @@ import time
 CONTEXT = 'Develop contains head'
 INTEGRATION = 'develop'
 RETRY_SECONDS = 5
+CALL_SECONDS = 45
+# The workflow has ten minutes including checkout. Stop starting checks at
+# six minutes. One last read with retry can take 95 seconds. Share the rest
+# of the nine-minute script budget across outstanding failure writes.
+SCAN_SECONDS = 360
+REPORT_SECONDS = 540
 READ_ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
 
 
-def gh(*args: str) -> object:
-    out = subprocess.run(['gh', 'api', *args], check=True, capture_output=True, text=True, timeout=45).stdout
+def gh(*args: str, timeout: float = CALL_SECONDS) -> object:
+    out = subprocess.run(['gh', 'api', *args], check=True, capture_output=True, text=True, timeout=timeout).stdout
     return json.loads(out) if out.strip() else None
 
 
@@ -92,7 +99,16 @@ def develop_pin(repository: str) -> str:
     return value['object']['sha']
 
 
-def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]]) -> tuple[str, str, str | None]:
+class ScanExpired(Exception):
+    pass
+
+
+def check_time(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise ScanExpired
+
+
+def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]], deadline: float) -> tuple[str, str, str | None]:
     if not pulls or any(item[1] != head for item in pulls):
         return 'failure', 'could not verify all pull requests sharing this head', None
     if all(base == INTEGRATION for _, _, base in pulls):
@@ -102,6 +118,7 @@ def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]]
     # branch requires actual ancestry. Pin develop before comparing.
     try:
         pin = develop_pin(repository)
+        check_time(deadline)
         compare = read(f'repos/{repository}/compare/{head}...{pin}?per_page=1')
     except READ_ERRORS:
         return 'failure', 'could not verify develop contains this exact head', None
@@ -115,21 +132,43 @@ def evaluate_group(repository: str, head: str, pulls: list[tuple[int, str, str]]
     return (*decide('', compare), pin)
 
 
-def post(repository: str, sha: str, state: str, description: str) -> None:
+def verdict(repository: str, head: str, pulls: list[tuple[int, str, str]], deadline: float) -> tuple[str, str]:
+    check_time(deadline)
+    state, description, pin = evaluate_group(repository, head, pulls, deadline)
+    if state == 'success':
+        try:
+            check_time(deadline)
+            confirmed = open_groups(repository).get(head, [])
+            if sorted(confirmed) != sorted(pulls):
+                return 'failure', 'open pull requirements changed while checking this head'
+            if pin is not None:
+                check_time(deadline)
+                if develop_pin(repository) != pin:
+                    return 'failure', 'develop changed while checking this head'
+        except READ_ERRORS:
+            return 'failure', 'could not confirm current requirements for this head'
+    return state, description
+
+
+def post(repository: str, sha: str, state: str, description: str, **options: float) -> None:
     description = description[:140]
-    # The combined status gives the latest result per context. An older
-    # matching result in the history must never suppress a correction.
-    try:
-        pages = gh('--paginate', '--slurp', f'repos/{repository}/commits/{sha}/status?per_page=100')
-        for page in pages:
-            for status in page['statuses']:
-                if (status['context'] == CONTEXT and status['state'] == state
-                        and status['description'] == description):
-                    return
-    except READ_ERRORS:
-        # A failed comparison must still be able to turn a stale green red.
-        pass
-    gh('-X', 'POST', f'repos/{repository}/statuses/{sha}', '-f', f'state={state}', '-f', f'context={CONTEXT}', '-f', f'description={description}')
+    # Never spend the invalidation budget on an optional read, or delay
+    # clearing a stale green after a retarget.
+    if state != 'pending' and 'timeout' not in options:
+        # The combined status gives the latest result per context. An older
+        # matching result in the history must never suppress a correction.
+        try:
+            pages = gh('--paginate', '--slurp', f'repos/{repository}/commits/{sha}/status?per_page=100', timeout=5)
+            for page in pages:
+                for status in page['statuses']:
+                    if (status['context'] == CONTEXT and status['state'] == state
+                            and status['description'] == description):
+                        return
+        except READ_ERRORS:
+            # A failed comparison must still be able to turn a stale green red.
+            pass
+    gh('-X', 'POST', f'repos/{repository}/statuses/{sha}', '-f', f'state={state}',
+       '-f', f'context={CONTEXT}', '-f', f'description={description}', **options)
 
 
 def positive_pull(value: str) -> int:
@@ -148,11 +187,18 @@ def exact_head(value: str) -> str:
     return value
 
 
-def invalidate_heads(repository: str, heads: set[str], description: str) -> None:
+def invalidate_heads(repository: str, heads: set[str], description: str, deadline: float | None = None) -> None:
     """Attempt every known failure-only update even if one status write fails."""
-    for head in sorted(heads):
+    for index, head in enumerate(sorted(heads)):
+        options = {}
+        if deadline is not None:
+            share = (deadline - time.monotonic()) / (len(heads) - index)
+            if share <= 0:
+                print(f"Out of time to invalidate {len(heads) - index} heads", file=sys.stderr)
+                return
+            options['timeout'] = min(CALL_SECONDS, share)
         try:
-            post(repository, head, 'failure', description)
+            post(repository, head, 'failure', description, **options)
         except READ_ERRORS:
             print(f"Could not invalidate exact head {head[:12]}", file=sys.stderr)
     if not heads:
@@ -184,6 +230,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.pull is not None and (args.trigger_head is not None or args.trigger_pull is not None):
         parser.error("--pull selects one head group; trigger arguments are for a full scan")
+    started = time.monotonic()
     selected = None
     selected_state = None
     known_heads = {args.trigger_head} if args.trigger_head is not None else set()
@@ -247,17 +294,29 @@ def main(argv: list[str]) -> int:
         for head in uncertain:
             by_head.pop(head, None)
     write_failed = False
-    for head, pulls in sorted(by_head.items()):
-        state, description, pin = evaluate_group(args.repository, head, pulls)
-        if state == 'success':
+    # A retarget can leave the SHA unchanged and its previous develop-only
+    # success still visible. Block that verdict before doing slow comparisons.
+    priority = set() if selected is not None else known_heads.intersection(by_head)
+    for head in sorted(priority):
+        if any(base != INTEGRATION for _, _, base in by_head[head]):
             try:
-                confirmed = open_groups(args.repository).get(head, [])
-                if sorted(confirmed) != sorted(pulls):
-                    state, description = 'failure', 'open pull requirements changed while checking this head'
-                elif pin is not None and develop_pin(args.repository) != pin:
-                    state, description = 'failure', 'develop changed while checking this head'
+                post(args.repository, head, 'pending', 'checking whether develop contains this head')
             except READ_ERRORS:
-                state, description = 'failure', 'could not confirm current requirements for this head'
+                write_failed = True
+                print(f"Could not mark exact head {head[:12]} pending", file=sys.stderr)
+
+    ordered = sorted(priority) + sorted(by_head.keys() - priority)
+    deadline = started + SCAN_SECONDS
+    for index, head in enumerate(ordered):
+        pulls = by_head[head]
+        try:
+            state, description = verdict(args.repository, head, pulls, deadline)
+            check_time(deadline)
+        except ScanExpired:
+            print("Scan time exhausted, invalidating unchecked heads", file=sys.stderr)
+            invalidate_heads(args.repository, set(ordered[index:]), 'time ran out before verification',
+                             started + REPORT_SECONDS)
+            return 1
         try:
             post(args.repository, head, state, description)
         except READ_ERRORS:

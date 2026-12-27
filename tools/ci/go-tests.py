@@ -762,22 +762,9 @@ class LocalRunOwner:
     def run(self, command, **kwargs):
         if self.interrupted is not None:
             return self.status()
-        child = subprocess.Popen(command, cwd=ROOT, start_new_session=not self.inherited, **kwargs)
         if self.inherited:
-            return child.wait()
-        try:
-            with self.machine_lock._child_completion(child.pid) as ended:
-                while self.interrupted is None:
-                    if ended():
-                        break
-                    time.sleep(self.machine_lock.CHILD_POLL_SECONDS)
-        except BaseException:
-            self.machine_lock._stop_owned(child, self.interrupted or signal.SIGTERM)
-            raise
-        if self.interrupted is not None:
-            self.machine_lock._stop_owned(child, self.interrupted)
-            return self.status()
-        return self.machine_lock._reap_owned(child)
+            return subprocess.Popen(command, cwd=ROOT, start_new_session=False, **kwargs).wait()
+        return self.machine_lock.run_group(command, lambda: self.interrupted, cwd=ROOT, **kwargs)
 
 
 def fresh_log_dir(path):

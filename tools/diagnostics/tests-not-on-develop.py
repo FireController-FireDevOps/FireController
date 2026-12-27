@@ -181,7 +181,10 @@ def js_title_key(title):
         point = int(code[1:].strip("{}"), 16)
         return chr(point) if point <= 0x10ffff else match[0]
 
-    return re.sub(r"\\(u\{[0-9a-fA-F]{1,6}\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", decode, title)
+    value = re.sub(r"\\(u\{[0-9a-fA-F]{1,6}\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", decode, title)
+    # JavaScript strings compare UTF-16 code units. Join escaped pairs,
+    # retaining lone surrogates and leaving the display spelling alone.
+    return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
 
 
 def names(ref):

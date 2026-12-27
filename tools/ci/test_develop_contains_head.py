@@ -27,6 +27,14 @@ class DecideTest(unittest.TestCase):
             check.post('owner/repo', 'a' * 40, 'failure', 'could not verify')
             self.assertIn('POST', api.call_args.args)
 
+    def test_invalidation_never_spends_its_budget_reading_the_old_status(self):
+        for state, options in [('pending', {}), ('failure', {'timeout': 2})]:
+            with self.subTest(state=state), patch.object(check, 'gh') as api:
+                check.post('owner/repo', 'a' * 40, state, 'rechecking', **options)
+                api.assert_called_once()
+                self.assertIn('POST', api.call_args.args)
+                self.assertEqual(api.call_args.kwargs, options)
+
     def test_pr_into_develop_passes_without_compare(self):
         self.assertEqual(check.decide('develop', None)[0], 'success')
 
@@ -195,6 +203,80 @@ class TriggerCustodyTest(unittest.TestCase):
         with patch.object(check, "gh", side_effect=provider), patch.object(check, "post") as post:
             result = check.main(["--repository", self.REPO, *argv])
             return result, [call.args[:3] for call in post.call_args_list]
+
+    def test_retargeted_head_is_pending_before_slow_checks_and_checked_first(self):
+        trigger = self.pull(head=self.NEW_HEAD)
+        earlier = self.pull(number=1, base="develop")
+        events = []
+
+        def provider(*args):
+            if args[0].endswith("/pulls/2"):
+                return trigger
+            if args[0] == "--paginate":
+                return [[earlier, trigger]]
+            if args[0].endswith("/git/ref/heads/develop"):
+                events.append("pin")
+                return {"ref": "refs/heads/develop", "object": {"type": "commit", "sha": "c" * 40}}
+            if "/compare/" in args[0]:
+                return {"status": "behind", "behind_by": 1, "base_commit": {"sha": self.NEW_HEAD}}
+            self.fail(f"unexpected provider call {args}")
+
+        def record(repo, head, state, description):
+            events.append((head, state))
+
+        with patch.object(check, "gh", side_effect=provider), patch.object(check, "post", side_effect=record):
+            result = check.main(["--repository", self.REPO, "--trigger-head", self.NEW_HEAD, "--trigger-pull", "2"])
+        self.assertEqual(result, 0)
+        self.assertEqual(events, [(self.NEW_HEAD, "pending"), "pin", (self.NEW_HEAD, "failure"),
+                                  (self.HEAD, "success")])
+
+    def test_slow_scan_reserves_failure_writes_for_all_remaining_heads(self):
+        pulls = [self.pull(number=i + 1, head=str(i) * 40) for i in range(9)]
+        now = 0
+        posts = []
+        reads = 0
+
+        def provider(*args, timeout=45):
+            nonlocal now, reads
+            if args[0] == "--paginate":
+                return [pulls]
+            if args[0].endswith("/git/ref/heads/develop"):
+                reads += 1
+                now += timeout
+                raise OSError("slow read")
+            if args[:2] == ("-X", "POST"):
+                posts.append((args[2].rsplit("/", 1)[1], args[4]))
+                now += timeout
+                raise OSError("slow status endpoint")
+            self.fail(f"unexpected provider call {args}")
+
+        with patch.object(check.time, "monotonic", side_effect=lambda: now), patch.object(check, "gh", side_effect=provider):
+            result = check.main(["--repository", self.REPO])
+        self.assertEqual(result, 1)
+        self.assertLess(now, 600)
+        self.assertLess(reads, len(pulls))
+        self.assertEqual(posts, [(pull["head"]["sha"], "state=failure") for pull in pulls])
+
+    def test_expiry_during_confirmation_fails_current_and_unchecked_heads_only(self):
+        pulls = [self.pull(number=i + 1, head=str(i) * 40, base="develop") for i in range(3)]
+        now = 0
+        inventories = 0
+
+        def provider(*args):
+            nonlocal inventories, now
+            self.assertEqual(args[0], "--paginate")
+            inventories += 1
+            if inventories == 3:  # rechecking the second head
+                now = 400
+            return [pulls]
+
+        with (patch.object(check.time, "monotonic", side_effect=lambda: now),
+              patch.object(check, "gh", side_effect=provider), patch.object(check, "post") as post):
+            result = check.main(["--repository", self.REPO])
+        self.assertEqual(result, 1)
+        self.assertEqual(inventories, 3)
+        self.assertEqual([call.args[1:3] for call in post.call_args_list],
+                         [("0" * 40, "success"), ("1" * 40, "failure"), ("2" * 40, "failure")])
 
     def test_close_event_rechecks_open_sibling_on_same_head(self):
         result, posts = self.run_scan(

@@ -183,6 +183,11 @@ class BatchGateTest(unittest.TestCase):
         self.assertEqual(self.gate(None, "--local")[0], 0)
         self.assertEqual(self.passed(), [good])
 
+    def test_local_receipt_requires_default_package_scope(self):
+        self.commit('check-predeploy build browser-smoke:\n\t@test -z "$$GO_TEST_PACKAGES"\n', "Makefile")
+        self.env["GO_TEST_PACKAGES"] = "./internal/core"
+        self.assertEqual(self.gate(None, "--local")[0], 0)
+
     def test_local_gate_runs_the_checked_out_recipes(self):
         self.commit(".PHONY: check-predeploy build browser-smoke\n"
                     "check-predeploy build browser-smoke:\n\t@false\n", "Makefile")
