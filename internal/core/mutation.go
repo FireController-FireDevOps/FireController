@@ -170,12 +170,17 @@ func (s *Store) Replay(ctx context.Context, scope Scope, m Mutation) (json.RawMe
 	return s.replay(ctx, tx, scope, m, fingerprint)
 }
 
-func (s *Store) replay(ctx context.Context, tx *sql.Tx, scope Scope, m Mutation, fingerprint string) (json.RawMessage, bool, error) {
+// Both explicit and implicit receipts must honor the request's management requirement.
+func (s *Store) authorizeReceipt(ctx context.Context, tx *sql.Tx, scope Scope) error {
 	permission := "write"
 	if scope.admin {
 		permission = "admin"
 	}
-	if err := s.authorize(ctx, tx, scope, permission); err != nil {
+	return s.authorize(ctx, tx, scope, permission)
+}
+
+func (s *Store) replay(ctx context.Context, tx *sql.Tx, scope Scope, m Mutation, fingerprint string) (json.RawMessage, bool, error) {
+	if err := s.authorizeReceipt(ctx, tx, scope); err != nil {
 		return nil, false, err
 	}
 	var oldFingerprint, response string

@@ -12,7 +12,7 @@ import (
 // write authority. The operation is naturally idempotent and has no replay key.
 func (s *Store) WriteAfterRead(ctx context.Context, scope Scope, fn func(context.Context, *sql.Tx) error) error {
 	return s.BackgroundWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := s.authorize(ctx, tx, scope, "write"); err != nil {
+		if err := s.authorizeReceipt(ctx, tx, scope); err != nil {
 			return err
 		}
 		return fn(ctx, tx)
