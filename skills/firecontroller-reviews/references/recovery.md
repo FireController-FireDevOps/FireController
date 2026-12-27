@@ -38,11 +38,11 @@ Keep the resulting operation or busy handle and follow that same work. The serve
 
 ## Diagnose missing allowance replies before retrying
 
-`hosted_allowance_reply_pending` means no review trigger was posted and collection found no attributable reply, though GitHub may still have one. [Operation controls](operations.md) covers the automatic rechecks, the re-ask and replacement.
+`hosted_allowance_reply_pending` means no review trigger was posted and collection found no attributable reply, though GitHub may still have one. FireController rechecks for 10 minutes, re-asks once and waits another 30 minutes before alerting. When CodeRabbit answers, FireController files one fresh request for the same head through normal preflight. While waiting it refuses a duplicate with `hosted_allowance_reply_waiting`. An old available reply cannot authorize execution. For an unknown action outcome, retain the original key.
 
 If GitHub shows an attributable reply timestamped before capture but absent from that capture, check query-specific pagination and collection completeness. A source count ending exactly at a page boundary such as 100 is a useful diagnostic, especially when the next comment is the missing reply. Compare original query/reply identities, timestamps and retained collection counts rather than classifying the reply as late or repeating fresh requests. This discrepancy alone does not prove a cache cause or justify a cache workaround, parser change or provider reissue.
 
-Follow a replacement the controller already submitted. Otherwise, only after the wait expires or an authorized `abandon_reply_wait` succeeds, and with nothing pending, make at most one authorized fresh-key request with the current configuration and head, any cooldown respected and normal allowance preflight. The hold alone needs no provider repair or extra round grant.
+Follow a replacement the controller already submitted. Otherwise, only after the wait expires or an authorized `review_operation_control` with action `abandon_reply_wait` succeeds, and with nothing pending, make at most one authorized fresh-key request with the current configuration and head, any cooldown respected and normal allowance preflight. The hold alone needs no provider repair or extra round grant.
 
 ## Use only a matching, explicitly authorized override
 

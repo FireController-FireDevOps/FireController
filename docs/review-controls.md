@@ -129,7 +129,7 @@ Replace the uppercase placeholders with returned identities and the pushed fix c
 
 MCP exposes the read-only `review_policy_assess` tool with `evidence_id`, plus `review_evidence_read`, `review_adjudication_read`, `review_finding_decide`, `review_finding_fix` and `review_source_finalize`. Mutations require the corresponding fields above plus `evidence_id` and `idempotency_key`. Tool schemas describe the zero-based finding index and field bounds. The adapter validates arguments before opening credentials or making a request and retains one five-second command budget. Exact repeats have the same keyed effect; neither adapter retries automatically or selects another project.
 
-These tools record local review evidence. Project instructions and the optional [agent workflow](agent-workflow.md) decide when workers should review, update jobs or hand off.
+These tools record local review evidence. Project instructions and the optional [agent workflow](../skills/firecontroller-use/SKILL.md) decide when workers should review, update jobs or hand off.
 
 ## Validation boundary
 

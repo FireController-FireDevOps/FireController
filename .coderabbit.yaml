@@ -44,6 +44,8 @@ reviews:
       instructions: |
         Prioritize correctness, isolation, bounded concurrency, idempotency,
         cancellation, persistence, and observable error behavior over style.
+        Before v1, ask for migrations and compatibility only where the current
+        installation needs them. Do not request support for older versions.
     - path: tools/deploy/**
       instructions: |
         The helpers trust the operator account they run as (see

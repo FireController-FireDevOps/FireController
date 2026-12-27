@@ -2,6 +2,13 @@
 
 **In short:** there are no tagged releases yet. CI builds a tested container image and native client bundles for each green `develop` and `main` push, and any worker may deploy `develop` with `tools/deploy/deploy.py`. The rest of this page is the detailed reference.
 
+## How to deploy
+
+1. Combine waiting changes. Run full CI on the exact candidate on a `claude/batch-test-*` branch and run `make batch-gate` on that commit. See [build and checks](development.md#build-and-checks) for the gate and local checks.
+2. Push that commit to `develop` and wait for its own CI to pass. In a clean checkout at `origin/develop` with SSH access, run `python3 tools/deploy/deploy.py`. Let any rollout already under way finish.
+3. Only an urgent live fix can skip the wait. Give `deploy.py --urgent "reason"` a specific reason. It records any skipped checks.
+4. If deployment fails, read the [recovery record](hosting.md#interrupted-backup-restore-test-and-deploy-work). Check `helper_state`. A held release needs attention before another normal rollout. Follow the [recovery limits](#review-compatibility-during-recovery) before rolling back.
+
 ## Fast pre-v1 development
 
 Pre-v1 development deploys the pushed `develop` commit with one fixed command, run from a checkout with SSH access to the serving node:
@@ -38,7 +45,7 @@ Before the first write using a new retained format, verify the daemon, backup re
 
 For a release that changes a policy field or a required response field, also qualify the actual mixed-version client/server pairs you need to retain. Check that each supported CLI or MCP client can read the current policy and revision before replacing it, and that the job-list and job-detail reads still return their required fields. A successful read with the latest client does not prove the previous client can decode the response, and a successful daemon startup does not prove a rollback can read policies first written after cutover. If an exact pair is unqualified, use matching clients and keep the original recovery point rather than assuming that an optional field or an unchanged schema stamp makes the pair compatible.
 
-Once a build puts reviews stopped by CodeRabbit's chat limit back in the queue, don't go back past `166980010` ("Hold every Hosted request while CodeRabbit's chat limit lasts"). Those reviews leave stopped attempts that no longer belong to their request, and earlier builds can't read them. For the same reason `166980010` must be live, in its own deploy, before the build that requeues them.
+Do not roll back past `166980010`. Earlier builds cannot read stopped Hosted attempts after the chat limit puts their reviews back in the queue.
 
 #### Going back from reviews schema sixteen
 
