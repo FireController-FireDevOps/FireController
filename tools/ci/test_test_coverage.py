@@ -606,6 +606,51 @@ class TestCoverage(unittest.TestCase):
         makefile.write_text('ci:\n' + recipe + 'ci: ; true\n')
         self.assertEqual(len(coverage.check(root)), 1)
 
+    def test_later_empty_recipe_overrides_discovery_but_bare_rule_keeps_it(self):
+        discovery = "tests:\n\tpython3 -m unittest discover -s tools/a -p 'test_*.py'\n"
+        root = self.repo({
+            'Makefile': discovery,
+            '.github/workflows/w.yml': 'run: make tests\n',
+            'tools/a/test_x.py': '',
+        })
+        for rule in ('tests: ;', 'tests: ; # empty', 'tests:\n\t# no tests', 'tests:\n\t'):
+            with self.subTest(rule=rule):
+                (root / 'Makefile').write_text(discovery + rule + '\n')
+                self.assertEqual(len(coverage.check(root)), 1)
+        for rule in ('tests:', 'tests: # no recipe', 'tests: extra\nextra: ;', 'tests:\n  # no recipe'):
+            with self.subTest(rule=rule):
+                (root / 'Makefile').write_text(discovery + rule + '\n')
+                self.assertEqual(coverage.check(root), [])
+
+    def test_workflow_shell_must_execute_the_script(self):
+        direct = "python3 -m unittest discover -s tools/a -p 'test_*.py'"
+        root = self.repo({
+            'Makefile': 'tests:\n\t' + direct + '\n',
+            '.github/workflows/w.yml': '',
+            'tools/a/test_x.py': '',
+        })
+        workflow = root / '.github/workflows/w.yml'
+        for command in (direct, 'make tests'):
+            for text in (
+                'steps:\n  - shell: bash -n {0}\n    run: ' + command,
+                'steps:\n  - run: |\n      ' + command + '\n    shell: "bash -n {0}"',
+                "defaults:\n  run:\n    shell: 'bash -n {0}'\nsteps:\n  - run: " + command,
+                'jobs:\n  job:\n    steps:\n      - run: ' + command + '\n    defaults:\n      run:\n        shell: bash -n {0}',
+                'defaults: {run: {shell: "bash -n {0}"}}\nsteps:\n  - run: ' + command,
+            ):
+                with self.subTest(text=text):
+                    self.write_workflow(workflow, text + '\n')
+                    self.assertEqual(len(coverage.check(root)), 1)
+            for text in (
+                'steps:\n  - shell: bash -n {0}\n    run: echo ignored\n  - run: ' + command,
+                'steps:\n  - shell: bash --noprofile --norc -eo pipefail {0}\n    run: ' + command,
+                'defaults:\n  run:\n    shell: bash -n {0}\nsteps:\n  - shell: sh\n    run: ' + command,
+                'defaults:\n  run:\n    shell: bash -n {0}\njobs:\n  job:\n    defaults:\n      run:\n        shell: bash\n    steps:\n      - run: ' + command,
+            ):
+                with self.subTest(text=text):
+                    self.write_workflow(workflow, text + '\n')
+                    self.assertEqual(coverage.check(root), [])
+
     def test_this_repository_passes(self):
         self.assertEqual(coverage.check(HERE.parents[1]), [])
 

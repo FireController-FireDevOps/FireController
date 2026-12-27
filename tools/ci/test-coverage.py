@@ -129,16 +129,35 @@ def direct_step_run(lines: list[str], index: int) -> bool:
     if jobs is None or indent(lines[jobs]) != 0 or not key(lines[jobs], 'jobs'):
         return False
 
-    def literal_false(value: str) -> bool:
-        # Actions evaluates the if scalar as an expression even without the
-        # interpolation delimiters. Strip YAML scalar quotes only, not
-        # expression-internal quotes (which have different truthiness).
+    def shell_default(scope: int | None) -> str | None:
+        # Only defaults.run.shell applies here. Never borrow a sibling job's
+        # defaults or mistake shell-like text inside a script for metadata.
+        for i, line in enumerate(lines):
+            if not re.match(r''' *['"]?defaults['"]? *:''', line) or parent(i) != scope:
+                continue
+            for j in range(i, len(lines)):
+                entry = lines[j].strip()
+                if not entry or entry.startswith('#'):
+                    continue
+                if j != i and indent(lines[j]) <= indent(line):
+                    break
+                match = re.match(r'''['"]?shell['"]? *: *(.*)''', entry)
+                if match:
+                    return match[1]
+                # Flow mappings are outside the supported block grammar.
+                if '{' in entry and re.search(r'''['"]?shell['"]? *:''', entry):
+                    return ''
+        return None
+
+    def yaml_scalar(value: str) -> str:
+        # Strip YAML scalar quotes only, not expression-internal quotes.
         scalar = re.split(r'\s+#', value, maxsplit=1)[0].strip()
         if len(scalar) >= 2 and scalar[0] in ("'", '"') and scalar[-1] == scalar[0]:
             scalar = scalar[1:-1].strip()
-        return re.fullmatch(r'false|\$\{\{\s*false\s*\}\}', scalar, re.IGNORECASE) is not None
+        return scalar
 
-    def disabled(start: int, is_step: bool) -> bool:
+    def field(start: int, name: str) -> str | None:
+        is_step = start == step
         level = indent(lines[start])
         child_level = level + 2 if is_step else indent(lines[steps])
         for i in range(start if is_step else start + 1, len(lines)):
@@ -153,10 +172,10 @@ def direct_step_run(lines: list[str], index: int) -> bool:
                 entry = line.strip()
             else:
                 continue
-            condition = re.fullmatch(r"(?:if|'if'|\"if\"): *(.*)", entry)
-            if not condition:
+            match = re.fullmatch(rf'''['"]?{name}['"]? *: *(.*)''', entry)
+            if not match:
                 continue
-            value = condition[1]
+            value = match[1]
             if re.fullmatch(r'[|>][+-]? *(?:#.*)?', value):
                 block = []
                 for body in lines[i + 1:]:
@@ -164,11 +183,26 @@ def direct_step_run(lines: list[str], index: int) -> bool:
                         break
                     block.append(body.strip())
                 value = ' '.join(block)
-            if literal_false(value):
-                return True
-        return False
+            return value
+        return None
 
-    return not disabled(job, False) and not disabled(step, True)
+    for start in (job, step):
+        condition = yaml_scalar(field(start, 'if') or '')
+        if re.fullmatch(r'false|\$\{\{\s*false\s*\}\}', condition, re.IGNORECASE):
+            return False
+    shell = field(step, 'shell')
+    if shell is None:
+        shell = shell_default(job)
+    if shell is None:
+        shell = shell_default(None)
+    if shell is None:
+        return True
+    # A custom shell can inspect the temporary file without running it
+    # (e.g. bash -n {0}). Only credit ordinary executing shell templates.
+    shell = yaml_scalar(shell)
+    return shell in ('bash', 'sh', 'cmd', 'pwsh', 'powershell') or re.fullmatch(
+        r'(?:/usr/bin/|/bin/)?(?:ba)?sh(?:\s+(?:--noprofile|--norc|-[eux]+|-[eux]*o\s+pipefail))*'
+        r'\s+\{0\}', shell) is not None
 
 
 def workflow_commands(text: str) -> list[str]:
@@ -300,7 +334,7 @@ def make_recipes(text: str, goals: frozenset[str], existing: set[str]) -> tuple[
     active = True
     for line in text.replace('\\\n', ' ').splitlines():
         if line.startswith('\t'):
-            if active and not line.lstrip().startswith('#'):
+            if active:
                 for target in current:
                     if not started_recipe:
                         # In ordinary rules a later recipe replaces an earlier
@@ -395,7 +429,8 @@ def make_recipes(text: str, goals: frozenset[str], existing: set[str]) -> tuple[
             continue
         for target in current:
             dependencies.setdefault(target, set()).update(p for p in prereqs.split() if p != '|')
-            if sep and inline.strip():
+            # A semicolon supplies a recipe even when its command is empty.
+            if sep:
                 recipes[target] = [inline.strip()]
                 started_recipe = True
     # Make can skip an existing target as up to date. Its prerequisites
