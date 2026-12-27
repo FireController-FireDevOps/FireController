@@ -56,7 +56,7 @@ class MakeGatePreviewTest(unittest.TestCase):
                 output = self.preview("-n", *goals)
                 for step in (
                     "tools/ci/go-tests.py run --race --jobs",
-                    "go list ./...",
+                    "go list -race=false ./...",
                     "go vet ./...",
                     "npm --prefix webapp run check",
                     "npm run docs:check",
@@ -87,7 +87,8 @@ class MakeGatePreviewTest(unittest.TestCase):
         output = self.preview("--dry-run", "check-predeploy")
         self.assertIn("tools/ci/go-tests.py run --no-race --cache", output)
         self.assertIn("tools/ci/go-tests.py run --race --cache", output)
-        self.assertEqual(output.count("--predeploy-base 'origin/main'"), 2)
+        self.assertEqual(output.count("git rev-parse --verify --end-of-options 'origin/main^{commit}'"), 1)
+        self.assertEqual(output.count('--predeploy-base "$base"'), 2)
         self.assertEqual(output.count("--slow-seconds 3"), 2)
         self.assertNotIn("npm --prefix webapp run snapshot", output)
 
@@ -114,7 +115,8 @@ class MakeGatePreviewTest(unittest.TestCase):
             self.assertIn('--disk-temp', race)
             self.assertIn('--jobs 0 --shards 1 --shard 0', race)
             predeploy = self.preview('-n', 'check-predeploy')
-            self.assertEqual(predeploy.count("--predeploy-base 'origin/main'"), 2)
+            self.assertEqual(predeploy.count("git rev-parse --verify --end-of-options 'origin/main^{commit}'"), 1)
+            self.assertEqual(predeploy.count('--predeploy-base "$base"'), 2)
             self.assertEqual(predeploy.count('--slow-seconds 3'), 2)
             overridden = self.preview('-n', 'test-race', 'GO_TEST_TIMEOUT=7m', 'GO_TEST_TMPFS=1')
             self.assertIn("--timeout '7m'", overridden)
@@ -147,7 +149,7 @@ RACE_STEP = "go-tests run --race"
 BUDGET_PACKAGE = "github.com/FireController-FireDevOps/FireController/internal/reviewruntime"
 BUDGET_TEST = "TestHostedCompletionUnchangedPollingSurvivesJournalLimitAndRestart"
 BUDGET_STEPS = (
-    "go list ./...",
+    "go list -race=false ./...",
     f"go test -race=false -list ^{BUDGET_TEST}$ {BUDGET_PACKAGE}",
     f"go test -race=false -v -count=1 -timeout=20m -run ^{BUDGET_TEST}$ {BUDGET_PACKAGE}",
 )

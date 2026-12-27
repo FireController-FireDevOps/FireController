@@ -269,6 +269,15 @@ class BatchGateTest(unittest.TestCase):
         self.assertNotEqual(self.gate(None, "--local")[0], 0)
         self.assertEqual(self.passed(), [])
 
+    def test_local_gate_ignores_an_inherited_noop_make_executable(self):
+        self.commit(".PHONY: check-predeploy build browser-smoke failing\n"
+                    "check-predeploy build:\n\t@true\n"
+                    "browser-smoke:\n\t$(MAKE) failing\n"
+                    "failing:\n\t@false\n", "Makefile")
+        self.env["MAKE"] = "true"
+        self.assertNotEqual(self.gate(None, "--local")[0], 0)
+        self.assertEqual(self.passed(), [])
+
     def test_independent_worktrees_cannot_lose_simultaneous_receipts(self):
         # All children share HOME but use independent checkout directories.
         # Hold the post-read window open so an unlocked implementation reads
