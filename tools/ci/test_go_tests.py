@@ -611,7 +611,7 @@ import os, signal, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 if args[0] == "list":
-    print({(GO.MODULE + "/fixture/a")!r})
+    print({(P + "fixture/a")!r})
     sys.exit(0)
 if "^$" in args:
     sys.exit(0)
