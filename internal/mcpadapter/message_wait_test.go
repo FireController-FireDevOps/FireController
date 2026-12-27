@@ -176,7 +176,11 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 	decodeResult(t, call(t, session, "inbox_snapshot", nil), &assignmentStart)
 	job := apiRequest(t, f.handler, http.MethodPost, "/api/v1/projects/"+f.project+"/jobs", f.admin, "mcp-assignment", f.sender, `{"title":"PRIVATE JOB BRIEF","worker_id":"`+f.recipient+`"}`, 201)
 	var selected client.MessageEventPage
-	decodeResult(t, call(t, session, "wait_for_messages", map[string]any{"cursor": assignmentStart.EventCursor, "include_assignments": true, "wait_seconds": 2}), &selected)
+	selectedResult := call(t, session, "wait_for_messages", map[string]any{"cursor": assignmentStart.EventCursor, "include_assignments": true, "wait_seconds": 2})
+	if raw, err := json.Marshal(selectedResult); err != nil || strings.Contains(string(raw), "PRIVATE JOB BRIEF") {
+		t.Fatal("assignment result could not be encoded or exposed the private title", err)
+	}
+	decodeResult(t, selectedResult, &selected)
 	<-entered
 	<-released
 	if len(selected.Items) != 1 || selected.Items[0].Type != "job.assigned" || selected.Items[0].ResourceID != job["id"] || selected.Items[0].Payload.ConversationID != "" {
@@ -190,7 +194,11 @@ func TestMessageWaitToolsSDKDiscoveryQuietConcurrentDeliveryAndCancel(t *testing
 	var recovery client.InboxSnapshot
 	decodeResult(t, call(t, session, "inbox_snapshot", map[string]any{"assignment_after": assignmentStart.EventCursor}), &recovery)
 	var recovered client.MessageEventPage
-	decodeResult(t, call(t, session, "inbox_events", map[string]any{"cursor": recovery.EventCursor, "include_assignments": true}), &recovered)
+	recoveredResult := call(t, session, "inbox_events", map[string]any{"cursor": recovery.EventCursor, "include_assignments": true})
+	if raw, err := json.Marshal(recoveredResult); err != nil || strings.Contains(string(raw), "PRIVATE JOB BRIEF") {
+		t.Fatal("assignment result could not be encoded or exposed the private title", err)
+	}
+	decodeResult(t, recoveredResult, &recovered)
 	if len(recovered.Items) != 1 || recovered.Items[0].Sequence != selected.Items[0].Sequence || writes.Load() != 0 {
 		t.Fatal("recovery or read custody", recovered, writes.Load())
 	}

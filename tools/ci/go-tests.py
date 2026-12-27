@@ -164,27 +164,34 @@ def invocations(units, skip, package_skip=None):
 
 
 def active_tests(go, packages, race=False):
-    """Test names in the Go build-selected internal and external test files."""
+    """Map each runnable name to the files declaring it in this build."""
     if not packages:
         return {}
     output = subprocess.run([go, "list", *(["-race"] if race else []), "-json", *packages],
                             cwd=ROOT, check=True, capture_output=True, text=True).stdout
     decoder = json.JSONDecoder()
-    names = {}
+    files = {}
     position = 0
     while (remaining := NONSPACE.search(output, position)) is not None:
         record, position = decoder.raw_decode(output, remaining.start())
         package = record["ImportPath"]
-        if package not in packages or package in names:
+        if package not in packages or package in files:
             raise ValueError("invalid or duplicate Go test inventory")
-        directory = Path(record["Dir"])
-        active = set()
-        for filename in (record.get("TestGoFiles") or []) + (record.get("XTestGoFiles") or []):
-            active.update(DECLARED.findall((directory / filename).read_text(encoding="utf-8")))
-        active.discard("TestMain")
-        names[package] = active
-    if set(names) != set(packages):
+        filenames = (record.get("TestGoFiles") or []) + (record.get("XTestGoFiles") or [])
+        files[package] = [str(Path(record["Dir"]) / name) for name in filenames]
+    if set(files) != set(packages):
         raise ValueError("incomplete Go test inventory")
+    # Unlike sharding estimates, these names can exclude a test entirely.
+    # Parse declarations instead of guessing from text in fixtures or comments.
+    helper = Path(__file__).resolve().with_name("go-test-inventory.go")
+    paths = [path for group in files.values() for path in group]
+    parsed = json.loads(subprocess.run([go, "run", str(helper)], cwd=ROOT, check=True,
+                                       input=json.dumps(paths), stdout=subprocess.PIPE, text=True).stdout)
+    names = {package: {} for package in packages}
+    for package, paths in files.items():
+        for path in paths:
+            for name in parsed[path]:
+                names[package].setdefault(name, set()).add(path)
     return names
 
 
@@ -196,22 +203,25 @@ def predeploy_split(packages, durations, changed, slow, race, plain_tests, race_
     Unchanged packages run whole in the plain run only.
     """
     changed = set(changed)
-    plain_names = {}
+    plain_names, race_skips = {}, {}
     for p in changed:
-        plain = plain_tests.get(p, set())
-        instrumented = race_tests.get(p, set())
+        plain = plain_tests.get(p, {})
+        instrumented = race_tests.get(p, {})
         recorded = durations.get(p, {}).get("tests", {})
-        plain_names[p] = (plain - instrumented) | {n for n in plain & instrumented if recorded.get(n, 0) >= slow and n in recorded}
+        # -run and -skip operate on names. If their declarations differ,
+        # select the name in both modes so neither implementation is lost.
+        shared = {n for n in plain if plain[n] == instrumented.get(n)}
+        race_skips[p] = {n for n in shared if n in recorded and recorded[n] >= slow}
+        plain_names[p] = (plain.keys() - shared) | race_skips[p]
     if race:
         selected = [p for p in packages if p in changed]
         adjusted = dict(durations)
         for p in selected:
             if p in durations:
                 record = durations[p]
-                tests = {n: s for n, s in record["tests"].items() if n in race_tests[p] and n not in plain_names[p]}
+                tests = {n: s for n, s in record["tests"].items() if n in race_tests[p] and n not in race_skips[p]}
                 adjusted[p] = {"seconds": max(0.0, record["seconds"] - sum(s for n, s in record["tests"].items() if n not in tests)), "tests": tests}
-        skips = {p: sorted(plain_names[p] & race_tests.get(p, set())) for p in changed}
-        return selected, adjusted, {p: names for p, names in skips.items() if names}, []
+        return selected, adjusted, {p: sorted(names) for p, names in race_skips.items() if names}, []
     selected = [p for p in packages if p not in changed]
     units = [{"package": p, "test": n, "seconds": durations.get(p, {}).get("tests", {}).get(n, UNKNOWN_TESTS_SECONDS)}
              for p in packages if p in changed for n in sorted(plain_names[p])]
@@ -523,14 +533,21 @@ def complete_timing_files(directory, shards=12):
         raise ValueError("expected complete, unique shard timing files")
     for log in logs:
         terminal = False
+        pending = set()
         for line in log.read_text(encoding="utf-8").splitlines():
             event = read_event(line)
             if (event.get("Action") not in {"pass", "skip"} or "Elapsed" not in event
                     or not module_package(event.get("Package", ""))):
                 raise ValueError(f"incomplete or failed timing evidence: {log.name}")
             duration(event["Elapsed"])
-            terminal |= event.get("Test") is None and event["Action"] in {"pass", "skip"}
-        if not terminal:
+            # A package can appear in multiple calls. A test after its
+            # terminal opens another call that must also finish.
+            if event.get("Test") is None:
+                terminal = True
+                pending.discard(event["Package"])
+            else:
+                pending.add(event["Package"])
+        if not terminal or pending:
             raise ValueError(f"missing terminal package timing evidence: {log.name}")
     return logs
 
@@ -688,8 +705,12 @@ def main():
         parser.error("--predeploy-base excludes --changed-since, --run and sharding")
     packages = go_packages(go, args.packages.split(), race=args.race)
     if args.changed_since:
-        changed = changed_packages(go, packages, args.changed_since)
-        selected = with_dependents(changed, (import_graph(go, packages, race=args.race),)) if changed else set()
+        # Requested patterns restrict the result, not intermediate imports.
+        universe = packages
+        if args.packages.split() != ["./..."]:
+            universe = list(dict.fromkeys([*go_packages(go, ["./..."], race=args.race), *packages]))
+        changed = changed_packages(go, universe, args.changed_since)
+        selected = with_dependents(changed, (import_graph(go, universe, race=args.race),)) if changed else set()
         packages = [p for p in packages if p in selected]
         if not packages:
             print("No Go packages changed since " + args.changed_since)
@@ -707,7 +728,7 @@ def main():
         race_tests = active_tests(go, [p for p in race_packages if p in changed], race=True)
         packages, durations, package_skip, extra_units = predeploy_split(packages, durations, changed, args.slow_seconds, args.race, plain_tests, race_tests)
         if args.race:
-            declared = race_tests.__getitem__
+            declared = lambda p: set(race_tests[p])
         if not packages and not extra_units:
             print("No Go tests for this half of check-predeploy")
             return 0
@@ -727,8 +748,8 @@ def main():
     import machine_lock
     machine_lock.enter_runner([sys.executable, *sys.argv])
     inherited = machine_lock._inherited(machine_lock.lock_path())
-    with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])):
-        with LocalRunOwner(machine_lock, inherited) as owner:
+    with machine_lock.held("go-tests.py " + " ".join(sys.argv[1:])) as turn:
+        with LocalRunOwner(machine_lock, inherited, turn.lock_fd if turn else None) as owner:
             placement = TempPlacement(enabled=not args.disk_temp, shm=SHM)
             try:
                 result = run_workers(go, args, jobs, workers, skip, placement, owner)
@@ -745,9 +766,10 @@ class LocalRunOwner:
     A signal aimed at only that nested runner stops new calls and waits for its
     active calls; it cannot safely signal an ancestor's group itself.
     """
-    def __init__(self, machine_lock, inherited):
+    def __init__(self, machine_lock, inherited, lock_fd=None):
         self.machine_lock = machine_lock
         self.inherited = inherited
+        self.lock_fd = lock_fd
         self.interrupted = None
 
     def __enter__(self):
@@ -771,22 +793,13 @@ class LocalRunOwner:
     def run(self, command, **kwargs):
         if self.interrupted is not None:
             return self.status()
-        child = subprocess.Popen(command, cwd=ROOT, start_new_session=not self.inherited, **kwargs)
         if self.inherited:
-            return child.wait()
-        try:
-            with self.machine_lock._child_completion(child.pid) as ended:
-                while self.interrupted is None:
-                    if ended():
-                        break
-                    time.sleep(self.machine_lock.CHILD_POLL_SECONDS)
-        except BaseException:
-            self.machine_lock._stop_owned(child, self.interrupted or signal.SIGTERM)
-            raise
-        if self.interrupted is not None:
-            self.machine_lock._stop_owned(child, self.interrupted)
-            return self.status()
-        return self.machine_lock._reap_owned(child)
+            return subprocess.Popen(command, cwd=ROOT, start_new_session=False, **kwargs).wait()
+        if self.lock_fd is None:
+            return self.machine_lock.run_group(command, lambda: self.interrupted, cwd=ROOT, **kwargs)
+        with self.machine_lock.watched_command(command, self.lock_fd) as (shim, fds, drain):
+            return self.machine_lock.run_group(shim, lambda: self.interrupted, cwd=ROOT,
+                                               pass_fds=fds, drain_phase=drain, **kwargs)
 
 
 def fresh_log_dir(path):
