@@ -1233,6 +1233,10 @@ def _publish_plugin(source, branch, remote):
     if parent:
         command[4:4] = ["-p", parent]
     commit = subprocess.check_output(command, text=True).strip()
+    # A clean pinned deploy worktree has no local formatters for the push
+    # hook. Install only the pinned root tools and leave existing installs alone.
+    if (REPO / "package-lock.json").is_file() and not (REPO / "node_modules").exists():
+        run(["npm", "ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"], cwd=REPO)
     subprocess.run(git + ["push", "-q", remote, "%s:refs/heads/%s" % (commit, branch)], check=True)
     return commit
 

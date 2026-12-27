@@ -2512,6 +2512,7 @@ class PluginPublication(unittest.TestCase):
         shutil.copyfile(deploy.REPO / "tools/release/package-clients.py", packaging)
         (self.repo / "LICENSE").write_text("Test license\n")
         (self.repo / "NOTICE").write_text("Test notice\n")
+        (self.repo / ".markdownlint-cli2.jsonc").write_text('{"config":{"MD013":false}}\n')
         (self.repo / "docs").mkdir()
         (self.repo / "docs/guide.md").write_text("[Source](../tools/release/package-clients.py)\n")
         for name in ("firecontroller-use", "firecontroller-reviews", "firecontroller-onboard", "firecontroller-review-health-check"):
@@ -2559,6 +2560,31 @@ class PluginPublication(unittest.TestCase):
         self.assertNotEqual(latest, first)
         self.assertEqual(self.git("rev-parse", latest + "^"), first)
         self.assertEqual(json.loads(self.git("show", latest + ":source.json"))["source_revision"], self.changed)
+
+    def test_generated_plugin_uses_release_markdown_rules_and_installs_missing_tools(self):
+        remote = self.root / "plugin.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "test", str(remote))
+        (self.repo / "package-lock.json").write_text("{}")
+        (self.repo / ".markdownlint-cli2.jsonc").write_text("{}")
+        run = deploy.run
+        installs = []
+
+        def record_install(command, **kwargs):
+            if command[:2] == ["npm", "ci"]:
+                installs.append(kwargs["cwd"])
+                return
+            return run(command, **kwargs)
+
+        with patch.object(deploy, "run", side_effect=record_install), \
+                patch.dict(os.environ, {"GIT_AUTHOR_NAME": "fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test",
+                                        "GIT_COMMITTER_NAME": "fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test"}):
+            first = deploy._publish_plugin(self.first, "plugin", "test")
+            self.assertEqual(self.git("show", first + ":.markdownlint-cli2.jsonc"),
+                             self.git("show", self.first + ":.markdownlint-cli2.jsonc"))
+            (self.repo / "node_modules").mkdir()
+            deploy._publish_plugin(self.changed, "plugin", "test")
+        self.assertEqual(installs, [self.repo])
 
     def account_plugin(self, live):
         """Stand in for Plugin Creator: `live` is the plugin's current release and files."""

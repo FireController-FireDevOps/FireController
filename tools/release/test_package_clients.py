@@ -607,7 +607,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_builds_both_marketplaces_at_exact_fixture_head_without_replacing_output(self):
         root = Path(__file__).resolve().parents[2]
         git_env = clients.git_repository_env()
-        tracked = ("LICENSE", "NOTICE", "docs", "skills")
+        tracked = ("LICENSE", "NOTICE", "docs", "skills", ".markdownlint-cli2.jsonc")
         # The comparison checkout can be shallow; this archive reads only
         # its committed tree. The new repository has complete fixture history.
         archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=git_env)
@@ -698,7 +698,7 @@ class OfflinePluginOutputTests(unittest.TestCase):
     def test_marketplace_comparison_keeps_actual_archive_source(self):
         root = Path(__file__).resolve().parents[2]
         env = clients.git_repository_env()
-        tracked = ("LICENSE", "NOTICE", "docs", "skills")
+        tracked = ("LICENSE", "NOTICE", "docs", "skills", ".markdownlint-cli2.jsonc")
         archived = subprocess.check_output(["git", "archive", "HEAD", *tracked], cwd=root, env=env)
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "source"

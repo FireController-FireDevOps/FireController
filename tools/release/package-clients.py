@@ -583,7 +583,7 @@ def plugin_files(revision, *, root=None, published_source=None, _comparison_cont
     if shallow != "false":
         raise ValueError("plugin version requires a complete, non-shallow Git checkout")
     # A comparison build uses today's content with the previous release's labels.
-    public = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", revision, "LICENSE", "NOTICE", "docs", "skills"], cwd=root, env=git_repository_env())
+    public = subprocess.check_output(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", revision, "LICENSE", "NOTICE", "docs", "skills", ".markdownlint-cli2.jsonc"], cwd=root, env=git_repository_env())
     count = subprocess.check_output(["git", "rev-list", "--count", label], cwd=root, text=True, env=git_repository_env()).strip()
     files = {}
     with tarfile.open(fileobj=io.BytesIO(public)) as source:
@@ -600,6 +600,8 @@ def plugin_files(revision, *, root=None, published_source=None, _comparison_cont
     for skill in PLUGIN_SKILLS:
         if plugin + "skills/" + skill + "/SKILL.md" not in result:
             raise ValueError("plugin skill is missing: " + skill)
+    # The marketplace branch is checked in its own worktree by the push hook.
+    result[".markdownlint-cli2.jsonc"] = files[".markdownlint-cli2.jsonc"]
     result[plugin + "LICENSE"] = files["LICENSE"]
     result[plugin + "NOTICE"] = files["NOTICE"]
     version = "0.1." + count
