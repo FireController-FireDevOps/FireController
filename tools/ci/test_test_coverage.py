@@ -83,6 +83,33 @@ class Sample(unittest.TestCase):
         self.assertEqual(executed, {'tools/a/test_mixed.py'})
         self.assertEqual(len(coverage.check(root, executed)), 2)
 
+    def test_discovery_uses_its_own_suite_imports_not_the_launcher_directory(self):
+        root = self.repo({
+            'tools/ci/suite_helper.py': 'VALUE = "ci"\n',
+            'tools/ci/test_isolation.py': """import unittest
+from pathlib import Path
+import suite_helper
+class Sample(unittest.TestCase):
+    def test_own_helper_and_cwd(self):
+        self.assertEqual(suite_helper.VALUE, "ci")
+        self.assertTrue(Path("tools/ci").is_dir())
+""",
+            'tools/deploy/suite_helper.py': 'VALUE = "deploy"\n',
+            'tools/deploy/test_isolation.py': """import importlib.util
+import unittest
+from pathlib import Path
+import suite_helper
+class Sample(unittest.TestCase):
+    def test_own_helper_and_cwd(self):
+        self.assertEqual(suite_helper.VALUE, "deploy")
+        self.assertTrue(Path("tools/deploy").is_dir())
+        self.assertIsNone(importlib.util.find_spec("machine_lock"))
+""",
+        })
+        with patch.dict(os.environ, {'PYTHONPATH': ''}):
+            executed = coverage.run_suites(root, ['ci', 'deploy'])
+        self.assertEqual(executed, {'tools/ci/test_isolation.py', 'tools/deploy/test_isolation.py'})
+
     def test_tracked_inventory_ignores_foreign_git_repository_environment(self):
         workflow = 'run: echo no-tests\n'
         root = self.repo({'.github/workflows/w.yml': workflow, 'tools/a/test_uncovered.py': ''})
