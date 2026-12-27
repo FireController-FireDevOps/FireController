@@ -22,6 +22,7 @@ import contextlib
 import ctypes
 import errno
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -37,10 +38,17 @@ import threading
 import time
 from pathlib import Path
 
+# Deploy and the isolated source-failure guard load this file by absolute
+# path, including from Python -I. Resolve the trusted sibling the same way.
+_settings_spec = importlib.util.spec_from_file_location(
+    "fc_local_check_settings", Path(__file__).resolve().with_name("local_check_settings.py"))
+_settings = importlib.util.module_from_spec(_settings_spec)
+_settings_spec.loader.exec_module(_settings)
+ENV_RUNNER = _settings.ENV_RUNNER
+
 ENV_HOLDER = "FIRECONTROLLER_MACHINE_LOCK_HOLDER"
 ENV_SWITCH = "FIRECONTROLLER_MACHINE_LOCK"
 ENV_PATH = "FIRECONTROLLER_MACHINE_LOCK_PATH"
-ENV_RUNNER = "HEAVY_JOB_RUNNER"
 REPORT_SECONDS = 60
 CANCEL_GRACE_SECONDS = 2
 CHILD_POLL_SECONDS = 0.05
@@ -130,7 +138,7 @@ def enter_runner(command):
     prefix = _runner()
     if prefix:
         # Cleared for the restarted program, so nested steps do not queue again.
-        os.execvpe(prefix[0], [*prefix, *command], {k: v for k, v in os.environ.items() if k != ENV_RUNNER})
+        os.execvpe(prefix[0], [*prefix, *command], _settings.runner_env())
 
 
 def _end_with_parent(holder_pid):
@@ -309,21 +317,20 @@ def _runner_turn(path):
 
             require_turn()
             watcher = threading.Thread(target=monitor, name="machine-lock-runner", daemon=True)
-            previous = os.environ.pop(ENV_RUNNER)
-            try:
-                def begin_drain():
-                    nonlocal phase
-                    phase = "cleanup"
+            with _settings.consumed_runner():
+                try:
+                    def begin_drain():
+                        nonlocal phase
+                        phase = "cleanup"
 
-                watcher.start()
-                yield require_turn, begin_drain
-            finally:
-                phase = "cleanup"
-                stop_monitor.set()
-                if watcher.ident is not None:
-                    watcher.join()
-                check_ended()
-                os.environ[ENV_RUNNER] = previous
+                    watcher.start()
+                    yield require_turn, begin_drain
+                finally:
+                    phase = "cleanup"
+                    stop_monitor.set()
+                    if watcher.ident is not None:
+                        watcher.join()
+                    check_ended()
             if lost.is_set():
                 raise SystemExit(1)
             # EOF gives the runner a chance to report its own status. Even a
