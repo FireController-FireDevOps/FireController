@@ -199,7 +199,8 @@ func (u *selfUpdate) replace() {
 	u.closeAttempted()
 	u.started, u.attempted = attempted, file
 	u.retryAt = time.Time{}
-	if errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.EAGAIN) {
+	if errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.EAGAIN) ||
+		errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
 		u.retryAt = time.Now().Add(selfUpdateLook)
 	}
 	log.Printf("client update: the installed fc-wake could not be started: %v", err)

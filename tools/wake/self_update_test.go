@@ -285,10 +285,22 @@ func TestHelperRetriesTemporaryExecButNotPermanentFailure(t *testing.T) {
 	if _, err := first.Stat(); err == nil || u.attempted == nil || !u.retryAt.IsZero() || u.replaced() {
 		t.Fatal("permanent failure did not suppress the same file or close the previous descriptor")
 	}
-	execErr = syscall.EAGAIN
-	u.replace()
-	if u.retryAt.IsZero() || u.replaced() {
-		t.Fatal("temporary EAGAIN failure should also delay its retry")
+	for _, temporary := range []syscall.Errno{syscall.EAGAIN, syscall.EMFILE, syscall.ENFILE} {
+		execErr = temporary
+		u.replace()
+		if u.retryAt.IsZero() || u.replaced() {
+			t.Fatalf("temporary %v failure should delay its retry", temporary)
+		}
+		u.retryAt = time.Now().Add(-time.Second)
+		if !u.replaced() {
+			t.Fatalf("same file did not become retryable after %v", temporary)
+		}
+		// A retry re-pins the same installed inode and re-arms the bounded delay.
+		prior := u.attempted
+		u.replace()
+		if _, err := prior.Stat(); err == nil || u.attempted == nil || u.retryAt.IsZero() || u.replaced() {
+			t.Fatalf("retry after %v did not re-pin the file and delay", temporary)
+		}
 	}
 	if err := os.WriteFile(path+".new", []byte("newer"), 0o755); err != nil {
 		t.Fatal(err)
