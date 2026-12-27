@@ -95,6 +95,7 @@ func trialCommand(ctx context.Context, program string, args ...string) *exec.Cmd
 	command := exec.CommandContext(ctx, program, args...)
 	command.WaitDelay = 2 * time.Second
 	// The trial selects its own profile and must not start another update.
+	command.Env = []string{}
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "FC_PROFILE=") {
 			command.Env = append(command.Env, entry)
