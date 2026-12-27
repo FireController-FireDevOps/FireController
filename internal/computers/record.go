@@ -248,6 +248,10 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 		r.Stalling = time.Time{}
 		if r.Episode != nil {
 			r.Episode.Calm = time.Time{}
+			// The monitor may not have called GoQuiet. Apply the same
+			// order suppression before accepting this fresh reading;
+			// only renewed pressure may replay original pressure IDs.
+			r.suppressPressure()
 		}
 	}
 	r.Seen, r.Reading, r.StepsOn = now, report.Reading, steps
