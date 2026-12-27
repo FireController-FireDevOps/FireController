@@ -83,6 +83,25 @@ class Sample(unittest.TestCase):
         self.assertEqual(executed, {'tools/a/test_mixed.py'})
         self.assertEqual(len(coverage.check(root, executed)), 2)
 
+    def test_function_test_case_credits_its_callable_not_the_loader(self):
+        root = self.repo({
+            'tools/a/test_class.py': '',
+            'tools/a/test_callable.py': """def test_ok(): pass
+""",
+            'tools/a/test_loader.py': """import unittest
+from test_callable import test_ok
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite((unittest.FunctionTestCase(test_ok),))
+""",
+            'tools/a/test_unsupported.py': """import unittest
+def load_tests(loader, tests, pattern):
+    return unittest.TestSuite((unittest.FunctionTestCase(bool),))
+""",
+        })
+        executed = coverage.run_suites(root, ['a'])
+        self.assertEqual(executed, {'tools/a/test_class.py', 'tools/a/test_callable.py'})
+        self.assertEqual(len(coverage.check(root, executed)), 2)
+
     def test_discovery_uses_its_own_suite_imports_not_the_launcher_directory(self):
         root = self.repo({
             'tools/ci/suite_helper.py': 'VALUE = "ci"\n',
