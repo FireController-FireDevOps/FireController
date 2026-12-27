@@ -54,7 +54,14 @@ func Passes(store *core.Store, dataDir string, config retention.Config) retentio
 		if err != nil {
 			return counts, err
 		}
-		messages, err := inbox.PruneAcknowledgedConversations(ctx, store, cutoff, dryRun)
+		// Recover the pass time so replay keeps its own seven days even when
+		// the configured message horizon changes or a pass uses a test clock.
+		horizon := config.ReviewInternals
+		if horizon == 0 {
+			horizon = retention.DefaultReviewInternals
+		}
+		replayCutoff := cutoff.Add(horizon).Add(-7 * 24 * time.Hour)
+		messages, err := inbox.PruneConversationsBefore(ctx, store, cutoff, replayCutoff, dryRun)
 		for table, n := range messages {
 			counts[table] += n
 		}

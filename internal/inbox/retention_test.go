@@ -1,10 +1,14 @@
 package inbox_test
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
+	"github.com/FireController-FireDevOps/FireController/internal/maintenance"
+	"github.com/FireController-FireDevOps/FireController/internal/retention"
 )
 
 func TestPruneAcknowledgedConversationsDeletesOnlyFullyAcknowledged(t *testing.T) {
@@ -47,11 +51,63 @@ func TestPruneAcknowledgedConversationsDeletesOnlyFullyAcknowledged(t *testing.T
 	}
 }
 
+func TestConversationRetentionPreservesReplayOfRecentAcknowledgement(t *testing.T) {
+	f := setup(t)
+	sent := f.send(f.a, f.clientA, f.sender, f.recipient, "old report", "", "")
+	old := time.Now().UTC().Add(-100 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := f.store.DB().Exec("UPDATE inbox_messages SET created_at=? WHERE id=?", old, sent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.DB().Exec("UPDATE events SET created_at=? WHERE resource_id=?", old, sent.ID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() string {
+		var result snapshotResponse
+		decode(t, f.request("GET", f.path(f.a, "inbox/"+f.recipient+"/snapshot"), f.clientA, f.recipient, "", nil), 200, &result)
+		return result.EventCursor
+	}
+	before := snapshot()
+	f.transition(f.a, f.clientA, f.recipient, sent.ID, "ack", "")
+	after := snapshot()
+	prune := func(horizon, elapsed time.Duration, dryRun bool) int64 {
+		t.Helper()
+		cfg := maintenance.Passes(f.store, f.directory, retention.Config{ReviewInternals: horizon})
+		if horizon == 0 {
+			horizon = retention.DefaultReviewInternals
+		}
+		n, err := cfg.Internals(t.Context(), time.Now().Add(elapsed-horizon), dryRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n["inbox_conversations"]
+	}
+	if prune(24*time.Hour, 2*24*time.Hour, true) != 0 || prune(0, 0, false) != 0 {
+		t.Fatal("pruned a replayable acknowledgement")
+	}
+	for _, cursor := range []string{before, after} {
+		var page core.EventPage
+		path := f.path(f.a, "message-events") + "?cursor=" + url.QueryEscape(cursor)
+		decode(t, f.request("GET", path, f.clientA, f.recipient, "", nil), 200, &page)
+		if cursor == before && (len(page.Items) != 1 || page.Items[0].Type != "message.acknowledged" || page.Items[0].ResourceID != sent.ID) {
+			t.Fatalf("missing acknowledgement: %+v", page)
+		}
+		if cursor == after && len(page.Items) != 0 {
+			t.Fatalf("repeated acknowledgement: %+v", page)
+		}
+	}
+	if prune(0, 8*24*time.Hour, false) != 1 {
+		t.Fatal("old conversation remained after replay expired")
+	}
+}
+
 func TestPruneRequiresProofOfAge(t *testing.T) {
 	f := setup(t)
 	sent := f.send(f.a, f.clientA, f.sender, f.recipient, "report", "", "")
 	f.transition(f.a, f.clientA, f.recipient, sent.ID, "ack", "")
 	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := f.store.DB().Exec("UPDATE events SET created_at=? WHERE resource_id=?", cutoff.Add(-time.Hour).Format(time.RFC3339Nano), sent.ID); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		created string
 		want    int64
