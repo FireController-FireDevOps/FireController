@@ -329,7 +329,7 @@ export function needsAuthorizingWorker(key: string, value: string, scheduling: R
 
 type SettingInput = { worker: string; value: string | null; revision: number };
 
-function SettingControls({
+export function SettingControls({
   detail,
   title,
   open,
@@ -371,6 +371,8 @@ function SettingControls({
     },
   );
   const proposed = draft ?? { value: detail.project.value ?? detail.value, revision: detail.project.revision };
+  // A background refresh must not move an unfinished edit onto somebody else's revision.
+  const change = (value: string) => setDraft({ value, revision: proposed.revision });
   const instance = detail.descriptor.scopes.includes('instance') ? detail.instance.value : undefined;
   const needsWorker = (value: string) => needsAuthorizingWorker(detail.descriptor.key, value, scheduling.data);
   const fallback = instance ?? detail.descriptor.default;
@@ -401,7 +403,7 @@ function SettingControls({
                 max={detail.descriptor.maximum}
                 value={proposed.value}
                 disabled={action.locked}
-                onChange={(value) => setDraft({ value, revision: detail.project.revision })}
+                onChange={change}
                 shown={open}
               />
             ) : (
@@ -414,14 +416,14 @@ function SettingControls({
                     maxLength={2048}
                     value={proposed.value}
                     disabled={action.locked}
-                    onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                    onChange={(event) => change(event.target.value)}
                   />
                 ) : (
                   <select
                     aria-label={`${title} project value`}
                     value={proposed.value}
                     disabled={action.locked}
-                    onChange={(event) => setDraft({ value: event.target.value, revision: detail.project.revision })}
+                    onChange={(event) => change(event.target.value)}
                   >
                     {detail.descriptor.values.map((value) => (
                       <option key={value}>{value}</option>
@@ -453,9 +455,7 @@ function SettingControls({
             <button
               type="button"
               disabled={action.locked || !detail.project.value || (needsWorker(fallback) && !chosen)}
-              onClick={() =>
-                void action.run({ worker: worker(fallback), revision: detail.project.revision, value: null })
-              }
+              onClick={() => void action.run({ worker: worker(fallback), revision: proposed.revision, value: null })}
             >
               {instance
                 ? `Use the instance value (${settingText(detail.descriptor, instance)})`
