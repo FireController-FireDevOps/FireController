@@ -179,11 +179,20 @@ type Status struct {
 }
 
 func (i Installation) Status() (Status, error) {
+	return i.StatusContext(context.Background())
+}
+
+// StatusContext observes the same coherent installation state, but lets callers
+// cancel while waiting for a helper transition.
+func (i Installation) StatusContext(ctx context.Context) (Status, error) {
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
+	}
 	binding, err := i.AutoUpdate()
 	if err != nil {
 		return Status{}, err
 	}
-	helperRevision, helperTrial, err := i.helperStatus()
+	helperRevision, helperTrial, err := i.helperStatus(ctx)
 	if err != nil {
 		return Status{}, err
 	}
