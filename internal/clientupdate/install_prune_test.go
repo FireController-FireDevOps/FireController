@@ -65,7 +65,7 @@ func TestPruneResolvesSymlinkedLauncherScanRoots(t *testing.T) {
 	if err := i.selectRelease(fmt.Sprintf("%040d", keepReleases+2)); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := i.prune(); err != nil || removed != 1 {
+	if removed, err := i.prune(t.Context()); err != nil || removed != 1 {
 		t.Fatal("unexpected prune result", removed, err)
 	}
 	for _, revision := range []string{first, second} {

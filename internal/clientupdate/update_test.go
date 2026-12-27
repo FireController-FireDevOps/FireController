@@ -472,7 +472,7 @@ func TestPrunePreservesPinnedSymlinkLaunchers(t *testing.T) {
 	if err := i.selectRelease(fmt.Sprintf("%040d", keepReleases+2)); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := i.prune()
+	removed, err := i.prune(t.Context())
 	if err != nil || removed != 1 {
 		t.Fatalf("removed %d releases: %v", removed, err)
 	}

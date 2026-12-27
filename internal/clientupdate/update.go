@@ -261,6 +261,9 @@ func (i Installation) Prune(ctx context.Context, revision string) (Result, error
 		return Result{}, errors.New("pruning needs the full selected source revision")
 	}
 	return i.exclusive(ctx, false, func() (Result, error) {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
 		target, err := os.Readlink(i.current())
 		if err != nil || target != revision {
 			return Result{}, errors.New("the selected client release changed before pruning")
@@ -268,7 +271,7 @@ func (i Installation) Prune(ctx context.Context, revision string) (Result, error
 		if err := verifyRelease(filepath.Join(i.Root, revision), revision); err != nil {
 			return Result{}, err
 		}
-		_, err = i.prune()
+		_, err = i.prune(ctx)
 		return Result{State: "unchanged", SourceRevision: revision}, err
 	})
 }
@@ -492,7 +495,7 @@ func (i Installation) move(ctx context.Context, revision string, binding *Bindin
 		log.Printf("client update: fctl not linked: %v", err)
 	}
 	if !deferPrune {
-		if _, err := i.prune(); err != nil {
+		if _, err := i.prune(ctx); err != nil {
 			log.Printf("client update: old releases not removed: %v", err)
 		}
 	}

@@ -48,7 +48,7 @@ func TestPruneKeepsReleaseNamedOnlyThroughLauncherAlias(t *testing.T) {
 	if err := i.selectRelease(fmt.Sprintf("%040d", keepReleases+1)); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := i.prune(); err != nil || removed != 1 {
+	if removed, err := i.prune(t.Context()); err != nil || removed != 1 {
 		t.Fatal("unexpected prune result", removed, err)
 	}
 	if got, err := os.ReadFile(filepath.Join(bin, "fc-pinned")); err != nil || string(got) != "fixture" {
