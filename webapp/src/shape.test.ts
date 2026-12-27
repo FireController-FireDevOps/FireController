@@ -46,6 +46,7 @@ describe('generated response shapes', () => {
         .map(([field]) => `${shape}.${field}`),
     );
     expect(decimals).toEqual([
+      'ClaudeWindow.left',
       'ComputerGroup.stall_percent',
       'ComputerReading.stall_percent',
       'ReviewLevelledOff.average_score',

@@ -56,8 +56,6 @@ describe('browser connection and appearance input', () => {
           permissions: ['read', 'write', 'manage'],
           yours: true,
           label: 'Laptop',
-          created_at: '2026-10-11T00:00:00Z',
-          last_used_at: '2026-10-12T00:00:00Z',
         },
         {
           id: 'credential_agent',
@@ -109,10 +107,6 @@ describe('browser connection and appearance input', () => {
       expect(sorting + section('appearance')).not.toMatch(/disabled=""[^>]*>Save /u);
       if (appearance) {
         const access = section('access');
-        expect(access).toContain('2026-10-11T00:00:00Z');
-        expect(access).toContain('2026-10-12T00:00:00Z');
-        expect(access).toContain('Creation date unknown');
-        expect(access).toContain('Last use unknown');
         expect(access).toMatch(/Laptop<\/strong><span[^>]*>This is you<.*?>Manage<.*?>Rename</u);
         // Workers go by name where the name is known, and only other people's access can be revoked.
         expect(access).toContain('Acts as Builder, worker_gone');

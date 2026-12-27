@@ -11,7 +11,10 @@ vi.mock('react', async (original) => ({
     vi.fn(),
   ],
 }));
-vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ invalidateQueries: vi.fn() }) }));
+vi.mock('@tanstack/react-query', () => ({
+  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQuery: () => ({ data: undefined }),
+}));
 vi.mock('./workspace', () => ({
   useWorkspace: () => ({ session: fixture.session, key: ['fixture'], home: '/projects/fixture', fail: vi.fn() }),
   signalFor: (_session: unknown, signal: AbortSignal) => signal,
@@ -62,6 +65,7 @@ it('restores the message and recipient after reconnecting only with the same log
   saveDraft(binding, slot + '-recipient', 'other-worker');
   const reconnect = (login: string) => {
     fixture.session = {
+      project: { id: binding.projectID },
       binding: { ...binding, login },
       api: { browserCapabilities: { allow_writes: true } },
       actions: new BrowserActionMemory(),
