@@ -4336,9 +4336,10 @@ export class Api {
     return value as Page<WorkerPrimaryHistoryEntry>;
   }
   async delivery(
-    options: DeliveryOptions = {},
+    requested: DeliveryOptions = {},
     signal?: AbortSignal,
   ): Promise<DeliverySnapshot> {
+    const options = { ...requested };
     const query = new URLSearchParams();
     if (options.view !== undefined) {
       if (options.view !== "cards")
