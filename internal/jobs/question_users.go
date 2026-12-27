@@ -217,7 +217,7 @@ func myQuestions(store *core.Store) http.HandlerFunc {
 			core.WriteError(w, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, out)
+		core.WriteViewJSON(w, r, out)
 	}
 }
 

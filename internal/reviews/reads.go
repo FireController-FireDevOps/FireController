@@ -99,7 +99,7 @@ func queue(store *core.Store, health ObservationHealthReader) http.HandlerFunc {
 			if !includeTiming {
 				omitCITiming(response.Items)
 			}
-			core.WriteJSON(w, http.StatusOK, response)
+			core.WriteViewJSON(w, r, response)
 			return
 		}
 		filter := "reviews.queue:v1"

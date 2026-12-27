@@ -507,7 +507,7 @@ func listJobs(store *core.Store) http.HandlerFunc {
 			}
 			result.Cursor = store.Cursor(scope, filterKey, after)
 		}
-		core.WriteJSON(w, http.StatusOK, result)
+		core.WriteViewJSON(w, r, result)
 	}
 }
 

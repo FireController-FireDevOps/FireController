@@ -215,6 +215,6 @@ func listChanges(store *core.Store) http.HandlerFunc {
 				out.Items[i].Size = ""
 			}
 		}
-		core.WriteJSON(w, http.StatusOK, out)
+		core.WriteViewJSON(w, r, out)
 	}
 }

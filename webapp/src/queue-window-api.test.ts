@@ -175,3 +175,33 @@ describe('bounded recent and merged queue reads', () => {
     api.close();
   });
 });
+
+it('reuses only the exact private response confirmed by a fresh read', async () => {
+  const api = await connected();
+  const tag = 'W/"fc-view-' + 'a'.repeat(64) + '"';
+  const value = page([pull(3, 0, 'open')], 0);
+  const first = response(value);
+  first.headers.set('etag', tag);
+  const unchanged = () => new Response(null, { status: 304, headers: { etag: tag } });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(unchanged())
+    .mockResolvedValueOnce(unchanged())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 'forbidden' } }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+  vi.stubGlobal('fetch', fetch);
+  const read = () => api.reviewQueue({ view: 'recent', headOnly: true });
+  const initial = await read();
+  initial.items[0].title = 'local edit';
+  await expect(read()).resolves.toEqual(value);
+  await expect(api.reviewQueue({ view: 'recent' })).rejects.toMatchObject({ code: 'invalid_response' });
+  await expect(read()).rejects.toMatchObject({ status: 403 });
+  expect(fetch.mock.calls.map(([, init]) => init.headers.get('if-none-match'))).toEqual([null, tag, null, tag]);
+  expect(fetch.mock.calls.every(([, init]) => init.cache === 'no-store')).toBe(true);
+  api.close();
+});

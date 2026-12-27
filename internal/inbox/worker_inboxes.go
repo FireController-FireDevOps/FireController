@@ -125,7 +125,7 @@ func (h *handler) workerInboxes(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, out)
+	core.WriteViewJSON(w, r, out)
 }
 
 // readWorkerInboxes lists every worker with what waits for it. The order is who

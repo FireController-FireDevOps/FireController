@@ -168,7 +168,7 @@ func delivery(store *core.Store) http.HandlerFunc {
 			for _, job := range result.Jobs.Items {
 				jobs.Items = append(jobs.Items, job.deliveryJobCard)
 			}
-			core.WriteJSON(w, http.StatusOK, struct {
+			core.WriteViewJSON(w, r, struct {
 				Workers deliveryPage[deliveryWorker]  `json:"workers"`
 				Jobs    deliveryPage[deliveryJobCard] `json:"jobs"`
 			}{result.Workers, jobs})

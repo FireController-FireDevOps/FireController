@@ -1371,6 +1371,9 @@ export class Api {
   private switching = false;
   private currentSession?: BrowserSessionView;
   private readonly streamConnections = new Set<AbortController>();
+  // Small, private and tab-local. Store text so a consumer mutating an object
+  // cannot change a later answer. Every read still goes through authorization.
+  private readonly views = new Map<string, { tag: string; body: string }>();
 
   constructor(token: string, projectId: string) {
     if (!text(token, 4096) || !id(projectId))
@@ -1441,6 +1444,7 @@ export class Api {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.views.clear();
     this.verifiedInstanceId = undefined;
     this.capabilities = { allow_writes: false, can_edit_presentation: false };
     this.currentSession = undefined;
@@ -4372,6 +4376,12 @@ export class Api {
       headers.set('X-FC-Operation-Wait', '5');
       headers.set('X-FC-Review-Queue-Details', 'v3');
     }
+    const viewKey =
+      this.browserSessionID && instanceId && !operationWait && !answered
+        ? JSON.stringify([this.browserSessionID, instanceId, worker, path, responseMaxBytes])
+        : undefined;
+    const prior = viewKey && this.views.get(viewKey);
+    if (prior) headers.set('If-None-Match', prior.tag);
     const response = await fetch(urlFor(path), {
       method: 'GET',
       headers,
@@ -4380,8 +4390,24 @@ export class Api {
       cache: 'no-store',
       signal,
     });
+    const tag = response.headers.get('etag');
+    if (response.status === 304 && prior && tag === prior.tag) {
+      signal.throwIfAborted();
+      return decode(prior.body);
+    }
     if (!response.ok) throw await readFailure(response, signal);
     answered?.(response);
+    if (viewKey && tag && /^W\/"fc-view-[a-f0-9]{64}"$/u.test(tag)) {
+      return readJson(response, signal, responseMaxBytes, (body) => {
+        const value = decode(body);
+        if (!signal.aborted && body.length <= 128 * 1024) {
+          this.views.delete(viewKey);
+          if (this.views.size >= 8) this.views.delete(this.views.keys().next().value!);
+          this.views.set(viewKey, { tag, body });
+        }
+        return value;
+      });
+    }
     return readJson(response, signal, responseMaxBytes, decode);
   }
   protected readHeaders(path: string, instanceId?: string, worker?: string): Headers {

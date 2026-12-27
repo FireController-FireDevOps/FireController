@@ -145,6 +145,10 @@ func readOverview(store *core.Store, pulls PullCounts) http.HandlerFunc {
 		if err == nil && pulls != nil {
 			out.Pulls = pulls(repository, repositoryID)
 		}
-		respond(w, out, err, http.StatusOK)
+		if err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		core.WriteViewJSON(w, r, out)
 	}
 }
