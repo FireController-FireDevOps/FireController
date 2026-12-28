@@ -306,3 +306,23 @@ func TestChangedLinesIsolatesAdapterTotalsAndRetryMarkers(t *testing.T) {
 		t.Fatal("fresh adapter inherited comparison state", n, err)
 	}
 }
+
+func TestChangedLinesCanceledBeforeAdmissionAllowsLiveComparison(t *testing.T) {
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"files":[{"additions":2,"deletions":1}]}`))
+	}))
+	defer server.Close()
+	g := testGitHub(server, "synthetic-secret")
+	repo := changedLinesTestRepository("canceled")
+	from, to := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := g.ChangedLines(ctx, repo, from, to); err != context.Canceled || calls.Load() != 0 {
+		t.Errorf("already canceled comparison returned %v after %d calls", err, calls.Load())
+	}
+	if got, err := g.ChangedLines(t.Context(), repo, from, to); err != nil || got != 3 || calls.Load() != 1 {
+		t.Fatalf("live comparison got %d, %v after %d calls", got, err, calls.Load())
+	}
+}
