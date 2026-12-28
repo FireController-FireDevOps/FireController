@@ -490,6 +490,15 @@ func (i Installation) helperStatus(ctx context.Context) (string, bool, error) {
 		return "", false, err
 	}
 	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	return i.helperStatusLocked()
+}
+
+// helperStatusLocked resolves the installed helper while the caller owns
+// .helper.lock. Status also owns .update.lock for its complete snapshot.
+func (i Installation) helperStatusLocked() (string, bool, error) {
 	revision := i.HelperRevision()
 	// A completed rollback consumes the previous pathname. Reconcile its
 	// retained journal before matching revisions: the restored helper can
