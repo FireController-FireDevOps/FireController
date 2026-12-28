@@ -21,6 +21,7 @@ func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
 	}{
 		"empty":              {"", "[]", "", WorkingShape{MainBranch: "master", AllPulls: true}},
 		"null":               {"", "null", "", WorkingShape{}},
+		"comparison missing": {"404", "[]", "", WorkingShape{}},
 		"missing ahead":      {`{}`, `[]`, ``, WorkingShape{}},
 		"null ahead":         {`{"ahead_by":null}`, `[]`, ``, WorkingShape{}},
 		"negative ahead":     {`{"ahead_by":-1}`, `[]`, ``, WorkingShape{}},
@@ -61,11 +62,11 @@ func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
 					if r.URL.Query().Get("page") != "2" || r.URL.Query().Get("per_page") != "1" {
 						t.Error("the comparison would carry its files")
 					}
-					if tc.ahead != "" {
-						_, _ = w.Write([]byte(tc.ahead))
+					if tc.ahead == "404" {
+						w.WriteHeader(http.StatusNotFound)
 						return
 					}
-					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(tc.ahead))
 				case "/repos/owner/one/pulls":
 					if tc.link != "" {
 						w.Header().Add("Link", `<last>; rel="last"`)

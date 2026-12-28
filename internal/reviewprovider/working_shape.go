@@ -64,11 +64,8 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 		}
 		// Only the first page of a comparison lists its files.
 		query := url.Values{"per_page": {"1"}, "page": {"2"}}
-		err = g.getJSON(ctx, "/repos/"+repository.FullName+"/compare/"+mainHead+"..."+developHead, query, &compared)
-		if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
-			continue
-		}
-		if err != nil {
+		// Both branches exist. A missing comparison leaves their relationship unknown.
+		if err := g.getJSON(ctx, "/repos/"+repository.FullName+"/compare/"+mainHead+"..."+developHead, query, &compared); err != nil {
 			return WorkingShape{}, err
 		}
 		if compared.AheadBy < 0 {
