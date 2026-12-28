@@ -195,10 +195,11 @@ describe('project appearance and metadata boundary', () => {
     // Hover styles sit in (hover: hover), so a tap never leaves one stuck.
     // An empty inbox no longer sits in a large gap.
     // Styles of the old worker list and inbox sidebar are gone.
+    // Plain opening, reserved loading height and a three-second outline on changed tiles.
     const original = base.replace(/var\(--fc-[a-z_]+,([^()]+)\)/gu, '$1');
     const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original));
     expect(Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')).toBe(
-      'ff9922487feb44b56d869bffd47619bd106682542a7da70429a3d16a114ba9cf',
+      'a224775fad3352089477add4079da68d74ae2c381594aad4d6722ed37b3e9815',
     );
     const modularStyles = styles + compactCss(fs.readFileSync(new URL('./review-queue.css', import.meta.url), 'utf8'));
     const tokens = new Set(Array.from(modularStyles.matchAll(/--fc-([a-z_]+)/gu), (match) => match[1]));

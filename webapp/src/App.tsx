@@ -84,6 +84,7 @@ import {
   terminalBrowserSession,
   type BrowserSessionBinding,
 } from './browser-session';
+import { useSessionLookup } from './session-lookup';
 import { BrowserSessionRenewal, listenForSessionActivity } from './session-renewal';
 import { applyPresentationRoot } from './presentation';
 import { ChangesPage } from './changes-page';
@@ -340,8 +341,6 @@ function PrivateApp() {
   const [notice, setNotice] = useState('');
   const [connecting, setConnecting] = useState(false);
   const [restoring, setRestoring] = useState(false);
-  // The project whose saved sign-in was looked for. Visitors' pages wait for that.
-  const [checked, setChecked] = useState<string | undefined | null>(null);
   const signedOut = useRef(false);
   const [appearance, setAppearance] = useState<Presentation>();
   const [repositoryMetadata, setRepositoryMetadata] = useState<{ lifetime: AbortController; repository: string }>();
@@ -470,8 +469,7 @@ function PrivateApp() {
     },
     [queryClient],
   );
-  useEffect(() => {
-    setChecked(routeProject);
+  const checked = useSessionLookup(routeProject, reconnect, () => {
     // Retained actions need a deliberate connection with changes enabled, not
     // an automatic restore of a possibly read-only session.
     if (current.current || pending.current || recovery.current.shown?.actions.unresolved) return;
@@ -486,7 +484,7 @@ function PrivateApp() {
     setRestoring(Boolean(binding));
     if (binding) void connect(binding.projectID, undefined, binding);
     else void adopt(routeProject);
-  }, [routeProject, reconnect]);
+  });
   // A tab without its own session opens from the browser-wide sign-in, if any.
   // Refusal is the ordinary signed-out state and shows the sign-in form. A tab
   // that had a login keeps to it, even when the browser holds another. Moving
@@ -998,7 +996,7 @@ function PrivateApp() {
     visitorPath(location.pathname)
       ? routeProject
       : undefined;
-  const visit = useVisit(checked === routeProject ? visiting : undefined);
+  const visit = useVisit(checked ? visiting : undefined);
   const visitor = visiting !== undefined && visit.status === 'open' ? visit.visit.session : undefined;
   const visibleAppearance = connected ? appearance : visitor?.presentationSnapshot.presentation;
   const brandName = visibleAppearance?.brand_name ?? 'FireController';
@@ -1011,16 +1009,15 @@ function PrivateApp() {
   useLayoutEffect(() => {
     applyPresentationRoot(document.documentElement, document, visibleAppearance);
   }, [visibleAppearance]);
-  // Even without a saved tab the browser may already be signed in. The
-  // initial null distinguishes an unchecked root address from a checked one.
+  // Even without a saved tab the browser may already be signed in.
   const opening =
     !connected &&
     !detached.shown &&
-    (checked !== routeProject ||
+    (!checked ||
       restoring ||
       session ||
       (resumable && connecting) ||
-      (visiting !== undefined && visit.status === 'loading' && !signIn));
+      (!publicRoute && visiting !== undefined && visit.status === 'loading' && !signIn));
   const canSignIn = !connected && Boolean(routeProject) && !restoring && !resumable;
   const signInForm = (dialog: boolean) => (
     <Connect

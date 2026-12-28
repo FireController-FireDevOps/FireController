@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router';
@@ -7,6 +7,10 @@ import { BrowserActionMemory } from './browser-actions';
 import { decodePresentationDraft, presentationDraft, ProjectSettings } from './project-settings';
 import type { ReviewGroup } from './types';
 import { WorkspaceContext, type Session } from './workspace';
+
+// Static rendering skips effects. Exercise the settled signed-out page here.
+// App.connection.test.tsx checks the first paint before the session lookup.
+vi.mock('./session-lookup', () => ({ useSessionLookup: () => true }));
 
 describe('browser connection and appearance input', () => {
   it('offers one login without a permission-mode checkbox', () => {

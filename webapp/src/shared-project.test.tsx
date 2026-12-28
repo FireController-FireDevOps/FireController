@@ -13,6 +13,10 @@ const publication = vi.hoisted(() => ({
   state: 'ordinary' as 'ordinary' | 'missing' | 'present',
   requests: [] as { address: string; revision?: number; generation?: string; embedded?: boolean; theme?: boolean }[],
 }));
+// Static rendering skips effects. Exercise the settled signed-out page here.
+// App.connection.test.tsx checks the first paint before the session lookup.
+vi.mock('./session-lookup', () => ({ useSessionLookup: () => true }));
+
 vi.mock('./public-site', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./public-site')>();
   return {

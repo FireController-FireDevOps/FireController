@@ -7,6 +7,10 @@ import App, { ProjectPage, Workspace } from './App';
 import { WorkspaceContext, type Session } from './workspace';
 import type { ProjectMapEntry } from './types';
 
+// Static rendering skips effects. Exercise the settled signed-out page here.
+// App.connection.test.tsx checks the first paint before the session lookup.
+vi.mock('./session-lookup', () => ({ useSessionLookup: () => true }));
+
 vi.mock('./public-site', async (original) => ({
   ...(await original<typeof import('./public-site')>()),
   PublicProjectAddress: ({ address }: { address: string }) => (
