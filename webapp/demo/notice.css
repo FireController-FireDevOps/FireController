@@ -32,3 +32,13 @@
   color: inherit;
   text-decoration: underline;
 }
+@media (max-width: 600px) {
+  #demo-strip {
+    padding: 4px 8px;
+    font-size: 12px;
+    text-wrap: balance;
+  }
+  #demo-strip span {
+    display: block;
+  }
+}

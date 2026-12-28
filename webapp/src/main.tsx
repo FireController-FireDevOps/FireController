@@ -21,7 +21,7 @@ const queryClient = new QueryClient({
     },
   },
 });
-const router = createBrowserRouter([{ path: '*', element: <App /> }]);
+export const router = createBrowserRouter([{ path: '*', element: <App /> }]);
 const root = document.getElementById('root')!;
 watchHeaderEdge(document.documentElement, root);
 ReactDOM.createRoot(root).render(

@@ -87,7 +87,7 @@ const presentationOf = (at: DemoProject) => ({
   name: at.project.name,
   brand_name: 'FireController',
   tagline: at.tagline,
-  headings: {},
+  headings: at.headings ?? {},
   theme: {},
   suggested_max_pr_files: 80,
   updated_at: ago(9 * days),
@@ -1544,7 +1544,7 @@ function publicationOf(at: DemoProject) {
     manifest: {
       ...content,
       slug: at.project.handle,
-      presentation: { ...content.presentation, name: at.project.name },
+      presentation: { ...content.presentation, name: at.project.name, headings: at.headings ?? {} },
       reviews: content.reviews.map(({ number, title, url }) => ({ number, title, url })),
     },
   };
