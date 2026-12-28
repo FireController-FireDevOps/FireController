@@ -1,8 +1,10 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"log/slog"
 	"testing"
 	"time"
@@ -44,10 +46,28 @@ func (d diagnosticLog) Write(p []byte) (int, error) {
 func queuedDiagnosticLog(t *testing.T) diagnosticLog {
 	t.Helper()
 	d := make(diagnosticLog, 8)
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(d, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
+	installDiagnosticHandler(t, slog.NewJSONHandler(d, nil))
 	return d
+}
+
+func TestQueuedDiagnosticLogRestoresStandardLogger(t *testing.T) {
+	var output bytes.Buffer
+	writer, flags := log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	log.SetOutput(&output)
+	log.SetFlags(log.Ldate | log.Lshortfile)
+	old := slog.Default()
+
+	t.Run("capture", func(t *testing.T) {
+		queuedDiagnosticLog(t)
+	})
+
+	if slog.Default() != old || log.Writer() != &output || log.Flags() != log.Ldate|log.Lshortfile {
+		t.Fatal("queued diagnostic capture did not restore default and standard loggers")
+	}
 }
 
 func (d diagnosticLog) read(t *testing.T) []byte {

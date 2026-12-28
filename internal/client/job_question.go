@@ -146,7 +146,7 @@ func validQuestionState(state string) bool {
 func validJobQuestions(job string, items []JobQuestion) bool {
 	seen := map[string]bool{}
 	for _, q := range items {
-		if !validID(q.ID) || seen[q.ID] || q.JobID != job || !validID(q.WorkerID) || !validQuestionState(q.State) || q.Revision < 1 || q.Options == nil || q.Replies == nil ||
+		if !validID(q.ID) || seen[q.ID] || q.JobID != job || q.WorkerID == "" || !validJobOwner(q.WorkerID) || !validQuestionState(q.State) || q.Revision < 1 || q.Options == nil || q.Replies == nil ||
 			!checkpointText(q.Question, 1000, true) || !checkpointText(q.Detail, 4<<10, false) || (q.HeldStep == "") == (q.BlockerID == "") || !validJobProgressTime(q.CreatedAt) || !validJobProgressTime(q.UpdatedAt) {
 			return false
 		}

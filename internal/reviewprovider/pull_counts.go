@@ -40,7 +40,7 @@ type githubPullCountRepository struct {
 		Total int `json:"totalCount,required"`
 		Nodes []struct {
 			MergedAt string `json:"mergedAt"`
-		} `json:"nodes"`
+		} `json:"nodes,required"`
 	} `json:"merged,required"`
 }
 
@@ -87,6 +87,11 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 	}
 	out.RepositoryID, err = strconv.ParseInt(repo.ID, 10, 64)
 	if err != nil || out.RepositoryID <= 0 || repo.Open.Total < 0 || repo.Merged.Total < 0 {
+		return PullCounts{}, invalidResponse(false, status)
+	}
+	// A positive merged count must supply its first-merge sample. A
+	// missing or contradictory sample cannot establish first-merge age.
+	if len(repo.Merged.Nodes) > repo.Merged.Total || (repo.Merged.Total > 0 && len(repo.Merged.Nodes) == 0) {
 		return PullCounts{}, invalidResponse(false, status)
 	}
 	out.Open, out.Merged = repo.Open.Total, repo.Merged.Total

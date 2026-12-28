@@ -46,7 +46,7 @@ type batchPreparation struct {
 	destination int
 	work        string
 	archive     string
-	selected    *backup.Summary
+	selected    *backup.InspectedSource
 	receipt     *Receipt
 	floor       int64
 	space       func(string) (uint64, error)
@@ -58,18 +58,23 @@ func (p *batchPreparation) selectSource(ctx context.Context, c Config) (backup.S
 		return backup.Summary{}, failure("offsite_cancelled")
 	}
 	if p.selected != nil {
-		return *p.selected, nil
+		return p.selected.Summary, nil
 	}
 	finish := beginBatchPhase(ctx, p.destination, "source_inspection")
-	s, err := newest(ctx, c)
+	entries, err := sourceBundleEntries(ctx, c)
+	if err != nil {
+		finish(err)
+		return backup.Summary{}, err
+	}
+	s, err := inspectNewest(ctx, c, entries)
 	finish(err)
 	if err != nil {
-		return s, err
+		return s.Summary, err
 	}
 	p.selected = &s
-	return s, nil
+	return s.Summary, nil
 }
-func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, target string, c Config) (Receipt, error) {
+func (p *batchPreparation) linkArchive(ctx context.Context, s backup.InspectedSource, target string, c Config) (Receipt, error) {
 	archive := p.archive
 	if p.receipt == nil {
 		if err := p.admit(p.work, c.MaxBundleBytes); err != nil {
@@ -88,7 +93,7 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.Summary, ta
 		}()
 		archive = filepath.Join(attempt, "shared.tar.gz")
 		finishPack := beginBatchPhase(ctx, p.destination, "archive_pack")
-		r, err := packVerified(ctx, s, archive, c)
+		r, err := packVerified(ctx, s.Summary, archive, c)
 		finishPack(err)
 		if err != nil {
 			return r, err
@@ -479,12 +484,20 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	if lock(f) != nil {
 		return result, failure("offsite_busy")
 	}
+	marker := canonicalBatchWorkspaceOwner(b, configs)
+	var stopped time.Time
+	if b.PhaseLease != "" {
+		stopped, err = interruptedBatch(marker)
+		if err != nil {
+			return result, err
+		}
+	}
 	if err := unlock(f); err != nil {
 		return result, failure("offsite_storage_unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
-	if b.PhaseLease != "" && !starvedByDeploys(configs) {
+	if b.PhaseLease != "" && !starvedByDeploys(configs, stopped) {
 		watched, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
 		if watchErr != nil {
 			return result, failure("offsite_storage_unavailable")
@@ -494,6 +507,16 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	release, leaseErr := backupphase.Acquire(ctx, b.PhaseLease)
 	if leaseErr != nil {
+		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) && b.PhaseLease != "" {
+			// No destination owns this interruption. Record it under the
+			// batch lock, which must stay released while waiting for storage.
+			if lock(f) != nil {
+				return result, failure("offsite_busy")
+			}
+			if err := rememberInterruption(marker); err != nil {
+				return result, err
+			}
+		}
 		if ctx.Err() != nil {
 			return batchCancellation(ctx, result)
 		}
@@ -506,7 +529,23 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	if lock(f) != nil {
 		return result, failure("offsite_busy")
 	}
-	marker := canonicalBatchWorkspaceOwner(b, configs)
+	if b.PhaseLease != "" {
+		defer func() {
+			if err == nil && result.State == backupphase.CancelledByDeploy && len(result.Destinations) == 0 {
+				err = rememberInterruption(marker)
+			} else if !stopped.IsZero() && len(result.Destinations) > 0 {
+				// Destination ledgers now carry the result of this attempt.
+				if removeErr := os.Remove(interruptionPath(marker)); removeErr == nil {
+					removeErr = syncDir(marker.StateDir)
+					if err == nil {
+						err = removeErr
+					}
+				} else if err == nil && !errors.Is(removeErr, os.ErrNotExist) {
+					err = failure("offsite_storage_unavailable")
+				}
+			}
+		}()
+	}
 	if ctx.Err() != nil {
 		return batchCancellation(ctx, result)
 	}
@@ -558,7 +597,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	var failures batchDestinationFailures
 	for i, c := range configs {
 		if ctx.Err() != nil {
-			return batchCancellation(ctx, result)
+			return failures.cancel(ctx, result)
 		}
 		var tr transport
 		if transports != nil {
@@ -574,20 +613,14 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		if deployInterrupted(ctx, e) || e == nil && r.State == backupphase.CancelledByDeploy {
 			item.Result.State = backupphase.CancelledByDeploy
 			result.Destinations = append(result.Destinations, item)
-			if failures.failed {
-				return result, failures.aggregate()
-			}
-			return batchCancellation(ctx, result)
+			return failures.cancel(ctx, result)
 		}
 		if e != nil {
 			item.Reason = failures.record(e)
 		}
 		result.Destinations = append(result.Destinations, item)
 		if ctx.Err() != nil {
-			if failures.failed && errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
-				return result, failures.aggregate()
-			}
-			return batchCancellation(ctx, result)
+			return failures.cancel(ctx, result)
 		}
 	}
 	return result, failures.aggregate()
@@ -692,6 +725,13 @@ func batchHeadroomReclaimDiagnostic(headroomErr error, index int, reclaimErr err
 		"The offsite backup remains below the storage floor. Reclaim for destination index %d could not complete (%s); no transfer started.", index, reason), 503)
 }
 
+func (f batchDestinationFailures) cancel(ctx context.Context, result BatchResult) (BatchResult, error) {
+	if f.failed && errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		return result, f.aggregate()
+	}
+	return batchCancellation(ctx, result)
+}
+
 func batchCancellation(ctx context.Context, result BatchResult) (BatchResult, error) {
 	if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
 		result.State = backupphase.CancelledByDeploy
@@ -704,10 +744,51 @@ const offsiteStarvationBound = 2 * time.Hour
 
 var batchNow = time.Now
 
-func starvedByDeploys(configs []Config) bool {
+// An interruption before admission must not overwrite any destination's
+// success, failure, or pending transfer. Bind it to this destination set.
+func interruptionPath(marker Config) string {
+	return filepath.Join(marker.StateDir, "interrupted-"+binding(marker)+".json")
+}
+
+func interruptedBatch(marker Config) (time.Time, error) {
+	path := interruptionPath(marker)
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	b, err := privateRead(path, 128)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var stopped time.Time
+	if json.Unmarshal(b, &stopped) != nil || stopped.IsZero() {
+		return time.Time{}, failure("offsite_state_invalid")
+	}
+	return stopped, nil
+}
+
+func rememberInterruption(marker Config) error {
+	if stopped, err := interruptedBatch(marker); err != nil || !stopped.IsZero() {
+		return err
+	}
+	return writeJSON(interruptionPath(marker), batchNow().UTC())
+}
+
+func starvedByDeploys(configs []Config, stopped time.Time) bool {
 	for _, c := range configs {
 		state, err := readState(c)
-		if err != nil || state.LastAttempt == nil || state.LastAttempt.State != backupphase.CancelledByDeploy {
+		if err != nil {
+			continue
+		}
+		if !stopped.IsZero() {
+			since := stopped
+			if state.LastSuccess != nil {
+				since, err = time.Parse(time.RFC3339Nano, state.LastSuccess.SnapshotFinishedAt)
+			}
+			if err == nil && batchNow().Sub(since) > offsiteStarvationBound {
+				return true
+			}
+		}
+		if state.LastAttempt == nil || state.LastAttempt.State != backupphase.CancelledByDeploy {
 			continue
 		}
 		attempt := state.LastAttempt

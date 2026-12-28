@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"os"
 	"path/filepath"
@@ -62,7 +63,7 @@ func TestBatchSharedArchiveKeepsIndependentVerification(t *testing.T) {
 }
 func TestBatchHardlinkReferenceIsolation(t *testing.T) {
 	f := newFixture(t)
-	s := f.bundle(t)
+	s := f.inspectedBundle(t)
 	work := t.TempDir()
 	p := &batchPreparation{work: work}
 	a, b := filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")
@@ -327,7 +328,7 @@ func TestBatchUncreatedPathsCannotClaimCaseAliases(t *testing.T) {
 // to cleanup. An independent retry must not reuse that name.
 func TestBatchArchivePreparationIgnoresAbandonedName(t *testing.T) {
 	f := newFixture(t)
-	s := f.bundle(t)
+	s := f.inspectedBundle(t)
 	work := t.TempDir()
 	old := filepath.Join(work, "shared.tar.gz")
 	if err := os.WriteFile(old, []byte("abandoned attempt"), 0600); err != nil {
@@ -759,5 +760,18 @@ func TestBatchHeadroomReclaimDiagnosticKeepsRefusalSeparate(t *testing.T) {
 			!strings.Contains(detail.Message, "no transfer started") || strings.Contains(detail.Message, "synthetic private detail") {
 			t.Fatalf("unexpected reclaim diagnostic: %#v", detail)
 		}
+	}
+}
+
+func TestBatchDeployBetweenDestinationsPreservesFailure(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(backupphase.ErrCancelledByDeploy)
+	var failures batchDestinationFailures
+	reason := failures.record(failure("offsite_storage_unavailable"))
+	prior := BatchResult{Destinations: []BatchDestinationResult{{Index: 0, Reason: reason}}}
+	got, err := failures.cancel(ctx, prior)
+	wantCode(t, err, "offsite_batch_failed")
+	if got.State == backupphase.CancelledByDeploy || len(got.Destinations) != 1 || got.Destinations[0].Reason != reason {
+		t.Fatal(got)
 	}
 }

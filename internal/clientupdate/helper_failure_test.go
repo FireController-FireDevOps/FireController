@@ -211,6 +211,15 @@ func TestSameRevisionRollbackInterruptedAfterRename(t *testing.T) {
 	if !errors.Is(err, interrupted) {
 		t.Fatal(err)
 	}
+	// No helper startup or updater read may reconcile this boundary before
+	// asking status: the restored file is A, but the retained rejected trial
+	// also names A.
+	if i.HelperOnTrial() {
+		t.Fatal("settled fallback still reported on trial")
+	}
+	if _, err := os.Stat(i.helperTrialPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("status did not retire completed rollback journal", err)
+	}
 	if restored, err := startFixtureHelper(t.Context(), i, revisionA); restored || err != nil || i.HelperOnTrial() {
 		t.Fatal("completed same-revision rollback was retried", restored, err)
 	}
@@ -563,7 +572,14 @@ func TestUnmarkedSameRevisionRollbackRecovery(t *testing.T) {
 			if _, err := os.Lstat(i.previousHelper()); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("fixture retained the previous pathname", err)
 			}
-			state, err := i.readStateForUpdate()
+			// Status must reconcile the retained trial before loading the
+			// failure, including when the marker write itself failed.
+			status, err := i.Status()
+			if err != nil || status.HelperRevision != revisionA || status.HelperOnTrial ||
+				status.Failure == nil || status.Failure.Revision != failedRevision || status.Failure.Attempts != maxAttempts {
+				t.Fatalf("status did not reconcile the completed rollback: %+v %v", status, err)
+			}
+			state, err := i.loadState()
 			if err != nil || !state.exhausted(failedRevision) || state.LastRollbackTrial != failed.ID || state.Rollbacks != 1 || i.HelperOnTrial() {
 				t.Fatalf("unmarked completed rollback was not recovered: %+v %v", state, err)
 			}
