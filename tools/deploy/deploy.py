@@ -860,7 +860,23 @@ def refresh_local_clients(source, tmp, settings):
         archive = tmp / "local-clients" / local_client_archive()
         if not archive.is_file():
             return False
-        _refresh_local_clients(source, clients, root, current, archive)
+        # The workstation lock covers deploys, not independent Go client
+        # updates. Use their same per-installation lock for selecting and
+        # pruning releases, including all launcher and skill follow-up.
+        # Never wait while holding the workstation lock; postflight can retry.
+        import fcntl
+        lock = os.open(root / ".update.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("local clients NOT refreshed: another client update is still running", flush=True)
+                return False
+            if not current.is_symlink():
+                return True
+            _refresh_local_clients(source, clients, root, current, archive)
+        finally:
+            os.close(lock)
         return True
     except LocalClientRefreshIncomplete as error:
         print("local clients at %s; refresh incomplete: %s" % (source, error), flush=True)
