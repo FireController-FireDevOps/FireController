@@ -87,7 +87,7 @@ const presentationOf = (at: DemoProject) => ({
   name: at.project.name,
   brand_name: 'FireController',
   tagline: at.tagline,
-  headings: {},
+  headings: at.headings ?? {},
   theme: {},
   suggested_max_pr_files: 80,
   updated_at: ago(9 * days),
@@ -426,7 +426,11 @@ function jobAnswer(at: DemoProject, [selected, ...rest]: string[], query: URLSea
           (!worker || row.worker_id === worker) &&
           (!status || status === row.status || (status === 'open' && row.status !== 'completed')),
       );
-    return ok(paged(rows, query));
+    const page = paged(rows, query);
+    // Project shows the five most recently moved jobs but counts the full page.
+    if (query.get('view') === 'latest')
+      return ok({ ...page, page_count: page.items.length, items: page.items.slice(0, 5) });
+    return ok(page);
   }
   const job = at.jobs.find((item) => jobID(at, item.key) === selected);
   if (!job) return missing;
@@ -1544,7 +1548,7 @@ function publicationOf(at: DemoProject) {
     manifest: {
       ...content,
       slug: at.project.handle,
-      presentation: { ...content.presentation, name: at.project.name },
+      presentation: { ...content.presentation, name: at.project.name, headings: at.headings ?? {} },
       reviews: content.reviews.map(({ number, title, url }) => ({ number, title, url })),
     },
   };

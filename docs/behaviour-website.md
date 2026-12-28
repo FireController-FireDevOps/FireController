@@ -171,9 +171,9 @@
 
 ## B112 Show Claude usage without spending it
 
-- **Rule.** Show the [last Claude reading](computer-health.md#claude-usage) with its age beside Codex. Use only ordinary session updates. Never start a session to check usage or hold work on this reading.
-- **Origin.** The user, 27 Dec 2026.
-- **Pinned by.** `tools/wake/claude_usage_linux_test.go`, `internal/computers/usage_test.go`, `internal/instancehealth/codex_usage_test.go` and `webapp/src/computers.test.tsx`.
+- **Rule.** Show the [last Claude reading](computer-health.md#claude-usage) with its age beside Codex. Use ordinary status line updates or the approved scheduled `claude -p "/usage" --output-format stream-json --verbose` command. Stop scheduled checks and report it if a run uses model tokens. Never start a real chat for usage or hold work on this reading.
+- **Origin.** The user, 27 Dec 2026. Scheduled usage-only checks approved 28 Dec 2026.
+- **Pinned by.** `tools/wake/claude_report_linux_test.go`, `tools/wake/claude_usage_linux_test.go`, `internal/computers/usage_test.go`, `internal/instancehealth/codex_usage_test.go` and `webapp/src/computers.test.tsx`.
 
 ## B115 Reading position and review updates
 
@@ -181,3 +181,10 @@
 - **Why.** A sliver of the previous row could pull the reader away. Tinting the whole card obscured what changed.
 - **Origin.** Ben, 28 Dec 2026.
 - **Pinned by.** `App.connection.test.tsx`, `reading-position.test.ts`, `project-landing.test.tsx`, `loading-highlight.test.tsx` and `tools/packagedsmoke/queue-anchor-layout.mjs`. The complete link and live-update sequence is checked in the demo.
+
+## B116 The demo distinguishes FireController from Lantern
+
+- **Rule.** The [demo](demo.md) bar says “This is a demo of FireController. Lantern is a made-up project.” The word [FireController](https://firedevops.net/firecontroller) links to its product page. Lantern’s header says “Save articles and read them anywhere, even offline.”
+- **Why.** Visitors need to know which product they are trying and what the sample project does.
+- **Origin.** Ben, 28 Dec 2026.
+- **Pinned by.** `webapp/scripts/demo-walk.mjs` checks the bar, both links and Lantern’s header on desktop and phone.

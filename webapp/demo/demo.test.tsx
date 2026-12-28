@@ -141,6 +141,10 @@ async function readEverything(at: DemoProject): Promise<void> {
   }
   await keep(api.delivery(), 'DeliverySnapshot');
   await api.delivery({ view: 'cards' });
+  const latest = await api.jobs({ ...pageOf, status: 'active', latest: true });
+  const active = at.jobs.filter((job) => job.status === 'active').sort((a, b) => a.updated - b.updated);
+  expect(latest.page_count).toBe(Math.min(active.length, pageOf.limit));
+  expect(latest.items.map((job) => job.id)).toEqual(active.slice(0, 5).map((job) => jobID(at, job.key)));
   for (const { id } of await keep(
     api.jobs(pageOf).then((page) => page.items),
     '[]JobSummary',
