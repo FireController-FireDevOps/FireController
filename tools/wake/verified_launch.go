@@ -64,7 +64,7 @@ Record startup for launch %s with worker_startup_receipt. If that is refused, st
 
 type registrationLaunchService interface {
 	ClaimExistingWorkerLaunch(context.Context, string, string, workerspawn.ExistingLaunch) (workerspawn.Assignment, error)
-	RegisterWorkerLaunchWake(context.Context, string, string, workerspawn.WakeRegistration, workerspawn.Assignment, string) (client.WakeLocation, error)
+	RegisterWorkerLaunchWake(context.Context, string, string, workerspawn.WakeRegistration, workerspawn.Assignment, string) (client.WakeLaunchReceipt, error)
 	launchFinisher
 }
 

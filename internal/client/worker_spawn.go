@@ -143,10 +143,17 @@ func (c *Client) ClaimExistingWorkerLaunch(ctx context.Context, id, key string, 
 	return out, nil
 }
 
+// WakeLaunchReceipt adds the generation negotiated by the launch helper.
+// Ordinary wake locations and historical replies have no generation.
+type WakeLaunchReceipt struct {
+	WakeLocation
+	ClaimGeneration int64 `json:"claim_generation,omitempty"`
+}
+
 // RegisterWorkerLaunchWake records the exact newly created chat before task handoff.
 // It cannot replace a worker's current wake destination.
-func (c *Client) RegisterWorkerLaunchWake(ctx context.Context, id, key string, req workerspawn.WakeRegistration, expected workerspawn.Assignment, kind string) (WakeLocation, error) {
-	var out WakeLocation
+func (c *Client) RegisterWorkerLaunchWake(ctx context.Context, id, key string, req workerspawn.WakeRegistration, expected workerspawn.Assignment, kind string) (WakeLaunchReceipt, error) {
+	var out WakeLaunchReceipt
 	if !workerspawn.Token(id, 128) || !workerspawn.Token(key, 128) || !req.Valid() || !expected.Valid() ||
 		req.ExpectedJobRevision != expected.Revision || (kind != "codex" && kind != "claude") {
 		return out, mutationValidation()
@@ -162,14 +169,14 @@ func (c *Client) RegisterWorkerLaunchWake(ctx context.Context, id, key string, r
 		ClaimGeneration *int64 `json:"claim_generation,omitempty"`
 	}
 	if err := c.mutate(ctx, http.MethodPost, c.projectPath("wake", "launches", id, "register-wake"), key, req, http.StatusOK, &wire); err != nil {
-		return WakeLocation{}, err
+		return WakeLaunchReceipt{}, err
 	}
-	out = WakeLocation{WorkerID: wire.WorkerID, Revision: wire.Revision, Kind: wire.Kind, Host: wire.Host, Target: wire.Target, ClaimedAt: wire.ClaimedAt, HostWake: wire.HostWake}
+	out.WakeLocation = WakeLocation{WorkerID: wire.WorkerID, Revision: wire.Revision, Kind: wire.Kind, Host: wire.Host, Target: wire.Target, ClaimedAt: wire.ClaimedAt, HostWake: wire.HostWake}
 	if wire.ClaimGeneration != nil {
 		out.ClaimGeneration = *wire.ClaimGeneration
 	}
 	if wire.ClaimGeneration != nil && out.ClaimGeneration <= 0 || out.WorkerID != expected.WorkerID || out.Kind != kind || out.Host != strings.ToLower(req.Host) || out.Target != req.ChatID || out.Revision != 1 || !out.HostWake {
-		return WakeLocation{}, unknownMutation("invalid_response", "The wake registration receipt was invalid; retain the original request and key.", http.StatusOK)
+		return WakeLaunchReceipt{}, unknownMutation("invalid_response", "The wake registration receipt was invalid; retain the original request and key.", http.StatusOK)
 	}
 	return out, nil
 }

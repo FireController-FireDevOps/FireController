@@ -58,7 +58,7 @@ func TestWorkerLaunchWakeGenerationValidWhenProvided(t *testing.T) {
 				return
 			}
 			var failure *client.Error
-			if got != (client.WakeLocation{}) || !errors.As(err, &failure) || failure.Code != "invalid_response" ||
+			if got != (client.WakeLaunchReceipt{}) || !errors.As(err, &failure) || failure.Code != "invalid_response" ||
 				!failure.OutcomeUnknown || failure.Status != http.StatusOK {
 				t.Fatal("invalid generation must return zero receipt and unknown outcome")
 			}
