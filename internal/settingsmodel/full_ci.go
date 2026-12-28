@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 )
 
@@ -25,7 +26,7 @@ func ParseFullCISets(value string) ([]FullCISet, error) {
 	dec := json.NewDecoder(bytes.NewReader([]byte(value)))
 	dec.DisallowUnknownFields()
 	var sets []FullCISet
-	if dec.Decode(&sets) != nil || dec.More() || len(sets) == 0 {
+	if dec.Decode(&sets) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || len(sets) == 0 {
 		return nil, errFullCISets
 	}
 	labels, statuses := map[string]bool{}, map[string]bool{}
