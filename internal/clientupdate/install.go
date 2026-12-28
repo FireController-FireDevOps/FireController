@@ -62,6 +62,24 @@ func Locate() (Installation, bool, error) {
 	return Installation{Root: filepath.Join(home, ".local", "lib", "firecontroller"), Home: home}, false, nil
 }
 
+// RunningHelperIdentity returns kernel-backed file identity for the current
+// process. An installed path or matching build revision cannot prove that
+// identity: the same revision may have been replaced while a process runs.
+func RunningHelperIdentity() (os.FileInfo, error) {
+	return runningHelperIdentity(runtime.GOOS, os.Stat)
+}
+
+func runningHelperIdentity(goos string, stat func(string) (os.FileInfo, error)) (os.FileInfo, error) {
+	if goos == "linux" {
+		if actual, err := stat("/proc/self/exe"); err == nil {
+			return actual, nil
+		} else {
+			return nil, fmt.Errorf("running wake-helper file identity unavailable: %w", err)
+		}
+	}
+	return nil, fmt.Errorf("running wake-helper file identity unavailable on %s", goos)
+}
+
 // LocateHelper identifies only the dedicated installed wake helper, not the
 // fc-wake binary contained in an ordinary managed client release. Only this
 // pathname participates in helper trial bookkeeping and replacement.
