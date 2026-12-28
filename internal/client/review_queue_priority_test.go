@@ -30,6 +30,7 @@ func TestReviewQueuePriorityInvalidResponse(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"wrong project", `{"project_id":"project_other","revision":1,"priority_pulls":[1]}`},
 		{"negative revision", `{"project_id":"project_fixture","revision":-1,"priority_pulls":[1]}`},
+		{"unconfigured with pulls", `{"project_id":"project_fixture","revision":0,"priority_pulls":[1]}`},
 		{"zero pull", `{"project_id":"project_fixture","revision":1,"priority_pulls":[0]}`},
 		{"negative pull", `{"project_id":"project_fixture","revision":1,"priority_pulls":[-1]}`},
 		{"out of range pull", `{"project_id":"project_fixture","revision":1,"priority_pulls":[2147483648]}`},

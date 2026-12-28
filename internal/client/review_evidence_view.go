@@ -87,7 +87,7 @@ func unwrapHTMLItem(detail string) string {
 			}
 			fence := codeDelimiter(body, 3)
 			out.WriteString("\n\n" + fence + language + "\n" + body + "\n" + fence + "\n\n")
-		case strings.HasPrefix(part, "<code>"):
+		case strings.HasPrefix(part, "<code>") && strings.HasSuffix(part, "</code>"):
 			body := html.UnescapeString(part[len("<code>") : len(part)-len("</code>")])
 			fence := codeDelimiter(body, 1)
 			if strings.HasPrefix(body, "`") || strings.HasSuffix(body, "`") ||

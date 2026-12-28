@@ -120,3 +120,11 @@ func BenchmarkCompactFindingDetailLongBacktickFence(b *testing.B) {
 		_ = CompactFindingDetail(input)
 	}
 }
+
+func TestCompactFindingDetailIncompleteCodeTag(t *testing.T) {
+	// A truncated HTML finding can end partway through an inline example.
+	got := CompactFindingDetail("<li><div>Check <code>example")
+	if got != "Check \x60example" {
+		t.Fatalf("truncated finding lost its text: %q", got)
+	}
+}

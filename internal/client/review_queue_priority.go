@@ -52,6 +52,9 @@ func validReviewQueuePriority(value ReviewQueuePriority, project string) bool {
 	if value.ProjectID != project || value.Revision < 0 || value.PriorityPulls == nil || len(value.PriorityPulls) > 100 {
 		return false
 	}
+	if value.Revision == 0 && len(value.PriorityPulls) != 0 {
+		return false
+	}
 	for i, pull := range value.PriorityPulls {
 		if !validPullNumber(pull) || i > 0 && pull <= value.PriorityPulls[i-1] {
 			return false
