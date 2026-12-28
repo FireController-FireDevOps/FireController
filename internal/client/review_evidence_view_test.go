@@ -278,7 +278,7 @@ func TestCompactFindingDetailIndentedBlockBoundaries(t *testing.T) {
 		"Example\r\n===\r\n    <!-- keep -->",
 		"~~~\ncode\n~~~\n    <!-- keep -->",
 		"-     <!-- keep -->\n      <picture>code</picture>",
-		"12.     <!-- keep -->\n\n       <!-- also keep -->",
+		"12.     <!-- keep -->\n\n        <!-- also keep -->",
 		">     <!-- keep -->\n>\n>     <picture>code</picture>",
 		"> >     <!-- keep -->",
 		"> -     <!-- keep -->\n>       <!-- also keep -->",
@@ -296,6 +296,7 @@ func TestCompactFindingDetailIndentedBlockBoundaries(t *testing.T) {
 		"> Prose\n>     <!-- decoration -->",
 		">     <!-- keep -->\n> <!-- decoration -->",
 		"-     <!-- keep -->\n  <!-- decoration -->",
+		"12.     <!-- keep -->\n\n       <!-- decoration -->",
 	} {
 		if got := CompactFindingDetail(input); strings.Contains(got, "decoration") {
 			t.Errorf("kept decoration in %q", got)
