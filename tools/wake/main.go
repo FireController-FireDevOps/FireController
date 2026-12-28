@@ -77,9 +77,12 @@ func main() {
 		defer stop()
 		// Before anything a broken new helper could stop at.
 		host, _ := os.Hostname()
-		updates.start(ctx, wakeHelperKey(filepath.Join(home, ".local", "state", "fc-wake"), host))
+		err := updates.start(ctx, wakeHelperKey(filepath.Join(home, ".local", "state", "fc-wake"), host))
 		if ctx.Err() != nil {
 			return
+		}
+		if err != nil {
+			log.Fatal(err)
 		}
 	}
 	config, err := loadConfig(*configPath)
