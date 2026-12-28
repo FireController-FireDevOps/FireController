@@ -160,6 +160,11 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			if body == "" {
 				continue
 			}
+			// Decoded line endings can create Markdown block boundaries,
+			// even when the HTML source had no physical line break.
+			if strings.ContainsAny(body, "\r\n") {
+				return detail, false
+			}
 			// Adjacent inline delimiters would become one Markdown run.
 			// Retain the original HTML rather than inserting visible
 			// whitespace or changing the code text.
@@ -240,6 +245,14 @@ func unwrapHTMLItem(detail string) (string, bool) {
 			case "em":
 				write("_")
 			case "code":
+				// Complete supported pairs were consumed above. A
+				// standalone closer may belong to an unsupported
+				// attributed opener. Do not construct a mismatched
+				// delimiter. Retain the established truncated-opener
+				// handling for incomplete provider captures.
+				if part == "</code>" {
+					return detail, false
+				}
 				write("`")
 			default:
 				write("\n\n")
@@ -830,6 +843,27 @@ func protectQuotedCode(s string) (string, quotedCodeRestore, bool) {
 				end, replacements = quoted, &htmlCode
 			} else if decoration := delimiters.decorationEnd(s, i, false); decoration != i {
 				// Leave actual provider decoration intact for later removal.
+				// A standalone comment at the current container's
+				// block start ends the paragraph. Keep subsequent
+				// indented examples eligible for code protection.
+				if !rawItem && i == fenceStart && strings.HasPrefix(s[i:], "<!--") {
+					remainder, following, hasLine := strings.Cut(s[decoration:], "\n")
+					if strings.Trim(remainder, " \t\r") == "" {
+						paragraph = false
+					} else if hasLine {
+						// Text on the closing line belongs to the HTML
+						// block. Removing the comment could turn that
+						// text into a paragraph and hide the next code
+						// line. Keep the original in that ambiguous case.
+						nextLine, _, _ := strings.Cut(following, "\n")
+						prefix, depth := markdownQuotePrefix(nextLine, quoteDepth)
+						body := nextLine[prefix:]
+						if depth == quoteDepth && strings.Trim(body, " \t\r") != "" &&
+							markdownIndent(body, markdownColumns(nextLine[:prefix])) >= listIndent+4 {
+							return s, quotedCodeRestore{}, false
+						}
+					}
+				}
 				i = decoration
 				continue
 			}
