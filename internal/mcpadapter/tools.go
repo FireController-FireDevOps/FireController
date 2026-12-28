@@ -770,7 +770,9 @@ func toolCallBudget(name string, args arguments) time.Duration {
 	switch name {
 	case "actions_liveness_read", "actions_job_log_read":
 		timeout = client.ActionsDiagnosticBudget
-	case jobFileAddTool, jobFileReadTool:
+	case jobFileAddTool:
+		timeout = client.JobFileUploadBudget
+	case jobFileReadTool:
 		timeout = 15 * time.Second
 	case "actions_run_read":
 		timeout = client.ActionsRunBudget(args.actionsRunDiagnostic.WaitSeconds)

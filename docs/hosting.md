@@ -45,8 +45,11 @@ Replace the example hostname with the operator's configured hostname. Existing i
 | Path | Limit |
 | --- | --- |
 | `/mcp` | 2,064 KiB |
+| `POST /api/v1/projects/{project_id}/jobs/{job_id}/files` | 2,052 KiB |
 | `/api/v1/hooks/github` | 26 MiB |
 | everything else | 256 KiB |
+
+Allow at least these body sizes at any upstream proxy too. A [job file](job-files.md) needs room for base64 and JSON. On a streaming proxy, allow 30 seconds for the body to arrive and time for the reply. The example Nginx `client_body_timeout` measures a pause between reads.
 
 Everything that can reach the address can try to sign in, and traffic to it isn't encrypted. Only a private network may reach it, and the public must only ever get the proxy's HTTPS address. The proxy must keep the public Host header, not buffer responses, and allow 935 seconds for a quiet response. The Nginx locations below are only for a proxy that uses the loopback listener.
 

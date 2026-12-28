@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -212,5 +214,25 @@ func TestFileLimitsAndCleanUp(t *testing.T) {
 	}
 	if files := f.files(next); len(files) != 1 || files[0].ID != kept {
 		t.Fatalf("an unfinished job lost its files: %+v", files)
+	}
+}
+
+type timedOutUpload struct{}
+
+func (timedOutUpload) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+func TestJobFileUploadTimeout(t *testing.T) {
+	f := newQuestionFixture(t)
+	job := f.job(f.builder, "active")
+	r := f.request("POST", "/api/v1/projects/"+f.project+"/jobs/"+job+"/files")
+	r.Header.Set("X-FC-Instance", f.store.InstanceID())
+	r.Header.Set("X-FC-Worker", f.builder)
+	r.Header.Set("Idempotency-Key", "slow")
+	r.Header.Set("Content-Type", "application/json")
+	r.Body = io.NopCloser(timedOutUpload{})
+	r.ContentLength = -1
+	f.want(f.serve(r), http.StatusRequestTimeout, "request_timeout")
+	if len(f.files(job)) != 0 {
+		t.Fatal("incomplete upload saved")
 	}
 }

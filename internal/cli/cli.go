@@ -247,6 +247,9 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 		return report(stderr, ExitCancelled, "cancelled", "The command was cancelled before connecting.", "No service operation was sent; retry when cancellation is no longer requested.")
 	}
 	timeout := serviceTimeout
+	if call.mutation != nil && call.mutation.operation == "jobs file-add" {
+		timeout = client.JobFileUploadBudget + 2*serviceTimeout
+	}
 	// Quiet inbox and CI waits keep their full selected budget after bounded
 	// instance verification, matching the MCP adapters for these operations.
 	if call.command == "inbox" && call.subcommand == "wait" {

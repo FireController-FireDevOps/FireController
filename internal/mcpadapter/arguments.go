@@ -143,7 +143,10 @@ func parseArguments(name string, data json.RawMessage) (arguments, error) {
 		return subagentArguments(name, data)
 	}
 	bound := 16 << 10
-	if mutationTool(name) {
+	if name == jobFileAddTool {
+		// A 1.5 MiB file needs 2 MiB of base64 before the JSON fields.
+		bound = remoteBodyBytes
+	} else if mutationTool(name) {
 		bound = 256 << 10
 	}
 	if name == "job_update" {

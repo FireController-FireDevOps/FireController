@@ -48,7 +48,15 @@ func TestProxyListenerLimitsBodiesLoopbackDoesNot(t *testing.T) {
 	for _, tc := range []struct {
 		path  string
 		limit int
-	}{{"/api/v1/projects", proxyBodyBytes}, {"/mcp", proxyMCPBodyBytes}, {"/api/v1/hooks/github", proxyWebhookBodyBytes}} {
+	}{
+		{"/api/v1/projects", proxyBodyBytes},
+		{"/api/v1/projects/p/jobs/j/files", 2052 << 10},
+		{"/api/v1/projects/p/jobs/j/files/f", proxyBodyBytes},
+		{"/api/v1/projects/p/jobs/j", proxyBodyBytes},
+		{"/api/v1/projects/p/other/j/files", proxyBodyBytes},
+		{"/mcp", proxyMCPBodyBytes},
+		{"/api/v1/hooks/github", proxyWebhookBodyBytes},
+	} {
 		if got := send(outside, tc.path, tc.limit, false); got != 200 {
 			t.Error(tc.path, "refused a body at its limit", got)
 		}
@@ -109,5 +117,24 @@ func TestProxyListenerServesBesideLoopback(t *testing.T) {
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("did not stop")
+	}
+}
+
+func TestProxyUploadRefusal(t *testing.T) {
+	const path = "/api/v1/projects/p/jobs/j/files"
+	handler := limitProxyBodies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("oversized body reached the handler")
+	}))
+	for _, method := range []string{"POST", "PATCH"} {
+		r := httptest.NewRequest(method, path, nil)
+		r.ContentLength = proxyBodyBytes + 1
+		if method == "POST" {
+			r.ContentLength = (2052 << 10) + 1
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusRequestEntityTooLarge || method == "POST" && !strings.Contains(w.Body.String(), `"code":"request_too_large"`) {
+			t.Fatalf("%s got %d %s", method, w.Code, w.Body)
+		}
 	}
 }

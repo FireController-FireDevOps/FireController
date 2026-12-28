@@ -27,7 +27,10 @@ const (
 	filePicture = "picture"
 	filePage    = "page"
 
-	maxFileBytes        = 1536 << 10
+	maxFileBytes = 1536 << 10
+	// FileUploadBodyBytes includes the base64 expansion and room for the
+	// JSON fields and an escaped caption. The proxy enforces the same limit.
+	FileUploadBodyBytes = maxFileBytes*4/3 + 4<<10
 	maxFileCaptionBytes = 300
 	maxJobFiles         = 12
 	maxProjectFileBytes = 64 << 20
@@ -174,8 +177,8 @@ func addFile(store *core.Store) http.HandlerFunc {
 		}
 		var req addFileRequest
 		if err == nil {
-			// base64 takes four bytes for three.
-			err = core.ReadJSONLimit(w, r, &req, maxFileBytes*4/3+4<<10)
+			core.AllowUploadTime(w, r)
+			err = core.ReadJSONLimitWithTimeout(w, r, &req, FileUploadBodyBytes)
 		}
 		var key string
 		if err == nil {

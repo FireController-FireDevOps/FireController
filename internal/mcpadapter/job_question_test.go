@@ -3,7 +3,11 @@ package mcpadapter_test
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"hash/crc32"
+	"image"
+	"image/png"
 	"maps"
 	"net/http/httptest"
 	"os"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 )
 
@@ -159,4 +164,61 @@ func mergedArguments(sets ...map[string]any) map[string]any {
 		maps.Copy(all, set)
 	}
 	return all
+}
+
+// Fill a PNG comment to reach the exact byte limit without a large bitmap.
+func fullSizePicture(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 10, 10))); err != nil {
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte("x"), client.MaxJobFileBytes-buf.Len())
+	binary.BigEndian.PutUint32(chunk, uint32(len(chunk)-12))
+	copy(chunk[4:], "tEXtComment\x00")
+	binary.BigEndian.PutUint32(chunk[len(chunk)-4:], crc32.ChecksumIEEE(chunk[4:len(chunk)-4]))
+	// Insert after the signature and IHDR.
+	data := append(append(bytes.Clone(buf.Bytes()[:33]), chunk...), buf.Bytes()[33:]...)
+	if _, err := png.Decode(bytes.NewReader(data)); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestJobFileUploadAtLimit(t *testing.T) {
+	f, service, _, _, _ := connectorFixture(t)
+	token := core.NewID("synthetic")
+	connectorGrant(t, f, token, f.sender, "grant", []string{"read", "write"}, 200)
+	session := connectorSDK(t, service, token, "2025-11-25")
+	var job client.JobReceipt
+	decodeResult(t, call(t, session, "jobs_create", map[string]any{"title": "Files", "brief": "Test files", "status": "active", "idempotency_key": "setup"}), &job)
+	data := fullSizePicture(t)
+	args := map[string]any{"job_id": job.ID, "caption": "One picture", "image_base64": base64.StdEncoding.EncodeToString(data), "idempotency_key": "photo", "as_worker": f.sender}
+	var receipt client.JobFileReceipt
+	decodeResult(t, call(t, session, "job_file_add", args), &receipt)
+	if receipt.Outcome != "added" || receipt.ID == "" {
+		t.Fatal(receipt)
+	}
+
+	// Replay through the CLI with the same bytes, worker, caption and key.
+	binding := localContext()
+	binding.ServerURL, binding.InstanceID, binding.ProjectID, binding.WorkerID = service.URL, f.store.InstanceID(), f.project, f.sender
+	credential := filepath.Join(t.TempDir(), "connector.token")
+	if err := os.WriteFile(credential, []byte(token+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := profiles(t, map[string]profile.Context{"chosen": binding}, credential)
+	file := filepath.Join(t.TempDir(), "large.png")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	var replay client.JobFileReceipt
+	if code := cli.Run([]string{"--profiles-file", path, "--profile", "chosen", "jobs", "file-add", job.ID, "--file", file, "--caption", "One picture", "--key", "photo"}, nil, &stdout, &stderr); code != cli.ExitSuccess || json.Unmarshal(stdout.Bytes(), &replay) != nil || replay != receipt {
+		t.Fatal(code, replay, stderr.String())
+	}
+
+	args["image_base64"] = base64.StdEncoding.EncodeToString(append(data, 0))
+	args["idempotency_key"] = "too-large"
+	errorResult(t, call(t, session, "job_file_add", args), "invalid_arguments")
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -47,6 +48,19 @@ func QueryKeys(r *http.Request, code string, allowed ...string) (url.Values, err
 		}
 	}
 	return query, nil
+}
+
+// AllowUploadTime gives authenticated uploads 30 seconds to arrive and
+// leaves time to return a receipt or timeout after the body read. Never
+// set a read deadline on a bodyless request (the disconnect watch is active).
+func AllowUploadTime(w http.ResponseWriter, r *http.Request) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return
+	}
+	control := http.NewResponseController(w)
+	until := time.Now().Add(30 * time.Second)
+	_ = control.SetReadDeadline(until)
+	_ = control.SetWriteDeadline(until.Add(10 * time.Second))
 }
 
 func ReadJSON(w http.ResponseWriter, r *http.Request, dst any) error {

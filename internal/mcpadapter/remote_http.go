@@ -265,12 +265,22 @@ func (w privateRemoteResponse) FlushError() error {
 }
 
 func readRemoteEnvelope(w http.ResponseWriter, r *http.Request, version string) (string, []byte, bool) {
+	// The tool name is inside the body. A large or chunked POST may be
+	// carrying a picture. Small declared calls retain the usual deadlines.
+	if r.ContentLength < 0 || r.ContentLength > 256<<10 {
+		core.AllowUploadTime(w, r)
+	}
 	limited := http.MaxBytesReader(w, r.Body, remoteBodyBytes)
 	body, err := io.ReadAll(limited)
 	_ = limited.Close()
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		core.WriteError(w, core.Fail("request_timeout", "The MCP request took too long to arrive. No tool ran.", http.StatusRequestTimeout))
+		return "", nil, false
+	}
 	var sizeError *http.MaxBytesError
 	if r.ContentLength > remoteBodyBytes || errors.As(err, &sizeError) {
-		core.WriteError(w, core.Fail("request_too_large", "The MCP request body exceeds its limit.", http.StatusRequestEntityTooLarge))
+		core.WriteError(w, core.Fail("request_too_large", "The MCP request exceeds 2064 KiB including JSON. No tool ran.", http.StatusRequestEntityTooLarge))
 		return "", nil, false
 	}
 	trimmed := bytes.TrimSpace(body)
