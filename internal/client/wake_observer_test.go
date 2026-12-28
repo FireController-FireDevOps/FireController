@@ -23,8 +23,8 @@ func TestWakeObservationEndsWithTransport(t *testing.T) {
 				first := waitFrame(waitPage("ready"))
 				last := waitFrame(waitPage("next", waitEvent(8, "message.sent")))
 				if host {
-					first = "event: host-wake\nid: ready\ndata: {\"items\":[],\"next_cursor\":\"ready\"}\n\n"
-					last = "event: host-wake\nid: next\ndata: {\"items\":[{\"worker_id\":\"worker-one\",\"kind\":\"codex\",\"target\":\"chat\",\"claim_generation\":1,\"sequence\":3,\"event_type\":\"worker.resumed\"}],\"next_cursor\":\"next\"}\n\n"
+					first = "event: host-wake\nid: ready\ndata: {\"items\":[],\"next_cursor\":\"ready\",\"has_more\":false}\n\n"
+					last = "event: host-wake\nid: next\ndata: {\"items\":[{\"worker_id\":\"worker-one\",\"kind\":\"codex\",\"target\":\"chat\",\"claim_generation\":1,\"sequence\":3,\"event_type\":\"worker.resumed\"}],\"next_cursor\":\"next\",\"has_more\":false}\n\n"
 				}
 				want := 3
 				if !valid {
