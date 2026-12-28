@@ -762,7 +762,7 @@ func ValidateInstalledV7Destination(ctx context.Context, tx *sql.Tx) error {
 		reviews.ValidateReviewTopologyHistory, reviews.ValidateActivityIndex, reviews.ValidateRunOrderBasis,
 	} {
 		if err = validate(ctx, tx); err != nil {
-			return retainedReviewInventoryError(ctx, err)
+			return retainedReviewTransactionError(ctx, tx, err)
 		}
 	}
 	if versions[reviews.ActiveQueueProjectionDomain] > 0 {
@@ -791,7 +791,7 @@ func validateInstalledRetainedReviewProjections(ctx context.Context, q reviews.H
 	}
 	for _, validate := range validators {
 		if err := validate(ctx, q); err != nil {
-			return retainedReviewInventoryError(ctx, err)
+			return retainedReviewTransactionError(ctx, q, err)
 		}
 	}
 	return nil
@@ -2088,7 +2088,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			reviews.ValidateReviewSizeCompletion, reviews.ValidateReviewTopologyHistory,
 		} {
 			if err = validate(ctx, tx); err != nil {
-				return retainedReviewInventoryError(ctx, err)
+				return retainedReviewTransactionError(ctx, tx, err)
 			}
 		}
 	}
@@ -2170,7 +2170,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions[inbox.AttentionDomain] != 0 {
 		if err := inbox.ValidateAttentionSnapshot(ctx, tx); err != nil {
-			return retainedReviewInventoryError(ctx, err)
+			return retainedReviewTransactionError(ctx, tx, err)
 		}
 	}
 	if versions["project_map"] > 0 {
@@ -2456,7 +2456,7 @@ JOIN review_hosted_observations o ON o.attempt_id=r.attempt_id AND o.capture_sha
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 LEFT JOIN review_execution_evidence e ON e.attempt_id=r.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedCaptureReleaseValidSQL(hasContinuations)+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx, err)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -2480,14 +2480,14 @@ func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
 		FROM review_hosted_reply_waits w LEFT JOIN review_operations o ON o.id=w.operation_id
 		LEFT JOIN review_execution_attempts a ON a.id=w.attempt_id`, reviewexec.MaxRetainedHostedReplyWaitGeneration)
 	if err != nil {
-		return retainedReviewInventoryError(ctx, err)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var next, deadline, updated string
 		var valid bool
 		if err := rows.Scan(&next, &deadline, &updated, &valid); err != nil {
-			return retainedReviewInventoryError(ctx, err)
+			return retainedReviewTransactionError(ctx, db, err)
 		}
 		n, ne := time.Parse(time.RFC3339Nano, next)
 		d, de := time.Parse(time.RFC3339Nano, deadline)
@@ -2497,7 +2497,7 @@ func validateHostedReplyWaits(ctx context.Context, db sqlReader) error {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return retainedReviewInventoryError(ctx, err)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	return nil
 }
@@ -2507,7 +2507,7 @@ func prunedHostedObservations(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_observation_prunes p
 LEFT JOIN review_execution_attempts a ON a.id=p.attempt_id
 WHERE NOT COALESCE(`+reviewexec.HostedObservationPruneValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx, err)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -2522,7 +2522,7 @@ func releasedUnreadHosted(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_hosted_unread_releases r
 LEFT JOIN review_operations o ON o.id=r.operation_id
 WHERE NOT COALESCE(`+reviewexec.HostedUnreadReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx, err)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
@@ -2563,12 +2563,22 @@ func releasedCLICaptures(ctx context.Context, db sqlReader) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM review_cli_capture_releases r
 LEFT JOIN review_execution_attempts a ON a.id=r.attempt_id
 WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); err != nil {
-		return retainedReviewInventoryError(ctx, err)
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	if bad {
 		return invalid()
 	}
 	return nil
+}
+
+// Preserve automatic rollback provenance only at the owned transaction read
+// boundary; the general classifier still owns independent storage failures.
+func retainedReviewTransactionError(ctx context.Context, db sqlReader, err error) error {
+	observed := managedTransactionReadError(ctx, db, err)
+	if backupphase.RecordedStop(observed) != backupphase.NoStop {
+		return observed
+	}
+	return retainedReviewInventoryError(ctx, err)
 }
 
 func retainedReviewInventoryError(ctx context.Context, err error) error {
