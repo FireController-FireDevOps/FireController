@@ -146,7 +146,8 @@ var ErrCancelledByDeploy = errors.New("backup cancelled by deploy")
 
 const CancelledByDeploy = "cancelled_by_deploy"
 
-// WatchDeploy follows an advisory deploy request while a batch waits or runs.
+// WatchDeploy follows a Linux host's advisory deploy request while a batch
+// waits or runs. Other supported platforms still monitor lease validity.
 func WatchDeploy(parent context.Context, path string) (context.Context, func(), error) {
 	if path == "" {
 		return parent, func() {}, nil
