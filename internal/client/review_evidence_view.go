@@ -63,8 +63,9 @@ func unwrapHTMLItem(detail string) string {
 	var out strings.Builder
 	from := 0
 	type htmlList struct {
-		ordered bool
-		items   int
+		ordered   bool
+		items     int
+		itemStart int // end of the marker for the current open item; -1 otherwise
 	}
 	var lists []htmlList // the open lists, outermost first
 	innerEnd := -1       // where the last list inside another one ended
@@ -105,7 +106,7 @@ func unwrapHTMLItem(detail string) string {
 			case "ol", "ul":
 				switch {
 				case part[1] != '/':
-					if lists = append(lists, htmlList{ordered: tag == "ol"}); len(lists) > 1 {
+					if lists = append(lists, htmlList{ordered: tag == "ol", itemStart: -1}); len(lists) > 1 {
 						out.WriteString("\n")
 						continue
 					}
@@ -121,6 +122,7 @@ func unwrapHTMLItem(detail string) string {
 				case len(lists) == 0:
 					out.WriteString("\n\n")
 				case part[1] == '/':
+					lists[len(lists)-1].itemStart = -1
 					if m[0] != innerEnd {
 						out.WriteString("\n")
 					}
@@ -130,7 +132,24 @@ func unwrapHTMLItem(detail string) string {
 					}
 					lists[len(lists)-1].items++
 					out.WriteString(marker(lists[len(lists)-1]))
+					lists[len(lists)-1].itemStart = out.Len()
 				}
+			case "div":
+				if part == "<div>" && len(lists) > 0 {
+					item := &lists[len(lists)-1]
+					if item.itemStart >= 0 {
+						// The first paragraph starts at the marker; later
+						// paragraphs continue under the item's content.
+						if out.Len() != item.itemStart {
+							out.WriteString("\n\n")
+							for _, list := range lists {
+								out.WriteString(strings.Repeat(" ", len(marker(list))))
+							}
+						}
+						continue
+					}
+				}
+				out.WriteString("\n\n")
 			case "strong":
 				out.WriteString("**")
 			case "em":
@@ -169,16 +188,9 @@ func sameByteRun(s string, start int) int {
 }
 
 // markdownFenceEnd recognizes a line-start backtick or tilde fence, including
-// longer closing fences. Like Markdown, an unclosed fence extends to EOF.
-func markdownFenceEnd(s string, start, end int) (int, bool) {
+// longer closing fences. An unclosed fence extends to the container end or EOF.
+func markdownFenceEnd(s string, start, end, baseIndent int) (int, bool) {
 	if end-start < 3 {
-		return 0, false
-	}
-	lineStart := start
-	for lineStart > 0 && start-lineStart < 4 && s[lineStart-1] == ' ' {
-		lineStart--
-	}
-	if start-lineStart > 3 || (lineStart > 0 && s[lineStart-1] != '\n') {
 		return 0, false
 	}
 	next := strings.IndexByte(s[end:], '\n')
@@ -197,11 +209,14 @@ func markdownFenceEnd(s string, start, end int) (int, bool) {
 		if newline >= 0 {
 			lineEnd = pos + newline
 		}
-		indent := pos
-		for indent < lineEnd && indent-pos < 3 && s[indent] == ' ' {
-			indent++
+		line := s[pos:lineEnd]
+		indent := pos + len(line) - len(strings.TrimLeft(line, " \t"))
+		columns := markdownColumns(s[pos:indent])
+		if baseIndent > 0 && columns < baseIndent && strings.Trim(line, " \t\r") != "" {
+			// An outdented nonblank line has left this list container.
+			return pos - 1, true
 		}
-		if indent < lineEnd && s[indent] == s[start] {
+		if columns >= baseIndent && columns <= baseIndent+3 && indent < lineEnd && s[indent] == s[start] {
 			closeEnd := sameByteRun(s, indent)
 			if closeEnd-indent >= end-start && strings.Trim(s[closeEnd:lineEnd], " \t\r") == "" {
 				return lineEnd, true
@@ -284,22 +299,32 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		i = end
 	}
 	from, listIndent := 0, 0
+	fenceStart, fenceBase := -1, 0
 	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
 	for i := 0; i < len(s); {
 		end := i
 		replacements := &markdown
 		// HTML wrappers use indentation for layout. In a Markdown list,
 		// code needs four columns beyond the item's continuation indent.
-		if !rawItem && (i == 0 || s[i-1] == '\n') {
+		if i == 0 || s[i-1] == '\n' {
 			line, _, _ := strings.Cut(s[i:], "\n")
 			indent := markdownIndent(line)
-			if marker := markdownListPrefix.FindString(line); marker != "" {
-				listIndent = markdownColumns(marker)
-			} else if indent < listIndent && strings.Trim(line, " \t\r") != "" {
-				listIndent = 0
+			content := len(line) - len(strings.TrimLeft(line, " \t"))
+			if !rawItem {
+				if marker := markdownListPrefix.FindString(line); marker != "" {
+					listIndent = markdownColumns(marker)
+					content = len(marker)
+					indent = listIndent
+				} else if indent < listIndent && strings.Trim(line, " \t\r") != "" {
+					listIndent = 0
+				}
+				if indent >= listIndent+4 {
+					end = indentedCodeEnd(s, i, listIndent+4)
+				}
 			}
-			if indent >= listIndent+4 {
-				end = indentedCodeEnd(s, i, listIndent+4)
+			fenceStart, fenceBase = -1, listIndent
+			if indent >= listIndent && indent <= listIndent+3 {
+				fenceStart = i + content
 			}
 		}
 		switch s[i] {
@@ -313,7 +338,11 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 			}
 		case '`', '~':
 			runEnd := sameByteRun(s, i)
-			if fenceEnd, ok := markdownFenceEnd(s, i, runEnd); ok {
+			fenceEnd, isFence := 0, false
+			if i == fenceStart {
+				fenceEnd, isFence = markdownFenceEnd(s, i, runEnd, fenceBase)
+			}
+			if isFence {
 				end = fenceEnd
 				// Preserve the opening indentation as well as the quoted body.
 				for i > from && s[i-1] == ' ' {
