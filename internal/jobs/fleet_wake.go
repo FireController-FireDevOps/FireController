@@ -149,7 +149,8 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		for rows.Next() {
 			var item fleetWakeItem
 			var jobStatus, jobWorker, noticeKind, operation, evidence string
-			var pull, branchPull, occurrences int
+			var pull, branchPull int
+			var occurrences int64
 			var branchKind, branch string
 			var audible, activeAssigned, pendingInbox bool
 			if err := rows.Scan(&item.Cause, &item.SampleResourceID, &item.FirstAt, &occurrences, &item.WorkerID, &item.SourceWorkerID, &item.WorkerName, &item.Kind, &item.Host, &item.Target, &item.Paused, &item.Retired, &activeAssigned, &pendingInbox, &jobStatus, &jobWorker, &item.Source, &noticeKind, &operation, &evidence, &pull, &branchKind, &branch, &branchPull, &audible); err != nil {
@@ -157,7 +158,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 				return err
 			}
 			if !manager {
-				result.EventsScanned += occurrences
+				result.EventsScanned += int(occurrences)
 			}
 			at, err := time.Parse(time.RFC3339Nano, item.FirstAt)
 			if err != nil {
