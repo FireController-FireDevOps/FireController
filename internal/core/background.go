@@ -101,7 +101,7 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 	case s.admission <- struct{}{}:
 		defer func() { <-s.admission }()
 	case <-ctx.Done():
-		failure := storageError(ctx.Err())
+		failure := backgroundStorageError(ctx.Err())
 		if admissionFailure != nil {
 			return admissionFailure(failure)
 		}
@@ -118,7 +118,7 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 		return backgroundWriteError(ctx, err)
 	}
 	if ctx.Err() != nil {
-		return storageError(ctx.Err())
+		return backgroundStorageError(ctx.Err())
 	}
 	stage = "commit"
 	if commitStarted != nil {
@@ -148,11 +148,11 @@ func backgroundWriteError(ctx context.Context, err error) error {
 		return errors.Is(leaf, cause) || errors.Is(leaf, sql.ErrTxDone) ||
 			errors.Is(cause, context.Canceled) && IsClassifiedStorageCancellation(leaf)
 	}) {
-		return storageError(cause)
+		return backgroundStorageError(cause)
 	}
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
 		if backgroundErrorOnly(err, func(leaf error) bool { return errors.Is(leaf, cause) }) {
-			return storageError(cause)
+			return backgroundStorageError(cause)
 		}
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -161,6 +161,16 @@ func backgroundWriteError(ctx context.Context, err error) error {
 		return storageError(nil)
 	}
 	return mutationError(context.WithoutCancel(ctx), err)
+}
+
+// Keep a positively observed deadline distinct from cancellation and busy
+// overload. The normalized public error deliberately contains no raw cause.
+func backgroundStorageError(cause error) error {
+	err := storageError(cause)
+	if cause == context.DeadlineExceeded {
+		return backupphase.TimeoutStop.With(err)
+	}
+	return err
 }
 
 func backgroundErrorOnly(err error, leaf func(error) bool) bool {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/adoptionholds"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
@@ -3594,19 +3595,16 @@ func validateExternalHostedEvidenceIndexes(ctx context.Context, db sqlReader, ve
 func validateAdministrationContent(ctx context.Context, db sqlReader, versions map[string]int) error {
 	if versions["project_management"] > 0 {
 		var bad int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM grants WHERE typeof(can_manage)<>'integer' OR can_manage NOT IN (0,1) OR (can_manage=1 AND (can_read<>1 OR can_write<>1))`).Scan(&bad); err != nil || bad != 0 {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM grants WHERE typeof(can_manage)<>'integer' OR can_manage NOT IN (0,1) OR (can_manage=1 AND (can_read<>1 OR can_write<>1))`).Scan(&bad); err != nil {
+			return administrationReadError(ctx, db, err, invalid())
+		}
+		if bad != 0 {
 			return invalid()
 		}
 	}
 	if versions["worker_retirements"] > 0 {
 		if err := core.ValidateWorkerRetirementsSnapshot(ctx, db); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return administrationReadError(ctx, db, err, invalid())
 		}
 	}
 	if versions[managedRetentionDomain] > 0 {
@@ -3616,7 +3614,7 @@ func validateAdministrationContent(ctx context.Context, db sqlReader, versions m
       OR typeof(destination)<>'text' OR octet_length(destination) NOT BETWEEN 1 AND 4096 OR length(destination)>2048
       OR typeof(pending)<>'integer' OR pending NOT IN (0,1))`).Scan(&bad)
 		if err != nil {
-			return unavailable()
+			return administrationReadError(ctx, db, err, unavailable())
 		}
 		if bad != 0 {
 			return invalid()
@@ -3628,6 +3626,22 @@ func validateAdministrationContent(ctx context.Context, db sqlReader, versions m
 	}
 
 	return nil
+}
+
+// Preserve observed cancellation before sanitizing a read result. A raw error
+// must match this operation's context; an already recorded stop remains final.
+// An independent SQL error or conclusive invalid row is not a deploy stop.
+func administrationReadError(ctx context.Context, db sqlReader, err, fallback error) error {
+	if stop := backupphase.RecordedStop(err); stop != backupphase.NoStop {
+		return stop.With(errManagedRetentionInterrupted)
+	}
+	if stop := backupphase.ContextStop(ctx); stop != backupphase.NoStop {
+		observed := managedTransactionReadError(ctx, db, err)
+		if backupphase.RecordedStop(observed) == stop {
+			return observed
+		}
+	}
+	return fallback
 }
 
 // A failed read is not evidence that a protected keeper is corrupt.
