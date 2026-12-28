@@ -19,6 +19,9 @@ func TestHelperVerificationDoesNotCreateStateOrContactService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(root, "not-created")
 	t.Setenv("XDG_STATE_HOME", state)
 	if err := verifyHostConfiguration("", ""); err != nil {
