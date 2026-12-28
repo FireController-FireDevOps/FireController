@@ -58,7 +58,7 @@ LOOKS_SECRET = (
     ("a password in an address", r"[a-z][a-z0-9+.-]*://[^/\s:@\"']*:[^/\s@\"']+@"),
     ("a token in an address", r"https?://(?:[^/\s\"']*\.)?(?:ntfy\.sh|hc-ping\.com)/[^\s\"']+|https?://[^\s\"'?]+\?[^\s\"']*(?i:token|key|secret|sig|auth)[^\s\"'=]*=[^\s\"'&]+"
                               r"|https?://[^/\s\"']+/(?:[^\s\"']*/)?(?=[A-Za-z0-9_-]*[0-9])(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}"),
-    ("a named secret", r"(?i)[\"']?\b[a-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
+    ("a named secret", r"(?i)[\"']?\b[a-z0-9_.-]*(?:password|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key)[\"']?\s*[:=]\s*[\"']?(?=[^\s\"']*[0-9])[A-Za-z0-9+_=-][A-Za-z0-9+/_=.-]{15,}"),
 )
 
 
@@ -103,7 +103,7 @@ def values(text):
 # File/Ref suffixes name references, not secret values.
 # Short "pass" names need a component boundary, unlike a compound password
 # name, so ordinary names such as "bypass" and "compass" remain usable.
-SECRET_NAME = (r"(?:[a-z0-9_.-]*(?:password[0-9]*|passwd|secret|token|api[_-]?key|private[_-]?key|access[_-]?key(?:[_-]?id)?)"
+SECRET_NAME = (r"(?:[a-z0-9_.-]*(?:password[0-9]*|passwd|secret|secret[_-]?key|token|api[_-]?key|private[_-]?key|access[_-]?key(?:[_-]?id)?)"
                r"|(?:[a-z0-9_.-]*[_.-])?pass(?:phrase)?)")
 NAMED_SECRET = re.compile(SECRET_NAME, re.IGNORECASE)
 SECRET_OPTION_NAME = r"-{1,2}" + SECRET_NAME
@@ -115,6 +115,40 @@ ASSIGNED_SECRET = re.compile(
 SPACE_SECRET = re.compile(
     r"(?i)(?<![a-z0-9_.-])" + SECRET_OPTION_NAME + r"[\"']?[ \t]+" + SECRET_VALUE
 )
+
+
+# Dependency-free screening of adjacent scalar fields in YAML block mappings.
+# The second field must be in the same column, without a new list item marker.
+YAML_PAIR_FIELD = re.compile(
+    r"""^(?P<indent> *)(?P<item>- +)?(?P<quote>["']?)(?P<field>name|value)(?P=quote)[ \t]*:[ \t]*(?P<body>.*)$"""
+)
+YAML_SECRET_NAME = re.compile(
+    r"""(?i)^(?P<quote>["']?)""" + SECRET_NAME + r"""(?P=quote)(?:[ \t]+#.*)?[ \t]*$"""
+)
+
+
+def yaml_named_pair(text):
+    """Recognize adjacent literal name/value fields in either order, not general YAML."""
+    if "\n" not in text and "\r" not in text:
+        return False
+    prior = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        field = YAML_PAIR_FIELD.fullmatch(line)
+        if field is None:
+            prior = None
+            continue
+        column = len(field["indent"]) + len(field["item"] or "")
+        key, body = field["field"], field["body"]
+        if prior is not None and not field["item"] and prior[0] == column and prior[1] != key:
+            name, value = (body, prior[2]) if key == "name" else (prior[2], body)
+            literal = value.strip()
+            if (YAML_SECRET_NAME.fullmatch(name) and literal and not literal.startswith("#")
+                    and not re.fullmatch(r"""(?:''|"")(?:[ \t]+#.*)?""", literal)):
+                return True
+        prior = column, key, body
+    return False
 
 
 def named_secret_values(data):
@@ -240,7 +274,8 @@ def looks_secret(text, known, named_view=None):
             return "a named secret"
     if any(matches_known(value, candidate) for candidate in [text, *strings] for value in known):
         return "one of this server's own secrets"
-    if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) for candidate in named_strings):
+    if any(ASSIGNED_SECRET.search(candidate) or SPACE_SECRET.search(candidate) or yaml_named_pair(candidate)
+           for candidate in named_strings):
         return "a named secret"
     return next((what for what, pattern in LOOKS_SECRET
                  if any(re.search(pattern, candidate) for candidate in
@@ -412,6 +447,17 @@ def configmap_data_problem(item, known):
     return None
 
 
+def kubernetes_embedded_json_problem(item, known):
+    # All resource kinds may carry encoded JSON, for example in an env value,
+    # command argument or annotation. Plain strings are ignored by the bounded
+    # JSON scanner; the original resource still goes through looks_secret.
+    for text in json_text_values(item):
+        problem = embedded_json_problem(text, known)
+        if problem:
+            return problem
+    return None
+
+
 def setup_files(root, kubectl, namespace):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
     files, left_out, known = {}, [], secrets(root)
@@ -420,7 +466,8 @@ def setup_files(root, kubectl, namespace):
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
     for item in cluster_inventory(kubectl, namespace):
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
-        problem = binary_data_problem(item, known) or configmap_data_problem(item, known)
+        problem = (binary_data_problem(item, known) or configmap_data_problem(item, known)
+                   or kubernetes_embedded_json_problem(item, known))
         if problem:
             left_out.append("%s holds %s" % (name, problem))
             continue
