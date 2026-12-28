@@ -61,3 +61,62 @@ func TestCompactFindingDetailUnwrapsHTMLListItem(t *testing.T) {
 		t.Fatal("ordinary text changed")
 	}
 }
+
+func TestCompactFindingDetailPreservesQuotedCode(t *testing.T) {
+	code := "<!-- quoted -->\n\n\n<picture>quoted icon</picture>\n<!-- ai-agent-prompt:start -->example<!-- ai-agent-prompt:end -->"
+	for _, fence := range []string{"```", "````", "~~~~"} {
+		t.Run(fence, func(t *testing.T) {
+			quoted := fence + "text\n" + code + "\n" + fence
+			input := "<!-- decoration -->\n\n**Finding**\n\n" + quoted + "\n\n<!-- fingerprint -->"
+			want := "**Finding**\n\n" + quoted
+			if got := CompactFindingDetail(input); got != want {
+				t.Fatalf("compact detail = %q, want %q", got, want)
+			}
+		})
+	}
+	inline := "``a ` <!-- quoted --> <picture>literal</picture>``"
+	input := "<!-- decoration --> **Finding** " + inline + "\n\n\n<!-- metadata -->"
+	if got := CompactFindingDetail(input); got != "**Finding** "+inline {
+		t.Fatalf("inline detail = %q", got)
+	}
+	nested := "   ````text\n   ```\n   " + code + "\n   ```\n   `````"
+	if got := CompactFindingDetail(nested + "\n<!-- decoration -->"); got != nested {
+		t.Fatalf("nested or indented fence = %q", got)
+	}
+	prompt := "<!-- ai-agent-prompt:start -->\n```text\n<!-- prompt example -->\n```\n<!-- ai-agent-prompt:end -->"
+	if got := CompactFindingDetail("Finding\n\n" + prompt + "\n\n" + inline); got != "Finding\n\n"+inline {
+		t.Fatalf("actual agent prompt not removed: %q", got)
+	}
+	html := "<li><div>Finding " + inline + "</div>\n<pre><code class=\"language-text\">" + code + "\n</code></pre>\n<!-- metadata --></li>"
+	want := "Finding " + inline + "\n\n```text\n" + code + "\n```"
+	if got := CompactFindingDetail(html); got != want {
+		t.Fatalf("HTML detail = %q, want %q", got, want)
+	}
+}
+
+func TestCompactFindingDetailLongBacktickFence(t *testing.T) {
+	body := "before " + strings.Repeat("`", 32768) + "\nafter"
+	input := "<li><div>Finding</div><pre><code>" + body + "</code></pre></li>"
+	fence := strings.Repeat("`", 32769)
+	want := "Finding\n\n" + fence + "\n" + body + "\n" + fence
+	if got := CompactFindingDetail(input); got != want {
+		t.Fatalf("incorrect long fence: got %d bytes, want %d", len(got), len(want))
+	}
+}
+
+func TestCompactFindingDetailLongBacktickFenceAllocations(t *testing.T) {
+	input := "<li><div>Finding</div><pre><code>" + strings.Repeat("`", 4096) + "</code></pre></li>"
+	// The previous loop allocated once per extra backtick. Allow ample room
+	// for the rest of compact rendering, without relying on wall-clock timing.
+	if got := testing.AllocsPerRun(1, func() { _ = CompactFindingDetail(input) }); got > 512 {
+		t.Fatalf("long fence took %.0f allocations, want at most 512", got)
+	}
+}
+
+func BenchmarkCompactFindingDetailLongBacktickFence(b *testing.B) {
+	input := "<li><div>Finding</div><pre><code>" + strings.Repeat("`", 32768) + "</code></pre></li>"
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = CompactFindingDetail(input)
+	}
+}
