@@ -558,7 +558,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	var failures batchDestinationFailures
 	for i, c := range configs {
 		if ctx.Err() != nil {
-			return batchCancellation(ctx, result)
+			return failures.cancel(ctx, result)
 		}
 		var tr transport
 		if transports != nil {
@@ -574,20 +574,14 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		if deployInterrupted(ctx, e) || e == nil && r.State == backupphase.CancelledByDeploy {
 			item.Result.State = backupphase.CancelledByDeploy
 			result.Destinations = append(result.Destinations, item)
-			if failures.failed {
-				return result, failures.aggregate()
-			}
-			return batchCancellation(ctx, result)
+			return failures.cancel(ctx, result)
 		}
 		if e != nil {
 			item.Reason = failures.record(e)
 		}
 		result.Destinations = append(result.Destinations, item)
 		if ctx.Err() != nil {
-			if failures.failed && errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
-				return result, failures.aggregate()
-			}
-			return batchCancellation(ctx, result)
+			return failures.cancel(ctx, result)
 		}
 	}
 	return result, failures.aggregate()
@@ -690,6 +684,13 @@ func batchHeadroomReclaimDiagnostic(headroomErr error, index int, reclaimErr err
 	}
 	return core.Fail("offsite_storage_headroom", fmt.Sprintf(
 		"The offsite backup remains below the storage floor. Reclaim for destination index %d could not complete (%s); no transfer started.", index, reason), 503)
+}
+
+func (f batchDestinationFailures) cancel(ctx context.Context, result BatchResult) (BatchResult, error) {
+	if f.failed && errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+		return result, f.aggregate()
+	}
+	return batchCancellation(ctx, result)
 }
 
 func batchCancellation(ctx context.Context, result BatchResult) (BatchResult, error) {

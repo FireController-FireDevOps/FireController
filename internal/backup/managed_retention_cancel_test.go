@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 )
 
 func retentionCancellationFixture(t *testing.T) (*Manager, ownedBundle, map[string]string) {
@@ -293,5 +295,26 @@ func TestManagedRetentionPreservesWitnessedMissingCandidateAfterReturn(t *testin
 	}
 	if err := m.retain(t.Context()); err != nil || retentionBundleState(t, m, b) != "retained" {
 		t.Fatal("returned set-aside candidate lost retained custody", err)
+	}
+}
+
+func TestManagedRetentionDeployDuringUnlinkReportsFailure(t *testing.T) {
+	m, b, _ := retentionCancellationFixture(t)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	m.remove = func(_ context.Context, path string, _ Manifest) error {
+		if err := os.Remove(filepath.Join(path, "manifest.sha256")); err != nil {
+			t.Fatal(err)
+		}
+		cancel(backupphase.ErrCancelledByDeploy)
+		return unavailable()
+	}
+	if _, err := m.maintain(ctx, time.Minute, false); err == nil || errors.Is(err, errDeployCancelled) {
+		t.Fatalf("partial deletion hidden as cancellation: %v", err)
+	}
+	status, err := ReadStoreStatus(t.Context(), m.store)
+	if err != nil || status.Retention == nil || status.Retention.State != "failed" ||
+		status.Retention.Reason != "backup_retention_failed" || retentionBundleState(t, m, b) != "cleanup_failed" {
+		t.Fatal(status.Retention, err)
 	}
 }

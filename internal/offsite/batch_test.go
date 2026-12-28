@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"os"
 	"path/filepath"
@@ -759,5 +760,18 @@ func TestBatchHeadroomReclaimDiagnosticKeepsRefusalSeparate(t *testing.T) {
 			!strings.Contains(detail.Message, "no transfer started") || strings.Contains(detail.Message, "synthetic private detail") {
 			t.Fatalf("unexpected reclaim diagnostic: %#v", detail)
 		}
+	}
+}
+
+func TestBatchDeployBetweenDestinationsPreservesFailure(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(backupphase.ErrCancelledByDeploy)
+	var failures batchDestinationFailures
+	reason := failures.record(failure("offsite_storage_unavailable"))
+	prior := BatchResult{Destinations: []BatchDestinationResult{{Index: 0, Reason: reason}}}
+	got, err := failures.cancel(ctx, prior)
+	wantCode(t, err, "offsite_batch_failed")
+	if got.State == backupphase.CancelledByDeploy || len(got.Destinations) != 1 || got.Destinations[0].Reason != reason {
+		t.Fatal(got)
 	}
 }
