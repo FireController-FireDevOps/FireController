@@ -24,7 +24,7 @@ Check the selected verified snapshot timestamp before restoring: failed or delay
 
 ## Rehearsing
 
-Never let a practice copy reach the outside. [Activation](backups.md#operator-commands) and [release](provider-resumption.md) record that the old server is stopped, which is untrue in a practice, so the copy must have no way to act. Fetch the verified bundle in step 3 **before** entering the networkless sandbox, using the cloud configuration outside it and `/private/drill/fetched` as the fetch destination. Create fresh private `/private/drill/data` and `/private/drill/local` directories and place the qualified `fcd` and `fc` binaries in `/private/drill/bin`. Then run the restore portion of step 3 and steps 4 to 5 in one sandbox without a network that shows only those drill directories and the read-only system programs, for example:
+Never let a practice copy reach the outside. [Activation](backups.md#operator-commands) and [release](provider-resumption.md) record that the old server is stopped, which is untrue in a practice, so the copy must have no way to act. Fetch the verified bundle in step 3 **before** entering the networkless sandbox, using the cloud configuration outside it and `/private/drill/fetched` as the fetch destination. Create fresh private `/private/drill/data` and `/private/drill/local` directories and place the qualified `fcd` and `fc` binaries in `/private/drill/bin`. Leave `/private/drill/data/restored` absent; restore creates the destination itself. Then run the restore portion of step 3 and steps 4 to 5 in one sandbox without a network that shows only those drill directories and the read-only system programs, for example:
 
 ```sh
 bwrap --unshare-all --die-with-parent --clearenv --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
@@ -32,7 +32,7 @@ bwrap --unshare-all --die-with-parent --clearenv --ro-bind /usr /usr --symlink u
   --ro-bind /private/drill/fetched /fetched --ro-bind /private/drill/bin /app --setenv HOME /local --setenv PATH /app:/usr/bin:/bin COMMAND
 ```
 
-Run the rehearsal commands with `/fetched/BACKUP_ID` as the bundle, `/data` as `--data-dir`, and `/local/admin-token` as the token file. Use `/local` for any private client profiles. Do not mount the cloud configuration or credentials in the sandbox. Before restoring or starting the daemon, prove it from inside: only the `lo` interface exists, and connecting to GitHub fails. Clients that check the copy have to run inside too. Give the daemon no token, catalog, push or remote MCP options. Delete the folder afterwards.
+Run the rehearsal commands with `/fetched/BACKUP_ID` as the bundle, the new child `/data/restored` as `--data-dir` for restore, activation, migration and startup, and `/local/admin-token` as the token file for activation and client checks. The `/data` bind is only the existing writable parent; restore refuses an existing destination, even an empty directory. Use `/local` for any private client profiles. Do not mount the cloud configuration or credentials in the sandbox. Before restoring or starting the daemon, prove it from inside: only the `lo` interface exists, and connecting to GitHub fails. Clients that check the copy have to run inside too. Give the daemon no token, catalog, push or remote MCP options. Delete the folder afterwards.
 
 ## 1. Stop the old server
 
@@ -60,14 +60,21 @@ Use `umask 077` before creating local files. Follow `how-to-restore/HOW-TO-RESTO
 - `state_dir`: a new private folder. `source_root` can name a folder that doesn't exist.
 - `timeout`: `60m`. `max_bundle_bytes`: well above the unpacked backup, which was 3.1 GB in December 2026.
 
-For a real recovery, fetch and restore as follows. For a rehearsal, fetch into `/private/drill/fetched` outside the sandbox, then use the read-only `/fetched` bind and writable `/data` inside it as described above.
+For a real recovery, fetch and restore as follows. For a rehearsal, fetch into `/private/drill/fetched` outside the sandbox, then restore from the read-only `/fetched` bind into the absent `/data/restored` child inside it as described above.
 
 ```sh
 fcd backup-fetch --config /private/offsite.json --destination /private/fetched
 fcd restore --bundle /private/fetched/BACKUP_ID --data-dir /private/data --timeout 45m
 ```
 
-If `fcd` refuses the backup's layout, it names the release that can read it: follow [restoring an old backup](restore-old-backup.md). `restore` prints the new `instance_id`. Allow free space for about three times the unpacked backup.
+If `fcd` refuses the backup's layout, it names the release that can read it: follow [restoring an old backup](restore-old-backup.md) through its restore, activation and migration steps, with these path substitutions throughout:
+
+- Real recovery: use `/private/data` instead of `/private/restored`, and `/private/admin-token` instead of `/private/new-admin-token`.
+- Rehearsal: fetch with the matching release outside the sandbox into `/private/drill/fetched`. Place the required old, intermediate and current binaries in `/private/drill/bin` so they are available under `/app` inside the sandbox. Restore from `/fetched/BACKUP_ID` into `/data/restored`, and use `/local/admin-token` instead of `/private/new-admin-token`. Keep activation, migration and checks inside the same networkless sandbox.
+
+Generate the replacement token once using the first command in [step 4](#4-activate), with the applicable token path, before the matching release activates the copy. Use the `instance_id` and `source_instance_id` printed by that release's restore for `NEW_INSTANCE` and `SOURCE_INSTANCE` (the fenced predecessor). After activation and migration to the current release succeed, **skip this guide's step 4** and resume at [step 5](#5-start-it-and-check) with the same restored data directory, token file and new instance ID. Use the current release that completed migration.
+
+For either restore path, keep the restore result's new `instance_id`. Allow free space for about three times the unpacked backup.
 
 ## 4. Activate
 
