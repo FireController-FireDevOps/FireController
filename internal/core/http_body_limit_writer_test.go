@@ -13,10 +13,10 @@ import (
 func TestBodyLimitBindsUnderlyingCompressionWriter(t *testing.T) {
 	base := httptest.NewRecorder()
 	compressed := &jsonGzipWriter{ResponseWriter: base}
-	if bodyLimitResponseWriter(compressed) != base {
+	if BodyLimitResponseWriter(compressed) != base {
 		t.Fatal("body limit did not bind the underlying compression writer")
 	}
-	if bodyLimitResponseWriter(base) != base {
+	if BodyLimitResponseWriter(base) != base {
 		t.Fatal("unchanged writer was replaced")
 	}
 }

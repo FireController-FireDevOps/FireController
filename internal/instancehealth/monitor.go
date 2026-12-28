@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -600,6 +601,10 @@ func cgroupMemoryWithinStableLimit(maximumReading func() (string, error), workin
 	if err != nil || maximum == "max" {
 		return 0, 0, errors.New("unlimited")
 	}
+	return cgroupMemoryAtLimit(maximum, maximumReading, workingSet)
+}
+
+func cgroupMemoryAtLimit(maximum string, maximumReading func() (string, error), workingSet func() (uint64, error)) (uint64, uint64, error) {
 	limit, err := strconv.ParseUint(maximum, 10, 64)
 	if err != nil {
 		return 0, 0, err
@@ -647,6 +652,10 @@ func cgroupCleanFileCache(dir string) (uint64, error) {
 		return 0, errors.New("unavailable")
 	}
 	defer stat.Close()
+	return cleanFileCache(stat)
+}
+
+func cleanFileCache(stat io.Reader) (uint64, error) {
 	var file, shmem, dirty, writeback uint64
 	scanner := bufio.NewScanner(stat)
 	for lines := 0; scanner.Scan() && lines < 64; lines++ {
