@@ -83,7 +83,23 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 	}
 	var response githubPullCounts
 	var repo githubPullCountRepository
-	if json.Unmarshal(data, &response) != nil || len(response.Errors) != 0 || decodeProviderJSON(response.Data["repository"], &repo) != nil {
+	if json.Unmarshal(data, &response) != nil {
+		return PullCounts{}, invalidResponse(false, status)
+	}
+	if len(response.Errors) != 0 {
+		for _, entry := range response.Errors {
+			if _, ok := jsonObject(entry); !ok {
+				return PullCounts{}, invalidResponse(false, status)
+			}
+		}
+		// Only an error envelope can turn exhausted quota into a refusal.
+		// Successful last-point data must remain valid.
+		if failure := ciSuiteBatchPrimaryLimit(headers); failure != nil {
+			return PullCounts{}, failure
+		}
+		return PullCounts{}, invalidResponse(false, status)
+	}
+	if decodeProviderJSON(response.Data["repository"], &repo) != nil {
 		return PullCounts{}, invalidResponse(false, status)
 	}
 	out.RepositoryID, err = strconv.ParseInt(repo.ID, 10, 64)
