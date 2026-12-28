@@ -504,7 +504,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	ctx, cancel := context.WithTimeout(ctx, 24*time.Hour)
 	defer cancel()
-	if b.PhaseLease != "" && !starvedByDeploys(configs, stopped) {
+	starved := b.PhaseLease != "" && starvedByDeploys(configs, stopped)
+	if b.PhaseLease != "" && !starved {
 		watched, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
 		if watchErr != nil {
 			return result, failure("offsite_storage_unavailable")
@@ -535,6 +536,23 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	if lock(f) != nil {
 		return result, failure("offsite_busy")
+	}
+	// The initial exemption allowed waiting for the phase lease without
+	// holding the batch lock. Another batch may have settled the interruption
+	// in that window. Recheck under both locks before bypassing deploy requests.
+	if starved {
+		stopped, err = interruptedBatch(marker)
+		if err != nil {
+			return result, err
+		}
+		if !starvedByDeploys(configs, stopped) {
+			watched, stop, watchErr := backupphase.WatchDeploy(ctx, b.PhaseLease)
+			if watchErr != nil {
+				return result, failure("offsite_storage_unavailable")
+			}
+			defer stop()
+			ctx = watched
+		}
 	}
 	durableDestinations := 0
 	if b.PhaseLease != "" {
