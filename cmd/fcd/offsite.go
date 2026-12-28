@@ -17,6 +17,12 @@ import (
 // Matches the managed offsite batch launcher.
 const offsiteBatchRetryExit = 75
 
+// Installation inspection inventories paths from a 16 KiB batch and up to
+// eight 16 KiB provider configurations. Re-encoding JSON may expand input
+// path bytes by up to six times; leave room for the CLI configuration path
+// and the fixed metadata of up to 36 dependency rows.
+const offsiteInstallationOutputLimit = 2 << 20
+
 func runOffsiteCommand(ctx context.Context, command string, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fcd "+command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -88,7 +94,11 @@ func runOffsiteCommand(ctx context.Context, command string, args []string, stdou
 		return 3
 	}
 	b, err := json.Marshal(value)
-	if err != nil || len(b)+1 > 16<<10 {
+	outputLimit := 16 << 10
+	if command == "backup-installation-inspect" {
+		outputLimit = offsiteInstallationOutputLimit
+	}
+	if err != nil || len(b)+1 > outputLimit {
 		diagnostic(stderr, "offsite_output_failed", "The offsite result could not be reported; inspect local transfer status before retrying.")
 		return 3
 	}
