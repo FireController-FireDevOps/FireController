@@ -83,6 +83,8 @@ The batch compares the inspected manifest digest with the packed manifest, check
 
 For redacted per-destination reports, put [offsite-health.json](../examples/offsite/offsite-health.json) beside the batch settings and pre-create its private output directory. The batch reports at each attempt's start and end. Keep the recurring reporter above for freshness between batches.
 
+The example service allows 15 minutes to wait for the phase lease, 15 minutes for each of three destinations and a minute to shut down. Adjust `TimeoutStartSec` to cover your expected lease wait and all destination limits. A longer wait leaves less time for uploads.
+
 Use a separate report path for each destination. The batch skips report paths that overlap inputs, backup data, working directories, the phase lease or another report. It waits up to two seconds each for the optional settings, the output checks and each status update. A stalled filesystem call may continue after the wait. The process limits outstanding reporting work to eight calls and reserves each configured output path until its writer returns. A writer checks its deadline before replacing a report. The deadline cannot interrupt a rename already in progress. Separate processes do not share the reservation.
 
 ### Recovery files
@@ -91,9 +93,11 @@ The optional `tools/recovery/backup_key.py` places the decryption key, recovery 
 
 The helper follows named rclone aliases before or after one crypt remote and keeps their paths in the recovery configuration. It recognizes OneDrive, Google Drive, Dropbox, MEGA and S3 destinations. Missing, cyclic or unsupported remote chains fail the key check. For ConfigMaps, the helper screens decoded `binaryData` as UTF-8 text and omits the whole object if any entry is unreadable or looks private.
 
+Create `/var/lib/firecontroller/operator-health` with mode `0700` and the batch service user and group as owners before enabling the helper. The service allows writes there but does not create the directory.
+
 When installing the [recovery drop-in](../tools/recovery/95-backup-key.conf), append `--batch /etc/firecontroller/batch.json` to its `ExecStartPost` command for the example above. Use the same path as `backup-push-batch --config`. Without `--batch`, the helper reads `/etc/firecontroller/offsite-batch.json`.
 
-The drop-in runs the helper when the batch command exits successfully. This includes a deploy cancellation with a phase lease unless the launcher opts into exit 75 as described above. A key copy therefore does not prove the batch finished. The helper reports its own result separately. If SIGTERM interrupts a batch upload, the helper attempts to record an interrupted run after cleaning up the private files. A single-destination run with `--only` leaves the batch report alone. A nonzero helper exit does not fail the batch. Its bounded retry loop retries remote-operation or subprocess failures, not deterministic local configuration or screened-file refusals. The separate `tools/recovery/server_kit.py` archives private server settings including secrets. Keep that archive private and outside the repository.
+The drop-in runs the helper when the batch command exits successfully. This includes a deploy cancellation with a phase lease unless the launcher opts into exit 75 as described above. A key copy therefore does not prove the batch finished. The helper reports its own result separately. If SIGTERM interrupts the recovery helper, it attempts to record an interrupted run after cleaning up the private files. A single-destination run with `--only` leaves the batch report alone. A nonzero helper exit does not fail the batch. Its bounded retry loop retries remote-operation or subprocess failures, not deterministic local configuration or screened-file refusals. The separate `tools/recovery/server_kit.py` archives private server settings including secrets. Keep that archive private and outside the repository.
 
 The helper reads the required Kubernetes objects separately from optional cert-manager and Traefik objects. An empty optional list is fine. If an optional request fails, discovery must confirm that the type is absent before the helper skips it. A failed batch configuration read replaces the previous result with a failure.
 

@@ -494,3 +494,22 @@ func TestDeployBeforeLastDestinationLedgerRetainsInterruption(t *testing.T) {
 		t.Fatal("response row without durable destination attempt lost marker", stopped, err)
 	}
 }
+
+type timedOutUpload struct{ transport }
+
+func (timedOutUpload) put(context.Context, string, string) error {
+	return failure("offsite_cancelled")
+}
+
+func TestDeployAfterDestinationTimeoutPreservesFailure(t *testing.T) {
+	_, b, configs, providers := batchFixture(t)
+	providers[0] = timedOutUpload{providers[0]}
+	got, err := cancelBatchAtPhase(t, b, configs, providers, "Offsite batch phase outcome", 0, backupphase.ErrCancelledByDeploy)
+	wantCode(t, err, "offsite_batch_failed")
+	if len(got.Destinations) != 1 || got.Destinations[0].Reason != "offsite_cancelled" || got.Destinations[0].Result.State == backupphase.CancelledByDeploy {
+		t.Fatal("later deploy masked a destination failure", got)
+	}
+	if attempt := state(t, configs[0]).LastAttempt; attempt == nil || attempt.State != "failed" || attempt.Reason != "offsite_cancelled" {
+		t.Fatal("saved attempt differs from batch result", attempt)
+	}
+}
