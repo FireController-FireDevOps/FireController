@@ -72,3 +72,60 @@ func TestReviewBatchSchemaMatchesParser(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewBatchTextSchemaAndDecoderBounds(t *testing.T) {
+	for _, tool := range reviewBatchDefinitions() {
+		t.Run(tool.name, func(t *testing.T) {
+			encoded, err := json.Marshal(tool.schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var schema jsonschema.Schema
+			if err = json.Unmarshal(encoded, &schema); err != nil {
+				t.Fatal(err)
+			}
+			rule, err := schema.Resolve(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name, text          string
+				schemaOK, decoderOK bool
+			}{
+				{"empty", "", false, false},
+				{"ascii blank", " \t\r\n", false, false},
+				{"unicode blank", "\u0085\u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000", false, false},
+				{"nonblank", " \t checked\n", true, true},
+				{"unicode nonblank", "\u3000é\u00a0", true, true},
+				{"ascii exact", strings.Repeat("x", 2048), true, true},
+				{"ascii too long", strings.Repeat("x", 2049), false, false},
+				{"multibyte exact", strings.Repeat("é", 1024), true, true},
+				{"multibyte too many bytes", strings.Repeat("é", 1025), true, false},
+				{"four byte exact", strings.Repeat("🙂", 512), true, true},
+				{"four byte too many bytes", strings.Repeat("🙂", 513), true, false},
+				{"control rejected by decoder", "checked\x01", true, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					item := map[string]any{"finding": 0, "disposition": "accepted", "reason": tc.text}
+					if tool.name == "review_findings_fix" {
+						item = map[string]any{"finding": 0, "expected_sha": "", "fix_sha": strings.Repeat("a", 40), "proof_note": tc.text}
+					}
+					instance := map[string]any{"evidence_id": "review_evidence_" + strings.Repeat("a", 32), "expected_revision": 0, "idempotency_key": "batch", "items": []any{item}}
+					raw, err := json.Marshal(instance)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var wire any
+					if err := json.Unmarshal(raw, &wire); err != nil {
+						t.Fatal(err)
+					}
+					schemaErr := rule.Validate(wire)
+					_, decoderErr := reviewBatchArguments(tool.name, raw)
+					if (schemaErr == nil) != tc.schemaOK || (decoderErr == nil) != tc.decoderOK {
+						t.Errorf("schema accepted=%t; decoder accepted=%t; want schema=%t decoder=%t", schemaErr == nil, decoderErr == nil, tc.schemaOK, tc.decoderOK)
+					}
+				})
+			}
+		})
+	}
+}

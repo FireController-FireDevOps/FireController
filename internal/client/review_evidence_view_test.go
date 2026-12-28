@@ -418,3 +418,52 @@ func TestCompactFindingDetailStandaloneCommentBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestCompactFindingDetailPreservesNonASCIICodePadding(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div><code> &#160; </code></div></li>", "`  \u00a0  `"},
+		{"<li><div><code> &#8195; </code></div></li>", "`  \u2003  `"},
+		{"<li><div><code>   </code></div></li>", "`   `"},
+		{"<li><div><code> a </code></div></li>", "`  a  `"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("code padding: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsUnsupportedHTMLListContainers(t *testing.T) {
+	for _, input := range []string{
+		"<li><div>Steps</div><ol start=\"3\"><li>Third</li></ol></li>",
+		"<!-- decoration -->\n<li><div>Steps</div><ul class=\"steps\"><li>First</li></ul></li>",
+		"<li><div>Steps</div><ol><li value=\"3\">Third</li></ol></li>",
+		"<li><div>Steps</div><OL><li>First</li></ol></li>",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("unsupported HTML list: got %q, want original %q", got, input)
+		}
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<li><div>Steps</div><ol><li>First</li></ol></li>", "Steps\n\n1. First"},
+		{"<li><div>Example <code>&lt;ol start=\"3\"&gt;</code></div></li>", "Example `<ol start=\"3\">`"},
+	} {
+		if got := CompactFindingDetail(tc.input); got != tc.want {
+			t.Errorf("supported HTML: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestCompactFindingDetailRetainsQuoteTabLayouts(t *testing.T) {
+	for _, input := range []string{
+		">\t  <!-- literal -->\n<!-- decoration -->",
+		"> >\t  <!-- literal -->\n<!-- decoration -->",
+		">\tProse\n<!-- decoration -->",
+	} {
+		if got := CompactFindingDetail(input); got != input {
+			t.Errorf("quote tab layout: got %q, want original %q", got, input)
+		}
+	}
+	if got := CompactFindingDetail("> Prose\n<!-- decoration -->"); got != "> Prose" {
+		t.Errorf("ordinary quote: got %q", got)
+	}
+}
