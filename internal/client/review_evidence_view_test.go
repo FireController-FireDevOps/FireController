@@ -147,3 +147,23 @@ func TestCompactFindingDetailPreservesIndentedCode(t *testing.T) {
 		t.Fatalf("retained non-code decoration: %q", got)
 	}
 }
+
+func TestCompactFindingDetailDistinguishesListLayoutFromCode(t *testing.T) {
+	decoration := "\n\n    <!-- metadata -->\n    <picture>icon</picture>\n"
+	for _, input := range []string{
+		"<li><div>Finding</div>" + decoration + "<div>End</div></li>",
+		"- Finding" + decoration + "\nEnd",
+		"1. Finding\n   Continued" + decoration + "\nEnd",
+	} {
+		got := CompactFindingDetail(input)
+		if strings.Contains(got, "metadata") || strings.Contains(got, "icon") || !strings.Contains(got, "Finding") || !strings.Contains(got, "End") {
+			t.Fatalf("list layout = %q", got)
+		}
+	}
+	for _, item := range []string{"- ", "1. "} {
+		want := item + "Example:\n\n" + strings.Repeat(" ", len(item)+4) + "<!-- literal -->"
+		if got := CompactFindingDetail(want); got != want {
+			t.Fatalf("list code = %q, want %q", got, want)
+		}
+	}
+}

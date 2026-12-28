@@ -212,10 +212,28 @@ func markdownFenceEnd(s string, start, end int) (int, bool) {
 	return len(s), true
 }
 
+var markdownListPrefix = regexp.MustCompile(`^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]{1,4}`)
+
+func markdownColumns(prefix string) int {
+	columns := 0
+	for _, ch := range prefix {
+		if ch == '\t' {
+			columns += 4 - columns%4
+		} else {
+			columns++
+		}
+	}
+	return columns
+}
+
+func markdownIndent(line string) int {
+	return markdownColumns(line[:len(line)-len(strings.TrimLeft(line, " \t"))])
+}
+
 // An indented block starts at the beginning of the text or after a blank
 // line. Keep blank lines inside the example, but leave trailing ones to
 // the compact view's normal whitespace handling.
-func indentedCodeEnd(s string, start int) int {
+func indentedCodeEnd(s string, start, required int) int {
 	if start > 0 {
 		prev := s[:start-1]
 		if strings.Trim(prev[strings.LastIndexByte(prev, '\n')+1:], " \t\r") != "" {
@@ -227,8 +245,7 @@ func indentedCodeEnd(s string, start int) int {
 		line, _, _ := strings.Cut(s[pos:], "\n")
 		text := strings.TrimLeft(line, " \t")
 		if text != "" && text != "\r" {
-			indent := line[:len(line)-len(text)]
-			if len(indent) < 4 && !strings.Contains(indent, "\t") {
+			if markdownIndent(line) < required {
 				break
 			}
 			end = pos + len(strings.TrimSuffix(line, "\r"))
@@ -266,15 +283,26 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		lastRun[end-i] = i
 		i = end
 	}
-	from := 0
+	from, listIndent := 0, 0
+	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
 	for i := 0; i < len(s); {
 		end := i
 		replacements := &markdown
-		switch s[i] {
-		case ' ', '\t':
-			if i == 0 || s[i-1] == '\n' {
-				end = indentedCodeEnd(s, i)
+		// HTML wrappers use indentation for layout. In a Markdown list,
+		// code needs four columns beyond the item's continuation indent.
+		if !rawItem && (i == 0 || s[i-1] == '\n') {
+			line, _, _ := strings.Cut(s[i:], "\n")
+			indent := markdownIndent(line)
+			if marker := markdownListPrefix.FindString(line); marker != "" {
+				listIndent = markdownColumns(marker)
+			} else if indent < listIndent && strings.Trim(line, " \t\r") != "" {
+				listIndent = 0
 			}
+			if indent >= listIndent+4 {
+				end = indentedCodeEnd(s, i, listIndent+4)
+			}
+		}
+		switch s[i] {
 		case '<':
 			if match := quotedHTMLCode.FindStringIndex(s[i:]); match != nil {
 				end, replacements = i+match[1], &htmlCode
