@@ -436,3 +436,78 @@ func TestPendingHelperRollbackCannotBeClearedBySameRevisionUpdate(t *testing.T) 
 		t.Fatal("restoring settled fallback lost retained failure", got)
 	}
 }
+
+func TestRecordedHelperRejectionSurvivesFailedMarkerAndRename(t *testing.T) {
+	f := setup(t)
+	b := newRelease(revisionB)
+	if _, err := f.Install(t.Context(), f.local(b), false); err != nil {
+		t.Fatal(err)
+	}
+	otherKey := strings.Repeat("b", 64)
+	restored, id, err := beginFixtureHelper(t.Context(), f.Installation, revisionB, otherKey)
+	if restored || err != nil || id == "" {
+		t.Fatal(restored, id, err)
+	}
+	for range helperStarts {
+		if restored, err := startFixtureHelper(t.Context(), f.Installation, revisionB); restored || err != nil {
+			t.Fatal(restored, err)
+		}
+	}
+	wake := filepath.Dir(f.helper())
+	if err := os.Chmod(wake, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(wake, 0700)
+	if probe, err := os.CreateTemp(wake, "permission-probe"); err == nil {
+		_ = probe.Close()
+		_ = os.Remove(probe.Name())
+		t.Skip("test requires directory mode enforcement")
+	}
+	// The journal and previous helper cannot be changed, but the root
+	// update state can durably record B's rejection.
+	if restored, err := startFixtureHelper(t.Context(), f.Installation, revisionB); restored || err == nil {
+		t.Fatal(restored, err)
+	}
+	original, found, err := f.readHelperTrial()
+	if err != nil || !found || original.Rollback || original.ID != id || original.Starts != helperStarts {
+		t.Fatal("fixture did not retain unmarked exhausted trial", original, found, err)
+	}
+	state := f.readState()
+	if !state.exhausted(revisionB) || state.LastRollbackTrial != id || state.Rollbacks != 1 || f.HelperRevision() != revisionB {
+		t.Fatal("fixture did not record exact rejection", state)
+	}
+	if err := os.Chmod(wake, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Another already-running project cannot confirm the rejected B.
+	if err := f.ConfirmHelper(t.Context(), revisionB, id); err != nil {
+		t.Fatal(err)
+	}
+	retained, found, err := f.activeHelperTrial()
+	if err != nil || !found || !retained.Rollback || retained.ID != id {
+		t.Fatal("recorded rejection lost on confirmation", retained, found, err)
+	}
+	if result, err := f.Install(t.Context(), f.local(b), false); !errors.Is(err, errPendingHelperRollback) {
+		t.Fatal("same revision accepted rejected helper", result, err)
+	}
+	if restored, id, err := beginFixtureHelper(t.Context(), f.Installation, revisionB, otherKey); !restored || id != "" || err != nil {
+		t.Fatal("other helper did not finish rollback", restored, id, err)
+	}
+	if got := f.readState(); got.Rollbacks != 1 || got.LastRollbackTrial != state.LastRollbackTrial || !got.exhausted(revisionB) || f.HelperRevision() != revisionA || f.HelperOnTrial() {
+		t.Fatal("settled fallback or exact failure lost", got)
+	}
+}
+
+func TestExhaustedStartCountWithoutRejectionStillConfirms(t *testing.T) {
+	i := failedHelperTrial(t)
+	trial, found, err := i.activeHelperTrial()
+	if err != nil || !found || trial.Starts != helperStarts || trial.Rollback || trial.ID == "" {
+		t.Fatal(trial, found, err)
+	}
+	if state := i.readState(); state.LastRollbackTrial == trial.ID {
+		t.Fatal("fixture already rejected", state)
+	}
+	if err := i.ConfirmHelper(t.Context(), revisionB, trial.ID); err != nil || i.HelperOnTrial() || i.HelperRevision() != revisionB {
+		t.Fatal("three starts alone blocked healthy confirmation", err)
+	}
+}
