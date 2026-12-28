@@ -340,6 +340,16 @@ func (i Installation) exclusive(ctx context.Context, create bool, act func() (Re
 // follow asks the service which release it offers and moves to it. The caller
 // holds the lock.
 func (i Installation) follow(ctx context.Context, binding Binding, automatic bool) (Result, error) {
+	// Even if the newly followed profile cannot be loaded or connected,
+	// settle an existing report through its own retained destination.
+	// Keep the current service alive for creating new reports only.
+	var service *client.Client
+	defer func() {
+		i.report(ctx, service, binding)
+		if service != nil {
+			service.Close()
+		}
+	}()
 	bound, profileErr := profile.LoadBinding(binding.ProfilesFile, binding.Profile)
 	if profileErr != nil {
 		return Result{}, profileErr
@@ -353,13 +363,10 @@ func (i Installation) follow(ctx context.Context, binding Binding, automatic boo
 	if err := i.writeStateContext(ctx, state); err != nil {
 		return Result{}, err
 	}
-	service, err := client.New(ctx, bound)
+	service, err = client.New(ctx, bound)
 	if err != nil {
 		return Result{}, err
 	}
-	defer service.Close()
-	// A helper that went back on its own could not report it.
-	defer func() { i.report(ctx, service, binding) }()
 	manifest, err := service.ClientBundles(ctx)
 	if err != nil {
 		return Result{}, err
@@ -587,6 +594,11 @@ func (i Installation) report(ctx context.Context, service *client.Client, bindin
 		if failure.Reported {
 			// Legacy bookkeeping has no proof of the original destination.
 			log.Print("client update: retained health report has no verified destination; resolution remains pending")
+			return
+		}
+		if service == nil {
+			// A failed connection to the followed service cannot prove a
+			// new report destination. Retained targets do not need it.
 			return
 		}
 		identity, err := service.HealthReportIdentity(ctx, "", kind, reference)

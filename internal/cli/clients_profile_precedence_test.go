@@ -81,16 +81,22 @@ func TestClientsUpdateExplicitProfileOverridesFollowedBinding(t *testing.T) {
 		name, flag, env string
 		wantA, wantB    int32
 		wantCode        int
+		withoutFile     bool
+		wantDiagnostic  string
 	}{
 		{name: "environment B", env: "B", wantB: 1, wantCode: ExitSuccess},
 		{name: "explicit flag A overrides environment B", flag: "A", env: "B", wantA: 1, wantCode: ExitSuccess},
-		{name: "no process selection follows A", wantA: 1, wantCode: ExitSuccess},
+		{name: "no process selection follows A", wantA: 1, wantCode: ExitSuccess, withoutFile: true},
+		{name: "explicit file requires profile selection", wantCode: ExitConfig, wantDiagnostic: "profile_required"},
 		{name: "unknown environment does not silently follow A", env: "missing", wantCode: ExitConfig},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			callsA.Store(0)
 			callsB.Store(0)
-			args := []string{"clients", "update", "--root", installation.Root, "--profiles-file", profilesFile}
+			args := []string{"clients", "update", "--root", installation.Root}
+			if !tc.withoutFile {
+				args = append(args, "--profiles-file", profilesFile)
+			}
 			if tc.flag != "" {
 				args = append(args, "--profile", tc.flag)
 			}
@@ -101,6 +107,9 @@ func TestClientsUpdateExplicitProfileOverridesFollowedBinding(t *testing.T) {
 			var out, diagnostic bytes.Buffer
 			if code := RunContext(t.Context(), args, env, &out, &diagnostic); code != tc.wantCode {
 				t.Fatalf("code=%d out=%s diagnostic=%s", code, &out, &diagnostic)
+			}
+			if tc.wantDiagnostic != "" && !strings.Contains(diagnostic.String(), tc.wantDiagnostic) {
+				t.Fatalf("wrong diagnostic: %s", &diagnostic)
 			}
 			if callsA.Load() != tc.wantA || callsB.Load() != tc.wantB {
 				t.Fatalf("contacted wrong service: A=%d B=%d", callsA.Load(), callsB.Load())
