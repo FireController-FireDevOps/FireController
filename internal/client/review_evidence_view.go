@@ -3,6 +3,7 @@ package client
 import (
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -97,7 +98,7 @@ func unwrapHTMLItem(detail string) string {
 			}
 			out.WriteString(fence + body + fence)
 		case m[6] >= 0:
-			out.WriteString("[" + html.UnescapeString(detail[m[8]:m[9]]) + "](" + html.UnescapeString(detail[m[6]:m[7]]) + ")")
+			out.WriteString(markdownHTMLLink(detail[m[8]:m[9]], detail[m[6]:m[7]]))
 		case part[0] == '&':
 			out.WriteString(html.UnescapeString(part))
 		default:
@@ -165,6 +166,28 @@ func unwrapHTMLItem(detail string) string {
 	return out.String()
 }
 
+// Escape the literal text and destination independently, after HTML decoding.
+// Escaped ampersands prevent Markdown from decoding a second entity.
+var linkTextEscaper = strings.NewReplacer(
+	"\\", "\\\\", "[", "\\[", "]", "\\]", "`", "\\`",
+	"*", "\\*", "_", "\\_", "<", "\\<", ">", "\\>", "&", "\\&", "!", "\\!",
+)
+var linkDestEscaper = strings.NewReplacer(
+	"\\", "\\\\", "(", "\\(", ")", "\\)", "<", "\\<", ">", "\\>", "&", "\\&", " ", "%20",
+)
+
+func markdownHTMLLink(rawLabel, rawHref string) string {
+	label := linkTextEscaper.Replace(strings.Join(strings.Fields(html.UnescapeString(rawLabel)), " "))
+	href := html.UnescapeString(rawHref)
+	u, err := url.Parse(href)
+	// Do not create active links from malformed or unsupported schemes.
+	if err != nil || (u.Scheme != "" && !strings.EqualFold(u.Scheme, "https") &&
+		!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "mailto")) {
+		return label + " (" + linkTextEscaper.Replace(strings.Join(strings.Fields(href), " ")) + ")"
+	}
+	return "[" + label + "](" + linkDestEscaper.Replace(u.String()) + ")"
+}
+
 // codeDelimiter chooses a fence longer than any run in body, in one scan.
 func codeDelimiter(body string, minimum int) string {
 	longest, run := 0, 0
@@ -189,7 +212,7 @@ func sameByteRun(s string, start int) int {
 
 // markdownFenceEnd recognizes a line-start backtick or tilde fence, including
 // longer closing fences. An unclosed fence extends to the container end or EOF.
-func markdownFenceEnd(s string, start, end, baseIndent int) (int, bool) {
+func markdownFenceEnd(s string, start, end, baseIndent, quoteDepth int) (int, bool) {
 	if end-start < 3 {
 		return 0, false
 	}
@@ -210,8 +233,15 @@ func markdownFenceEnd(s string, start, end, baseIndent int) (int, bool) {
 			lineEnd = pos + newline
 		}
 		line := s[pos:lineEnd]
-		indent := pos + len(line) - len(strings.TrimLeft(line, " \t"))
-		columns := markdownColumns(s[pos:indent])
+		quoteBytes, depth := markdownQuotePrefix(line, quoteDepth)
+		if depth < quoteDepth {
+			// Fences cannot extend past the explicit quote container.
+			return pos - 1, true
+		}
+		line = line[quoteBytes:]
+		contentStart := pos + quoteBytes
+		indent := contentStart + len(line) - len(strings.TrimLeft(line, " \t"))
+		columns := markdownColumns(s[contentStart:indent])
 		if baseIndent > 0 && columns < baseIndent && strings.Trim(line, " \t\r") != "" {
 			// An outdented nonblank line has left this list container.
 			return pos - 1, true
@@ -225,6 +255,28 @@ func markdownFenceEnd(s string, start, end, baseIndent int) (int, bool) {
 		pos = lineEnd + 1
 	}
 	return len(s), true
+}
+
+// Consume quote markers, allowing up to three spaces before each and
+// one optional space after it. A negative limit finds the opening depth;
+// a nonnegative limit leaves any additional markers as fence contents.
+func markdownQuotePrefix(line string, limit int) (int, int) {
+	from, depth := 0, 0
+	for limit < 0 || depth < limit {
+		pos := from
+		for pos < len(line) && pos-from < 3 && line[pos] == ' ' {
+			pos++
+		}
+		if pos == len(line) || line[pos] != '>' {
+			break
+		}
+		from = pos + 1
+		if from < len(line) && (line[from] == ' ' || line[from] == '\t') {
+			from++
+		}
+		depth++
+	}
+	return from, depth
 }
 
 var markdownListPrefix = regexp.MustCompile(`^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]{1,4}`)
@@ -299,7 +351,7 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		i = end
 	}
 	from, listIndent := 0, 0
-	fenceStart, fenceBase := -1, 0
+	fenceStart, fenceBase, quoteDepth := -1, 0, 0
 	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
 	for i := 0; i < len(s); {
 		end := i
@@ -308,6 +360,12 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		// code needs four columns beyond the item's continuation indent.
 		if i == 0 || s[i-1] == '\n' {
 			line, _, _ := strings.Cut(s[i:], "\n")
+			quoteBytes, depth := markdownQuotePrefix(line, -1)
+			if depth != quoteDepth {
+				listIndent = 0
+			}
+			quoteDepth = depth
+			line = line[quoteBytes:]
 			indent := markdownIndent(line)
 			content := len(line) - len(strings.TrimLeft(line, " \t"))
 			if !rawItem {
@@ -318,13 +376,13 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 				} else if indent < listIndent && strings.Trim(line, " \t\r") != "" {
 					listIndent = 0
 				}
-				if indent >= listIndent+4 {
+				if quoteDepth == 0 && indent >= listIndent+4 {
 					end = indentedCodeEnd(s, i, listIndent+4)
 				}
 			}
 			fenceStart, fenceBase = -1, listIndent
 			if indent >= listIndent && indent <= listIndent+3 {
-				fenceStart = i + content
+				fenceStart = i + quoteBytes + content
 			}
 		}
 		switch s[i] {
@@ -340,7 +398,7 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 			runEnd := sameByteRun(s, i)
 			fenceEnd, isFence := 0, false
 			if i == fenceStart {
-				fenceEnd, isFence = markdownFenceEnd(s, i, runEnd, fenceBase)
+				fenceEnd, isFence = markdownFenceEnd(s, i, runEnd, fenceBase, quoteDepth)
 			}
 			if isFence {
 				end = fenceEnd
