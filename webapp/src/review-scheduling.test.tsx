@@ -485,6 +485,11 @@ describe('per-card Scheduling block', () => {
       expect(html.includes('<button class="text-button" type="button">Close Hosted Reviews<')).toBe(!closed);
     }
   });
+  it.each(['hosted', 'cli'] as const)('has one Save for the %s limit and early stop together', (channel) => {
+    const html = block(true, [channel], [lane(channel)]);
+    expect(html).toContain('Clean reviews in a row');
+    expect(html.match(/type="submit"[^>]*>Save<\/button>/gu)).toHaveLength(1);
+  });
   it.each(['hosted', 'cli'] as const)('keeps the next %s review when zero more are requested', (channel) => {
     const open = { ...lane(channel), used: 4, minimum: 5, maximum: 6 };
     for (const work of [

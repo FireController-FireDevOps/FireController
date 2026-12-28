@@ -760,13 +760,6 @@ export function ReviewRoundsControl({
   const editor = useRef<HTMLDivElement>(null);
   useCloseOnSuccess(editor, action.done && !refused);
   const error = action.error ?? refused;
-  // Beside every number, so changing it and saving it are one spot. It isn't
-  // saved by itself: a review can start seconds after the limit goes up.
-  const save = (
-    <button className="primary" type="submit" disabled={!savable}>
-      Save
-    </button>
-  );
   return (
     <>
       <SchedulingDetails
@@ -807,7 +800,8 @@ export function ReviewRoundsControl({
                 if (savable) run(changes);
               }}
             >
-              <div className="review-rounds-set">
+              {/* One explicit Save beside the main number also applies early-stop edits. */}
+              <div className="popup-buttons">
                 <NumberField
                   label={
                     includesQueued && maximum === '0' ? 'More reviews after the 1 queued' : moreReviewsLabel(progress)
@@ -821,7 +815,9 @@ export function ReviewRoundsControl({
                   onChange={(value) => setEdit({ maximum: value, minimum: grant.minimum, edited: 'maximum' })}
                   shown={editEpoch > 0}
                 />
-                {save}
+                <button className="primary" type="submit" disabled={!savable}>
+                  Save
+                </button>
               </div>
               {/* Always there, so its text doesn't move the buttons between two clicks. */}
               <p role="status">{outcome}</p>
@@ -854,7 +850,6 @@ export function ReviewRoundsControl({
                     onChange={(value) => setEdit({ maximum: grant.maximum, minimum: value, edited: 'minimum' })}
                     shown={editEpoch > 0}
                   />
-                  <div className="popup-buttons">{save}</div>
                 </div>
               </details>
               {!progress?.closed && (

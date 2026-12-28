@@ -895,15 +895,15 @@
   margin-top: 2px;
 }
 /* The number's name, then the number and Save side by side. */
-.review-rounds-set {
+.review-rounds-editor form > .popup-buttons {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 6px 8px;
 }
-.review-rounds-set > .number-field {
+.review-rounds-editor form > .popup-buttons > .number-field {
   display: contents;
 }
-.review-rounds-set label {
+.review-rounds-editor form > .popup-buttons label {
   grid-column: 1/-1;
 }
 /* Red only once there is something to save. */
