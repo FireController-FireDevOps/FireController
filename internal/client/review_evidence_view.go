@@ -43,10 +43,7 @@ var (
 	htmlComment      = regexp.MustCompile(`(?s)<!--.*?-->`)
 	pictureTag       = regexp.MustCompile(`(?s)<picture>.*?</picture>\s?`)
 	extraBlankLines  = regexp.MustCompile(`\n{3,}`)
-	quotedHTMLCode   = regexp.MustCompile(`(?s)^(?:<pre><code(?: class="language-[\w-]+")?>.*?</code></pre>|<code>.*?</code>)`)
-	decorationStart  = regexp.MustCompile(`(?s)^(?:<!-- ai-agent-prompt:start -->.*?<!-- ai-agent-prompt:end -->|<!--.*?-->|<picture>.*?</picture>\s?)`)
-	// An escaped prompt marker is a literal comment, not a whole prompt.
-	escapedDecorationStart = regexp.MustCompile(`(?s)^(?:<!--.*?-->|<picture>.*?</picture>\s?|</picture>)`)
+	htmlPreCodeStart = regexp.MustCompile(`^<pre><code(?: class="language-[\w-]+")?>`)
 )
 
 // htmlItemParts are the pieces of a finding CodeRabbit wrote as one HTML list
@@ -361,27 +358,193 @@ func markdownEscaped(s string, pos int) bool {
 	return slashes%2 != 0
 }
 
-// Do not skip past an escaped closing marker: the protection pass must
-// reach it before the decoration regexes run. A real opener without a real
-// closer remains an ordinary comment, not a prompt spanning finding prose.
-func decorationEnd(s string, start int) int {
-	match := decorationStart.FindStringIndex(s[start:])
-	if match == nil {
-		return start
+// A scanner visits opening delimiters in increasing source order. Retain
+// the nearest closing marker (including an exhausted search) so malformed
+// input cannot repeatedly scan the same suffix for an unmatched opener.
+type htmlCloser struct {
+	searched bool
+	next     int
+	escaped  bool
+}
+
+func (c *htmlCloser) find(s string, from int, marker string) int {
+	if c.searched && (c.next < 0 || c.next >= from) {
+		return c.next
 	}
-	end := start + match[1]
-	const promptStart, promptEnd = "<!-- ai-agent-prompt:start -->", "<!-- ai-agent-prompt:end -->"
-	if strings.HasPrefix(s[start:end], promptStart) && strings.HasSuffix(s[start:end], promptEnd) &&
-		markdownEscaped(s, end-len(promptEnd)) {
-		return start + len(promptStart)
+	c.searched = true
+	c.next = strings.Index(s[from:], marker)
+	if c.next >= 0 {
+		c.next += from
+		c.escaped = markdownEscaped(s, c.next)
 	}
-	if strings.HasPrefix(s[start:end], "<picture>") {
-		closing := start + strings.LastIndex(s[start:end], "</picture>")
-		if markdownEscaped(s, closing) {
-			return start
+	return c.next
+}
+
+type htmlDelimiters struct {
+	inlineCode, preCode, comment, prompt, picture htmlCloser
+}
+
+func (d *htmlDelimiters) quotedCodeEnd(s string, start int) int {
+	if strings.HasPrefix(s[start:], "<code>") {
+		const closer = "</code>"
+		if close := d.inlineCode.find(s, start+len("<code>"), closer); close >= 0 {
+			return close + len(closer)
+		}
+	} else if strings.HasPrefix(s[start:], "<pre><code") {
+		if match := htmlPreCodeStart.FindStringIndex(s[start:]); match != nil {
+			const closer = "</code></pre>"
+			if close := d.preCode.find(s, start+match[1], closer); close >= 0 {
+				return close + len(closer)
+			}
 		}
 	}
-	return end
+	return start
+}
+
+// Do not skip past an escaped closing marker: the protection pass must
+// reach it before the decoration regexes run. An escaped prompt opener is
+// only a literal comment. An unclosed prompt is also an ordinary comment.
+func (d *htmlDelimiters) decorationEnd(s string, start int, escaped bool) int {
+	const promptStart, promptEnd = "<!-- ai-agent-prompt:start -->", "<!-- ai-agent-prompt:end -->"
+	switch {
+	case strings.HasPrefix(s[start:], "<!--"):
+		if !escaped && strings.HasPrefix(s[start:], promptStart) {
+			if close := d.prompt.find(s, start+len(promptStart), promptEnd); close >= 0 {
+				if d.prompt.escaped {
+					return start + len(promptStart)
+				}
+				return close + len(promptEnd)
+			}
+		}
+		const closer = "-->"
+		if close := d.comment.find(s, start+len("<!--"), closer); close >= 0 {
+			return close + len(closer)
+		}
+	case strings.HasPrefix(s[start:], "<picture>"):
+		const closer = "</picture>"
+		if close := d.picture.find(s, start+len("<picture>"), closer); close >= 0 {
+			if !escaped && d.picture.escaped {
+				return start
+			}
+			end := close + len(closer)
+			// Match the previous regexp's optional single ASCII whitespace.
+			if end < len(s) && strings.ContainsRune(" \t\n\f\r", rune(s[end])) {
+				end++
+			}
+			return end
+		}
+	case escaped && strings.HasPrefix(s[start:], "</picture>"):
+		return start + len("</picture>")
+	}
+	return start
+}
+
+// Inline code may span physical lines within a paragraph, but not blank
+// lines or interrupting Markdown block markers. Index equal runs within
+// those boundaries once rather than searching from each unmatched run.
+func markdownInlineRuns(s string) map[int]int {
+	if !strings.ContainsRune(s, '`') {
+		return nil
+	}
+	next := map[int]int{}
+	type runPosition struct{ offset, block int }
+	last := map[int]runPosition{}
+	block, haveRun := 0, false
+	breakBlock := func() {
+		block++
+		haveRun = false
+	}
+	var listIndents []int
+	listIndent, explicitQuote := 0, 0
+	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
+	for pos := 0; pos < len(s); {
+		line, _, _ := strings.Cut(s[pos:], "\n")
+		lineEnd := pos + len(line)
+		quoteBytes, depth := markdownQuotePrefix(line, -1)
+		// A new explicit quote interrupts a paragraph. An unmarked
+		// ordinary continuation can still belong to the existing quote.
+		if depth > explicitQuote {
+			breakBlock()
+			listIndents = listIndents[:0]
+			listIndent = 0
+			explicitQuote = depth
+		}
+		body := line[quoteBytes:]
+		indent := markdownIndent(body)
+		content := len(body) - len(strings.TrimLeft(body, " \t"))
+		if !rawItem {
+			hadList := len(listIndents) > 0
+			if strings.Trim(body, " \t\r") != "" {
+				for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1] {
+					listIndents = listIndents[:len(listIndents)-1]
+				}
+				listIndent = 0
+				if len(listIndents) > 0 {
+					listIndent = listIndents[len(listIndents)-1]
+				}
+			}
+			// Use the same marker/indent convention as the protection pass.
+			// A new item is a new block, not a paragraph continuation.
+			for indent <= listIndent+3 {
+				marker := markdownListPrefix.FindString(body[content:])
+				if marker == "" {
+					break
+				}
+				// An ordered marker starting at a number other than
+				// one cannot interrupt an ordinary paragraph.
+				if haveRun && !hadList && marker[0] >= '0' && marker[0] <= '9' {
+					digits := strings.TrimRight(strings.TrimRight(marker, " \t"), ".)")
+					if strings.TrimLeft(digits, "0") != "1" {
+						break
+					}
+				}
+				breakBlock()
+				explicitQuote = depth
+				content += len(marker)
+				width := indent + len(strings.TrimRight(marker, " \t"))
+				indent = advanceMarkdownColumns(indent, marker)
+				listIndent = indent
+				if indent-width >= 5 {
+					listIndent = width + 1
+				}
+				listIndents = append(listIndents, listIndent)
+			}
+		}
+		body = strings.TrimRight(body[content:], " \t\r")
+		singleBlock := body == ""
+		if indent >= listIndent && indent <= listIndent+3 && body != "" {
+			singleBlock = markdownBlockEnd.MatchString(body)
+			if body[0] == '`' || body[0] == '~' {
+				runEnd := sameByteRun(body, 0)
+				// A real fence can interrupt prose. A same-line
+				// backtick span is not a fence opener.
+				singleBlock = singleBlock || runEnd >= 3 &&
+					(body[0] == '~' || !strings.ContainsRune(body[runEnd:], '`'))
+			}
+		}
+		if singleBlock {
+			breakBlock()
+		}
+		for i := pos; i < lineEnd; {
+			if s[i] != '`' {
+				i++
+				continue
+			}
+			end := sameByteRun(s, i)
+			if previous, ok := last[end-i]; ok && previous.block == block {
+				next[previous.offset] = i
+			}
+			last[end-i] = runPosition{i, block}
+			haveRun = true
+			i = end
+		}
+		if singleBlock {
+			breakBlock()
+			explicitQuote = 0
+		}
+		pos = lineEnd + 1
+	}
+	return next
 }
 
 // protectQuotedCode hides quoted Markdown and supported HTML code from the
@@ -395,26 +558,13 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 	}
 	var markdown, htmlCode []string
 	var out strings.Builder
-	// Index the next equal-length backtick run once. Unmatched inline delimiters
-	// do not make us repeatedly search the entire remaining finding.
-	nextRun, lastRun := map[int]int{}, map[int]int{}
-	for i := 0; i < len(s); {
-		if s[i] != '`' {
-			i++
-			continue
-		}
-		end := sameByteRun(s, i)
-		if prev, ok := lastRun[end-i]; ok {
-			nextRun[prev] = i
-		}
-		lastRun[end-i] = i
-		i = end
-	}
+	nextRun := markdownInlineRuns(s)
 	from, listIndent := 0, 0
 	var listIndents []int
 	paragraph := false
 	fenceStart, fenceBase, quoteDepth := -1, 0, 0
 	rawItem := strings.HasPrefix(strings.TrimSpace(s), "<li><div>")
+	var delimiters htmlDelimiters
 	for i := 0; i < len(s); {
 		end := i
 		replacements := &markdown
@@ -475,14 +625,14 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 		switch s[i] {
 		case '<':
 			if markdownEscaped(s, i) {
-				if match := escapedDecorationStart.FindStringIndex(s[i:]); match != nil {
-					end = i + match[1]
+				if escaped := delimiters.decorationEnd(s, i, true); escaped != i {
+					end = escaped
 					break
 				}
 			}
-			if match := quotedHTMLCode.FindStringIndex(s[i:]); match != nil {
-				end, replacements = i+match[1], &htmlCode
-			} else if decoration := decorationEnd(s, i); decoration != i {
+			if quoted := delimiters.quotedCodeEnd(s, i); quoted != i {
+				end, replacements = quoted, &htmlCode
+			} else if decoration := delimiters.decorationEnd(s, i, false); decoration != i {
 				// Leave actual provider decoration intact for later removal.
 				i = decoration
 				continue
@@ -501,7 +651,7 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 					i--
 				}
 			} else if s[i] == '`' {
-				if close, ok := nextRun[i]; ok && !markdownEscaped(s, i) && !strings.Contains(s[runEnd:close], "\n\n") {
+				if close, ok := nextRun[i]; ok && !markdownEscaped(s, i) {
 					end = close + runEnd - i
 				}
 			}
