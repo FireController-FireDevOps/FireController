@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"math/rand/v2"
 	"os"
@@ -76,9 +77,7 @@ func TestDeployCancelsOffsiteAtSafePoint(t *testing.T) {
 			var largeCaptureDir string
 			var phases bytes.Buffer
 			if phase == "pack" {
-				logger := slog.Default()
-				slog.SetDefault(slog.New(slog.NewJSONHandler(&phases, nil)))
-				defer slog.SetDefault(logger)
+				defer captureDeployLogs(slog.NewJSONHandler(&phases, nil))()
 				// Compressible random captures give the compressor enough work
 				// to observe real writes before the cancellation poll fires.
 				largeCaptureDir = filepath.Join(f.dir, "review-captures")
@@ -307,16 +306,24 @@ func (h cancelAtBatchPhase) Handle(ctx context.Context, r slog.Record) error {
 	return h.Handler.Handle(ctx, r)
 }
 
+func captureDeployLogs(handler slog.Handler) func() {
+	old, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(handler))
+	return func() {
+		slog.SetDefault(old)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	}
+}
+
 func cancelBatchAtPhase(t *testing.T, b BatchConfig, configs []Config, providers []transport, message string, index int, cause error) (BatchResult, error) {
 	t.Helper()
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	old := slog.Default()
-	slog.SetDefault(slog.New(cancelAtBatchPhase{
+	defer captureDeployLogs(cancelAtBatchPhase{
 		Handler: slog.NewTextHandler(io.Discard, nil),
 		message: message, index: int64(index), cancel: func() { cancel(cause) },
-	}))
-	defer slog.SetDefault(old)
+	})()
 	result, err := pushBatch(ctx, b, configs, providers)
 	if !errors.Is(context.Cause(ctx), cause) {
 		t.Fatal("fixture did not reach cancellation boundary", context.Cause(ctx))
