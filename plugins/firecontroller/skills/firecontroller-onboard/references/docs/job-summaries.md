@@ -50,6 +50,8 @@ A daemon from before the combined `what_changed` edit accepts the separate summa
 
 `GET /api/v1/projects/{project_id}/changes` needs project read access and returns `project_id`, `days` and `items` of `{job_id,title,body,at}` (with `size` when the request has the header `X-FC-Job-Closing: 1`; optional `at_is_latest_possible_start: true` means written **by** that date, not necessarily on it), newest first. `days` is 14 unless set from 1 to 30. At most 300 entries are returned, with `truncated: true` when older ones are left out. The page groups them by the reader's own calendar day. Agents read the same list with `fc jobs changes` or MCP `job_changes_list`. Clients must understand the optional certainty flag; an older strict client may reject a response containing it rather than treating an upper bound as an exact date.
 
+The signed-in Project page requests `view=headlines`. It gets the first three big changes from that same bounded digest, with empty bodies and without a truncation flag. The full What changed page keeps its own read and cache entry.
+
 ## Publication and derived facts
 
 An authenticated manifest's `job_refs` select an exact summary revision and an explicitly chosen public key. Public output contains that selected prose and the enrolled job's current status, without source IDs, private brief, checkpoint or note content. A later private or summary edit leaves the selected prose intact. A selected worker lane can derive its headline and milestones from enrolled jobs currently assigned to it; its public label is explicitly selected. Assignment/status changes refresh that optional projection transactionally; unchanged public content emits no public activity. A projection failure retains the last good publication and a private diagnostic without inventing a successful update.
@@ -59,3 +61,5 @@ Summary bodies retain their exact authored line endings in private current and h
 ## Proof records
 
 Executed proof, QA and validation records for this contract are in [records/job-summaries.md](records/job-summaries.md).
+
+For active jobs the signed-in Project page asks for `view=latest` with work details. Each page keeps its normal ID cursor and reports the number of candidates in `page_count`. It returns only the five most recently moved jobs, preserving ID order on ties and leaving unused progress, blocker and approval text empty. Project combines up to five pages as before, using the counts for the link to all active jobs.

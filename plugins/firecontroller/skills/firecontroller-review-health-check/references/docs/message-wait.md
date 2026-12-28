@@ -26,6 +26,10 @@ Validate content type, initial readiness, SSE frame shape and cursor identity, e
 
 MCP discovery adds one read tool, bringing the total to 64 tools: 42 reads and 22 mutations. No protocol notifications or task extensions are required. Another tool on the same SDK session must remain usable while the wait is pending. CLI emits one final structured result; stderr contains only safe diagnostics.
 
+## Recovering a background wait
+
+Keep independently consumed waits in separate background calls. A host can deliver a notification before publishing a still-running execution cell's shared state: with `functions.exec`, `notify()` can arrive before that cell's `store()` becomes visible to another cell. Continue from the cursor in the returned result, or let the inbox-owning cell finish before reading its stored cursor. Grouping an inbox wait with a much longer review wait can otherwise reuse an older cursor and legitimately replay handled messages. A wait error (`isError` in MCP) ends the subscription, even if the wrapper cell still runs. Report it and keep the last successful cursor. Then start one new wait from that cursor or read the bound inbox; don't loop on errors. This isn't an automatic reconnect, or permission to restart a host or change credentials.
+
 ## Host capability and proof
 
 A pending call can be placed in the background only when the actual host supports that execution mode. This implementation establishes neither unrelated model sampling during a pending MCP call, result delivery across turns nor idle-chat wakeup. Quiet service/SDK transport is useful independently of those capabilities; explicit inbox reads remain available. The adapter never claims a host capability from protocol support alone.

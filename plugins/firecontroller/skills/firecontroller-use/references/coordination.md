@@ -1,6 +1,6 @@
 # Messages and handoffs
 
-Read for message selection/paging, outgoing delivery state, quiet waits or worker handoff.
+Read for message selection, paging, outgoing delivery, quiet waits or handoffs. For a long-running chat, see [claiming wakes](wakes.md).
 
 Read `inbox list` for pending messages, including open questions already seen. `inbox snapshot` uses the same default. Use CLI `--all` or MCP `unacknowledged:false` to include handled history. Use `--newest` or `newest:true` to start with the latest pending messages. Preserve the filters and order on continuation. Previews and snapshots leave receipt state unchanged. A full recipient read with write access clears a worker report. Controller notices retain their ordinary acknowledgement workflow.
 
@@ -12,7 +12,7 @@ BOUND_LAUNCHER inbox send --kind question --to RECIPIENT_WORKER_ID --body 'Which
 
 Reply in the thread to answer (CLI `--reply-to MESSAGE_ID`, MCP `reply_to_message_id`). For an obsolete question, use `inbox ack MESSAGE_ID --close-reason REASON --key KEY` or pass `close_reason` to `inbox_ack`. The sender can see the outcome and any reason in `inbox delivery MESSAGE_ID` / `inbox_delivery_read`. Rediscover sent messages with `inbox sent` / `outbox_list`. Use one bounded `inbox wait` or `wait_for_messages` when the host supports background calls. Read the indicated job before acting and respect its scope and pause state.
 
-Keep independently consumed waits in separate background calls. A host can deliver a notification before publishing a still-running execution cell's shared state: with `functions.exec`, `notify()` can arrive before that cell's `store()` becomes visible to another cell. Continue from the cursor in the returned result, or let the inbox-owning cell finish before reading its stored cursor. Grouping an inbox wait with a much longer review wait can otherwise reuse an older cursor and legitimately replay handled messages. A wait error (`isError` in MCP) ends the subscription, even if the wrapper cell still runs. Report it and keep the last successful cursor. Then start one new wait from that cursor or read the bound inbox; don't loop on errors. This isn't an automatic reconnect, or permission to restart a host or change credentials.
+Keep independent waits separate. Follow [message wait recovery](docs/message-wait.md#recovering-a-background-wait) if a cursor appears stale or a subscription ends.
 
 If the wait returns `resync_required`, take `inbox snapshot` / `inbox_snapshot` for the same binding and filters, keep its `event_cursor`, and read the matching pending inbox pages. Resume the event wait from that event cursor, not the inbox pagination cursor. See the [message-event contract](docs/message-events.md).
 

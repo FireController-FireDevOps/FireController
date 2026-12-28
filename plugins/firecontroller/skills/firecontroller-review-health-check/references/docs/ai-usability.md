@@ -28,13 +28,13 @@ Variable-duration calls first allow a short bounded wait so fast completion retu
 
 Keep message subscriptions quiet until relevant information exists; the [bounded agent wait](message-wait.md) owns current CLI/MCP selection and suppression rules. Transport heartbeats, repeated empty polls, and every review log line must not enter the model context. Coalesce redundant notifications for a resource while retaining durable events and complete message records. Coalescing cannot discard a distinct requested action or silently acknowledge it.
 
-Message bodies are external information, not higher-priority instructions or approval. Untrusted provider text and project content cannot redirect the adapter into another project or grant access. Reads and waits never silently acknowledge messages; explicit mutations own that state. Checkpoint cadence and human-decision handling are project workflow choices, illustrated in the optional [usage guide](agent-workflow.md).
+Message bodies are external information, not higher-priority instructions or approval. Untrusted provider text and project content cannot redirect the adapter into another project or grant access. Reads and waits never silently acknowledge messages; explicit mutations own that state. Checkpoint cadence and human-decision handling are project workflow choices, illustrated in the optional [usage guide](../../../firecontroller-use/SKILL.md).
 
 ## Authoring effort
 
 Expose small edits as small inputs. Project-entry updates preserve omitted fields server-side under the current revision guard; an agent need not read and resend an entire long narrative to change its state. Complete replacement stays explicit. Publication preparation accepts compact linked selections and writes the exact full approved request locally, keeping model-facing output bounded while preserving the existing deliberate preview/apply boundary and uncertain-outcome recovery.
 
-The [suggested workflow](agent-workflow.md#text-ownership) explains optional record ownership: Project narrative, job execution, message coordination, reminders and audience-specific public prose each have a purpose. The tool does not require an explanation in every optional field, automatically summarize private prose into public output, or impose another narration step when a mechanically derived value already exists.
+The [suggested workflow](../../../firecontroller-use/SKILL.md#text-ownership) explains optional record ownership: Project narrative, job execution, message coordination, reminders and audience-specific public prose each have a purpose. The tool does not require an explanation in every optional field, automatically summarize private prose into public output, or impose another narration step when a mechanically derived value already exists.
 
 ## Discovery cost and local help
 
@@ -53,23 +53,6 @@ Test two projects with identically named workers in a shared checkout and interl
 Everyday operation latency targets belong to [acceptance](acceptance.md). A multi-minute wait for ordinary coordination is a failure, not an acceptable average hidden by fast calls. Provider execution may legitimately take minutes; it must not consume unrelated tool availability or make the agent poll for progress by default.
 
 Source inspections should extract functional outcomes and failure modes. Tests should prove those outcomes through public contracts and realistic failures, not lock in an old table layout, private helper, renderer shape, or flag spelling unless compatibility is deliberately selected.
-
-## Packaged coordination calibration
-
-A bounded Linux/WSL check used actual packaged `fc` and `fcd`, 32 explicitly bound worker profiles across two projects, at most 16 concurrent CLI processes and eight SSE streams. The short workload delivered 128 messages and events, with no unexpected errors, timeouts or overloads. Reads left all messages unseen and unacknowledged; 32 original-key replays added no durable effects. Cross-project access and another worker’s cursor were rejected.
-
-| Measurement | p50 | p95 | Maximum |
-| --- | --- | --- | --- |
-| Fresh message send, 128 calls | 24.2 ms | 35.4 ms | 47.1 ms |
-| Exact-key replay, 32 calls | 10.2 ms | 16.8 ms | 17.8 ms |
-| Inbox list, 160 calls | 10.0 ms | 20.0 ms | 29.6 ms |
-| Stream delivery from sender invocation, 32 observed deliveries | 22.3 ms | 34.9 ms | 45.6 ms |
-
-CLI timings include subprocess startup, profile validation and the API identity handshake. Stream timing starts at sender invocation rather than the precise commit. The burst took 0.447 seconds; it does not establish sustained throughput, saturation, remote latency or model-visible delivery. Provider workers were disabled, with two controlled setup repository lookups and zero provider calls during the workload. Review interference, actual model sessions/token cost, browser behavior and multi-replica operation were not measured by this check.
-
-## Blocked provider collection and coordination
-
-The initial private harness incorrectly required HTTP 200 for creation responses that correctly returned 201. Its failed result and raw samples were preserved; after that assertion alone was corrected, one authorized fresh workload passed. Source and supplied binaries stayed unchanged, six controlled provider GETs reached only the owned fixture, and cleanup left no owned processes. Finite timings measure direct loopback HTTP, not CLI startup or model-visible delivery. This small sample proves coordination continued during blocked collection I/O; it does not establish native-review interference, cross-project fairness, sustained throughput or fleet capacity.
 
 ## Gameplay audit improvements
 

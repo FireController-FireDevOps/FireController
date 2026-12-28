@@ -26,11 +26,15 @@ Each write requires project write permission, an explicit `Idempotency-Key`, and
 
 | Relative POST path | Required JSON fields | Receipt state |
 | --- | --- | --- |
-| `/decisions` | `expected_revision`, `finding`, `disposition`, `reason` | `adjudicated` |
+| `/decisions` | `expected_revision`, `finding`, `disposition`, `reason`, optional `severity` and `severity_reason` | `adjudicated` |
 | `/operational-fixes` | `expected_revision`, `finding`, `expected_digest`, `proof_note` | `operational_fix_recorded` |
 | `/fixes` | `expected_revision`, `finding`, `expected_sha`, `fix_sha`, `proof_note` | `fix_recorded` |
 | `/corrections` | `expected_revision`, `finding`, `expected_sha`, `reason` | `adjudication_corrected` |
 | `/finalization` | `expected_revision` | `finalized` |
+
+A single decision, a batch item, a receiving decision on a routed finding or a subagent decision can correct severity. Use `severity` (`high` for Major, `medium` or `low` for Minor, `info` for Trivial) and `severity_reason` (`--severity` and `--severity-reason` on the single-decision commands). Omission keeps the current value. To lower a Major, give a separate explanation of why it is not Major, in addition to the decision reason. Apply the deferral and rejection rules to the resulting severity. A question keeps its original rating until decided.
+
+Current finding reads and counts use the corrected rating. The finding shows the original alongside it and signed-in readers can see the explanation. Evidence and earlier snapshots retain their original values. Finalization freezes the severity partition at that point. Later corrections leave that partition, published summaries, taper and round credit unchanged.
 
 Fields are explicit and non-null, including finding zero and an empty `expected_sha` for the first fix reference. Unknown fields and query parameters are rejected. Disposition is `accepted`, `rejected` or `deferred`; [finding routes](review-routes.md) separately create a routed disposition with receiving authority. Replacing an existing routed decision also requires its `expected_route_revision` guard. Reasons and proof notes are bounded to 2048 UTF-8 bytes and follow the ledger's safe-text rules. Commit references are lowercase 40-character SHAs. For a first fix, `expected_sha` is `""` and `fix_sha` names the new fix commit. For a correction, `expected_sha` equals the finding's currently recorded `fix_sha`, while `fix_sha` names its replacement. `expected_sha` is not the current PR head or original reviewed SHA. It guards the current effective fix reference; it does not cause a provider lookup or independently verify that a commit proves the finding fixed.
 
@@ -125,7 +129,7 @@ Replace the uppercase placeholders with returned identities and the pushed fix c
 
 MCP exposes the read-only `review_policy_assess` tool with `evidence_id`, plus `review_evidence_read`, `review_adjudication_read`, `review_finding_decide`, `review_finding_fix` and `review_source_finalize`. Mutations require the corresponding fields above plus `evidence_id` and `idempotency_key`. Tool schemas describe the zero-based finding index and field bounds. The adapter validates arguments before opening credentials or making a request and retains one five-second command budget. Exact repeats have the same keyed effect; neither adapter retries automatically or selects another project.
 
-These tools record local review evidence. Project instructions and the optional [agent workflow](agent-workflow.md) decide when workers should review, update jobs or hand off.
+These tools record local review evidence. Project instructions and the optional [agent workflow](../../SKILL.md) decide when workers should review, update jobs or hand off.
 
 ## Validation boundary
 

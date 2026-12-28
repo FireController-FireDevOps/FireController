@@ -4,7 +4,7 @@
 
 ## Implementation status
 
-The [local CLI foundation](development.md) implements version output, explicit profile selection and local context inspection. The [local API](local-api.md) implements service authentication and instance inspection, scoped projects/workers, basic jobs and durable messages. The typed client and CLI verify the expected instance, authenticate scoped reads and explicit-key job/message mutations, and reject instance replacement on subsequent requests. The [stdio MCP adapter](mcp.md) exposes bound reads and explicit-key job/message mutations through the same typed client. The [incoming-message feed](message-events.md) provides scoped snapshot/replay and bounded waits through CLI/MCP, plus HTTP SSE. Local [profile creation and POSIX bound launchers](onboarding.md#private-agent-setup-commands) are implemented; the [quiet CLI/MCP wait](message-wait.md) now owns a persistent connection for one bounded call. The temporary legacy bootstrap is documented separately in [delivery](delivery.md). [Worker contact](worker-presence.md) adds automatic connection attribution without routine flags or model-facing heartbeat output. The actual CLI wait proof below bounds established host behavior; native MCP concurrency and idle wakeup in an installed host remain unproved.
+The [local CLI](#local-operation-help) implements version output, explicit profile selection and local context inspection. The [local API](local-api.md) implements service authentication and instance inspection, scoped projects/workers, basic jobs and durable messages. The typed client and CLI verify the expected instance, authenticate scoped reads and explicit-key job/message mutations, and reject instance replacement on subsequent requests. The [stdio MCP adapter](mcp.md) exposes bound reads and explicit-key job/message mutations through the same typed client. The [incoming-message feed](message-events.md) provides scoped snapshot/replay and bounded waits through CLI/MCP, plus HTTP SSE. Local [profile creation and POSIX bound launchers](onboarding.md#private-agent-setup-commands) are implemented; the [quiet CLI/MCP wait](message-wait.md) now owns a persistent connection for one bounded call. The temporary legacy bootstrap is documented separately in [delivery](delivery.md). [Worker contact](worker-presence.md) adds automatic connection attribution without routine flags or model-facing heartbeat output. The actual CLI wait proof below bounds established host behavior; native MCP concurrency and idle wakeup in an installed host remain unproved.
 
 ## Profiles and identity
 
@@ -73,7 +73,7 @@ When completion unblocks ongoing parent work, use a verified host completion cal
 
 The [coordination guidance](../../../firecontroller-use/references/coordination.md) explains independent background calls and cursor continuation when a host buffers shared execution-cell state. This host behavior does not change the service's signed-cursor replay contract.
 
-[Concurrent bounded review waits](https://github.com/FireController-FireDevOps/FireController/blob/4fb315dadf611aa0bcef714ee48a5a7fb6b9297b/internal/mcpadapter/concurrent_review_wait_test.go) and [incoming-message SSE waits](https://github.com/FireController-FireDevOps/FireController/blob/4fb315dadf611aa0bcef714ee48a5a7fb6b9297b/internal/mcpadapter/concurrent_message_wait_test.go) use their own HTTP transports; the adapter does not hold unrelated tool calls behind those waits. The same-session SSE fixture keeps an actual server subscription pending while unrelated native message and job mutations plus explicit same-key replays finish, then joins the cancelled subscription. Host scheduling and result delivery remain separate. A yielded or “still running” tool cell is not a service receipt or evidence that a mutation is blocked; a host may collect several calls together and defer a quick result behind another pending call. Collect the original result or handle rather than resending a mutation because its cell yielded. After a genuinely unknown write outcome, retain the exact request, key and binding under the recovery rules below.
+[Concurrent bounded review waits](https://github.com/FireController-FireDevOps/FireController/blob/57be2694c087122c38e0d116543ad55dd02f3300/internal/mcpadapter/concurrent_review_wait_test.go) and [incoming-message SSE waits](https://github.com/FireController-FireDevOps/FireController/blob/57be2694c087122c38e0d116543ad55dd02f3300/internal/mcpadapter/concurrent_message_wait_test.go) use their own HTTP transports; the adapter does not hold unrelated tool calls behind those waits. The same-session SSE fixture keeps an actual server subscription pending while unrelated native message and job mutations plus explicit same-key replays finish, then joins the cancelled subscription. Host scheduling and result delivery remain separate. A yielded or “still running” tool cell is not a service receipt or evidence that a mutation is blocked; a host may collect several calls together and defer a quick result behind another pending call. Collect the original result or handle rather than resending a mutation because its cell yielded. After a genuinely unknown write outcome, retain the exact request, key and binding under the recovery rules below.
 
 Message and result waits accept up to 900 seconds. MCP caps the quiet interval at 90 seconds, or 70 for `actions_run_read`. A longer request carries `wait_capped` on success with the requested seconds and the tool's ceiling in `applied_seconds`. An earlier caller deadline can shorten the forwarded wait further. Repeat with the returned cursor or `observation_key`, or run a longer CLI wait in a background shell. On 26 December 2026 a quiet request through the Codex connector failed after 120 seconds with MCP error `-32603`. Remote calls share one [110-second deadline](remote-mcp.md#local-transport-limits). After setup the adapter keeps 5 seconds for the response (25 for Actions) and shortens the quiet interval if necessary. A failed access check still returns an error. Configure the MCP host timeout to at least 120 seconds. The adapter also sends progress every 30 seconds when the call carries a progress token, which keeps direct Streamable HTTP and stdio connections open; a claude.ai connector does not pass that progress through. CLI inbox waits default to 300 seconds. Expiry returns the documented timeout or retained pending result, and the persistent service subscription produces no model-facing keepalive output. Host response delivery and idle-chat wakeup remain separate capabilities.
 
@@ -99,7 +99,7 @@ If a review-operation or CI wait cannot recover, CLI/MCP diagnostics retain the 
 
 Reconnect verifies the expected instance and authenticated project/worker binding before operations resume. Valid cursors continue replay; expired retention produces the explicit snapshot/resubscribe behavior owned by [architecture](architecture.md). Reconnect or a job read does not automatically resume a paused job.
 
-The client imposes no end-of-work checklist or progress-update cadence. The separate [suggested agent workflow](agent-workflow.md) is optional guidance for projects and the [onboarding skill](../../../firecontroller-onboard/SKILL.md).
+The client imposes no end-of-work checklist or progress-update cadence. The [everyday skill](../../../firecontroller-use/SKILL.md) is optional guidance for projects and the [onboarding skill](../../../firecontroller-onboard/SKILL.md).
 
 ## CLI behavior
 
@@ -128,6 +128,131 @@ Fast work returns its useful result directly. Variable-duration commands use a s
 Use `reviews actions-liveness --age-hours 24 --limit 10` or MCP `actions_liveness_read` only for an explicit bounded read of the bound project's configured repository. This is a provider read, not an ordinary stored view or a recurring watchdog. It uses existing source workers, refuses unavailable/busy admission and never automatically retries. The [provider observation contract](provider-observations.md#explicit-actions-diagnostic-read) defines byte/count limits, omitted rows and current authorization checks. `capacity: unknown` and non-atomic bucket completeness are deliberate: an aged run is not a dead run, and neither a result nor an empty scan permits cancellation, recovery or a passing CI claim.
 
 For one selected run, use `reviews actions-run --run N --attempt N` or MCP `actions_run_read`; the current expected attempt is mandatory and cannot silently advance. To hear when it ends, add `--wait-seconds N` (MCP `wait_seconds`) instead of rereading. This shares the same one-shot admission, not an independent scan loop. The [selected-run contract](provider-observations.md#exact-selected-run-job-diagnostic) defines exact identities, bounded complete counts and omissions. Observed job state is not a heartbeat, capacity verdict or permission to recover the run.
+
+## Local operation help
+
+Use `fc help` for groups and `fc COMMAND OPERATION --help` for arguments. Help and version work without loading a profile. `fc context` reads the local binding. Use `fc doctor` to verify it with the server. A command appearing in help does not grant permission to run it.
+
+The managed client refresh installs `fctl` on the user PATH so shells that provide an `fc` builtin can invoke the FireController executable directly. Use the same profile selection and arguments with either executable name. See [client updates](client-updates.md).
+
+Text-file alternatives preserve exact UTF-8 content: `inbox send --body-file PATH`, `jobs create --brief-file PATH`, and `jobs update` with `--brief-file`, `--progress-file`, `--next-file` or `--blocker-file`. Each conflicts with its matching inline option. Inputs must be regular private files (no symlinks; owner-private permissions on POSIX), bounded by the matching field's byte limit: message 16 KiB, brief 32 KiB, progress/next 8 KiB, blocker 4 KiB. Progress also retains its combined limit. Empty files clear optional text where permitted; message bodies must remain nonblank. Exact bytes form the ordinary request: retain the file contents, binding and original key after an uncertain mutation. An edited file is a changed request, not a safe retry. An oversized regular file reports its flag, observed byte size and limit before profile or network access, without exposing its path or contents. Unsafe POSIX permissions produce an explicit flag-specific diagnostic with `0600` guidance before profile or network access. Correct permissions without changing the contents or original key; the CLI never changes file permissions itself.
+
+## Recovering review operations
+
+Use `fc reviews operations` to find pending local operations when their receipt IDs are unavailable. Optional `--pr`, `--channel`, `--limit` and `--cursor` select one explicit page; `--all` includes terminal history. This is a provider-free read, with no automatic continuation or review request. See [operation discovery](review-operations.md) for exact filters and cursor behavior. For a quiet inbox subscription, see [message waits](message-wait.md).
+
+## Private profile file
+
+Use the local [profile setup commands](onboarding.md#private-agent-setup-commands) to create a private configuration and optional POSIX bound launcher. Setup returns the configured identity with `verified: false`; `doctor` performs the separate authenticated check. Creation requires explicit profile selectors, preserves existing files, and never provisions or reads credentials.
+
+The default file is `firecontroller/profiles.json` under the OS user configuration directory. Linux honors an absolute `XDG_CONFIG_HOME`, otherwise `$HOME/.config`. Windows uses `APPDATA`; macOS uses `$HOME/Library/Application Support`. An unavailable or relative default directory fails rather than selecting a file from the working directory. An explicit `--profiles-file PATH` overrides the file location. CLI and MCP use one shared resolver. Windows prefers the exact `APPDATA` spelling and selects a stable case variant only when it is absent; neither interface depends on map iteration order. The shared resolver table passed on Linux and in a native Windows Go test executable; this is focused path-selection proof, not a new claim about Windows filesystem isolation.
+
+Store this file outside the tracked checkout with permissions suitable for private configuration:
+
+```json
+{
+  "version": 1,
+  "profiles": {
+    "project-builder": {
+      "server_url": "http://127.0.0.1:8080",
+      "instance_id": "instance-local",
+      "project_id": "project-example",
+      "worker_id": "builder",
+      "credential_file": "credentials/builder.token"
+    }
+  }
+}
+```
+
+The configuration must be a regular file containing valid UTF-8 and strict JSON with known, exactly cased fields and unique keys, at most 1 MiB. The CLI checks file kind before opening and again before reading; FIFO, device, and directory inputs fail with `profiles_not_regular`. Malformed UTF-8 bytes and unpaired Unicode surrogate escapes fail with `profiles_invalid_encoding` before JSON decoding can repair identity text. Valid surrogate pairs, Unicode literals (including U+FFFD), and escaped-backslash literal text remain valid. All configured profiles currently require valid nonempty identity fields and a credential-file reference. Remote URLs require HTTPS; HTTP is restricted to literal loopback addresses or `localhost`. URLs cannot contain embedded credentials, queries, or fragments. The local `context` command validates the credential reference as required text and never resolves or opens it. Service commands resolve a relative reference against the profile file directory and load a bounded owner-private regular credential file; they never evaluate shell or environment expressions.
+
+```sh
+fc --profiles-file /private/profiles.json --profile project-builder context
+```
+
+An explicit profile overrides the per-process `FC_PROFILE` default. There is no persisted active profile. The response contains only `profile`, `server_url`, `instance_id`, `project_id`, and `worker_id`; these are local configuration, not verified server facts. Success uses compact JSON on stdout. Failures use a stable code, message, and next action as JSON on stderr with clean stdout. Exit codes are 0 for success, 2 for arguments or invalid operation options, 3 for local configuration/credential/output failures, 4 for instance mismatch or conflicts, 5 for connection/service failure or the service deadline, and 6 for explicit caller/signal cancellation. Mutation recovery uses the caller's explicit idempotency key.
+
+## Read-only agent commands
+
+Supply `FC_PROFILE` through the agent host's process environment or select `--profile` explicitly. Profiles remain private, per-process bindings; selecting one never changes another agent's identity. Relative credential paths resolve against the profile file, independent of the command working directory.
+
+Read the complete job before resuming it. `jobs history` lists private revisions oldest first. Use `jobs revision` for an exact revision, `jobs log` for [events](job-history.md) newest first and `jobs progress-history` for progress alone. A job read includes pending notes attached to that job. Use `notes list` separately for worker reminders.
+
+A review queue or pull read shows stored state. Read `reviews attempts` for the original producer, `reviews runs` for summaries and `reviews run` for the full findings and fixes. Keep the snapshot when paging. For [prepared imports](review-import.md#selected-sources-and-destination), preview the exact source first and retain its digest and apply key.
+
+A list or status preview can omit instructions. Use [checklist revisions](job-progress.md) for checklist edits. A full inbox read can mark a report seen under the [report read rule](local-api.md#durable-messages). List and wait operations leave reports alone.
+
+Project management also supports [prepared review import](review-import.md#selected-sources-and-destination) through `fc reviews import-preview --file ABSOLUTE_PATH` and `fc reviews import-apply --file ABSOLUTE_PATH --preview SHA256 --key KEY`. Preview is provider-free and read-only; apply uses the existing guarded observation receipt. Select a profile with the owning contract's project-management or instance-administration authority; ordinary project read/write permission is insufficient.
+
+Review queue/run lists accept `--limit` and `--cursor`; omitted limits select five entries. Review selectors validate before credentials or HTTP, and reads perform no provider refresh or review execution. Source timestamps and completeness remain observations, not readiness.
+
+List/history/thread reads accept `--limit` and `--cursor`; jobs accept `--status`, and `jobs list` also accepts `--worker`. The list-only `--status open` filter selects active, blocked and parked jobs in priority order across pages; see [job read filters](local-api.md#basic-jobs). MCP `jobs_list` and `jobs_assigned` support the same filter, while job mutations accept only stored statuses. Assigned jobs are a compact assignment list, without primary-job or full current-job context claims. A full inbox read can mark a report seen. Job status and configuration require explicit mutations. Unknown flags, repeated options and unsupported commands fail before credential loading or network work.
+
+Service reads share one five-second command budget across the initial authenticated instance check and the requested read. Each scoped request carries the expected instance and bound worker; the server rejects a replacement instance before exposing data. The reusable typed client rejects redirects, invalid Unicode/duplicate or incomplete JSON, contradictory pagination and oversized responses. Explicit detail/history limits are larger than compact lists; errors have a separate small budget and preserve safe codes, current revision and request identity without dumping raw responses.
+
+Profile/credential errors and local command results remain separate from service authentication errors. Linux ordinary private-file controls do not establish hostile same-user filesystem isolation. Native Windows CLI/profile and MCP stdio smoke passed. Fifteen additional native Windows service-backed groups passed for doctor, scoped job/message reads and mutations, original-key replay, recipient seen/ack, MCP reads and job-create/replay, and service restart retaining instance identity and receipts. Platform access-control strength and real host asynchronous delivery remain unproven; the packaged smoke guide records newer native macOS workload proof.
+
+Native execution reads and explicit-key requests are described in [review execution](review-execution.md#bound-execution-tools). Native CLI/hosted evidence reads and guarded decision/fix/finalization commands are described in [review evidence controls](review-controls.md#bound-cli-and-mcp). They operate on native evidence IDs, independently of imported browser run IDs.
+
+## Small editorial changes
+
+Use `fc map update ENTRY_ID --expect-revision N --file /private/changes.json --key KEY` to submit only changed editable Project fields. Omitted fields remain unchanged; see [Project authoring](project-map.md#authoring-without-duplicate-progress).
+
+Administrator `fc publication prepare --file /private/changes.json --output /private/prepared-publication.json` preserves existing approved content while selecting explicit linked revisions. It returns the prepared path and preview hash for the existing apply command, without publishing. See [compact publication preparation](public-site.md#compact-linked-publication-preparation). The file holds the exact full request so uncertain apply recovery never reconstructs it from changed state.
+
+## Explicit agent mutations
+
+Notes default to a reminder for the bound worker. Resolving a note requires only the changed fields. Pausing or resuming a worker uses the pause revision, independent of job revisions. Job summaries have [their own revision](job-summaries.md) and stay private until published. Checklist replacement needs both the job and checklist revisions.
+
+[Primary-job replacement](worker-focus.md#agent-surfaces-and-proof) uses `jobs primary-set JOB_ID` or `jobs primary-clear`, with the independent focus `--expect-revision` and explicit `--key`. The target worker comes from the profile. It never changes job status or selects a primary automatically.
+
+Quick local mutations use the same private profile and one five-second command budget. They send one request and return a compact completed resource/revision result; they do not reread full history. Such a result is not a pending-operation receipt. Variable-duration [review execution](review-execution.md#collecting-review-results), [source refresh](review-source.md) and explicit [public review checkpoints](review-publication.md) wait briefly for a useful result, with an operation receipt as fallback and an explicit wait override. Each invocation requires an explicit `--key` of at most 128 printable ASCII bytes without surrounding whitespace. Use a distinct key for each intended action and preserve it with the exact normalized request and binding for recovery. No command silently generates a replacement key or retries after a transport failure.
+
+The parser rejects incomplete, repeated, oversized and malformed arguments before opening profiles or credentials or contacting the service. Brief and body text remain exact UTF-8; selected title/assignment normalization follows the API. Omitted edit fields stay unchanged. Guarded edits return the current revision on conflict. A retained key replays the original receipt after current authorization; it never overwrites a newer revision.
+
+A disconnected, timed-out or canceled write can already have committed. Such diagnostics include `outcome_unknown: true` and instruct the caller to recover with the same key, request and instance/worker binding. Invalid receipts and failures writing a successful receipt to stdout also preserve that uncertainty. Pre-dispatch cancellation and validated request refusals do not claim an uncertain commit. Never turn an unknown outcome into a new action by creating another key. The server remains the authority for receipt replay and access.
+
+The client does not keep a retry journal. Callers retain the key, request and originating binding; changing a profile or rebinding to a restored instance is not recovery of that pending action.
+
+Project writers use `reviews queue-add`, `reviews queue-move`, `reviews queue-remove`, `reviews queue-restore`, and `reviews queue-reorder` for [routine queue changes](review-execution.md#routine-queue-changes). These commands require the configuration revision and an explicit key. The execution queue and Delivery update in one transaction without provider calls.
+
+Ordinary explicit PR work follows [merged/closed inbox notices](review-notifications.md) for the acting worker automatically. Optional `reviews follow PR` and `reviews unfollow PR` take `--expect-revision N --key KEY` after reading `reviews following PR`; an explicit unfollow survives later work. These controls do not enroll or assign a PR or request provider work.
+
+Project-writer [selected queue edits](review-workspace.md#selected-queue-edits) use `reviews queue-edit --file /private/queue-edit.json --key KEY`. They change only selected PR metadata and visibility, preserving omitted work and review history. They keep the same explicit-key recovery and ordinary command budget; they do not request reviews or provider refreshes.
+
+The [project-map agent commands](project-map.md#agent-commands) add explicit compact map reads, full guarded editorial replacements and independent job/workstream references. Ordinary job/context reads do not expand map content.
+
+## Incoming message replay
+
+`fc inbox sent` rediscovers this bound sender’s outgoing handoffs and recipient handling state; its filters/order match inbox list and its cursors remain distinct. `fc inbox delivery MESSAGE_ID` reads only the selected current recipient receipt. MCP equivalents are `outbox_list` and `inbox_delivery_read`. Both are read-only and never change identity or acknowledge for the recipient.
+
+`fc inbox snapshot` and `fc inbox events` expose the scoped [message-event API](message-events.md). Snapshot includes a compact inbox page and its same-transaction event cursor. Agent `inbox list` and `inbox snapshot` default to unacknowledged messages. `--unacknowledged` remains an explicit spelling of that default; `--all` includes handled history and conflicts with `--unread`/`--unacknowledged`. Preserve the same selection on continuation; history cursors cannot substitute for pending cursors. Raw HTTP and typed-client filter semantics remain explicit and unchanged. Events replays one page or waits up to four seconds for a relevant change, within the normal five-second command budget. See the [message lifecycle](local-api.md#durable-messages) for full reads, receipt transitions and bulk actions. The explicit [quiet wait](message-wait.md), `fc inbox wait --cursor CURSOR`, consumes the persistent stream and returns the first new incoming-message event page or a bounded timeout; its default wait is 25 seconds, with no intermediate heartbeat output.
+
+## Public website administration
+
+The profile-bound `fc publication read`, `preview`, `apply` and `unpublish` commands configure opt-in anonymous project content under a project-management or instance-administrator profile. The [public website contract](public-site.md#agent-setup-commands) owns the input format, preview hash, exact retry and private/public field boundary. Routine worker commands do not load publication manifests or expose private records to the public site.
+
+## Per-PR review round controls
+
+The [round-control guide](review-round-controls.md#bound-commands-and-api) owns administrator `fc reviews rounds read|grant|close|taper`, additional minimum/maximum/exact semantics, MCP arguments and exact-key recovery. Mutations use `--expect-revision` (`--expected-revision` remains a compatible alias; do not combine them) and an explicit original `--key`. These are compact local operations; granting, closing or changing taper does not itself start or cancel provider work.
+
+## Start the next review
+
+The bound command selects one channel’s earliest unfinished target through the service. An expected PR is optional and asserts the selection. Each call authorizes at most one review, using an explicit key; ordinary inspection reads stay provider-free. The [round-control contract](review-round-controls.md#one-explicit-next-review-run) owns selection, waiting, replay and recovery.
+
+```sh
+fc reviews start --channel cli --key next-cli-review
+fc reviews start --channel hosted --expect-pr 42 --key hosted-42 --wait-seconds 900
+fc reviews run-read --selection-id review_selection_0123456789abcdef0123456789abcdef
+```
+
+`start` defaults to a two-second wait, returning a useful terminal result when available or the original compact selection receipt when work remains pending. `run-read` defaults to no wait. Immediate return uses `--wait-seconds 0`. Preserve the original key and arguments after uncertain output; another key authorizes another selection. Historical `reviews run RUN_ID` remains a separate retained-history read.
+
+## Compact review and job reads
+
+`jobs status JOB_ID` returns current status/revision/assignment, bounded progress/next/blocker previews with truncation flags, and evidence count. Full job reads remain the resume contract. `reviews queue --active` selects only open PRs before paging, using a snapshot-bound compact scalar response; the default queue and history remain available. Agent `reviews runs PR` output preserves each run’s own dates and continuation without unrelated workspace-origin timestamps.
+
+`reviews operation OPERATION_ID [--wait-seconds N]` returns compact retained stage, cause, next action and original evidence handle when available. Use `--diagnostics` for the complete original operation. The wait uses completion notifications and does not restart provider work. `reviews decide-batch EVIDENCE_ID --file PRIVATE --key KEY` and `reviews fix-batch EVIDENCE_ID --file PRIVATE --key KEY` apply explicit same-evidence items atomically; see [review controls](review-controls.md#atomic-selected-finding-batches). Matching local `--help` gives the request shape before loading credentials.
 
 ## Proof records
 

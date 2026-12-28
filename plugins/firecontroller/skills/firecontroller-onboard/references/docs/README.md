@@ -1,109 +1,122 @@
-# Design and Delivery
+# Design and delivery
 
-**In short:** this is the index of FireController's design and feature documents. For a quick start, read the [README](https://github.com/FireController-FireDevOps/FireController/blob/4fb315dadf611aa0bcef714ee48a5a7fb6b9297b/README.md), the [onboarding guide](onboarding.md) and the [browser guide](browser-guide.md) first. The rest of this page is the detailed reference.
+Start with the [project overview](https://github.com/FireController-FireDevOps/FireController/blob/57be2694c087122c38e0d116543ad55dd02f3300/README.md). For the user’s decisions, see the [behaviour register](behaviour-register.md).
 
-## Implementation status
+## Start here
 
-The service implements project-scoped jobs, durable messages and native CLI/hosted review orchestration, with profile-bound CLI and MCP clients. The embedded browser provides jobs, workers, conversations and review inspection; see the [local API](local-api.md), [browser guide](browser-guide.md) and [execution contract](review-execution.md) for exact boundaries. The [delivery plan](delivery.md) records proof and unfinished work. This project now uses the native service for development coordination and reviews; the former website remains a frozen visual reference. Actual own-project CLI/Hosted completion, finalization, browser publication and same-attempt recovery are recorded at the execution owner; the selected installation and bounded qualification are recorded in the delivery plan. GUI feedback continues through ordinary iteration rather than a completion gate.
+- [Product scope](product.md) — What the service does.
+- [Onboarding](onboarding.md) and the [onboarding skill](../../SKILL.md) — Set up a project.
+- [Ways of working](work-styles.md) — Choose how people and agents work together.
+- [Shared project experience](shared-project-experience.md) — Use one address for public and private views.
+- [Browser guide](browser-guide.md) — Find your way around the website.
+- [Development](development.md) — Build, test and work on a stack.
+- [Behaviour register](behaviour-register.md) — Look up the user’s decisions and the tests that protect them.
+- [Design decisions](decisions.md) — Find the reasons behind technical choices.
+- [Architecture](architecture.md) — Trace service boundaries, storage and access.
+- [Delivery plan](delivery.md) — Check what has shipped and what remains.
 
-## Documents
+## Workers and agents
 
-- [Shared project experience](shared-project-experience.md): friendly addresses, one public/private entry point, linked approved summaries and text-first agent onboarding.
-- [Job summaries](job-summaries.md): optional audience-facing prose with independent revision/history and explicit publication selection.
-- [Everyday-use skill](../../../firecontroller-use/SKILL.md): existing worker connections, context recovery and handoffs.
-- [Review skill](../../../firecontroller-reviews/SKILL.md): existing review-tool mechanics, loaded separately from ordinary coordination.
-- [Review health check skill](../../../firecontroller-review-health-check/SKILL.md): coordinator-only check of whether a PR's review rounds are still finding real issues and what root-cause fixes would stop repeats.
+- [Everyday-use skill](../../../firecontroller-use/SKILL.md) — Work with jobs, messages and handoffs.
+- [Skills plugin](plugin.md) — Install and update the skills.
+- [Agent and client contract](agent-client.md) — Use profiles, commands, subscriptions and retries.
+- [AI usability](ai-usability.md) — Keep agent reads and updates small.
+- [Local MCP tools](mcp.md) — Connect a local client.
+- [Remote MCP](remote-mcp.md) — Connect a remote client.
+- [Local API](local-api.md) — Look up HTTP routes.
+- [Permission reference](permissions.md) — Check who can do what.
+- [Project management](local-api.md) and [actors](architecture.md#projects-and-actors) — Grant project access and manage credentials.
+- [Project roles](project-roles.md) — Assign responsibilities to workers.
+- [Worker role brief](worker-role.md) — Set standing instructions.
+- [Worker contact](worker-presence.md) — See when a worker last used FireController.
+- [Worker primary job](worker-focus.md) — Choose which job to resume.
+- [Worker pause state](worker-pause.md) — Pause and resume a worker.
+- [Worker wake-ups](worker-wake.md) — Connect chats and receive notifications.
+- [Worker retirement](worker-retirement.md) — Retire a worker and hand over messages.
+- [Project lifecycle](project-lifecycle.md) — Create, archive, restore or delete a project.
 
-- [Worker contact](worker-presence.md): authenticated agent calls and quiet waits, separate from job state and model progress.
+## Jobs and messages
 
-- [Delivery and Project website](browser-experience.md): default worker lanes and review queue, merge-head hero and flexible editorial project presentation.
+- [Job state](job-state.md) — Track progress and blockers.
+- [Job checklists](job-progress.md) — Plan steps and revise them safely.
+- [Job summaries](job-summaries.md) — Write and publish a summary.
+- [A job's history](job-history.md) — Read events in order.
+- [How a job finishes](job-finish.md) — Record a result or drop a job.
+- [Job questions](job-questions.md) — Ask a person and track the answer.
+- [Pictures and pages on a job](job-files.md) — Attach a picture or point to a page.
+- [Deferred notes](notes.md) — Keep reminders and sources.
+- [Quiet agent message wait](message-wait.md) — Wait for incoming messages.
+- [Incoming message events](message-events.md) — Resume a message stream.
+- [Project search](search.md) — Find past work and decisions.
 
-- [Legacy adoption](legacy-adoption.md): what earlier imports stored and marked, and selected review history, with explicit implementation gaps.
-- [Unfinished adoption obligations](adoption-obligations.md): native source-bound finding, route and unsettled-result holds, explicit resolution and minimum-only policy; source-owner export and installed cutover proof remain separate.
-- [Next reviews](next-reviews.md): bounded verified source frames, current local channel assessment and the lane positions the browser shows.
-- [Automatic GitHub observation](github-observation.md): service-owned PR/CI updates and pickup of Hosted reviews started directly on GitHub, independent of review requests.
-- [PR inbox notifications](review-notifications.md): durable review-ready and PR merge/close messages, automatic worker following and persistent opt-out.
-- [Per-PR review rounds](review-round-controls.md): retained round limits, taper, channel closure and independent queue scheduling for adoption.
-- [Review scheduling](review-scheduling.md): optional automatic Hosted/CLI requests and per-PR pauses over ordinary admission and execution.
-- [Public project website](public-site.md): shareable project showcase, publication selection and the public/private field boundary.
-- [Project presentation and metadata](project-presentation.md): selected appearance records, semantic theme validation and isolated live project updates.
-- [Operator settings](settings.md): every live project and instance setting, scoped overrides and guarded audit history. [Which settings can an operator change?](design/operations/settings.md) lists every setting, where it lives and why.
-- [Ways of working](work-styles.md): "How do you want to work?", the presets that fill in a project's settings, and the suggestion from its repository.
-- [Project map](project-map.md): revisioned workstreams, return points and explicit job references, with implementation status at the owner.
-- [Browser session renewal](browser-session-renewal.md): activity-based cookie renewal, scoped authority and lost-response recovery.
-- [Browser guide](browser-guide.md): embedded UI, connection privacy and build/proof limits.
-- [Demo website](demo.md): the real website on made-up data that never moves, with one example of every state, and how a view-only public copy is hosted.
-- [Browser coordination views](browser-coordination.md): explicit note/history and worker pause/focus views over the existing read contracts.
-- [Development](development.md): implemented profile-bound CLI reads/mutations, build/check commands, and current proof limits.
-- [Database retention](database-retention.md): archived history windows, receipt expiry, bounded local maintenance and dry-run qualification.
-- [Review replay](review-replay.md): real recorded CodeRabbit exchanges run through every new build, in CI and before each deploy.
-- [Managed backups](backups.md): verified local bundles, managed scheduling/retention and inactive restore, with activation limits.
-- [Offsite backups](offsite-backups.md): optional rclone transfer, independent retention, private connection setup and verified recovery.
-- [Alerts and who gets them](alerts.md): every alert and notice, its lane, who receives it and why, and the rules for routing a new one.
-- [Rebuilding after a lost server](rebuild-lost-server.md): what to keep away from the server, the steps from backup to running service, and how long they took in practice.
-- [Restoring an old backup](restore-old-backup.md): find and build the release that wrote it, restore, then move it forward.
-- [Instance health](instance-health.md): detected instance problems, operator inbox notices, critical phone pushes and the weekly restore proof.
-- [Computer health](computer-health.md): memory and disk readings from the computers that run agents, and what FireController does when one gets short.
-- [Provider resumption](provider-resumption.md): explicit operator reconciliation, retained-work abandonment and release after restore; implementation and proof status are recorded at that owner.
-- [Build publication and deployment](releases.md): tested GHCR images, native client bundles and explicit rollout limits.
-- [Client updates](client-updates.md): how each machine's `fc`, `fcmcp` and `fc-wake` follow the release the service carries.
-- [Skills plugin](plugin.md): install the FireController skills in Claude Code and Codex and keep them matched to the server.
-- [Container runtime](container-runtime.md): Linux/amd64 image, Git HTTPS dependencies, private volumes and optional operator review capabilities.
-- [Hosting and HTTPS](hosting.md): local/remote deployment, infrastructure-owned certificates, persistence and executed hosted proof.
-- [Quiet agent message wait](message-wait.md): selected bounded CLI/MCP subscription behavior, output and host proof limits.
-- [Incoming message events](message-events.md): scoped inbox snapshots, replay and bounded waits.
-- [Local MCP tools](mcp.md): bound read/write stdio tools and protocol/host proof limits.
-- [Remote MCP](remote-mcp.md): opt-in Streamable HTTP, worker-bound credentials, and Claude.ai qualification.
-- [Project management](local-api.md): explicit project-scoped management grants, bound credential administration and supported operation discovery; [architecture](architecture.md#projects-and-actors) keeps instance administration separate.
-- [Local API](local-api.md): implemented coordination endpoints, bootstrap and limits.
-- [Project search](search.md): words in jobs, notes and review findings for the website, agents and CLI, and the disposable index behind it.
-- [Page pictures](page-pictures.md): lets agents see the live pages they can already read; off by default.
-- [Messages from a page](page-questions.md): messaging a job's agent from its page, or the coordinator from a PR page, with the replies in the person's inbox.
-- [Pictures and pages on a job](job-files.md): what an agent can show people on a job or with a question, who can open it, its limits and clean-up.
-- [Job questions](job-questions.md): questions agents ask the user on a job, the user's inbox, and how users differ from workers.
-- [How a job finishes](job-finish.md): "Done when", the result, and the optional check by another worker.
-- [A job's history](job-history.md): everything that happened on a job, newest first, in one list.
-- [Permission reference](permissions.md): generated authorization requirements for classified HTTP routes and MCP tools.
-- [Retained review history](review-history-growth.md): lifetime growth, original producers, immutable versions and bounded transfer/read requirements.
-- [Project review activity](review-activity.md): one provider-free read of hourly Hosted/CLI totals, ended-attempt diagnostics and retained-history coverage.
-- [Native review workspace](review-workspace.md): stored queue, PR/run history, findings, fix proof and explicit project-management observations.
-- [Public review checkpoints](review-publication.md): automatically queued finalized source summaries, durable posting intent and recovery without blind reposting.
-- [Observed review readiness](review-readiness.md): explicit thread/merge-state collection and provider-free combined assessment.
-- [Required CI observations](review-ci.md): explicit collection, current workflow identity and compact stored assessment.
-- [Provider observations](provider-observations.md): bounded raw reads, parent/history lookup and Hosted format decoding, separate from native persistence.
-- [Waiting for CI](ci-wait.md): quiet multi-PR waits for pinned comparisons, final-branch gates and shared webhook observation.
-- [Subagent reviews](subagent-reviews.md): normal worker recording, guarded findings/fix updates and shared review history without provider execution.
-- [Native review evidence controls](review-controls.md): explicit retained capture reads, guarded finding decisions, fix references and source finalization.
-- [Same-project finding routes](review-routes.md): immutable source counts, receiving decisions/fix proof, guarded rerouting and incoming-policy holds.
-- [Ended review settlement](hosted-settlement.md): guarded project-writer recovery after verified external termination or explicit Hosted abandonment, preserving evidence and preventing automatic reposts.
-- [Operation discovery](review-operations.md): bounded provider-free recovery of pending operations and lost receipts.
-- [Native review execution](review-execution.md): durable operations, provider adapters, isolated workspaces and the remaining dispatch/cutover boundary.
-- [Source preparation retries](source-preparation-retry-design.md): bounded retained rate-limit waits, shared credential throttling and backup/helper compatibility.
-- [Source refresh and observed policy](review-source.md): explicit background source reads, retained observations and provider-free policy assessment.
-- [Job state](job-state.md): one current progress record, partial updates, default working-context reads and existing-data conversion.
-- [Job checklists](job-progress.md): optional ordered plans with guarded history.
-- [Project lifecycle](project-lifecycle.md): manager-run project registration, sharing existing logins and connectors, archive, restore and delete with a snapshot.
-- [Worker retirement](worker-retirement.md): guarded retirement, pending-message forwarding and retained history.
-- [Worker pause state](worker-pause.md): explicit coordination pause independent of job status, focus and execution.
-- [Worker wake-ups](worker-wake.md): where each worker's agent lives, and the local helper that wakes it.
-- [Project roles](project-roles.md): named responsibilities (coordinator, review-queue-owner, any slug) that each point at one worker; message a role or a job.
-- [Worker role brief](worker-role.md): one standing free-text 'who I am and how I work' per worker, loaded by doctor.
-- [Worker primary job](worker-focus.md): selected optional resume-focus contract, independent of concurrent jobs and status.
-- [Deferred notes](notes.md): scoped reminder/source records, compact reads and guarded history; the owning contract records validation status.
-- [Suggested agent workflow](agent-workflow.md): optional working practices for project instructions and a usage skill, separate from tool contracts.
-- [Product scope](product.md) defines the requirements.
-- [Architecture](architecture.md) owns service boundaries, project isolation, storage, and provider observation rules.
-- [Agent and client contract](agent-client.md) owns profiles, tool calls, subscriptions, cancellation and reconnect semantics.
-- [AI usability](ai-usability.md) owns output budgets, agent interaction patterns, and attention-cost proof.
-- [Prepared review import](review-import.md): scoped project-management preview/apply of complete exports or bounded additive mixed-producer batches, with explicit implementation and proof status.
-- [Onboarding](onboarding.md) owns AI-guided project setup and historical import; the bundled [onboarding skill](../../SKILL.md) guides the supported setup.
-- [Review orchestration](reviews.md) owns reusable review invariants and configurable policy.
-- [Acceptance and performance](acceptance.md) defines observable proof requirements.
-- [Inherited evidence](inherited-evidence.md) records source provenance and disposition of existing behavior and tests.
-- [Source-pass adjudication](source-review.md) records independent extraction coverage and the main worker's evidence-backed decisions.
-- [Design decisions](decisions.md) records the selected technical direction and remaining implementation selection work.
-- [Behaviour register](behaviour-register.md) lists behaviours the user decided, each pinned to a test; breaking one needs their OK.
-- [Delivery plan](delivery.md) records implementation sequence and actual validation status.
-- [Proof records](records) keep each contract's past executed proof, QA upgrades and validation narratives, linked from that contract's last section. They are history, not contract text.
+## Website and Project
+
+- [Delivery and Project website](browser-experience.md) — See delivery status and project direction.
+- [Browser coordination views](browser-coordination.md) — Work with jobs, inboxes and workers.
+- [Public project website](public-site.md) — Choose what visitors see.
+- [Project presentation and metadata](project-presentation.md) — Set the project name, colours and links.
+- [Project map](project-map.md) — Describe workstreams and milestones.
+- [Browser session renewal](browser-session-renewal.md) — Stay signed in.
+- [Demo website](demo.md) — Explore a site with sample data.
+- [Page pictures](page-pictures.md) — See a page as a read-only user.
+- [Messages from a page](page-questions.md) — Contact the worker responsible for a page.
+
+## Review queue and CI
+
+- [Review skill](../../../firecontroller-reviews/SKILL.md) — Review a PR and decide findings.
+- [Review health check skill](../../../firecontroller-review-health-check/SKILL.md) — Check whether more reviews are useful.
+- [Review orchestration](reviews.md) — Understand review rules.
+- [Native review workspace](review-workspace.md) — Manage the PR queue.
+- [Next reviews](next-reviews.md) — See what runs next.
+- [Review scheduling](review-scheduling.md) — Choose the next available review slot.
+- [Per-PR review rounds](review-round-controls.md) — Set review limits and stopping rules.
+- [PR inbox notifications](review-notifications.md) — Follow a PR.
+- [Automatic GitHub observation](github-observation.md) — Track branches and pull requests.
+- [Project review activity](review-activity.md) — Check hourly activity.
+- [Observed review readiness](review-readiness.md) — Read the latest readiness checks.
+- [Required CI observations](review-ci.md) — Identify required checks.
+- [Waiting for CI](ci-wait.md) — Wait for one head and base.
+- [Subagent reviews](subagent-reviews.md) — Record independent reviews.
+- [Native review evidence controls](review-controls.md) — Read findings and record decisions.
+- [Same-project finding routes](review-routes.md) — Send findings to another PR.
+- [Public review checkpoints](review-publication.md) — Publish review progress.
+
+## Review execution and history
+
+- [Native review execution](review-execution.md) — Follow a review from request to result.
+- [Operation discovery](review-operations.md) — Recover an operation without its ID.
+- [Ended review settlement](hosted-settlement.md) — Settle a review that ended outside FireController.
+- [Provider observations](provider-observations.md) — Interpret provider results.
+- [Source refresh and observed policy](review-source.md) — Refresh a PR and check its policy.
+- [Source preparation retries](source-preparation-retry-design.md) — Retry a failed source check.
+- [Retained review history](review-history-growth.md) — Read older rounds without loading the full history.
+- [Review replay](review-replay.md) — Check saved reviews against a new parser.
+- [Prepared review import](review-import.md) — Preview and import reviews.
+- [Legacy adoption](legacy-adoption.md) — Carry over earlier review rules.
+- [Unfinished adoption obligations](adoption-obligations.md) — Finish work left by an import.
+
+## Releases and operations
+
+- [Build publication and deployment](releases.md) — Publish builds and deploy a tested commit.
+- [Client updates](client-updates.md) — Keep installed tools current.
+- [Hosting and HTTPS](hosting.md) — Run the service and configure HTTPS.
+- [Container runtime](container-runtime.md) — Run the container.
+- [Operator settings](settings.md) and [operator choices](design/operations/settings.md) — Choose instance and project settings.
+- [Instance health](instance-health.md) — Diagnose service problems.
+- [Computer health](computer-health.md) — Check memory, disk and usage.
+- [Alerts and who gets them](alerts.md) — Route alerts.
+- [Database retention](database-retention.md) — Understand what the service keeps.
+- [Managed backups](backups.md) — Schedule copies and test restores.
+- [Offsite backups](offsite-backups.md) — Send copies to remote storage.
+- [Restoring an old backup](restore-old-backup.md) — Restore an earlier backup and upgrade it.
+- [Rebuilding after a lost server](rebuild-lost-server.md) — Recover from a lost server.
+- [Provider resumption](provider-resumption.md) — Resume provider work after a restore.
+
+## Evidence and checks
+
+- [Acceptance and performance](acceptance.md) — Check release requirements and performance.
+- [Inherited evidence](inherited-evidence.md) — Trace the original evidence.
+- [Source-pass adjudication](source-review.md) — Check coverage against the source.
+- [Proof records](records) — Read earlier test results.
 
 Public documentation must not contain live messages, private job briefs, credentials, installed user paths, or provider captures. Historical code references use the pinned public source snapshot.
