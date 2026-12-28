@@ -83,6 +83,7 @@
 
 - **Rule.** A picture or page on a job or question opens in the popup the Scheduling editors use, never over the whole screen: the dimmed page stays visible on every side. It closes with its Close button, Escape or a tap on the dimmed page. A picture opens as large as fits, and a tap on it or on the zoom button enlarges it for small text.
 - **Origin.** The user, 25 Dec 2026 (a full-screen viewer looked like being taken somewhere else).
+- **Comparing files.** Ben, 28 Dec 2026. [Move through each set](job-files.md#comparing-files) without closing the popup or losing the place in matching pictures. This lets people compare options directly.
 - **Pinned by.** The markup check in `job-questions.test.tsx` and the real-browser check `TestPackagedJobFilesBrowser`, at phone and computer size.
 
 ## B73 Every part of an inbox card is its own zone
