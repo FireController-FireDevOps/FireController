@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 	"io"
 	"mime"
 	"net"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
+	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
 
 const maxResponseBytes = 4 << 20

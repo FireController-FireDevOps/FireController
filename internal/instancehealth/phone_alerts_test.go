@@ -131,7 +131,7 @@ func TestAliveOnlyAfterAFullRoundAndAnAnsweringAddress(t *testing.T) {
 	}
 	ready.Store(http.StatusServiceUnavailable)
 	if m.reportAlive(t.Context()); pings.Load() != 1 || len(reported) != 1 {
-		t.Fatal("told the monitor while the public address was down", pings, reported)
+		t.Fatal("told the monitor while the public address was down", pings.Load(), reported)
 	}
 }
 
