@@ -39,7 +39,7 @@ func (c *Client) CommandWaits(ctx context.Context, host, after string) (CommandW
 		}
 		last = item.BlockerID
 	}
-	if page.Items == nil || page.NextAfter != "" && page.NextAfter != last {
+	if page.Items == nil || page.NextAfter != "" && (len(page.Items) == 0 || page.NextAfter != last) {
 		return CommandWaitPage{}, invalidResponse()
 	}
 	return page, nil
