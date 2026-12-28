@@ -47,6 +47,24 @@ func queuedDiagnosticLog(t *testing.T) diagnosticLog {
 	t.Helper()
 	d := make(diagnosticLog, 8)
 	installDiagnosticHandler(t, slog.NewJSONHandler(d, nil))
+	// These capture tests run serially. A prior best-effort production
+	// queue may still be full, so give this capture its own consumer and
+	// wait for all accepted records before restoring the previous sink.
+	previous := managedBackupDiagnostics
+	emitter := make(backupDiagnosticEmitter, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for deliver := range emitter {
+			deliver()
+		}
+	}()
+	managedBackupDiagnostics = emitter
+	t.Cleanup(func() {
+		managedBackupDiagnostics = previous
+		close(emitter)
+		<-done
+	})
 	return d
 }
 

@@ -11,8 +11,8 @@ User=firecontroller
 Group=firecontroller
 UMask=0077
 ExecStart=/usr/local/lib/firecontroller/fcd backup-push-batch --config /etc/firecontroller/batch.json
-# Three destinations with 15m individual limits, plus process shutdown margin.
-TimeoutStartSec=46m
+# Allow 15m for the optional phase lease, 3 x 15m for transfers and 1m to stop.
+TimeoutStartSec=61m
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

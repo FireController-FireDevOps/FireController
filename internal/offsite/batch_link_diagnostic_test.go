@@ -3,6 +3,7 @@ package offsite
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,6 +19,7 @@ func TestBatchArchiveLinkFailureReportsCrossFilesystemPlacement(t *testing.T) {
 		placement bool
 	}{
 		{"cross-filesystem", syscall.EXDEV, true},
+		{"Windows ERROR_NOT_SAME_DEVICE or Unix EEXIST", syscall.Errno(17), runtime.GOOS == "windows"},
 		{"other link error", syscall.EIO, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
