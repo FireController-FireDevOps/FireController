@@ -1,0 +1,169 @@
+import io
+import json
+import os
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+import server_kit
+
+FAKE_KUBECTL = '''#!%s
+import json, sys
+if "deployments," in " ".join(sys.argv):
+    print(json.dumps({"items": [
+        {"kind": "Secret", "type": "Opaque", "metadata": {"name": "keys"}},
+        {"kind": "Secret", "type": "kubernetes.io/tls", "metadata": {"name": "certificate"}},
+        {"kind": "Deployment", "spec": {"volumes": [{"hostPath": {"path": p}} for p in %r]}}]}))
+elif "certificates.cert-manager.io" in sys.argv:
+    print(json.dumps({"items": []}))
+else:
+    sys.exit("no such kind")
+'''
+
+
+class ServerKit(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.top = Path(temporary.name).resolve()
+        self.root, self.units, self.login = self.top / "root", self.top / "units", self.top / "login"
+        for path, body in {
+            self.root / "data/firecontroller.sqlite": "records",
+            self.root / "operator-hosted-v1/merge-gate.pem": "key",
+            self.root / "operator-offsite-v1/releases/abc/fcd": "program",
+            self.root / "operator-hosted-v1/big": "x" * (server_kit.MAX_FILE + 1),
+            self.units / "firecontroller-restore-proof.service": "unit",
+            self.units / "firecontroller-batch.service.d/60.conf": "drop-in",
+            self.units / "other.service": "not ours",
+            self.login / "auth.json": "login",
+            self.top / "instance": "instance_1",
+        }.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+        kubectl = self.top / "kubectl"
+        kubectl.write_text(FAKE_KUBECTL % (sys.executable, [str(self.root / "data"), str(self.root / "operator-hosted-v1"), str(self.login)]))
+        kubectl.chmod(0o700)
+        self.settings = {"data_root": str(self.root), "kubectl": [str(kubectl)], "namespace": "fc", "instance_file": str(self.top / "instance")}
+
+    def collect(self):
+        body = io.BytesIO()
+        server_kit.collect(self.settings, body, self.units, self.top / "host-settings")
+        path = self.top / "kit.tar.gz"
+        path.write_bytes(body.getvalue())
+        return path
+
+    def test_unmounted_host_settings_are_in_the_private_kit_once(self):
+        config = self.top / "host-settings"
+        config.mkdir()
+        batch = config / "offsite-batch.json"
+        batch.write_text('{"configs":["/example"]}')
+        self.settings["instance_file"] = str(batch)
+        other = config / "offsite-local.json"
+        other.write_text("{}")
+        path = self.collect()
+        with tarfile.open(path) as archive:
+            for item in (batch, other):
+                name = "files" + str(item)
+                self.assertEqual(archive.getnames().count(name), 1)
+                self.assertEqual(archive.extractfile(name).read(), item.read_bytes())
+
+    def test_linked_host_settings_are_reported_without_following_the_link(self):
+        outside = self.top / "elsewhere"
+        outside.mkdir()
+        (outside / "unrelated").write_text("outside host settings")
+        config = self.top / "host-settings"
+        config.symlink_to(outside, target_is_directory=True)
+        path = self.collect()
+        self.assertIn(str(config), "\n".join(server_kit.read_kit(path)["skipped"]))
+        with tarfile.open(path) as archive:
+            self.assertFalse(any(n.endswith("/unrelated") for n in archive.getnames()))
+
+    def test_saves_the_set_up_and_names_what_it_leaves_out(self):
+        path = self.collect()
+        kit = server_kit.read_kit(path)
+        self.assertEqual({Path(p).name for p in kit["saved"]}, {"merge-gate.pem", "firecontroller-restore-proof.service", "60.conf", "auth.json", "instance"})
+        skipped = "\n".join(kit["skipped"])
+        for expected in ("releases: folder skipped", "big: 1 MB file skipped", "clusterissuers.cert-manager.io: not on this server"):
+            self.assertIn(expected, skipped)
+        with tarfile.open(path) as archive:
+            items = json.load(archive.extractfile("kubernetes/objects.json"))["items"]
+            self.assertEqual([i.get("type") for i in items if i["kind"] == "Secret"], ["Opaque"])
+            self.assertFalse([n for n in archive.getnames() if "firecontroller.sqlite" in n])
+
+    def test_directory_symlinks_are_saved_without_traversing_their_targets(self):
+        operator = self.root / "operator-hosted-v1"
+        outside = self.top / "outside"
+        outside.mkdir()
+        (outside / "not-in-kit").write_text("outside configuration")
+        linked = operator / "config-link"
+        skipped_link = operator / "cache"
+        file_link = operator / "file-link"
+        dangling_link = operator / "dangling-link"
+        linked.symlink_to(outside, target_is_directory=True)
+        skipped_link.symlink_to(outside, target_is_directory=True)
+        file_link.symlink_to("merge-gate.pem")
+        dangling_link.symlink_to("missing")
+        path = self.collect()
+        kit = server_kit.read_kit(path)
+        for link in (linked, file_link, dangling_link):
+            self.assertIn(str(link), kit["saved"])
+        self.assertNotIn(str(skipped_link), kit["saved"])
+        self.assertIn(str(skipped_link) + ": folder skipped", kit["skipped"])
+        with tarfile.open(path) as archive:
+            for link in (linked, file_link, dangling_link):
+                member = archive.getmember("files" + str(link))
+                self.assertTrue(member.issym())
+                self.assertEqual(member.linkname, os.readlink(link))
+            self.assertNotIn("files" + str(skipped_link), archive.getnames())
+            self.assertFalse(any("not-in-kit" in name for name in archive.getnames()))
+
+    def test_directory_scan_error_is_listed_in_the_kit(self):
+        scan = os.scandir
+
+        def deny_login(path):
+            if path == str(self.login):
+                raise PermissionError(13, "Permission denied", path)
+            return scan(path)
+
+        with patch("os.scandir", deny_login):
+            kit = server_kit.read_kit(self.collect())
+        self.assertIn(str(self.login) + ": unreadable folder", kit["skipped"])
+        self.assertNotIn(str(self.login / "auth.json"), kit["saved"])
+        self.assertIn(str(self.root / "operator-hosted-v1/merge-gate.pem"), kit["saved"])
+
+    def run_main(self, ssh_body):
+        ssh = self.top / "bin/ssh"
+        ssh.parent.mkdir()
+        ssh.write_text(ssh_body)
+        ssh.chmod(0o700)
+        config = self.top / "deploy.json"
+        config.write_text(json.dumps({**self.settings, "host": "root@server", "url": "https://example.com"}))
+        old = os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        os.environ["PATH"] = str(ssh.parent) + os.pathsep + old
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = server_kit.main(["--settings", str(config), "--output-dir", str(self.top / "kits")])
+        return code, out.getvalue(), list((self.top / "kits").iterdir())
+
+    def test_the_program_sent_over_ssh_runs_and_the_kit_is_private(self):
+        code, out, kits = self.run_main('#!/bin/sh\nexec %s -I -\n' % sys.executable)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(kits), 1)
+        self.assertEqual(stat.S_IMODE(kits[0].stat().st_mode), 0o600)
+        self.assertIn("merge-gate.pem", " ".join(server_kit.read_kit(kits[0])["saved"]))
+
+    def test_a_kit_cut_short_is_not_kept(self):
+        code, out, kits = self.run_main('#!/bin/sh\n%s -I - | head -c 200\n' % sys.executable)
+        self.assertEqual((code, kits), (1, []), out)
+        self.assertIn("No kit was saved", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
