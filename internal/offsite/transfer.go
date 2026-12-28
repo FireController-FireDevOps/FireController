@@ -825,11 +825,13 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 
 func (s *session) prune(ctx context.Context, newestVerified bool) (err error) {
 	defer func() {
-		if err != nil {
-			s.state.RetentionReason = "offsite_retention_failed"
-		} else {
+		if err == nil {
 			s.state.RetentionReason = ""
+		} else if !deployInterrupted(ctx, err) {
+			s.state.RetentionReason = "offsite_retention_failed"
 		}
+		// A pure deploy stop is not a new retention failure. Keep any
+		// earlier warning until a later successful retention pass.
 	}()
 	if ctx.Err() != nil {
 		return stoppedTransfer(ctx)
@@ -1003,6 +1005,24 @@ func (s *session) pruneOwnedArchive(ctx context.Context, r Receipt, index int, a
 	return s.finishReceiptRetirement(ctx, r, index, false)
 }
 
+// An absence response is not a proof when its context stopped. Preserve
+// independent operation errors first, as well as a positively classified stop
+// recorded before a later context cancellation changed the observed cause.
+func absenceProbeError(ctx context.Context, err error) error {
+	if err != nil && !errors.Is(err, notFound) {
+		if ctx.Err() != nil {
+			if stop := transferStop(ctx, err); stop != backupphase.NoStop {
+				return stop.With(failure("offsite_cancelled"))
+			}
+		}
+		return err
+	}
+	if ctx.Err() != nil {
+		return stoppedTransfer(ctx)
+	}
+	return nil
+}
+
 // reconcileAbsentRetirement recovers a prior version's interrupted cleanup.
 // It only settles the local ledger after exact successful absence probes, and
 // cannot mutate remote objects or create a deletion admission.
@@ -1015,8 +1035,8 @@ func (s *session) reconcileAbsentRetirement(ctx context.Context, r Receipt, inde
 	// Check the receipt first so a transport without genuine receipt proof
 	// leaves the prior fail-closed behavior unchanged.
 	missing, err := receipts.receiptAbsent(ctx, s.object(r, "receipt.json"))
-	if ctx.Err() != nil {
-		return false, stoppedTransfer(ctx)
+	if probeErr := absenceProbeError(ctx, err); probeErr != nil {
+		return false, probeErr
 	}
 	if errors.Is(err, notFound) {
 		return false, nil
@@ -1025,8 +1045,8 @@ func (s *session) reconcileAbsentRetirement(ctx context.Context, r Receipt, inde
 		return false, err
 	}
 	missing, err = archives.archiveAbsent(ctx, s.object(r, "archive.tar.gz"))
-	if ctx.Err() != nil {
-		return false, stoppedTransfer(ctx)
+	if probeErr := absenceProbeError(ctx, err); probeErr != nil {
+		return false, probeErr
 	}
 	if errors.Is(err, notFound) {
 		return false, nil
@@ -1046,8 +1066,8 @@ func (s *session) pruneAbsentArchive(ctx context.Context, r Receipt, index int) 
 		return false, nil
 	}
 	absent, err := probe.archiveAbsent(ctx, s.object(r, "archive.tar.gz"))
-	if ctx.Err() != nil {
-		return false, stoppedTransfer(ctx)
+	if probeErr := absenceProbeError(ctx, err); probeErr != nil {
+		return false, probeErr
 	}
 	if errors.Is(err, notFound) {
 		// A non-successful listing is not a successful empty listing.
@@ -1072,8 +1092,8 @@ func (s *session) pruneAbsentArchive(ctx context.Context, r Receipt, index int) 
 			return false, failure("offsite_remote_conflict")
 		}
 		provedAbsent, err := receipts.receiptAbsent(ctx, s.object(r, "receipt.json"))
-		if ctx.Err() != nil {
-			return false, stoppedTransfer(ctx)
+		if probeErr := absenceProbeError(ctx, err); probeErr != nil {
+			return false, probeErr
 		}
 		if err != nil && !errors.Is(err, notFound) {
 			return false, err

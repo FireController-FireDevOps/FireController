@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"time"
+
+	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
 )
 
 type backgroundWriteDiagnostic struct {
@@ -133,6 +135,15 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 // failure into an observed cancellation just because their deadline raced it.
 // Public mutation normalization remains unchanged.
 func backgroundWriteError(ctx context.Context, err error) error {
+	// A trusted callback may already have recorded its stop before
+	// transaction cleanup. Normalize the public error without losing that
+	// reason or exposing the original callback error.
+	switch stop := backupphase.RecordedStop(err); stop {
+	case backupphase.CallerStop, backupphase.DeployStop:
+		return stop.With(storageError(context.Canceled))
+	case backupphase.TimeoutStop:
+		return stop.With(storageError(context.DeadlineExceeded))
+	}
 	if cause := ctx.Err(); cause != nil && backgroundErrorOnly(err, func(leaf error) bool {
 		return errors.Is(leaf, cause) || errors.Is(leaf, sql.ErrTxDone) ||
 			errors.Is(cause, context.Canceled) && IsClassifiedStorageCancellation(leaf)
