@@ -188,7 +188,13 @@ try {
       await client.detach();
     };
     if (size === 'phone') {
+      // Let the zoomed picture finish panning before setting a comparison point.
+      await image.evaluate((node) => {
+        const box = node.parentElement;
+        box.addEventListener('scrollend', () => (box.dataset.panned = 'yes'), { once: true });
+      });
       await swipe(280, 80);
+      if ((await offset())[0] !== 0) await viewer.locator('[data-panned]').waitFor({ timeout: 2000 });
       need(await position(1).isVisible(), 'a zoomed swipe stays in the picture');
     }
     await image.evaluate((node) => node.parentElement.scrollTo(94, 156));
