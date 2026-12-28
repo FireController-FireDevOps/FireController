@@ -2,10 +2,12 @@ package mcpadapter_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -374,4 +376,30 @@ func TestProjectListContinuesWithArchiveFilterAcrossAdapters(t *testing.T) {
 			t.Fatalf("CLI page exited %d: %s %s", code, out.String(), diagnostic.String())
 		}
 	})
+}
+
+func TestProjectOwnerSDKRepositorySetBound(t *testing.T) {
+	f := mutationFixture(t)
+	handler := server.New(f.store, server.WithRepositoryResolver(func(_ context.Context, repository string) (server.RepositoryIdentity, error) {
+		return server.RepositoryIdentity{ID: 1, FullName: repository}, nil
+	}))
+	service := httptest.NewServer(handler)
+	defer service.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(f.admin), 0600); err != nil {
+		t.Fatal(err)
+	}
+	identity := profile.Context{Profile: "owner", ServerURL: service.URL, InstanceID: f.store.InstanceID(), ProjectID: f.project, WorkerID: f.sender}
+	session := reviewControlsStdio(t, profiles(t, map[string]profile.Context{"owner": identity}, tokenFile), "owner")
+	args := map[string]any{"repository": "neworg/repository", "idempotency_key": "rename"}
+	var receipt, again client.ProjectRepositoryReceipt
+	decodeResult(t, call(t, session, "project_repository_set", args), &receipt)
+	if receipt.ID != f.project || receipt.Repository != "neworg/repository" || receipt.Outcome != "updated" {
+		t.Fatal(receipt)
+	}
+	decodeResult(t, call(t, session, "project_repository_set", args), &again)
+	if again != receipt {
+		t.Fatal(again)
+	}
+	diagnosticResult(t, call(t, session, "project_repository_set", map[string]any{"repository": "owner/..", "idempotency_key": "bad"}), "invalid_arguments", false)
 }
