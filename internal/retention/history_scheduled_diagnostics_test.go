@@ -36,7 +36,7 @@ func TestScheduledRetentionSnapshotFailureDiagnostics(t *testing.T) {
 		{"storage", "RAISE(ABORT,'" + marker + "')", "storage", false, false},
 		{"storage_and_report", "RAISE(ABORT,'" + marker + "')", "storage", true, false},
 		{"storage_and_archive", "RAISE(ABORT,'" + marker + "')", "storage", false, true},
-		{"deadline", name + "()", "deadline_or_busy", false, false},
+		{"deadline", name + "()", "deadline", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := retentionLeaseTestDir(t)
