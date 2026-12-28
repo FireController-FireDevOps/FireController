@@ -9,6 +9,9 @@ import (
 )
 
 type mutationInvocation struct {
+	ask                      client.AskJobQuestionRequest
+	file                     client.AddJobFileRequest
+	question                 client.UpdateJobQuestionRequest
 	argumentDiagnostic       *diagnostic
 	targetWorker             string
 	reviewCheckpoint         client.ReviewCheckpointRequest

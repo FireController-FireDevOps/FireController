@@ -82,3 +82,43 @@ func TestActionsJobLogDiscoveryMatchesSelectorExclusivity(t *testing.T) {
 		}
 	}
 }
+
+func TestActionsRunWaitKeepsDispatchAllowance(t *testing.T) {
+	args, err := actionsRunDiagnosticArguments(json.RawMessage(`{"run_id":50,"run_attempt":2,"wait_seconds":70}`))
+	if err != nil || args.actionsRunDiagnostic.WaitSeconds != 70 {
+		t.Fatal(args, err)
+	}
+	timeout, _ := toolWaitBudgets("actions_run_read", args)
+	_, cancel, budget := toolDispatchContext(t.Context(), "actions_run_read", timeout)
+	defer cancel()
+	if budget != client.ActionsRunBudget(70)+10*time.Second {
+		t.Fatal(budget)
+	}
+}
+
+func TestActionsWaitCapKeepsExactSelector(t *testing.T) {
+	args, err := actionsRunDiagnosticArguments([]byte(`{"run_id":9007199254740993,"run_attempt":2,"wait_seconds":900}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, requested := capParsedToolWait("actions_run_read", args)
+	if requested != 900 || args.actionsRunDiagnostic.WaitSeconds != 70 || args.actionsRunDiagnostic.RunID != 9007199254740993 {
+		t.Fatal(requested, args)
+	}
+	res := noteToolWaitCap("actions_run_read", result(map[string]any{"id": args.actionsRunDiagnostic.RunID}, false), requested)
+	b, err := json.Marshal(res.StructuredContent)
+	var value struct {
+		ID  int64
+		Cap struct {
+			Applied int `json:"applied_seconds"`
+		} `json:"wait_capped"`
+	}
+	if err != nil || json.Unmarshal(b, &value) != nil || value.ID != 9007199254740993 || value.Cap.Applied != 70 {
+		t.Fatal(string(b), err)
+	}
+	for _, v := range []string{"901", "-1", "null", "70.1", `1,"wait_seconds":2`} {
+		if _, err := actionsRunDiagnosticArguments([]byte(`{"run_id":1,"run_attempt":1,"wait_seconds":` + v + `}`)); err == nil {
+			t.Fatal(v)
+		}
+	}
+}

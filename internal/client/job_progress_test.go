@@ -477,3 +477,27 @@ func TestJobHistoryRetainsTypedProgress(t *testing.T) {
 		t.Fatal("retained progress did not round trip", got, err)
 	}
 }
+
+func TestChecklistHistoryRetainsOpaqueWorkerAttribution(t *testing.T) {
+	entry := client.ChecklistHistoryEntry{Revision: 2, JobRevision: 1, ActorID: "actor", WorkerID: "worker:retained", Items: []client.ChecklistItem{}, CreatedAt: "2026-10-15T00:00:00Z"}
+	c, _ := progressResponseClient(t, progressJSON(t, client.Page[client.ChecklistHistoryEntry]{Items: []client.ChecklistHistoryEntry{entry}}))
+	result, err := c.JobChecklistHistory(t.Context(), "job-one", client.PageOptions{})
+	if err != nil || len(result.Items) != 1 || result.Items[0].WorkerID != entry.WorkerID {
+		t.Fatalf("retained checklist worker lost: %+v, %v", result, err)
+	}
+}
+
+func TestJobLogRetainsOpaqueAttribution(t *testing.T) {
+	for _, worker := range []string{"", "retained/worker 雪", strings.Repeat("a", 4097)} {
+		entry := client.JobLogEntry{ID: "log-one", Kind: "update", WorkerID: worker, Evidence: []string{}, CreatedAt: "2026-12-01T00:00:00Z"}
+		c, _ := progressResponseClient(t, progressJSON(t, client.Page[client.JobLogEntry]{Items: []client.JobLogEntry{entry}}))
+		page, err := c.JobLog(t.Context(), "job-one", client.PageOptions{})
+		if len(worker) > 4096 {
+			if err == nil {
+				t.Fatal("oversize worker attribution accepted")
+			}
+		} else if err != nil || len(page.Items) != 1 || page.Items[0].WorkerID != worker {
+			t.Fatal(page, err)
+		}
+	}
+}

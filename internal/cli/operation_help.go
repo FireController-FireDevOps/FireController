@@ -121,9 +121,9 @@ func emitOperationHelp(operation string, stdout, stderr io.Writer) int {
 	}
 	if operation == "actions-run" {
 		return emit(stdout, stderr, operationHelpResponse{
-			Usage:         "<bound launcher> reviews actions-run --run N --attempt N [--limit N]",
+			Usage:         "<bound launcher> reviews actions-run --run N --attempt N [--limit N] [--wait-seconds N]",
 			Required:      []string{"Positive workflow run ID", "Positive exact current attempt"},
-			Optional:      []string{"--limit N (1-20, default 10)"},
+			Optional:      []string{"--limit N (1-20, default 10)", "--wait-seconds N (0-900, default 0)"},
 			Semantics:     []string{"Read bounded exact-attempt job counts and states. No logs, retries or required-CI verdict."},
 			Documentation: "docs/provider-observations.md",
 		})

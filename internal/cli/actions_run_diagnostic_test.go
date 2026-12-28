@@ -33,3 +33,12 @@ func TestActionsJobLogHelpIsOffline(t *testing.T) {
 		t.Fatal(code, out.String(), diag.String())
 	}
 }
+
+func TestActionsRunWaitBounds(t *testing.T) {
+	for _, n := range []string{"0", "90", "900", "901", "-1"} {
+		args, ok := parseActionsRunDiagnostic([]string{"--run", "50", "--attempt", "2", "--wait-seconds", n})
+		if ok != (n != "901" && n != "-1") || ok && n == "90" && args.WaitSeconds != 90 {
+			t.Fatal(n, ok, args)
+		}
+	}
+}

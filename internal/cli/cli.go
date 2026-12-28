@@ -515,7 +515,9 @@ func serviceRequestContext(ctx context.Context, call invocation) (context.Contex
 		timeout = client.HistoryCaptureCommandBudget()
 	}
 	// Identity recovery gets up to ten seconds; operations keep their own limits.
-	if call.actionsDiagnostic != nil || call.actionsRunDiagnostic != nil || call.actionsJobLog != nil {
+	if call.actionsRunDiagnostic != nil {
+		timeout = client.ActionsRunBudget(call.actionsRunDiagnostic.WaitSeconds) + 2*serviceTimeout
+	} else if call.actionsDiagnostic != nil || call.actionsJobLog != nil {
 		timeout = client.ActionsDiagnosticBudget + 2*serviceTimeout
 	}
 	timeout = max(timeout, 3*serviceTimeout)

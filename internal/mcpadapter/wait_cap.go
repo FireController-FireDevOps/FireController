@@ -17,6 +17,11 @@ func toolWaitDefault(clientDefault int) int { return min(clientDefault, mcpWaitC
 // Cap after the original strict parser, never normalize untrusted raw JSON:
 // duplicate, unknown, malformed, oversize fields must still be rejected.
 func capParsedToolWait(name string, args arguments) (arguments, int) {
+	if name == "actions_run_read" && args.actionsRunDiagnostic.WaitSeconds > mcpActionsWaitCeilingSeconds {
+		requested := args.actionsRunDiagnostic.WaitSeconds
+		args.actionsRunDiagnostic.WaitSeconds = mcpActionsWaitCeilingSeconds
+		return args, requested
+	}
 	if name == "wait_for_messages" {
 		requested := args.messageWaitSeconds
 		if requested > mcpWaitCeilingSeconds {
@@ -45,6 +50,13 @@ func capParsedToolWait(name string, args arguments) (arguments, int) {
 }
 
 func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResult {
+	return noteToolWaitCap("", response, requested)
+}
+func noteToolWaitCap(name string, response *mcp.CallToolResult, requested int) *mcp.CallToolResult {
+	ceiling := mcpWaitCeilingSeconds
+	if name == "actions_run_read" {
+		ceiling = mcpActionsWaitCeilingSeconds
+	}
 	if response == nil || response.IsError || requested == 0 {
 		return response
 	}
@@ -56,8 +68,8 @@ func noteWaitCap(response *mcp.CallToolResult, requested int) *mcp.CallToolResul
 	// RawMessage preserves exact integer lexemes and the original payload's
 	// precision instead of decoding retained IDs and revisions through float64.
 	note, err := json.Marshal(map[string]any{
-		"requested_seconds": requested, "applied_seconds": mcpWaitCeilingSeconds,
-		"next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, continue waiting with the returned cursor, observation key or original operation identity. The CLI supports waits up to %d seconds.", mcpWaitCeilingSeconds, maxToolWaitSeconds),
+		"requested_seconds": requested, "applied_seconds": ceiling,
+		"next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, continue waiting with the returned cursor, observation key or original operation identity. The CLI supports waits up to %d seconds.", ceiling, maxToolWaitSeconds),
 	})
 	if err != nil {
 		return response

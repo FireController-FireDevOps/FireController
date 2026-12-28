@@ -19,7 +19,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithDeadline(lifetime, started.Add(actionsDiagnosticBudget))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := e.store.Scope(r, "read")
+	scope, err := e.store.ScopeWithLifetime(r, "read", lifetime)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -32,6 +32,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		RunID      *int64 `json:"run_id"`
 		RunAttempt *int64 `json:"run_attempt"`
 		Limit      *int   `json:"limit"`
+		Wait       int    `json:"wait_seconds"`
 	}
 	err = readActionsDiagnosticJSON(w, r, &input)
 	if err != nil {
@@ -42,7 +43,25 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		core.WriteError(w, invalid())
 		return
 	}
-	result, err := e.ObserveActionsRunDiagnostic(r.Context(), scope, *input.RunID, *input.RunAttempt, *input.Limit)
+	if input.Wait < 0 || input.Wait > 900 {
+		core.WriteError(w, invalid())
+		return
+	}
+	if input.Wait > 0 {
+		// Setup has its own deadline. After the final read, reserve two
+		// seconds of the response margin for the authorization recheck.
+		finalRead := time.Now().Add(time.Duration(input.Wait)*time.Second + actionsDiagnosticBudget)
+		if err := operationResponseDeadlineAt(w, finalRead.Add(5*time.Second)); err != nil {
+			core.WriteError(w, err)
+			return
+		}
+		waitCtx, cancelWait := context.WithDeadline(lifetime, finalRead.Add(2*time.Second))
+		defer cancelWait()
+		// End setup now. Worker contact lasts until the handler returns or is canceled.
+		cancel()
+		r = r.WithContext(waitCtx)
+	}
+	result, err := e.WaitActionsRunDiagnostic(r.Context(), scope, *input.RunID, *input.RunAttempt, *input.Limit, input.Wait)
 	if err != nil {
 		core.WriteError(w, err)
 		return

@@ -61,7 +61,7 @@ func normalizeIntegerArgument(field json.RawMessage) (json.RawMessage, error) {
 // retain their full read budget after establishing the authenticated client.
 func toolDispatchContext(parent context.Context, tool string, timeout time.Duration) (context.Context, context.CancelFunc, time.Duration) {
 	if actionsReadTool(tool) {
-		timeout = client.ActionsDiagnosticCommandBudget()
+		timeout = max(timeout, client.ActionsDiagnosticCommandBudget())
 	}
 	timeout = max(timeout, 15*time.Second)
 	ctx, cancel := context.WithTimeout(parent, timeout)

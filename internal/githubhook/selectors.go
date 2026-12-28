@@ -25,6 +25,7 @@ func knownEvent(event string) bool {
 }
 func normalize(event string, body []byte) (Hint, bool, error) {
 	var hint Hint
+	var action string
 	top, err := object(body)
 	if err != nil {
 		return hint, false, err
@@ -33,7 +34,7 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 		return hint, true, nil
 	}
 	if event == "pull_request" || event == "check_run" || event == "check_suite" || event == "workflow_run" {
-		action, err := text(top, "action")
+		action, err = text(top, "action")
 		if err != nil || action == "" || len(action) > 64 {
 			return hint, false, badSelectors
 		}
@@ -110,6 +111,10 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 		hint.HeadSHA, err = sha(check, "head_sha")
 		if err != nil {
 			return hint, false, err
+		}
+		if event == "workflow_run" && action == "completed" {
+			// A missing or invalid run ID costs an early wake only.
+			hint.CompletedRunID, _ = positive(check, "id", 1<<63-1)
 		}
 		raw, err = field(check, "pull_requests")
 		if err != nil {
