@@ -20,7 +20,7 @@ if "deployments," in " ".join(sys.argv):
     print(json.dumps({"items": [
         {"kind": "Secret", "type": "Opaque", "metadata": {"name": "keys"}},
         {"kind": "Secret", "type": "kubernetes.io/tls", "metadata": {"name": "certificate"}},
-        {"kind": "Deployment", "spec": {"volumes": [{"hostPath": {"path": p}} for p in %r]}}]}))
+        {"kind": "Deployment", "spec": {"template": {"spec": {"volumes": [{"hostPath": {"path": p}} for p in %r]}}}}]}))
 elif "certificates.cert-manager.io" in sys.argv:
     print(json.dumps({"items": []}))
 else:
@@ -34,6 +34,7 @@ class ServerKit(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.top = Path(temporary.name).resolve()
         self.root, self.units, self.login = self.top / "root", self.top / "units", self.top / "login"
+        self.offsite_root = self.top / "offsite"
         for path, body in {
             self.root / "data/firecontroller.sqlite": "records",
             self.root / "operator-hosted-v1/merge-gate.pem": "key",
@@ -54,7 +55,7 @@ class ServerKit(unittest.TestCase):
 
     def collect(self):
         body = io.BytesIO()
-        server_kit.collect(self.settings, body, self.units, self.top / "host-settings")
+        server_kit.collect(self.settings, body, self.units, self.top / "host-settings", self.offsite_root)
         path = self.top / "kit.tar.gz"
         path.write_bytes(body.getvalue())
         return path
@@ -73,6 +74,104 @@ class ServerKit(unittest.TestCase):
                 name = "files" + str(item)
                 self.assertEqual(archive.getnames().count(name), 1)
                 self.assertEqual(archive.extractfile(name).read(), item.read_bytes())
+
+    def test_kit_collects_only_explicit_private_offsite_credentials(self):
+        config = self.top / "host-settings"
+        config.mkdir()
+        credentials = self.offsite_root / "rclone-configs"
+        self.offsite_root.mkdir(mode=0o700)
+        credentials.mkdir(mode=0o700)
+        standalone = self.offsite_root / "rclone.conf"
+        selected = credentials / "onedrive.conf"
+        unlisted = credentials / "unlisted.conf"
+        for path in (standalone, selected, unlisted):
+            path.write_text("synthetic " + path.name)
+            path.chmod(0o600)
+
+        def write(path, value):
+            path.write_text(json.dumps({"version": 1, **value}))
+        write(config / "offsite.json", {"rclone_config": str(standalone)})
+        write(config / "offsite-onedrive.json", {"rclone_config": str(selected)})
+        write(config / "offsite-unused.json", {"rclone_config": str(unlisted)})
+        write(config / "batch.json", {"configs": [str(config / "offsite-onedrive.json")]})
+        path = self.collect()
+        kit = server_kit.read_kit(path)
+        with tarfile.open(path) as archive:
+            for credential in (standalone, selected):
+                member = archive.getmember("files" + str(credential))
+                self.assertEqual(member.mode, 0o600)
+                self.assertEqual(archive.extractfile(member).read(), credential.read_bytes())
+                self.assertEqual(kit["saved"].count(str(credential)), 1)
+            for directory in (self.offsite_root, credentials):
+                self.assertEqual(archive.getmember("files" + str(directory)).mode, 0o700)
+                self.assertIn(str(directory), kit["directories"])
+            self.assertNotIn("files" + str(unlisted), archive.getnames())
+
+    def test_kit_reports_invalid_or_unreadable_offsite_references_without_following(self):
+        config = self.top / "host-settings"
+        config.mkdir()
+        self.offsite_root.mkdir(mode=0o700)
+        outside = self.top / "outside"
+        outside.mkdir(mode=0o700)
+        victim = outside / "victim.conf"
+        victim.write_text("synthetic outside")
+        victim.chmod(0o600)
+        credentials = self.offsite_root / "rclone-configs"
+        credentials.mkdir(mode=0o700)
+        missing = credentials / "missing.conf"
+        linked = credentials / "linked.conf"
+        linked.symlink_to(victim)
+        permissive = credentials / "permissive.conf"
+        permissive.write_text("synthetic nonprivate")
+        permissive.chmod(0o644)
+        oversized = credentials / "oversized.conf"
+        oversized.write_bytes(b"x" * (server_kit.MAX_FILE + 1))
+        oversized.chmod(0o600)
+        aliased = credentials / "aliased.conf"
+        os.link(victim, aliased)
+        def write(path, value):
+            path.write_text(json.dumps({"version": 1, **value}))
+        members = []
+        for i, path in enumerate((missing, linked, permissive, victim, oversized, aliased)):
+            destination = config / ("offsite-%d.json" % i)
+            write(destination, {"rclone_config": str(path)})
+            members.append(str(destination))
+        missing_config = config / "missing.json"
+        members.append(str(missing_config))
+        # A destination outside host_config must not be followed.
+        outside_config = outside / "outside.json"
+        write(outside_config, {"rclone_config": str(victim)})
+        members.append(str(outside_config))
+        write(config / "offsite-batch.json", {"configs": members})
+        path = self.collect()
+        skipped = "\n".join(server_kit.read_kit(path)["skipped"])
+        for path_value in (missing, linked, permissive, missing_config, oversized, aliased):
+            self.assertIn(str(path_value), skipped)
+        self.assertIn("rclone_config outside documented", skipped)
+        self.assertIn("destination configuration outside documented", skipped)
+        with tarfile.open(path) as archive:
+            for path_value in (missing, linked, permissive, victim, oversized, aliased):
+                self.assertNotIn("files" + str(path_value), archive.getnames())
+
+    def test_kit_never_follows_a_credential_parent_symlink(self):
+        config = self.top / "host-settings"
+        config.mkdir()
+        self.offsite_root.mkdir(mode=0o700)
+        outside = self.top / "outside"
+        outside.mkdir(mode=0o700)
+        victim = outside / "onedrive.conf"
+        victim.write_text("synthetic outside")
+        victim.chmod(0o600)
+        credentials = self.offsite_root / "rclone-configs"
+        credentials.symlink_to(outside, target_is_directory=True)
+        destination = config / "offsite.json"
+        path = credentials / "onedrive.conf"
+        destination.write_text(json.dumps({"version": 1, "rclone_config": str(path)}))
+        kit_path = self.collect()
+        self.assertIn(str(path), "\n".join(server_kit.read_kit(kit_path)["skipped"]))
+        with tarfile.open(kit_path) as archive:
+            self.assertNotIn("files" + str(path), archive.getnames())
+            self.assertNotIn("files" + str(victim), archive.getnames())
 
     def test_linked_host_settings_are_reported_without_following_the_link(self):
         outside = self.top / "elsewhere"
