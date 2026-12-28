@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/backuphealth"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
 )
 
@@ -90,6 +91,12 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 		for _, report := range reports {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			// A report that cannot be written must not reserve its
+			// destination or output against a later usable entry.
+			if !backuphealth.ValidLabel(report.Label) {
+				slog.Error("Offsite status label is invalid; skipping report")
+				continue
 			}
 			if slices.ContainsFunc(filtered.Reports, func(r batchHealthReport) bool { return r.Config == report.Config }) {
 				continue // Only the first usable entry per destination is used.
