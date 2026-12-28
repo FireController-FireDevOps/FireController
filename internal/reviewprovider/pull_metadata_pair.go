@@ -79,13 +79,10 @@ func metadataPull(p metadataPairPull, id int64, name string, number int64) (out 
 		return fail()
 	}
 	raw := githubPull{Title: p.Title, Number: p.Number, Merged: p.Merged, ChangedFiles: p.Changed, Additions: &p.Additions, Deletions: &p.Deletions, Draft: &p.Draft, MergedAt: p.MergedAt, ClosedAt: p.ClosedAt, MergeState: p.MergeState}
-	if a := p.AutoMerge; a != nil {
-		raw.AutoMerge = &githubAutoMerge{MergeMethod: a.MergeMethod}
-		if a.EnabledBy != nil {
-			raw.AutoMerge.EnabledBy = &struct {
-				Login string `json:"login"`
-			}{a.EnabledBy.Login}
-		}
+	if a := p.AutoMerge; a != nil && a.EnabledBy != nil {
+		raw.AutoMerge = &githubAutoMerge{MergeMethod: a.MergeMethod, EnabledBy: &struct {
+			Login string `json:"login"`
+		}{a.EnabledBy.Login}}
 		if a.EnabledAt != nil {
 			raw.AutoMerge.EnabledAt = *a.EnabledAt
 		}
