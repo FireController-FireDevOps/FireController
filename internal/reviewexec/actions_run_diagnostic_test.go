@@ -327,3 +327,33 @@ func TestActionsRunDiagnosticPreservesPaddedJobName(t *testing.T) {
 		}
 	}
 }
+
+type runWriteDeadline struct {
+	*httptest.ResponseRecorder
+	firstSet, deadline time.Time
+}
+
+func (w *runWriteDeadline) SetWriteDeadline(deadline time.Time) error {
+	if w.firstSet.IsZero() {
+		w.firstSet = time.Now()
+	}
+	w.deadline = deadline
+	return nil
+}
+
+func TestActionsRunWaitBudgetStartsAfterSetup(t *testing.T) {
+	f, _, reader := runDiagnosticSetup(t)
+	reader.readRun = func(_ context.Context, repo string, id, runID, attempt int64) (reviewprovider.ActionsRunObservation, error) {
+		return endedRunFacts(repo, id, runID, attempt), nil
+	}
+	stop, done := refreshStart(t, f, reader)
+	defer refreshStop(t, stop, done)
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"run_id":50,"run_attempt":2,"limit":10,"wait_seconds":1}`))
+	req.SetPathValue("project_id", attemptProject)
+	req.Header.Set("Authorization", "Bearer "+f.reader)
+	w := &runWriteDeadline{ResponseRecorder: httptest.NewRecorder()}
+	f.e.actionsRunDiagnosticHTTP(w, req)
+	if w.Code != http.StatusOK || w.firstSet.IsZero() || w.deadline.Sub(w.firstSet) < time.Second+actionsDiagnosticBudget+5*time.Second {
+		t.Fatalf("wait lost setup time: HTTP %d, write budget %s", w.Code, w.deadline.Sub(w.firstSet))
+	}
+}
