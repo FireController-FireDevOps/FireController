@@ -30,6 +30,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/jobblocker"
+	"github.com/FireController-FireDevOps/FireController/internal/permissions"
 	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -851,7 +852,7 @@ func (d *daemonProcess) stop(t *testing.T) {
 			var exit *exec.ExitError
 			validExit = errors.As(d.err, &exit) && exit.ExitCode() == 1
 		}
-		// A signalled stop logs one timing line (B34); anything else fails.
+		// Reject unexpected diagnostics, including truncated output.
 		stderr := withoutShutdownReport(d.stderr.bytes())
 		stderrValid := len(stderr) == 0 && d.stderr.len() == len(d.stderr.bytes())
 		if d.acceptStderr != nil {
@@ -873,10 +874,40 @@ var shutdownReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2
 // logs each as an abandoned read, which is no fault.
 var abandonedRead = regexp.MustCompile(`(?m)^\{"event":"request_overloaded","method":"GET","route":"[^"\n]*","cause":"canceled","abandoned":true,"elapsed_ms":[0-9]+\}\n`)
 
-// withoutShutdownReport drops the daemon's ordinary lines: its one shutdown
-// timing line and any abandoned reads.
+// Timing records may name only a registered route template, never a request URL.
+var browserTimingReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO Browser read timing route="(GET /api/v1/projects/\{project_id\}[^"\n]*)" reads=[1-9][0-9]* canceled=[0-9]+ slowest_ms=[0-9]+ slowest_db_admission_ms=[0-9]+\n`)
+
+// withoutShutdownReport drops only the daemon's ordinary diagnostic lines.
 func withoutShutdownReport(output []byte) []byte {
+	output = browserTimingReport.ReplaceAllFunc(output, func(line []byte) []byte {
+		pattern := string(browserTimingReport.FindSubmatch(line)[1])
+		if _, ok := permissions.HTTP(pattern); !ok || strings.HasSuffix(pattern, "/stream") {
+			return line
+		}
+		return nil
+	})
 	return abandonedRead.ReplaceAll(shutdownReport.ReplaceAll(output, nil), nil)
+}
+
+func TestBrowserTimingDiagnostics(t *testing.T) {
+	const timing = "2026/12/28 03:00:00 INFO Browser read timing route=\"GET /api/v1/projects/{project_id}/jobs/{job_id}\" reads=3 canceled=1 slowest_ms=48 slowest_db_admission_ms=2\n"
+	if got := withoutShutdownReport([]byte(timing + timing)); len(got) != 0 {
+		t.Fatal("valid route timings rejected")
+	}
+	for _, bad := range []string{
+		strings.Replace(timing, "{project_id}", "private", 1),
+		strings.Replace(timing, "{job_id}", "private", 1),
+		strings.Replace(timing, "/jobs/", "/unknown/", 1),
+		strings.Replace(timing, "GET ", "POST ", 1),
+		strings.Replace(timing, "reads=3", "reads=x", 1),
+		strings.TrimSuffix(timing, "\n") + " extra=private\n",
+		strings.TrimSuffix(timing, "\n"),
+		"unexpected output\n",
+	} {
+		if got := string(withoutShutdownReport([]byte(timing + bad))); got != bad {
+			t.Fatalf("unexpected diagnostic changed: got %q, want %q", got, bad)
+		}
+	}
 }
 
 func health(t *testing.T, ctx context.Context, address string) {
