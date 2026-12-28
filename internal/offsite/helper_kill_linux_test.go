@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // blockingRclone configures an rclone that reports its PID and never finishes.
@@ -94,11 +96,49 @@ func TestOffsiteHardKilledHelperStopsRclone(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	rclonePID(t, started)
+	// Register cleanup before waiting for the descendant PID: even a timeout
+	// or malformed start marker must not leave the helper running or unreaped.
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	pid := rclonePID(t, started)
+	// A pidfd identifies this exact descendant even if its numerical PID is
+	// later reused, and becomes readable when it exits even before reaping.
+	pidfd, err := unix.PidfdOpen(pid, 0)
+	if err != nil {
+		t.Fatalf("cannot observe synthetic rclone PID %d: %v", pid, err)
+	}
+	t.Cleanup(func() {
+		// A regression of parent-death handling must not leave the known
+		// synthetic transfer alive. The pidfd cannot target a reused PID.
+		_ = unix.PidfdSendSignal(pidfd, unix.SIGKILL, nil, 0)
+		_ = unix.Close(pidfd)
+	})
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	cmd.Wait()
+	// Check actual process exit independently of the inherited lease. A process
+	// that closed its descriptor but continued running must still fail this test.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		poll := []unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}
+		n, err := unix.Poll(poll, 10)
+		if err != nil && err != unix.EINTR {
+			t.Fatalf("cannot poll synthetic rclone PID %d: %v", pid, err)
+		}
+		if n > 0 {
+			if poll[0].Revents&(unix.POLLIN|unix.POLLHUP) == 0 {
+				t.Fatalf("unexpected pidfd poll events for rclone PID %d: %d", pid, poll[0].Revents)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("synthetic rclone PID %d outlived its hard-killed helper", pid)
+		}
+	}
 	// rclone would hold the inherited lease for a minute if it outlived the helper.
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		s, err := lockSession(f.c)
