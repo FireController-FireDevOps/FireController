@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/cli"
 	"github.com/FireController-FireDevOps/FireController/internal/client"
+	"github.com/FireController-FireDevOps/FireController/internal/server"
 	"github.com/FireController-FireDevOps/FireController/internal/settingsmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
 )
@@ -393,5 +395,33 @@ func TestProjectOwnerReceiptOutputFailurePreservesRequestValues(t *testing.T) {
 	code, out, stderr := mutationInvoke(t, profiles, "owner", "credentials", "grant", "--token-sha256", hex.EncodeToString(sum[:]), "--permission", "read", "--key", "original-grant")
 	if code != cli.ExitSuccess || out == "" || stderr != "" {
 		t.Fatal(code, out, stderr)
+	}
+}
+
+func TestProjectOwnerCLIRepositorySetBound(t *testing.T) {
+	f := setupServiceFixture(t)
+	project := f.project(t, "repo-follow")
+	worker := f.worker(t, project, "Owner")
+	handler := server.New(f.store, server.WithRepositoryResolver(func(_ context.Context, repository string) (server.RepositoryIdentity, error) {
+		return server.RepositoryIdentity{ID: 1, FullName: repository}, nil
+	}))
+	service := httptest.NewServer(handler)
+	defer service.Close()
+	profiles := mutationProfiles(t, f, service.URL, map[string][2]string{"owner": {project, worker}})
+	args := []string{"projects", "repository-set", "--repository", "neworg/repo", "--key", "rename"}
+	code, out, stderr := mutationInvoke(t, profiles, "owner", args...)
+	var receipt client.ProjectRepositoryReceipt
+	if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &receipt) != nil || receipt.ID != project || receipt.Repository != "neworg/repo" || receipt.Outcome != "updated" {
+		t.Fatal(code, out, stderr)
+	}
+	code, again, stderr := mutationInvoke(t, profiles, "owner", args...)
+	if code != 0 || again != out || stderr != "" {
+		t.Fatal(code, again, stderr)
+	}
+	for _, bad := range [][]string{{"projects", "repository-set", "--repository", "owner/..", "--key", "bad"}, {"projects", "repository-set", "--repository", "owner/repo", "--project", "../foreign", "--key", "bad"}, {"projects", "repository-set", "--repository", "owner/repo"}} {
+		code, out, _ := mutationInvoke(t, profiles, "owner", bad...)
+		if code != cli.ExitUsage || out != "" {
+			t.Fatal(bad, code, out)
+		}
 	}
 }

@@ -577,6 +577,13 @@ func (a *api) followProjectRepository(w http.ResponseWriter, r *http.Request) {
 		complete(w, receipt, err)
 		return
 	}
+	var expected string
+	if err = a.store.ReadForWrite(r.Context(), scope, func(ctx context.Context, tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT repository FROM projects WHERE id=?`, scope.ProjectID).Scan(&expected)
+	}); err != nil {
+		core.WriteError(w, err)
+		return
+	}
 	if a.resolver == nil {
 		core.WriteError(w, core.Fail("provider_unavailable", "Repository verification is not configured.", 503))
 		return
@@ -608,6 +615,9 @@ func (a *api) followProjectRepository(w http.ResponseWriter, r *http.Request) {
 		receipt := map[string]any{"id": scope.ProjectID, "repository": identity.FullName, "previous_repository": previous, "outcome": "unchanged"}
 		if previous == identity.FullName {
 			return receipt, nil
+		}
+		if previous != expected {
+			return nil, core.Fail("repository_changed", "The repository name changed during verification. Read the project and retry with a new key.", 409)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE projects SET repository=? WHERE id=?`, identity.FullName, scope.ProjectID); err != nil {
 			return nil, err

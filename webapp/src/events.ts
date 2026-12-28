@@ -314,9 +314,12 @@ export async function runEventWatch<S, P>(
                 : new ApiError('callback_failed', 'The event page could not be delivered to the view.');
             throw deliveryFailure;
           }
-          requireCurrent();
+          if (signal.aborted) break;
+          // A successfully delivered page owns its cursor even if its transport
+          // renewed while the view callback was awaiting.
           cursor = source.pageCursor(page);
           if (source.substantive(page)) attempts = 0;
+          requireCurrent();
         }
       }
     } catch (caught) {

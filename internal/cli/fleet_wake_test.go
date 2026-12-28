@@ -18,7 +18,7 @@ func TestFleetWakeReportCLISelectorsAndOfflineHelp(t *testing.T) {
 		{[]string{"--hours=168", "--limit=100", "--worker", "worker-one"}, client.FleetWakeReportOptions{Hours: 168, Limit: 100, WorkerID: "worker-one"}},
 	} {
 		call, ok := parseInvocation(append([]string{"workers", "wake-report"}, tc.args...))
-		if !ok || call.mutation != nil || call.lifecycle != nil || call.fleetWakeReport != tc.want {
+		if !ok || call.mutation != nil || call.lifecycle != nil || call.ownerManagement != nil || call.fleetWakeReport != tc.want {
 			t.Fatal("read selector parsing", tc.args, call, ok, tc.want)
 		}
 	}

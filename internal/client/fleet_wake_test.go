@@ -42,6 +42,11 @@ func TestFleetWakeReportClientSingleReadAndStrictEvidence(t *testing.T) {
 	}))
 	defer server.Close()
 	c := newClient(t, server)
+	_, claimErr := c.ClaimWakeLocation(t.Context(), "invalid-wake-target", client.WakeLocationClaim{Kind: "codex", Host: "host", Target: "-chat"})
+	checkError(t, claimErr, "validation_failed")
+	if reads.Load() != 0 {
+		t.Fatal("invalid wake target reached service")
+	}
 	options := client.FleetWakeReportOptions{Hours: 1, Limit: 2, WorkerID: "worker-one"}
 	got, err := c.FleetWakeReport(t.Context(), options)
 	if err != nil || !reflect.DeepEqual(got, sample) || reads.Load() != 1 || got.Items[0].AttemptedCount != nil || got.Items[0].DeliveredCount != nil || got.Items[0].NextFireAt != nil {
