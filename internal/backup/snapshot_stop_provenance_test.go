@@ -108,6 +108,9 @@ func TestValidatedSchemaIndependentFailureSurvivesDeploy(t *testing.T) {
 
 func TestManagedCreationRemainingValidatorsPreserveDeployStop(t *testing.T) {
 	for _, phase := range []string{
+		"backup.validateCLIEvidenceRecovery",
+		"backup.validateProjectHandleRows",
+		"backup.validateJobSummaryRows",
 		"reviewexec.ValidateAllowanceSnapshot",
 		"reviewexec.ValidateOperationWaitsSnapshot",
 		"reviewexec.ValidateRoundSnapshot",

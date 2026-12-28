@@ -14,7 +14,7 @@ func TestBackupStatusSeparatesTransferAndSourceSnapshot(t *testing.T) {
 	const transfer = "2026-12-15T09:55:00Z"
 	m := Mirror{Version: 1, InstanceID: instance, ObservedAt: "2026-12-15T09:59:00Z", Label: "Archive", MaxAgeSeconds: 3600, LastSnapshotAt: snapshot, LastAttemptAt: transfer}
 	for _, tc := range []struct{ state, instance, want string }{
-		{"complete", instance, transfer}, {"unchanged", instance, ""}, {"failed", instance, ""}, {"running", instance, ""}, {"complete", "foreign", ""},
+		{"complete", instance, transfer}, {"unchanged", instance, ""}, {"cancelled_by_deploy", instance, ""}, {"failed", instance, ""}, {"running", instance, ""}, {"complete", "foreign", ""},
 	} {
 		t.Run(tc.state+tc.instance, func(t *testing.T) {
 			m.AttemptState = tc.state

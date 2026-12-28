@@ -505,7 +505,7 @@ func unreadableReviews(ctx context.Context, dataDir string, fits func(string) bo
 	defer db.Close()
 	_, reviews, err := reviewexec.WithReportedUnreadable(ctx, db)
 	if err != nil {
-		return "", classifySnapshotCheck(ctx)
+		return "", snapshotReadError(ctx, db, err, invalid())
 	}
 	if len(reviews) == 0 {
 		return "", nil
@@ -1188,7 +1188,7 @@ func validateCLIExhaustionArtifact(ctx context.Context, root string, a Artifact)
 	}
 	data, err := io.ReadAll(contextReader{ctx, io.LimitReader(f, limit+1)})
 	if err != nil {
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	after, err := privateFile(path)
 	if err != nil || !os.SameFile(before, after) || int64(len(data)) != a.Bytes {

@@ -22,12 +22,15 @@ import (
 // and every archive binds exactly the current evidence and unchanged raw source.
 func validateCLIEvidenceRecovery(ctx context.Context, db sqlReader, dataDir string, refs map[string]Artifact, released captureReleases) error {
 	var missing int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_evidence e LEFT JOIN review_cli_evidence_recovery r ON r.evidence_id=e.id WHERE CASE WHEN json_valid(e.body_json) THEN json_extract(e.body_json,'$.recovery') END IS NOT NULL AND r.evidence_id IS NULL`).Scan(&missing); err != nil || missing != 0 {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM review_execution_evidence e LEFT JOIN review_cli_evidence_recovery r ON r.evidence_id=e.id WHERE CASE WHEN json_valid(e.body_json) THEN json_extract(e.body_json,'$.recovery') END IS NOT NULL AND r.evidence_id IS NULL`).Scan(&missing); err != nil {
+		return retainedReviewTransactionError(ctx, db, err)
+	}
+	if missing != 0 {
 		return invalid()
 	}
 	rows, err := db.QueryContext(ctx, `SELECT r.evidence_id,r.project_id,CASE WHEN length(CAST(r.original_body_json AS BLOB))<=2105344 THEN r.original_body_json END,CASE WHEN length(CAST(r.original_fingerprint AS BLOB))=64 THEN r.original_fingerprint END,CASE WHEN length(CAST(r.recovered_fingerprint AS BLOB))=64 THEN r.recovered_fingerprint END,CASE WHEN length(CAST(r.recovered_at AS BLOB))<=64 THEN r.recovered_at END,CASE WHEN length(CAST(e.body_json AS BLOB))<=2105344 THEN e.body_json END,e.fingerprint,e.project_id,e.attempt_id FROM review_cli_evidence_recovery r LEFT JOIN review_execution_evidence e ON e.id=r.evidence_id`)
 	if err != nil {
-		return invalid()
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	defer rows.Close()
 	count := 0
@@ -36,12 +39,12 @@ func validateCLIEvidenceRecovery(ctx context.Context, db sqlReader, dataDir stri
 		if count > maxReviewRows {
 			return invalid()
 		}
-		if checkContext(ctx) != nil {
-			return unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return stop
 		}
 		var id, project, body, prior, current, at, nextBody, nextFingerprint, nextProject, attempt string
-		if rows.Scan(&id, &project, &body, &prior, &current, &at, &nextBody, &nextFingerprint, &nextProject, &attempt) != nil {
-			return invalid()
+		if err := rows.Scan(&id, &project, &body, &prior, &current, &at, &nextBody, &nextFingerprint, &nextProject, &attempt); err != nil {
+			return retainedReviewTransactionError(ctx, db, err)
 		}
 		err := func() error {
 			var old, next reviewexec.ReviewEvidence
@@ -96,8 +99,8 @@ func validateCLIEvidenceRecovery(ctx context.Context, db sqlReader, dataDir stri
 			return err
 		}
 	}
-	if rows.Err() != nil {
-		return invalid()
+	if err := rows.Err(); err != nil {
+		return retainedReviewTransactionError(ctx, db, err)
 	}
 	return nil
 }
@@ -129,7 +132,7 @@ func validateRecoveredCLIArtifact(ctx context.Context, dataDir string, refs map[
 	}
 	data, err := io.ReadAll(contextReader{ctx, io.LimitReader(f, limit+1)})
 	if err != nil {
-		return unavailable()
+		return retentionReadError(ctx, err)
 	}
 	after, err := privateFile(path)
 	if err != nil || !os.SameFile(before, after) || int64(len(data)) != a.Bytes {
