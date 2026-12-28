@@ -393,7 +393,7 @@ func inspectBundleIntegrity(ctx context.Context, bundleDir string) (Manifest, er
 	buffer := make([]byte, 64<<10)
 	db, err := hashPrivateBuffer(ctx, filepath.Join(absolute, m.Database.Path), maxDatabaseBytes, buffer)
 	if err != nil {
-		return m, validationReadError(ctx, err)
+		return m, err
 	}
 	if db.SHA256 != m.Database.SHA256 || db.Bytes != m.Database.Bytes {
 		return m, invalid()
@@ -402,7 +402,7 @@ func inspectBundleIntegrity(ctx context.Context, bundleDir string) (Manifest, er
 		_, limit, _ := artifactPath(a.Path)
 		actual, err := hashPrivateBuffer(ctx, filepath.Join(absolute, filepath.FromSlash(a.Path)), limit, buffer)
 		if err != nil {
-			return m, validationReadError(ctx, err)
+			return m, err
 		}
 		if actual.SHA256 != a.SHA256 || actual.Bytes != a.Bytes {
 			return m, invalid()

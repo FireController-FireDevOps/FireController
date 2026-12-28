@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
@@ -90,4 +92,33 @@ func TestValidationReadCancellationProvenance(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestManagedValidationRetainsPrivateFileReadFailure(t *testing.T) {
+	_, m := newManagedFixture(t, 1)
+	if err := m.attempt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	status, err := ReadStoreStatus(t.Context(), m.store)
+	if err != nil || status.LastSuccess == nil {
+		t.Fatal(status, err)
+	}
+	dir := status.LastSuccess.Path
+	manifest, err := inspectBundleIntegrity(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, manifest.Database.Path)
+	if err := os.Chmod(path, 0200); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0600)
+	if f, err := os.Open(path); err == nil {
+		f.Close()
+		t.Skip("this account can read a write-only private file")
+	} else if !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	_, err = inspectBundleIntegrity(t.Context(), dir)
+	backupCode(t, err, "backup_unavailable")
 }
