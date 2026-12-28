@@ -18,6 +18,9 @@ func TestCgroupMemoryLeavesOutReclaimableFileCache(t *testing.T) {
 		{"anon 179\nfile 1305\nactive_file 1105\ninactive_file 200\nshmem 0\n", 282},
 		{"anon 100\nfile 700\nshmem 300\n", 1187},
 		{"anon 800\n", 1587},
+		{"file 800\nshmem 40\nfile_dirty 600\nfile_writeback 140\n", 1567},
+		{"file 800\nshmem 60\nfile_dirty 600\nfile_writeback 170\n", 1587},
+		{"file 1587\nshmem 0\n", 0},
 		{"file 1450\n", 1587},
 		{"file 1450\nshmem unavailable\n", 1587},
 	} {
@@ -103,6 +106,9 @@ func TestMemorySampleCoherence(t *testing.T) {
 			}
 			f := m.memory(thresholds{memoryWarn: memoryWarnPercent})
 			wantReads := "memory.max,memory.current,memory.stat,memory.current"
+			if tt.ok {
+				wantReads += ",memory.max"
+			}
 			if tt.name == "incoherent cache" {
 				wantReads = "memory.max,memory.current,memory.stat"
 			}
@@ -211,5 +217,48 @@ func TestMemoryWarningUsesVisibleAncestorWithoutClearingOnPartialSample(t *testi
 	}
 	if f := m.memory(limits); !f.ok || f.keep[""] {
 		t.Fatalf("two available lows did not clear the warning: %+v", f)
+	}
+}
+
+func TestCgroupMemoryRequiresStableLimitAndBoundsWorkingSetRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		maxima, currents []string
+		want             uint64
+		ok               bool
+	}{
+		{"steady", []string{"1024", "1024"}, []string{"480", "480"}, 380, true},
+		{"lowered", []string{"1024", "512"}, []string{"480", "480"}, 0, false},
+		{"unlimited", []string{"1024", "max"}, []string{"480", "480"}, 0, false},
+		{"fresh bracket", []string{"16384", "16384"}, []string{"100", "100000", "480", "480"}, 380, true},
+		{"unstable twice", []string{"16384"}, []string{"100", "100000", "100", "100000"}, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			maxima, currents := append([]string(nil), tc.maxima...), append([]string(nil), tc.currents...)
+			open := func(name string) (io.ReadCloser, error) {
+				var value string
+				switch filepath.Base(name) {
+				case "memory.max":
+					if len(maxima) == 0 {
+						t.Fatal("limit read exceeded bound")
+					}
+					value, maxima = maxima[0], maxima[1:]
+				case "memory.current":
+					if len(currents) == 0 {
+						t.Fatal("usage read exceeded bound")
+					}
+					value, currents = currents[0], currents[1:]
+				case "memory.stat":
+					value = "file 100\nshmem 0\nfile_dirty 0\nfile_writeback 0\n"
+				default:
+					t.Fatalf("unexpected read %s", name)
+				}
+				return io.NopCloser(strings.NewReader(value)), nil
+			}
+			used, limit, err := cgroupMemoryWithOpen("/fixture", open)
+			if (err == nil) != tc.ok || used != tc.want || (!tc.ok && limit != 0) || len(currents) != 0 || len(maxima) != 0 {
+				t.Fatalf("used=%d limit=%d err=%v remaining=%v/%v", used, limit, err, maxima, currents)
+			}
+		})
 	}
 }

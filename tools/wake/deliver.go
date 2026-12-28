@@ -157,6 +157,8 @@ func codexWakeWaiting(ctx context.Context, thread string) (bool, error) {
 
 type claudeRegistration struct {
 	PID                 int    `json:"pid"`
+	PIDDomain           string `json:"pidDomain"`
+	ProcStart           string `json:"procStart"`
 	SessionID           string `json:"sessionId"`
 	Name                string `json:"name"`
 	MessagingSocketPath string `json:"messagingSocketPath"`

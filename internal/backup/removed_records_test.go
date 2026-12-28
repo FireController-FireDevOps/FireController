@@ -3,8 +3,11 @@ package backup
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	_ "embed"
 	"encoding/hex"
+	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,6 +15,8 @@ import (
 
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
+	"github.com/FireController-FireDevOps/FireController/internal/historycollect"
+	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/projectmap"
 )
 
@@ -40,6 +45,26 @@ func removedRecordsFixture(t *testing.T) *restoreFixture {
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	// Diagnose fixture errors against the retained read-only validators rather
+	// than reintroducing obsolete producers or a generic backup error.
+	check, err := f.store.DB().BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Rollback()
+	for _, validator := range []struct {
+		name     string
+		validate func() error
+	}{
+		{"history collection", func() error { return historycollect.ValidateSnapshot(t.Context(), check) }},
+		{"coordination import", func() error { return coordimport.ValidateSnapshot(t.Context(), check) }},
+		{"inbox", func() error { return inbox.ValidateSnapshot(t.Context(), check) }},
+		{"project map", func() error { return projectmap.ValidateSnapshot(t.Context(), check) }},
+	} {
+		if err := validator.validate(); err != nil {
+			t.Fatalf("invalid synthetic %s fixture: %v", validator.name, err)
+		}
+	}
 	return f
 }
 
@@ -50,8 +75,12 @@ func TestRemovedFeatureRecordsSurviveBackupAndRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "restored")
-	if _, err := Restore(t.Context(), bundle.Path, target); err != nil {
+	summary, err := Restore(t.Context(), bundle.Path, target)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if summary.State != "inactive" || summary.SourceInstanceID != f.store.InstanceID() || summary.InstanceID == summary.SourceInstanceID {
+		t.Fatalf("unexpected restore custody: %+v", summary)
 	}
 	restored, err := openSnapshot(t.Context(), filepath.Join(target, "firecontroller.sqlite"))
 	if err != nil {
@@ -63,7 +92,8 @@ func TestRemovedFeatureRecordsSurviveBackupAndRestore(t *testing.T) {
 		"coordination_import_state", "coordination_import_batches", "coordination_import_records", "coordination_import_messages",
 		"project_map_import_sources", "project_map_import_history", "project_map_import_items", "project_map_import_identities",
 		"project_map_import_approvals", "project_map_import_membership", "project_map_import_approval_history",
-		"jobs", "job_history", "job_checkpoints", "inbox_messages", "project_map_entries", "project_map_entry_history",
+		"jobs", "job_history", "job_checkpoints", "job_progress", "job_progress_history", "inbox_messages", "inbox_conversations", "inbox_recipient_state",
+		"projects", "workers", "project_handles", "project_map_entries", "project_map_entry_history",
 	} {
 		query := `SELECT * FROM ` + table
 		kept := restoreRows(t, restored, query)
@@ -111,8 +141,12 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 			mutateBundleSQL(t, bundle.Path, change)
 			_, err := Inspect(t.Context(), bundle.Path)
 			backupCode(t, err, "backup_invalid")
-			_, err = Restore(t.Context(), bundle.Path, filepath.Join(t.TempDir(), "refused"))
+			target := filepath.Join(t.TempDir(), "refused")
+			_, err = Restore(t.Context(), bundle.Path, target)
 			backupCode(t, err, "backup_invalid")
+			if _, err = os.Stat(target); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("restore created destination despite corruption: %v", err)
+			}
 		})
 	}
 	schema := func(table, old, new string) string {
@@ -151,6 +185,7 @@ func TestRemovedFeatureRecordsRefuseDamage(t *testing.T) {
 	refused("messages/acknowledged-lost", `UPDATE inbox_recipient_state SET acknowledged=0 WHERE message_id=`+reply)
 	refused("messages/state-revision", `UPDATE inbox_recipient_state SET revision=2 WHERE message_id=`+reply)
 	refused("messages/index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source)`)
+	refused("messages/partial-index", `CREATE INDEX arbitrary_message_provenance ON coordination_import_messages(source) WHERE source<>''`)
 
 	latest := `; UPDATE project_map_import_history SET record_json=(SELECT record_json FROM project_map_import_sources) WHERE revision=2`
 	refused("map/mapping", `UPDATE project_map_import_sources SET record_json=json_set(record_json,'$.mappings[0].entry_revision',999)`+latest)

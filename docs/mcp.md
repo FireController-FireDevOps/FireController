@@ -238,7 +238,7 @@ The combined `job_update` body supports the API's 384 KiB encoded JSON limit, in
 | `project_credential_grant` | Project manager: grant this project to a distinct non-admin credential using only its lowercase SHA-256 digest. Raw tokens never enter tool arguments/output; generate/store credentials privately through onboarding. manage implies read/write. A login with read and write needs `connector_worker_id`, the one worker it acts as, or `any_worker:true` to act as every worker. Explicit key; no other-project or instance authority. |
 | `project_list` | Projects your credential can read; the instance administrator sees all. Archived projects are hidden unless include_archived. |
 | `project_create` | Project manager: register a GitHub repository as a new project with your own credential, which becomes its manager. Optional worker_name creates the first worker. See [project lifecycle](project-lifecycle.md). |
-| `project_repository_set` | Project manager: record the repository's new `OWNER/NAME` after a [transfer or rename](project-lifecycle.md#repository-transfer-or-rename). |
+| `project_repository_set` | Project manager: record the repository's new `OWNER/NAME` after a [transfer or rename](project-lifecycle.md#repository-transfer-or-rename). Requires `repository` and `idempotency_key`; GitHub verifies the immutable repository ID. Retain the exact request and key after an unknown outcome. |
 | `project_archive` | Project manager: hide a project and make it read-only. Data and repository are kept. |
 | `project_restore` | Project manager: make an archived project visible and writable again. |
 | `project_delete` | Project manager: permanently delete a project after a full database snapshot; confirm_handle must equal its handle. |

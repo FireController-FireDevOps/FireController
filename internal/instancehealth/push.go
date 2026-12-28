@@ -20,7 +20,7 @@ const (
 	maxPushURLBytes = 512
 )
 
-var errPushConfig = errors.New("the health push URL file is unavailable, not owner-private, or not one https URL")
+var errPushConfig = errors.New("the health push URL file is unavailable, unsuitable, fails Unix mode checks, or does not contain one HTTPS topic URL")
 
 // Pusher posts plain-text notices to one ntfy topic URL. The URL is a
 // secret: it is never logged, returned or included in errors.
@@ -29,7 +29,9 @@ type Pusher struct {
 	client *http.Client
 }
 
-// LoadPusher reads one https URL from a private regular file.
+// LoadPusher reads one HTTPS topic URL from a private regular file.
+// It checks Unix group/other mode bits. Windows ACL privacy must be verified
+// by the administrator; this function does not inspect Windows ACLs.
 func LoadPusher(path string) (*Pusher, error) {
 	target, err := loadPrivateURL(path)
 	if err != nil {
@@ -43,13 +45,22 @@ func loadPrivateURL(path string) (string, error) {
 	if err != nil || !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 || info.Size() > maxPushURLBytes {
 		return "", errPushConfig
 	}
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
+		return "", errPushConfig
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return "", errPushConfig
+	}
+	raw, err := io.ReadAll(io.LimitReader(file, maxPushURLBytes+1))
+	if err != nil || len(raw) > maxPushURLBytes {
 		return "", errPushConfig
 	}
 	target := strings.TrimSpace(string(raw))
 	parsed, err := url.Parse(target)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.ContainsAny(target, " \t\r\n") {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Trim(parsed.Path, "/") == "" || strings.ContainsAny(target, " \t\r\n") {
 		return "", errPushConfig
 	}
 	return target, nil

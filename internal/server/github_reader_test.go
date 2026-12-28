@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -86,5 +87,20 @@ func TestGitHubReaderRefusesUnsafeSelectedFilesWithoutDisclosure(t *testing.T) {
 				t.Fatal("unsafe credential was adopted or disclosed")
 			}
 		})
+	}
+}
+
+// Active pull metadata must still use the adapter's provider-read path.
+// Stop at the local gate to exercise that path without contacting GitHub.
+func TestGitHubReaderProvidesActivePullRead(t *testing.T) {
+	reader, err := GitHubReader(readerTokenFile(t, "synthetic-selected-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("synthetic gate refusal")
+	called := 0
+	reader.SetReadGate(func(context.Context) error { called++; return stopped })
+	if _, err := reader.Pull(t.Context(), "synthetic/repository", 42); !errors.Is(err, stopped) || called != 1 {
+		t.Fatalf("active pull metadata did not reach the selected adapter gate: calls=%d, err=%v", called, err)
 	}
 }
