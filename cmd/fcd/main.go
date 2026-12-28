@@ -509,7 +509,16 @@ func validateLoopbackListener(listener net.Listener) bool {
 }
 
 func newHTTPServer(signalContext context.Context, handler http.Handler) *http.Server {
-	return &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(signalContext) }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	srv := &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return context.WithoutCancel(signalContext) }, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	// A browser or proxy may open a spare connection and never send a request.
+	// Give incoming requests one second to start, then close only unused sockets.
+	var unused unusedConnections
+	srv.ConnState = unused.state
+	srv.RegisterOnShutdown(func() {
+		time.Sleep(time.Second)
+		unused.closeUnused()
+	})
+	return srv
 }
 
 func shutdownHTTPServer(srv *http.Server, timeout time.Duration) error {
