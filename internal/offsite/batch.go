@@ -759,10 +759,14 @@ func batchHeadroomReclaimDiagnostic(headroomErr error, index int, reclaimErr err
 }
 
 func (f batchDestinationFailures) cancel(ctx context.Context, result BatchResult) (BatchResult, error) {
-	if f.failed {
+	// Only a deploy stop maps to success. An earlier failure blocks
+	// that conversion. Ordinary cancellation remains an error, with
+	// each destination's failure still recorded in the result.
+	stop := backupphase.ContextStop(ctx)
+	if f.failed && stop == backupphase.DeployStop {
 		return result, f.aggregate()
 	}
-	return batchCancellation(ctx, result)
+	return stoppedBatch(stop, result)
 }
 
 func batchCancellation(ctx context.Context, result BatchResult) (BatchResult, error) {
