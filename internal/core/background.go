@@ -109,7 +109,7 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 	}
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
-		return backgroundWriteError(ctx, err)
+		return backgroundWriteBoundaryError(ctx, err, true)
 	}
 	defer tx.Rollback()
 	changes.tx = tx
@@ -125,7 +125,7 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 		*commitStarted = true
 	}
 	if err = tx.Commit(); err != nil {
-		return backgroundWriteError(ctx, err)
+		return backgroundWriteBoundaryError(ctx, err, true)
 	}
 	s.notifyEvents(changes)
 	return nil
@@ -135,6 +135,10 @@ func (s *Store) backgroundWriteWithCommitStarted(ctx context.Context, fn func(co
 // failure into an observed cancellation just because their deadline raced it.
 // Public mutation normalization remains unchanged.
 func backgroundWriteError(ctx context.Context, err error) error {
+	return backgroundWriteBoundaryError(ctx, err, false)
+}
+
+func backgroundWriteBoundaryError(ctx context.Context, err error, driverFailure bool) error {
 	// A trusted callback may already have recorded its stop before
 	// transaction cleanup. Normalize the public error without losing that
 	// reason or exposing the original callback error.
@@ -176,6 +180,12 @@ func backgroundWriteError(ctx context.Context, err error) error {
 				return current
 			}
 		}
+		return storageError(err)
+	}
+	// Transaction begin and commit failures are storage failures even if the
+	// driver supplies no recognized sentinel or code. Callback errors retain
+	// their existing uncanceled-domain contract.
+	if driverFailure {
 		return storageError(err)
 	}
 	return mutationError(context.WithoutCancel(ctx), err)

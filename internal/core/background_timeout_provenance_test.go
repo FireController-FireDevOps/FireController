@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/backupphase"
@@ -45,24 +45,65 @@ func TestBackgroundWriteRawDeadlineProvenance(t *testing.T) {
 }
 
 func TestBackgroundWriteDeadlineBeforeCommit(t *testing.T) {
-	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "source"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	deadline, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
-	defer cancel()
-	callbackEntered := false
-	commitStarted, err := store.BackgroundWriteCommitStarted(deadline, func(ctx context.Context, tx *sql.Tx) error {
-		callbackEntered = true
-		<-ctx.Done()
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		fixture := &writeBoundaryFixture{}
+		db := sql.OpenDB(writeBoundaryConnector{fixture})
+		defer db.Close()
+		store := &Store{writer: db, admission: make(chan struct{}, 1)}
+		deadline, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		defer cancel()
+		callbackEntered := false
+		commitStarted, err := store.BackgroundWriteCommitStarted(deadline, func(ctx context.Context, tx *sql.Tx) error {
+			callbackEntered = true
+			<-ctx.Done()
+			return nil
+		})
+		if !callbackEntered || commitStarted || fixture.commits.Load() != 0 {
+			t.Fatalf("callback ran=%v commit started=%v driver commits=%d", callbackEntered, commitStarted, fixture.commits.Load())
+		}
+		receiptCode(t, err, "overloaded")
+		if stop := backupphase.Observe(t.Context(), err, IsClassifiedStorageCancellation); stop != backupphase.TimeoutStop {
+			t.Fatalf("stop=%v want timeout err=%v", stop, err)
+		}
 	})
-	if !callbackEntered || commitStarted {
-		t.Fatalf("callback ran=%v commit started=%v", callbackEntered, commitStarted)
-	}
-	receiptCode(t, err, "overloaded")
-	if stop := backupphase.Observe(t.Context(), err, IsClassifiedStorageCancellation); stop != backupphase.TimeoutStop {
-		t.Fatalf("stop=%v want timeout err=%v", stop, err)
+}
+
+func TestBackgroundWriteSanitizesDriverFailures(t *testing.T) {
+	private := errors.New("synthetic independent driver failure")
+	for _, tc := range []struct {
+		name       string
+		closed     bool
+		commitErr  error
+		wantCommit bool
+	}{
+		{name: "closed writer pool", closed: true},
+		{name: "unknown commit error", commitErr: private, wantCommit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := &writeBoundaryFixture{commitErr: tc.commitErr}
+			db := sql.OpenDB(writeBoundaryConnector{fixture})
+			defer db.Close()
+			if tc.closed {
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := &Store{writer: db, admission: make(chan struct{}, 1)}
+			called := false
+			started, err := store.BackgroundWriteCommitStarted(t.Context(), func(context.Context, *sql.Tx) error {
+				called = true
+				return nil
+			})
+			if called != !tc.closed || started != tc.wantCommit || (fixture.commits.Load() == 1) != tc.wantCommit {
+				t.Fatalf("callback=%v commitStarted=%v driver commits=%d", called, started, fixture.commits.Load())
+			}
+			receiptCode(t, err, "storage_unavailable")
+			if errors.Is(err, private) || err.Error() == private.Error() || err.Error() == "sql: database is closed" {
+				t.Fatal("raw driver error escaped")
+			}
+			if stop := backupphase.Observe(t.Context(), err, IsClassifiedStorageCancellation); stop != backupphase.NoStop {
+				t.Fatalf("independent failure became stop=%v", stop)
+			}
+		})
 	}
 }
