@@ -815,6 +815,9 @@ func (c *Client) serviceError(data []byte, status int) (*Error, bool) {
 	}
 	if status == http.StatusConflict {
 		switch result.Code {
+		case "idempotency_conflict":
+			result.Message = "This idempotency key was already used for a different request."
+			result.Action = "Use a new key only for a new message or other new request. To recover an uncertain result, retry the original request with the original key and binding."
 		case "import_preview_mismatch":
 			result.Message = "The selected content, destination or retained mapping differs from the preview."
 			result.Action = "Read the current destination and obtain a fresh preview of the selected input. Inspect it before applying with a new key. Recover any earlier uncertain apply using its original request, key and binding."
