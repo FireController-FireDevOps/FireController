@@ -67,7 +67,7 @@ LOOKS_SECRET = (
 
 
 class InterruptedRun(SystemExit):
-    """SIGTERM requested orderly process exit."""
+    """A termination or hangup signal requested orderly process exit."""
 
 
 class Failed(Exception):
@@ -573,8 +573,10 @@ def project_unit(text, path, omitted):
                 if section is not None:
                     result.append(line)
                     continue
-            key, _, value = line.partition("=")
-            if section and key in section and section[key](value):
+            key, separator, value = line.partition("=")
+            # Empty assignments reset systemd lists (notably ExecStart in
+            # drop-ins). Preserve the reset, never an unrecognized directive.
+            if separator and section and key in section and (not value.strip() or section[key](value)):
                 result.append(line)
                 continue
         continued = tail
@@ -583,7 +585,7 @@ def project_unit(text, path, omitted):
     return "".join(line + "\n" for line in result)
 
 
-def supported_setup(name, text, omitted):
+def supported_setup(name, text, omitted, known):
     if name.startswith("files/etc/systemd/"):
         return project_unit(text, name, omitted)
     data = json.loads(text, object_pairs_hook=unique_json_object)
@@ -605,7 +607,13 @@ def supported_setup(name, text, omitted):
           or re.fullmatch(r"files/var/lib/firecontroller/operator-offsite-v1/[a-zA-Z0-9_-]+/offsite\.json", name)):
         rule = host_fields
     else:
-        omitted.append("unsupported local setup file")
+        # These names are operator-controlled and can themselves contain
+        # private text or control characters. Identify ordinary paths only.
+        candidate = re.fullmatch(r"files/etc/firecontroller/([A-Za-z0-9][A-Za-z0-9_.-]{0,252})\.json", name)
+        if candidate and not (looks_secret(name, known) or looks_secret(candidate[1], known)):
+            omitted.append("unsupported local setup file: " + name)
+        else:
+            omitted.append("unsupported local setup file (name withheld)")
         return None
     safe = project_fields(data, rule, name, omitted)
     if safe is not None:
@@ -677,7 +685,7 @@ def setup_files(root, kubectl, namespace):
             left_out.append("%s holds what looks like %s" % (labels.get(name, name), what))
             del files[name]
             continue
-        projected = supported_setup(name, text, omitted)
+        projected = supported_setup(name, text, omitted, known)
         if projected is None:
             del files[name]
         else:
@@ -1077,12 +1085,27 @@ def run_locked(args, lock_fd):
 
 
 def terminate(signum, _frame):
-    # timeout/systemd may signal both the process and its group. Unwind once
-    # without allowing another TERM to interrupt removal of the private copy.
+    # timeout/systemd or the terminal may signal both the process and its
+    # group. Neither a repeated nor a different signal may interrupt cleanup.
     signal.signal(signum, signal.SIG_IGN)
+    for other in (signal.SIGTERM, signal.SIGHUP):
+        if other != signum:
+            signal.signal(other, signal.SIG_IGN)
     raise InterruptedRun(128 + signum)
 
 
+def main_with_signals(argv=None):
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        signal.signal(signal.SIGTERM, terminate)
+        # Preserve nohup's inherited ignore disposition.
+        if previous[signal.SIGHUP] != signal.SIG_IGN:
+            signal.signal(signal.SIGHUP, terminate)
+        return main(argv)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, terminate)
-    sys.exit(main())
+    sys.exit(main_with_signals())
