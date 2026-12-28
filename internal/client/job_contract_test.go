@@ -29,3 +29,15 @@ func TestJobFinishAndWorkReadCompatibility(t *testing.T) {
 		t.Fatal("oversize file accepted")
 	}
 }
+
+func TestJobQuestionRetainsOpaqueAuthor(t *testing.T) {
+	const now = "2026-12-01T00:00:00Z"
+	q := JobQuestion{ID: "q", JobID: "j", State: "answered", Revision: 1, Question: "Ready?",
+		Options: []string{}, Replies: []JobQuestionReply{}, CreatedAt: now, UpdatedAt: now}
+	for _, worker := range []string{"worker:retained", "retained/worker 雪", "", strings.Repeat("a", 4097)} {
+		q.WorkerID = worker
+		if validJobQuestions("j", []JobQuestion{q}) != (worker != "" && len(worker) < 4096) {
+			t.Fatalf("unexpected validation for %d-byte author", len(worker))
+		}
+	}
+}
