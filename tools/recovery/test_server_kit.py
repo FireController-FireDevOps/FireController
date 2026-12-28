@@ -53,10 +53,36 @@ class ServerKit(unittest.TestCase):
 
     def collect(self):
         body = io.BytesIO()
-        server_kit.collect(self.settings, body, self.units)
+        server_kit.collect(self.settings, body, self.units, self.top / "host-settings")
         path = self.top / "kit.tar.gz"
         path.write_bytes(body.getvalue())
         return path
+
+    def test_unmounted_host_settings_are_in_the_private_kit_once(self):
+        config = self.top / "host-settings"
+        config.mkdir()
+        batch = config / "offsite-batch.json"
+        batch.write_text('{"configs":["/example"]}')
+        self.settings["instance_file"] = str(batch)
+        other = config / "offsite-local.json"
+        other.write_text("{}")
+        path = self.collect()
+        with tarfile.open(path) as archive:
+            for item in (batch, other):
+                name = "files" + str(item)
+                self.assertEqual(archive.getnames().count(name), 1)
+                self.assertEqual(archive.extractfile(name).read(), item.read_bytes())
+
+    def test_linked_host_settings_are_reported_without_following_the_link(self):
+        outside = self.top / "elsewhere"
+        outside.mkdir()
+        (outside / "unrelated").write_text("outside host settings")
+        config = self.top / "host-settings"
+        config.symlink_to(outside, target_is_directory=True)
+        path = self.collect()
+        self.assertIn(str(config), "\n".join(server_kit.read_kit(path)["skipped"]))
+        with tarfile.open(path) as archive:
+            self.assertFalse(any(n.endswith("/unrelated") for n in archive.getnames()))
 
     def test_saves_the_set_up_and_names_what_it_leaves_out(self):
         path = self.collect()
