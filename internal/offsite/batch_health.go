@@ -107,6 +107,14 @@ func (h *batchHealth) forBatch(b BatchConfig, configs []Config) *batchHealth {
 				slog.Error("Offsite status output conflicts with batch paths or another report; skipping report")
 				continue
 			}
+			// Skip an output already known to be unwritable as a report.
+			// This is selection only; the writer still validates the
+			// actual output and rechecks it before publishing.
+			info, err := os.Lstat(report.File)
+			if err == nil && !info.Mode().IsRegular() || err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Error("Offsite status output is unavailable or not a regular file; skipping report")
+				continue
+			}
 			filtered.Reports = append(filtered.Reports, report)
 			reserved = append(reserved, report.File)
 		}

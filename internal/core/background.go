@@ -146,21 +146,70 @@ func backgroundWriteError(ctx context.Context, err error) error {
 	}
 	if cause := ctx.Err(); cause != nil && backgroundErrorOnly(err, func(leaf error) bool {
 		return errors.Is(leaf, cause) || errors.Is(leaf, sql.ErrTxDone) ||
-			errors.Is(cause, context.Canceled) && IsClassifiedStorageCancellation(leaf)
+			backgroundClassifiedStopCause(leaf) == cause
 	}) {
 		return backgroundStorageError(cause)
 	}
 	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
-		if backgroundErrorOnly(err, func(leaf error) bool { return errors.Is(leaf, cause) }) {
+		if backgroundErrorOnly(err, func(leaf error) bool {
+			return errors.Is(leaf, cause) || backgroundClassifiedStopCause(leaf) == cause
+		}) {
 			return backgroundStorageError(cause)
 		}
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || backgroundHasClassifiedStop(err) {
 		// A cancellation joined with another failure is not exclusive proof
 		// of cancellation. Retain a safe failure without exposing raw errors.
 		return storageError(nil)
 	}
+	if ctx.Err() != nil {
+		// Cancellation raced an independent failure. Preserve a single
+		// already-public domain/storage error, but never its private wrapper
+		// text or an arbitrary joined error's first classification.
+		for current := err; current != nil; current = errors.Unwrap(current) {
+			switch current := current.(type) {
+			case interface{ Unwrap() []error }:
+				return storageError(nil)
+			case *Error:
+				return current
+			case *classifiedStorageOverload:
+				return current
+			}
+		}
+		return storageError(err)
+	}
 	return mutationError(context.WithoutCancel(ctx), err)
+}
+
+// Only the exact internal marker stores independently observed provenance.
+func backgroundClassifiedStopCause(err error) error {
+	if stored, ok := err.(*classifiedStorageOverload); ok {
+		switch stored.cause {
+		case "canceled":
+			return context.Canceled
+		case "deadline":
+			return context.DeadlineExceeded
+		}
+	}
+	return nil
+}
+
+func backgroundHasClassifiedStop(err error) bool {
+	if backgroundClassifiedStopCause(err) != nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			if backgroundHasClassifiedStop(child) {
+				return true
+			}
+		}
+		return false
+	}
+	if err == nil {
+		return false
+	}
+	return backgroundHasClassifiedStop(errors.Unwrap(err))
 }
 
 // Keep a positively observed deadline distinct from cancellation and busy
@@ -195,7 +244,7 @@ func backgroundErrorOnly(err error, leaf func(error) bool) bool {
 	if backupphase.RecordedStop(err) != backupphase.NoStop {
 		return false
 	}
-	if leaf(err) && IsClassifiedStorageCancellation(err) {
+	if leaf(err) && backgroundClassifiedStopCause(err) != nil {
 		return true
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok && wrapped.Unwrap() != nil {

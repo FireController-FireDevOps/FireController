@@ -693,7 +693,7 @@ def setup_files(root, kubectl, namespace, *, paths=()):
             omitted.append(f"Kubernetes resource #{index}")
             continue
         name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
-        labels[name] = f"Kubernetes resource #{index}"
+        labels[name] = f"Kubernetes resource #{index} ({item['kind']})"
         problem = (binary_data_problem(item, known) or configmap_data_problem(item, known)
                    or kubernetes_embedded_json_problem(item, known))
         if problem:
@@ -1043,7 +1043,10 @@ def attempt(paths, setup_from, tries=1, pause=300, *, lock_fd=None):
                 print("set-up files: FAILED: %s" % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr, flush=True)
         retry = []
         for path in pending:
-            name = Path(path).parent.name
+            destination = Path(path)
+            label = destination.parent.name if destination.name == "offsite.json" else destination.stem
+            # The result is names-only, and the same label goes to the journal.
+            name = re.sub(r"[^a-zA-Z0-9_-]", "-", label) or "destination"
             try:
                 print("%s: %s" % (name, keep(path, datetime.datetime.now(datetime.timezone.utc), setup, lock_fd=lock_fd)), flush=True)
                 failed.pop(path, None)
