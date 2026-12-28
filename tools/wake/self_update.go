@@ -42,8 +42,15 @@ type selfUpdate struct {
 }
 
 func newSelfUpdate() *selfUpdate {
-	u := &selfUpdate{execute: executeInstalledHelper, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
 	executable, err := os.Executable()
+	return selfUpdateFromExecutable(executable, err)
+}
+
+func selfUpdateFromExecutable(executable string, err error) *selfUpdate {
+	u := &selfUpdate{execute: executeInstalledHelper, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
+	// The managed launch path must come from the platform, not argv or the
+	// default installation directory. On Linux, losing /proc/self/exe
+	// before path discovery disables updates, even if a candidate exists.
 	if err == nil {
 		u.installation, u.executable, u.managed, err = clientupdate.LocateHelper(executable)
 	}
@@ -71,7 +78,9 @@ func helperFileIdentity(identify, observe func() (os.FileInfo, error)) (running,
 	return nil, observed, err
 }
 
-// macOS (or Linux without procfs) has no portable running-image file handle.
+// When the platform supplied the executable path but not its running inode
+// (for example, on macOS), observe the installed path without claiming proof
+// of the running image.
 func installedHelperBaseline(path, revision string) (os.FileInfo, error) {
 	// Compare the revision of the actual opened installed inode.
 	// An unknown baseline means a replacement must be attempted, not that
