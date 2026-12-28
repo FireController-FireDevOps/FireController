@@ -43,6 +43,11 @@ var errUnclaimed = errors.New("unclaimed")
 // routine token this machine does not hold: another helper owns that wake.
 var errElsewhere = errors.New("elsewhere")
 
+func (c *Config) storedPrompt(target string) bool {
+	_, token := c.RoutineTokens[target]
+	return target != "" && !token && (slices.Contains(c.RoutineRuns, target) || slices.Contains(c.RoutineRuns, "*"))
+}
+
 // deliver wakes the chat the worker last claimed in FireController.
 func deliver(ctx context.Context, config *Config, location client.WakeLocation, text string) error {
 	switch location.Kind {
@@ -60,7 +65,7 @@ func deliver(ctx context.Context, config *Config, location client.WakeLocation, 
 		if file, ok := config.RoutineTokens[location.Target]; ok {
 			return deliverRoutine(ctx, location.Target, file, text)
 		}
-		if slices.Contains(config.RoutineRuns, location.Target) || slices.Contains(config.RoutineRuns, "*") {
+		if config.storedPrompt(location.Target) {
 			return deliverRoutineRun(ctx, location.Target)
 		}
 		return fmt.Errorf("%w: no token or login for routine %s", errElsewhere, location.Target)

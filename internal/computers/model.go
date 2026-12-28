@@ -71,13 +71,16 @@ type Answer struct {
 
 // Report is what the helper sends. Stopping is its goodbye.
 type Report struct {
-	Claude   *ClaudeUsage `json:"claude,omitempty"`
-	Codex    *CodexUsage  `json:"codex,omitempty"`
-	Session  string       `json:"codex_session,omitempty"` // random per login, private to the helper and server
-	Host     string       `json:"host"`
-	Reading  Reading      `json:"reading"`
-	Stopping bool         `json:"stopping,omitempty"`
-	Answers  []Answer     `json:"answers"`
+	// "*" accepts all routines. "?" asks for the current routine. Echo only a routine
+	// that this helper wakes with a stored prompt.
+	UsageRoutine string       `json:"usage_routine,omitempty"`
+	Claude       *ClaudeUsage `json:"claude,omitempty"`
+	Codex        *CodexUsage  `json:"codex,omitempty"`
+	Session      string       `json:"codex_session,omitempty"` // random per login, private to the helper and server
+	Host         string       `json:"host"`
+	Reading      Reading      `json:"reading"`
+	Stopping     bool         `json:"stopping,omitempty"`
+	Answers      []Answer     `json:"answers"`
 }
 
 // Ask is a message for one chat on the computer. The helper passes it on only
@@ -91,8 +94,9 @@ type Ask struct {
 
 // Order is the reply to a report.
 type Order struct {
-	State string `json:"state"`
-	Asks  []Ask  `json:"asks"`
+	UsageRoutine string `json:"usage_routine,omitempty"`
+	State        string `json:"state"`
+	Asks         []Ask  `json:"asks"`
 }
 
 // Event is one line of a computer's recent history.
@@ -163,7 +167,14 @@ func (r Reading) Valid() bool {
 	return true
 }
 
+func validRoutine(id string) bool {
+	return id == "" || strings.HasPrefix(id, "trig_") && workerspawn.Token(id, 200)
+}
+
 func (r Report) Valid() bool {
+	if r.UsageRoutine != "*" && r.UsageRoutine != "?" && !validRoutine(r.UsageRoutine) {
+		return false
+	}
 	if r.Claude != nil && !r.Claude.Valid() {
 		return false
 	}
@@ -182,6 +193,9 @@ func (r Report) Valid() bool {
 }
 
 func (o Order) Valid() bool {
+	if !validRoutine(o.UsageRoutine) {
+		return false
+	}
 	if o.State != OK && o.State != Tight && o.State != Worse && o.State != Off || o.Asks == nil || len(o.Asks) > maxAnswers {
 		return false
 	}

@@ -57,15 +57,18 @@ type episode struct {
 
 // Record is the stored state of one computer in one project.
 type Record struct {
-	Claude  *ClaudeUsage `json:"claude,omitempty"`
-	Codex   *CodexUsage  `json:"codex,omitempty"`
-	Session string       `json:"codex_session,omitempty"`
-	History []CodexUsage `json:"codex_history,omitempty"`
-	State   string       `json:"state"`
-	Since   time.Time    `json:"since"`
-	Seen    time.Time    `json:"seen"`
-	StepsOn bool         `json:"steps_on"`
-	Reading Reading      `json:"reading"`
+	// Delivery state survives missing readings and helper restarts.
+	UsageHeldWorker string       `json:"usage_held_worker,omitempty"`
+	UsageWarnedFor  int64        `json:"usage_warned_for,omitempty"`
+	Claude          *ClaudeUsage `json:"claude,omitempty"`
+	Codex           *CodexUsage  `json:"codex,omitempty"`
+	Session         string       `json:"codex_session,omitempty"`
+	History         []CodexUsage `json:"codex_history,omitempty"`
+	State           string       `json:"state"`
+	Since           time.Time    `json:"since"`
+	Seen            time.Time    `json:"seen"`
+	StepsOn         bool         `json:"steps_on"`
+	Reading         Reading      `json:"reading"`
 	// Stalling is when the stall that is still going on was first seen.
 	Stalling time.Time `json:"stalling,omitzero"`
 	Episode  *episode  `json:"episode,omitempty"`
