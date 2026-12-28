@@ -730,7 +730,7 @@
       "project"
     ],
     "effect": "live",
-    "effect_boundary": "next_computer_reading",
+    "effect_boundary": "next_worker_launch_poll_or_computer_reading",
     "instance_off_veto": false,
     "restart_required": false
   },

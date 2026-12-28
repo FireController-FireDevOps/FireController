@@ -239,6 +239,7 @@ const only = (...items: DemoRun[]) => ({ runs: items, attempts: items.map((item)
 export const lantern: DemoProject = {
   project: own,
   tagline: 'A calm place to read',
+  headings: { hero_description: 'Save articles and read them anywhere, even offline.' },
   description: 'Lantern saves articles and shows them without the clutter.',
   workers: [
     {

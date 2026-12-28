@@ -53,7 +53,11 @@ try {
   const post = async (route, body) => (await send(route, body)).json();
   const job = await post('/jobs', { title: 'Read saved articles offline', worker_id: config.worker, status: 'active' });
   const add = async (caption, data) => (await post(`/jobs/${job.id}/files`, { caption, data })).id;
-  const asked = [await add('Saved articles on a phone', saved), await add('The three choices side by side', page)];
+  const asked = [
+    await add('Saved articles on a phone', saved),
+    await add('Storage on a phone', storage),
+    await add('The three choices side by side', page),
+  ];
   await add('Storage settings, first version', storage);
   await post(`/jobs/${job.id}/questions`, {
     question: 'How long should saved articles stay on the phone?',
@@ -104,7 +108,7 @@ try {
       // A taller screen, not a stitched picture, keeps the phone's bottom bar at the bottom.
       const height = await tab.evaluate(() => document.documentElement.scrollHeight);
       if (whole) await tab.setViewportSize({ ...viewport, height });
-      await tab.screenshot({ path: path.join(config.proof, `job-files-${size}-${name}.png`) });
+      await tab.screenshot({ scale: 'css', path: path.join(config.proof, `job-files-${size}-${name}.png`) });
       await tab.setViewportSize(viewport);
     };
 
@@ -151,17 +155,78 @@ try {
     };
     const picture = tab.locator('.job-file', { hasText: 'Saved articles on a phone' });
     await picture.click();
-    const image = viewer.locator('img');
+    const image = viewer.locator('img:visible');
     await image.evaluate((node) => node.decode());
     await framed();
+    step = `${size} compare question files`;
+    const next = viewer.getByRole('button', { name: 'Next file' });
+    const previous = viewer.getByRole('button', { name: 'Previous file' });
+    const position = (at) => viewer.getByText(`${at} of 3`, { exact: true });
+    need(await position(1).isVisible(), 'file count');
+    const geometry = async () =>
+      JSON.stringify(await Promise.all([viewer, viewer.locator('.job-file-heading'), previous, next].map((el) => el.boundingBox())));
+    const fixed = await geometry();
+    need((await next.isVisible()) && (await previous.isVisible()), 'both arrows');
+    // The next page and picture should be in the popup before they are opened.
+    await viewer.locator('img[alt="Storage on a phone"]').evaluate((node) => node.decode());
     await shoot('picture');
     const before = (await image.boundingBox()).width;
     await viewer.getByRole('button', { name: 'Zoom in' }).click();
     need((await image.boundingBox()).width >= before * 1.9, 'a larger picture');
     await framed();
     await shoot('zoomed');
+    step = `${size} compare zoomed pictures`;
+    const offset = () => image.evaluate((node) => [node.parentElement.scrollLeft, node.parentElement.scrollTop]);
+    const swipe = async (from, to, y = 380) => {
+      const client = await context.newCDPSession(tab);
+      for (const x of [from, (from + to) / 2, to, null]) {
+        await client.send('Input.dispatchTouchEvent', {
+          type: x === null ? 'touchEnd' : x === from ? 'touchStart' : 'touchMove',
+          touchPoints: x === null ? [] : [{ x, y }],
+        });
+      }
+      await client.detach();
+    };
+    if (size === 'phone') {
+      await swipe(280, 80);
+      need(await position(1).isVisible(), 'a zoomed swipe stays in the picture');
+    }
+    await image.evaluate((node) => node.parentElement.scrollTo(94, 156));
+    const scrolled = await offset();
+    need(scrolled[1] > 0, 'a place to compare');
+    await next.click();
+    await position(2).waitFor({ timeout: 2000 });
+    need((await image.getAttribute('alt')) === 'Storage on a phone', 'second picture');
+    need((await image.boundingBox()).width >= before * 1.9, 'still enlarged');
+    need(String(await offset()) === String(scrolled), 'same place');
+    need((await geometry()) === fixed, 'same popup and buttons');
+    await shoot('compare');
+    await tab.keyboard.press('ArrowLeft');
+    await position(1).waitFor({ timeout: 2000 });
+    need(String(await offset()) === String(scrolled), 'same place on return');
     await viewer.getByRole('button', { name: 'Zoom out' }).click();
     need((await image.boundingBox()).width === before, 'the first size again');
+    step = `${size} switch at normal size`;
+    if (size === 'phone') await swipe(280, 80);
+    else await tab.keyboard.press('ArrowRight');
+    await position(2).waitFor({ timeout: 2000 });
+    await shoot('second');
+    step = `${size} compare a page with a picture`;
+    const questionPage = viewer.frameLocator('iframe').locator('h1');
+    need((await questionPage.textContent()) === 'How long saved articles stay', 'prefetched sandboxed page');
+    await next.click();
+    await position(3).waitFor({ timeout: 2000 });
+    await questionPage.click();
+    need((await geometry()) === fixed, 'same frame for a page');
+    await previous.click();
+    await position(2).waitFor({ timeout: 2000 });
+    need((await image.boundingBox()).width === before, 'fit when leaving a page');
+    await viewer.getByRole('button', { name: 'Close' }).click();
+    await closed();
+    step = `${size} single job picture`;
+    await tab.locator('.job-file', { hasText: 'Storage settings, first version' }).click();
+    await image.waitFor();
+    need((await next.count()) === 0 && (await previous.count()) === 0, 'one file has no arrows');
     await viewer.getByRole('button', { name: 'Close' }).click();
     await closed();
     step = `${size} press outside`;
@@ -179,13 +244,18 @@ try {
     need((await heading.textContent()) === 'How long saved articles stay', 'the page or its script');
     await framed();
     await shoot('page');
+    if (size === 'phone') {
+      const bar = await viewer.locator('.job-file-heading').boundingBox();
+      await swipe(80, 280, bar.y + 24);
+      await position(2).waitFor({ timeout: 2000 });
+    }
     await tab.keyboard.press('Escape');
     await closed();
     await context.close();
   }
   console.log('{"state":"PASS"}');
 } catch (error) {
-  console.log(JSON.stringify({ state: 'FAIL', step, line: /browser\.mjs:(\d+)/u.exec(error?.stack ?? '')?.[1] }));
+  console.log(JSON.stringify({ state: 'FAIL', step, line: Array.from(error?.stack?.matchAll(/browser\.mjs:(\d+)/gu) ?? []).at(-1)?.[1] }));
   process.exitCode = 1;
 } finally {
   await browser?.close();

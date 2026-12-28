@@ -43,6 +43,19 @@ type computerSource interface {
 	rising() bool
 }
 
+func (c *Config) usageRoutine(target string) string {
+	switch {
+	case len(c.RoutineRuns) == 0:
+		return ""
+	case len(c.RoutineTokens) == 0 && c.storedPrompt("*"):
+		return "*"
+	case c.storedPrompt(target):
+		return target
+	default:
+		return "?"
+	}
+}
+
 // followComputer sends this computer's readings to one project and passes on
 // what FireController asks. It never stops a program. A helper told to stop
 // says goodbye, so that a normal shutdown doesn't look like a freeze.
@@ -50,6 +63,7 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 	last := map[string]int64{}
 	answers := []computers.Answer{}
 	var sentUsage *usageSample
+	var routine string
 	report := func(ctx context.Context, stopping bool) (computers.Order, error) {
 		taken, err := source.read()
 		if err != nil {
@@ -65,9 +79,15 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 		if codexUsageGate != nil {
 			sentUsage = codexUsageGate.reporter.attach(&payload)
 		}
+		if payload.Codex != nil {
+			payload.UsageRoutine = config.usageRoutine(routine)
+		}
 		order, err := service.ReportComputer(ctx, payload)
 		if err == nil {
 			last, answers = taken.hits, []computers.Answer{}
+			if payload.UsageRoutine != "" {
+				routine = order.UsageRoutine
+			}
 		}
 		return order, err
 	}

@@ -19,10 +19,15 @@ import (
 // Read only the documented status-line input. No session launch, profile
 // discovery, network call or output, including on an unsupported payload.
 func claudeStatusLine(home string) {
-	if config := os.Getenv("CLAUDE_CONFIG_DIR"); config != "" && filepath.Clean(config) != filepath.Join(home, ".claude") {
+	if !defaultClaudeHome(home) {
 		return // this machine's display follows the default login only
 	}
 	observeClaude(home, os.Stdin, time.Now())
+}
+
+func defaultClaudeHome(home string) bool {
+	config := os.Getenv("CLAUDE_CONFIG_DIR")
+	return home != "" && (config == "" || filepath.Clean(config) == filepath.Join(home, ".claude"))
 }
 
 type claudeLimit struct {
@@ -91,6 +96,10 @@ func observeClaude(home string, input io.Reader, now time.Time) {
 	if err != nil || len(data) > limit || json.Unmarshal(data, &line) != nil || line.Session == "" || line.Cost.APIMillis <= 0 {
 		return
 	}
+	storeClaude(home, now, line.Limits.FiveHour, line.Limits.SevenDay, line.Session, line.Cost.APIMillis)
+}
+
+func storeClaude(home string, now time.Time, five, week *claudeLimit, session string, apiMillis int64) {
 	sample := computers.ClaudeUsage{Sampled: now.Unix()}
 	add := func(w *claudeLimit, minutes int64) {
 		if w == nil || w.Used == nil || w.Reset <= sample.Sampled || *w.Used < 0 || *w.Used > 100 {
@@ -99,8 +108,8 @@ func observeClaude(home string, input io.Reader, now time.Time) {
 		left := math.Round((100-*w.Used)*100) / 100
 		sample.Windows = append(sample.Windows, computers.ClaudeWindow{Minutes: minutes, Left: left, Reset: w.Reset})
 	}
-	add(line.Limits.FiveHour, 300)
-	add(line.Limits.SevenDay, 10080)
+	add(five, 300)
+	add(week, 10080)
 	if !sample.Valid() {
 		return
 	}
@@ -123,16 +132,18 @@ func observeClaude(home string, input io.Reader, now time.Time) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) || state.Latest.Sampled > sample.Sampled {
 		return
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(line.Session)))
-	if i := slices.IndexFunc(state.Seen, func(r claudeResponse) bool { return r.Key == key }); i >= 0 {
-		if line.Cost.APIMillis <= state.Seen[i].APIMillis {
-			return
+	if session != "" {
+		key := fmt.Sprintf("%x", sha256.Sum256([]byte(session)))
+		if i := slices.IndexFunc(state.Seen, func(r claudeResponse) bool { return r.Key == key }); i >= 0 {
+			if apiMillis <= state.Seen[i].APIMillis {
+				return
+			}
+			state.Seen = slices.Delete(state.Seen, i, i+1)
 		}
-		state.Seen = slices.Delete(state.Seen, i, i+1)
-	}
-	state.Seen = append(state.Seen, claudeResponse{Key: key, APIMillis: line.Cost.APIMillis})
-	if len(state.Seen) > 128 {
-		state.Seen = state.Seen[len(state.Seen)-128:]
+		state.Seen = append(state.Seen, claudeResponse{Key: key, APIMillis: apiMillis})
+		if len(state.Seen) > 128 {
+			state.Seen = state.Seen[len(state.Seen)-128:]
+		}
 	}
 	state.Latest = sample
 	_ = savePrivateJSON(path, state)

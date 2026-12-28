@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// WeeklyWarning is the percentage left at which coordinators are told.
+const WeeklyWarning = 15
+
 // CodexUsage carries no account identity. Times are Unix seconds, including
 // the original sample time, which repeated computer reports must not renew.
 type CodexUsage struct {
