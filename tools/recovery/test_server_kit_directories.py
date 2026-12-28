@@ -70,11 +70,17 @@ class ServerKitDirectories(unittest.TestCase):
         self.assertTrue(set(map(str, directories)).issubset(manifest["directories"]))
 
     def test_directory_metadata_counts_against_archive_limit(self):
-        # The fixture's saved regular files total less than 256 bytes; one
-        # directory header alone is larger, so metadata cannot bypass the bound.
-        with patch.object(server_kit, "MAX_TOTAL", 256):
-            with self.assertRaises(SystemExit):
-                self.fixture.collect()
+        f = self.fixture
+        # The base kit (including its manifest scaffold and regular members)
+        # must fit. The new directories alone require at least 96 tar header
+        # blocks, while their manifest paths and existing files still fit.
+        with patch.object(server_kit, "MAX_TOTAL", 32 << 10):
+            base = server_kit.read_kit(f.collect())
+            self.assertIn(str(f.top / "instance"), base["saved"])
+            for i in range(96):
+                (f.root / "operator-hosted-v1" / ("empty-%02d" % i)).mkdir()
+            with self.assertRaisesRegex(SystemExit, "the private folders hold more than"):
+                f.collect()
 
     def test_linked_selected_root_does_not_descend_into_target(self):
         f = self.fixture
