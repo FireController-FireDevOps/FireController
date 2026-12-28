@@ -355,6 +355,38 @@ func (c *Client) ProjectMapEntries(ctx context.Context, options PageOptions, fil
 	return result, nil
 }
 
+// ProjectMapEditorial reads one bounded page of complete active entries in
+// current position/ID order. It neither follows a cursor nor loads history.
+func (c *Client) ProjectMapEditorial(ctx context.Context, options PageOptions) (Page[ProjectMapEntry], error) {
+	if options.Limit == 0 {
+		options.Limit = 5
+	}
+	if options.Limit < 1 || options.Limit > 10 || options.Cursor != "" && !validOpaqueCursor(options.Cursor) {
+		return Page[ProjectMapEntry]{}, fail("validation_failed", "The editorial read requires valid bounded pagination options.", "Use a limit from 1 to 10 and only a valid editorial cursor.", 400)
+	}
+	q, err := pageQuery(options)
+	if err != nil {
+		return Page[ProjectMapEntry]{}, err
+	}
+	var result Page[ProjectMapEntry]
+	if err := c.get(ctx, c.projectPath("map", "editorial"), q, true, &result); err != nil {
+		return Page[ProjectMapEntry]{}, err
+	}
+	if !validPage(result, options) || result.Cursor != "" && (!validOpaqueCursor(result.Cursor) || result.Cursor == options.Cursor) {
+		return Page[ProjectMapEntry]{}, invalidResponse()
+	}
+	seen := make(map[string]bool, len(result.Items))
+	var previous ProjectMapEntry
+	for i, item := range result.Items {
+		if !c.validProjectMapEntry(item, item.ID) || item.Archived || seen[item.ID] || i > 0 && (item.Position < previous.Position || item.Position == previous.Position && item.ID <= previous.ID) {
+			return Page[ProjectMapEntry]{}, invalidResponse()
+		}
+		seen[item.ID] = true
+		previous = item
+	}
+	return result, nil
+}
+
 func (c *Client) ProjectMapHistory(ctx context.Context, id string, options PageOptions) (Page[ProjectMapHistorySummary], error) {
 	options, q, err := projectMapPage(options)
 	if err != nil || !validID(id) {

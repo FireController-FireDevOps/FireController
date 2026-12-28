@@ -42,6 +42,7 @@ class MachineLockIdentityTests(unittest.TestCase):
                 machine_lock.ENV_SWITCH: "",
                 machine_lock.ENV_HOLDER: "",
                 "CI": "",
+                machine_lock.ENV_RUNNER: "",
             }):
                 with machine_lock.held("test identity"):
                     self.assertEqual(path.stat().st_ino, original.st_ino)

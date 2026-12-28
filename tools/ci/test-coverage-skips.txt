@@ -1,0 +1,2 @@
+# Python test files CI deliberately does not run: `path reason`, one per line.
+# tools/ci/test-coverage.py fails when a test file is neither run nor listed.

@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"net/http"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -24,11 +23,7 @@ func TestPresentOperatorAndTrackingInventoryRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	const milestoneKey, milestoneTitle, milestoneDescription = "roundtrip", "Retained milestone", "Restore keeps the payload, not just the tracking schema."
-	tracking.Register(f.handler.(*http.ServeMux), f.store)
-	f.request(t, http.MethodPut, "/api/v1/projects/"+f.project+"/tracking/milestones/"+milestoneKey, map[string]any{
-		"expected_revision": 0,
-		"milestone":         map[string]any{"title": milestoneTitle, "description": milestoneDescription, "position": 7},
-	})
+	seedRetainedMilestone(t, f, milestoneKey, milestoneTitle, milestoneDescription, 7)
 	bundle := restoreBundle(t, f)
 	untouched := restoreTree(t, bundle.Path)
 	target := filepath.Join(t.TempDir(), "restored")

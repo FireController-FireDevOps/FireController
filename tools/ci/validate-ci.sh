@@ -5,6 +5,16 @@ set -euo pipefail
 test "$CHANGES_RESULT" = success
 test "$STATIC_RESULT" = success
 
+# The new S01 container check is fresh even for a verified older full-proof
+# reuse: those artifacts did not attest this component.
+if [[ "${S01_CONTAINER_REQUIRED:-false}" == true ]]; then
+    if [[ "$DOCS_ONLY" == true ]]; then
+        test "$CONTAINER_RESULT" = skipped
+    else
+        test "$CONTAINER_RESULT" = success
+    fi
+fi
+
 # This stack workflow requires full checks for a protected pull-request comparison.
 # Retain the separate development workflow's existing docs-only contract.
 if [[ "$DEVELOPMENT" != true && "$EVENT_NAME" == pull_request &&
@@ -34,7 +44,7 @@ if [[ "$DEVELOPMENT" == true && "$WEBSITE_ONLY" == true ]]; then
     test "$EVENT_NAME" = push
     test "$SOURCE_REF" = refs/heads/develop
     test "$RACE_MODE" = full
-    test -z "$RACE_PACKAGES$RACE_SHARDS"
+    test -z "${RACE_PACKAGES:-}${RACE_SHARDS:-}"
     test "$LINUX_RESULT" = success
     test "$QUALIFICATION_RESULT" = success
     test "$CONTAINER_RESULT" = success
@@ -55,7 +65,7 @@ require_stack_pr() {
 if [[ "$HEAVY_REUSE" == true ]]; then
     require_stack_pr
     test "$RACE_MODE" = full
-    test -z "$RACE_PACKAGES$RACE_SHARDS"
+    test -z "${RACE_PACKAGES:-}${RACE_SHARDS:-}"
     test "$MACOS_REUSE" = true
     test "$NATIVE_OS" = '["windows-latest"]'
     test "$LINUX_RESULT" = skipped
@@ -77,7 +87,7 @@ case "$RACE_MODE" in
     light)
         require_stack_pr
         [[ "$IS_DRAFT" == true || "$IS_DRAFT" == false ]]
-        test -z "$RACE_PACKAGES$RACE_SHARDS"
+        test -z "${RACE_PACKAGES:-}${RACE_SHARDS:-}"
         test "$LINUX_RESULT" = skipped
         test "$NATIVE_OS" = '["windows-latest"]'
         ;;
@@ -91,12 +101,12 @@ case "$RACE_MODE" in
     draft)
         require_stack_pr
         test "$IS_DRAFT" = true
-        test -z "$RACE_PACKAGES$RACE_SHARDS"
+        test -z "${RACE_PACKAGES:-}${RACE_SHARDS:-}"
         test "$LINUX_RESULT" = skipped
         test "$NATIVE_OS" = '["windows-latest"]'
         ;;
     full)
-        test -z "$RACE_PACKAGES$RACE_SHARDS"
+        test -z "${RACE_PACKAGES:-}${RACE_SHARDS:-}"
         test "$LINUX_RESULT" = success
         if [[ "$MACOS_REUSE" == true ]]; then
             require_stack_pr

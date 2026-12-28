@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/inbox"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
 )
@@ -29,7 +31,7 @@ func TestRetainedApplyRequestBytesMatchesNormalizedWireFraming(t *testing.T) {
 		{"both_arrays", []jobs.PreparedJob{job, otherJob}, []inbox.PreparedMessage{message, otherMessage}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			batch, _, err := Normalize(Batch{Version: 1, RepositoryID: 1, ExpectedRevision: &expected, Source: "Résumé & <notes>", SourceSHA256: strings.Repeat("a", 64), Jobs: tt.jobs, Messages: tt.msgs})
+			batch, _, err := retiredcoordimport.Normalize(Batch{Version: 1, RepositoryID: 1, ExpectedRevision: &expected, Source: "Résumé & <notes>", SourceSHA256: strings.Repeat("a", 64), Jobs: tt.jobs, Messages: tt.msgs})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -21,8 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
-      actions: write
-      contents: read
       pull-requests: read
     steps:
       - name: Report a current base retarget without rerunning CI
@@ -31,12 +29,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT_ACTION: ${{ github.event.action }}
           BASE_CHANGED: ${{ github.event.changes.base != null }}
+          BASE_FROM: ${{ github.event.changes.base.ref.from }}
           PULL: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$EVENT_ACTION" != edited ] || [ "$BASE_CHANGED" != true ]; then
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$EVENT_ACTION" != edited ] || [ "$BASE_CHANGED" != true ] || [ "${BASE_FROM:-}" = "$BASE_REF" ]; then
             echo "Not a base change; no CI action." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

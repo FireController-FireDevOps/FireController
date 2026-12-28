@@ -13,6 +13,7 @@ import (
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/pagepicturemodel"
 	"github.com/FireController-FireDevOps/FireController/internal/profile"
+	"github.com/FireController-FireDevOps/FireController/internal/removed"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -63,6 +64,7 @@ type arguments struct {
 	messageWaitSeconds         int
 	cursor, worker, status, id string
 	unread, unack, attention   bool
+	newest                     bool
 	assignments                bool
 	assignmentAfter            string
 	snapshot                   string
@@ -75,6 +77,7 @@ type arguments struct {
 	primary                    client.ReplacePrimaryJobRequest
 	pause                      client.ReplaceWorkerPauseRequest
 	wakeLocation               client.WakeLocationClaim
+	fleetWakeReport            client.FleetWakeReportOptions
 	reviewRoute                client.ReviewRouteRequest
 	reviewRouteDecision        client.ReviewRouteDecisionRequest
 	reviewRouteFix             client.ReviewRouteFixRequest
@@ -116,6 +119,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 	definitions = append(definitions, workerPauseDefinitions()...)
 	definitions = append(definitions, projectRoleDefinitions()...)
 	definitions = append(definitions, wakeLocationDefinitions()...)
+	definitions = append(definitions, fleetWakeReportDefinition())
 	definitions = append(definitions, noteDefinitions()...)
 	definitions = append(definitions, healthDefinitions()...)
 	definitions = append(definitions, projectMapDefinitions()...)
@@ -139,7 +143,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		if tool.name != connectorProjectsTool && multiProject {
 			tool = multiProjectDefinition(tool)
 		}
-		openWorld := actionsReadTool(tool.name) || existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
+		openWorld := tool.name == "project_repository_set" || actionsReadTool(tool.name) || existingManagementExternal(tool.name) || tool.name == "health_test_push" || tool.name == "wait_for_ci" || tool.name == "review_start" || checkpointWrite(tool.name) || tool.name == "review_request" || tool.name == "review_source_refresh"
 		destructive := wakeLocationWrite(tool.name) || tool.name == "health_settings_replace" || tool.name == "review_queue_remove" || ownerManagementDestructive(tool.name) || existingManagementDestructive(tool.name) || tool.name == "review_operation_control" || adoptionDestructive(tool.name) || tool.name == "review_rounds_configure" || tool.name == "review_queue_edit" || tool.name == "worker_pause_replace" || tool.name == "worker_role_replace" || tool.name == "project_role_set" || tool.name == "job_primary_replace" || tool.name == "map_entry_replace" || tool.name == "map_entry_update" || tool.name == "job_workstream_replace" || tool.name == "note_update" || tool.name == "job_update" || tool.name == "job_checklist_replace" || tool.name == "review_finding_decide" || tool.name == "review_finding_fix" || tool.name == "review_finding_route" || tool.name == "review_route_decide" || tool.name == "review_route_fix"
 		handler := func(ctx context.Context, request *mcp.CallToolRequest) (response *mcp.CallToolResult, protocolErr error) {
 			var args arguments
@@ -331,7 +335,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.EditReviewQueue(ctx, args.key, args.queueEdit)
 			case "review_queue_add", "review_queue_move", "review_queue_remove", "review_queue_restore", "review_queue_reorder":
 				value, err = service.ChangeReviewQueue(ctx, strings.TrimPrefix(tool.name, "review_queue_"), args.key, args.queueChange)
-			case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
+			case "map_entry_create", "map_entry_replace", "map_entry_update", "map_entry_list", "map_editorial_read", "map_entry_read", "map_entry_history", "map_entry_revision_read", "job_workstream_read", "job_workstream_replace", "job_workstream_history":
 				value, err = executeProjectMapTool(ctx, service, args.projectMap)
 			case "wait_for_messages":
 				if args.assignments {
@@ -431,6 +435,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.RecordReviewFix(ctx, args.key, args.id, args.reviewFix)
 			case "review_source_finalize":
 				value, err = service.FinalizeReviewSource(ctx, args.key, args.id, args.reviewFinalize)
+			case "fleet_wake_report":
+				value, err = service.FleetWakeReport(ctx, args.fleetWakeReport)
 			case "worker_wake_location_read":
 				value, err = service.OwnWakeLocation(ctx)
 			case "worker_wake_location_claim":
@@ -465,6 +471,10 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.PrimaryJobHistory(ctx, options)
 			case "job_primary_replace":
 				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary)
+			case "job_summary_read":
+				value, err = service.JobSummary(ctx, args.id)
+			case "job_status_read":
+				value, err = service.JobStatus(ctx, args.id)
 			case "job_read":
 				if args.includeBlockers {
 					value, err = service.JobWithBlockers(ctx, args.id)
@@ -491,13 +501,19 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 				value, err = service.ReplaceJobChecklist(ctx, args.key, args.id, args.checklist)
 			case "job_checklist_history":
 				value, err = service.JobChecklistHistory(ctx, args.id, options)
+			case "inbox_message_read":
+				value, err = service.Message(ctx, args.id)
+			case "inbox_delivery_read":
+				value, err = service.MessageDelivery(ctx, args.id)
+			case "outbox_list":
+				value, err = service.Outbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest})
 			case "inbox_list":
-				value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Attention: args.attention}, args.worker)
+				value, err = service.Inbox(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Attention: args.attention, Newest: args.newest}, args.worker)
 			case "inbox_snapshot":
 				if args.assignmentAfter != "" {
-					value, err = service.InboxSnapshotWithAssignmentRecovery(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack}, args.assignmentAfter)
+					value, err = service.InboxSnapshotWithAssignmentRecovery(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest}, args.assignmentAfter)
 				} else {
-					value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack})
+					value, err = service.InboxSnapshot(ctx, options, client.InboxFilter{Unread: args.unread, Unacknowledged: args.unack, Newest: args.newest})
 				}
 			case "inbox_events":
 				if args.assignments {
@@ -525,6 +541,9 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 		return func(ctx context.Context, method string, request mcp.Request) (mcp.Result, error) {
 			if method == "tools/call" {
 				if call, ok := request.(*mcp.CallToolRequest); ok && !known[call.Params.Name] {
+					if feature, gone := removed.Tool(call.Params.Name); gone {
+						return resultFailure(diagnostic(removed.Code, feature.Message(), feature.Action())), nil
+					}
 					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "The requested tool is unavailable."}
 				}
 			}

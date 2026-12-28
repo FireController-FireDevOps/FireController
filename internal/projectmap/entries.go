@@ -16,7 +16,6 @@ import (
 
 // Register mounts provider-free project-map and job association endpoints.
 func Register(mux apiroutes.Registrar, store *core.Store) {
-	registerImport(mux, store)
 	base := "/api/v1/projects/{project_id}"
 	apiroutes.Client(mux).HandleFunc("POST "+base+"/map/entries", createEntry(store))
 	apiroutes.Client(mux).HandleFunc("PUT "+base+"/map/entries/{entry_id}", replaceEntry(store))
@@ -30,6 +29,14 @@ func Register(mux apiroutes.Registrar, store *core.Store) {
 	apiroutes.Client(mux).HandleFunc("PUT "+base+"/jobs/{job_id}/workstream", replaceJobWorkstream(store))
 	apiroutes.Client(mux).HandleFunc("GET "+base+"/jobs/{job_id}/workstream/history", jobWorkstreamHistory(store))
 }
+
+// RegisterRetainedImportFixture mounts the retired import implementation on a
+// plain fixture mux only, for historical-record seed/validation tests until
+// replacement fixture construction is available. It is not a daemon route.
+func RegisterRetainedImportFixture(mux *http.ServeMux, store *core.Store) {
+	registerImport(mux, store)
+}
+
 func scopeFor(store *core.Store, w http.ResponseWriter, r *http.Request, permission string, keys ...string) (core.Scope, bool) {
 	scope, err := store.Scope(r, permission)
 	if err == nil {

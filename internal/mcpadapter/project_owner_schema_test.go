@@ -17,6 +17,7 @@ func TestOwnerManagementSchemasNeverEmitNullRequired(t *testing.T) {
 		"worker_create":              {"idempotency_key", "name"},
 		"project_credential_grant":   {"idempotency_key", "token_sha256", "permissions"},
 		"project_credential_revoke":  {"idempotency_key", "credential_id"},
+		"project_repository_set":     {"idempotency_key", "repository"},
 		"project_credential_update":  {"idempotency_key", "credential_id", "expected_permissions", "permissions"},
 	}
 	for _, def := range ownerManagementDefinitions() {

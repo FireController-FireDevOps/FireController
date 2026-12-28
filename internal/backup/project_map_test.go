@@ -22,6 +22,7 @@ func mapRestoreFixture(t *testing.T) (*restoreFixture, string, string) {
 		t.Fatal(err)
 	}
 	projectmap.Register(f.handler.(*http.ServeMux), f.store)
+	projectmap.RegisterRetainedImportFixture(f.handler.(*http.ServeMux), f.store)
 	path := "/api/v1/projects/" + f.project
 	entry := projectmap.Editable{Kind: "workstream", Title: "Original editorial title", State: "Ready when needed", Description: "Private map description", Where: "A retained position", Next: "Next milestone", Phases: []projectmap.Phase{{ID: "foundation", Name: "Original phase", State: "Waiting"}}, Links: []projectmap.Link{{Label: "Source", URL: "https://example.invalid/source"}}}
 	created := f.request(t, "POST", path+"/map/entries", entry)

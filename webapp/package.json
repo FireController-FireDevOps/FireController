@@ -7,6 +7,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit && vitest run",
+    "format": "prettier --write --no-error-on-unmatched-pattern \"src/**/*.{ts,tsx,css}\" \"snapshot/**/*.tsx\"",
     "build": "vite build"
   },
   "dependencies": {
@@ -24,6 +25,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react-swc": "4.3.3",
+    "prettier": "3.10.3",
     "typescript": "7.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"

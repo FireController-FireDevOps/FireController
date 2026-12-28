@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"github.com/FireController-FireDevOps/FireController/internal/publicsitemodel"
 	"github.com/FireController-FireDevOps/FireController/internal/strictjson"
@@ -226,9 +227,12 @@ func matchesPublicationPreviewContent(content publicsitemodel.Content, approved 
 			return false
 		}
 	}
+	jobs := editorial.Progress[progress:]
 	for i, ref := range approved.JobRefs {
-		card := editorial.Progress[progress+i]
-		if card.Key != ref.Key || card.Phase != "" || len(card.Links) != 0 {
+		card := jobs[i]
+		if card.Key != ref.Key || card.Phase != "" || len(card.Links) != 0 ||
+			!validStatus(card.Status) || strings.TrimSpace(card.Title) == "" ||
+			strings.TrimSpace(card.Description) == "" || len(card.Description) > 2000 {
 			return false
 		}
 	}
@@ -236,6 +240,31 @@ func matchesPublicationPreviewContent(content publicsitemodel.Content, approved 
 		lane := editorial.WorkerLanes[workers+i]
 		if lane.Key != ref.Key || lane.Label != ref.Label {
 			return false
+		}
+		if lane.Headline == "" {
+			if lane.Status != "idle" || len(lane.Milestones) != 0 {
+				return false
+			}
+			continue
+		}
+		// Assignment is server-owned. The lane's prose must nonetheless
+		// correspond to the selected public jobs, in source order.
+		matched := false
+		for _, job := range jobs {
+			matched = matched || lane.Headline == job.Title && lane.Status == job.Status
+		}
+		if !matched || len(lane.Milestones) == 0 || lane.Milestones[0] != lane.Headline {
+			return false
+		}
+		position := 0
+		for _, title := range lane.Milestones {
+			for position < len(jobs) && jobs[position].Title != title {
+				position++
+			}
+			if position == len(jobs) {
+				return false
+			}
+			position++
 		}
 	}
 	editorial.ProjectMap = editorial.ProjectMap[:maps]

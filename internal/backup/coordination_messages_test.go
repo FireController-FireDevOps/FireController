@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/jobs"
@@ -72,7 +74,7 @@ func messageBackupFixture(t *testing.T, mixed bool) (*restoreFixture, coordimpor
 	if err := coordimport.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
-	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	retiredcoordimport.Register(f.handler.(*http.ServeMux), f.store)
 	recipient := f.request(t, "POST", "/api/v1/projects/"+f.project+"/workers", map[string]any{"name": "Historical recipient"})["id"].(string)
 	batch := messageBackupBatch(f, recipient, 0)
 	root := batch.Messages[0]
@@ -245,7 +247,7 @@ func TestCoordinationMessagesBackupRetainedBatchCardinalityRefused(t *testing.T)
 	if err := coordimport.EnsureSchema(t.Context(), f.store); err != nil {
 		t.Fatal(err)
 	}
-	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	retiredcoordimport.Register(f.handler.(*http.ServeMux), f.store)
 	recipient := f.request(t, "POST", "/api/v1/projects/"+f.project+"/workers", map[string]any{"name": "Recipient"})["id"].(string)
 	batch := messageBackupBatch(f, recipient, 0)
 	root := batch.Messages[0]

@@ -4,5 +4,5 @@
     "MD013": false,
     "MD041": false
   },
-  "ignores": ["node_modules"]
+  "ignores": ["node_modules", "**/testdata/**"]
 }

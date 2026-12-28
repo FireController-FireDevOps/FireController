@@ -400,7 +400,12 @@ def run_phase(command, pinned_env, phase):
         "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
     }
     inherited = {k: v for k, v in os.environ.items() if k not in repository_location}
-    child = subprocess.Popen(command, env={**inherited, **pinned_env, PHASE_ENV: phase})
+    env = {**inherited, **pinned_env, PHASE_ENV: phase}
+    if phase in ("build", "postflight"):
+        # These pinned phases execute inside held(). Supervise their process
+        # group until it settles, including when the external turn disappears.
+        return local_machine_lock().run_held(command, env=env)
+    child = subprocess.Popen(command, env=env)
     while True:
         try:
             return child.wait()

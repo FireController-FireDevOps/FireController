@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
@@ -13,7 +15,7 @@ import (
 
 func TestImportedSenderAttributionSurvivesAllOrdinaryReads(t *testing.T) {
 	f := newMutationFixture(t, coordimport.EnsureSchema)
-	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	retiredcoordimport.Register(f.handler.(*http.ServeMux), f.store)
 	srv := httptest.NewServer(f.handler)
 	defer srv.Close()
 	// Administrator acts as the recipient, not the attributed sender.

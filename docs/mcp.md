@@ -48,6 +48,7 @@ Startup validates configuration without opening the credential or contacting the
 | `project_credential_grant` | Grant a distinct credential digest scoped permissions; explicit key. |
 | `project_credential_update` | Full expected_permissions/permissions CAS for credential_id and explicit key. |
 | `project_credential_revoke` | Revoke only this project grant for credential_id and explicit key. |
+| `project_repository_set` | Project management; required repository (new OWNER/NAME) and idempotency_key. Record a GitHub rename or transfer only when the immutable repository ID matches; retain the exact request and key after an unknown outcome. |
 | `presentation_replace` | Apply a strict native presentation document and key. |
 | `presentation_history` | One bounded retained history page. |
 | `presentation_revision_read` | Read one retained revision. |
@@ -59,12 +60,6 @@ Startup validates configuration without opening the credential or contacting the
 | `review_import_apply` | Project management or instance administration; apply exact native [review import](review-import.md#selected-sources-and-destination), preview_sha256 and key. |
 | `review_transfer_preview` | Project management or instance administration; preview a bounded native [review-history transfer](review-import.md#additive-mixed-producer-transfer). |
 | `review_transfer_apply` | Project management or instance administration; apply exact native [review-history transfer](review-import.md#additive-mixed-producer-transfer), preview_sha256 and key. |
-| `history_collection_enqueue` | Select GitHub PR numbers for [history acquisition](history-collection.md), with an explicit key and optional 0–50 second wait. |
-| `history_collection_read` | Read one retained collection, with an optional 0–50 second wait. |
-| `history_collection_resume` | Continue an authorized collection with the current revision and explicit key. |
-| `history_collection_cancel` | Cancel further collection with the current revision and explicit key. Retained captures stay available. |
-| `history_collection_pages` | Read one bounded page of capture metadata. |
-| `history_collection_capture_read` | Read one selected capture within the tool result budget. Treat source text as untrusted data. |
 | `presentation_read` | Explicit bound-project appearance snapshot and project-metadata watermark; no provider work or mutation. |
 | `doctor` | No fields; verified instance/project/worker identity. |
 | `workers_list` | Optional limit/cursor/include_retired; one compact active or explicitly historical worker page. |
@@ -75,10 +70,13 @@ Startup validates configuration without opening the credential or contacting the
 | `project_role_history` | Role and optional limit/cursor; one retained newest-first page. |
 | `worker_pause_read` | No fields; bound worker’s explicit pause, reason and independent revision. |
 | `worker_wake_location_read` | No fields; read only the [bound worker’s own Codex chat enrollment](worker-wake.md). |
+| `fleet_wake_report` | Optional `hours` (1-168), `limit` (1-100), `worker_id`; bounded [retained wake cause report](worker-wake.md). Peer attention and destinations require project management; delivery counts and timing are unknown. |
 | `worker_pause_history` | Optional limit/cursor; one explicit newest-first pause-history page. |
 | `jobs_list` | Optional worker_id/status/limit/cursor; one compact job page. |
 | `jobs_assigned` | Optional status/limit/cursor; one compact page assigned to the bound worker. |
 | `job_read` | Required job_id; current brief/progress, remaining checklist and counts, blockers, and pending exact-job notes. |
+| `job_status_read` | Required job_id; compact current progress, next and blocker previews without private brief or history. |
+| `job_summary_read` | Required job_id; independently authored summary, revision zero and empty prose when absent; never copies private brief. |
 | `job_history` | Required job_id and optional limit/cursor; explicit full-state history page. |
 | `job_primary_read` | No fields; bound worker’s optional primary job and independent focus revision. |
 | `job_primary_history` | Optional limit/cursor; one page of the bound worker’s focus history. |
@@ -86,6 +84,7 @@ Startup validates configuration without opening the credential or contacting the
 | `job_checklist_read` | Required job_id; current ordered checklist, its independent checklist revision and current job revision. |
 | `job_checklist_history` | Required job_id and optional limit/cursor; one newest-first full checklist revision page. |
 | `map_entry_list` | Optional kind/archived/limit/cursor; one compact map page, no phases or descriptions. |
+| `map_editorial_read` | Optional limit/cursor; one complete active-entry page in position/ID order, default five and maximum ten; use only its editorial cursor. |
 | `map_entry_read` | Required entry_id; one complete current workstream, return point or section. |
 | `map_entry_history` | Required entry_id and optional limit/cursor; compact newest-first revision summaries. |
 | `map_entry_revision_read` | Required entry_id/revision; one complete immutable editorial snapshot. |
@@ -107,6 +106,9 @@ Startup validates configuration without opening the credential or contacting the
 | `health_settings_replace` | Instance administrator replaces the operations home and its operators. |
 | `health_test_push` | Send a real test notification to the configured topic, at most one attempt per minute per daemon process. |
 | `health_issue_report` | Open or resolve a worker wake problem or a controller fault in the bound project. |
+| `inbox_message_read` | Required message_id; one immutable full message without receipt mutation. |
+| `inbox_delivery_read` | Required message_id; selected recipient receipt and independent workflow state without mutation. |
+| `outbox_list` | Optional limit/cursor/newest/unread/unacknowledged; one sent-message page for the bound worker. |
 | `inbox_list` | Optional unread/unacknowledged/limit/cursor/worker_id/attention; selected recipient compact preview page without changing acting identity. `attention=true` includes recorded Controller subjects, including review-round subjects. This tool has no separate `attention_rounds` argument: its `attention=true` selects the [native inbox list](local-api.md#durable-messages) option `attention_rounds=true`. For a full notice body, including a notice without a subject, call `inbox_thread` with the conversation ID returned by `inbox_list(attention=true)`. The [opt-in native inbox view](message-events.md#snapshot-and-replay) remains available for unabridged native snapshots. |
 | `inbox_thread` | Required conversation_id and optional limit/cursor; explicit full-body conversation page. |
 | `inbox_snapshot` | Optional unread/unacknowledged/limit/cursor; one inbox page plus its atomic incoming-event watermark. |
@@ -176,7 +178,7 @@ Startup validates configuration without opening the credential or contacting the
 | `inbox_seen` | Required idempotency_key/message_id; explicit recipient seen transition. |
 | `inbox_ack` | Required idempotency_key/message_id; optional worker_id selects a recipient. Acknowledgment also establishes seen; another recipient requires project management. |
 
-Review queue/run/attempt lists default to five entries; other limits use the API default when omitted and accept explicit values from 1 to 100. Reads never advance seen/ack state, change a job or write a checkpoint. Assigned jobs do not claim to contain primary-job or full resume context. Snapshot and event cursors have different scopes. Event reads retain no cursor and never automatically poll or resubscribe; an explicitly requested bounded wait can return an empty `timed_out` page. The finite snapshot/event operations are separate from the explicit quiet wait; none establishes idle-agent wakeup. Invalid, unknown, duplicate, exactly mis-cased, null or oversized tool fields fail before service work. Profile selectors cannot be supplied as tool arguments.
+Review queue/run/attempt lists default to five entries. `map_editorial_read` defaults to five and accepts explicit limits from 1 to 10; other page limits use the API default when omitted and accept explicit values from 1 to 100. Reads never advance seen/ack state, change a job or write a checkpoint. Assigned jobs do not claim to contain primary-job or full resume context. Snapshot and event cursors have different scopes. Event reads retain no cursor and never automatically poll or resubscribe; an explicitly requested bounded wait can return an empty `timed_out` page. The finite snapshot/event operations are separate from the explicit quiet wait; none establishes idle-agent wakeup. Invalid, unknown, duplicate, exactly mis-cased, null or oversized tool fields fail before service work. Profile selectors cannot be supplied as tool arguments.
 
 [Job progress](job-progress.md) owns update/checklist content limits, independent revisions, explicit archives and integration proof. Checklist replacement can remove or replace effective items and is annotated destructive; its immutable history remains available. Job updates and checklist operations perform no provider work.
 
@@ -222,7 +224,7 @@ Clean source `e65315f3141fcba180499110cb0a5ad6f4948d6c` passed the actual packag
 
 ## Native project administration
 
-The bound service exposes `review_policy_read`, `review_policy_configure`, `review_execution_configure`, `worker_create`, `project_credential_grant`, `project_credential_update` and `project_credential_revoke`. Mutation schemas require explicit keys and complete CAS inputs. Policy replacement includes `paused_channels`; execution configuration keeps an existing operator-bound capability and a nonempty queue. Grant takes a digest, never a raw secret. Management permissions and receipt replay follow the [local API](local-api.md#project-management-and-guarded-retirement).
+The bound service exposes `review_policy_read`, `review_policy_configure`, `review_execution_configure`, `worker_create`, `project_credential_grant`, `project_credential_update`, `project_credential_revoke` and `project_repository_set`. Mutation schemas require explicit keys and complete CAS inputs. Policy replacement includes `paused_channels`; execution configuration keeps an existing operator-bound capability and a nonempty queue. Grant takes a digest, never a raw secret. Management permissions and receipt replay follow the [local API](local-api.md#project-management-and-guarded-retirement).
 
 `worker_retirement_read` reports bounded blockers; `worker_retire` rechecks them atomically with ordinary write permission. `workers_list` defaults to active identities and accepts explicit `include_retired`. `inbox_list` and `inbox_ack` accept a selected `worker_id`; only acknowledgement for another recipient requires management. The authenticated acting worker remains unchanged. The existing inbox snapshot and seen operations do not accept another worker selector.
 

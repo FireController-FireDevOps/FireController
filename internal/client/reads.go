@@ -184,6 +184,9 @@ func (c *Client) Inbox(ctx context.Context, options PageOptions, filter InboxFil
 	if err != nil {
 		return Page[InboxItem]{}, err
 	}
+	if filter.Newest {
+		q.Set("newest", "true")
+	}
 	if filter.Unread {
 		q.Set("unread", "true")
 	}
