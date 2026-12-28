@@ -2095,25 +2095,8 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return coordinationImportInventoryError(ctx, err)
 		}
 	}
-	var identity, key string
-	var sequence int64
-	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity); err != nil {
-		return validationReadError(ctx, err)
-	}
-	if identity != m.SourceInstanceID || !instanceID.MatchString(identity) {
-		return invalid()
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key); err != nil {
-		return validationReadError(ctx, err)
-	}
-	if !digest.MatchString(key) {
-		return invalid()
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence); err != nil {
-		return validationReadError(ctx, err)
-	}
-	if sequence != m.EventSequence {
-		return invalid()
+	if err := validateSnapshotMetadata(ctx, tx, m); err != nil {
+		return err
 	}
 	diagnostics.next(validationIntegrity)
 	if err := checkContext(ctx); err != nil {
@@ -2121,14 +2104,14 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	integrity, err := tx.QueryContext(ctx, `PRAGMA integrity_check`)
 	if err != nil {
-		return validationReadError(ctx, err)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	n := 0
 	for integrity.Next() {
 		var result string
 		if err := integrity.Scan(&result); err != nil {
 			integrity.Close()
-			return validationReadError(ctx, err)
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 		if result != "ok" {
 			integrity.Close()
@@ -2143,7 +2126,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	err = integrity.Err()
 	integrity.Close()
 	if err != nil {
-		return validationReadError(ctx, err)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if n != 1 {
 		return invalid()
@@ -2154,7 +2137,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	foreign, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
 	if err != nil {
-		return validationReadError(ctx, err)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	bad := foreign.Next()
 	err = foreign.Err()
@@ -2163,7 +2146,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		return invalid()
 	}
 	if err != nil {
-		return validationReadError(ctx, err)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	diagnostics.next(validationReviewHistory)
 	if versions["reviews"] > 0 {
@@ -2186,10 +2169,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions[reviews.ActiveQueueProjectionDomain] > 0 {
 		if err = reviews.ValidateActiveQueueProjectionImage(ctx, tx, false); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 
@@ -2198,10 +2178,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return invalid()
 		}
 		if err = reviews.ValidateActivityIndex(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions[reviews.RunOrderBasisDomain] > 0 {
@@ -2211,10 +2188,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return invalid()
 		}
 		if err = reviews.ValidateRunOrderBasis(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions[reviews.CurrentNonworkerFrontDomain] > 0 {
@@ -2222,10 +2196,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return invalid()
 		}
 		if err = reviews.ValidateCurrentNonworkerFront(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["review_hosted_request_times"] > 0 {
@@ -2239,14 +2210,11 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	// Startup rejects an orphan epoch even with no cache stamp. Inspection
 	// and restore must use the same rule and still allow both to be absent.
 	if err = reviews.ValidateQueueWindowCacheEpoch(ctx, tx); err != nil {
-		return schemaInventoryError(ctx)
+		return snapshotReadError(ctx, tx, err, invalid())
 	}
 	if versions["review_notifications"] > 0 {
 		if err = reviews.ValidateNotificationPreferences(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 
@@ -2256,18 +2224,16 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions["jobs"] >= 6 {
 		if err = jobs.ValidateNotesSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["inbox"] > 0 {
 		if err := inbox.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil || errors.Is(err, inbox.ErrSnapshotReadUnavailable) {
-				return unavailable()
+			fallback := invalid()
+			if errors.Is(err, inbox.ErrSnapshotReadUnavailable) {
+				fallback = unavailable()
 			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, fallback)
 		}
 	}
 	if versions[inbox.AttentionDomain] != 0 {
@@ -2277,70 +2243,52 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions["project_map"] > 0 {
 		if err = projectmap.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions[opvars.Domain] > 0 {
 		if err = opvars.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil || errors.Is(err, context.Canceled) ||
-				errors.Is(err, context.DeadlineExceeded) || inbox.IsSnapshotReadUnavailable(err) {
-				return unavailable()
+			fallback := invalid()
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || inbox.IsSnapshotReadUnavailable(err) {
+				fallback = unavailable()
 			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, fallback)
 		}
 	}
 	if versions[tracking.Domain] > 0 {
 		if err = tracking.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil || errors.Is(err, context.Canceled) ||
-				errors.Is(err, context.DeadlineExceeded) || inbox.IsSnapshotReadUnavailable(err) {
-				return unavailable()
+			fallback := invalid()
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || inbox.IsSnapshotReadUnavailable(err) {
+				fallback = unavailable()
 			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, fallback)
 		}
 	}
 	if versions["project_presentation"] > 0 {
 		if err = presentation.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["public_site"] > 0 {
 		if err = publicsite.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationExecutionControls)
 	if versions["review_execution"] > 0 {
 		if err := reviewexec.ValidateAllowanceSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["review_execution"] > 0 {
 		if err := reviewexec.ValidateOperationWaitsSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationReviewOrder)
 	if versions["review_execution"] > 0 {
 		if err := validateReviewOrderRows(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return err
 		}
 	}
 	diagnostics.next(validationArtifactReferences)
@@ -2397,28 +2345,19 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	diagnostics.next(validationComparisonProofs)
 	if versions["review_comparison"] > 0 {
 		if err = reviewexec.ValidateComparisonProofs(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationAdoptionObligations)
 	if versions["review_adoption_obligations"] > 0 {
 		if err = adoptionholds.ValidateSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationFronts)
 	if versions["review_fronts"] > 0 {
 		if err = reviewexec.ValidateFrontSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["review_source_refusals"] > 0 {
@@ -2426,25 +2365,22 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 			return invalid()
 		}
 		if err = reviewexec.ValidateSourceRefusalsSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["review_applicability"] > 0 {
 		if err := reviewexec.ValidateReviewApplicability(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["review_evidence"] >= 5 {
 		if err := reviewexec.ValidateActivityEvidenceSnapshot(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["review_hosted_submission_evidence"] > 0 {
 		if err := reviewexec.ValidateHostedSubmissionEvidenceSnapshot(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	if versions["reviews"] >= reviews.ReviewTopologySchemaVersion {
@@ -2459,7 +2395,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	// retry in its existing execution history.
 	if versions["review_execution"] > 0 || versions["review_source_retries"] > 0 {
 		if err := reviewexec.ValidateSourceRetriesSnapshot(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	for _, item := range []struct {
@@ -2475,22 +2411,19 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	} {
 		if versions[item.domain] > 0 {
 			if err := item.validate(ctx, tx); err != nil {
-				return schemaInventoryError(ctx)
+				return snapshotReadError(ctx, tx, err, invalid())
 			}
 		}
 	}
 	if versions["review_intent_rebindings"] > 0 {
 		if err := reviewexec.ValidateIntentRebindingSnapshot(ctx, tx); err != nil {
-			return schemaInventoryError(ctx)
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationSelection)
 	if versions["review_selection"] > 0 {
 		if err = reviewexec.ValidateSelectionSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationRounds)
@@ -2499,22 +2432,53 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	if versions["review_rounds"] > 0 {
 		if err = reviewexec.ValidateRoundSnapshot(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	diagnostics.next(validationRoutePolicy)
 	if versions["review_route_policy"] > 0 {
 		if err = reviewexec.ValidateRoutePolicyFacts(ctx, tx); err != nil {
-			if checkContext(ctx) != nil {
-				return unavailable()
-			}
-			return invalid()
+			return snapshotReadError(ctx, tx, err, invalid())
 		}
 	}
 	return checkContext(ctx)
+}
+
+// The snapshot owns its transaction and uses its context. Only its exact
+// ErrTxDone with a stopped context can establish the automatic-rollback
+// race; mixed errors and independent failures keep their original fallback.
+func snapshotReadError(ctx context.Context, tx *sql.Tx, err, fallback error) error {
+	observed := managedTransactionReadError(ctx, tx, err)
+	if backupphase.RecordedStop(observed) != backupphase.NoStop {
+		return observed
+	}
+	return fallback
+}
+
+// validateSnapshotMetadata checks the exact retained identity and sequence
+// inside the snapshot's owned transaction.
+func validateSnapshotMetadata(ctx context.Context, tx *sql.Tx, m Manifest) error {
+	var identity, key string
+	var sequence int64
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity); err != nil {
+		return snapshotReadError(ctx, tx, err, invalid())
+	}
+	if identity != m.SourceInstanceID || !instanceID.MatchString(identity) {
+		return invalid()
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key); err != nil {
+		return snapshotReadError(ctx, tx, err, invalid())
+	}
+	if !digest.MatchString(key) {
+		return invalid()
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence); err != nil {
+		return snapshotReadError(ctx, tx, err, invalid())
+	}
+	if sequence != m.EventSequence {
+		return invalid()
+	}
+	return nil
 }
 
 // validateCaptureReference treats an archived artifact as authoritative when
@@ -3731,8 +3695,8 @@ func validateCLIExhaustionArtifact(ctx context.Context, root string, a Artifact)
 
 // Only a confirmed mismatch proves that the validated schema is invalid.
 func validatedSchemaInventoryError(ctx context.Context, err error) error {
-	if contextErr := checkContext(ctx); contextErr != nil {
-		return contextErr
+	if stopped := observedReadInterruption(ctx, err); stopped != nil {
+		return stopped
 	}
 	var failure *core.Error
 	if errors.As(err, &failure) && failure.Code == "schema_invalid" {
