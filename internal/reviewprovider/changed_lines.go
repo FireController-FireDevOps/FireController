@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -95,6 +96,9 @@ func (m *changedLinesMemo) finish(key string, total int64, success bool) {
 }
 
 type githubCompareFiles struct {
+	MergeBase struct {
+		SHA string `json:"sha"`
+	} `json:"merge_base_commit"`
 	Files []struct {
 		Additions int64 `json:"additions,required"`
 		Deletions int64 `json:"deletions,required"`
@@ -131,7 +135,9 @@ func (m *changedLinesMemo) compare(ctx context.Context, g *GitHub, repository, f
 	defer func() { m.finish(key, total, success) }()
 	var raw githubCompareFiles
 	err := g.getJSON(ctx, "/repos/"+repository+"/compare/"+from+"..."+to, url.Values{"per_page": {"1"}}, &raw)
-	if err == nil && (raw.Files == nil || len(raw.Files) >= githubCompareFilesLimit) {
+	// GitHub compares from the merge base. A reversed or diverged
+	// comparison cannot establish the requested two-commit total.
+	if err == nil && (!strings.EqualFold(raw.MergeBase.SHA, from) || raw.Files == nil || len(raw.Files) >= githubCompareFilesLimit) {
 		err = invalidResponse(false, http.StatusOK)
 	}
 	if err != nil {

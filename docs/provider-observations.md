@@ -4,7 +4,7 @@ This boundary covers bounded GitHub reads, normalized history and parent facts, 
 
 ## GitHub source reads
 
-A comparison between commits reports a total only for a complete file list with usable counts. A changed file with zero additions and zero deletions could be a rename, a binary change or a missing count. In that case the total stays unavailable and the adapter keeps only a retry marker. Identical commits and an empty file list still give zero.
+A comparison between commits reports a total only for a complete file list with usable counts. A changed file with zero additions and zero deletions could be a rename, a binary change or a missing count. In that case the total stays unavailable and the adapter keeps only a retry marker. For different commits, the merge base must match the requested starting commit, even when the file list is empty. Otherwise the total stays unavailable. Identical commits give zero without a request.
 
 Observation requests retain explicit selectors, bounded response bodies, pagination and collection deadlines. Incomplete inventories, changing selectors, malformed identities and exceeded limits remain errors or unproven facts. Transport interruption differs from invalid completed JSON; safe error classes preserve provider status and retry guidance without exposing raw response bodies or credentials.
 

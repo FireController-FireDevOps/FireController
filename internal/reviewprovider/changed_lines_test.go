@@ -33,9 +33,9 @@ func TestChangedLinesCountsOnceAndRefusesACutList(t *testing.T) {
 		mu.Unlock()
 		switch target {
 		case to:
-			_, _ = w.Write([]byte(`{"status":"ahead","files":[{"additions":7,"deletions":2},{"additions":1,"deletions":0}]}`))
+			_, _ = w.Write([]byte(`{"status":"ahead","merge_base_commit":{"sha":"` + from + `"},"files":[{"additions":7,"deletions":2},{"additions":1,"deletions":0}]}`))
 		case cut:
-			_, _ = w.Write([]byte(`{"files":[` + strings.TrimSuffix(strings.Repeat(`{"additions":1,"deletions":0},`, 300), ",") + `]}`))
+			_, _ = w.Write([]byte(`{"merge_base_commit":{"sha":"` + strings.Repeat("a", 40) + `"},"files":[` + strings.TrimSuffix(strings.Repeat(`{"additions":1,"deletions":0},`, 300), ",") + `]}`))
 		case slow:
 			<-r.Context().Done()
 		default:
@@ -80,7 +80,7 @@ func TestChangedLinesRequiresCompleteCounts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(`{"files":` + files + `}`))
+				_, _ = w.Write([]byte(`{"merge_base_commit":{"sha":"` + strings.Repeat("a", 40) + `"},"files":` + files + `}`))
 			}))
 			defer server.Close()
 			g := testGitHub(server, "synthetic-secret")
@@ -103,7 +103,7 @@ func TestChangedLinesAdmissionPreservesRetryMarkerAtCapacity(t *testing.T) {
 			return
 		}
 		newCalls.Add(1)
-		_, _ = w.Write([]byte(`{"files":[{"additions":1,"deletions":2}]}`))
+		_, _ = w.Write([]byte(`{"merge_base_commit":{"sha":"` + strings.Repeat("a", 40) + `"},"files":[{"additions":1,"deletions":2}]}`))
 	}))
 	defer server.Close()
 	g := testGitHub(server, "synthetic-secret")
@@ -193,7 +193,7 @@ func TestChangedLinesAdmissionKeepsInflightUnderConcurrentCapacityPressure(t *te
 			close(entered)
 			<-release
 		}
-		_, _ = w.Write([]byte(`{"files":[{"additions":1,"deletions":2}]}`))
+		_, _ = w.Write([]byte(`{"merge_base_commit":{"sha":"` + strings.Repeat("a", 40) + `"},"files":[{"additions":1,"deletions":2}]}`))
 	}))
 	defer server.Close()
 	defer released.Do(func() { close(release) })
@@ -245,7 +245,7 @@ func TestChangedLinesIsolatesAdapterTotalsAndRetryMarkers(t *testing.T) {
 	from, first, second := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	var allowedCalls, refusedCalls atomic.Int64
 	transport := ciRoundTripper(func(r *http.Request) (*http.Response, error) {
-		status, body := http.StatusOK, `{"files":[{"additions":7,"deletions":3}]}`
+		status, body := http.StatusOK, `{"merge_base_commit":{"sha":"`+strings.Repeat("a", 40)+`"},"files":[{"additions":7,"deletions":3}]}`
 		switch r.Header.Get("Authorization") {
 		case "Bearer synthetic-allowed":
 			allowedCalls.Add(1)
@@ -311,7 +311,7 @@ func TestChangedLinesCanceledBeforeAdmissionAllowsLiveComparison(t *testing.T) {
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
-		_, _ = w.Write([]byte(`{"files":[{"additions":2,"deletions":1}]}`))
+		_, _ = w.Write([]byte(`{"merge_base_commit":{"sha":"` + strings.Repeat("a", 40) + `"},"files":[{"additions":2,"deletions":1}]}`))
 	}))
 	defer server.Close()
 	g := testGitHub(server, "synthetic-secret")
@@ -331,7 +331,7 @@ func TestChangedLinesAmbiguousFileDoesNotCachePartialTotal(t *testing.T) {
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		_, _ = w.Write([]byte(`{"files":[{"additions":20,"deletions":1},{"additions":0,"deletions":0}]}`))
+		_, _ = w.Write([]byte(`{"merge_base_commit":{"sha":"` + strings.Repeat("a", 40) + `"},"files":[{"additions":20,"deletions":1},{"additions":0,"deletions":0}]}`))
 	}))
 	defer server.Close()
 	g := testGitHub(server, "synthetic-secret")
@@ -347,5 +347,38 @@ func TestChangedLinesAmbiguousFileDoesNotCachePartialTotal(t *testing.T) {
 	}
 	if n, err := g.ChangedLines(t.Context(), repo, from, from); n != 0 || err != nil {
 		t.Fatal("identical commits", n, err)
+	}
+}
+
+func TestChangedLinesRequiresRequestedMergeBase(t *testing.T) {
+	from, to := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name, base, files string
+		known             bool
+	}{
+		{"reverse", to, "[]", false},
+		{"diverged", strings.Repeat("c", 40), `[{"additions":1,"deletions":2}]`, false},
+		{"missing", "", "[]", false},
+		{"same-tree", strings.ToUpper(from), "[]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				_, _ = fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q},"files":%s}`, tc.base, tc.files)
+			}))
+			defer server.Close()
+			g := testGitHub(server, "synthetic-secret")
+			repo := changedLinesTestRepository(tc.name)
+			for i := 0; i < 2; i++ {
+				n, err := g.ChangedLines(t.Context(), repo, from, to)
+				if n != 0 || (err == nil) != tc.known {
+					t.Fatalf("attempt %d got %d, %v, want known=%t", i, n, err, tc.known)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("requested comparison %d times", calls.Load())
+			}
+		})
 	}
 }
