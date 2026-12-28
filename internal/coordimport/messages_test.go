@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
@@ -291,7 +293,7 @@ func TestPreparedMessagesMixedFailureRollsBackEverything(t *testing.T) {
 func TestPreparedMessagesBoundsAndLegacyCanonicalBytes(t *testing.T) {
 	worker := "worker_one"
 	old := preparedBatch(worker, 0)
-	normalized, raw, err := coordimport.Normalize(old)
+	normalized, raw, err := retiredcoordimport.Normalize(old)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +316,7 @@ func TestPreparedMessagesBoundsAndLegacyCanonicalBytes(t *testing.T) {
 	}
 	b := messageBatch(worker, "worker_two", 0)
 	b.Messages = nil
-	if _, _, err := coordimport.Normalize(b); err == nil {
+	if _, _, err := retiredcoordimport.Normalize(b); err == nil {
 		t.Fatal("empty batch accepted")
 	}
 	for i := 0; i < 100; i++ {
@@ -322,7 +324,7 @@ func TestPreparedMessagesBoundsAndLegacyCanonicalBytes(t *testing.T) {
 		m.SourceKey = fmt.Sprintf("message-%03d", i)
 		b.Messages = append(b.Messages, m)
 	}
-	n, raw, err := coordimport.Normalize(b)
+	n, raw, err := retiredcoordimport.Normalize(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,12 +334,12 @@ func TestPreparedMessagesBoundsAndLegacyCanonicalBytes(t *testing.T) {
 	m := b.Messages[0]
 	m.SourceKey = "message-101"
 	b.Messages = append(b.Messages, m)
-	if _, _, err := coordimport.Normalize(b); err == nil {
+	if _, _, err := retiredcoordimport.Normalize(b); err == nil {
 		t.Fatal("101 messages accepted")
 	}
 	b.Messages = b.Messages[:100]
 	b.Messages[1].SourceKey = b.Messages[0].SourceKey
-	if _, _, err := coordimport.Normalize(b); err == nil {
+	if _, _, err := retiredcoordimport.Normalize(b); err == nil {
 		t.Fatal("duplicate message source key accepted")
 	}
 	b.Messages = b.Messages[:1]
@@ -347,7 +349,7 @@ func TestPreparedMessagesBoundsAndLegacyCanonicalBytes(t *testing.T) {
 		m.SourceKey = fmt.Sprint(len(b.Messages))
 		b.Messages = append(b.Messages, m)
 	}
-	if _, _, err := coordimport.Normalize(b); err == nil {
+	if _, _, err := retiredcoordimport.Normalize(b); err == nil {
 		t.Fatal("oversized eventual apply accepted")
 	}
 }

@@ -21,7 +21,7 @@ type ownerManagementInvocation struct {
 	includeEffectiveDefaults                 bool
 	includeArchived                          bool
 	page                                     client.PageOptions
-	label                                    string
+	label, repository                        string
 	policy                                   client.ConfigureReviewPolicyRequest
 	execution                                client.ConfigureReviewExecutionRequest
 	worker                                   client.CreateWorkerRequest
@@ -31,7 +31,7 @@ type ownerManagementInvocation struct {
 
 func ownerManagementOperation(operation string) bool {
 	switch operation {
-	case "reviews policy", "reviews policy-configure", "reviews execution-configure", "workers create", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update", "projects list", "projects archive", "projects restore", "credentials list", "credentials label":
+	case "reviews policy", "reviews policy-configure", "reviews execution-configure", "workers create", "workers retirement", "workers retire", "credentials grant", "credentials revoke", "credentials update", "projects list", "projects archive", "projects restore", "projects repository-set", "credentials list", "credentials label":
 		return true
 	}
 	return false
@@ -39,7 +39,7 @@ func ownerManagementOperation(operation string) bool {
 func parseOwnerManagement(operation string, args []string) (*ownerManagementInvocation, bool) {
 	in := &ownerManagementInvocation{operation: operation}
 	switch operation {
-	case "projects list", "projects archive", "projects restore", "credentials list", "credentials label":
+	case "projects list", "projects archive", "projects restore", "projects repository-set", "credentials list", "credentials label":
 		return parseProjectLifecycle(in, args)
 	}
 	if operation == "workers retirement" {
@@ -149,6 +149,8 @@ func parseProjectLifecycle(in *ownerManagementInvocation, args []string) (*owner
 		allowed = map[string]bool{"--cursor": true}
 	case "projects archive", "projects restore":
 		allowed = map[string]bool{"--key": true}
+	case "projects repository-set":
+		allowed = map[string]bool{"--key": true, "--repository": true}
 	case "credentials label":
 		allowed = map[string]bool{"--key": true, "--label": true, "--clear": true}
 	default:
@@ -203,11 +205,16 @@ func parseProjectLifecycle(in *ownerManagementInvocation, args []string) (*owner
 				return nil, false
 			}
 			in.key = value
+		case "--repository":
+			in.repository = value
 		case "--label":
 			in.label = value
 		}
 	}
 	if in.operation == "credentials label" && (in.id == "" || seen["--label"] == seen["--clear"] || client.ValidateCredentialLabel(in.id, in.label) != nil) {
+		return nil, false
+	}
+	if in.operation == "projects repository-set" && client.ValidateRepositoryName(in.repository) != nil {
 		return nil, false
 	}
 	if allowed["--key"] && !seen["--key"] {
@@ -319,6 +326,8 @@ func executeOwnerManagement(ctx, parent context.Context, c *client.Client, in *o
 		v, err = c.ArchiveProject(ctx, in.key)
 	case "projects restore":
 		v, err = c.RestoreProject(ctx, in.key)
+	case "projects repository-set":
+		v, err = c.FollowProjectRepository(ctx, in.key, in.repository)
 	case "credentials list":
 		v, err = c.ProjectCredentialsPage(ctx, in.page.Cursor)
 	case "credentials label":

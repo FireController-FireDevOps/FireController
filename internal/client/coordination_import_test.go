@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/FireController-FireDevOps/FireController/internal/fixturestore/retiredcoordimport"
+
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimport"
 	"github.com/FireController-FireDevOps/FireController/internal/coordimportmodel"
@@ -169,7 +171,7 @@ func TestCoordinationImportClientBoundRequestsAndStrictReplies(t *testing.T) {
 
 func TestCoordinationImportClientHandlePreviewVerifiesCanonicalProject(t *testing.T) {
 	f := newMutationFixture(t, coordimport.EnsureSchema)
-	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	retiredcoordimport.Register(f.handler.(*http.ServeMux), f.store)
 	handle, err := f.store.ProjectHandle(t.Context(), f.project)
 	if err != nil || handle == f.project {
 		t.Fatal("fixture must provide a distinct stable handle", err)
@@ -292,7 +294,7 @@ func TestCoordinationImportClientAcceptsBoundedEscapedMappings(t *testing.T) {
 // persisted same-key replay, rather than a guessed response fixture.
 func TestCoordinationImportClientMaximumEscapedMixedReceiptReplay(t *testing.T) {
 	f := newMutationFixture(t, coordimport.EnsureSchema)
-	coordimport.Register(f.handler.(*http.ServeMux), f.store)
+	retiredcoordimport.Register(f.handler.(*http.ServeMux), f.store)
 	srv := httptest.NewServer(f.handler)
 	defer srv.Close()
 	c := f.newClient(t, f.admin, f.sender, srv.URL)

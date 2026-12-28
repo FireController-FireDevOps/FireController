@@ -222,6 +222,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			}
 			expected := map[string]bool{"context": true, "doctor": true, "workers_list": true, "jobs_list": true, "jobs_assigned": true, "job_read": true, "job_history": true, "inbox_list": true, "inbox_snapshot": true, "inbox_events": true, "inbox_thread": true, "jobs_create": true, "job_update": true, "inbox_send": true, "inbox_seen": true, "inbox_ack": true}
 			expected["wait_for_messages"] = true
+			expected["fleet_wake_report"] = true
 			expected["presentation_read"] = true
 			for _, name := range []string{"job_summary_read", "job_status_read", "map_editorial_read", "inbox_message_read", "inbox_delivery_read", "outbox_list"} {
 				expected[name] = true
@@ -267,7 +268,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			expected["review_source_ci_assess"], expected["review_source_readiness"] = true, true
 			expected["review_source_refresh"], expected["review_source_refresh_read"], expected["review_source_policy_assess"] = true, true, true
 			expected["review_checkpoint_publish"], expected["review_checkpoint_read"], expected["review_checkpoint_recover"] = true, true, true
-			for _, name := range []string{"review_policy_read", "review_policy_configure", "review_execution_configure", "worker_create", "worker_retirement_read", "worker_retire", "project_credential_grant", "project_credential_update", "project_credential_revoke", "presentation_replace", "presentation_history", "presentation_revision_read", "publication_configuration_read", "publication_preview", "publication_apply", "publication_unpublish", "review_import_preview", "review_import_apply", "review_transfer_preview", "review_transfer_apply"} {
+			for _, name := range []string{"review_policy_read", "review_policy_configure", "review_execution_configure", "worker_create", "worker_retirement_read", "worker_retire", "project_repository_set", "project_credential_grant", "project_credential_update", "project_credential_revoke", "presentation_replace", "presentation_history", "presentation_revision_read", "publication_configuration_read", "publication_preview", "publication_apply", "publication_unpublish", "review_import_preview", "review_import_apply", "review_transfer_preview", "review_transfer_apply"} {
 				expected[name] = true
 			}
 			for _, name := range []string{"health_issues_list", "health_issue_read", "health_issue_resolve", "health_settings_read", "health_settings_replace", "health_test_push", "health_issue_report"} {
@@ -304,7 +305,7 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 			writes["review_finding_decide"], writes["review_finding_fix"], writes["review_source_finalize"] = true, true, true
 			writes["review_finding_route"], writes["review_route_decide"], writes["review_route_fix"] = true, true, true
 			writes["review_checkpoint_publish"], writes["review_checkpoint_recover"] = true, true
-			for _, name := range []string{"review_policy_configure", "review_execution_configure", "worker_create", "worker_retire", "project_credential_grant", "project_credential_update", "project_credential_revoke", "presentation_replace", "publication_apply", "publication_unpublish", "review_import_apply", "review_transfer_apply"} {
+			for _, name := range []string{"review_policy_configure", "review_execution_configure", "worker_create", "worker_retire", "project_repository_set", "project_credential_grant", "project_credential_update", "project_credential_revoke", "presentation_replace", "publication_apply", "publication_unpublish", "review_import_apply", "review_transfer_apply"} {
 				writes[name] = true
 			}
 			for _, tool := range tools.Tools {
@@ -322,13 +323,13 @@ func TestDiscoveryAndLocalContextAcrossSDKProtocolVersions(t *testing.T) {
 				if want := tool.Name != "health_test_push"; a.IdempotentHint != want {
 					t.Errorf("%s idempotentHint: want %v, got %v", tool.Name, want, a.IdempotentHint)
 				}
-				wantDestructive := tool.Name == "worker_wake_location_claim" || tool.Name == "worker_wake_location_clear" || tool.Name == "review_hosted_release" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "worker_role_replace" || tool.Name == "project_role_set" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
+				wantDestructive := tool.Name == "project_repository_set" || tool.Name == "worker_wake_location_claim" || tool.Name == "worker_wake_location_clear" || tool.Name == "review_hosted_release" || tool.Name == "health_settings_replace" || tool.Name == "review_queue_remove" || tool.Name == "review_operation_control" || tool.Name == "review_policy_configure" || tool.Name == "review_execution_configure" || tool.Name == "worker_retire" || tool.Name == "project_credential_update" || tool.Name == "project_credential_revoke" || tool.Name == "presentation_replace" || tool.Name == "publication_apply" || tool.Name == "publication_unpublish" || tool.Name == "review_import_apply" || tool.Name == "review_transfer_apply" || tool.Name == "review_round_adoption_apply" || tool.Name == "review_obligations_import_apply" || tool.Name == "review_obligation_retarget" || tool.Name == "review_obligation_resolve" || tool.Name == "review_rounds_configure" || tool.Name == "review_queue_edit" || tool.Name == "worker_pause_replace" || tool.Name == "worker_role_replace" || tool.Name == "project_role_set" || tool.Name == "job_primary_replace" || tool.Name == "map_entry_replace" || tool.Name == "map_entry_update" || tool.Name == "job_workstream_replace" || tool.Name == "note_update" || tool.Name == "job_update" || tool.Name == "job_checklist_replace" || tool.Name == "review_finding_decide" || tool.Name == "review_finding_fix" || tool.Name == "review_finding_route" || tool.Name == "review_route_decide" || tool.Name == "review_route_fix"
 				if a.DestructiveHint == nil {
 					t.Errorf("%s destructiveHint: want %v, got nil", tool.Name, wantDestructive)
 				} else if *a.DestructiveHint != wantDestructive {
 					t.Errorf("%s destructiveHint: want %v, got %v", tool.Name, wantDestructive, *a.DestructiveHint)
 				}
-				wantOpen := tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
+				wantOpen := tool.Name == "project_repository_set" || tool.Name == "actions_liveness_read" || tool.Name == "actions_run_read" || tool.Name == "actions_job_log_read" || tool.Name == "health_test_push" || tool.Name == "wait_for_ci" || tool.Name == "review_start" || tool.Name == "review_request" || tool.Name == "review_source_refresh" || tool.Name == "review_checkpoint_publish" || tool.Name == "review_checkpoint_recover"
 				if a.OpenWorldHint == nil {
 					t.Errorf("%s openWorldHint: want %v, got nil", tool.Name, wantOpen)
 				} else if *a.OpenWorldHint != wantOpen {

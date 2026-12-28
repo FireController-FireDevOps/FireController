@@ -729,10 +729,11 @@ function validProject(value: unknown): value is Project {
     keys(
       value,
       ["id", "name", "github_repository_id", "repository"],
-      ["handle"],
+      ["handle", "archived_at"],
     ) &&
     sessionProjectIdentity(value.id) &&
     (!Object.hasOwn(value, "handle") || projectHandle(value.handle)) &&
+    (!Object.hasOwn(value, "archived_at") || timestamp(value.archived_at)) &&
     contentText(value.name, 4096) &&
     Number.isSafeInteger(value.github_repository_id) &&
     Number(value.github_repository_id) > 0 &&
@@ -6262,6 +6263,22 @@ export class Api {
         "The service returned an invalid inbox snapshot.",
       );
     return value as unknown as InboxSnapshot;
+  }
+
+  async projectMetadata(signal?: AbortSignal): Promise<Project> {
+    const value = await this.finiteGet(
+      this.projectRoute(""),
+      signal,
+      undefined,
+      32 << 10,
+      assessmentJSON,
+    );
+    if (!validProject(value) || value.id !== this.projectId)
+      throw new ApiError(
+        "invalid_response",
+        "The service returned a project outside this binding.",
+      );
+    return value;
   }
 
   async presentation(signal?: AbortSignal): Promise<PresentationSnapshot> {
