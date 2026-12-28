@@ -645,6 +645,8 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 		}
 		if saveErr := s.save(); saveErr != nil {
 			err = saveErr
+		} else if shared != nil {
+			shared.settled = true
 		}
 	}()
 	archive := filepath.Join(c.StateDir, "pending.tar.gz")
