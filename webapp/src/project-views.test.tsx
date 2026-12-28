@@ -89,6 +89,25 @@ function render(path: string, workspace = false) {
 }
 
 describe('one Project view with separate publication authority', () => {
+  it.each([
+    ['notes', 'Project reminders and source notes.'],
+    ['search?q=lantern', 'aria-label="Search jobs, notes and findings"'],
+  ])('opens a direct link to %s after its code loads', async (route, expected) => {
+    const client = new QueryClient();
+    try {
+      const { prelude } = await prerender(
+        <MemoryRouter initialEntries={[home + '/' + route]}>
+          <QueryClientProvider client={client}>
+            <Workspace session={session} metadataStatus="live" reconnectProjectUpdates={() => {}} fail={() => {}} />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+      const html = await new Response(prelude).text();
+      expect(html).toContain(expected);
+    } finally {
+      client.clear();
+    }
+  });
   it('opens a linked Settings section after its code loads', async () => {
     const client = new QueryClient();
     try {

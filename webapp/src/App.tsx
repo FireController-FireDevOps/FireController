@@ -52,7 +52,7 @@ import { BrowserUpdate, guardBrowserUpdate, notifyBrowserUpdateSafety } from './
 import './work-style.css';
 import { JobVisitors, PublicTextNotice } from './publication-notices';
 import { ProjectMap, ProjectMapEntryView, ProjectMapRevisionView, JobWorkstreamPanel } from './project-map';
-import { NotesView, NoteView, NoteRevisionView } from './coordination';
+import './coordination.css';
 import { ContextualNotes } from './contextual-notes';
 import { JobHistoryEntry } from './job-history';
 import { ApprovedWork, JobWorkLine, workRefresh } from './job-work';
@@ -73,7 +73,8 @@ import { jobFilterSearch, readJobFilters, type JobFilters } from './job-navigati
 import { Popup } from './popup';
 import { PullRefresh } from './pull-refresh';
 import { ReviewQueueView, ReviewPullView, ReviewRunView } from './review-workspace';
-import { PageSkeleton, WorkspaceSkeleton } from './loading';
+import { WorkspaceSkeleton } from './loading';
+import { lazyPage, PageUnavailable } from './lazy-page';
 import {
   clearAllBrowserSessions,
   browserTabLogin,
@@ -210,31 +211,13 @@ function holdBrowserSessionCleanup(): () => void {
 // downloads its code. Its styles stay above, in the shared order.
 const OAuthPage = lazy(() => import('./oauth').catch(() => ({ default: OAuthPageUnavailable })));
 
-// Keep the workspace mounted while these pages load on first use.
-const WorkersList = lazy(() =>
-  import('./worker-management')
-    .then((page) => ({ default: page.WorkersList }))
-    .catch(() => ({ default: PageUnavailable })),
-);
-const SearchPage = lazy(() =>
-  import('./search-page').then((page) => ({ default: page.SearchPage })).catch(() => ({ default: PageUnavailable })),
-);
-const HealthPage = lazy(() =>
-  import('./health-page').then((page) => ({ default: page.HealthPage })).catch(() => ({ default: PageUnavailable })),
-);
-const ProjectSettings = lazy(() =>
-  import('./project-settings')
-    .then((page) => ({ default: page.ProjectSettings }))
-    .catch(() => ({ default: PageUnavailable })),
-);
-
-function PageUnavailable() {
-  return (
-    <div className="notice" role="alert">
-      This page could not be loaded. Check your connection and reload it.
-    </div>
-  );
-}
+const WorkersList = lazyPage(() => import('./worker-management').then((page) => page.WorkersList));
+const SearchPage = lazyPage(() => import('./search-page').then((page) => page.SearchPage));
+const HealthPage = lazyPage(() => import('./health-page').then((page) => page.HealthPage));
+const ProjectSettings = lazyPage(() => import('./project-settings').then((page) => page.ProjectSettings));
+const NotesView = lazyPage(() => import('./coordination').then((page) => page.NotesView));
+const NoteView = lazyPage(() => import('./coordination').then((page) => page.NoteView));
+const NoteRevisionView = lazyPage(() => import('./coordination').then((page) => page.NoteRevisionView));
 
 function OAuthPageUnavailable() {
   return (
@@ -1781,30 +1764,9 @@ export function Workspace({
                 <Route path="/projects/:projectId/published/history/:revision" element={<ProjectPublishedHistory />} />
                 <Route path="/projects/:projectId/jobs" element={<Jobs />} />
                 <Route path="/projects/:projectId/changes" element={<ChangesPage />} />
-                <Route
-                  path="/projects/:projectId/search"
-                  element={
-                    <Suspense fallback={<PageSkeleton />}>
-                      <SearchPage />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/projects/:projectId/health/:issueId?"
-                  element={
-                    <Suspense fallback={<PageSkeleton />}>
-                      <HealthPage />
-                    </Suspense>
-                  }
-                />
-                <Route
-                  path="/projects/:projectId/settings"
-                  element={
-                    <Suspense fallback={<PageSkeleton />}>
-                      <ProjectSettings />
-                    </Suspense>
-                  }
-                />
+                <Route path="/projects/:projectId/search" element={<SearchPage />} />
+                <Route path="/projects/:projectId/health/:issueId?" element={<HealthPage />} />
+                <Route path="/projects/:projectId/settings" element={<ProjectSettings />} />
                 <Route path="/projects/:projectId/workers" element={<Workers />} />
                 <Route path="/projects/:projectId/workers/:workerId" element={<WorkerPage />} />
                 <Route path="/projects/:projectId/notes" element={<NotesView />} />
@@ -1851,11 +1813,9 @@ function Workers() {
       <div className="page-heading tab-heading">
         <h2>{label}</h2>
       </div>
-      <Suspense fallback={<PageSkeleton />}>
-        <WorkersList>
-          <WorkerChooser className="worker-chooser-page" />
-        </WorkersList>
-      </Suspense>
+      <WorkersList>
+        <WorkerChooser className="worker-chooser-page" />
+      </WorkersList>
     </>
   );
 }

@@ -1,7 +1,7 @@
 import { CodexWait } from './codex-wait';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
-import { WorkerDetails } from './coordination';
+import { lazyPage } from './lazy-page';
 import { JobList } from './job-list';
 import { workerPath } from './record-names';
 import { scrollToReadingTarget } from './reading-position';
@@ -13,6 +13,8 @@ import { WorkerChooser } from './worker-list';
 import { ReadState, useWorkspace } from './workspace';
 import { useQuery } from '@tanstack/react-query';
 import './worker-page.css';
+
+const WorkerDetails = lazyPage(() => import('./coordination').then((page) => page.WorkerDetails));
 
 const sections = { inbox: 'Inbox', jobs: 'Jobs', about: 'About' } as const;
 type Section = keyof typeof sections;

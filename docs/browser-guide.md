@@ -64,7 +64,7 @@ The way to the next worker is always on the page: the list stays open beside it 
 
 What changed lists, day by day, what is different for the project's people, in the words of the agent that did the work. One-line changes are folded under Smaller changes for their day. See [job summaries](job-summaries.md#what-changed).
 
-Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
+The browser downloads Search when you open it. Search finds words in the project's jobs, notes and findings and keeps the search in its URL, so Back returns to the results. See [project search](search.md).
 
 A job page has **Message the agent**, which goes to whoever has the job. A PR page has **Ask about this**, which goes to the project's coordinator. The replies show on the same page and in your inbox. See [messages from a page](page-questions.md).
 
@@ -118,7 +118,7 @@ A direct `go build ./cmd/fcd` or `go install` without a browser build still comp
 
 ## Browser coordination views
 
-[Worker and note views](browser-coordination.md) provide explicit pause/focus reads and histories, selected note bodies and immutable revisions. Pending notes appear near the top of a worker's About section and of job details. Scoped Notes history remains reachable even when there are no pending notes; it opens the secondary filtered notes view. These remain read-only and update through scoped project changes or the visible-data refresh; opening a note does not change its status. The owning contract records their separate validation and remaining limits.
+[Worker and note views](browser-coordination.md) provide explicit pause/focus reads and histories, selected note bodies and immutable revisions. The browser downloads Notes and the worker About section together when you first open either one. Pending notes appear near the top of a worker's About section and of job details. Scoped Notes history remains reachable even when there are no pending notes; it opens the secondary filtered notes view. These remain read-only and update through scoped project changes or the visible-data refresh; opening a note does not change its status. The owning contract records their separate validation and remaining limits.
 
 ## Browser session validation
 
