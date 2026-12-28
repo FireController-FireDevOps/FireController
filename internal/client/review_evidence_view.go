@@ -42,12 +42,15 @@ var (
 	htmlComment      = regexp.MustCompile(`(?s)<!--.*?-->`)
 	pictureTag       = regexp.MustCompile(`(?s)<picture>.*?</picture>\s?`)
 	extraBlankLines  = regexp.MustCompile(`\n{3,}`)
+	quotedHTMLCode   = regexp.MustCompile(`(?s)^(?:<pre><code(?: class="language-[\w-]+")?>.*?</code></pre>|<code>.*?</code>)`)
+	decorationStart  = regexp.MustCompile(`(?s)^(?:<!-- ai-agent-prompt:start -->.*?<!-- ai-agent-prompt:end -->|<!--.*?-->|<picture>.*?</picture>\s?)`)
 )
 
 // htmlItemParts are the pieces of a finding CodeRabbit wrote as one HTML list
 // item with a <div> per paragraph (FireController #236, 24 Dec 2026).
 var htmlItemParts = regexp.MustCompile("(?s)```.*?```" +
 	`|<pre><code(?: class="language-([\w-]+)")?>(.*?)</code></pre>` +
+	`|<code>.*?</code>` +
 	`|<a href="([^"<>\s]+)">([^<>]*)</a>` +
 	`|\s*</?(?:ol|ul|li)>\s*|<hr>|</?(?:div|details|summary|strong|em|code)>|&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);`)
 
@@ -82,11 +85,16 @@ func unwrapHTMLItem(detail string) string {
 			if m[2] >= 0 {
 				language = detail[m[2]:m[3]]
 			}
-			fence := "```"
-			for strings.Contains(body, fence) {
-				fence += "`"
-			}
+			fence := codeDelimiter(body, 3)
 			out.WriteString("\n\n" + fence + language + "\n" + body + "\n" + fence + "\n\n")
+		case strings.HasPrefix(part, "<code>") && strings.HasSuffix(part, "</code>"):
+			body := html.UnescapeString(part[len("<code>") : len(part)-len("</code>")])
+			fence := codeDelimiter(body, 1)
+			if strings.HasPrefix(body, "`") || strings.HasSuffix(body, "`") ||
+				(strings.HasPrefix(body, " ") && strings.HasSuffix(body, " ") && strings.TrimSpace(body) != "") {
+				body = " " + body + " "
+			}
+			out.WriteString(fence + body + fence)
 		case m[6] >= 0:
 			out.WriteString("[" + html.UnescapeString(detail[m[8]:m[9]]) + "](" + html.UnescapeString(detail[m[6]:m[7]]) + ")")
 		case part[0] == '&':
@@ -138,17 +146,162 @@ func unwrapHTMLItem(detail string) string {
 	return out.String()
 }
 
+// codeDelimiter chooses a fence longer than any run in body, in one scan.
+func codeDelimiter(body string, minimum int) string {
+	longest, run := 0, 0
+	for i := 0; i < len(body); i++ {
+		if body[i] == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return strings.Repeat("`", max(minimum, longest+1))
+}
+
+func sameByteRun(s string, start int) int {
+	end := start + 1
+	for end < len(s) && s[end] == s[start] {
+		end++
+	}
+	return end
+}
+
+// markdownFenceEnd recognizes a line-start backtick or tilde fence, including
+// longer closing fences. Like Markdown, an unclosed fence extends to EOF.
+func markdownFenceEnd(s string, start, end int) (int, bool) {
+	if end-start < 3 {
+		return 0, false
+	}
+	lineStart := start
+	for lineStart > 0 && start-lineStart < 4 && s[lineStart-1] == ' ' {
+		lineStart--
+	}
+	if start-lineStart > 3 || (lineStart > 0 && s[lineStart-1] != '\n') {
+		return 0, false
+	}
+	next := strings.IndexByte(s[end:], '\n')
+	if next < 0 {
+		if s[start] == '`' && strings.ContainsRune(s[end:], '`') {
+			return 0, false
+		}
+		return len(s), true
+	}
+	if s[start] == '`' && strings.ContainsRune(s[end:end+next], '`') {
+		return 0, false
+	}
+	for pos := end + next + 1; pos < len(s); {
+		newline := strings.IndexByte(s[pos:], '\n')
+		lineEnd := len(s)
+		if newline >= 0 {
+			lineEnd = pos + newline
+		}
+		indent := pos
+		for indent < lineEnd && indent-pos < 3 && s[indent] == ' ' {
+			indent++
+		}
+		if indent < lineEnd && s[indent] == s[start] {
+			closeEnd := sameByteRun(s, indent)
+			if closeEnd-indent >= end-start && strings.Trim(s[closeEnd:lineEnd], " \t\r") == "" {
+				return lineEnd, true
+			}
+		}
+		pos = lineEnd + 1
+	}
+	return len(s), true
+}
+
+// protectQuotedCode hides quoted Markdown and supported HTML code from the
+// presentation-only regexes. Separate HTML replacements let the list-item
+// converter still render its own code elements after decorations are removed.
+func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) {
+	// Pick a marker absent from the source; restoration is literal and single-pass.
+	prefix := "\x00fc-quoted-code:"
+	for strings.Contains(s, prefix) {
+		prefix += "_"
+	}
+	var markdown, htmlCode []string
+	var out strings.Builder
+	// Index the next equal-length backtick run once. Unmatched inline delimiters
+	// do not make us repeatedly search the entire remaining finding.
+	nextRun, lastRun := map[int]int{}, map[int]int{}
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		end := sameByteRun(s, i)
+		if prev, ok := lastRun[end-i]; ok {
+			nextRun[prev] = i
+		}
+		lastRun[end-i] = i
+		i = end
+	}
+	from := 0
+	for i := 0; i < len(s); {
+		end := i
+		replacements := &markdown
+		switch s[i] {
+		case '<':
+			if match := quotedHTMLCode.FindStringIndex(s[i:]); match != nil {
+				end, replacements = i+match[1], &htmlCode
+			} else if match := decorationStart.FindStringIndex(s[i:]); match != nil {
+				// Leave actual provider decoration intact for later removal.
+				i += match[1]
+				continue
+			}
+		case '`', '~':
+			runEnd := sameByteRun(s, i)
+			if fenceEnd, ok := markdownFenceEnd(s, i, runEnd); ok {
+				end = fenceEnd
+				// Preserve the opening indentation as well as the quoted body.
+				for i > from && s[i-1] == ' ' {
+					i--
+				}
+			} else if s[i] == '`' {
+				slashes := 0
+				for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+					slashes++
+				}
+				if close, ok := nextRun[i]; ok && slashes%2 == 0 && !strings.Contains(s[runEnd:close], "\n\n") {
+					end = close + runEnd - i
+				}
+			}
+			if end == i {
+				i = runEnd
+				continue
+			}
+		}
+		if end == i {
+			i++
+			continue
+		}
+		out.WriteString(s[from:i])
+		marker := fmt.Sprintf("%s%d;", prefix, len(markdown)+len(htmlCode))
+		out.WriteString(marker)
+		*replacements = append(*replacements, marker, s[i:end])
+		from, i = end, end
+	}
+	out.WriteString(s[from:])
+	return out.String(), strings.NewReplacer(markdown...), strings.NewReplacer(htmlCode...)
+}
+
 // CompactFindingDetail drops only provider presentation that repeats or
 // decorates the finding: CodeRabbit's agent-prompt block (a restatement of the
 // same finding), HTML comments, icon markup and the HTML around a list-item
 // finding. The finding prose is kept.
 func CompactFindingDetail(detail string) string {
-	out := agentPromptBlock.ReplaceAllString(detail, "")
+	out, restoreMarkdown, restoreHTML := protectQuotedCode(detail)
+	out = agentPromptBlock.ReplaceAllString(out, "")
 	out = htmlComment.ReplaceAllString(out, "")
 	out = pictureTag.ReplaceAllString(out, "")
-	out = unwrapHTMLItem(strings.TrimSpace(out))
+	out = unwrapHTMLItem(strings.TrimSpace(restoreHTML.Replace(out)))
+	// The HTML converter emits Markdown code blocks too. Protect those before
+	// normalizing whitespace, then restore the original quoted spans.
+	out, restoreConverted, restoreUnwrappedHTML := protectQuotedCode(out)
 	out = extraBlankLines.ReplaceAllString(out, "\n\n")
-	return strings.TrimSpace(out)
+	return restoreMarkdown.Replace(restoreUnwrappedHTML.Replace(restoreConverted.Replace(strings.TrimSpace(out))))
 }
 
 // ViewReviewEvidence returns a page of findings and, when compact, finding

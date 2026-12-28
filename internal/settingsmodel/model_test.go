@@ -40,3 +40,34 @@ func TestStoredSettingsRemainCompatible(t *testing.T) {
 		t.Fatal("uninstalled storage key accepted")
 	}
 }
+
+func TestSettingsListsRequireOneJSONValue(t *testing.T) {
+	for _, tc := range []struct {
+		key, list string
+		parse     func(string) error
+	}{
+		{FullCIMore, `[{"workflow":"ci.yml","label":"run-ci","status":"CI"}]`, func(value string) error {
+			_, err := ParseFullCISets(value)
+			return err
+		}},
+		{AutoEnroll, `[{"author_id":1,"rounds":{"cli":{"closed":true}}}]`, func(value string) error {
+			_, err := ParseAutoEnrollRules(value)
+			return err
+		}},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			desc, ok := Lookup(tc.key)
+			if !ok || !desc.ValidValue(tc.list) || !desc.ValidValue("") {
+				t.Fatal("expected a valid list and the empty reset value")
+			}
+			if err := tc.parse(tc.list + " \t\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			for _, suffix := range []string{"]", "}", " }", " null", " []", " {"} {
+				if tc.parse(tc.list+suffix) == nil || desc.ValidValue(tc.list+suffix) {
+					t.Errorf("accepted trailing input %q", suffix)
+				}
+			}
+		})
+	}
+}

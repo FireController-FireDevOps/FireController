@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 )
 
@@ -36,7 +37,7 @@ func ParseAutoEnrollRules(value string) ([]AutoEnrollRule, error) {
 	dec := json.NewDecoder(bytes.NewReader([]byte(value)))
 	dec.DisallowUnknownFields()
 	var rules []AutoEnrollRule
-	if dec.Decode(&rules) != nil || dec.More() || len(rules) == 0 || len(rules) > MaxAutoEnrollRules {
+	if dec.Decode(&rules) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || len(rules) == 0 || len(rules) > MaxAutoEnrollRules {
 		return nil, errAutoEnroll
 	}
 	seen := map[int64]bool{}

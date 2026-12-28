@@ -24,7 +24,7 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 	budget -= held
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT id,destination,source_instance_id,manifest_sha256,state FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+` ORDER BY sequence DESC LIMIT ?`, m.config.Destination, m.store.InstanceID(), m.config.Keep)
 	if err != nil {
-		return 0, false, unavailable()
+		return 0, false, retentionReadError(err)
 	}
 	var copies []ownedBundle
 	for rows.Next() {
@@ -38,7 +38,7 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return 0, false, unavailable()
+		return 0, false, retentionReadError(err)
 	}
 	var used int64
 	keep := 0
@@ -50,7 +50,7 @@ func (m *Manager) retentionCount(ctx context.Context) (int, bool, error) {
 		// Only confirmed absence can leave the protected set here.
 		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
 			if ctx.Err() != nil {
-				return 0, false, unavailable()
+				return 0, false, retentionContextError(ctx)
 			}
 			return 0, false, &unusableManagedKeeper{bundle: b, reason: "missing"}
 		}
@@ -76,25 +76,34 @@ func (m *Manager) capacityDestinationKeys(ctx context.Context) (string, error) {
 	root := m.config.Destination
 	keys := []string{root}
 	info, err := os.Lstat(root)
-	if errors.Is(err, os.ErrNotExist) && ctx.Err() == nil {
+	if errors.Is(err, os.ErrNotExist) {
+		if ctx.Err() != nil {
+			return "", retentionContextError(ctx)
+		}
 		// Nothing else can name the current, not-yet-created directory.
 		encoded, _ := json.Marshal(keys)
 		return string(encoded), nil
 	}
-	if err != nil || !info.IsDir() || ctx.Err() != nil {
+	if err != nil || !info.IsDir() {
 		return "", unavailable()
+	}
+	if ctx.Err() != nil {
+		return "", retentionContextError(ctx)
 	}
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT DISTINCT destination
         FROM managed_backup_bundles WHERE source_instance_id=? AND state='retained' AND destination<>?`,
 		m.store.InstanceID(), root)
 	if err != nil {
-		return "", unavailable()
+		return "", retentionReadError(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var path string
-		if rows.Scan(&path) != nil || ctx.Err() != nil {
-			return "", unavailable()
+		if err := rows.Scan(&path); err != nil {
+			return "", retentionReadError(err)
+		}
+		if ctx.Err() != nil {
+			return "", retentionContextError(ctx)
 		}
 		other, err := os.Stat(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -107,22 +116,35 @@ func (m *Manager) capacityDestinationKeys(ctx context.Context) (string, error) {
 			keys = append(keys, path)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return "", retentionReadError(err)
+	}
 	after, err := os.Lstat(root)
-	if rows.Err() != nil || err != nil || !os.SameFile(info, after) || ctx.Err() != nil {
+	if err != nil || !os.SameFile(info, after) {
 		return "", unavailable()
+	}
+	if ctx.Err() != nil {
+		return "", retentionContextError(ctx)
 	}
 	encoded, _ := json.Marshal(keys)
 	return string(encoded), nil
 }
 
-// sameCapacityDestination verifies directory identity for read-only alias use.
-func (m *Manager) sameCapacityDestination(ctx context.Context, path string, root os.FileInfo) bool {
+// checkCapacityDestination verifies directory identity for read-only alias
+// use, distinguishing a proven context stop from an invalid identity.
+func (m *Manager) checkCapacityDestination(ctx context.Context, path string, root os.FileInfo) error {
 	stat := os.Stat
 	if path == m.config.Destination {
 		stat = os.Lstat
 	}
 	current, err := stat(path)
-	return err == nil && current.IsDir() && os.SameFile(root, current) && ctx.Err() == nil
+	if err != nil || !current.IsDir() || !os.SameFile(root, current) {
+		return unavailable()
+	}
+	if ctx.Err() != nil {
+		return retentionContextError(ctx)
+	}
+	return nil
 }
 
 // A bounded byte total charges set-aside copies without trusting their
@@ -141,7 +163,7 @@ func (m *Manager) setAsideBytes(ctx context.Context, budget int64) (int64, error
 	 AND b.manifest_sha256=u.manifest_sha256 AND b.state='retained'
 	WHERE u.destination IN (SELECT value FROM json_each(?)) AND u.source_instance_id=?`, destinations, m.store.InstanceID())
 	if err != nil {
-		return 0, unavailable()
+		return 0, retentionReadError(err)
 	}
 	defer rows.Close()
 	remaining := budget
@@ -157,14 +179,14 @@ func (m *Manager) setAsideBytes(ctx context.Context, budget int64) (int64, error
 				return 0, unavailable()
 			}
 		}
-		if !m.sameCapacityDestination(ctx, destination, root) {
-			return 0, unavailable()
+		if err := m.checkCapacityDestination(ctx, destination, root); err != nil {
+			return 0, err
 		}
 		path := filepath.Join(destination, id)
 		_, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
-			if !m.sameCapacityDestination(ctx, destination, root) {
-				return 0, unavailable()
+			if err := m.checkCapacityDestination(ctx, destination, root); err != nil {
+				return 0, err
 			}
 			continue
 		}
@@ -175,16 +197,27 @@ func (m *Manager) setAsideBytes(ctx context.Context, budget int64) (int64, error
 		if err != nil {
 			return 0, err
 		}
-		if !m.sameCapacityDestination(ctx, destination, root) || !m.sameCapacityDestination(ctx, m.config.Destination, root) {
-			return 0, unavailable()
+		if err := m.checkCapacityDestination(ctx, destination, root); err != nil {
+			return 0, err
+		}
+		if err := m.checkCapacityDestination(ctx, m.config.Destination, root); err != nil {
+			return 0, err
 		}
 		if size >= remaining {
 			return budget, nil
 		}
 		remaining -= size
 	}
-	if rows.Err() != nil || ctx.Err() != nil || root != nil && !m.sameCapacityDestination(ctx, m.config.Destination, root) {
-		return 0, unavailable()
+	if err := rows.Err(); err != nil {
+		return 0, retentionReadError(err)
+	}
+	if root != nil {
+		if err := m.checkCapacityDestination(ctx, m.config.Destination, root); err != nil {
+			return 0, err
+		}
+	}
+	if ctx.Err() != nil {
+		return 0, retentionContextError(ctx)
 	}
 	return budget - remaining, nil
 }
@@ -202,14 +235,14 @@ func bundleDiskBytes(ctx context.Context, path string) (int64, error) {
 
 func boundedBundleDiskBytes(ctx context.Context, path string, limit int) (int64, error) {
 	if ctx.Err() != nil {
-		return 0, errors.Join(unavailable(), ctx.Err())
+		return 0, retentionContextError(ctx)
 	}
 	var total int64
 	count := 1 // Count the root, as well as the bounded descendants.
 	pending := []string{path}
 	for len(pending) > 0 {
 		if ctx.Err() != nil {
-			return 0, errors.Join(unavailable(), ctx.Err())
+			return 0, retentionContextError(ctx)
 		}
 		last := len(pending) - 1
 		dir := pending[last]
@@ -238,15 +271,18 @@ func boundedBundleDiskBytes(ctx context.Context, path string, limit int) (int64,
 			// checks; ReadDir(-1) and WalkDir sort the whole directory.
 			for {
 				if ctx.Err() != nil {
-					return errors.Join(unavailable(), ctx.Err())
+					return retentionContextError(ctx)
 				}
 				entries, readErr := handle.ReadDir(128)
+				if readErr != nil && !errors.Is(readErr, io.EOF) {
+					return capacityReadError(readErr)
+				}
 				if ctx.Err() != nil {
-					return errors.Join(unavailable(), ctx.Err())
+					return retentionContextError(ctx)
 				}
 				for _, entry := range entries {
 					if ctx.Err() != nil {
-						return errors.Join(unavailable(), ctx.Err())
+						return retentionContextError(ctx)
 					}
 					count++
 					if count > limit {
@@ -271,9 +307,6 @@ func boundedBundleDiskBytes(ctx context.Context, path string, limit int) (int64,
 				}
 				if errors.Is(readErr, io.EOF) {
 					return nil
-				}
-				if readErr != nil {
-					return capacityReadError(readErr)
 				}
 			}
 		}()
@@ -458,7 +491,7 @@ func (m *Manager) deletionCustodyHeld(ctx context.Context) (bool, error) {
 func (m *Manager) compareDeletionCustody(ctx context.Context, prepareMissing bool) (bool, error) {
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT DISTINCT destination FROM managed_backup_bundles WHERE source_instance_id=? AND state IN ('deleting','cleanup_failed')`, m.store.InstanceID())
 	if err != nil {
-		return false, unavailable()
+		return false, retentionReadError(err)
 	}
 	defer rows.Close()
 	var stored []string
@@ -469,8 +502,8 @@ func (m *Manager) compareDeletionCustody(ctx context.Context, prepareMissing boo
 		}
 		stored = append(stored, destination)
 	}
-	if rows.Err() != nil {
-		return false, unavailable()
+	if err := rows.Err(); err != nil {
+		return false, retentionReadError(err)
 	}
 	if len(stored) == 0 {
 		return false, nil

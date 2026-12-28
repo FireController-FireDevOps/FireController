@@ -81,10 +81,13 @@ func metadataPull(p metadataPairPull, id int64, name string, number int64) (out 
 		return fail()
 	}
 	raw := githubPull{Title: p.Title, Number: p.Number, Merged: p.Merged, ChangedFiles: p.Changed, Additions: &p.Additions, Deletions: &p.Deletions, Draft: &p.Draft, MergedAt: p.MergedAt, MergeState: p.MergeState}
-	if a := p.AutoMerge; a != nil && a.EnabledBy != nil {
-		auto := &githubAutoMerge{MergeMethod: a.MergeMethod, EnabledBy: &struct {
-			Login string `json:"login"`
-		}{a.EnabledBy.Login}}
+	if a := p.AutoMerge; a != nil {
+		auto := &githubAutoMerge{MergeMethod: a.MergeMethod}
+		if a.EnabledBy != nil {
+			auto.EnabledBy = &struct {
+				Login string `json:"login"`
+			}{a.EnabledBy.Login}
+		}
 		if a.EnabledAt != nil {
 			auto.EnabledAt = *a.EnabledAt
 		}
@@ -257,6 +260,7 @@ func (g *GitHub) PullMetadataPair(ctx context.Context, id int64, repository stri
 
 // AutoMerge is display-only: Method is merge, squash or rebase. REST reads
 // carry no EnabledAt, so it is empty unless the GraphQL read supplied it.
+// EnabledBy is empty if GitHub no longer supplies an actor for the request.
 type AutoMerge struct {
 	Method    string
 	EnabledBy string
@@ -273,14 +277,17 @@ type githubAutoMerge struct {
 }
 
 func normalizeAutoMerge(raw *githubAutoMerge) *AutoMerge {
-	if raw == nil || raw.EnabledBy == nil || !validLogin(raw.EnabledBy.Login) {
+	if raw == nil || raw.EnabledBy != nil && !validLogin(raw.EnabledBy.Login) {
 		return nil
 	}
 	method := strings.ToLower(raw.MergeMethod)
 	if method != "merge" && method != "squash" && method != "rebase" {
 		return nil
 	}
-	out := &AutoMerge{Method: method, EnabledBy: raw.EnabledBy.Login}
+	out := &AutoMerge{Method: method}
+	if raw.EnabledBy != nil {
+		out.EnabledBy = raw.EnabledBy.Login
+	}
 	if raw.EnabledAt != "" && len(raw.EnabledAt) <= 64 {
 		if at, err := time.Parse(time.RFC3339Nano, raw.EnabledAt); err == nil {
 			out.EnabledAt = at.UTC().Format(time.RFC3339)
