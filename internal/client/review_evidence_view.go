@@ -304,7 +304,10 @@ func markdownQuotePrefix(line string, limit int) (int, int) {
 var markdownListPrefix = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])[ \t]+`)
 
 func markdownColumns(prefix string) int {
-	columns := 0
+	return advanceMarkdownColumns(0, prefix)
+}
+
+func advanceMarkdownColumns(columns int, prefix string) int {
 	for _, ch := range prefix {
 		if ch == '\t' {
 			columns += 4 - columns%4
@@ -441,14 +444,18 @@ func protectQuotedCode(s string) (string, *strings.Replacer, *strings.Replacer) 
 						listIndent = listIndents[len(listIndents)-1]
 					}
 				}
-				if marker := markdownListPrefix.FindString(line[content:]); indent <= listIndent+3 && marker != "" {
+				for indent <= listIndent+3 {
+					marker := markdownListPrefix.FindString(line[content:])
+					if marker == "" {
+						break
+					}
 					paragraph = false
 					content += len(marker)
-					indent = markdownColumns(line[:content])
+					width := indent + len(strings.TrimRight(marker, " \t"))
+					indent = advanceMarkdownColumns(indent, marker)
 					listIndent = indent
 					// With five or more columns after the marker only the
 					// first is list padding. The rest belong to the code.
-					width := markdownColumns(strings.TrimRight(line[:content], " \t"))
 					if indent-width >= 5 {
 						listIndent = width + 1
 					}

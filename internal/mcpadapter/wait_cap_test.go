@@ -58,3 +58,26 @@ func TestWaitCapReportsPolicyCeilingWhenCallerFitsShorterWait(t *testing.T) {
 		t.Fatal("cap notice misstates the forwarded wait", string(data), err)
 	}
 }
+
+func TestReviewWatchWaitCap(t *testing.T) {
+	args, err := reviewWatchArguments([]byte(`{"wait_seconds":900}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "wait_for_reviews"
+	got, requested := capParsedToolWait(name, args)
+	dispatch, _ := toolWaitBudgets(name, got)
+	if requested != 900 || got.reviewSourceWait != 180 || dispatch < 180*time.Second {
+		t.Fatal(requested, got.reviewSourceWait, dispatch)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	if fitted := fitReviewWait(ctx, name, got); fitted.reviewSourceWait > 7 {
+		t.Fatal("caller deadline ignored", fitted.reviewSourceWait)
+	}
+	res := noteToolWaitCap(name, result(map[string]any{"timed_out": true}, false), requested)
+	data, err := json.Marshal(res.StructuredContent)
+	if err != nil || !strings.Contains(string(data), `"wait_capped"`) || !strings.Contains(string(data), `"applied_seconds":180`) || !strings.Contains(string(data), `"requested_seconds":900`) {
+		t.Fatal(string(data), err)
+	}
+}
