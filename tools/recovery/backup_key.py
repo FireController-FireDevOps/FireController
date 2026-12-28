@@ -9,6 +9,7 @@ login is ever stored. Run on the backup host; all it writes there is its own res
 which FireController reads and turns into a health issue. See docs/offsite-backups.md.
 """
 import argparse
+import base64
 import configparser
 import datetime
 import io
@@ -242,13 +243,38 @@ def cluster(kubectl, args):
     return sorted(items, key=lambda item: (item["kind"], item["metadata"]["name"]))
 
 
+def binary_data_problem(item, known):
+    """Inspect ConfigMap bytes as text without changing the exported representation."""
+    if item["kind"] != "ConfigMap" or "binaryData" not in item:
+        return None
+    data = item["binaryData"]
+    if not isinstance(data, dict):
+        return "unreadable binary data"
+    for encoded in data.values():
+        try:
+            text = base64.b64decode(encoded, validate=True).decode("utf-8")
+        except (TypeError, ValueError):
+            return "unreadable binary data"
+        if "\x00" in text:
+            return "unreadable binary data"
+        problem = looks_secret(text, known)
+        if problem:
+            return problem
+    return None
+
+
 def setup_files(root, kubectl, namespace):
     """The set-up files as one archive, the same bytes while they are the same, and what was left out."""
     files, left_out, known = {}, [], secrets(root)
     if not known:
         raise Failed("this server's own secrets could not be read, so nothing can be checked against them")
     for item in cluster(kubectl, ["-n", namespace, "get", KINDS]) + cluster(kubectl, ["get", CLUSTER_KINDS]):
-        files["kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])] = json.dumps(item, indent=1, sort_keys=True) + "\n"
+        name = "kubernetes/%s-%s.json" % (item["kind"].lower(), item["metadata"]["name"])
+        problem = binary_data_problem(item, known)
+        if problem:
+            left_out.append("%s holds %s" % (name, problem))
+            continue
+        files[name] = json.dumps(item, indent=1, sort_keys=True) + "\n"
     for pattern in SETUP_FILES:
         found = [path for path in root.glob(pattern) if path.is_file()]
         if not found:
@@ -269,12 +295,29 @@ def setup_files(root, kubectl, namespace):
 
 def documents(config, settings):
     """The folder the backups are in, the key file and the note, for one destination."""
-    crypt = config["remote"].split(":", 1)[0]
-    if crypt not in settings or settings[crypt].get("type") != "crypt":
+    # Preserve the alias paths on either side of crypt so the original
+    # fetch configuration works with the restored rclone settings.
+    remote, base, seen, sections_to_keep = config["remote"], None, set(), []
+    while True:
+        cloud, separator, _ = remote.partition(":")
+        if not separator or not cloud or cloud in seen or cloud not in settings:
+            raise Failed("unresolved or cyclic recovery remote")
+        seen.add(cloud)
+        section = settings[cloud]
+        kind = section.get("type")
+        if kind in ("drive", "onedrive", "dropbox", "mega", "s3"):
+            break
+        remote = section.get("remote", "")
+        if kind == "alias":
+            sections_to_keep.append(section_text(cloud, {"type": kind, "remote": remote}))
+        elif kind == "crypt" and base is None:
+            base = remote
+            sections_to_keep.append(section_text(cloud, dict(section)))
+        else:
+            raise Failed("unsupported recovery remote chain")
+    if base is None:
         return None
-    base = settings[crypt]["remote"]
-    cloud = base.split(":", 1)[0]
-    key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + section_text(crypt, dict(settings[crypt]))
+    key = "# Opens the FireController backups beside this folder. HOW-TO-RESTORE.txt says how.\n" + "\n".join(sections_to_keep)
     where = section_text(cloud, {k: v for k, v in settings[cloud].items() if k in PUBLIC})
     # Preserve the actual transfer/recovery bound. Older minimal key-helper
     # metadata did not carry this field; keep its previous default only then.
