@@ -89,12 +89,20 @@ func parseClients(operation string, args []string) (*clientsInvocation, bool) {
 // or to choose the one automatic updates follow.
 func executeClients(ctx context.Context, call invocation, env map[string]string, stdout, stderr io.Writer) int {
 	in := call.clients
-	installation, _, err := clientupdate.Locate()
-	if err != nil {
-		return reportClients(ctx, stderr, err)
-	}
-	if in.root != "" {
+	var installation clientupdate.Installation
+	var err error
+	if in.operation == "status" && in.root != "" {
+		// Local status reads the supplied installation root, not the
+		// account's launcher directories. No home lookup is necessary.
 		installation.Root = in.root
+	} else {
+		installation, _, err = clientupdate.Locate()
+		if err != nil {
+			return reportClients(ctx, stderr, err)
+		}
+		if in.root != "" {
+			installation.Root = in.root
+		}
 	}
 	var binding *clientupdate.Binding
 	if in.operation == "auto-update" && in.enable || in.operation == "update" && in.bundle.Archive == "" {
