@@ -60,6 +60,9 @@ type episode struct {
 	// Suppressed holds unanswered pressure asks while steps are off or the helper has stopped reporting. Keep
 	// their identities so late answers settle them and resuming needn't duplicate them.
 	Suppressed []Ask `json:"suppressed,omitempty"`
+	// SupersededHoldIDs are possible late answers to orders already removed
+	// from delivery. Unlike Suppressed, they are never sent again.
+	SupersededHoldIDs []string `json:"superseded_hold_ids,omitempty"`
 }
 
 // Record is the stored state of one computer in one project.
@@ -453,7 +456,15 @@ func (r *Record) answered(answers []Answer) {
 	}
 	for _, answer := range answers {
 		if !settle(&r.Pending, answer) && r.Episode != nil {
-			settle(&r.Episode.Suppressed, answer)
+			if settle(&r.Episode.Suppressed, answer) {
+				continue
+			}
+			if i := slices.Index(r.Episode.SupersededHoldIDs, answer.ID); i >= 0 {
+				r.Episode.SupersededHoldIDs = slices.Delete(r.Episode.SupersededHoldIDs, i, i+1)
+				if answer.Told && r.Episode.Acted {
+					r.Episode.Told++
+				}
+			}
 		}
 	}
 }
@@ -494,13 +505,23 @@ func (r *Record) finish(steps bool, chats []Chat, name string, freshEpisode bool
 	}
 	// A reading can go directly to Worse. Replace this chat's pending
 	// first step so the stronger request fits even with all 64 slots busy.
+	retainLateAnswer := func(ask Ask) {
+		if !freshEpisode && len(r.Episode.SupersededHoldIDs) < maxAnswers {
+			r.Episode.SupersededHoldIDs = append(r.Episode.SupersededHoldIDs, ask.ID)
+		}
+	}
 	r.Pending = slices.DeleteFunc(r.Pending, func(ask Ask) bool {
-		return ask.ChatKind == chat.Kind && ask.ChatID == chat.Target
+		if ask.ChatKind != chat.Kind || ask.ChatID != chat.Target {
+			return false
+		}
+		retainLateAnswer(ask)
+		return true
 	})
 	// The biggest chat may be beyond the bounded hold roster. Reserve
 	// its stronger request by displacing one weaker unanswered hold.
 	if len(r.Pending) >= maxAnswers {
 		displaced := r.Pending[maxAnswers-1]
+		retainLateAnswer(displaced)
 		r.Pending = slices.Delete(r.Pending, maxAnswers-1, len(r.Pending))
 		if freshEpisode {
 			// No order has gone out yet. Do not send recovery to a worker
