@@ -18,6 +18,7 @@ import {
   roundsStatusText,
   sendRoundChanges,
   reviewSchedulingKey,
+  reviewQueuePriorityKey,
 } from './review-scheduling';
 import { ApiError, type ReviewRoundChange } from './api';
 import { heldReviews, type ReviewRoundProgress } from './review-progress';
@@ -152,6 +153,11 @@ describe('per-card Scheduling block', () => {
     merge?: ComponentProps<typeof ReviewPullScheduleBlock>['merge'],
   ) => {
     const f = fixture(writes, false);
+    f.client.setQueryData(reviewQueuePriorityKey(['scheduling', 'project_one']), {
+      project_id: 'project_one',
+      revision: 1,
+      priority_pulls: [],
+    });
     const html = renderToStaticMarkup(
       <QueryClientProvider client={f.client}>
         <WorkspaceContext.Provider
