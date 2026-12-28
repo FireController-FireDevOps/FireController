@@ -79,7 +79,7 @@ func TestValidationReadCancellationProvenance(t *testing.T) {
 		{"mixed", fmt.Errorf("read: %w", errors.Join(context.Canceled, invalid())), "backup_invalid", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validationReadError(tc.err)
+			err := validationReadError(t.Context(), tc.err)
 			backupCode(t, err, tc.code)
 			if tc.cause != nil {
 				if !errors.Is(err, tc.cause) {

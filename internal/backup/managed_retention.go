@@ -37,82 +37,41 @@ var errManagedRemovalNotStarted = unavailable()
 var errManagedRetentionInterrupted = unavailable()
 
 func retentionContextError(ctx context.Context) error {
-	if ctx != nil && ctx.Err() != nil {
-		return errors.Join(errManagedRetentionInterrupted, ctx.Err())
+	if stop := backupphase.ContextStop(ctx); stop != backupphase.NoStop {
+		return stop.With(errManagedRetentionInterrupted)
 	}
 	return unavailable()
 }
 
-// A joined error has several causes. Only accept it as an interruption when
-// every cause establishes that fact; errors.Is alone admits a hard sibling.
-func retentionErrorOnly(err error, cause func(error) bool) bool {
-	if err == nil {
-		return false
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		children := joined.Unwrap()
-		if len(children) == 0 {
-			return false
-		}
-		for _, child := range children {
-			if !retentionErrorOnly(child, cause) {
-				return false
-			}
-		}
-		return true
-	}
-	if core.IsClassifiedStorageCancellation(err) {
-		return cause(context.Canceled)
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		if child := wrapped.Unwrap(); child != nil {
-			return retentionErrorOnly(child, cause)
-		}
-	}
-	return cause(err)
-}
-
-// Keep an independently failed create/admission from being reported as a
-// context interruption. Explicit backup context markers retain safe errors.
-func managedContextInterruptionOnly(err, cause error) bool {
-	if cause == context.Canceled {
-		return retentionDeployCancellationOnly(err)
-	}
-	return retentionErrorOnly(err, func(leaf error) bool {
-		return errors.Is(leaf, cause) || errors.Is(leaf, errManagedRetentionInterrupted)
+func managedStop(ctx context.Context, err error) backupphase.Stop {
+	return backupphase.Observe(ctx, err, func(e error) bool {
+		return core.IsClassifiedStorageCancellation(e) || e == errManagedVerificationInterrupted || e == errManagedRemovalNotStarted
 	})
 }
 
 func retentionDeployCancellationOnly(err error) bool {
-	return retentionErrorOnly(err, func(cause error) bool {
-		return errors.Is(cause, context.Canceled) || errors.Is(cause, backupphase.ErrCancelledByDeploy) ||
-			errors.Is(cause, errManagedRetentionInterrupted) || errors.Is(cause, errManagedVerificationInterrupted) ||
-			errors.Is(cause, errManagedRemovalNotStarted)
-	})
+	stop := managedStop(nil, err)
+	return stop == backupphase.CallerStop || stop == backupphase.DeployStop
 }
 
-// Preserve explicit SQL cancellation, not a concurrent ctx.Err observed
-// after an unrelated storage failure. Do not expose raw driver diagnostics.
-func observedReadInterruption(err error) error {
-	for _, interrupted := range []error{context.Canceled, context.DeadlineExceeded} {
-		if retentionErrorOnly(err, func(cause error) bool { return errors.Is(cause, interrupted) }) {
-			return errors.Join(errManagedRetentionInterrupted, interrupted)
-		}
+// A stopped read retains its cause across the safe error boundary. Other
+// failures keep their original public classification, even during a deploy.
+func observedReadInterruption(ctx context.Context, err error) error {
+	if stop := managedStop(ctx, err); stop != backupphase.NoStop {
+		return stop.With(errManagedRetentionInterrupted)
 	}
 	return nil
 }
 
-func retentionReadError(err error) error {
-	if stopped := observedReadInterruption(err); stopped != nil {
+func retentionReadError(ctx context.Context, err error) error {
+	if stopped := observedReadInterruption(ctx, err); stopped != nil {
 		return stopped
 	}
 	return unavailable()
 }
 
-// Validation reads historically reject invalid snapshots. Preserve that
-// classification unless the read itself establishes a pure context stop.
-func validationReadError(err error) error {
-	if stopped := observedReadInterruption(err); stopped != nil {
+func validationReadError(ctx context.Context, err error) error {
+	if stopped := observedReadInterruption(ctx, err); stopped != nil {
 		return stopped
 	}
 	return invalid()
@@ -207,7 +166,7 @@ func (m *Manager) managedDestinationWitness(ctx context.Context, missingID, dest
 		FROM managed_backup_bundles WHERE id<>? AND destination IN (SELECT value FROM json_each(?)) AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+`
 		ORDER BY sequence DESC`, missingID, destinations, m.store.InstanceID())
 	if err != nil {
-		return nil, retentionReadError(err)
+		return nil, retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	// Stream until the first genuine witness under the phase deadline;
@@ -215,7 +174,7 @@ func (m *Manager) managedDestinationWitness(ctx context.Context, missingID, dest
 	for rows.Next() {
 		var b ownedBundle
 		if err := rows.Scan(&b.id, &b.destination, &b.instance, &b.hash, &b.state); err != nil {
-			return nil, retentionReadError(err)
+			return nil, retentionReadError(ctx, err)
 		}
 		if err := m.checkCapacityDestination(ctx, b.destination, before); err != nil {
 			return nil, err
@@ -235,7 +194,7 @@ func (m *Manager) managedDestinationWitness(ctx context.Context, missingID, dest
 		return before, nil
 	}
 	if err := rows.Err(); err != nil {
-		return nil, retentionReadError(err)
+		return nil, retentionReadError(ctx, err)
 	}
 	if ctx.Err() != nil {
 		return nil, retentionContextError(ctx)
@@ -327,7 +286,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 	}
 	var candidate int
 	if err := m.store.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM managed_backup_bundles WHERE destination=? AND source_instance_id=? AND state='retained'`+eligibleManagedKeeperSQL+` ORDER BY sequence DESC LIMIT 1 OFFSET ?)`, m.config.Destination, m.store.InstanceID(), keep).Scan(&candidate); err != nil {
-		return retentionReadError(err)
+		return retentionReadError(ctx, err)
 	}
 	if candidate == 0 {
 		if oversized {
@@ -364,7 +323,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 			if deleted > 0 && errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return errManagedRetentionDeferred
 			}
-			return retentionReadError(err)
+			return retentionReadError(ctx, err)
 		}
 		phase = "candidate_verification"
 		manifest, before, err := m.verifyOwnedBundle(ctx, b)
@@ -408,7 +367,7 @@ func (m *Manager) retainPass(ctx context.Context, outcome *managedRetentionOutco
 		}
 		phase = "unlink"
 		if err = m.remove(ctx, path, manifest); err != nil {
-			if errors.Is(err, errManagedRemovalNotStarted) {
+			if errors.Is(err, errManagedRemovalNotStarted) && managedStop(ctx, err) != backupphase.NoStop {
 				return m.retainUntouched(b)
 			}
 			return m.cleanupFailed(ctx, b.id)
@@ -532,9 +491,9 @@ func (m *Manager) classifyNewestKeeperFailure(ctx context.Context, b ownedBundle
 }
 
 func keeperInventoryReadError(ctx context.Context, err error) error {
-	classified := retentionReadError(err)
+	classified := retentionReadError(ctx, err)
 	if errors.Is(classified, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return errManagedVerificationInterrupted
+		return backupphase.TimeoutStop.With(errManagedVerificationInterrupted)
 	}
 	return classified
 }
@@ -577,11 +536,8 @@ func (m *Manager) verifyOwnedBundleAtDestination(ctx context.Context, b ownedBun
 	}
 	manifest, err := inspect(ctx, path)
 	if err != nil {
-		// Inspection cannot unlink. Cancellation can obscure a validation
-		// failure inside hashing; defer that judgment, never deletion checks.
-		// The next attempt must inspect the entire bundle again.
-		if ctx.Err() != nil {
-			return zero, nil, errManagedVerificationInterrupted
+		if stop := managedStop(ctx, err); stop != backupphase.NoStop {
+			return zero, nil, stop.With(errManagedVerificationInterrupted)
 		}
 		return zero, nil, err
 	}

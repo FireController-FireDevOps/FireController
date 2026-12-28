@@ -1921,7 +1921,7 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return retentionReadError(err)
+		return retentionReadError(ctx, err)
 	}
 	defer tx.Rollback()
 	versions, err := validateSchema(ctx, tx, false)
@@ -1943,13 +1943,13 @@ func ValidateSource(ctx context.Context, dataDir string) error {
 	}
 	var identity, key string
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity); err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	if !instanceID.MatchString(identity) {
 		return invalid()
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key); err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	if !digest.MatchString(key) {
 		return invalid()
@@ -2062,7 +2062,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	defer db.Close()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return retentionReadError(err)
+		return retentionReadError(ctx, err)
 	}
 	defer tx.Rollback()
 	diagnostics.next(validationSchema)
@@ -2097,19 +2097,19 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	var identity, key string
 	var sequence int64
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='instance_id'`).Scan(&identity); err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	if identity != m.SourceInstanceID || !instanceID.MatchString(identity) {
 		return invalid()
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT value FROM metadata WHERE key='signing_key'`).Scan(&key); err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	if !digest.MatchString(key) {
 		return invalid()
 	}
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(sequence),0) FROM events`).Scan(&sequence); err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	if sequence != m.EventSequence {
 		return invalid()
@@ -2120,14 +2120,14 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	integrity, err := tx.QueryContext(ctx, `PRAGMA integrity_check`)
 	if err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	n := 0
 	for integrity.Next() {
 		var result string
 		if err := integrity.Scan(&result); err != nil {
 			integrity.Close()
-			return validationReadError(err)
+			return validationReadError(ctx, err)
 		}
 		if result != "ok" {
 			integrity.Close()
@@ -2142,7 +2142,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	err = integrity.Err()
 	integrity.Close()
 	if err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	if n != 1 {
 		return invalid()
@@ -2153,7 +2153,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 	}
 	foreign, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
 	if err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	bad := foreign.Next()
 	err = foreign.Err()
@@ -2162,7 +2162,7 @@ func validateSnapshotContentMode(ctx context.Context, dataDir string, m Manifest
 		return invalid()
 	}
 	if err != nil {
-		return validationReadError(err)
+		return validationReadError(ctx, err)
 	}
 	diagnostics.next(validationReviewHistory)
 	if versions["reviews"] > 0 {

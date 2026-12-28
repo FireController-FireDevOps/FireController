@@ -56,7 +56,7 @@ type batchPreparation struct {
 
 func (p *batchPreparation) selectSource(ctx context.Context, c Config) (backup.Summary, error) {
 	if ctx.Err() != nil {
-		return backup.Summary{}, failure("offsite_cancelled")
+		return backup.Summary{}, stoppedTransfer(ctx)
 	}
 	if p.selected != nil {
 		return p.selected.Summary, nil
@@ -116,7 +116,7 @@ func (p *batchPreparation) linkArchive(ctx context.Context, s backup.InspectedSo
 		p.archive, p.receipt = archive, &r
 	}
 	if ctx.Err() != nil {
-		return Receipt{}, failure("offsite_cancelled")
+		return Receipt{}, stoppedTransfer(ctx)
 	}
 	// A hard link is the destination's durable reference. Renaming/removing one
 	// provider's spool never removes another provider's pending bytes. Fail closed
@@ -462,7 +462,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 		space = availableBytes
 	}
 	if ctx == nil || ctx.Err() != nil {
-		return result, failure("offsite_cancelled")
+		return result, stoppedTransfer(ctx)
 	}
 	if err := validateBatchConfiguration(b, configs); err != nil {
 		return result, err
@@ -515,7 +515,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	}
 	release, leaseErr := backupphase.Acquire(ctx, b.PhaseLease)
 	if leaseErr != nil {
-		if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) && b.PhaseLease != "" {
+		stop := transferStop(ctx, leaseErr)
+		if stop == backupphase.DeployStop && b.PhaseLease != "" {
 			// No destination owns this interruption. Record it under the
 			// batch lock, which must stay released while waiting for storage.
 			if lock(f) != nil {
@@ -525,8 +526,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 				return result, err
 			}
 		}
-		if ctx.Err() != nil {
-			return batchCancellation(ctx, result)
+		if stop != backupphase.NoStop {
+			return stoppedBatch(stop, result)
 		}
 		return result, failure("offsite_storage_unavailable")
 	}
@@ -562,7 +563,7 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 				// Every destination ledger now carries a terminal attempt,
 				// including any durable per-destination deploy cancellation.
 				markerErr = clearInterruption(marker)
-			} else if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+			} else if result.State == backupphase.CancelledByDeploy || backupphase.ContextStop(ctx) == backupphase.DeployStop {
 				// A deployment can leave later destinations unvisited or
 				// cancel before an attempt is durably written. Keep the
 				// earliest interruption even when an earlier destination
@@ -580,8 +581,8 @@ func pushBatchWithSpace(ctx context.Context, b BatchConfig, configs []Config, tr
 	// Legacy batch markers do not bind every destination. Preserve such work
 	// for operator inspection instead of authorizing automatic removal.
 	if err := reclaimWorkspace(marker.StateDir, binding(marker), legacyBatchPendingOwner(b.Configs, configs[0]), nil); err != nil {
-		if ctx.Err() != nil {
-			return batchCancellation(ctx, result)
+		if stop := transferStop(ctx, err); stop != backupphase.NoStop {
+			return stoppedBatch(stop, result)
 		}
 		return result, err
 	}
@@ -758,18 +759,21 @@ func batchHeadroomReclaimDiagnostic(headroomErr error, index int, reclaimErr err
 }
 
 func (f batchDestinationFailures) cancel(ctx context.Context, result BatchResult) (BatchResult, error) {
-	if f.failed && errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+	if f.failed {
 		return result, f.aggregate()
 	}
 	return batchCancellation(ctx, result)
 }
 
 func batchCancellation(ctx context.Context, result BatchResult) (BatchResult, error) {
-	if errors.Is(context.Cause(ctx), backupphase.ErrCancelledByDeploy) {
+	return stoppedBatch(backupphase.ContextStop(ctx), result)
+}
+func stoppedBatch(stop backupphase.Stop, result BatchResult) (BatchResult, error) {
+	if stop == backupphase.DeployStop {
 		result.State = backupphase.CancelledByDeploy
 		return result, nil
 	}
-	return result, failure("offsite_cancelled")
+	return result, stop.With(failure("offsite_cancelled"))
 }
 
 const offsiteStarvationBound = 2 * time.Hour
