@@ -395,15 +395,15 @@ func RunContext(ctx context.Context, args []string, env map[string]string, stdou
 	case call.command == "reviews":
 		value, err = executeReview(requestCtx, service, call)
 	case call.command == "workers" && call.subcommand == "pause-state":
-		value, err = service.WorkerPause(requestCtx)
+		value, err = service.WorkerPause(requestCtx, call.worker)
 	case call.command == "workers" && call.subcommand == "pause-history":
-		value, err = service.WorkerPauseHistory(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor})
+		value, err = service.WorkerPauseHistory(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, call.worker)
 	case call.command == "workers":
 		value, err = service.WorkersWithRetired(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, call.includeRetired)
 	case call.command == "jobs" && call.subcommand == "primary":
-		value, err = service.PrimaryJob(requestCtx)
+		value, err = service.PrimaryJob(requestCtx, call.worker)
 	case call.command == "jobs" && call.subcommand == "primary-history":
-		value, err = service.PrimaryJobHistory(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor})
+		value, err = service.PrimaryJobHistory(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, call.worker)
 	case call.command == "jobs" && call.subcommand == "list":
 		value, err = service.Jobs(requestCtx, client.PageOptions{Limit: call.limit, Cursor: call.cursor}, client.JobFilter{WorkerID: call.worker, Status: call.status})
 	case call.command == "jobs" && call.subcommand == "assigned":
@@ -866,6 +866,10 @@ func parseInvocation(args []string) (invocation, bool) {
 	case "workers pause-state", "jobs primary", "jobs checklist", "jobs summary", "jobs status", "inbox read", "inbox delivery":
 	default:
 		return call, false
+	}
+	if call.command == "workers" && (call.subcommand == "pause-state" || call.subcommand == "pause-history") ||
+		call.command == "jobs" && (call.subcommand == "primary" || call.subcommand == "primary-history") {
+		allowed["--worker"] = true
 	}
 	if call.command == "workers" && call.subcommand == "list" {
 		allowed["--include-retired"] = true

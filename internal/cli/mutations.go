@@ -204,9 +204,9 @@ func executeMutation(ctx context.Context, service *client.Client, call *mutation
 	case "workers role-set":
 		return service.ReplaceRoleBrief(ctx, call.key, call.roleBrief, call.targetWorker)
 	case "workers pause", "workers resume":
-		return service.ReplaceWorkerPause(ctx, call.key, call.pause)
+		return service.ReplaceWorkerPause(ctx, call.key, call.pause, call.targetWorker)
 	case "jobs primary-set", "jobs primary-clear":
-		return service.ReplacePrimaryJob(ctx, call.key, call.primary)
+		return service.ReplacePrimaryJob(ctx, call.key, call.primary, call.targetWorker)
 	case "jobs create":
 		return service.CreateJob(ctx, call.key, call.create)
 	case "jobs update":

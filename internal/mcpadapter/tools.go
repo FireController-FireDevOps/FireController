@@ -469,11 +469,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "project_role_history":
 				value, err = service.ProjectRoleHistory(ctx, args.id, options)
 			case "worker_pause_read":
-				value, err = service.WorkerPause(ctx)
+				value, err = service.WorkerPause(ctx, args.worker)
 			case "worker_pause_replace":
-				value, err = service.ReplaceWorkerPause(ctx, args.key, args.pause)
+				value, err = service.ReplaceWorkerPause(ctx, args.key, args.pause, args.worker)
 			case "worker_pause_history":
-				value, err = service.WorkerPauseHistory(ctx, options)
+				value, err = service.WorkerPauseHistory(ctx, options, args.worker)
 			case "workers_list":
 				value, err = service.WorkersWithRetired(ctx, options, args.includeRetired)
 			case "jobs_list":
@@ -481,11 +481,11 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			case "jobs_assigned":
 				value, err = service.Jobs(ctx, options, client.JobFilter{WorkerID: binding.Context.WorkerID, Status: args.status})
 			case "job_primary_read":
-				value, err = service.PrimaryJob(ctx)
+				value, err = service.PrimaryJob(ctx, args.worker)
 			case "job_primary_history":
-				value, err = service.PrimaryJobHistory(ctx, options)
+				value, err = service.PrimaryJobHistory(ctx, options, args.worker)
 			case "job_primary_replace":
-				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary)
+				value, err = service.ReplacePrimaryJob(ctx, args.key, args.primary, args.worker)
 			case "job_summary_read":
 				value, err = service.JobSummary(ctx, args.id)
 			case "job_status_read":
