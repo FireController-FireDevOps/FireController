@@ -333,7 +333,13 @@ func (d Descriptor) ValidValue(value string) bool {
 		if d.Store == "" {
 			limit = opvarsmodel.MaxValueBytes
 		}
-		return len(value) <= limit && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl)
+		jsonList := d.Key == FullCIMore || d.Key == AutoEnroll
+		return len(value) <= limit && utf8.ValidString(value) && !strings.ContainsFunc(value, func(r rune) bool {
+			// The strict list parsers above validate these three JSON
+			// whitespace characters outside strings. Keep all other
+			// literal controls forbidden, including in ordinary text.
+			return unicode.IsControl(r) && !(jsonList && (r == '\t' || r == '\r' || r == '\n'))
+		})
 	}
 	return slices.Contains(d.Values, value)
 }

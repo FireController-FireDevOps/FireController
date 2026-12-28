@@ -343,6 +343,37 @@ func markdownQuotePrefix(line string, limit int) (int, int) {
 
 var markdownListPrefix = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]+|\r?$)`)
 
+// A thematic break takes precedence over list markers in its container.
+// Find the only possible break suffix once per line, so deeply nested
+// marker prefixes cannot make the scanners repeatedly inspect the suffix.
+func markdownThematicBreakStart(line string) int {
+	line = strings.TrimRight(line, " \t\r")
+	if line == "" {
+		return -1
+	}
+	marker := line[len(line)-1]
+	if marker != '*' && marker != '-' && marker != '_' {
+		return -1
+	}
+	start, count := -1, 0
+	for i := len(line) - 1; i >= 0; i-- {
+		switch line[i] {
+		case marker:
+			start, count = i, count+1
+		case ' ', '\t':
+		default:
+			if count >= 3 {
+				return start
+			}
+			return -1
+		}
+	}
+	if count >= 3 {
+		return start
+	}
+	return -1
+}
+
 // An empty item has one implicit padding column, regardless of trailing
 // whitespace. Both scanners use the same continuation/content columns.
 func markdownListMarker(line string, indent int) (marker string, contentIndent, continuationIndent int, empty bool) {
@@ -548,7 +579,7 @@ func markdownInlineRuns(s string) map[int]int {
 			}
 			// Use the same marker/indent convention as the protection pass.
 			// A new item is a new block, not a paragraph continuation.
-			for indent <= listIndent+3 {
+			for thematic := markdownThematicBreakStart(body); indent <= listIndent+3 && content != thematic; {
 				marker, nextIndent, continuation, empty := markdownListMarker(body[content:], indent)
 				if marker == "" || empty && haveRun && !hadList {
 					break
@@ -700,7 +731,7 @@ func protectQuotedCode(s string) (string, quotedCodeRestore) {
 						listIndent = listIndents[len(listIndents)-1]
 					}
 				}
-				for indent <= listIndent+3 {
+				for thematic := markdownThematicBreakStart(line); indent <= listIndent+3 && content != thematic; {
 					marker, nextIndent, continuation, empty := markdownListMarker(line[content:], indent)
 					if marker == "" || empty && paragraph && !hadList {
 						break
