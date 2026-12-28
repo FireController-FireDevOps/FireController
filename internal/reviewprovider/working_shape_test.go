@@ -15,6 +15,10 @@ func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
 		ahead, pulls, link string
 		want               WorkingShape
 	}{
+		"empty":              {"", "[]", "", WorkingShape{MainBranch: "master", AllPulls: true}},
+		"null":               {"", "null", "", WorkingShape{}},
+		"malformed link":     {"", "[]", "bad", WorkingShape{}},
+		"another page":       {"", "[]", "<page2>; rel=next", WorkingShape{MainBranch: "master"}},
 		"plain":              {`{"ahead_by":0}`, `[` + pull("fix", "master", "7") + `]`, "", WorkingShape{MainBranch: "master", AllPulls: true}},
 		"develop ahead":      {`{"ahead_by":3}`, `[` + pull("develop", "master", "7") + `,` + pull("fix", "develop", "7") + `]`, "", WorkingShape{MainBranch: "master", DevelopBranch: "develop", AllPulls: true}},
 		"stack":              {"", `[` + pull("a", "master", "7") + `,` + pull("b", "a", "7") + `]`, "", WorkingShape{MainBranch: "master", StackedPulls: true, AllPulls: true}},
@@ -37,7 +41,8 @@ func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 				case "/repos/owner/one/pulls":
 					if tc.link != "" {
-						w.Header().Set("Link", tc.link)
+						w.Header().Add("Link", `<last>; rel="last"`)
+						w.Header().Add("Link", tc.link)
 					}
 					_, _ = w.Write([]byte(tc.pulls))
 				default:
@@ -46,7 +51,7 @@ func TestWorkingShapeReadsBranchesAndStacks(t *testing.T) {
 			}))
 			defer upstream.Close()
 			got, err := testGitHub(upstream, "token").ReadWorkingShape(t.Context(), 7)
-			if err != nil || got != tc.want {
+			if (err != nil) != (tc.want == WorkingShape{}) || got != tc.want {
 				t.Fatalf("got %+v, %v", got, err)
 			}
 		})

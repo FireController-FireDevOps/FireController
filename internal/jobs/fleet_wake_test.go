@@ -127,6 +127,71 @@ func TestFleetWakeReportRetainedCausesAndIsolation(t *testing.T) {
 	progressOK(t, a.call("GET", base+"/wake/report", "", "", nil), 401)
 }
 
+func TestFleetWakeReportDuplicateTuplesPreserveMetadataAndSample(t *testing.T) {
+	a, p, _, worker, source, _, _ := primaryFixture(t)
+	if err := inbox.EnsureSchema(t.Context(), a.store); err != nil {
+		t.Fatal(err)
+	}
+	manager := a.grant(p, "report-duplicate-manager", "manage")
+	reader := a.grant(p, "report-duplicate-reader", "read")
+	newerTime := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	olderTime := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)
+	insert := func(id, at, sender string) {
+		t.Helper()
+		if _, err := a.store.DB().Exec(`INSERT INTO events(project_id,event_type,resource_id,revision,actor_id,payload_json,created_at)
+ VALUES(?,'message.sent',?,1,'synthetic',json_object('recipient_worker_id',?,'sender_worker_id',?),?)`, p, id, worker, sender, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		insert("message_old", newerTime, source)
+	}
+	// Newest sequence supplies the sample even when its timestamp is older.
+	for i := 0; i < 2; i++ {
+		insert("message_new", olderTime, source)
+	}
+	insert("message_other", newerTime, worker)
+	base := "/api/v1/projects/" + p + "/wake/report?worker_id=" + url.QueryEscape(worker)
+	r := a.call("GET", base, manager, "", nil)
+	progressOK(t, r, 200)
+	var value client.FleetWakeReport
+	decodeResponse(t, r, &value)
+	var found, other bool
+	for _, item := range value.Items {
+		if item.Cause != "message.sent" {
+			continue
+		}
+		switch item.SourceWorkerID {
+		case source:
+			if item.Count != 4 || item.SampleResourceID != "message_new" || item.FirstAt != olderTime || item.LastAt != newerTime || item.Source != "retained_unknown" {
+				t.Fatal("duplicate tuples changed exact count/time/sample", item)
+			}
+			found = true
+		case worker:
+			if item.Count != 1 || item.SampleResourceID != "message_other" {
+				t.Fatal("distinct sender merged", item)
+			}
+			other = true
+		}
+	}
+	if !found || !other {
+		t.Fatal("missing distinct groups", value)
+	}
+	// Even duplicated malformed visible time must refuse the manager's read,
+	// but the private message suffix must be filtered before parsing for readers.
+	insert("message_bad", "not-a-time", source)
+	insert("message_bad", "not-a-time", source)
+	progressOK(t, a.call("GET", base, manager, "", nil), 500)
+	r = a.call("GET", base, reader, "", nil)
+	progressOK(t, r, 200)
+	decodeResponse(t, r, &value)
+	for _, item := range value.Items {
+		if item.Cause == "message.sent" {
+			t.Fatal("private attention reached reader", item)
+		}
+	}
+}
+
 func TestFleetWakeReportBoundedSuffixAndTimeWindow(t *testing.T) {
 	a, p, _, worker, _, _, _ := primaryFixture(t)
 	token := a.grant(p, "report-window-manager", "manage")

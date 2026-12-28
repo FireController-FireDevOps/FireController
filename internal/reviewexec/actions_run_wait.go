@@ -98,7 +98,7 @@ func (e *Engine) waitActionsRun(ctx context.Context, scope core.Scope, runID, at
 	var last *ActionsRunDiagnostic
 	settling := 0
 	for {
-		value, err := e.ObserveActionsRunDiagnostic(ctx, scope, runID, attempt, limit)
+		value, err := e.observeActionsRunDiagnostic(ctx, scope, runID, attempt, limit, &binding)
 		if ctx.Err() != nil {
 			return ActionsRunDiagnostic{}, resultWaitCanceled(ctx, "The wait for this Actions run was canceled; the run is unaffected.")
 		}
@@ -122,8 +122,7 @@ func (e *Engine) waitActionsRun(ctx context.Context, scope core.Scope, runID, at
 			if last == nil {
 				return ActionsRunDiagnostic{}, err
 			}
-			last.TimedOut = true
-			return *last, nil
+			return e.actionsRunTimeout(ctx, scope, binding, *last)
 		}
 		timer := time.NewTimer(min(delay, remaining))
 		select {
@@ -134,6 +133,20 @@ func (e *Engine) waitActionsRun(ctx context.Context, scope core.Scope, runID, at
 		}
 		timer.Stop()
 	}
+}
+
+// A busy or interrupted final read can leave an earlier observation in hand.
+// Recheck its authority even when no provider permit is available.
+func (e *Engine) actionsRunTimeout(ctx context.Context, scope core.Scope, original actionsDiagnosticBinding, last ActionsRunDiagnostic) (ActionsRunDiagnostic, error) {
+	current, _, err := e.actionsBinding(ctx, scope)
+	if err != nil {
+		return ActionsRunDiagnostic{}, err
+	}
+	if current != original || ctx.Err() != nil {
+		return ActionsRunDiagnostic{}, actionsDiagnosticUnavailable()
+	}
+	last.TimedOut = true
+	return last, nil
 }
 
 func actionsRunFailureReason(err error) string {
