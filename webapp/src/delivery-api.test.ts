@@ -330,6 +330,38 @@ describe('bounded stored Delivery API', () => {
     }
     api.close();
   });
+  it('enforces the requested page and open-job cross-field facts', async () => {
+    const api = await client(),
+      full = snapshot(),
+      worker = full.workers.items[0],
+      job = full.jobs.items[0];
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const invalid = [
+      { ...full, workers: { items: [worker, { ...worker, id: 'other' }], has_more: false } },
+      { ...full, workers: { items: [worker], has_more: false, cursor: 'stale' } },
+      { ...full, workers: { items: [worker, worker], has_more: false } },
+      { ...full, jobs: { items: [{ ...job, revision: Number.MAX_SAFE_INTEGER + 1 }], has_more: false } },
+      { ...full, jobs: { items: [{ ...job, status: 'completed' }], has_more: false } },
+      { ...full, jobs: { items: [{ ...job, brief_preview: '', brief_preview_truncated: true }], has_more: false } },
+      {
+        ...full,
+        jobs: {
+          items: [
+            { ...job, checklist: { revision: 1, job_revision: 3, total: 1, done: 2, created_at: job.updated_at } },
+          ],
+          has_more: false,
+        },
+      },
+    ];
+    for (const value of invalid) {
+      fetch.mockResolvedValueOnce(json(value));
+      await expect(api.delivery({ worker_limit: 1 })).rejects.toMatchObject({ code: 'invalid_response' });
+    }
+    fetch.mockResolvedValueOnce(json(full));
+    await expect(api.delivery({ worker_limit: 1 })).resolves.toEqual(full);
+    api.close();
+  });
   it('rejects invalid selectors before network and accepts unassigned progress-empty jobs', async () => {
     const api = await client();
     const fetch = vi.fn();

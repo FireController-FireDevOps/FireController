@@ -386,3 +386,19 @@ it('scrolls once per navigation when a finding becomes available, not on refresh
   }
   expect(scroll).toHaveBeenCalledTimes(6);
 });
+
+it('updates repository links from display context without changing the bound session', () => {
+  const session = { project: { repository: 'example/project' } } as Session;
+  const key = ['synthetic'];
+  const render = (repository?: string) =>
+    renderToStaticMarkup(
+      <MemoryRouter>
+        <WorkspaceContext.Provider value={{ session, key, home: '/projects/synthetic', repository, fail: () => {} }}>
+          <CompactReviewFinding finding={finding} />
+        </WorkspaceContext.Provider>
+      </MemoryRouter>,
+    );
+  expect(render()).toContain('https://github.com/example/project/commit/');
+  expect(render('new-owner/new-name')).toContain('https://github.com/new-owner/new-name/commit/');
+  expect(session.project.repository).toBe('example/project');
+});

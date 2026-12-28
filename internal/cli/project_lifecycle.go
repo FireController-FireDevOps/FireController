@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 	"github.com/FireController-FireDevOps/FireController/internal/workerspawn"
@@ -146,7 +147,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 	in.archived = first("--archived") == "true"
 	if operation == "credentials list" || operation == "projects list" {
 		in.id, in.cursor = first("--credential-id"), first("--cursor")
-		if len(in.cursor) > 4096 || in.id != "" && (!validResourceID(in.id) || in.cursor == "") {
+		if len(in.cursor) > 4096 || !utf8.ValidString(in.cursor) || in.id != "" && (!validResourceID(in.id) || in.cursor == "") {
 			return nil, false
 		}
 	}
@@ -164,7 +165,7 @@ func parseLifecycle(operation string, args []string) (*lifecycleInvocation, bool
 		}
 	case "projects repository-set":
 		in.repository = first("--repository")
-		if in.repository == "" {
+		if client.ValidateRepositoryName(in.repository) != nil {
 			return nil, false
 		}
 	case "projects work-style":
