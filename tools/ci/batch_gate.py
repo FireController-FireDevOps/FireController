@@ -106,7 +106,7 @@ def hosted_run(commit):
     spec.loader.exec_module(proof)
     try:
         return proof.exact_batch_push(commit, proof.github_reader())
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError) as error:
         return False, "GitHub could not be read: %s" % error
 
 
