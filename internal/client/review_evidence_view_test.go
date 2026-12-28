@@ -1,6 +1,7 @@
 package client
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -242,6 +243,62 @@ func TestCompactFindingDetailEscapesHTMLLinks(t *testing.T) {
 	} {
 		if got := CompactFindingDetail("<li><div>" + tc.input + "</div></li>"); got != tc.want {
 			t.Fatalf("converted link = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+func TestViewReviewEvidenceClampsPageBeforeAddition(t *testing.T) {
+	var e ReviewEvidence
+	e.Capture.Findings = []ReviewEvidenceFinding{{Finding: 0}, {Finding: 1}, {Finding: 2}}
+	maxInt := int(^uint(0) >> 1)
+	for _, tc := range []struct{ from, limit, start, count int }{
+		{-1, 1, 0, 1}, {1, maxInt, 1, 2}, {maxInt, maxInt, 3, 0}, {-maxInt, 0, 0, 3},
+	} {
+		t.Run(fmt.Sprint(tc.from, "/", tc.limit), func(t *testing.T) {
+			page := ViewReviewEvidence(e, ReviewEvidenceViewOptions{FindingFrom: tc.from, FindingLimit: tc.limit})
+			if page.View.FindingFrom != tc.start || len(page.Capture.Findings) != tc.count {
+				t.Fatal(page.View)
+			}
+			for i, f := range page.Capture.Findings {
+				if f.Finding != int64(tc.start+i) {
+					t.Fatal(f.Finding)
+				}
+			}
+			next := page.View.NextFindingFrom
+			if end := tc.start + tc.count; (next != nil) != (end < 3) || next != nil && *next != end {
+				t.Fatalf("wrong continuation for %+v", page.View)
+			}
+		})
+	}
+}
+
+func TestCompactFindingDetailIndentedBlockBoundaries(t *testing.T) {
+	for _, want := range []string{
+		"# Example\n    <!-- keep -->",
+		"Example\r\n===\r\n    <!-- keep -->",
+		"~~~\ncode\n~~~\n    <!-- keep -->",
+		"-     <!-- keep -->\n      <picture>code</picture>",
+		"12.     <!-- keep -->\n\n       <!-- also keep -->",
+		">     <!-- keep -->\n>\n>     <picture>code</picture>",
+		"> >     <!-- keep -->",
+		"> -     <!-- keep -->\n>       <!-- also keep -->",
+		"> ## Example\n>     <!-- keep -->",
+		"> Prose\n>\n>     <!-- keep -->",
+	} {
+		if got := CompactFindingDetail(want + "\n<!-- metadata -->"); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	for _, input := range []string{
+		"#No heading\n    <!-- decoration -->",
+		"Prose\n    <!-- decoration -->",
+		"-    <!-- decoration -->",
+		"> Prose\n>     <!-- decoration -->",
+		">     <!-- keep -->\n> <!-- decoration -->",
+		"-     <!-- keep -->\n  <!-- decoration -->",
+	} {
+		if got := CompactFindingDetail(input); strings.Contains(got, "decoration") {
+			t.Errorf("kept decoration in %q", got)
 		}
 	}
 }
