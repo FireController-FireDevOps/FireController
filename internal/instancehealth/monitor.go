@@ -631,8 +631,8 @@ func (m *Monitor) memoryEstimate(limits thresholds, used, limit uint64, availabl
 }
 
 // cgroupMemory reads the cgroup v2 memory the kernel cannot reclaim: usage
-// minus file cache, active or inactive, except shmem, which has no backing
-// file without swap. The kubelet's working set (usage minus only inactive
+// minus clean file cache, active or inactive. Shared, dirty and writeback
+// pages remain charged. The kubelet's working set (usage minus only inactive
 // file) counted SQLite's hot page cache as pressure: on 12 Dec 2026 it showed
 // 1308 of 1536 MiB while the process held about 180 MiB of anonymous memory,
 // and the kernel reclaims active file pages too before any OOM kill.
@@ -666,57 +666,88 @@ func cgroupMemoryWithOpen(dir string, open func(string) (io.ReadCloser, error)) 
 	if err != nil {
 		return 0, 0, err
 	}
-	current, err := read("memory.current")
-	if err != nil {
-		return 0, 0, err
-	}
-	used, err := strconv.ParseUint(current, 10, 64)
-	if err != nil {
-		return 0, 0, err
-	}
-	if stat, err := open(filepath.Join(dir, "memory.stat")); err == nil {
-		var file, shmem uint64
-		var haveFile, haveShmem bool
-		scanner := bufio.NewScanner(stat)
-		for lines := 0; scanner.Scan() && lines < 64; lines++ {
-			name, value, _ := strings.Cut(scanner.Text(), " ")
-			if name == "file" || name == "shmem" {
-				if n, err := strconv.ParseUint(value, 10, 64); err == nil {
-					if name == "file" {
-						file, haveFile = n, true
-					} else {
-						shmem, haveShmem = n, true
-					}
-				}
-			}
+	// Stable limit and a bounded bracket keep an unrelated live read from
+	// being compared to a stale cap. Retain the newer canonical conservative
+	// estimate: missing optional statistics are not a low-pressure observation.
+	for range 2 {
+		current, err := read("memory.current")
+		if err != nil {
+			return 0, 0, err
 		}
-		stat.Close()
-		// A partial stat cannot prove how much of file is reclaimable.
-		if haveFile && haveShmem && file > shmem {
-			cache := file - shmem
+		used, err := strconv.ParseUint(current, 10, 64)
+		if err != nil {
+			return 0, 0, err
+		}
+		if stat, err := open(filepath.Join(dir, "memory.stat")); err == nil {
+			cache := cleanCgroupFileCache(stat)
+			stat.Close()
 			if cache > used {
-				// This adjustment cannot belong to the earlier usage read.
 				return 0, 0, errIncoherentCgroupMemory
 			}
-			// The cache may have grown after the first usage read. Bracket
-			// the stat read and subtract from the larger observed total
-			// instead of applying a newer cache size to the older total.
-			// This is a conservative estimate, not an atomic snapshot.
-			after, err := read("memory.current")
+			if cache > 0 {
+				after, err := read("memory.current")
+				if err != nil {
+					return 0, 0, errIncoherentCgroupMemory
+				}
+				later, err := strconv.ParseUint(after, 10, 64)
+				if err != nil {
+					return 0, 0, errIncoherentCgroupMemory
+				}
+				low, high := min(used, later), max(used, later)
+				if high-low > uint64(os.Getpagesize()) {
+					continue // One wholly fresh attempt, no unbounded retry.
+				}
+				if cache > low {
+					return 0, 0, errIncoherentCgroupMemory
+				}
+				// Preserve the canonical conservative larger reading.
+				used = high - cache
+			}
+		}
+		after, err := read("memory.max")
+		if err != nil || after != maximum {
+			return 0, 0, errIncoherentCgroupMemory
+		}
+		return used, limit, nil
+	}
+	return 0, 0, errIncoherentCgroupMemory
+}
+
+// A partial or malformed stat cannot prove reclaimability. Missing dirty and
+// writeback fields outside the ordinary Linux interface are treated as zero;
+// malformed values are not subtracted.
+func cleanCgroupFileCache(stat io.Reader) uint64 {
+	var file, shmem, dirty, writeback uint64
+	var haveFile, haveShmem bool
+	scanner := bufio.NewScanner(stat)
+	for lines := 0; scanner.Scan() && lines < 64; lines++ {
+		name, value, _ := strings.Cut(scanner.Text(), " ")
+		switch name {
+		case "file", "shmem", "file_dirty", "file_writeback":
+			n, err := strconv.ParseUint(value, 10, 64)
 			if err != nil {
-				return 0, 0, errIncoherentCgroupMemory
+				return 0
 			}
-			later, err := strconv.ParseUint(after, 10, 64)
-			if err != nil {
-				return 0, 0, errIncoherentCgroupMemory
-			}
-			used = max(used, later)
-			if cache < used {
-				used -= cache
+			switch name {
+			case "file":
+				file, haveFile = n, true
+			case "shmem":
+				shmem, haveShmem = n, true
+			case "file_dirty":
+				dirty = n
+			case "file_writeback":
+				writeback = n
 			}
 		}
 	}
-	return used, limit, nil
+	if scanner.Err() != nil || !haveFile || !haveShmem {
+		return 0
+	}
+	clean := file
+	for _, retained := range [...]uint64{shmem, dirty, writeback} {
+		clean -= min(clean, retained)
+	}
+	return clean
 }
 
 var errIncoherentCgroupMemory = errors.New("incoherent cgroup memory sample")
@@ -1220,7 +1251,7 @@ func (m *Monitor) TestPush(ctx context.Context) error {
 	m.mu.Lock()
 	if now := time.Now(); now.Sub(m.lastTestPush) < time.Minute {
 		m.mu.Unlock()
-		return core.Fail("rate_limited", "A test push was sent within the last minute.", 429)
+		return core.Fail("rate_limited", "A test push was attempted within the last minute. Retry one minute after the previous attempt.", 429)
 	} else {
 		m.lastTestPush = now
 	}

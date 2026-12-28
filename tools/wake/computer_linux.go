@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"os"
@@ -24,6 +26,7 @@ import (
 // WSL, not Windows. All projects share it, so more projects cost no more reads.
 type computerSampler struct {
 	proc, cgroup, disk, sessions, name string
+	pidDomain                          string
 
 	mu     sync.Mutex
 	taken  time.Time
@@ -33,7 +36,6 @@ type computerSampler struct {
 	scanning bool
 	scanned  processScan
 	known    map[int]processChat
-
 	// Bind each observed registry file to its process generation, even when
 	// a subsequent read of that file fails.
 	registrations map[string]registeredChat
@@ -44,24 +46,30 @@ type processScan struct {
 	groups []string // cgroup paths the agent chats run in, limited ones only
 }
 
-// processChat is what never changes about a process: which chat started it.
+// processChat retains only the attribution and when it was read. Exec
+// preserves the process start time but can replace its environment.
 type processChat struct {
 	started, kind, id string
+	// Both are retained only when the inherited environment is ambiguous.
 	codexID, claudeID string
+	readAt            time.Time
 }
 
 // registeredChat tracks only a registry identity and the proc start generation
 // first observed with it. An unchanged stale entry must not attach to a reused PID.
 type registrationIdentity struct {
-	pid       int
-	sessionID string
-	updatedAt int64
+	pid                  int
+	sessionID            string
+	updatedAt            int64
+	pidDomain, procStart string
 }
 
 type registeredChat struct {
 	registrationIdentity
 	started string
 }
+
+const chatEnvironmentRefresh = time.Minute
 
 var computerSamplers sync.Map
 
@@ -71,7 +79,7 @@ func sampleComputer(host string) computerSource {
 	if release, _ := os.ReadFile("/proc/sys/kernel/osrelease"); bytes.Contains(bytes.ToLower(release), []byte("microsoft")) {
 		name = "WSL on " + host
 	}
-	shared, _ := computerSamplers.LoadOrStore(host, &computerSampler{proc: "/proc", cgroup: "/sys/fs/cgroup", disk: home, sessions: claudeSessionsDir(), name: name})
+	shared, _ := computerSamplers.LoadOrStore(host, &computerSampler{proc: "/proc", cgroup: "/sys/fs/cgroup", disk: home, sessions: claudeSessionsDir(), name: name, pidDomain: linuxPIDDomain("/etc/machine-id", "/proc/self/ns/pid")})
 	return shared.(*computerSampler)
 }
 
@@ -108,8 +116,8 @@ func (s *computerSampler) read() (computerSample, error) {
 		return computerSample{}, err
 	}
 	// As df counts it: space kept for root is neither total nor free.
-	reading.DiskFreeMB = int64(disk.Bavail) * disk.Bsize >> 20
-	reading.DiskTotalMB = int64(disk.Blocks-disk.Bfree+disk.Bavail) * disk.Bsize >> 20
+	reading.DiskFreeMB = int64(disk.Bavail) * int64(disk.Bsize) >> 20
+	reading.DiskTotalMB = int64(disk.Blocks-disk.Bfree+disk.Bavail) * int64(disk.Bsize) >> 20
 	scan := s.processes()
 	reading.Users = scan.users
 	hits := map[string]int64{}
@@ -121,19 +129,25 @@ func (s *computerSampler) read() (computerSample, error) {
 			}
 		}
 	}
-	slices.SortStableFunc(reading.Groups, func(a, b computers.Group) int {
-		return cmp.Or(cmp.Compare(b.StallPercent, a.StallPercent), cmp.Compare(b.MemoryMB*a.LimitMB, a.MemoryMB*b.LimitMB))
-	})
-	reading.Groups = reading.Groups[:min(len(reading.Groups), 3)]
+	reading.Groups = computers.BoundedGroups(reading.Groups)
 	s.sample, s.taken = computerSample{reading: reading, hits: hits, claude: lastClaudeUsage(s.disk, time.Now())}, time.Now()
 	return s.copy(), nil
 }
 
 // copy keeps one project's reporter from changing another's reading.
 func (s *computerSampler) copy() computerSample {
-	out := s.sample
-	out.hits = maps.Clone(out.hits)
+	out := computerSample{reading: s.sample.reading, hits: maps.Clone(s.sample.hits)}
+	if s.sample.claude != nil {
+		usage := *s.sample.claude
+		usage.Windows = slices.Clone(usage.Windows)
+		out.claude = &usage
+	}
 	out.reading.Groups = slices.Clone(out.reading.Groups)
+	out.reading.Users = slices.Clone(out.reading.Users)
+	if out.reading.StallPercent != nil {
+		stall := *out.reading.StallPercent
+		out.reading.StallPercent = &stall
+	}
 	return out
 }
 
@@ -205,10 +219,15 @@ func (s *computerSampler) scanRegistered(registered map[int]registeredChat) proc
 		stat, _ := os.ReadFile(filepath.Join(dir, "stat"))
 		p.chat = s.known[pid]
 		started := startTime(stat)
-		if p.chat.started != started || started == "" {
-			environ, _ := os.ReadFile(filepath.Join(dir, "environ"))
-			p.chat = chatFromEnviron(environ)
-			p.chat.started = started
+		if started == "" || p.chat.started != started || p.chat.readAt.IsZero() ||
+			time.Since(p.chat.readAt) >= chatEnvironmentRefresh {
+			// Do not retain the environment itself, or mark a failed read as
+			// a successful observation. Retry failed reads on the next scan.
+			p.chat = processChat{started: started}
+			if environ, err := os.ReadFile(filepath.Join(dir, "environ")); err == nil {
+				p.chat = chatFromEnviron(environ)
+				p.chat.started, p.chat.readAt = started, time.Now()
+			}
 		}
 		registration, claude := registered[pid]
 		if claude {
@@ -284,15 +303,30 @@ func (s *computerSampler) registeredChats() map[int]registeredChat {
 			}
 			continue
 		}
-		identity := registrationIdentity{pid: r.PID, sessionID: r.SessionID, updatedAt: r.UpdatedAt}
+		// A PID alone is not a registry identity: it may already refer to
+		// a different process before this helper's first observation.
+		// Claude's Linux registry publishes the process start ticks and the
+		// machine/PID-namespace domain that gives those ticks and PID meaning.
+		// Older or foreign registrations may still have an environment-based
+		// attribution, but cannot establish a registered root.
+		if s.pidDomain == "" || r.PIDDomain != s.pidDomain || r.ProcStart == "" {
+			continue
+		}
+		identity := registrationIdentity{pid: r.PID, sessionID: r.SessionID, updatedAt: r.UpdatedAt, pidDomain: r.PIDDomain, procStart: r.ProcStart}
 		registration, ok := bindings[identity]
 		if !ok {
 			// Bind now, not after the process walk may observe a reused PID.
 			stat, _ := os.ReadFile(filepath.Join(s.proc, strconv.Itoa(r.PID), "stat"))
-			registration = registeredChat{registrationIdentity: identity, started: startTime(stat)}
+			registration = registeredChat{registrationIdentity: identity}
+			if started := startTime(stat); started == r.ProcStart {
+				registration.started = started
+			}
 			bindings[identity] = registration
 		}
 		observed[name] = registration
+		if registration.started == "" {
+			continue
+		}
 		// Prefer the newest currently readable registration for this PID.
 		if previous, ok := chats[r.PID]; !ok || r.UpdatedAt > previous.updatedAt {
 			chats[r.PID] = registration
@@ -402,7 +436,7 @@ func startTime(stat []byte) string {
 	return fields[19]
 }
 
-// chatFromEnviron picks out only the chat ID. Nothing else in a process's
+// chatFromEnviron picks out only the valid chat IDs. Nothing else in a process's
 // environment may leave this function, because it can hold secrets.
 func chatFromEnviron(environ []byte) processChat {
 	var codex, claude string
@@ -427,16 +461,34 @@ func chatFromEnviron(environ []byte) processChat {
 // limitedGroups lists the process's memory groups that have their own limit.
 func (s *computerSampler) limitedGroups(dir string) []string {
 	data, _ := os.ReadFile(filepath.Join(dir, "cgroup"))
-	var groups []string
+	var path string
+	found := false
 	for line := range strings.Lines(string(data)) {
-		path, ok := strings.CutPrefix(strings.TrimSpace(line), "0::/")
-		for ok && path != "" && path != "." {
-			full := filepath.Join(s.cgroup, path)
-			if groupLimit(full) > 0 {
-				groups = append(groups, full)
-			}
-			path = filepath.Dir(path)
+		relative, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "0::/")
+		if !ok {
+			continue
 		}
+		if found || relative != "" && (filepath.IsAbs(relative) || filepath.Clean(relative) != relative ||
+			relative == "." || relative == ".." || strings.HasPrefix(relative, "../")) {
+			return nil
+		}
+		path, found = relative, true
+	}
+	if !found {
+		return nil
+	}
+	var groups []string
+	for {
+		full := filepath.Join(s.cgroup, path)
+		if groupLimit(full) > 0 {
+			groups = append(groups, full)
+		}
+		// The namespace's visible mount root may itself have a limit.
+		// Sample it once, then stop before the walk can leave the mount.
+		if path == "" || path == "." {
+			break
+		}
+		path = filepath.Dir(path)
 	}
 	return groups
 }
@@ -467,8 +519,30 @@ func readGroup(path string) (computers.Group, int64, bool) {
 			hits += count
 		}
 	}
-	name := filepath.Base(path)
-	return computers.Group{Name: name[:min(len(name), 128)], MemoryMB: current >> 20, LimitMB: limit, StallPercent: stall}, hits, true
+	return computers.Group{Name: groupName(path), MemoryMB: current >> 20, LimitMB: limit, StallPercent: stall}, hits, true
+}
+
+// groupName keeps the existing human-readable leaf when possible, and adds
+// a stable full-path digest so groups sharing a leaf do not share counters.
+// No parent path components are disclosed in the report.
+func groupName(path string) string {
+	path = filepath.Clean(path)
+	sum := sha256.Sum256([]byte(path))
+	var leaf strings.Builder
+	for _, r := range filepath.Base(path) {
+		if !unicode.IsPrint(r) || r == unicode.ReplacementChar {
+			r = '?'
+		}
+		if leaf.Len()+len(string(r)) > 63 {
+			break
+		}
+		leaf.WriteRune(r)
+	}
+	name := strings.TrimSpace(leaf.String())
+	if name == "" {
+		name = "cgroup"
+	}
+	return name + "-" + hex.EncodeToString(sum[:])
 }
 
 // readNumber reads one number; "max", which means no limit, is not one.
@@ -516,4 +590,22 @@ func fullStall(path, period string) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// linuxPIDDomain mirrors the producer's local Linux PID domain. Keep it
+// entirely local: it is a namespace fence, not report or chat metadata.
+func linuxPIDDomain(machineIDFile, pidNamespacePath string) string {
+	machineID, err := os.ReadFile(machineIDFile)
+	if err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(string(machineID))
+	if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		return ""
+	}
+	namespace, err := os.Readlink(pidNamespacePath)
+	if err != nil || !strings.HasPrefix(namespace, "pid:[") || !strings.HasSuffix(namespace, "]") {
+		return ""
+	}
+	return "linux:" + id + ":" + namespace
 }
