@@ -38,9 +38,9 @@ class ServerKitMountExclusions(unittest.TestCase):
         walk = server_kit.folder_files
         visited = []
 
-        def record(path):
+        def record(path, *args):
             visited.append(str(path))
-            return walk(path)
+            return walk(path, *args)
 
         with patch.object(server_kit, "folder_files", record):
             kit = f.collect()

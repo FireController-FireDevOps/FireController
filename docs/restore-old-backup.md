@@ -2,6 +2,8 @@
 
 A release only inspects and restores a backup with its own database layout, and never upgrades one on the way ([why](backups.md)). A backup from before an upgrade that changed the layout therefore needs the release that wrote it. This guide finds that release, restores with it, then moves the copy forward. Work in a private directory on a machine other than the live server. If the server itself is gone, start with [rebuilding after a lost server](rebuild-lost-server.md).
 
+**Health v6 hold:** For a sealed backup with `instance_health` version 6, use only an independently verified matching backup-capable build for offline inspection and, if needed, an inactive copy. Follow the [historical backup restriction](backups.md#operator-commands); keep the archive unchanged and any copy fenced and disconnected. Stop after step 3. Do not start, activate or migrate that copy, even with its exact writer build.
+
 ## 1. Find the release
 
 A reader can refuse an otherwise intact backup from an incompatible release. The current `backup-fetch` and `backup-inspect` do not identify its writer commit or report its domain versions on that refusal. A failed cloud fetch can report `offsite_archive_invalid` and attempts to remove its newly created destination on failure; that error alone does not prove a layout mismatch. Do not inspect or restore from a failed fetch, even if cleanup left files behind.
@@ -59,6 +61,8 @@ The two `npm` steps build the website. Skip them if you only need to restore: th
 Allow more than the default five minutes for a large copy. The restored copy is inactive. To only read old data, stop here and open its database read-only.
 
 ## 4. Move it forward
+
+These activation and migration steps do not apply to Health v6 backups or any recovery point whose activation or conversion is not qualified. Matching-build verification alone does not remove the [Health v6 hold](backups.md#operator-commands).
 
 A copy must be [activated](backups.md) with its own release before any release will upgrade it. For recovery, [stop and fence the old server](rebuild-lost-server.md#1-stop-the-old-server) before activation. The command records that you have done this. A private directory alone provides no isolation. For a rehearsal, run activation and migration only inside the [verified networkless sandbox](rebuild-lost-server.md#rehearsing) and discard the copy afterwards.
 
