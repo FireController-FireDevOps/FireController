@@ -63,6 +63,29 @@ func (g *GitHub) QualifyMetadataPair(ctx context.Context, id int64, repository s
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	// An admitted collector read may outlive its collection deadline. This
+	// diagnostic has a strict aggregate deadline, including in-flight reads.
+	// Keep the dispatch lifetime's shutdown/deadline, but do not inherit its
+	// permission to extend work past the diagnostic's own context.
+	if budget, _ := ctx.Value(githubDispatchKey{}).(*githubDispatchBudget); budget != nil {
+		if lifetime := budget.lifetime; lifetime != nil {
+			if deadline, ok := lifetime.Deadline(); ok {
+				var cancelLifetimeDeadline context.CancelFunc
+				ctx, cancelLifetimeDeadline = context.WithDeadline(ctx, deadline)
+				defer cancelLifetimeDeadline()
+			}
+			stop := context.AfterFunc(lifetime, func() {
+				if errors.Is(lifetime.Err(), context.Canceled) {
+					cancel()
+				}
+			})
+			defer stop()
+			if errors.Is(lifetime.Err(), context.Canceled) {
+				cancel()
+			}
+		}
+		ctx = context.WithValue(ctx, githubDispatchKey{}, (*githubDispatchBudget)(nil))
+	}
 	// Shared diagnostics do not attribute either member's work to the first PR.
 	ctx = context.WithValue(ctx, githubTargetContextKey{}, githubTargetKey{})
 	endpoint, _ := url.Parse(g.baseURL)
@@ -110,10 +133,19 @@ func (g *GitHub) QualifyMetadataPair(ctx context.Context, id int64, repository s
 		return result, providerTransportError(ctx, ctx.Err(), false)
 	}
 	result.State = "inconclusive"
-	// Compare complete normalized structs, including presence/absence of optional
-	// values, so adding a future field cannot silently remove it from this proof.
-	if reflect.DeepEqual(before, paired) && reflect.DeepEqual(before, after) {
-		result.State = "matched"
+	// REST supplies only Pull and Repository. Compare both in full, excluding
+	// viewer-specific evidence available only on the paired read.
+	for i, row := range paired {
+		// Develop's Pull also retains auto-merge display evidence for
+		// existing consumers. Its GraphQL timestamp is not a REST field;
+		// it cannot establish or refute equivalence of core Pull facts.
+		restPull, pairPull := before[i].Pull, row.Pull
+		restPull.AutoMerge, pairPull.AutoMerge = nil, nil
+		if !reflect.DeepEqual(restPull, pairPull) || !reflect.DeepEqual(before[i].Repository, row.Repository) ||
+			!reflect.DeepEqual(before[i], after[i]) {
+			return result, nil
+		}
 	}
+	result.State = "matched"
 	return result, nil
 }

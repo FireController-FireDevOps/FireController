@@ -23,7 +23,13 @@ type ActionsRunDiagnostic = cimodel.ActionsRunDiagnostic
 
 // ActionsRunBudget is the transport budget of a run read with this wait.
 func ActionsRunBudget(waitSeconds int) time.Duration {
-	return ActionsDiagnosticBudget + time.Duration(max(waitSeconds, 0))*time.Second
+	if waitSeconds <= 0 {
+		return ActionsDiagnosticBudget
+	}
+	// actionsRunDiagnosticHTTP starts the wait after setup. Keep the full
+	// diagnostic budget for the final read and response after that wait.
+	const setup = 20 * time.Second
+	return setup + time.Duration(waitSeconds)*time.Second + ActionsDiagnosticBudget
 }
 
 func ValidateActionsRunDiagnosticOptions(o ActionsRunDiagnosticOptions) error {
@@ -83,7 +89,7 @@ func validActionsRunDiagnostic(out ActionsRunDiagnostic, project string, o Actio
 		start, a := actionsRunOptionalTime(job.StartedAt)
 		end, b := actionsRunOptionalTime(job.CompletedAt)
 		priority := cimodel.RunPriority(job.Status, job.Conclusion)
-		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || !reviewprovider.ValidActionsDiagnosticJobLabel(job.Name) || !cimodel.ValidRunState(job.Status, job.Conclusion) || a != nil || b != nil || job.Status == "in_progress" && start.IsZero() || (job.Status == "completed") != !end.IsZero() || !start.IsZero() && !end.IsZero() && end.Before(start) && !(job.Status == "completed" && (job.Conclusion == "skipped" || job.Conclusion == "cancelled")) || end.After(observed.Add(5*time.Second)) || priority < previousPriority || priority == previousPriority && job.ID <= previousID {
+		if job.ID <= 0 || job.CheckRunID <= 0 || ids[job.ID] || checks[job.CheckRunID] || !reviewprovider.ValidActionsDiagnosticJobLabel(job.Name) || !cimodel.ValidRunState(job.Status, job.Conclusion) || a != nil || b != nil || job.Status == "in_progress" && (start.IsZero() || start.After(observed.Add(5*time.Second))) || (job.Status == "completed") != !end.IsZero() || !start.IsZero() && !end.IsZero() && end.Before(start) && !(job.Status == "completed" && (job.Conclusion == "skipped" || job.Conclusion == "cancelled")) || end.After(observed.Add(5*time.Second)) || priority < previousPriority || priority == previousPriority && job.ID <= previousID {
 			return false
 		}
 		ids[job.ID], checks[job.CheckRunID] = true, true

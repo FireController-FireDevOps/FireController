@@ -209,3 +209,18 @@ func TestJobHistoryRetainsTypedProgress(t *testing.T) {
 		t.Fatal("retained progress did not round trip", got, err)
 	}
 }
+
+func TestJobLogRetainsOpaqueAttribution(t *testing.T) {
+	for _, worker := range []string{"", "retained/worker 雪", strings.Repeat("a", 4097)} {
+		entry := client.JobLogEntry{ID: "log-one", Kind: "update", WorkerID: worker, Evidence: []string{}, CreatedAt: "2026-12-01T00:00:00Z"}
+		c, _ := progressResponseClient(t, progressJSON(t, client.Page[client.JobLogEntry]{Items: []client.JobLogEntry{entry}}))
+		page, err := c.JobLog(t.Context(), "job-one", client.PageOptions{})
+		if len(worker) > 4096 {
+			if err == nil {
+				t.Fatal("oversize worker attribution accepted")
+			}
+		} else if err != nil || len(page.Items) != 1 || page.Items[0].WorkerID != worker {
+			t.Fatal(page, err)
+		}
+	}
+}

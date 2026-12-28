@@ -2,12 +2,10 @@ package reviewprovider
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 )
 
 // WorkingShape is what a repository shows about how its work reaches the
@@ -29,33 +27,46 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 	if repositoryID <= 0 {
 		return WorkingShape{}, invalidSelector()
 	}
-	var repository struct {
-		FullName      string `json:"full_name"`
-		DefaultBranch string `json:"default_branch"`
-	}
+	var repository githubRepository
 	if err := g.getJSON(ctx, "/repositories/"+strconv.FormatInt(repositoryID, 10), nil, &repository); err != nil {
 		return WorkingShape{}, err
 	}
-	if !validRepositorySelector(repository.FullName) || !validRequiredBranch(repository.DefaultBranch) {
+	if repository.ID != repositoryID || !validRepositorySelector(repository.FullName) || !validRequiredBranch(repository.DefaultBranch) {
 		return WorkingShape{}, invalidResponse(false, http.StatusOK)
 	}
 	shape := WorkingShape{MainBranch: repository.DefaultBranch}
+	var mainHead string
 	for _, branch := range developBranches {
 		if branch == shape.MainBranch {
 			continue
 		}
-		var compared struct {
-			AheadBy int64 `json:"ahead_by"`
-		}
-		// Only the first page of a comparison lists its files.
-		query := url.Values{"per_page": {"1"}, "page": {"2"}}
-		err := g.getJSON(ctx, "/repos/"+repository.FullName+"/compare/"+url.PathEscape(shape.MainBranch)+"..."+branch, query, &compared)
+		// The comparison endpoint also accepts tags. Resolve branch names in the
+		// branch namespace and compare their exact observed commit IDs instead.
+		developHead, err := g.BranchHead(ctx, repository.FullName, branch)
 		var failure *Error
 		if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
 			continue
 		}
 		if err != nil {
 			return WorkingShape{}, err
+		}
+		if mainHead == "" {
+			mainHead, err = g.BranchHead(ctx, repository.FullName, shape.MainBranch)
+			if err != nil {
+				return WorkingShape{}, err
+			}
+		}
+		var compared struct {
+			AheadBy int64 `json:"ahead_by,required"`
+		}
+		// Only the first page of a comparison lists its files.
+		query := url.Values{"per_page": {"1"}, "page": {"2"}}
+		// Both branches exist. A missing comparison leaves their relationship unknown.
+		if err := g.getJSON(ctx, "/repos/"+repository.FullName+"/compare/"+mainHead+"..."+developHead, query, &compared); err != nil {
+			return WorkingShape{}, err
+		}
+		if compared.AheadBy < 0 {
+			return WorkingShape{}, invalidResponse(false, http.StatusOK)
 		}
 		if compared.AheadBy > 0 {
 			shape.DevelopBranch = branch
@@ -71,20 +82,24 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 	}
 	var pulls []struct {
 		Head struct {
-			Ref  string `json:"ref"`
+			Ref  string `json:"ref,required"`
 			Repo *struct {
-				ID int64 `json:"id"`
-			} `json:"repo"`
-		} `json:"head"`
+				ID int64 `json:"id,required"`
+			} `json:"repo,required"`
+		} `json:"head,required"`
 		Base struct {
-			Ref string `json:"ref"`
-		} `json:"base"`
+			Ref string `json:"ref,required"`
+		} `json:"base,required"`
 	}
-	if json.Unmarshal(body, &pulls) != nil {
+	if decodeProviderJSON(body, &pulls) != nil || pulls == nil {
 		return WorkingShape{}, invalidResponse(false, status)
 	}
 	heads := map[string]bool{}
 	for _, pull := range pulls {
+		if !validRequiredBranch(pull.Head.Ref) || !validRequiredBranch(pull.Base.Ref) ||
+			pull.Head.Repo != nil && pull.Head.Repo.ID <= 0 {
+			return WorkingShape{}, invalidResponse(false, status)
+		}
 		// The main and develop branches can be a PR's head without a stack.
 		if pull.Head.Repo != nil && pull.Head.Repo.ID == repositoryID && pull.Head.Ref != shape.MainBranch && pull.Head.Ref != shape.DevelopBranch {
 			heads[pull.Head.Ref] = true
@@ -93,6 +108,17 @@ func (g *GitHub) ReadWorkingShape(ctx context.Context, repositoryID int64) (Work
 	for _, pull := range pulls {
 		shape.StackedPulls = shape.StackedPulls || heads[pull.Base.Ref]
 	}
-	shape.AllPulls = !strings.Contains(headers.Get("Link"), `rel="next"`)
+	shape.AllPulls = true
+	for _, header := range headers.Values("Link") {
+		links, err := parseLinkHeader(header)
+		if err != nil {
+			return WorkingShape{}, invalidResponse(false, status)
+		}
+		for _, link := range links {
+			if link.next {
+				shape.AllPulls = false
+			}
+		}
+	}
 	return shape, nil
 }

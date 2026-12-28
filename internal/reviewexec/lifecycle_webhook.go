@@ -160,6 +160,9 @@ func (e *Engine) admitGitHubHint(ctx context.Context, hint githubhook.Hint, rece
 	if err != nil {
 		return lifecycleHintUnavailable()
 	}
+	if hint.CI && hint.CompletedRunID > 0 {
+		e.actionsRunWaits.wake(actionsRunKey{hint.RepositoryID, hint.CompletedRunID})
+	}
 	// A metadata event may move what selection would read from the observer.
 	for _, match := range matches {
 		if match.metadata {

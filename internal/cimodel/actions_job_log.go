@@ -11,12 +11,13 @@ type ActionsJobLog struct {
 	RepositoryID int64               `json:"repository_id"`
 	ObservedAt   string              `json:"observed_at"`
 	JobID        int64               `json:"job_id"`
-	TotalBytes   int64               `json:"total_bytes"`
-	TotalLines   int64               `json:"total_lines"`
+	TotalBytes   *int64              `json:"total_bytes,omitempty"`
+	TotalLines   *int64              `json:"total_lines,omitempty"`
+	ScannedLines int64               `json:"scanned_lines"`
 	Truncated    bool                `json:"truncated"`
 	ScannedBytes int64               `json:"scanned_bytes"`
 	ResumeOffset *int64              `json:"resume_offset,omitempty"`
-	FailureLines int64               `json:"failure_lines"`
+	FailureLines *int64              `json:"failure_lines,omitempty"`
 	Excerpts     []ActionsJobLogText `json:"excerpts,omitempty"`
 	MoreFailures []int64             `json:"more_failure_offsets,omitempty"`
 	OmittedText  int                 `json:"omitted_excerpts,omitempty"`

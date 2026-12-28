@@ -25,15 +25,16 @@ type actionsDiagnosticBinding struct {
 	repositoryID, revision                                int64
 }
 type actionsDiagnosticRequest struct {
-	started        time.Time
-	ctx            context.Context
-	scope          core.Scope
-	binding        actionsDiagnosticBinding
-	age, limit     int
-	runID, attempt int64
-	jobID, offset  int64
-	scanFrom       int64
-	result         chan actionsDiagnosticAnswer
+	started         time.Time
+	ctx             context.Context
+	scope           core.Scope
+	binding         actionsDiagnosticBinding
+	expectedBinding *actionsDiagnosticBinding
+	age, limit      int
+	runID, attempt  int64
+	jobID, offset   int64
+	scanFrom        int64
+	result          chan actionsDiagnosticAnswer
 }
 type actionsDiagnosticAnswer struct {
 	facts ActionsDiagnostic
@@ -108,6 +109,9 @@ func (e *Engine) observeActionsRead(ctx context.Context, scope core.Scope, reque
 			return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 		}
 		return actionsDiagnosticAnswer{}, err
+	}
+	if request.expectedBinding != nil && binding != *request.expectedBinding {
+		return actionsDiagnosticAnswer{}, actionsDiagnosticUnavailable()
 	}
 	if busy {
 		return actionsDiagnosticAnswer{}, actionsDiagnosticBusy()

@@ -27,6 +27,7 @@ const (
 	remoteRequests     = 32
 	remoteWaits        = 8
 	remotePagePictures = 8
+	remoteActionsReads = 2
 	// The connector gives up at 120s. One clock covers authentication,
 	// project selection, tool execution, the access recheck and delivery.
 	remoteLifetime   = 110 * time.Second
@@ -88,6 +89,7 @@ type remoteMCP struct {
 	pool             *client.TransportPool
 	waits            chan struct{}
 	pagePictureSlots chan struct{}
+	actionsReads     chan struct{}
 	events           *eventDispatcher
 }
 
@@ -107,6 +109,7 @@ func NewRemoteHandler(lifetime context.Context, store *core.Store, c RemoteConfi
 		store: store, destination: "http://" + address,
 		pool: client.NewTransportPool(), waits: make(chan struct{}, remoteWaits),
 		pagePictureSlots: make(chan struct{}, remotePagePictures),
+		actionsReads:     make(chan struct{}, remoteActionsReads),
 		events:           newEventDispatcher(lifetime, store, c.WakeResult),
 	}
 	remote.events.start()

@@ -20,7 +20,7 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 	ctx, cancel := context.WithDeadline(lifetime, started.Add(actionsDiagnosticBudget))
 	defer cancel()
 	r = r.WithContext(ctx)
-	scope, err := apiroutes.Authorize(e.store, r)
+	scope, err := apiroutes.AuthorizeWithLifetime(e.store, r, lifetime)
 	if err != nil {
 		core.WriteError(w, err)
 		return
@@ -49,14 +49,17 @@ func (e *Engine) actionsRunDiagnosticHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if input.Wait > 0 {
-		// The last read may start as the wait ends, so it keeps a full budget.
-		budget := time.Duration(input.Wait)*time.Second + actionsDiagnosticBudget
-		if err := operationResponseDeadlineAt(w, started.Add(budget+5*time.Second)); err != nil {
+		// Setup has its own deadline. After the final read, reserve two
+		// seconds of the response margin for the authorization recheck.
+		finalRead := time.Now().Add(time.Duration(input.Wait)*time.Second + actionsDiagnosticBudget)
+		if err := operationResponseDeadlineAt(w, finalRead.Add(5*time.Second)); err != nil {
 			core.WriteError(w, err)
 			return
 		}
-		waitCtx, cancelWait := context.WithDeadline(lifetime, started.Add(budget))
+		waitCtx, cancelWait := context.WithDeadline(lifetime, finalRead.Add(2*time.Second))
 		defer cancelWait()
+		// End setup now. Worker contact lasts until the handler returns or is canceled.
+		cancel()
 		r = r.WithContext(waitCtx)
 	}
 	result, err := e.WaitActionsRunDiagnostic(r.Context(), scope, *input.RunID, *input.RunAttempt, *input.Limit, input.Wait)

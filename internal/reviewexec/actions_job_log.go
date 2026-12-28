@@ -3,12 +3,11 @@ package reviewexec
 import (
 	"context"
 	"encoding/json"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -18,7 +17,6 @@ const ActionsJobLogBytes = 96 << 10
 
 type ActionsJobLogText = cimodel.ActionsJobLogText
 type ActionsJobLog = cimodel.ActionsJobLog
-
 type actionsJobLogReader interface {
 	ReadActionsJobLog(context.Context, string, int64, int64, int64, int64) (reviewprovider.ActionsJobLog, error)
 }
@@ -47,21 +45,49 @@ func joinJobLog(lines []reviewprovider.ActionsJobLogLine) *ActionsJobLogText {
 
 func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovider.ActionsJobLog) (ActionsJobLog, error) {
 	b := request.binding
-	if facts.JobID != request.jobID || facts.TotalBytes < 0 {
+	if facts.JobID != request.jobID || facts.TotalBytes < -1 {
 		return ActionsJobLog{}, actionsDiagnosticUnavailable()
 	}
-	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, TotalBytes: facts.TotalBytes, TotalLines: facts.TotalLines, Truncated: facts.Truncated, FailureLines: facts.Failures, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
+	out := ActionsJobLog{ProjectID: b.project, Repository: b.repository, RepositoryID: b.repositoryID, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano), JobID: facts.JobID, ScannedLines: facts.TotalLines, Truncated: facts.Truncated, MoreFailures: facts.MoreMarks, ScannedBytes: facts.ScannedBytes}
+	if facts.StorageTotalBytes != nil {
+		out.TotalBytes = facts.StorageTotalBytes
+	} else if facts.TotalBytes >= 0 && !facts.TotalBytesUnknown {
+		out.TotalBytes = &facts.TotalBytes
+	}
+	if out.TotalBytes != nil && !facts.Truncated && facts.ResumeOffset < 0 && facts.NextOffset < 0 && facts.ScannedBytes == *out.TotalBytes {
+		out.TotalLines = &facts.TotalLines
+	}
 	if facts.ResumeOffset >= 0 && request.offset < 0 {
 		resume := facts.ResumeOffset
 		out.ResumeOffset = &resume
 	}
 	if request.offset >= 0 {
+		out.ScannedLines = int64(len(facts.Page))
+		out.ScannedBytes = 0
+		if len(facts.Page) > 0 {
+			if facts.PageSkippedBytes < 0 || facts.PageSkippedBytes > facts.ScannedBytes {
+				return ActionsJobLog{}, actionsDiagnosticUnavailable()
+			}
+			out.ScannedBytes = facts.ScannedBytes - facts.PageSkippedBytes
+			if facts.NextOffset >= 0 {
+				out.ScannedBytes = facts.NextOffset - facts.Page[0].Offset
+				if out.ScannedBytes <= 0 {
+					return ActionsJobLog{}, actionsDiagnosticUnavailable()
+				}
+			}
+		}
 		return fitActionsJobLogPage(out, facts.Page, request.offset, facts.NextOffset)
 	}
+	out.FailureLines = &facts.Failures
 	for _, window := range facts.Excerpts {
-		out.Excerpts = append(out.Excerpts, *joinJobLog(window))
+		text := joinJobLog(window)
+		if text == nil {
+			return ActionsJobLog{}, actionsDiagnosticUnavailable()
+		}
+		out.Excerpts = append(out.Excerpts, *text)
 	}
 	out.Tail = joinJobLog(facts.Tail)
+
 	// Trim the earliest excerpts first: the latest failures and the tail are
 	// usually the cause. Their offsets stay listed for paging.
 	for {
@@ -81,36 +107,48 @@ func projectActionsJobLog(request *actionsDiagnosticRequest, facts reviewprovide
 	}
 }
 
-// fitActionsJobLogPage keeps as many whole lines as fit the encoded answer.
-// Colour codes, quotes and HTML escapes can make a page's JSON several times
-// longer than its text, so the text limit alone cannot keep it in bounds.
+// Fit the encoded page, not just its displayed text. Budget for the real
+// encoder (including HTML escaping) and the line-offset continuation, plus
+// the newline used by WriteJSON. Keep the provider cursor if all lines fit.
 func fitActionsJobLogPage(out ActionsJobLog, lines []reviewprovider.ActionsJobLogLine, requested, providerNext int64) (ActionsJobLog, error) {
-	page := func(n int) ActionsJobLog {
-		out := out
-		out.Page = joinJobLog(lines[:n])
-		if out.Page == nil {
-			out.Page = &ActionsJobLogText{Offset: requested}
+	candidate := func(n int) ActionsJobLog {
+		page := out
+		page.Page = joinJobLog(lines[:n])
+		if page.Page == nil {
+			page.Page = &ActionsJobLogText{Offset: requested}
 		}
 		next := providerNext
 		if n < len(lines) {
 			next = lines[n].Offset
+			page.ScannedLines = int64(n)
+			page.ScannedBytes = next - page.Page.Offset
 		}
 		if next >= 0 {
-			out.NextOffset = &next
+			page.NextOffset = &next
 		}
-		return out
+		return page
 	}
-	fits := func(n int) bool {
-		raw, err := json.Marshal(page(n))
+	fits := func(page ActionsJobLog) bool {
+		raw, err := json.Marshal(page)
 		return err == nil && len(raw)+1 <= ActionsJobLogBytes
 	}
-	if fits(len(lines)) {
-		return page(len(lines)), nil
+	if page := candidate(len(lines)); fits(page) {
+		return page, nil
 	}
-	// The first count that no longer fits; one line always must.
-	n := sort.Search(len(lines)-1, func(i int) bool { return !fits(i + 1) })
-	if n < 1 {
+	// The full page may omit NextOffset, so test it above. All shortened
+	// candidates include it and grow monotonically as lines are added.
+	best := 0
+	for lo, hi := 1, len(lines)-1; lo <= hi; {
+		mid := lo + (hi-lo)/2
+		if fits(candidate(mid)) {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best == 0 || lines[best].Offset <= requested {
 		return ActionsJobLog{}, actionsDiagnosticUnavailable()
 	}
-	return page(n), nil
+	return candidate(best), nil
 }

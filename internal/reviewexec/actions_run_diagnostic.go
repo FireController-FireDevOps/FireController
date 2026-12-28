@@ -3,11 +3,11 @@ package reviewexec
 import (
 	"context"
 	"encoding/json"
+	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/FireController-FireDevOps/FireController/internal/cimodel"
 	"github.com/FireController-FireDevOps/FireController/internal/core"
 	"github.com/FireController-FireDevOps/FireController/internal/reviewprovider"
 )
@@ -15,16 +15,19 @@ import (
 type ActionsRunDiagnosticRun = cimodel.ActionsRunDiagnosticRun
 type ActionsRunDiagnosticJob = cimodel.ActionsRunDiagnosticJob
 type ActionsRunDiagnostic = cimodel.ActionsRunDiagnostic
-
 type actionsRunDiagnosticReader interface {
 	ObserveActionsRunAttempt(context.Context, string, int64, int64, int64) (reviewprovider.ActionsRunObservation, error)
 }
 
 func (e *Engine) ObserveActionsRunDiagnostic(ctx context.Context, scope core.Scope, runID, attempt int64, limit int) (ActionsRunDiagnostic, error) {
+	return e.observeActionsRunDiagnostic(ctx, scope, runID, attempt, limit, nil)
+}
+
+func (e *Engine) observeActionsRunDiagnostic(ctx context.Context, scope core.Scope, runID, attempt int64, limit int, expected *actionsDiagnosticBinding) (ActionsRunDiagnostic, error) {
 	if ctx == nil || e == nil || e.store == nil || runID <= 0 || attempt <= 0 || limit < 1 || limit > 20 {
 		return ActionsRunDiagnostic{}, invalid()
 	}
-	answer, err := e.observeActionsRead(ctx, scope, &actionsDiagnosticRequest{limit: limit, runID: runID, attempt: attempt})
+	answer, err := e.observeActionsRead(ctx, scope, &actionsDiagnosticRequest{limit: limit, runID: runID, attempt: attempt, expectedBinding: expected})
 	return answer.run, err
 }
 func actionsRunTime(value time.Time) string {
@@ -33,6 +36,7 @@ func actionsRunTime(value time.Time) string {
 	}
 	return value.UTC().Format(time.RFC3339Nano)
 }
+
 func actionsRunJobTimes(status, conclusion string, start, end time.Time) bool {
 	return (status != "in_progress" || !start.IsZero()) && ((status == "completed") == !end.IsZero()) && (start.IsZero() || end.IsZero() || !end.Before(start) || status == "completed" && (conclusion == "skipped" || conclusion == "cancelled"))
 }

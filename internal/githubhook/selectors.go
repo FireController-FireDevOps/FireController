@@ -25,6 +25,7 @@ func knownEvent(event string) bool {
 }
 func normalize(event string, body []byte) (Hint, bool, error) {
 	var hint Hint
+	var action string
 	top, err := object(body)
 	if err != nil {
 		return hint, false, err
@@ -33,7 +34,7 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 		return hint, true, nil
 	}
 	if event == "pull_request" || event == "check_run" || event == "check_suite" || event == "workflow_run" {
-		action, err := text(top, "action")
+		action, err = text(top, "action")
 		if err != nil || action == "" || len(action) > 64 {
 			return hint, false, badSelectors
 		}
@@ -111,7 +112,6 @@ func normalize(event string, body []byte) (Hint, bool, error) {
 		if err != nil {
 			return hint, false, err
 		}
-		action, _ := text(top, "action")
 		if event == "check_run" {
 			status, statusErr := text(check, "status")
 			hint.Started = action == "created" && (statusErr != nil || status != "completed")

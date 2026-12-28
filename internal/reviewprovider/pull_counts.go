@@ -14,7 +14,8 @@ import (
 type PullCounts struct {
 	RepositoryID        int64
 	Open, Merged, Month int
-	// FirstMergeAt is zero when nothing was merged yet.
+	// FirstMergeAt is known only when all merged pull requests fit in the
+	// bounded sample. It is zero for an empty or incomplete sample.
 	FirstMergeAt time.Time
 	Weeks        []PullCountWeek
 }
@@ -34,14 +35,14 @@ type githubPullCounts struct {
 type githubPullCountRepository struct {
 	ID   string `json:"fullDatabaseId"`
 	Open struct {
-		Total int `json:"totalCount"`
-	} `json:"open"`
+		Total int `json:"totalCount,required"`
+	} `json:"open,required"`
 	Merged struct {
-		Total int `json:"totalCount"`
+		Total int `json:"totalCount,required"`
 		Nodes []struct {
 			MergedAt string `json:"mergedAt"`
-		} `json:"nodes"`
-	} `json:"merged"`
+		} `json:"nodes,required"`
+	} `json:"merged,required"`
 }
 
 // PullCounts counts a repository's pull requests in one request.
@@ -58,8 +59,8 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	monday := today.AddDate(0, 0, -(int(today.Weekday())+6)%7)
 	var query strings.Builder
-	// The earliest pull requests hold the first merge, near enough: GitHub can't
-	// sort by merge time.
+	// GitHub can't sort pull requests by merge time. Keep this one bounded
+	// request and report a first merge only when the sample is complete.
 	query.WriteString(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){fullDatabaseId open:pullRequests(states:OPEN){totalCount} merged:pullRequests(states:MERGED,first:20,orderBy:{field:CREATED_AT,direction:ASC}){totalCount nodes{mergedAt}}}`)
 	count := func(alias string, from, to time.Time) {
 		fmt.Fprintf(&query, ` %s:search(type:ISSUE,query:"repo:%s is:pr is:merged merged:%s..%s"){issueCount}`, alias, repository, from.Format(time.DateOnly), to.Format(time.DateOnly))
@@ -82,11 +83,32 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 	}
 	var response githubPullCounts
 	var repo githubPullCountRepository
-	if json.Unmarshal(data, &response) != nil || len(response.Errors) != 0 || decodeProviderJSON(response.Data["repository"], &repo) != nil {
+	if json.Unmarshal(data, &response) != nil {
+		return PullCounts{}, invalidResponse(false, status)
+	}
+	if len(response.Errors) != 0 {
+		for _, entry := range response.Errors {
+			if _, ok := jsonObject(entry); !ok {
+				return PullCounts{}, invalidResponse(false, status)
+			}
+		}
+		// Only an error envelope can turn exhausted quota into a refusal.
+		// Successful last-point data must remain valid.
+		if failure := ciSuiteBatchPrimaryLimit(headers); failure != nil {
+			return PullCounts{}, failure
+		}
+		return PullCounts{}, invalidResponse(false, status)
+	}
+	if decodeProviderJSON(response.Data["repository"], &repo) != nil {
 		return PullCounts{}, invalidResponse(false, status)
 	}
 	out.RepositoryID, err = strconv.ParseInt(repo.ID, 10, 64)
 	if err != nil || out.RepositoryID <= 0 || repo.Open.Total < 0 || repo.Merged.Total < 0 {
+		return PullCounts{}, invalidResponse(false, status)
+	}
+	// A positive merged count must supply its merge-time sample. A
+	// missing or contradictory sample is an invalid provider response.
+	if len(repo.Merged.Nodes) > repo.Merged.Total || (repo.Merged.Total > 0 && len(repo.Merged.Nodes) == 0) {
 		return PullCounts{}, invalidResponse(false, status)
 	}
 	out.Open, out.Merged = repo.Open.Total, repo.Merged.Total
@@ -95,15 +117,15 @@ func (g *GitHub) PullCounts(ctx context.Context, repository string, now time.Tim
 		if err != nil {
 			return PullCounts{}, invalidResponse(false, status)
 		}
-		if out.FirstMergeAt.IsZero() || at.Before(out.FirstMergeAt) {
+		if len(repo.Merged.Nodes) == repo.Merged.Total && (out.FirstMergeAt.IsZero() || at.Before(out.FirstMergeAt)) {
 			out.FirstMergeAt = at.UTC()
 		}
 	}
 	read := func(alias string, into *int) {
-		var found struct {
-			Count int `json:"issueCount"`
+		var found *struct {
+			Count int `json:"issueCount,required"`
 		}
-		if decodeProviderJSON(response.Data[alias], &found) != nil || found.Count < 0 {
+		if decodeProviderJSON(response.Data[alias], &found) != nil || found == nil || found.Count < 0 {
 			err = invalidResponse(false, status)
 			return
 		}

@@ -53,14 +53,19 @@ type ActionsJobLogLine struct {
 type ActionsJobLog struct {
 	JobID      int64
 	TotalBytes int64
-	TotalLines int64
-	Truncated  bool // the stream stopped at the safety limit
-	Failures   int64
-	Excerpts   [][]ActionsJobLogLine
-	MoreMarks  []int64 // first-failure offsets of windows left out between the earliest and latest
-	Tail       []ActionsJobLogLine
-	Page       []ActionsJobLogLine
-	NextOffset int64 // -1 when the page reached the end
+	// Preserve the scanner's complete-prefix byte count while separately
+	// retaining independently framed storage size for the public projection.
+	StorageTotalBytes *int64 `json:"-"`
+	TotalBytesUnknown bool   `json:"-"`
+	PageSkippedBytes  int64  `json:"-"`
+	TotalLines        int64
+	Truncated         bool // the stream stopped at the safety limit
+	Failures          int64
+	Excerpts          [][]ActionsJobLogLine
+	MoreMarks         []int64 // first-failure offsets of windows left out between the earliest and latest
+	Tail              []ActionsJobLogLine
+	Page              []ActionsJobLogLine
+	NextOffset        int64 // -1 when the page reached the end
 	// An excerpt read scans the end of the log first, then as much of the start
 	// as time allows. ResumeOffset is the first unscanned byte (-1 when every
 	// byte was scanned); page from it to read the rest.
@@ -162,6 +167,9 @@ func scanJobLogWithin(r io.Reader, base, offset int64, skipFirst, cutLast bool, 
 					if pageBytes > 0 && pageBytes+len(text) > JobLogPageBytes {
 						out.NextOffset = start
 					} else {
+						if len(out.Page) == 0 {
+							out.PageSkippedBytes = start - out.scanFrom
+						}
 						out.Page = append(out.Page, ActionsJobLogLine{Offset: start, Text: text})
 						pageBytes += len(text) + 1
 					}
@@ -414,6 +422,14 @@ func scanJobLogPageWithin(ctx context.Context, body io.Reader, start, total, off
 	}
 	if ranged {
 		out.TotalBytes = total
+	} else if total >= 0 {
+		out.StorageTotalBytes = &total
+		out.TotalBytesUnknown = !out.Truncated && err == nil && end != total
+		if out.TotalBytesUnknown {
+			out.StorageTotalBytes = nil
+		}
+	} else if out.Truncated || err != nil {
+		out.TotalBytesUnknown = true
 	}
 	out.ResumeOffset = -1
 	return out, nil
@@ -455,11 +471,23 @@ func readJobLogExcerptWithRangeWithin(ctx context.Context, location *url.URL, re
 	if err != nil && tail.ScannedBytes == 0 {
 		return ActionsJobLog{}, providerTransportError(tailCtx, err, false)
 	}
+	knownStorageTotal := total
 	if response.StatusCode == http.StatusOK {
 		total = max(total, tailEnd)
 	}
 	out := tail
 	out.TotalBytes, out.ResumeOffset = total, -1
+	if response.StatusCode == http.StatusOK {
+		if knownStorageTotal >= 0 {
+			out.StorageTotalBytes = &knownStorageTotal
+			if !tail.Truncated && err == nil && tailEnd != knownStorageTotal {
+				out.StorageTotalBytes = nil
+				out.TotalBytesUnknown = true
+			}
+		} else if tail.Truncated || err != nil {
+			out.TotalBytesUnknown = true
+		}
+	}
 	if start == 0 && err == nil {
 		if response.StatusCode == http.StatusOK && tail.streamBytes >= streamLimit && tailEnd < total {
 			out.Truncated = true
@@ -579,7 +607,16 @@ func readJobLogExcerptFrom(ctx context.Context, location *url.URL, from int64) (
 		return scanTerminalJobLogExcerpt(response.Body, response.Header.Get("Content-Range"), from)
 	}
 	// Storage ignored the Range header: scan from the start with exact offsets.
-	return scanUnrangedJobLogExcerptFrom(ctx, response.Body, from)
+	out, err := scanUnrangedJobLogExcerptFrom(ctx, response.Body, from)
+	if err == nil && total >= 0 {
+		out.StorageTotalBytes = &total
+		out.TotalBytesUnknown = false
+		if !out.Truncated && out.ResumeOffset < 0 && out.TotalBytes != total {
+			out.StorageTotalBytes = nil
+			out.TotalBytesUnknown = true
+		}
+	}
+	return out, err
 }
 
 func scanUnrangedJobLogExcerptFrom(ctx context.Context, body io.Reader, from int64) (ActionsJobLog, error) {
@@ -599,6 +636,7 @@ func scanUnrangedJobLogExcerptFromWithin(ctx context.Context, body io.Reader, fr
 	} else if err != nil {
 		out.ResumeOffset = end
 	}
+	out.TotalBytesUnknown = out.Truncated || err != nil
 	return out, nil
 }
 

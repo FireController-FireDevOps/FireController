@@ -22,7 +22,7 @@ func TestActionsJobLogClientOutlastsOrdinaryHeaderTimeout(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		write(w, 200, client.ActionsJobLog{ProjectID: "project-one", Repository: "owner/repo", RepositoryID: 20, ObservedAt: "2026-12-09T00:00:00Z", JobID: 9, TotalBytes: 1})
+		write(w, 200, client.ActionsJobLog{ProjectID: "project-one", Repository: "owner/repo", RepositoryID: 20, ObservedAt: "2026-12-09T00:00:00Z", JobID: 9, TotalBytes: new(int64(1))})
 	}))
 	defer server.Close()
 	c := newClient(t, server)

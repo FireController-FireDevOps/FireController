@@ -1,6 +1,7 @@
 package mcpadapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,10 +27,10 @@ import (
 // Quiet waits are finite and share the CLI result-wait ceiling.
 const maxToolWaitSeconds = 900
 
-// Actions needs 20s more for its final read. After setup, fit the
-// quiet interval to the remaining request deadline for either ceiling.
+// Actions has a separate policy ceiling. After bootstrap, fit the
+// quiet interval to the remaining request deadline for either ceiling,
+// reserving Actions service setup and the final diagnostic read.
 const mcpWaitCeilingSeconds = 90
-const mcpActionsWaitCeilingSeconds = 70
 
 func toolWaitCeiling(name string) int {
 	if name == "actions_run_read" {
@@ -72,10 +73,15 @@ func noteWaitCap(response *mcp.CallToolResult, requested, ceiling int) *mcp.Call
 	}
 	data, err := json.Marshal(response.StructuredContent)
 	var fields map[string]any
-	if err != nil || json.Unmarshal(data, &fields) != nil || fields == nil {
+	if err != nil {
 		return response
 	}
-	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": ceiling, "next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, call again with the returned cursor or observation_key to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", ceiling, maxToolWaitSeconds)}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if decoder.Decode(&fields) != nil || fields == nil {
+		return response
+	}
+	fields["wait_capped"] = map[string]any{"requested_seconds": requested, "applied_seconds": ceiling, "next_action": fmt.Sprintf("MCP applies a policy ceiling of %d seconds (applied_seconds); the remaining caller deadline can shorten the forwarded wait further. If nothing changed, call again with the returned cursor, observation_key or original read identity to keep waiting, or run the CLI wait (up to %d seconds) in a background shell.", ceiling, maxToolWaitSeconds)}
 	return result(fields, false)
 }
 
@@ -271,9 +277,8 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			ceiling := toolWaitCeiling(tool.name)
 			var requestedWait int
-			raw, requestedWait = capToolWait(ceiling, raw)
-			if requestedWait > 0 {
-				defer func() { response = noteWaitCap(response, requestedWait, ceiling) }()
+			if tool.name != "actions_run_read" {
+				raw, requestedWait = capToolWait(ceiling, raw)
 			}
 			raw = restoreIDPrefixes(tool.schema, raw)
 			if tool.name == connectorProjectsTool {
@@ -296,6 +301,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			}
 			if err != nil {
 				return resultFailure(explainInvalidArguments(err, tool.schema, raw)), nil
+			}
+			if tool.name == "actions_run_read" {
+				args, requestedWait = capParsedToolWait(tool.name, args)
+			}
+			if requestedWait > 0 {
+				defer func() { response = noteWaitCap(response, requestedWait, ceiling) }()
 			}
 			binding := stdioBinding
 			var connector *connectorRequest
@@ -334,7 +345,7 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 					buildinfo.Connection
 				}{binding.Context, buildinfo.ConnectionInfo(Version)}, false), nil
 			}
-			timeout := toolCallBudget(tool.name, args)
+			timeout, admission := toolWaitBudgets(tool.name, args)
 			ctx, cancel := toolCallContext(ctx, connector, timeout)
 			defer cancel()
 			var service *client.Client
@@ -343,12 +354,12 @@ func connectorToolServer(stdioBinding profile.Binding, remote *remoteMCP, multiP
 			} else {
 				stop := context.AfterFunc(connector.lifetime, cancel)
 				defer stop()
-				if slots := remote.waitPool(tool.name, timeout, args.waitMS > 0); slots != nil {
+				if slots := remote.waitPool(tool.name, admission, args.waitMS > 0); slots != nil {
 					select {
 					case slots <- struct{}{}:
 						defer func() { <-slots }()
 					default:
-						return resultFailure(diagnostic("overloaded", "Remote tool wait capacity is occupied.", "Retry the selected call later with its original arguments and key.")), nil
+						return resultFailure(remoteWaitOverloaded(tool.name)), nil
 					}
 				}
 				service, err = client.NewConnector(ctx, connector.identity, remote.destination, connector.token, remote.pool)
@@ -746,7 +757,10 @@ func (remote *remoteMCP) waitPool(name string, timeout time.Duration, explicitWa
 	if name == pagePictureTool {
 		return remote.pagePictureSlots
 	}
-	if timeout > 15*time.Second || explicitWait {
+	if actionsReadTool(name) {
+		return remote.actionsReads
+	}
+	if name == "wait_for_messages" || timeout > 15*time.Second || explicitWait {
 		return remote.waits
 	}
 	return nil
@@ -765,7 +779,7 @@ func toolCallContext(ctx context.Context, connector *connectorRequest, timeout t
 
 // Identity bootstrap may use ten seconds before the selected quiet wait; the
 // client wait budget supplies five further seconds for response transport.
-func toolCallBudget(name string, args arguments) time.Duration {
+func toolWaitBudgets(name string, args arguments) (dispatch, admission time.Duration) {
 	timeout := 5 * time.Second
 	switch name {
 	case "actions_liveness_read", "actions_job_log_read":
@@ -785,5 +799,32 @@ func toolCallBudget(name string, args arguments) time.Duration {
 	case "review_start", "review_selection_read", "review_request", "review_operation_read", "wait_for_ci", "wait_for_reviews":
 		timeout = client.ReviewOperationBudget(args.reviewSourceWait)
 	}
-	return max(timeout+10*time.Second, 15*time.Second)
+	return max(timeout+10*time.Second, 15*time.Second), max(timeout, 15*time.Second)
+}
+
+func toolCallBudget(name string, args arguments) time.Duration {
+	dispatch, _ := toolWaitBudgets(name, args)
+	return dispatch
+}
+
+func actionsReadTool(name string) bool {
+	return name == "actions_liveness_read" || name == "actions_run_read" || name == "actions_job_log_read"
+}
+
+func remoteWaitOverloaded(tool string) *Diagnostic {
+	action := "Retry the selected call later with its original arguments and key."
+	if actionsReadTool(tool) {
+		action = "Retry the selected read later with the same arguments."
+	}
+	return diagnostic("overloaded", "Remote tool wait capacity is occupied.", action)
+}
+
+// Actions wait values are normalized exactly and capped only after strict validation.
+func capParsedToolWait(name string, args arguments) (arguments, int) {
+	if name == "actions_run_read" && args.actionsRunDiagnostic.WaitSeconds > mcpActionsWaitCeilingSeconds {
+		requested := args.actionsRunDiagnostic.WaitSeconds
+		args.actionsRunDiagnostic.WaitSeconds = mcpActionsWaitCeilingSeconds
+		return args, requested
+	}
+	return args, 0
 }

@@ -23,24 +23,45 @@ func jobQuestionArguments(name string, data json.RawMessage) (arguments, error) 
 		var in struct {
 			JobID string `json:"job_id"`
 			Key   string `json:"idempotency_key"`
-			client.AskJobQuestionRequest
+
+			Question    string   `json:"question"`
+			Detail      string   `json:"detail,omitempty"`
+			Options     []string `json:"options,omitempty"`
+			Recommended string   `json:"recommended,omitempty"`
+			HeldStep    string   `json:"held_step,omitempty"`
+			WholeJob    bool     `json:"whole_job,omitempty"`
+			// ForUser names one person, or "everyone". Empty is whoever asked for the
+			// job, else everyone on the project.
+			ForUser string `json:"for_user,omitempty"`
+			// Files are IDs of pictures and pages already on the job that it is about.
+			Files []string `json:"files,omitempty"`
 		}
-		if strictjson.Decode(data, &in) != nil || !validID(in.JobID) || !validKey(in.Key) || client.ValidateAskJobQuestion(in.AskJobQuestionRequest) != nil {
+		if strictjson.Decode(data, &in) != nil || !validID(in.JobID) || !validKey(in.Key) {
 			return args, invalidArguments()
 		}
-		args.id, args.key, args.ask = in.JobID, in.Key, in.AskJobQuestionRequest
+		args.id, args.key, args.ask = in.JobID, in.Key, client.AskJobQuestionRequest{Question: in.Question, Detail: in.Detail, Options: in.Options, Recommended: in.Recommended, HeldStep: in.HeldStep, WholeJob: in.WholeJob, ForUser: in.ForUser, Files: in.Files}
+		if err := client.ValidateAskJobQuestion(args.ask); err != nil {
+			return arguments{}, invalidArguments()
+		}
 		return args, nil
 	}
 	var in struct {
 		JobID      string `json:"job_id"`
 		QuestionID string `json:"question_id"`
 		Key        string `json:"idempotency_key"`
-		client.UpdateJobQuestionRequest
+
+		ExpectedRevision int64  `json:"expected_revision"`
+		Action           string `json:"action"`
+		Text             string `json:"text,omitempty"`
+		ForUser          string `json:"for_user,omitempty"`
 	}
-	if strictjson.Decode(data, &in) != nil || !validID(in.JobID) || !validID(in.QuestionID) || !validKey(in.Key) || client.ValidateUpdateJobQuestion(in.UpdateJobQuestionRequest) != nil {
+	if strictjson.Decode(data, &in) != nil || !validID(in.JobID) || !validID(in.QuestionID) || !validKey(in.Key) {
 		return args, invalidArguments()
 	}
-	args.id, args.itemID, args.key, args.question = in.JobID, in.QuestionID, in.Key, in.UpdateJobQuestionRequest
+	args.id, args.itemID, args.key, args.question = in.JobID, in.QuestionID, in.Key, client.UpdateJobQuestionRequest{ExpectedRevision: in.ExpectedRevision, Action: in.Action, Text: in.Text, ForUser: in.ForUser}
+	if err := client.ValidateUpdateJobQuestion(args.question); err != nil {
+		return arguments{}, invalidArguments()
+	}
 	return args, nil
 }
 

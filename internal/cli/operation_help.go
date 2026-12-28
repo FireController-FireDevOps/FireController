@@ -490,7 +490,7 @@ func operationHelp(operation string) (operationHelpResponse, bool) {
 	case "reviews actions-run":
 		out.Usage = "<bound launcher> reviews actions-run --run N --attempt N [--limit N] [--wait-seconds N]"
 		out.Required = []string{"--run N (positive exact workflow run ID)", "--attempt N (positive expected current attempt; a changed attempt refuses)"}
-		out.Optional = []string{"--limit N (1-20, default 10; byte bound may omit more rows)", "--wait-seconds N (1-900; return when the run ends, or its latest state with timed_out)"}
+		out.Optional = []string{"--limit N (1-20, default 10; byte bound may omit more rows)", "--wait-seconds N (0-900, default 0; positive waits return when the run ends, or its latest state with timed_out)"}
 		out.Semantics = []string{"Explicit read-only drill-down through existing one-shot source admission; at most 10 GETs in 15 seconds per read. Complete bounded job counts, active/queued rows first and exact run/attempt/head/suite/workflow identity; omitted rows are explicit.", "Non-atomic observed states are not a heartbeat, no-progress/death proof, runner capacity or required-CI verdict. No logs, runner names, automatic retry, recurring scan, cancellation, restart or recovery authority."}
 		out.Example = "<bound launcher> reviews actions-run --run 123 --attempt 1"
 		out.Documentation = "docs/provider-observations.md"

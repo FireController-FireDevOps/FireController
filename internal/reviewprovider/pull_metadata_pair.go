@@ -56,6 +56,7 @@ type PullMetadataPairResult struct {
 	Repository Repository
 	Err        error
 	// Credential-specific UI evidence stays outside archived Pull facts.
+	AutoMerge              *AutoMerge
 	UnavailableMergeAction string
 }
 
@@ -79,13 +80,18 @@ func metadataPull(p metadataPairPull, id int64, name string, number int64) (out 
 		return fail()
 	}
 	raw := githubPull{Title: p.Title, Number: p.Number, Merged: p.Merged, ChangedFiles: p.Changed, Additions: &p.Additions, Deletions: &p.Deletions, Draft: &p.Draft, MergedAt: p.MergedAt, ClosedAt: p.ClosedAt, MergeState: p.MergeState}
-	if a := p.AutoMerge; a != nil && a.EnabledBy != nil {
-		raw.AutoMerge = &githubAutoMerge{MergeMethod: a.MergeMethod, EnabledBy: &struct {
-			Login string `json:"login"`
-		}{a.EnabledBy.Login}}
-		if a.EnabledAt != nil {
-			raw.AutoMerge.EnabledAt = *a.EnabledAt
+	if a := p.AutoMerge; a != nil {
+		auto := &githubAutoMerge{MergeMethod: a.MergeMethod}
+		if a.EnabledBy != nil {
+			auto.EnabledBy = &struct {
+				Login string `json:"login"`
+			}{a.EnabledBy.Login}
 		}
+		if a.EnabledAt != nil {
+			auto.EnabledAt = *a.EnabledAt
+		}
+		raw.AutoMerge = auto
+		out.AutoMerge = normalizePairedAutoMerge(auto)
 	}
 	switch p.State {
 	case "OPEN":

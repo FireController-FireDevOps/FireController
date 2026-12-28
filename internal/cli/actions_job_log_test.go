@@ -1,6 +1,9 @@
 package cli
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestActionsJobLogCLIExactDecimalInvocation(t *testing.T) {
 	call, ok := parseInvocation([]string{"reviews", "actions-job-log", "--job", "9007199254740993", "--offset=0"})
@@ -12,7 +15,7 @@ func TestActionsJobLogCLIExactDecimalInvocation(t *testing.T) {
 			t.Fatalf("invalid flags accepted: %v", flags)
 		}
 	}
-	if _, ok := operationHelp("reviews actions-job-log"); !ok {
+	if help, ok := operationHelp("reviews actions-job-log"); !ok || !strings.Contains(help.Usage, "reviews actions-job-log") {
 		t.Fatal("read-only command absent from discovery")
 	}
 }

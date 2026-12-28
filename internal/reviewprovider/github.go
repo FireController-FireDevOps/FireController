@@ -41,6 +41,7 @@ const (
 // permits one bounded recollection of the same immutable commit.
 type GitHub struct {
 	mergeObjects      immutableMergeCache
+	changedLines      changedLinesMemo
 	readGate          func(context.Context) error
 	quota             *GitHubQuota
 	token             string
@@ -984,14 +985,26 @@ type githubAutoMerge struct {
 // normalizeAutoMerge drops an unusable request instead of failing the read:
 // auto-merge is a display fact, never review or merge authority.
 func normalizeAutoMerge(raw *githubAutoMerge) *AutoMerge {
-	if raw == nil || raw.EnabledBy == nil || !validLogin(raw.EnabledBy.Login) {
+	if raw == nil || raw.EnabledBy == nil {
+		return nil
+	}
+	return normalizePairedAutoMerge(raw)
+}
+
+// Paired reads retain display-only evidence of a request whose former actor
+// is absent, without changing the established REST Pull projection.
+func normalizePairedAutoMerge(raw *githubAutoMerge) *AutoMerge {
+	if raw == nil || raw.EnabledBy != nil && !validLogin(raw.EnabledBy.Login) {
 		return nil
 	}
 	method := strings.ToLower(raw.MergeMethod)
 	if method != "merge" && method != "squash" && method != "rebase" {
 		return nil
 	}
-	out := &AutoMerge{Method: method, EnabledBy: raw.EnabledBy.Login}
+	out := &AutoMerge{Method: method}
+	if raw.EnabledBy != nil {
+		out.EnabledBy = raw.EnabledBy.Login
+	}
 	if raw.EnabledAt != "" && len(raw.EnabledAt) <= 64 {
 		if at, err := time.Parse(time.RFC3339Nano, raw.EnabledAt); err == nil {
 			out.EnabledAt = at.UTC().Format(time.RFC3339)

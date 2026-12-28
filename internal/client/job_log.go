@@ -35,7 +35,7 @@ func (c *Client) JobLog(ctx context.Context, id string, options PageOptions) (Pa
 		return Page[JobLogEntry]{}, invalidResponse()
 	}
 	for _, v := range page.Items {
-		if v.ID == "" || v.Kind == "" || v.WorkerID != "" && !validID(v.WorkerID) || v.Evidence == nil || !validJobProgressTime(v.CreatedAt) {
+		if v.ID == "" || v.Kind == "" || !validStoredChecklistWorker(v.WorkerID) || v.Evidence == nil || !validJobProgressTime(v.CreatedAt) {
 			return Page[JobLogEntry]{}, invalidResponse()
 		}
 	}

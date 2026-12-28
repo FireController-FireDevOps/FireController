@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/FireController-FireDevOps/FireController/internal/client"
 )
@@ -256,6 +257,14 @@ func TestActionsRunDiagnosticRejectsChangedWireShape(t *testing.T) {
 		checkError(t, err, "invalid_response")
 		if calls.Load() != 1 || !reflect.DeepEqual(got, client.ActionsRunDiagnostic{}) {
 			t.Fatal(got, calls.Load())
+		}
+	}
+}
+
+func TestActionsRunBudgetIncludesSetupOnlyForWaits(t *testing.T) {
+	for _, tc := range []struct{ wait, seconds int }{{0, 25}, {1, 46}, {70, 115}, {900, 945}} {
+		if got := client.ActionsRunBudget(tc.wait); got != time.Duration(tc.seconds)*time.Second {
+			t.Errorf("wait %d got %v, want %ds", tc.wait, got, tc.seconds)
 		}
 	}
 }

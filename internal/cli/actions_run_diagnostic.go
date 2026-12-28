@@ -24,7 +24,7 @@ func parseActionsRunDiagnostic(args []string) (*client.ActionsRunDiagnosticOptio
 			raw = args[i]
 		}
 		value, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || value <= 0 || strconv.FormatInt(value, 10) != raw {
+		if err != nil || value < 0 || value == 0 && flag != "--wait-seconds" || strconv.FormatInt(value, 10) != raw {
 			return nil, false
 		}
 		switch flag {

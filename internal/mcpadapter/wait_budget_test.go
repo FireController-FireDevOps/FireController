@@ -115,7 +115,7 @@ func TestMCPWaitBudgetsFitConnector(t *testing.T) {
 				case "wait_for_messages":
 					got = fitted.messageWaitSeconds
 				case "actions_run_read":
-					got, want = fitted.actionsRunDiagnostic.WaitSeconds, 59
+					got, want = fitted.actionsRunDiagnostic.WaitSeconds, 39
 				}
 				if got != want {
 					t.Errorf("%s forwarded %ds after slow setup, want %ds", name, got, want)
