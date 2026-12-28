@@ -31,8 +31,8 @@ type Scope struct {
 	picture       bool
 	clientSession string
 	workerContact *workerContactRegistration
-	// allowArchived lets project archive restore and deletion act on an
-	// archived (read-only) project. Nothing else sets it.
+	// allowArchived lets lifecycle actions and browser role checks
+	// authorize an archived project. Ordinary writes leave it false.
 	allowArchived bool
 	// visitor marks a signed-out read of a published project. See WithVisitor.
 	visitor bool

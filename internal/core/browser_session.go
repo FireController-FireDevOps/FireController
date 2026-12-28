@@ -228,9 +228,11 @@ func (s *Store) browserCapabilities(ctx context.Context, q rowsQuerier, scope Sc
 	if !requested {
 		return false, false, nil
 	}
-	// Probe original authority without widening the caller's read scope. Browser
-	// lifetime and project binding remain enforced by authorize.
+	// Read the login's role even while the project is archived. A manager
+	// still needs it to restore the project. Only this copy of the scope
+	// ignores the archive, so ordinary writes still check it.
 	scope.readOnly = false
+	scope.allowArchived = true
 	if err := s.authorize(ctx, q, scope, "write"); err != nil {
 		var e *Error
 		if errors.As(err, &e) && e.Code == "forbidden" {

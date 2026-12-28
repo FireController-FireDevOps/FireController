@@ -199,6 +199,40 @@ func TestWorkerRestoreAndWakeClear(t *testing.T) {
 	}
 }
 
+func TestBrowserSignInWithArchivedProject(t *testing.T) {
+	f := browserActionsFixture(t)
+	active, archived := f.project(t, "owner/active"), f.project(t, "owner/archived")
+	base := "/api/v1/projects/" + archived
+	manager, reader := "archived-manager-token-0123456789abcdef", "archived-reader-token-0123456789abcdef"
+	f.grantWith(t, archived, manager, `"permissions":["manage"]`)
+	f.grant(t, archived, reader, false)
+	require(t, request(f.handler, "POST", base+"/archive", f.admin, "archive", "", `{}`), 200)
+
+	// The deployment trial signs into each active project with switching on.
+	id := strings.Repeat("a", 32)
+	session := "/api/v1/projects/" + active + "/browser-session"
+	login := browserRequest(f, "POST", session, f.admin, "", `{"session_id":"`+id+`","project_switching":true}`, "localhost")
+	require(t, login, 200)
+	cookie := login.Result().Cookies()[0]
+	require(t, browserRequest(f, "GET", session, "", id, "", "localhost", cookie), 200)
+	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", session+"/renew", id, cookie, "", "", `{}`)), 200)
+
+	// A fresh login to the archive keeps its role, but cannot bypass the archive.
+	readID, manageID := strings.Repeat("b", 32), strings.Repeat("c", 32)
+	readCookie := browserLogin(t, f, archived, reader, readID, "localhost")
+	require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+"/restore", readID, readCookie, "", "denied", `{}`)), 403)
+	manageCookie := browserActionsLogin(t, f, archived, manager, manageID, true)
+	write := func(path, key, body string, status int) map[string]any {
+		t.Helper()
+		return require(t, serveBrowserAction(f, browserActionRequest(f, "POST", base+path, manageID, manageCookie, "", key, body)), status)
+	}
+	if code := errorCode(t, write("/workers", "blocked", `{"name":"Other"}`, 409)); code != "project_archived" {
+		t.Fatalf("archived write: %s", code)
+	}
+	write("/restore", "restore", `{}`, 200)
+	write("/workers", "allowed", `{"name":"Other"}`, 200)
+}
+
 // A manager's browser session can use the settings lifecycle panels; a
 // writer's cannot, and neither reaches them through another path.
 func TestBrowserManagerLifecycleRoutes(t *testing.T) {
