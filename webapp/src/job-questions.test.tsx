@@ -426,3 +426,53 @@ it('shows a fresh Codex wait for the answering worker even in another project an
   expect(page(now + 120)).toContain('Your message waits in the inbox');
   expect(page(now - 1)).not.toContain('out of usage');
 });
+
+it('reads a follow-up in order and names the next speaker on both pages', () => {
+  const common = { created_at: '2026-12-22T01:05:00Z', delivered: true };
+  const q = question({
+    replies: [
+      { ...common, writer: 'user', user_id: sam.id, name: sam.name, body: 'How dark?' },
+      { ...common, writer: 'worker', name: 'Scout', body: 'Navy. Which one?' },
+    ],
+  });
+  for (const node of [<UserInbox />, <JobQuestions job={{ id: q.job_id, questions: [q] }} />]) {
+    const html = render(node, mine({ needs_answer: [q] }));
+    expect(html).toMatch(/Your turn.*Agent asked.*Which colour.*You.*wrote.*How dark.*Agent replied.*Navy/s);
+  }
+  expect(render(<JobQuestions job={{ id: q.job_id, questions: [q] }} />, mine())).not.toContain('Your turn');
+});
+
+it('keeps the original pictures and options on a receipt, without offering a second send', () => {
+  const q = question();
+  const files: JobFile[] = ['question_one', 'other'].map((id) => ({
+    id,
+    job_id: q.job_id,
+    question_id: id,
+    kind: 'picture',
+    caption: 'Picture ' + id,
+    width: 80,
+    height: 60,
+    size: 100,
+    created_at: q.created_at,
+  }));
+  for (const state of ['answered', 'replied'] as const) {
+    const item = {
+      question: q,
+      answer: 'Blue',
+      at: q.created_at,
+      index: 0,
+      receipt: { id: q.id, job_id: q.job_id, state, revision: 2, outcome: 'delivered', sent_to: 'Builder' },
+    };
+    const html = render(<AnswerSent item={item} files={files} later="Earlier questions" />, mine());
+    expect(html).toMatch(
+      state === 'answered'
+        ? /Answered.*Agent asked.*Which colour.*You chose.*Blue.*Sent to/s
+        : /Waiting for the agent.*Agent asked.*Which colour.*You wrote.*Blue.*Sent to/s,
+    );
+    expect(html).toContain('Picture question_one');
+    expect(html).not.toContain('Picture other');
+    expect(html).toContain('Red');
+    expect(html.includes('Selected')).toBe(state === 'answered');
+    expect(html).not.toContain('<textarea');
+  }
+});
