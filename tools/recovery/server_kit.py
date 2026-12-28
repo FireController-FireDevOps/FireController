@@ -179,7 +179,7 @@ def strict_config(body):
     return value
 
 
-def offsite_credentials(configs, seen, host_config, offsite_root, skip):
+def offsite_credentials(configs, seen, saved_paths, host_config, offsite_root, skip, check):
     """Only select references from the saved, documented host settings."""
     def read(path):
         if path not in configs:
@@ -213,7 +213,15 @@ def offsite_credentials(configs, seen, host_config, offsite_root, skip):
         for member in members:
             path = literal(member)
             if path is None or path.parent != host_config or path.suffix != ".json":
-                skip(batch, "destination configuration outside documented host settings; put it back by hand")
+                # A legacy destination may already be in the ordinary
+                # operator-folder inventory. This is only a diagnostic;
+                # its contents and credential references remain out of scope.
+                if path in saved_paths:
+                    check(path, "destination path already saved outside documented host settings; "
+                                "credential dependency not checked; verify it by hand")
+                else:
+                    skip(path if path is not None else batch,
+                         "destination configuration outside documented host settings; put it back by hand")
                 continue
             destinations.add(path)
     for destination in sorted(destinations):
@@ -270,9 +278,9 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
     """Runs on the server: write the archive to output."""
     root = Path(settings["data_root"])
     kubectl, namespace = settings["kubectl"], ["-n", settings["namespace"]]
-    skipped, saved, directories, mounted, total = [], [], [], [], 0
+    skipped, saved, directories, mounted, checks, total = [], [], [], [], [], 0
     manifest = {"version": 1, "settings": settings, "mounted": mounted,
-                "saved": saved, "directories": directories, "skipped": skipped}
+                "saved": saved, "directories": directories, "skipped": skipped, "checks": checks}
 
     def charge(size):
         nonlocal total
@@ -398,7 +406,12 @@ def collect(settings, output, systemd=Path("/etc/systemd/system"), host_config=P
         def dependency_skip(path, reason):
             record(skipped, "%s: %s" % (path, reason))
 
-        for path in sorted(set(offsite_credentials(configs, seen, host_config, offsite_root, dependency_skip))):
+        def dependency_check(path, reason):
+            record(checks, "%s: %s" % (path, reason))
+
+        saved_paths = set(map(Path, saved))
+        for path in sorted(set(offsite_credentials(configs, seen, saved_paths, host_config, offsite_root,
+                                                   dependency_skip, dependency_check))):
             if path in regular_paths:
                 continue
             parents = {offsite_root, path.parent}
@@ -471,6 +484,8 @@ def main(argv=None):
     print("Saved %d files to %s. It holds secrets: keep it private, and keep a second copy off this machine." % (len(kit["saved"]), output))
     for line in kit["skipped"]:
         print("  not saved: " + line)
+    for line in kit.get("checks", []):
+        print("  check: " + line)
     return 0
 
 

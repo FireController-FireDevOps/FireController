@@ -90,9 +90,13 @@ class BackupKeyHangup(unittest.TestCase):
                 for private_value in ("secret-", "first-key", test_backup_key.TOKEN):
                     self.assertNotIn(private_value, out + err)
             finally:
-                if proc.poll() is None:
+                # The session leader may have exited while an owned child
+                # still holds the pipes. Always clean up this process group.
+                try:
                     os.killpg(proc.pid, signal.SIGKILL)
-                    proc.communicate(timeout=5)
+                except ProcessLookupError:
+                    pass
+                proc.communicate(timeout=5)
 
     def test_hangup_unwinds_and_reports_interruption(self):
         self.check_hangup()
@@ -105,14 +109,14 @@ class BackupKeyHangup(unittest.TestCase):
 
     def test_signal_handlers_are_restored_after_return_and_interrupt(self):
         before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
-        def interrupt(_argv):
-            self.assertIs(signal.getsignal(signal.SIGTERM), backup_key.terminate)
-            self.assertIs(signal.getsignal(signal.SIGHUP), backup_key.terminate)
-            backup_key.terminate(signal.SIGHUP, None)
-        with patch.object(backup_key, "main", return_value=0):
-            self.assertEqual(backup_key.main_with_signals([]), 0)
-        self.assertEqual({sig: signal.getsignal(sig) for sig in before}, before)
         try:
+            def interrupt(_argv):
+                self.assertIs(signal.getsignal(signal.SIGTERM), backup_key.terminate)
+                self.assertIs(signal.getsignal(signal.SIGHUP), backup_key.terminate)
+                backup_key.terminate(signal.SIGHUP, None)
+            with patch.object(backup_key, "main", return_value=0):
+                self.assertEqual(backup_key.main_with_signals([]), 0)
+            self.assertEqual({sig: signal.getsignal(sig) for sig in before}, before)
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             def ignored(_argv):
                 self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)

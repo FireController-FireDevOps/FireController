@@ -4,9 +4,20 @@ A release only inspects and restores a backup with its own database layout, and 
 
 ## 1. Find the release
 
-Run `fcd backup-fetch` ([offsite](offsite-backups.md#operator-commands)) or `fcd backup-inspect` with any release. If the layouts differ it refuses the backup and names the commit that wrote the backup, for example `Restore it with the release that wrote it, 24047d769….`
+A reader can refuse an otherwise intact backup from an incompatible release. The current `backup-fetch` and `backup-inspect` do not identify its writer commit or report its domain versions on that refusal. A failed cloud fetch can report `offsite_archive_invalid` and attempts to remove its newly created destination on failure; that error alone does not prove a layout mismatch. Do not inspect or restore from a failed fetch, even if cleanup left files behind.
 
-Backups made before releases recorded their commit are refused with the differing layout versions only. Use the listed release for the matching row. Version numbers alone cannot establish compatibility. Two builds can expect different table definitions under the same stamp. Keep the original archive untouched. Before using any other build, run its `fcd backup-inspect` on a private copy and confirm that both the versions and the [physical catalog](backups.md) pass validation.
+Keep the original cloud objects or local archive untouched. For a cloud recovery, select the exact backup ID rather than retrying a movable latest pointer. The private cloud receipt records the backup ID and `snapshot_finished_at`, but not the source commit or domain versions. Read the selected `receipt.json` using the configured rclone remote, or read the `latest.json` pointer once to identify the candidate ID:
+
+```sh
+rclone --config /private/rclone.conf cat REMOTE_AND_FOLDER/OLD_INSTANCE/latest.json
+rclone --config /private/rclone.conf cat REMOTE_AND_FOLDER/OLD_INSTANCE/BACKUP_ID/receipt.json
+```
+
+Substitute the remote and folder from `offsite.json`, the source instance and the selected ID. Treat the receipt as a selection hint only; the official fetch below independently verifies the exact receipt and archive. Stop on a missing, malformed or conflicting receipt. Keep the configuration and receipts private.
+
+Use a trusted deployment or release record for the selected snapshot's time to identify a candidate source commit. For example, a contemporaneous saved Kubernetes Deployment records `firecontroller.dev/source-commit`; a kit captured later does not establish the writer of an older snapshot. The table below is a candidate list if a trusted historical record gives the layout versions. Version numbers alone cannot establish compatibility: two builds can expect different table definitions under the same stamp.
+
+If you have a plausible candidate release, build it in step 2, then use its `backup-fetch --id BACKUP_ID` into a fresh private destination and its `backup-inspect` in step 3. Only successful verification by that exact build proves it can read the backup. If you have a local bundle, use the same build's `backup-inspect` instead of fetching it. If the reader refuses, preserve the original and do not adopt the failed destination or rewrite version markers. If only a cloud backup remains and no trustworthy candidate can be found, the current tools have no reliable cloud-only writer-identification procedure. Stop and obtain the matching release from the installation owner; do not assume that an arbitrary older build or a failed fetch is a verified recovery point.
 
 The version numbers below come from `baselineDomainVersions` in each listed commit's `internal/core/schema_baseline.go`. They narrow the search for a compatible build. Check the full map and inspect the backup before restoring.
 
@@ -17,10 +28,10 @@ The version numbers below come from `baselineDomainVersions` in each listed comm
 | 9 | 9 | 2 | 7 | `0e200c248` |
 | 9 | 9 | 2 | 8 | `24047d769` |
 
-For anything else, list the commits that changed a version and read the map in each:
+For any other known layout, list the commits that changed a version and read the map in each. Replace `CURRENT` with the intended current release's full source commit or ref:
 
 ```sh
-git log --first-parent --format='%h %cI %s' -G'^[[:space:]]"[a-z_]+": +[0-9]+,' develop -- internal/core/schema_baseline.go
+git log --first-parent --format='%h %cI %s' -G'^[[:space:]]"[a-z_]+": +[0-9]+,' CURRENT -- internal/core/schema_baseline.go
 git show COMMIT:internal/core/schema_baseline.go | grep -A80 'baselineDomainVersions = map'
 ```
 
@@ -41,6 +52,7 @@ The two `npm` steps build the website. Skip them if you only need to restore: th
 
 ```sh
 /private/fcd-COMMIT backup-fetch --config /private/offsite.json --id BACKUP_ID --destination /private/fetched
+/private/fcd-COMMIT backup-inspect --bundle /private/fetched/BACKUP_ID --timeout 45m
 /private/fcd-COMMIT restore --bundle /private/fetched/BACKUP_ID --data-dir /private/restored --timeout 45m
 ```
 
@@ -63,4 +75,4 @@ Each release carries only recent upgrade steps. For the builds listed above, try
 
 Then run the `migrate` above again with the current release.
 
-For any other gap, if `migrate` refuses with `schema_unsupported`, build the last release before the refused domain's step was removed, migrate with that one first, then try the current release again. `git log -S'STEP_NAME' -- internal/` finds where a step was removed. Keep an untouched copy of the restored directory before each step.
+For any other gap, if `migrate` refuses with `schema_unsupported`, build the last release before the refused domain's step was removed, migrate with that one first, then try the current release again. `git log -S'STEP_NAME' CURRENT -- internal/` finds where a step was removed; substitute the intended current release's full source commit or ref, since step 2 leaves you on the older detached worktree. Keep an untouched copy of the restored directory before each step.
