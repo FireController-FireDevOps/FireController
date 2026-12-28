@@ -1,3 +1,4 @@
+import { readingEdge } from './header-edge';
 import { createContext, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import { useLocation, useNavigationType } from 'react-router';
 
@@ -117,7 +118,7 @@ export function scrollToReadingTarget(element: HTMLElement): void {
 
 /** Puts a landmark just under the header, and holds it there while the page around it loads. */
 export function scrollBelowHeader(element: HTMLElement, anchor: string): void {
-  const edge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
+  const edge = readingEdge();
   notifyReadingNavigation();
   window.scrollBy({ top: element.getBoundingClientRect().top - edge, left: 0, behavior: 'instant' });
   retainReadingTarget(anchor, edge);
@@ -136,14 +137,15 @@ export function usePageStart() {
     previous.current = pathname;
     const page = content.current;
     if (!changed || !page || navigation !== 'PUSH' || hash || state?.openAt) return;
-    const header = document.querySelector('.mast');
     const align = () => {
-      const edge = Math.max(0, header?.getBoundingClientRect().bottom ?? 0) + 12;
+      const edge = readingEdge();
       const top = page.getBoundingClientRect().top - edge;
       if (Math.abs(top) > 0.5) window.scrollBy({ top, behavior: 'instant' });
     };
     const sizes = new ResizeObserver(align);
     sizes.observe(page);
+    const tabs = document.querySelector('.navigation:not(.phone-tabs)');
+    if (tabs) sizes.observe(tabs);
     if (page.parentElement) sizes.observe(page.closest('main') ?? page.parentElement);
     const events = [navigationEvent, 'wheel', 'touchstart', 'pointerdown', 'keydown'];
     const stop = () => {
@@ -189,13 +191,13 @@ export function useReadingPosition(
       history.scrollRestoration = 'manual';
     }
     const header = document.querySelector('.mast');
-    const edge = () => Math.max(0, header?.getBoundingClientRect().bottom ?? 0) + 12;
     const landmarks = (query = selector): ReadingLandmark[] =>
       [...element.querySelectorAll<HTMLElement>(query)].flatMap((node) => {
         const box = node.getBoundingClientRect();
         return box.height > 0 ? [{ id: node.dataset.readingAnchor!, top: box.top, bottom: box.bottom }] : [];
       });
-    const capture = (items = landmarks()) => captureReadingPoint(items, edge(), window.innerHeight, window.scrollY);
+    const capture = (items = landmarks()) =>
+      captureReadingPoint(items, readingEdge(), window.innerHeight, window.scrollY);
     const moveBy = (delta: number) => {
       if (Math.abs(delta) <= 0.5) return;
       const before = window.scrollY;
@@ -221,7 +223,7 @@ export function useReadingPosition(
             // kept it in place, its remaining viewport offset is zero.
             if (Math.abs(documentDelta) > 0.5) moveBy(offset);
           } else {
-            const offset = readingCorrection(queuePoint, rows, edge());
+            const offset = readingCorrection(queuePoint, rows, readingEdge());
             if (offset !== undefined) moveBy(offset);
           }
         }
@@ -245,7 +247,7 @@ export function useReadingPosition(
           // with neither marker does not own an asynchronous region restore.
           if (renderedRegion && renderedRegion.getAttribute('data-reading-ready') !== 'true') return;
         }
-        const delta = readingCorrection(point, items, edge());
+        const delta = readingCorrection(point, items, readingEdge());
         if (delta === undefined && (pendingRestore || followingTarget)) {
           // A completed window can legitimately lose every retained landmark
           // (expired cursor, removed jobs, changed membership). Release the

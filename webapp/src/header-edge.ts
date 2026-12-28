@@ -18,3 +18,36 @@ export function watchHeaderEdge(root: HTMLElement, content: Element): void {
   new ResizeObserver(update).observe(content);
   update();
 }
+
+export function scrollPaddingTop(): number {
+  return parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+}
+
+// On desktop the tabs start below the banner. Reserve their eventual height
+// even when jumping from above the banner, before they have stuck to the mast.
+export function readingEdge(): number {
+  const mast = document.querySelector('.mast')?.getBoundingClientRect();
+  const tabs = document.querySelector('.navigation:not(.phone-tabs)')?.getBoundingClientRect();
+  return (tabs?.height ? (mast?.height ?? 0) + tabs.height : Math.max(0, mast?.bottom ?? 0)) + 12;
+}
+
+/** Desktop tab ref. Both bars can resize independently when labels wrap or fonts load. */
+export function watchProjectTabs(tabs: HTMLElement | null) {
+  const mast = document.querySelector('.workspace-mast');
+  if (!tabs || !mast) return;
+  const root = document.documentElement.style;
+  const measure = () => {
+    const height = mast.getBoundingClientRect().height;
+    tabs.style.setProperty('--mast-height', `${height}px`);
+    root.setProperty('--project-header', `${height + tabs.getBoundingClientRect().height}px`);
+  };
+  const sizes = new ResizeObserver(measure);
+  sizes.observe(mast, { box: 'border-box' });
+  sizes.observe(tabs, { box: 'border-box' });
+  measure();
+  return () => {
+    sizes.disconnect();
+    root.removeProperty('--project-header');
+    tabs.style.removeProperty('--mast-height');
+  };
+}

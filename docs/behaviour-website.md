@@ -202,3 +202,10 @@
 - **Rule.** Follow [failed reads and saves](browser-experience.md#failed-reads-and-saves). Keep useful content and typed edits, and never silently repeat a save.
 - **Origin.** Ben via the coordinator, 28 Dec 2026.
 - **Pinned by.** `webapp/src/recovery-notice.test.tsx`, `webapp/src/review-queue-priority.test.tsx` and the message retry in `TestPackagedBrowserSmoke`.
+
+## B118 Desktop project tabs stay below the header
+
+- **Rule.** Keep the project tabs in reach while scrolling on a computer. Follow the [reading position rules](browser-experience.md#refresh-and-reading-position) so links and side panels clear both bars. Phones keep their [bottom bar](#b86-a-phones-tabs-are-a-bar-at-the-bottom).
+- **Why.** Changing pages halfway down a long list used to mean scrolling back to the top.
+- **Origin.** Ben via the coordinator, 29 Dec 2026.
+- **Pinned by.** `webapp/src/header-edge.test.ts` checks the space for one row, wrapped tabs and the switch to a phone. Check the actual positions in the browser.

@@ -20,6 +20,7 @@ See the [full register](../behaviour-register.md) for the reasons and tests.
 - [B85 The website's pages stay plain](../behaviour-website.md#b85-the-websites-pages-stay-plain)
 - [B57 Delivery and Review queue have separate tabs](../behaviour-website.md#b57-delivery-and-review-queue-have-separate-tabs)
 - [B86 A phone's tabs are a bar at the bottom](../behaviour-website.md#b86-a-phones-tabs-are-a-bar-at-the-bottom)
+- [B118 Desktop project tabs stay below the header](../behaviour-website.md#b118-desktop-project-tabs-stay-below-the-header)
 - [B107 The Project page introduces the project](../behaviour-website.md#b107-the-project-page-introduces-the-project)
 - [B106 Visitors can look round, and never see anything private](../behaviour-website.md#b106-visitors-can-look-round-and-never-see-anything-private)
 - [B61 Sign in opens over the page](../behaviour-website.md#b61-sign-in-opens-over-the-page)

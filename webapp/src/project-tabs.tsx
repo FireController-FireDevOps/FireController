@@ -1,3 +1,4 @@
+import { watchProjectTabs } from './header-edge';
 import { useSyncExternalStore, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { healthVisible, openHealthNotice, useHeaderPopover, useNoticePlacement } from './health-banner';
@@ -160,7 +161,7 @@ export function ProjectTabs({
   );
   if (!phone)
     return (
-      <nav className="navigation" aria-label="Project navigation">
+      <nav ref={watchProjectTabs} className="navigation" aria-label="Project navigation">
         {groups
           .map(shown)
           .filter((keys) => keys.length > 0)

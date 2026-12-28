@@ -1,3 +1,4 @@
+import { readingEdge, scrollPaddingTop } from './header-edge';
 import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigationType, type Location, type NavigationType } from 'react-router';
 import {
@@ -73,12 +74,15 @@ export function scrollToReviewQueueTarget(element: HTMLElement): void {
   if (!window.matchMedia('(min-width: 651px)').matches || !previous?.classList.contains('review-row-merged')) {
     scrollToReadingTarget(element);
     const anchor = element.dataset?.readingAnchor;
-    if (anchor) retainReadingTarget(anchor, parseFloat(getComputedStyle(element).scrollMarginTop) || 0);
+    if (anchor) {
+      const margin = parseFloat(getComputedStyle(element).scrollMarginTop) || 0;
+      retainReadingTarget(anchor, margin + scrollPaddingTop());
+    }
     return;
   }
   // Keep as much merged context as fits without putting the target title
   // below the viewport. When clipped, retain the target at that exact offset.
-  const edge = Math.max(0, document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
+  const edge = readingEdge();
   const previousTop = previous.getBoundingClientRect().top;
   const targetTop = element.getBoundingClientRect().top;
   const headingBottom = element.querySelector('.review-pull-heading h3')?.getBoundingClientRect().bottom ?? targetTop;

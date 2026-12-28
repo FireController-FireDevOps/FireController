@@ -144,7 +144,7 @@
 .project-editorial-entry {
   padding: 2.2rem 0;
   border-bottom: 1px solid var(--editorial-border, var(--fc-canvas_border, #c8c7c4));
-  scroll-margin-top: 130px;
+  scroll-margin-top: var(--project-anchor-gap, 130px);
 }
 .project-editorial-entry:last-child {
   border-bottom: 0;

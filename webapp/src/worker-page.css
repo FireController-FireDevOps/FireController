@@ -209,8 +209,8 @@
 .worker-chooser-side {
   /* Below the sticky header, scrolling by itself. */
   position: sticky;
-  top: 72px;
-  max-height: calc(100vh - 86px);
+  top: calc(var(--project-header, 60px) + 12px);
+  max-height: calc(100vh - var(--project-header, 60px) - 26px);
   grid-template-rows: auto minmax(0, 1fr);
 }
 .worker-chooser-side > .worker-chooser-rows {
@@ -258,7 +258,7 @@
   .worker-heading {
     position: sticky;
     z-index: 5;
-    top: 50px;
+    top: var(--project-header, 50px);
     margin-inline: -16px;
     padding: 0 16px;
     background: var(--fc-canvas_background, #e8e7e4);

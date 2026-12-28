@@ -1,3 +1,4 @@
+import { readingEdge } from './header-edge';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { QuestionConversation } from './question-conversation';
 import { useWorkspace } from './workspace';
@@ -81,7 +82,7 @@ export function AnswerSent<Q extends JobQuestion>({
     // Keep this card in place unless the new reply would hide under the mast.
     const reply = node.querySelector('.question-thread > :last-child');
     if (!reply) return;
-    const edge = (document.querySelector('.mast')?.getBoundingClientRect().bottom ?? 0) + 12;
+    const edge = readingEdge();
     const delta = Math.min(node.getBoundingClientRect().top - previousTop, reply.getBoundingClientRect().top - edge);
     if (Math.abs(delta) > 1) window.scrollBy({ top: delta, behavior: 'instant' });
   }, [previousTop]);

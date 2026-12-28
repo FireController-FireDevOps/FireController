@@ -4,6 +4,7 @@ import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { lazyPage } from './lazy-page';
 import { JobList } from './job-list';
 import { workerPath } from './record-names';
+import { scrollPaddingTop } from './header-edge';
 import { scrollToReadingTarget } from './reading-position';
 import { RelativeTime } from './relative-time';
 import type { WorkerInbox } from './types';
@@ -161,8 +162,9 @@ export function WorkerPage({ render }: { render?: (worker: WorkerInbox, wide: bo
   const place = `${workerId}?${params}`;
   // Another worker or conversation starts at its top, not where the last one was scrolled to.
   useEffect(() => {
-    if (shown.current && shown.current !== place && (top.current?.getBoundingClientRect().top ?? 0) < 0)
-      scrollToReadingTarget(top.current!);
+    const page = top.current;
+    if (shown.current && shown.current !== place && page && page.getBoundingClientRect().top < scrollPaddingTop())
+      scrollToReadingTarget(page);
     shown.current = place;
   }, [place]);
   const worker = query.data?.items.find((item) => item.worker_id === workerId);

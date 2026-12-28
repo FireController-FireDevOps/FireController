@@ -50,7 +50,7 @@
   grid-column: 2;
 }
 #review-queue {
-  scroll-margin-top: var(--review-anchor-clearance, 100px);
+  scroll-margin-top: var(--review-anchor-clearance, var(--project-anchor-gap, 100px));
 }
 /* Keep native scroll anchoring on the PR row when its pills and badges change. */
 #review-queue-list .review-queue-row > * {
@@ -540,7 +540,7 @@
 /* Desktop queue jumps retain more of the preceding merged PR for context. */
 @media (min-width: 651px) {
   .review-queue > li.review-queue-row {
-    scroll-margin-top: 260px;
+    scroll-margin-top: max(12px, 260px - var(--project-header, 0px));
   }
 }
 

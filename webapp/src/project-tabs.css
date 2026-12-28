@@ -23,6 +23,26 @@
   align-items: center;
   padding: 8px 14px;
 }
+/* Native focus and fragment scrolling share the same clearance as page links.
+   The phone bar stays at the bottom and never reserves space at the top. */
+:root:has(.navigation:not(.phone-tabs)) {
+  --project-anchor-gap: 12px;
+  scroll-padding-top: var(--project-header);
+}
+.navigation:not(.phone-tabs) {
+  position: sticky;
+  top: var(--mast-height);
+  z-index: 19;
+  padding-block: 5px;
+  margin-top: 9px;
+  row-gap: 2px;
+  background: var(--fc-canvas_background, #e8e7e4);
+}
+@media (min-width: 651px) and (max-width: 1199px) {
+  .navigation .tab-group a {
+    padding: 6px 9px;
+  }
+}
 @media (min-width: 1200px) {
   .tab-group + .tab-group:not(:last-child) {
     padding-left: 9px;

@@ -154,10 +154,10 @@ h3 + .operator-setting {
 .settings-menu {
   /* Below the sticky header, scrolling by itself on a short screen. */
   position: sticky;
-  top: 72px;
+  top: calc(var(--project-header, 60px) + 12px);
   display: grid;
   gap: 18px;
-  max-height: calc(100vh - 86px);
+  max-height: calc(100vh - var(--project-header, 60px) - 26px);
   overflow-y: auto;
 }
 .settings-menu p {

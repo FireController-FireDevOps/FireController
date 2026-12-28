@@ -8,7 +8,7 @@ const settleMs = 3000;
 function bringToTop(element: HTMLElement): () => void {
   const show = () => {
     const header = document.querySelector('.mast')?.getBoundingClientRect();
-    element.style.scrollMarginTop = `${Math.max(0, header?.bottom ?? 0) + 12}px`;
+    element.style.scrollMarginTop = `var(--project-anchor-gap, ${Math.max(0, header?.bottom ?? 0) + 12}px)`;
     scrollToReadingTarget(element);
   };
   const sizes = new ResizeObserver(show);
