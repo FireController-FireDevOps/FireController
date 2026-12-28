@@ -90,13 +90,17 @@ func applyComputerReport(ctx context.Context, tx *sql.Tx, project string, now ti
 		return none, err
 	}
 	notices := record.Apply(now, report, setting.Value == settingsmodel.Act, chats)
+	routine, err := routineUsageNotice(ctx, tx, project, now, report, &record)
+	if err != nil {
+		return none, err
+	}
 	if err := saveComputer(ctx, tx, project, report.Host, record); err != nil {
 		return none, err
 	}
 	if err := tellComputerNotices(ctx, tx, project, report.Host, now, notices); err != nil {
 		return none, err
 	}
-	order := computers.Order{State: record.State, Asks: record.Pending}
+	order := computers.Order{State: record.State, Asks: record.Pending, UsageRoutine: routine}
 	if order.Asks == nil {
 		order.Asks = []computers.Ask{}
 	}

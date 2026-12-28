@@ -5,7 +5,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Api } from './api';
 import { BrowserActionMemory } from './browser-actions';
 import { WorkspaceContext, type Session } from './workspace';
-import { ReviewPullPriorityControl, refreshReviewQueuePriority, reviewQueuePriorityKey } from './review-scheduling';
+import {
+  ReviewPriorityStatus,
+  ReviewPullPriorityControl,
+  refreshReviewQueuePriority,
+  reviewQueuePriorityKey,
+} from './review-scheduling';
 import { ReviewPullFacts } from './review-workspace';
 import { ReviewRowDisplay } from './review-display';
 import type { ReviewPullSummary } from './types';
@@ -138,7 +143,7 @@ describe('queue priority browser contract', () => {
 
 describe('compact priority presentation', () => {
   function fixture(writes = true, worker = true, loaded = true) {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
     const key = ['workspace', project.id];
     const api = {
       browserCapabilities: { allow_writes: writes, can_edit_presentation: false },
@@ -160,7 +165,7 @@ describe('compact priority presentation', () => {
           </WorkspaceContext.Provider>
         </QueryClientProvider>,
       );
-    return { client, key, api, render };
+    return { client, key, api, render, session };
   }
 
   it('subscribes rows to shared settings without fetching and exposes a pressed toggle', () => {
@@ -193,6 +198,57 @@ describe('compact priority presentation', () => {
       else if (!loaded) expect(html).toContain('disabled');
       else expect(html).not.toContain('disabled');
       expect(f.api.reviewQueuePriority).not.toHaveBeenCalled();
+    } finally {
+      f.client.clear();
+    }
+  });
+
+  it.each([
+    [true, 60_000, ''],
+    [true, 120_000, 'Priority may be out of date.'],
+    [false, 0, 'Couldn’t load Priority.'],
+  ] as const)('shows one failure notice only when needed (cached %s, age %s)', (loaded, age, message) => {
+    const f = fixture(true, true, loaded);
+    try {
+      const query = f.client.getQueryCache().build(f.client, { queryKey: reviewQueuePriorityKey(f.key) });
+      query.setState({ status: 'error', error: new Error('lost'), errorUpdatedAt: query.state.dataUpdatedAt + age });
+      const html = f.render(
+        <>
+          <ReviewPriorityStatus />
+          <ReviewPullPriorityControl number={7} />
+          <ReviewPullPriorityControl number={8} />
+        </>,
+      );
+      expect(html).not.toContain('Reload');
+      expect(html.match(/role="status"/g) ?? []).toHaveLength(message ? 1 : 0);
+      if (message) expect(html).toContain(message);
+      if (loaded) {
+        expect(html).toContain('aria-pressed="true"');
+        expect(html).not.toMatch(/disabled|Try again/);
+      } else {
+        expect(html.match(/Try again/g)).toHaveLength(1);
+        expect(html.match(/disabled="" title="Waiting for current Priority settings./g)).toHaveLength(2);
+      }
+    } finally {
+      f.client.clear();
+    }
+  });
+
+  it('keeps Priority labelled and offers just one explicit retry of the uncertain action', async () => {
+    const f = fixture();
+    try {
+      const input = { revision: 3, priority: false };
+      const execute = vi.fn().mockRejectedValue(new Error('lost'));
+      await expect(
+        f.session.actions.run('queue-priority-7', input, execute, f.session.controller.signal),
+      ).rejects.toThrow('lost');
+      const html = f.render(<ReviewPullPriorityControl number={7} />);
+      expect(html).toContain('>Priority</button>');
+      expect(html).toContain('We can’t tell if this saved.');
+      expect(html.match(/Try again/g)).toHaveLength(1);
+      expect(html).not.toMatch(/Retry Exact|Reload/);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(f.session.actions.get('queue-priority-7')?.input).toEqual(input);
     } finally {
       f.client.clear();
     }

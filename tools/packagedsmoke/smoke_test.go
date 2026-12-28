@@ -874,11 +874,19 @@ var shutdownReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2
 // logs each as an abandoned read, which is no fault.
 var abandonedRead = regexp.MustCompile(`(?m)^\{"event":"request_overloaded","method":"GET","route":"[^"\n]*","cause":"canceled","abandoned":true,"elapsed_ms":[0-9]+\}\n`)
 
+var openingReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO Browser opening report failure=([a-z_]+/[a-z_]+) count=[1-9][0-9]*\n`)
+
 // Timing records may name only a registered route template, never a request URL.
 var browserTimingReport = regexp.MustCompile(`(?m)^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} INFO Browser read timing route="(GET /api/v1/projects/\{project_id\}[^"\n]*)" reads=[1-9][0-9]* canceled=[0-9]+ slowest_ms=[0-9]+ slowest_db_admission_ms=[0-9]+\n`)
 
 // withoutShutdownReport drops only the daemon's ordinary diagnostic lines.
 func withoutShutdownReport(output []byte) []byte {
+	output = openingReport.ReplaceAllFunc(output, func(line []byte) []byte {
+		if core.ValidOpeningReport(string(openingReport.FindSubmatch(line)[1])) {
+			return nil
+		}
+		return line
+	})
 	output = browserTimingReport.ReplaceAllFunc(output, func(line []byte) []byte {
 		pattern := string(browserTimingReport.FindSubmatch(line)[1])
 		if _, ok := permissions.HTTP(pattern); !ok || strings.HasSuffix(pattern, "/stream") {
@@ -987,4 +995,20 @@ func seedAccess(t *testing.T, ctx context.Context, data, instance, admin, privat
 	}
 	t.Log("trusted setup: four authenticated handler calls, one synthetic repository lookup; no provider/network setup")
 	return project, worker, other, credential
+}
+
+func TestBrowserOpeningDiagnostics(t *testing.T) {
+	const line = "2026/12/28 03:00:00 INFO Browser opening report failure=session/invalid_response count=1\n"
+	if len(withoutShutdownReport([]byte(line))) != 0 {
+		t.Fatal("opening report rejected")
+	}
+	for _, bad := range []string{"private/invalid_response", "session/private", "session/invalid_response?secret", "session/invalid_response cookie=private", "session/invalid_response/extra", "session/invalid_response\n"} {
+		if core.ValidOpeningReport(bad) {
+			t.Fatal("unsafe code allowed", bad)
+		}
+		modified := strings.Replace(line, "session/invalid_response", bad, 1)
+		if len(withoutShutdownReport([]byte(modified))) == 0 {
+			t.Fatal("unsafe report allowed", bad)
+		}
+	}
 }

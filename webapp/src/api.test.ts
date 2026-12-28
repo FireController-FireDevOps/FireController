@@ -781,6 +781,15 @@ describe('read-only browser cookie session transport', () => {
     // Nothing is trusted when only the presentation is invalid.
     const broken = await run((url) => (url.endsWith('/presentation') ? json({}) : respond('instance_one')(url)));
     await expect(broken.result).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(broken.result).rejects.toMatchObject({ openingStep: 'presentation' });
+    await expect(other.result).rejects.toMatchObject({ openingStep: 'instance' });
+    for (const [suffix, openingStep] of [
+      ['/project_one', 'project'],
+      ['/browser-session', 'session'],
+    ] as const) {
+      const bad = await run((url) => (url.endsWith(suffix) ? json({}) : respond('instance_one')(url)));
+      await expect(bad.result).rejects.toMatchObject({ code: 'invalid_response', openingStep });
+    }
   });
 
   it('rejects malformed restored bindings before HTTP and instance mismatch before project reads', async () => {

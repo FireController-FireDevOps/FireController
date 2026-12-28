@@ -16,6 +16,7 @@ import {
   githubMergeableNow,
   reviewsOpenMergeHold,
   ReviewSchedulingBar,
+  ReviewPriorityStatus,
   ReviewPullScheduleBlock,
   useInCardSchedule,
   useReviewScheduling,
@@ -2017,6 +2018,7 @@ export function ReviewPullView() {
       <ReadState error={query.error} loading={query.isPending} empty={false}>
         {value && (
           <>
+            {!visitor && value.pull.state === 'open' && <ReviewPriorityStatus />}
             {currentPull && <ReviewProgressReadback progress={progress} />}
             <ul className="review-queue review-detail-overview" aria-label={`PR #${value.pull.number} overview`}>
               <ReviewQueueRow

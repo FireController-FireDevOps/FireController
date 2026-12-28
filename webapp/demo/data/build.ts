@@ -8,6 +8,7 @@ import type {
   JobStatus,
   NoteKind,
   NoteStatus,
+  Presentation,
   Project,
   ProjectMapEntry,
   ProjectPulls,
@@ -127,6 +128,7 @@ export type DemoPull = {
 export type DemoProject = {
   project: Project;
   tagline: string;
+  headings?: Presentation['headings'];
   description: string;
   workers: DemoWorker[];
   jobs: DemoJob[];

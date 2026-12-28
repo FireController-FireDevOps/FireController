@@ -43,6 +43,8 @@ When findings look related, or one comes from an earlier fix on the same PR, con
 
 ## Stack updates
 
+For a roll-up, follow [how to roll up stacked PRs](../firecontroller-use/SKILL.md#if-you-run-the-project).
+
 After a review fix, push only the PR you changed. Leave descendants on the recorded `parent_moved` hold rather than rebasing or pushing them after each fix. Restack the needed descendants once, as one batch, when the next PR is due for merge or its review requires the parent change. Each PR must pass required CI on its own new head before handoff. This avoids rerunning full CI across the stack after every fix.
 
 ## Tool notes
