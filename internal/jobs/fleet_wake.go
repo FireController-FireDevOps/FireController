@@ -105,6 +105,11 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 		}
 		// Apply visibility after the suffix limit, before parsing recipients
 		// and joining worker state. A quiet worker cannot extend the scan.
+		// Exact repeated attention tuples share every subsequent snapshot join
+		// and validation. Collapse them after the suffix is bounded, retaining
+		// their multiplicity and newest sequence for deterministic sampling.
+		// Non-string recipient/sender JSON values retain individual rows; do
+		// not equate distinct malformed numeric types through SQLite grouping.
 		rows, err := tx.QueryContext(ctx, `WITH suffix AS MATERIALIZED (
  SELECT sequence,event_type FROM events
  WHERE project_id=? ORDER BY sequence DESC LIMIT ?), visible AS MATERIALIZED (
@@ -112,8 +117,12 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  SELECT e.sequence,e.event_type,e.resource_id,e.created_at,e.revision,
  CASE WHEN typeof(e.payload_json)='text' AND octet_length(e.payload_json)<=4096*octet_length('a') THEN json_extract(e.payload_json,'$.recipient_worker_id') ELSE NULL END AS recipient,
  CASE WHEN typeof(e.payload_json)='text' AND octet_length(e.payload_json)<=4096*octet_length('a') THEN json_extract(e.payload_json,'$.sender_worker_id') ELSE NULL END AS sender
- FROM visible v JOIN events e ON e.sequence=v.sequence)
- SELECT e.event_type,e.resource_id,e.created_at,
+ FROM visible v JOIN events e ON e.sequence=v.sequence),
+ grouped_attention AS MATERIALIZED (
+ SELECT max(sequence) AS sequence,event_type,resource_id,created_at,revision,recipient,sender,count(*) AS occurrences
+ FROM attention GROUP BY event_type,resource_id,created_at,revision,recipient,sender,
+ CASE WHEN typeof(recipient)='text' AND (sender IS NULL OR typeof(sender)='text') THEN 0 ELSE sequence END)
+ SELECT e.event_type,e.resource_id,e.created_at,e.occurrences,
  coalesce(e.recipient,''),coalesce(sw.id,''),
  coalesce(w.name,''),coalesce(l.kind,''),coalesce(l.host,''),coalesce(l.target,''),coalesce(p.paused,0),r.worker_id IS NOT NULL,
  EXISTS(SELECT 1 FROM jobs active WHERE active.project_id=w.project_id AND active.worker_id=w.id AND active.status='active'),
@@ -121,7 +130,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
  coalesce(j.status,''),coalesce(j.worker_id,''),
  coalesce(m.origin_kind,''),coalesce(a.kind,''),coalesce(a.operation_id,''),coalesce(a.evidence_id,''),coalesce(a.pull_number,0),coalesce(cf.kind,''),coalesce(cf.branch,''),coalesce(cf.pull_number,0),
  (e.event_type<>'message.sent' OR e.revision>1 OR NOT EXISTS(SELECT 1 FROM inbox_branch_notices c WHERE c.project_id=? AND c.message_id=e.resource_id AND (c.quiet=1 OR c.inactive=1)))
- FROM attention e
+ FROM grouped_attention e
  LEFT JOIN workers w ON w.project_id=? AND w.id=e.recipient
  LEFT JOIN workers sw ON sw.project_id=w.project_id AND sw.id=e.sender
  LEFT JOIN worker_wake_locations l ON l.project_id=w.project_id AND l.worker_id=w.id
@@ -142,14 +151,15 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			var item fleetWakeItem
 			var jobStatus, jobWorker, noticeKind, operation, evidence string
 			var pull, branchPull int
+			var occurrences int64
 			var branchKind, branch string
 			var audible, activeAssigned, pendingInbox bool
-			if err := rows.Scan(&item.Cause, &item.SampleResourceID, &item.FirstAt, &item.WorkerID, &item.SourceWorkerID, &item.WorkerName, &item.Kind, &item.Host, &item.Target, &item.Paused, &item.Retired, &activeAssigned, &pendingInbox, &jobStatus, &jobWorker, &item.Source, &noticeKind, &operation, &evidence, &pull, &branchKind, &branch, &branchPull, &audible); err != nil {
+			if err := rows.Scan(&item.Cause, &item.SampleResourceID, &item.FirstAt, &occurrences, &item.WorkerID, &item.SourceWorkerID, &item.WorkerName, &item.Kind, &item.Host, &item.Target, &item.Paused, &item.Retired, &activeAssigned, &pendingInbox, &jobStatus, &jobWorker, &item.Source, &noticeKind, &operation, &evidence, &pull, &branchKind, &branch, &branchPull, &audible); err != nil {
 				rows.Close()
 				return err
 			}
 			if !manager {
-				result.EventsScanned++
+				result.EventsScanned += int(occurrences)
 			}
 			at, err := time.Parse(time.RFC3339Nano, item.FirstAt)
 			if err != nil {
@@ -215,7 +225,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 			}
 			key := groupKey{item.WorkerID, item.Cause, item.Source, item.SourceWorkerID, item.RelatedKind, item.RelatedID}
 			if group := groups[key]; group != nil {
-				group.Count++
+				group.Count += occurrences
 				first, _ := time.Parse(time.RFC3339Nano, group.FirstAt)
 				last, _ := time.Parse(time.RFC3339Nano, group.LastAt)
 				if at.Before(first) {
@@ -225,7 +235,7 @@ func readFleetWakeReport(ctx context.Context, store *core.Store, scope core.Scop
 					group.LastAt = item.FirstAt
 				}
 			} else {
-				item.Count = 1
+				item.Count = occurrences
 				item.LastAt = item.FirstAt
 				groups[key] = &item
 			}
