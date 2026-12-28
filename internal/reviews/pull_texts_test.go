@@ -41,12 +41,15 @@ func pullSummaries(t *testing.T, f *apiFixture, shared bool) map[string][2]strin
 
 func undoPullTexts(t *testing.T, f *apiFixture) {
 	t.Helper()
-	script, err := os.ReadFile("testdata/undo_pull_texts.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.DB().ExecContext(t.Context(), string(script)); err != nil {
-		t.Fatal(err)
+	// Recreate v14 from today's schema in reverse migration order.
+	for _, name := range []string{"undo_finding_severity.sql", "undo_pull_texts.sql"} {
+		script, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.DB().ExecContext(t.Context(), string(script)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }
 
