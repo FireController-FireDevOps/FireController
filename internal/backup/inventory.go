@@ -164,16 +164,16 @@ func checkBundleFiles(ctx context.Context, root string, expected map[string]bool
 			directory.Close()
 			return unavailable()
 		}
-		if checkContext(ctx) != nil {
+		if stop := checkContext(ctx); stop != nil {
 			directory.Close()
-			return unavailable()
+			return stop
 		}
 	}
 	directory.Close()
 	found := map[string]bool{}
 	for _, entry := range entries {
-		if checkContext(ctx) != nil {
-			return unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return stop
 		}
 		name := entry.Name()
 		if name == "review-captures" || name == "hosted-review-captures" || name == "cli-exhaustion-captures" {
@@ -194,13 +194,13 @@ func checkBundleFiles(ctx context.Context, root string, expected map[string]bool
 				}
 				for _, child := range batch {
 					count++
-					if checkContext(ctx) != nil {
-						f.Close()
-						return unavailable()
-					}
 					if count > maxArtifacts {
 						f.Close()
 						return invalid()
+					}
+					if stop := checkContext(ctx); stop != nil {
+						f.Close()
+						return stop
 					}
 					relative := name + "/" + child.Name()
 					if !expected[relative] {
@@ -2674,8 +2674,10 @@ WHERE NOT COALESCE(`+reviewexec.CLICaptureReleaseValidSQL+`,0))`).Scan(&bad); er
 }
 
 func retainedReviewInventoryError(ctx context.Context, err error) error {
-	if checkContext(ctx) != nil {
-		return unavailable()
+	// A concurrent stop does not explain a failed read. Keep only
+	// positively observed interruption provenance.
+	if stopped := observedReadInterruption(ctx, err); stopped != nil {
+		return stopped
 	}
 	var sqliteError interface{ Code() int }
 	if errors.As(err, &sqliteError) && sqliteError.Code()&255 == sqlite3.SQLITE_FULL {
@@ -2685,7 +2687,6 @@ func retainedReviewInventoryError(ctx context.Context, err error) error {
 		}
 	}
 	if inbox.IsSnapshotReadUnavailable(err) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, sql.ErrTxDone) || errors.Is(err, driver.ErrBadConn) {
 		return unavailable()
 	}
@@ -2693,12 +2694,12 @@ func retainedReviewInventoryError(ctx context.Context, err error) error {
 }
 
 func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
-	if ctx.Err() != nil {
-		return unavailable()
+	if stop := checkContext(ctx); stop != nil {
+		return stop
 	}
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,CASE WHEN length(CAST(body_json AS BLOB))<=2105344 THEN body_json ELSE NULL END,fingerprint FROM review_execution_evidence`)
 	if err != nil {
-		return invalid()
+		return validationReadError(ctx, err)
 	}
 	defer rows.Close()
 	count := 0
@@ -2707,12 +2708,15 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 		if count > maxArtifacts {
 			return invalid()
 		}
-		if checkContext(ctx) != nil {
-			return unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return stop
 		}
 		var id, project, attempt, operation, fingerprint string
 		var body sql.NullString
-		if rows.Scan(&id, &project, &attempt, &operation, &body, &fingerprint) != nil || !body.Valid {
+		if err := rows.Scan(&id, &project, &attempt, &operation, &body, &fingerprint); err != nil {
+			return validationReadError(ctx, err)
+		}
+		if !body.Valid {
 			return invalid()
 		}
 		var evidence reviewexec.ReviewEvidence
@@ -2745,8 +2749,8 @@ func validateEvidenceReferences(ctx context.Context, db sqlReader, refs map[stri
 			return err
 		}
 	}
-	if rows.Err() != nil {
-		return invalid()
+	if err := rows.Err(); err != nil {
+		return validationReadError(ctx, err)
 	}
 	return nil
 }
@@ -2803,12 +2807,12 @@ func validateCLIEvidenceRecoveryReferences(ctx context.Context, db sqlReader) er
 }
 
 func validateObservationReferences(ctx context.Context, db sqlReader, refs map[string]Artifact, released captureReleases) error {
-	if ctx.Err() != nil {
-		return unavailable()
+	if stop := checkContext(ctx); stop != nil {
+		return stop
 	}
 	rows, err := db.QueryContext(ctx, `SELECT id,project_id,attempt_id,operation_id,position,capture_sha256,capture_bytes,CASE WHEN length(CAST(body_json AS BLOB))<=24576 THEN body_json ELSE NULL END FROM review_hosted_observations`)
 	if err != nil {
-		return invalid()
+		return validationReadError(ctx, err)
 	}
 	defer rows.Close()
 	count := 0
@@ -2817,13 +2821,16 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 		if count > maxArtifacts {
 			return invalid()
 		}
-		if checkContext(ctx) != nil {
-			return unavailable()
+		if stop := checkContext(ctx); stop != nil {
+			return stop
 		}
 		var id, project, attempt, operation, hash string
 		var position, size int64
 		var body sql.NullString
-		if rows.Scan(&id, &project, &attempt, &operation, &position, &hash, &size, &body) != nil || !body.Valid {
+		if err := rows.Scan(&id, &project, &attempt, &operation, &position, &hash, &size, &body); err != nil {
+			return validationReadError(ctx, err)
+		}
+		if !body.Valid {
 			return invalid()
 		}
 		var observation reviewexec.HostedObservation
@@ -2840,8 +2847,8 @@ func validateObservationReferences(ctx context.Context, db sqlReader, refs map[s
 			return err
 		}
 	}
-	if rows.Err() != nil {
-		return invalid()
+	if err := rows.Err(); err != nil {
+		return validationReadError(ctx, err)
 	}
 	return nil
 }
