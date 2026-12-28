@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -41,8 +40,9 @@ type selfUpdate struct {
 	managed      bool
 	executable   string
 	revision     string
-	started      os.FileInfo
-	attempted    *os.File // pins a failed executable inode against reuse
+	running      os.FileInfo // authoritative process image, never inferred from path
+	started      os.FileInfo // observation used only to detect replacement
+	attempted    *os.File    // pins a failed executable inode against reuse
 	retryAt      time.Time
 	execute      func(string, []string, []string) error
 	confirm      func(context.Context, string, string) error
@@ -59,7 +59,7 @@ func newSelfUpdate() *selfUpdate {
 	}
 	u.confirm = u.installation.ConfirmHelper
 	if err == nil && u.managed {
-		u.started, err = runningHelperFile(u.executable, u.revision)
+		u.running, u.started, err = helperFileIdentity(clientupdate.RunningHelperIdentity, func() (os.FileInfo, error) { return installedHelperBaseline(u.executable, u.revision) })
 	}
 	if err != nil {
 		log.Printf("client update: off for this helper: %v", err)
@@ -68,15 +68,17 @@ func newSelfUpdate() *selfUpdate {
 	return u
 }
 
-// runningHelperFile identifies the running image, not whatever file the
-// installer may already have renamed onto its pathname during startup.
-func runningHelperFile(path, revision string) (os.FileInfo, error) {
-	if runtime.GOOS == "linux" {
-		if actual, err := os.Stat("/proc/self/exe"); err == nil {
-			return actual, nil
-		}
+// A revision-matched installed inode can avoid repeatedly execing the same
+// pathname when the platform cannot prove the running file. It must never be
+// passed as running identity or used to earn a startup trial receipt.
+func helperFileIdentity(identify, observe func() (os.FileInfo, error)) (running, observed os.FileInfo, err error) {
+	running, identityErr := identify()
+	if identityErr == nil && running != nil {
+		return running, running, nil
 	}
-	return installedHelperBaseline(path, revision)
+	log.Printf("client update: automatic wake-helper trial unavailable: %v", identityErr)
+	observed, err = observe()
+	return nil, observed, err
 }
 
 // macOS (or Linux without procfs) has no portable running-image file handle.
@@ -119,7 +121,7 @@ func (u *selfUpdate) startTrial(ctx context.Context, key string, begin func(cont
 	if !u.managed {
 		return nil
 	}
-	restored, trialID, err := begin(ctx, u.revision, key, u.started)
+	restored, trialID, err := begin(ctx, u.revision, key, u.running)
 	u.trialID = trialID
 	if err != nil {
 		log.Printf("client update: %v", err)
@@ -150,7 +152,7 @@ func (u *selfUpdate) run(ctx context.Context) {
 			return
 		case <-time.After(u.look):
 		}
-		if !confirmed && time.Now().After(settled) && reached.Load() {
+		if !confirmed && u.trialID != "" && time.Now().After(settled) && reached.Load() {
 			if err := u.confirm(ctx, u.revision, u.trialID); err != nil {
 				log.Printf("client update: %v", err)
 			} else {
