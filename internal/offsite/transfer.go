@@ -641,7 +641,10 @@ func pushPrepared(ctx context.Context, c Config, t transport, shared *batchPrepa
 			resume := context.Cause(ctx) == context.Canceled
 			shared.started()
 			if resume {
-				ctx, cancel = context.WithTimeout(parent, remaining)
+				resumed, stop := context.WithTimeout(parent, remaining)
+				// Transfer cancellation ownership to the existing defer,
+				// which runs after settlement and session cleanup.
+				ctx, cancel = resumed, stop
 			}
 		} else {
 			shared.started()

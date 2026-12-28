@@ -339,7 +339,7 @@ func (m *Manager) retainedByteBudgetReached(ctx context.Context) (bool, error) {
 func (m *Manager) retainedByteBudgetForDestinations(ctx context.Context, destinations string) (bool, error) {
 	rows, err := m.store.DB().QueryContext(ctx, `SELECT id FROM managed_backup_bundles WHERE destination IN (SELECT value FROM json_each(?)) AND source_instance_id=? AND state='retained' ORDER BY sequence DESC`, destinations, m.store.InstanceID())
 	if err != nil {
-		return false, unavailable()
+		return false, retentionReadError(ctx, err)
 	}
 	defer rows.Close()
 	remaining := m.retainedByteBudget()
@@ -347,8 +347,14 @@ func (m *Manager) retainedByteBudgetForDestinations(ctx context.Context, destina
 	var rootBefore os.FileInfo
 	for rows.Next() {
 		var id string
-		if rows.Scan(&id) != nil || !backupID.MatchString(id) {
+		if err := rows.Scan(&id); err != nil {
+			return false, validationReadError(ctx, err)
+		}
+		if !backupID.MatchString(id) {
 			return false, invalid()
+		}
+		if ctx.Err() != nil {
+			return false, retentionContextError(ctx)
 		}
 		if rootBefore == nil {
 			info, err := os.Lstat(m.config.Destination)
@@ -360,7 +366,7 @@ func (m *Manager) retainedByteBudgetForDestinations(ctx context.Context, destina
 		path := filepath.Join(m.config.Destination, id)
 		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
 			if ctx.Err() != nil {
-				return false, unavailable()
+				return false, retentionContextError(ctx)
 			}
 			absent = append(absent, id)
 			continue
@@ -369,28 +375,40 @@ func (m *Manager) retainedByteBudgetForDestinations(ctx context.Context, destina
 		if err != nil {
 			return false, err
 		}
+		if ctx.Err() != nil {
+			return false, retentionContextError(ctx)
+		}
 		if size >= remaining {
 			return true, nil
 		}
 		remaining -= size
 	}
-	if rows.Err() != nil {
-		return false, unavailable()
+	if err := rows.Err(); err != nil {
+		return false, retentionReadError(ctx, err)
 	}
 	if err := rows.Close(); err != nil {
-		return false, unavailable()
+		return false, retentionReadError(ctx, err)
+	}
+	if ctx.Err() != nil {
+		return false, retentionContextError(ctx)
 	}
 	if len(absent) > 0 {
 		witness, err := m.managedDestinationWitness(ctx, absent[0], destinations)
-		if err != nil || !os.SameFile(rootBefore, witness) {
+		if err != nil {
+			return false, retentionReadError(ctx, err)
+		}
+		if !os.SameFile(rootBefore, witness) {
 			return false, unavailable()
 		}
 		// Sibling verification can outlast a copy being returned. An
 		// unknown or changed path must not be counted as zero.
 		for _, id := range absent {
 			_, err := os.Lstat(filepath.Join(m.config.Destination, id))
-			if !errors.Is(err, os.ErrNotExist) || ctx.Err() != nil {
+			if !errors.Is(err, os.ErrNotExist) {
 				return false, unavailable()
+			}
+			if ctx.Err() != nil {
+				return false, retentionContextError(ctx)
 			}
 		}
 	}
@@ -399,6 +417,9 @@ func (m *Manager) retainedByteBudgetForDestinations(ctx context.Context, destina
 		if err != nil || !os.SameFile(rootBefore, after) {
 			return false, unavailable()
 		}
+	}
+	if ctx.Err() != nil {
+		return false, retentionContextError(ctx)
 	}
 	return false, nil
 }

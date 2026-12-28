@@ -6,9 +6,19 @@ import (
 	"encoding/json"
 	"log"
 	"log/slog"
+	"os"
 	"testing"
 	"time"
 )
+
+// The initial Go slog handler forwards through the mutable standard logger.
+// Give all package tests a stable independent default before any diagnostic
+// can be accepted; a delayed delivery holding that logger cannot follow
+// a later test's standard-logger bridge into its capture.
+func TestMain(m *testing.M) {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	os.Exit(m.Run())
+}
 
 func TestRetentionDiagnosticsCancelledAdmissionIsBounded(t *testing.T) {
 	sink := queuedDiagnosticLog(t)
@@ -66,6 +76,19 @@ func queuedDiagnosticLog(t *testing.T) diagnosticLog {
 		<-done
 	})
 	return d
+}
+
+func TestQueuedDiagnosticLogIgnoresPriorDefault(t *testing.T) {
+	prior := slog.Default()
+	sink := queuedDiagnosticLog(t)
+	// Reproduce a delivery accepted before the capture installed its own
+	// emitter, without draining or synchronizing the real production queue.
+	prior.Info("synthetic earlier diagnostic")
+	emitManagedBackupDiagnostic(t.Context(), slog.LevelInfo, "synthetic captured diagnostic")
+	var got map[string]any
+	if err := json.Unmarshal(sink.read(t), &got); err != nil || got["msg"] != "synthetic captured diagnostic" {
+		t.Fatal(got, err)
+	}
 }
 
 func TestQueuedDiagnosticLogRestoresStandardLogger(t *testing.T) {
