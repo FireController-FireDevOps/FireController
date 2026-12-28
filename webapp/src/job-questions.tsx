@@ -1,6 +1,5 @@
 import { useBrowserDraft } from './browser-drafts';
-import { CodexWaitText } from './codex-usage';
-import { CodexWait } from './computers';
+import { CodexWait, CodexWaitText } from './codex-wait';
 import { records } from './project-reads';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';

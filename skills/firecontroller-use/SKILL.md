@@ -37,6 +37,10 @@ To find past work, a decision or a finding by its words, use `search all WORDS` 
 
 Use `jobs status JOB_ID` / `job_status_read` for a routine compact progress check. Previews are not complete instructions: read relevant full notes/messages and follow needed pages. Continue job-note pages with `notes list --job JOB_ID --cursor CURSOR` or `note_list(job_id,cursor)`. The current job must contain today's obligations; historical revisions are evidence, not a required instruction lookup.
 
+## Choosing a worker
+
+Before `worker_spawn`, choose a model and effort that suit the difficulty of the job. Read `health_computers_list` for the target host. Check each account’s percentage left, the age of the reading (`sampled`) and the reset times. Between equally suitable accounts, prefer more remaining usage or an earlier reset. The coordinator decides. Expected resets are estimates and never prove capacity. [Setting reset times](../../docs/computer-health.md#expected-resets).
+
 ## Keep one useful working record
 
 A job is for work that would hurt if it were forgotten or dropped halfway, including anything you promise to do later. If you can finish it now, just do it, and make it a job the moment you can't. Inspection-only reads, such as checking an inbox, an assignment or job status, do not require creating or taking a job. If you lack permission to change a job, skip that job change, report the missing access, and carry on with work you're allowed to do. When a handoff names a job id, keep its state current. End reports and replies to other workers about that handoff with `Job <id>: <state>`. Omit that line in replies to the user.

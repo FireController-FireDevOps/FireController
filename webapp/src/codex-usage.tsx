@@ -1,38 +1,30 @@
-import { type ReactNode, useState } from 'react';
-import type { Computer, UsageWindow } from './generated/api-types';
-import { exactTime, RelativeTime, UpcomingTime, useMinuteRefresh } from './relative-time';
+import { ResetTime } from './codex-wait';
+import type { ReactNode } from 'react';
+import type { Computer, ExpectedResets, UsageWindow } from './generated/api-types';
+import { RelativeTime, useMinuteRefresh } from './relative-time';
 
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 const windowName = (minutes: number) =>
   minutes === 10080 ? 'Weekly' : minutes === 300 ? '5-hour' : minutes ? minutes + ' min' : 'Usage';
 
-/** Hover for the local clock time, or tap on a phone. */
-function ResetTime({ seconds }: { seconds: number }) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <>
-      <button
-        type="button"
-        className="text-button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
-      >
-        <UpcomingTime value={iso(seconds)} />
-      </button>
-      {expanded && <span> ({exactTime(seconds * 1000)})</span>}
-    </>
-  );
+function expectations(resets?: ExpectedResets) {
+  const now = Date.now() / 1000;
+  return [{ label: 'Weekly', at: resets?.weekly ?? 0 }, ...(resets?.extra ?? []).map((at) => ({ label: 'Extra', at }))]
+    .filter(({ at }) => at > now)
+    .sort((a, b) => a.at - b.at);
 }
 
 function UsageReading({
   provider,
   sampled,
+  expected,
   windows,
   old,
   children,
 }: {
   provider: string;
-  sampled: number;
+  sampled?: number;
+  expected: ReturnType<typeof expectations>;
   windows: UsageWindow[];
   old: boolean;
   children?: ReactNode;
@@ -41,9 +33,11 @@ function UsageReading({
     <section className="computer-line usage-reading" aria-label={provider + ' usage'}>
       <div className="usage-heading">
         <strong>{provider}</strong>
-        <span>
-          {old ? 'Last reading' : 'Checked'} <RelativeTime value={iso(sampled)} />
-        </span>
+        {sampled && (
+          <span>
+            {old ? 'Last reading' : 'Checked'} <RelativeTime value={iso(sampled)} />
+          </span>
+        )}
       </div>
       {[...windows]
         .sort((a, b) => a.left - b.left)
@@ -59,6 +53,14 @@ function UsageReading({
             ) : null}
           </div>
         ))}
+      {expected.map(({ label, at }) => (
+        <div key={label + at} className="usage-window">
+          <span>{label} reset</span>
+          <span>
+            Expected <ResetTime seconds={at} />
+          </span>
+        </div>
+      ))}
       {children}
     </section>
   );
@@ -66,12 +68,12 @@ function UsageReading({
 
 export function ClaudeReading({ computer }: { computer: Computer }) {
   const usage = computer.claude;
-  useMinuteRefresh(!!usage);
-  if (!usage) return null;
+  const expected = expectations(computer.claude_expected);
+  useMinuteRefresh(!!usage || !!expected.length);
   const now = Date.now() / 1000;
-  const windows = usage.windows.filter((window) => window.reset > now);
-  if (!windows.length) return null;
-  return <UsageReading provider="Claude" sampled={usage.sampled} windows={windows} old />;
+  const windows = usage?.windows.filter((window) => window.reset > now) ?? [];
+  if (!windows.length && !expected.length) return null;
+  return <UsageReading provider="Claude" sampled={usage?.sampled} windows={windows} expected={expected} old />;
 }
 
 export function CodexReading({ computer }: { computer: Computer }) {
@@ -83,28 +85,18 @@ export function CodexReading({ computer }: { computer: Computer }) {
   const held = !old && usage.held && (computer.hold_until ?? 0) > current;
   const credits = usage.unlimited ? 'Unlimited' : (usage.balance ?? (usage.has_credits ? 'Available' : 'Unknown'));
   return (
-    <UsageReading provider="Codex" sampled={usage.sampled} windows={usage.windows} old={old}>
+    <UsageReading
+      provider="Codex"
+      expected={expectations(computer.codex_expected)}
+      sampled={usage.sampled}
+      windows={usage.windows}
+      old={old}
+    >
       <div className="usage-heading">
         {held && <strong>Out of usage</strong>}
         {!old && usage.reached && !usage.held && <strong>Limit reached. Wakes use credits.</strong>}
         <span>Credits {credits}</span>
       </div>
     </UsageReading>
-  );
-}
-
-export function CodexWaitText({ until, expected }: { until?: number; expected?: number }) {
-  useMinuteRefresh(!!until);
-  if (!until || until <= Date.now() / 1000) return null;
-  return (
-    <p className="notice" role="status">
-      <strong>Codex is out of usage.</strong>{' '}
-      {expected ? (
-        <>
-          Expected back <ResetTime seconds={expected} />.{' '}
-        </>
-      ) : null}
-      Your message waits in the inbox. The worker will wake when usage returns.
-    </p>
   );
 }

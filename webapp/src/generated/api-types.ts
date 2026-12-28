@@ -1366,6 +1366,11 @@ export interface ClaudeWindow {
   reset: number;
 }
 
+export interface ExpectedResets {
+  weekly?: number;
+  extra?: number[];
+}
+
 export interface ClaudeUsage {
   sampled: number;
   windows: ClaudeWindow[];
@@ -1416,6 +1421,8 @@ export interface ComputerEvent {
 }
 
 export interface Computer {
+  claude_expected?: ExpectedResets;
+  codex_expected?: ExpectedResets;
   claude?: ClaudeUsage;
   codex?: CodexUsage;
   hold_until?: number;
@@ -1806,7 +1813,7 @@ export const apiShapes = {
   ClaudeUsage: { sampled: 'i', windows: '[]@ClaudeWindow' },
   ClaudeWindow: { minutes: 'i', left: 'n', reset: 'i' },
   CodexUsage: { sampled: 'i', windows: '[]@UsageWindow', balance: '?s', has_credits: 'b', unlimited: 'b', reached: 'b', held: 'b', expected: '?i' },
-  Computer: { claude: '?@ClaudeUsage', codex: '?@CodexUsage', hold_until: '?i', waiting_workers: '?[]s', host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
+  Computer: { claude_expected: '?@ExpectedResets', codex_expected: '?@ExpectedResets', claude: '?@ClaudeUsage', codex: '?@CodexUsage', hold_until: '?i', waiting_workers: '?[]s', host: 's', name: 's', state: 's', since: 's', seen_at: 's', steps_on: 'b', reading: '@ComputerReading', events: '[]@ComputerEvent' },
   ComputerEvent: { at: 's', state: 's', saw: 's', did: 's' },
   ComputerGroup: { name: 's', memory_mb: 'i', limit_mb: 'i', stall_percent: 'n', limit_hits: 'i' },
   ComputerReading: { name: 's', memory_total_mb: 'i', memory_free_mb: 'i', stall_percent: '?n', disk_total_mb: 'i', disk_free_mb: 'i', users: '[]@ComputerUser', groups: '[]@ComputerGroup' },
@@ -1820,6 +1827,7 @@ export const apiShapes = {
   DeliveryProgress: { summary: 's', next: 's', blocker: 's', summary_truncated: 'b', next_truncated: 'b', blocker_truncated: 'b' },
   DeliverySnapshot: { workers: '@DeliveryPage<DeliveryWorker>', jobs: '@DeliveryPage<DeliveryJob>' },
   DeliveryWorker: { id: 's', project_id: 's', name: 's', primary_job_id: 's', paused: 'b', pause_reason: 's', pause_reason_truncated: 'b' },
+  ExpectedResets: { weekly: '?i', extra: '?[]i' },
   HostedLaneHold: { pull_number: 'i', attempt: '@ReviewAttemptSummary', confirmed: '?b' },
   InboxItem: { kind: 's', question_state: '?s', close_reason: '?s', historical_import: '?b', origin_kind: '?s', id: 's', conversation_id: 's', sender_worker_id: 's', recipient_worker_id: 's', preview: 's', preview_truncated: 'b', seen: 'b', acknowledged: 'b', created_at: 's', attention: '?@InboxItemAttention', forwarded_on_retirement: '?@RetirementForward' },
   InboxItemAttention: { kind: 's', pull_number: '?i', lane: '?s', operation_id: '?s', evidence_id: '?s', inactive: '?b' },
@@ -2004,6 +2012,7 @@ export interface ApiShapeTypes {
   DeliveryProgress: DeliveryProgress;
   DeliverySnapshot: DeliverySnapshot;
   DeliveryWorker: DeliveryWorker;
+  ExpectedResets: ExpectedResets;
   HostedLaneHold: HostedLaneHold;
   InboxItem: InboxItem;
   InboxItemAttention: InboxItemAttention;

@@ -107,3 +107,22 @@ Only add the `statusLine` key with the computer owner’s agreement. Leave all o
 The reader prints nothing. If the command is missing, fails or receives no limits, the custom status line remains blank and the session can continue. A failed read leaves the previous observation to age and expire. To disable this source, remove just the added key. The helper can keep reporting any unexpired reading.
 
 The private file `~/.local/state/fc-wake/claude-usage.json` holds the latest reading and up to 128 local session hashes with cumulative API time. The reader checks for an increase in that time so a redraw of an idle session cannot refresh the reading. Neither the session markers nor the original input go to FireController. The computer’s normal report carries only the observation time, window lengths, percentages left and resets.
+
+## Expected resets
+
+Open **Usage** in the private Workers list or look at Health to compare the accounts on each computer. Before starting a worker, agents use `health_computers_list` or `fctl health computers`. Check the reading’s age. The provider’s percentages and reset times stay in `codex` and `claude`. Estimates are separate, under `codex_expected` and `claude_expected`, with a `weekly` time and an `extra` list in Unix seconds. Estimates never change a percentage, start work or lift a hold.
+
+After Claude’s weekly time passes without a newer weekly reading, the helper shows one more week as expected. It stops projecting if the observed weekly times shift. Codex’s weekly times have moved, so the helper never projects them. A manual weekly time is a fallback only when the provider does not give a current weekly time. The next provider time replaces it.
+
+On the Linux or WSL computer, use the installed helper or ask an agent on that computer to do it. Replace these example dates with future times and explicit offsets.
+
+```sh
+helper="$HOME/.local/lib/firecontroller/current/bin/fc-wake"
+"$helper" -usage-reset claude extra 2027-01-04T09:00:00+13:00 3
+"$helper" -usage-reset codex weekly 2027-01-05T18:00:00+13:00
+"$helper" -usage-reset claude extra clear
+```
+
+The optional number is the total number of days, starting with the date given. A single extra needs no count. Up to 31 upcoming times are kept, repeating at the same local time on the computer. Each disappears when it passes or a new weekly reading shows an early refill. Use `clear` in place of a date to clear that kind. For a weekly fallback choose a time within the next seven days.
+
+Settings stay in private files in `~/.local/state/fc-wake` and apply across projects. Codex uses the account of the last saved reading, which must be less than 20 minutes old. After switching accounts wait for that login’s reading before editing. Claude uses this computer’s single default login. Only the upcoming times travel with the computer report. No restart, new chat or web search is needed.

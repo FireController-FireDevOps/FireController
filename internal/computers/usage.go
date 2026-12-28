@@ -69,6 +69,7 @@ func (r *Record) applyUsage(now time.Time, report Report) {
 	u := report.Codex
 	if report.Stopping || u == nil || u.Sampled > now.Unix()+60 || u.Sampled <= now.Unix()-86400 {
 		r.Codex = nil
+		r.CodexResets = nil
 		return
 	}
 	if n := len(r.History); n > 0 && r.History[n-1].Sampled > u.Sampled {
@@ -79,6 +80,7 @@ func (r *Record) applyUsage(now time.Time, report Report) {
 	}
 	r.Session = report.Session
 	r.Codex = u
+	r.CodexResets = report.CodexResets.Upcoming(now.Unix())
 	r.History = slices.DeleteFunc(r.History, func(prev CodexUsage) bool {
 		return prev.Sampled <= now.Unix()-86400 || prev.Sampled/900 == u.Sampled/900
 	})

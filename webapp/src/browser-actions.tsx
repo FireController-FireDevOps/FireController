@@ -1,6 +1,6 @@
 import { SaveFailure } from './recovery-notice';
 import { type DraftOwner, draftConfirmation, readDraft, saveDraft, useBrowserDraft } from './browser-drafts';
-import { CodexWait } from './computers';
+import { CodexWait } from './codex-wait';
 import { useCallback, useEffectEvent, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';

@@ -32,7 +32,20 @@ import (
 )
 
 func main() {
-	home, _ := os.UserHomeDir()
+	home, homeErr := os.UserHomeDir()
+	if len(os.Args) > 1 && os.Args[1] == "-usage-reset" {
+		err := homeErr
+		if err == nil {
+			err = editResets(home, os.Args[2:], time.Now())
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("Saved expected resets on this computer.")
+		return
+	}
+
 	// A status line invocation must never start the helper or read its profiles.
 	if len(os.Args) > 1 && os.Args[1] == "-claude-statusline" {
 		if len(os.Args) == 2 && home != "" {

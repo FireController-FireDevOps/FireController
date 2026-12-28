@@ -401,7 +401,7 @@ func ownerManagementDefinitions() []definition {
 	spawnEffort := text(32)
 	spawnEffort["minLength"] = 1
 	spawnEffort["description"] = "Required: the reasoning effort for the new chat, passed to the runtime exactly as given. There is no default. Send not_applicable only for a model without effort levels."
-	add("worker_spawn", "Project writer: create a worker, set its role, assign an active job and queue its first Codex or Claude Code chat in the project checkout configured on the host. Always name the model and effort. Supply job_id with expected_revision, or title with brief. Replay the exact request and key for the latest launch state, chat ID and the started_model and started_effort the runtime reported.", map[string]any{
+	add("worker_spawn", "Project writer: create a worker, set its role, assign an active job and queue its first Codex or Claude Code chat in the project checkout configured on the host. Choose by task difficulty first. Compare remaining usage, age and reset times on the host with health_computers_list. Always name the model and effort. Supply job_id with expected_revision, or title with brief. Replay the exact request and key for the latest launch state, chat ID and the started_model and started_effort the runtime reported.", map[string]any{
 		"idempotency_key": key, "name": text(200), "role_brief": text(workerspawn.MaxRoleBrief),
 		"job_id": text(128), "expected_revision": integer(1, math.MaxInt64-1), "title": text(240), "brief": text(workerspawn.MaxJobBrief),
 		"host": text(253), "kind": strEnum("codex", "claude"), "model": spawnModel, "effort": spawnEffort,

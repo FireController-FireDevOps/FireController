@@ -71,6 +71,8 @@ type Answer struct {
 
 // Report is what the helper sends. Stopping is its goodbye.
 type Report struct {
+	ClaudeResets *ExpectedResets `json:"claude_expected,omitempty"`
+	CodexResets  *ExpectedResets `json:"codex_expected,omitempty"`
 	// "*" accepts all routines. "?" asks for the current routine. Echo only a routine
 	// that this helper wakes with a stored prompt.
 	UsageRoutine string       `json:"usage_routine,omitempty"`
@@ -109,18 +111,20 @@ type Event struct {
 
 // Computer is what the page and agents see.
 type Computer struct {
-	Claude         *ClaudeUsage `json:"claude,omitempty"`
-	Codex          *CodexUsage  `json:"codex,omitempty"`
-	HoldUntil      int64        `json:"hold_until,omitempty"`
-	WaitingWorkers []string     `json:"waiting_workers,omitempty"`
-	Host           string       `json:"host"`
-	Name           string       `json:"name"`
-	State          string       `json:"state"`
-	Since          string       `json:"since"`
-	SeenAt         string       `json:"seen_at"`
-	StepsOn        bool         `json:"steps_on"`
-	Reading        Reading      `json:"reading"`
-	Events         []Event      `json:"events"`
+	ClaudeResets   *ExpectedResets `json:"claude_expected,omitempty"`
+	CodexResets    *ExpectedResets `json:"codex_expected,omitempty"`
+	Claude         *ClaudeUsage    `json:"claude,omitempty"`
+	Codex          *CodexUsage     `json:"codex,omitempty"`
+	HoldUntil      int64           `json:"hold_until,omitempty"`
+	WaitingWorkers []string        `json:"waiting_workers,omitempty"`
+	Host           string          `json:"host"`
+	Name           string          `json:"name"`
+	State          string          `json:"state"`
+	Since          string          `json:"since"`
+	SeenAt         string          `json:"seen_at"`
+	StepsOn        bool            `json:"steps_on"`
+	Reading        Reading         `json:"reading"`
+	Events         []Event         `json:"events"`
 }
 
 type List struct {
@@ -173,6 +177,9 @@ func validRoutine(id string) bool {
 
 func (r Report) Valid() bool {
 	if r.UsageRoutine != "*" && r.UsageRoutine != "?" && !validRoutine(r.UsageRoutine) {
+		return false
+	}
+	if !r.ClaudeResets.Valid() || !r.CodexResets.Valid() || r.CodexResets != nil && r.Codex == nil {
 		return false
 	}
 	if r.Claude != nil && !r.Claude.Valid() {

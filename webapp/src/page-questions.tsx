@@ -1,5 +1,5 @@
 import { readDraft, useBrowserDraft } from './browser-drafts';
-import { CodexWait } from './computers';
+import { CodexWait } from './codex-wait';
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';

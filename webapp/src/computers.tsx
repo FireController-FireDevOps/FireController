@@ -1,10 +1,7 @@
-import { ClaudeReading, CodexReading, CodexWaitText } from './codex-usage';
+import { ClaudeReading, CodexReading } from './codex-usage';
 import type { ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import type { Computer, ComputerEvent } from './generated/api-types';
-import { refreshEvery, retryOverloaded } from './read-retry';
 import { RelativeTime } from './relative-time';
-import { useWorkspace } from './workspace';
 
 /** Worst first, which is also the order they are listed in. */
 export const computerStates: Record<Computer['state'], [label: string, order: number]> = {
@@ -200,25 +197,4 @@ export function ComputerCard({
       )}
     </section>
   );
-}
-
-/** The computers this project's agents run on. Any reader of the project sees them. */
-export function useComputers() {
-  const { session } = useWorkspace();
-  return useQuery({
-    enabled: !session.visitor,
-    queryKey: ['fc', session.nonce, session.instanceId, session.project.id, 'computers'],
-    queryFn: ({ signal }) => session.api.computers(signal),
-    staleTime: 30000,
-    refetchInterval: refreshEvery(60000),
-    retry: retryOverloaded,
-  });
-}
-
-export function CodexWait({ worker }: { worker: string }) {
-  const query = useComputers();
-  const computer = query.data?.items.find((item) => item.waiting_workers?.includes(worker));
-  return !query.error && computer?.codex?.held ? (
-    <CodexWaitText until={computer.hold_until} expected={computer.codex.expected} />
-  ) : null;
 }

@@ -1,4 +1,4 @@
-import { CodexWait } from './computers';
+import { CodexWait } from './codex-wait';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { WorkerDetails } from './coordination';

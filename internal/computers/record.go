@@ -67,6 +67,8 @@ type episode struct {
 
 // Record is the stored state of one computer in one project.
 type Record struct {
+	ClaudeResets *ExpectedResets `json:"claude_expected,omitempty"`
+	CodexResets  *ExpectedResets `json:"codex_expected,omitempty"`
 	// Delivery state survives missing readings and helper restarts.
 	UsageHeldWorker string       `json:"usage_held_worker,omitempty"`
 	UsageWarnedFor  int64        `json:"usage_warned_for,omitempty"`
@@ -247,6 +249,7 @@ func (r *Record) Apply(now time.Time, report Report, steps bool, chats []Chat) [
 	var notices []Notice
 	r.applyUsage(now, report)
 	r.Claude = report.Claude.Unexpired(now)
+	r.ClaudeResets = report.ClaudeResets.Upcoming(now.Unix())
 	name := report.Reading.Name
 	tell := func(saw, did string) {
 		r.log(now, saw, did)
@@ -589,7 +592,9 @@ func (r *Record) GoQuiet(now time.Time) Notice {
 
 // View is the record as people and agents see it.
 func (r Record) View(host string) Computer {
-	view := Computer{Claude: r.Claude.Unexpired(time.Now()), Codex: r.Codex,
+	now := time.Now()
+	view := Computer{Claude: r.Claude.Unexpired(now), Codex: r.Codex,
+		ClaudeResets: r.ClaudeResets.Upcoming(now.Unix()), CodexResets: r.CodexResets.Upcoming(now.Unix()),
 		Host: host, Name: r.Reading.Name, State: r.State, StepsOn: r.StepsOn, Reading: r.Reading, Events: r.Events,
 		Since: r.Since.UTC().Format(time.RFC3339), SeenAt: r.Seen.UTC().Format(time.RFC3339),
 	}

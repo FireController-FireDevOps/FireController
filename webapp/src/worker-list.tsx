@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { workerPath } from './record-names';
@@ -6,6 +6,8 @@ import type { WorkerInbox } from './types';
 import { findWorkers, inOrder, rolesLine, useWorkerInboxes } from './worker-inboxes';
 import { ReadState, useVisitor, useWorkspace } from './workspace';
 import './worker-page.css';
+
+const WorkerUsage = lazy(() => import('./worker-usage'));
 
 const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`;
 
@@ -72,6 +74,8 @@ function Choices({
   onPick?: () => void;
 }) {
   const { home } = useWorkspace();
+  const visitor = useVisitor();
+  const [showUsage, setShowUsage] = useState(false);
   const navigate = useNavigate();
   const [typed, setTyped] = useState('');
   const [order] = useState(() => workers.map((worker) => worker.worker_id));
@@ -90,6 +94,16 @@ function Choices({
   };
   return (
     <>
+      {!visitor && !selected && !onPick && (
+        <details onToggle={(event) => setShowUsage(event.currentTarget.open)}>
+          <summary>Usage</summary>
+          {showUsage && (
+            <Suspense fallback={null}>
+              <WorkerUsage />
+            </Suspense>
+          )}
+        </details>
+      )}
       <form role="search" onSubmit={open}>
         <input
           type="search"

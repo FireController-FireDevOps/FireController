@@ -218,6 +218,7 @@ var roots = []root{
 	{TS: "BackupHealth", Pkg: "internal/backuphealth", Go: "Snapshot"},
 	{TS: "UsageWindow", Pkg: "internal/computers", Go: "UsageWindow"},
 	{TS: "ClaudeWindow", Pkg: "internal/computers", Go: "ClaudeWindow"},
+	{TS: "ExpectedResets", Pkg: "internal/computers", Go: "ExpectedResets"},
 	{TS: "ClaudeUsage", Pkg: "internal/computers", Go: "ClaudeUsage"},
 	{TS: "CodexUsage", Pkg: "internal/computers", Go: "CodexUsage"},
 	{TS: "ComputerUser", Pkg: "internal/computers", Go: "User"},

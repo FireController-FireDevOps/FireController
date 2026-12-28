@@ -125,6 +125,7 @@ func saveComputer(ctx context.Context, tx *sql.Tx, project, host string, record 
 	// Prioritise health and pending instructions over optional history.
 	if len(body) > 128<<10 {
 		record.History = nil
+		record.ClaudeResets, record.CodexResets = nil, nil
 		body, err = json.Marshal(record)
 		if len(body) > 128<<10 {
 			record.Claude, record.Codex, record.Session = nil, nil, ""

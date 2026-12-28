@@ -140,6 +140,7 @@ var agentTypes = map[string]string{
 	"ReviewSize":                    "internal/reviewsize.Assessment",
 	"UsageWindow":                   "internal/computers.UsageWindow",
 	"ClaudeWindow":                  "internal/computers.ClaudeWindow",
+	"ExpectedResets":                "internal/computers.ExpectedResets",
 	"ClaudeUsage":                   "internal/computers.ClaudeUsage",
 	"CodexUsage":                    "internal/computers.CodexUsage",
 	"ComputerUser":                  "internal/computers.User",

@@ -2,7 +2,15 @@
 
 package main
 
-import "context"
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+func editResets(string, []string, time.Time) error {
+	return errors.New("usage reset settings require the Linux or WSL wake helper")
+}
 
 func watchClaudeUsage(context.Context, string) {}
 

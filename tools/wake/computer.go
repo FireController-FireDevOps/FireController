@@ -79,6 +79,11 @@ func followComputer(root, ctx context.Context, config *Config, project string, s
 		if codexUsageGate != nil {
 			sentUsage = codexUsageGate.reporter.attach(&payload)
 		}
+		if local, ok := source.(interface {
+			expectedResets(*computers.Report, *usageSample, int64)
+		}); ok {
+			local.expectedResets(&payload, sentUsage, time.Now().Unix())
+		}
 		if payload.Codex != nil {
 			payload.UsageRoutine = config.usageRoutine(routine)
 		}
