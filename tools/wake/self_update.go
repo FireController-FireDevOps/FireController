@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,15 +21,6 @@ const (
 	// its service, before the previous one is no longer kept for it.
 	selfUpdateSettle = 2 * time.Minute
 )
-
-// activity is held for reading while the helper delivers a wake, starts or
-// archives a chat, or reports a problem. The helper only replaces itself when
-// it can hold it alone, so an update never cuts one of those off. Wakes that
-// are merely waiting keep their saved position and are picked up again.
-var activity sync.RWMutex
-
-// reached is set once any profile has connected to its service.
-var reached atomic.Bool
 
 // selfUpdate checks for new clients and moves this process to a newly
 // installed helper.
@@ -49,11 +38,19 @@ type selfUpdate struct {
 	trialID      string
 	look         time.Duration
 	settle       time.Duration
+	listeners    wakeListeners
 }
 
 func newSelfUpdate() *selfUpdate {
-	u := &selfUpdate{execute: executeInstalledHelper, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
 	executable, err := os.Executable()
+	return selfUpdateFromExecutable(executable, err)
+}
+
+func selfUpdateFromExecutable(executable string, err error) *selfUpdate {
+	u := &selfUpdate{execute: executeInstalledHelper, look: selfUpdateLook, settle: selfUpdateSettle, revision: buildinfo.Current("").SourceRevision}
+	// The managed launch path must come from the platform, not argv or the
+	// default installation directory. On Linux, losing /proc/self/exe
+	// before path discovery disables updates, even if a candidate exists.
 	if err == nil {
 		u.installation, u.executable, u.managed, err = clientupdate.LocateHelper(executable)
 	}
@@ -81,7 +78,9 @@ func helperFileIdentity(identify, observe func() (os.FileInfo, error)) (running,
 	return nil, observed, err
 }
 
-// macOS (or Linux without procfs) has no portable running-image file handle.
+// When the platform supplied the executable path but not its running inode
+// (for example, on macOS), observe the installed path without claiming proof
+// of the running image.
 func installedHelperBaseline(path, revision string) (os.FileInfo, error) {
 	// Compare the revision of the actual opened installed inode.
 	// An unknown baseline means a replacement must be attempted, not that
@@ -144,7 +143,6 @@ func (u *selfUpdate) run(ctx context.Context) {
 		return
 	}
 	go clientupdate.Watch(ctx)
-	settled := time.Now().Add(u.settle)
 	confirmed := false
 	for {
 		select {
@@ -152,11 +150,15 @@ func (u *selfUpdate) run(ctx context.Context) {
 			return
 		case <-time.After(u.look):
 		}
-		if !confirmed && u.trialID != "" && time.Now().After(settled) && reached.Load() {
-			if err := u.confirm(ctx, u.revision, u.trialID); err != nil {
-				log.Printf("client update: %v", err)
-			} else {
-				confirmed = true
+		if !confirmed && u.trialID != "" {
+			if live, cancel, ok := u.listeners.settlement(time.Now(), u.settle); ok {
+				err := u.confirm(live, u.revision, u.trialID)
+				cancel()
+				if err != nil {
+					log.Printf("client update: %v", err)
+				} else {
+					confirmed = true
+				}
 			}
 		}
 		if ctx.Err() != nil {
@@ -164,12 +166,8 @@ func (u *selfUpdate) run(ctx context.Context) {
 		}
 		if u.replaced() {
 			log.Printf("client update: a new fc-wake is installed; moving to it once no wake is being delivered")
-			for !activity.TryLock() {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(50 * time.Millisecond):
-				}
+			if err := activity.Lock(ctx); err != nil {
+				return
 			}
 			if ctx.Err() != nil {
 				activity.Unlock()

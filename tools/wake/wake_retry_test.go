@@ -58,7 +58,7 @@ func TestFirstBacklogWakeAfterSnapshotFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := newNotifier(&Config{}, worker, cursors)
-	listen(ctx, worker, n)
+	listen(ctx, worker, n, nil)
 	batch := n.take()
 	if attempts.Load() != 2 || batch.messages != 1 || batch.cursor != "head" || cursors.get(worker.key) != "" {
 		t.Fatalf("expected one pending backlog wake after retry, attempts=%d batch=%+v saved=%q", attempts.Load(), batch, cursors.get(worker.key))

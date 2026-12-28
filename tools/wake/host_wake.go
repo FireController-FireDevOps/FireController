@@ -60,10 +60,10 @@ func releaseHostWakeProject(key string) {
 	delete(hostWakeProjects.held, key)
 }
 
-func listenHostWake(ctx context.Context, config *Config, source profileRef) {
+func listenHostWake(ctx context.Context, config *Config, source profileRef, updates *selfUpdate) {
 	retry := time.Second
 	for ctx.Err() == nil {
-		err := superviseHostWake(ctx, config, source)
+		err := superviseHostWake(ctx, config, source, updates)
 		if ctx.Err() != nil {
 			return
 		}
@@ -109,7 +109,7 @@ type hostWakeEnded struct {
 // so one login per machine covers all of its projects. A project it does not
 // manage refuses the feed; it is logged once and tried again at the next
 // listing.
-func superviseHostWake(ctx context.Context, config *Config, source profileRef) error {
+func superviseHostWake(ctx context.Context, config *Config, source profileRef, updates *selfUpdate) error {
 	binding, profileErr := profile.LoadBinding(source.file, source.name)
 	if profileErr != nil {
 		return profileErr
@@ -120,7 +120,7 @@ func superviseHostWake(ctx context.Context, config *Config, source profileRef) e
 	if err != nil {
 		return err
 	}
-	reached.Store(true)
+
 	defer c.Close()
 	running := map[string]context.CancelFunc{}
 	refused := map[string]bool{}
@@ -186,7 +186,9 @@ func superviseHostWake(ctx context.Context, config *Config, source profileRef) e
 					<-commandsDone
 					<-health
 				}()
-				err := followHostWake(projectCtx, config, identity, pc)
+				listener, release := updates.watch(pc)
+				err := followHostWake(projectCtx, config, identity, listener)
+				release()
 				ended <- hostWakeEnded{project: project.ID, err: err}
 			}()
 			if !refused[project.ID] {

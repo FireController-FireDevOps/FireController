@@ -42,6 +42,30 @@ func TestRunningHelperIdentityDoesNotCreditReplacementAtStartup(t *testing.T) {
 	}
 }
 
+func TestSelfUpdateRequiresExecutablePathDiscovery(t *testing.T) {
+	// A valid-looking managed helper path is not sufficient when the
+	// platform could not identify the process executable.
+	path := filepath.Join(t.TempDir(), "wake", "fc-wake")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("candidate"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range []string{"", path} {
+		u := selfUpdateFromExecutable(candidate, os.ErrNotExist)
+		if u.managed || u.executable != "" || u.installation.Root != "" || u.running != nil || u.started != nil {
+			t.Fatalf("failed path discovery enabled or inferred managed state: %+v", u)
+		}
+		if err := u.startTrial(t.Context(), "key", func(context.Context, string, string, os.FileInfo) (bool, string, error) {
+			t.Fatal("unidentified helper started a managed trial")
+			return false, "", nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestInstalledHelperRevisionFallbackDoesNotCreditUnknownOrDifferentImage(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fc-wake")
 	if err := os.WriteFile(path, []byte("not the running binary"), 0o755); err != nil {

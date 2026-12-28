@@ -59,7 +59,10 @@ func watchChatRetirements(ctx context.Context, config *Config, path string) {
 	var previousError string
 	for ctx.Err() == nil {
 		call, cancel := context.WithTimeout(ctx, time.Minute)
-		activity.RLock()
+		if err := activity.RLock(ctx); err != nil {
+			cancel()
+			return
+		}
 		err := scanChatRetirements(call, config, state, func() error { return saveChatRetirements(path, state) })
 		activity.RUnlock()
 		cancel()

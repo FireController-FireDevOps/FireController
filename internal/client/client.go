@@ -46,6 +46,7 @@ type Client struct {
 	transport             *http.Transport
 	borrowedTransport     bool
 	waitTransports        *waitTransportCache
+	wakeObserver          WakeStreamObserver
 }
 
 func New(ctx context.Context, binding profile.Binding) (*Client, error) {

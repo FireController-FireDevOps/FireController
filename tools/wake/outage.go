@@ -228,7 +228,9 @@ func (o *outageWatch) held() bool { return !o.config.quietUntil(o.now()).IsZero(
 // tell sends one notice. A chat that can't be reached for good is not tried
 // again; any other failure is tried at the next check.
 func (o *outageWatch) tell(ctx context.Context, chat outageChat, text string) bool {
-	activity.RLock()
+	if err := activity.RLock(ctx); err != nil {
+		return false
+	}
 	defer activity.RUnlock()
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()

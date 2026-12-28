@@ -132,8 +132,7 @@ func (p *problems) resolve(w *Worker, kind string) {
 
 // report says whether FireController recorded the problem's state.
 func report(w *Worker, kind, state, detail string) bool {
-	activity.RLock()
-	defer activity.RUnlock()
+	// The caller holds the activity slot for the whole wake or report.
 	c, worker := w.reporter()
 	if c == nil {
 		log.Printf("worker %s: health report %s %s skipped: not connected", w.name(), kind, state)

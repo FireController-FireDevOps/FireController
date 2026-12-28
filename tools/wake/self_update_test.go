@@ -60,7 +60,9 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	done := make(chan struct{})
 	defer func() { cancel(); <-done }()
 
-	activity.RLock() // a wake is being delivered
+	if err := activity.RLock(ctx); err != nil {
+		t.Fatal(err)
+	} // a wake is being delivered
 	held := true
 	defer func() {
 		if held {
@@ -104,9 +106,13 @@ func TestHelperMovesOnlyWhenNothingIsInHand(t *testing.T) {
 	activity.Unlock()
 }
 
+func observeForTrial(u *selfUpdate, ctx context.Context) {
+	var proof wakeConnection
+	proof.observe(ctx, time.Now())
+	u.listeners.active = map[*wakeConnection]struct{}{&proof: {}}
+}
+
 func TestHelperRetriesFailedConfirmation(t *testing.T) {
-	previous := reached.Swap(true)
-	t.Cleanup(func() { reached.Store(previous) })
 	root := t.TempDir()
 	path := filepath.Join(root, "fc-wake")
 	if err := os.WriteFile(path, []byte("old"), 0o755); err != nil {
@@ -128,6 +134,7 @@ func TestHelperRetriesFailedConfirmation(t *testing.T) {
 			return nil
 		}}
 	ctx, cancel := context.WithCancel(t.Context())
+	observeForTrial(u, ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -224,8 +231,6 @@ func TestHelperFailedExecKeepsOnlyAttemptedFileIdentity(t *testing.T) {
 }
 
 func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
-	previous := reached.Swap(true)
-	t.Cleanup(func() { reached.Store(previous) })
 	path := filepath.Join(t.TempDir(), "fc-wake")
 	if err := os.WriteFile(path, []byte("new"), 0o755); err != nil {
 		t.Fatal(err)
@@ -243,6 +248,7 @@ func TestHelperDoesNotExecAfterCanceledConfirmation(t *testing.T) {
 			executed = true
 			return os.ErrPermission
 		}}
+	observeForTrial(u, ctx)
 	u.run(ctx)
 	if !confirmed || executed {
 		t.Fatalf("confirmed=%v executed=%v", confirmed, executed)
@@ -304,8 +310,6 @@ func TestHelperRetriesTemporaryExecButNotPermanentFailure(t *testing.T) {
 }
 
 func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
-	previous := reached.Swap(true)
-	t.Cleanup(func() { reached.Store(previous) })
 	for _, confirm := range []bool{false, true} {
 		name := "start"
 		if confirm {
@@ -345,6 +349,7 @@ func TestHelperStartAndConfirmWaitCancelWhileTransitionLocked(t *testing.T) {
 						executed = true
 						return os.ErrPermission
 					}}
+				observeForTrial(u, ctx)
 				go func() {
 					defer close(done)
 					if confirm {
