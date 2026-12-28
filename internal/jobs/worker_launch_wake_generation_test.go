@@ -76,7 +76,7 @@ func checkWakeGenerationReceipt(t *testing.T, firstOptIn bool) {
 	if err := decoder.Decode(&legacy); err != nil || !legacy.HostWake || legacy.WorkerID != spawned.WorkerID {
 		t.Fatal("old strict client cannot decode registration receipt", err)
 	}
-	var loc client.WakeLocation
+	var loc client.WakeLaunchReceipt
 	decodeResponse(t, current, &loc)
 	var generation int64
 	if err := a.store.DB().QueryRow("SELECT generation FROM worker_host_wake_claims WHERE project_id=? AND worker_id=?", project, spawned.WorkerID).Scan(&generation); err != nil {
